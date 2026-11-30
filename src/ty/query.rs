@@ -122,7 +122,6 @@ impl TyCtx {
     /// as the class definition: an object or a borrow of one.
     pub fn record_def(&self, id: TyId) -> Option<DefId> {
         match self.data(self.base(id)) {
-            // `Vec<T>` is a class only in name: it has no fields and is not an object.
             TyData::Class(def, _) if !self.is_intrinsic_def(*def) => Some(*def),
             TyData::Ref(inner, _) => self.record_def(*inner),
             _ => None,
@@ -188,13 +187,13 @@ impl TyCtx {
             _ => self.intrinsic_arg(base, self.buf_def()),
         }
     }
-
+    /// `Range`, `Buf` and `Arena` are classes in name only: no object layout. `Vec` is not one of them.
     /// `Vec` and `Range` are classes in name only: one type argument, no fields, no object layout.
     pub fn is_intrinsic_def(&self, def: DefId) -> bool {
         self.lang.contains(&Some(def))
     }
 
-    /// A user class or an enum: the types that can implement traits. `Vec` and `Range` are not.
+    /// A user class or an enum: the types that can implement traits. Lang items (`Range`, `Buf`, `Arena`) are not; `Vec` is an ordinary prelude class.
     pub fn is_object_type(&self, id: TyId) -> bool {
         match self.data(id) {
             TyData::Class(def, _) => !self.is_intrinsic_def(*def),
