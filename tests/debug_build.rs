@@ -195,14 +195,17 @@ fn arena_bytes_after_loop(dir: &std::path::Path, target: u32) -> usize {
     let binary = dir.join(format!("loop{target}"));
     fs::write(
         &source,
+        // Blank lines keep `println(1)` past every prelude line: prelude functions carry this file's name in DWARF, so a low
+        // line number would also break inside `Vec.push` before the loop runs.
         format!(
-            "class Node {{ n: i32 }}\n\
+            "{}class Node {{ n: i32 }}\n\
 fun pick(v: &Vec<Ref<Node>>, i: i32): Option<Ref<Node>> {{\n    if (i >= v.len()) {{ return None }}\n    return Some(v.get(i))\n}}\n\
 fun isNone(o: Option<Ref<Node>>): bool {{\n    when (o) {{\n        Some(r) => {{ return false }}\n        None => {{ return true }}\n    }}\n    return true\n}}\n\
 fun make(n: i32): (i32) -> i32 {{\n    return move (n) {{ x -> x + n }}\n}}\n\
 fun apply(f: (i32) -> i32, x: i32): i32 {{\n    return f(x)\n}}\n\
 fun find(v: &Vec<Ref<Node>>, target: i32): Option<Ref<Node>> {{\n    var i = 0\n    var sum = 0\n    while (true) {{\n        val p = pick(&v, i)\n        val f = make(i)\n        sum = sum + apply(f, 0)\n        if (isNone(p)) {{ return None }}\n        if (i == target) {{ return p }}\n        i = i + 1\n    }}\n    return None\n}}\n\
-fun main(): i32 {{\n    var v = Vec::<Ref<Node>>()\n    var k = 0\n    while (k < 400) {{\n        v.push(Node(k))\n        k = k + 1\n    }}\n    val found = find(&v, {target})\n    println(1)\n    return 0\n}}\n"
+fun main(): i32 {{\n    var v = Vec::<Ref<Node>>()\n    var k = 0\n    while (k < 400) {{\n        v.push(Node(k))\n        k = k + 1\n    }}\n    val found = find(&v, {target})\n    println(1)\n    return 0\n}}\n",
+            "\n".repeat(400)
         ),
     )
     .unwrap();
