@@ -122,7 +122,7 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
         .blocks
         .iter()
         .filter_map(|b| match b.term.as_ref().map(|t| &t.kind) {
-            Some(TermKind::Call { callee, args, .. }) if vec_method(callee).is_some() => args.first()?.place().map(|p| p.local),
+            Some(TermKind::Call { args, vec_method: Some(_), .. }) => args.first()?.place().map(|p| p.local),
             _ => None,
         })
         .collect();
@@ -131,7 +131,7 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
         .blocks
         .iter()
         .filter_map(|b| match b.term.as_ref().map(|t| &t.kind) {
-            Some(TermKind::Call { callee, args, .. }) if vec_method(callee).is_some_and(vec_mutates) => args.first()?.place().map(|p| p.local),
+            Some(TermKind::Call { args, vec_method: Some(m), .. }) if vec_mutates(m) => args.first()?.place().map(|p| p.local),
             _ => None,
         })
         .collect();
@@ -195,8 +195,8 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
         }
         if let Some(Terminator { kind, span, .. }) = &block.term {
             // `v.push(..)` and the rest of the `Vec` methods under a live view of one of its elements.
-            if let TermKind::Call { callee, args, .. } = kind {
-                if let (Some(method), Some(recv)) = (vec_method(callee), args.first().and_then(|a| a.place())) {
+            if let TermKind::Call { args, vec_method, .. } = kind {
+                if let (Some(method), Some(recv)) = (vec_method.as_deref(), args.first().and_then(|a| a.place())) {
                     let mutates = vec_mutates(method);
                     for (holder, loan) in st.iter().filter(|(h, _)| live[i].1.contains(h) && **h != recv.local).flat_map(|(h, ls)| ls.iter().map(move |l| (*h, l))) {
                         // Not through a reborrow of the receiver itself (`v.push(..)` inside a callee holding `&rw v`).
@@ -256,8 +256,8 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
     found
 }
 
-/// The method of the Bork `Vec` a monomorphised callee name stands for (`Vec.push<i32>` is `push`).
-pub(crate) fn vec_method(callee: &str) -> Option<&str> {
+/// The method a monomorphised callee name stands for (`Vec.push<i32>` is `push`); the one place the name format is parsed.
+pub(crate) fn vec_method_name(callee: &str) -> Option<&str> {
     callee.strip_prefix("Vec.")?.split('<').next()
 }
 

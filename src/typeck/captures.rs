@@ -225,7 +225,7 @@ impl Scan<'_> {
                         _ => receiver,
                     };
                     let is_vec = self.is_vec.is_some_and(|f| f(target.ty));
-                    if is_vec && crate::mir::borrows::vec_method(name).is_some_and(crate::mir::borrows::vec_mutates) {
+                    if is_vec && crate::mir::borrows::vec_method_name(name).is_some_and(crate::mir::borrows::vec_mutates) {
                         self.write_root(target);
                     }
                 }

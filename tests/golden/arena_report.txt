@@ -18951,7 +18951,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/private_helper.bork
-Type Error [82..96] `Vec.reserveExact` is private to the prelude
+Type Error [86..100] `Vec.reserveExact` is an `unsafe` method private to the prelude
 Arenas
 ├── fun main
 │   └── v [Local]
