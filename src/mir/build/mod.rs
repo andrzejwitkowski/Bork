@@ -559,7 +559,7 @@ impl<'a> FnBuilder<'a> {
     /// (first argument) must have the prelude `Vec` type, so a user class `Vec` is not matched.
     pub(super) fn prelude_vec_method(&self, name: &str, args: &[crate::hir::HirExpr]) -> Option<String> {
         self.tcx.vec_elem(args.first()?.ty)?;
-        Some(name.strip_prefix("Vec.")?.split('<').next()?.to_string())
+        Some(crate::mir::borrows::vec_method_name(name)?.to_string())
     }
 
     pub(super) fn abi_of(&self, name: &str) -> Option<CallAbi> {

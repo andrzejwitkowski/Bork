@@ -256,6 +256,11 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
     found
 }
 
+/// The method a monomorphised callee name stands for (`Vec.push<i32>` is `push`); the one place the name format is parsed.
+pub(crate) fn vec_method_name(callee: &str) -> Option<&str> {
+    callee.strip_prefix("Vec.")?.split('<').next()
+}
+
 /// Whether the `Vec` method writes the vector (and so may reallocate its buffer).
 pub(crate) fn vec_mutates(method: &str) -> bool {
     matches!(method, "push" | "pop" | "popRef" | "set" | "clear" | "assignFrom" | "reserveExact" | "reserveAtLeast")
