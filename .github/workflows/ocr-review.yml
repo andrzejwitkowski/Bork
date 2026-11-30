@@ -58,6 +58,12 @@ jobs:
         Report only defects introduced by the reviewed changes. Verify the cited path and
         behavior against the repository before reporting. Omit observations that require no fix.
         Submit findings only when their justified severity is medium, high, or critical.
+        Before reporting high or critical, identify a concrete triggering input or scenario,
+        show why earlier compiler stages or other guards allow it, and trace it through
+        the relevant implementation to the failure. Cite the source paths that establish
+        reachability and impact. Check any relevant existing test or snapshot against the
+        claimed failure. If the evidence contradicts the claim or does not establish a
+        reachable failure, omit the finding.
         Omit low-severity findings rather than upgrading them. Skip cosmetic changes,
         unused test scaffolding, and other cleanup without a concrete regression.
     steps:
