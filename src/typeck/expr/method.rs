@@ -334,6 +334,7 @@ pub(super) fn is_place(expr: &Expr) -> bool {
 /// any other place cannot be moved out of.
 fn consume(receiver_expr: &Expr, checked: Checked, span: Span, env: &mut Env<'_>) -> Checked {
     match receiver_expr {
+        Expr::Ident { name, id, .. } if env.reject_bare_field(name, span, *id, "cannot call a `move this` method on a field; fields are reached through the `this` borrow").is_some() => checked,
         Expr::Ident { name, id, .. } if !env.tcx.is_ref(checked.ty) => check_ident(name, span, *id, UseKind::Move, env),
         Expr::Ident { .. } => {
             env.error("cannot call a `move this` method through a borrow", Some(span));

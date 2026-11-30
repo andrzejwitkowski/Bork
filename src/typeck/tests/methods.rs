@@ -47,6 +47,8 @@ fn move_this_call_through_borrow_or_field_is_error() {
     assert!(borrow.iter().any(|d| d.message.contains("through a borrow")), "{borrow:?}");
     let field = diags_of(&format!("{class}fun f(h: H): i32 {{\n    return h.p.eat()\n}}\nfun main() {{}}"));
     assert!(field.iter().any(|d| d.message.contains("on a field or other place")), "{field:?}");
+    let bare = diags_of("class I {\n    n: i32\n    fun a(move this): i32 { return n }\n}\nclass O {\n    i: I\n    fun f(): i32 { return i.a() }\n}\nfun main() {}");
+    assert!(bare.iter().any(|d| d.message.contains("on a field; fields are reached through")), "{bare:?}");
     hir_of(&format!("{class}fun f(p: P): i32 {{\n    return p.eat()\n}}\nfun main() {{}}"));
 }
 
