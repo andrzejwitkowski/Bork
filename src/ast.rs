@@ -167,6 +167,8 @@ pub enum ImplItem {
 pub struct TraitMethod {
     pub name: crate::span::SpannedName,
     pub generics: Vec<TypeParam>,
+    /// Leading `move this`: the method consumes its receiver instead of borrowing it.
+    pub receiver_move: bool,
     pub params: Vec<Param>,
     pub return_type: Type,
 }
@@ -190,6 +192,8 @@ pub struct Function {
     pub name_span: crate::span::Span,
     pub id: crate::span::AstId,
     pub generics: Vec<TypeParam>,
+    /// Leading `move this`: the method consumes its receiver instead of borrowing it.
+    pub receiver_move: bool,
     pub params: Vec<Param>,
     pub return_type: Type,
     pub body: Block,

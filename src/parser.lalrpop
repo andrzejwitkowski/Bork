@@ -80,7 +80,11 @@ Item: Item = {
     <constant:ConstDecl> => Item::Const(constant),
     <class:ClassDecl> => Item::Class(class),
     <e:EnumDecl> => Item::Enum(e),
-    <f:Function> => Item::Fun(f),
+    <f:Function> =>? if f.receiver_move {
+        Err(ParseError::User { error: "`move this` is only allowed in methods" })
+    } else {
+        Ok(Item::Fun(f))
+    },
     <t:TraitDecl> => Item::Trait(t),
     <i:ImplDecl> => Item::Impl(i),
 };
@@ -129,10 +133,11 @@ TraitItem: ast::TraitItem = {
 };
 
 TraitMethodDecl: TraitMethod = {
-    "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <params:Comma<Param>?> ")" <ret:ReturnType> => TraitMethod {
+    "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <ps:ParamList> ")" <ret:ReturnType> => TraitMethod {
         name,
         generics: generics.unwrap_or_default(),
-        params: params.unwrap_or_default(),
+        receiver_move: ps.0,
+        params: ps.1,
         return_type: ret,
     },
 };
@@ -344,7 +349,7 @@ TypeArgs: Vec<Type> = {
 };
 
 Function: Function = {
-    <unsafe_:"unsafe"?> "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <params:Comma<Param>?> ")" <ret:ReturnType> <wh:WhereClause?> <body:Block> =>? {
+    <unsafe_:"unsafe"?> "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <ps:ParamList> ")" <ret:ReturnType> <wh:WhereClause?> <body:Block> =>? {
         let mut generics = generics.unwrap_or_default();
         ast::merge_where(&mut generics, wh.unwrap_or_default()).map_err(|_| ParseError::User {
             error: "a `where` clause may only bound the function's own type parameters",
@@ -354,7 +359,8 @@ Function: Function = {
             name_span: name.span,
             id: AstId::DUMMY,
             generics,
-            params: params.unwrap_or_default(),
+            receiver_move: ps.0,
+            params: ps.1,
             return_type: ret,
             body,
             intrinsic: false,
@@ -362,12 +368,13 @@ Function: Function = {
             prelude: false,
         })
     },
-    "intrinsic" "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <params:Comma<Param>?> ")" <ret:ReturnType> => Function {
+    "intrinsic" "fun" <name:SpannedIdent> <generics:TypeParams?> "(" <ps:ParamList> ")" <ret:ReturnType> => Function {
         name: name.name,
         name_span: name.span,
         id: AstId::DUMMY,
         generics: generics.unwrap_or_default(),
-        params: params.unwrap_or_default(),
+        receiver_move: ps.0,
+        params: ps.1,
         return_type: ret,
         body: Block::default(),
         intrinsic: true,
@@ -379,6 +386,13 @@ Function: Function = {
 ReturnType: Type = {
     ":" <ty:Type> => ty,
     => Type::unit(false),
+};
+
+// An optional leading `move this` (methods only; a free function rejects it after parsing).
+ParamList: (bool, Vec<Param>) = {
+    "move" "this" => (true, Vec::new()),
+    "move" "this" "," <ps:Comma<Param>> => (true, ps),
+    <ps:Comma<Param>?> => (false, ps.unwrap_or_default()),
 };
 
 Param: Param = {
