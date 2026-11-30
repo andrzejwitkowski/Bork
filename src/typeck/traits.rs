@@ -28,11 +28,11 @@ pub(super) struct TraitMethodInfo {
     pub param_names: Vec<String>,
     pub params: Vec<TyId>,
     pub ret: TyId,
-    /// Declared `move this`: the receiver is `Self`, not `&Self`.
+    /// Declared `this: Self`: the receiver is `Self`, not `&Self`.
     pub receiver_move: bool,
 }
 
-/// Type of a method's `this`: the value itself for `move this`, else a shared borrow of it.
+/// Type of a method's `this`: the value itself for `this: Self`, else a shared borrow of it.
 pub(super) fn receiver_ty(tcx: &mut TyCtx, self_ty: TyId, receiver_move: bool) -> TyId {
     if receiver_move { self_ty } else { tcx.ref_to(self_ty) }
 }
@@ -457,7 +457,7 @@ fn check_method(
     }
     if method.receiver_move != expected.receiver_move {
         let (has, wants) = if method.receiver_move { ("takes", "does not") } else { ("does not take", "does") };
-        diagnostics.push(type_error(format!("method `{name}` {has} `move this` but trait `{trait_name}` {wants}"), span));
+        diagnostics.push(type_error(format!("method `{name}` {has} `this: Self` but trait `{trait_name}` {wants}"), span));
         return None;
     }
     if method.params.len() != expected.params.len() {

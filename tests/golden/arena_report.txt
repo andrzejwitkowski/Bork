@@ -16341,7 +16341,7 @@ Arenas
     ├── this [Borrow ← call site]
     └── q [Local]
 == programs/check_fail/methods/move_this_use_after_move.bork
-Ownership Error [237..238] use of `a` after move from fun main
+Ownership Error [238..239] use of `a` after move from fun main
 Arenas
 ├── fun main
 │   ├── a [Moved ← fun main]

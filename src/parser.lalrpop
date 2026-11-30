@@ -81,7 +81,7 @@ Item: Item = {
     <class:ClassDecl> => Item::Class(class),
     <e:EnumDecl> => Item::Enum(e),
     <f:Function> =>? if f.receiver_move {
-        Err(ParseError::User { error: "`move this` is only allowed in methods" })
+        Err(ParseError::User { error: "`this: Self` is only allowed in methods" })
     } else {
         Ok(Item::Fun(f))
     },
@@ -388,11 +388,20 @@ ReturnType: Type = {
     => Type::unit(false),
 };
 
-// An optional leading `move this` (methods only; a free function rejects it after parsing).
+// An optional leading `this: Self` (methods only; a free function rejects it after parsing).
 ParamList: (bool, Vec<Param>) = {
-    "move" "this" => (true, Vec::new()),
-    "move" "this" "," <ps:Comma<Param>> => (true, ps),
+    SelfReceiver => (true, Vec::new()),
+    SelfReceiver "," <ps:Comma<Param>> => (true, ps),
     <ps:Comma<Param>?> => (false, ps.unwrap_or_default()),
+};
+
+// `this: Self`: the method takes its receiver by value instead of borrowing it.
+SelfReceiver: () = {
+    "this" ":" <name:SpannedIdent> =>? if name.name == "Self" {
+        Ok(())
+    } else {
+        Err(ParseError::User { error: "the receiver is written `this: Self`" })
+    },
 };
 
 Param: Param = {

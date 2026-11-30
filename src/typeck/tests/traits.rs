@@ -93,7 +93,7 @@ fn trait_and_impl_receiver_mode_must_match() {
     let imp = |trait_recv: &str, impl_recv: &str| {
         format!("trait T {{\n    fun eat({trait_recv}): i32\n}}\nclass C {{\n    r: f64\n}}\nimpl T for C {{\n    fun eat({impl_recv}): i32 {{ return 1 }}\n}}\nfun main() {{}}\n")
     };
-    assert_eq!(diags(&imp("move this", "move this")), Vec::<String>::new());
-    has(&imp("move this", ""), "does not take `move this` but trait `T` does");
-    has(&imp("", "move this"), "takes `move this` but trait `T` does not");
+    assert_eq!(diags(&imp("this: Self", "this: Self")), Vec::<String>::new());
+    has(&imp("this: Self", ""), "does not take `this: Self` but trait `T` does");
+    has(&imp("", "this: Self"), "takes `this: Self` but trait `T` does not");
 }

@@ -109,7 +109,7 @@ fn this_type(class: &str, receiver_move: bool) -> Type {
     receiver_type(Type::Named { name: class.to_string(), args: Vec::new(), nullable: false }, receiver_move)
 }
 
-/// `this` is the value itself for `move this`, else a shared borrow of it.
+/// `this` is the value itself for `this: Self`, else a shared borrow of it.
 fn receiver_type(self_ty: Type, receiver_move: bool) -> Type {
     if receiver_move {
         self_ty

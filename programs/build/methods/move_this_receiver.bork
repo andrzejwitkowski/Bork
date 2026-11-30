@@ -2,17 +2,17 @@
 class Box {
     n: i32
 
-    fun consume(move this): i32 {
+    fun consume(this: Self): i32 {
         return n + 4
     }
 }
 
 trait Eat {
-    fun eat(move this): i32
+    fun eat(this: Self): i32
 }
 
 impl Eat for Box {
-    fun eat(move this): i32 {
+    fun eat(this: Self): i32 {
         return n
     }
 }

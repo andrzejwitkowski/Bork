@@ -91,7 +91,7 @@ fun main(): i32 {
 
 - A class body mixes fields and `fun` methods in any order. The constructor still takes fields only.
 - `this` is a borrow `&Self` of the receiver. Fields are read and assigned through it; `move this`, `this = …`, and returning `this` as an owned value are errors. `this` outside a method is an error.
-- `fun m(move this, ...)` (class methods, impl methods and trait declarations; `move this` must come first) takes the receiver by value: `x.m()` moves `x`, so it cannot be used afterwards, and `this` is owned in the body. It cannot be called through a `&T` or on a field, and an impl must match its trait's declaration.
+- `fun m(this: Self, ...)` (class methods, impl methods and trait declarations; `this: Self` must come first) takes the receiver by value: `x.m()` moves `x`, so it cannot be used afterwards, and `this` is owned in the body. It cannot be called through a `&T` or on a field, and an impl must match its trait's declaration.
 - A bare name resolves to a local or parameter first, then a field or method of the class, then a top-level function or class. Write `this.x` to reach a shadowed field.
 - `recv.m(args)` borrows the receiver implicitly (no `&`). The receiver is a named value, a `&T`, or a field chain such as `this.inner.m()`. `Ref<T>` receivers need `if val` / `when`; nullable receivers and temporaries (`Point(1, 2).sum()`) are errors.
 - No overloading. Methods in different classes may share a name; inside a class, a method shadows a top-level function of the same name.
