@@ -1,4 +1,4 @@
-// diag: is private to the prelude
+// diag: method private to the prelude
 fun main(): i32 {
     var v = Vec::<i32>()
     v.reserveExact(2)
