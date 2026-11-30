@@ -10,7 +10,7 @@
     {
       "path": "src/**/*.rs",
       "merge_system_rule": true,
-      "rule": "Strict compiler review. Follow changed behavior through parsing, typeck, HIR, MIR and LLVM codegen as relevant. Check layer contracts, generic substitution and trait bounds, ownership/borrow invariants, evaluation order, control flow, ABI/layout assumptions and diagnostics. Verify both callers and consumers before claiming an invariant is broken. Identify concrete regressions and missing regression tests, without repeating rustc/clippy/rustfmt findings or proposing unrelated refactors."
+      "rule": "Strict compiler review. Follow changed behavior through parsing, typeck, HIR, MIR and LLVM codegen as relevant. Check layer contracts, generic substitution and trait bounds, ownership/borrow invariants, evaluation order, control flow, ABI/layout assumptions and diagnostics. Verify both callers and consumers before claiming an invariant is broken. For high or critical findings, verify that a concrete input reaches the failing code after earlier checks, follow shared lowering and runtime paths, and reconcile the claim with relevant program tests or snapshots. Use implementation behavior to verify claims based on comments. Identify concrete regressions and missing regression tests, without repeating rustc/clippy/rustfmt findings or proposing unrelated refactors."
     },
     {
       "path": "tests/**/*.rs",
