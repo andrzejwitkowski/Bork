@@ -15408,8 +15408,10 @@ Arenas
 │   └── z [Local]
 └── fun main
 == programs/check_fail/generics/vec_of_class.bork
+Type Error [182..185] `vecNew<P>`: `Buf` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
 Type Error [182..185] `vecNew<P>`: `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
 Type Error [212..213] `f<P>`: `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
+Type Error [] field `buf` of `Vec<P>`: `Buf` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
 Arenas
 ├── fun f
 │   ├── x [Local]
