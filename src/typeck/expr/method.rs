@@ -61,9 +61,22 @@ pub(super) fn check_method_call_on(
     // An inherent method shadows a trait method of the same name.
     // `Buf<T>` is intrinsic, so not a record, but its prelude `intrinsic fun cap()` is an inherent method.
     let buf = env.tcx.buf_elem(checked.ty).and(env.tcx.buf_def());
-    let inherent = env.tcx.record_def(checked.ty).or(buf).filter(|&class| env.defs.lookup_method(class, method).is_some());
+    let mut inherent = env.tcx.record_def(checked.ty).or(buf).filter(|&class| env.defs.lookup_method(class, method).is_some());
+    // `trait_candidates` allocates inference variables, so it is asked at most once per call.
+    let mut has_trait_method = None;
+    // A prelude-private helper is invisible to user code, so a trait method of the same name wins over it.
+    if let Some(class) = inherent.filter(|_| !env.in_prelude && id != AstId::DUMMY) {
+        let private = env.defs.lookup_method(class, method).is_some_and(|def| env.class(class).is_some_and(|c| c.unsafe_methods.contains(&def)));
+        if private {
+            let hit = !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty();
+            has_trait_method = Some(hit);
+            if hit {
+                inherent = None;
+            }
+        }
+    }
     let Some(class) = inherent else {
-        if let Some(field_ty) = callable_field(checked.ty, method, env).filter(|_| trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty()) {
+        if let Some(field_ty) = callable_field(checked.ty, method, env).filter(|_| !has_trait_method.unwrap_or_else(|| !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty())) {
             if env.tcx.is_nullable(field_ty) {
                 env.error(format!("field `{method}` is nullable; check it for presence before calling it"), Some(span));
                 return poisoned(args, span, return_ty, env);

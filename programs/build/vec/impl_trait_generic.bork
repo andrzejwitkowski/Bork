@@ -1,0 +1,14 @@
+// exit: 2
+trait Size {
+    fun size(): i32
+}
+impl<T> Size for Vec<T> {
+    fun size(): i32 { return this.len() }
+}
+fun main(): i32 {
+    var a = Vec::<i32>()
+    a.push(1)
+    var b = Vec::<String>()
+    b.push("x")
+    return a.size() + b.size()
+}

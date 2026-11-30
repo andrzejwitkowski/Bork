@@ -784,6 +784,13 @@ class Vec<String> size=24 align=8 fields=[0, 16]
 class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/vec/grow_past_page.bork
 class Vec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/vec/impl_trait_concrete.bork
+class Vec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/vec/impl_trait_generic.bork
+class Vec<String> size=24 align=8 fields=[0, 16]
+class Vec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/vec/impl_trait_hidden_helper_name.bork
+class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/vec/index_call_result.bork
 class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/vec/index_through_field.bork

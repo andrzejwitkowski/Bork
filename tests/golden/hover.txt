@@ -313,6 +313,9 @@ programs/build/vec/get_between_len_and_cap_aborts.bork: hits=16 hash=f1389f64e42
 programs/build/vec/get_negative_aborts.bork: hits=10 hash=87d3a34260b4031b
 programs/build/vec/grow_frees_old_buffer.bork: hits=214 hash=608bb5b3c07d0b48
 programs/build/vec/grow_past_page.bork: hits=32 hash=73d0bd5055d70e56
+programs/build/vec/impl_trait_concrete.bork: hits=28 hash=a5f647dc4ab7be34
+programs/build/vec/impl_trait_generic.bork: hits=29 hash=bd8eb9eb09bae497
+programs/build/vec/impl_trait_hidden_helper_name.bork: hits=20 hash=36c74189b9890271
 programs/build/vec/index_call_result.bork: hits=38 hash=1507fd40c7cf3032
 programs/build/vec/index_from_element.bork: hits=4 hash=a01a16811fb85a90
 programs/build/vec/index_through_field.bork: hits=24 hash=cac08d67edb6cf80
@@ -638,7 +641,6 @@ programs/check_fail/vec/element_view_cannot_be_returned.bork: hits=2 hash=49e5b4
 programs/check_fail/vec/element_view_of_scalar.bork: hits=8 hash=7022f3fd56e39036
 programs/check_fail/vec/element_view_of_val_as_rw.bork: hits=3 hash=1e1cff43f996da84
 programs/check_fail/vec/element_view_through_alias_locks_vec.bork: hits=24 hash=6af5e4913d3b650c
-programs/check_fail/vec/impl_trait.bork: hits=0 hash=cbf29ce484222325
 programs/check_fail/vec/nullable.bork: hits=1 hash=bb6180a2a25568ea
 programs/check_fail/vec/private_helper.bork: hits=11 hash=346eb0882feb3e45
 programs/check_fail/vec/push_on_val.bork: hits=10 hash=667092e735ec2ae8
