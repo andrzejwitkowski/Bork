@@ -695,6 +695,8 @@ programs/build/methods/field_receiver.bork: 229..234 Inner Lexical LexicalScope(
 programs/build/methods/if_val_receiver.bork: 256..260 Node Dynamic Program
 programs/build/methods/if_val_receiver.bork: 276..280 Node Dynamic Program
 programs/build/methods/method_calls_method.bork: 311..316 Point Dynamic Program
+programs/build/methods/move_this_receiver.bork: 300..303 Box Dynamic Program
+programs/build/methods/move_this_receiver.bork: 319..322 Box Dynamic Program
 programs/build/methods/mutate_field.bork: 113..120 Counter Dynamic Program
 programs/build/methods/nested_calls.bork: 169..174 Point Dynamic Program
 programs/build/methods/nested_calls.bork: 190..195 Point Dynamic Program

@@ -489,6 +489,8 @@ class Outer size=16 align=8 fields=[0]
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/methods/method_calls_method.bork
 class Point size=8 align=4 fields=[0, 4]
+== programs/build/methods/move_this_receiver.bork
+class Box size=4 align=4 fields=[0]
 == programs/build/methods/mutate_field.bork
 class Counter size=4 align=4 fields=[0]
 == programs/build/methods/nested_calls.bork

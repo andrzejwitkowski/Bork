@@ -443,6 +443,91 @@ fn Point.sum (parent=true, sink=false) {
     return
 }
 
+== methods/move_this_receiver.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Box [Temp]
+  let _4: Box [Val] a
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: Box [Temp]
+  let _7: Box [Val] b
+  let _8: i32 [Temp]
+  let _9: i32 [Temp]
+  let _10: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Box" } in fresh2  // label "Box": Box
+    _3.0 = 3  // label "Box.n": i32 decl owner=fresh2
+    _4 = copy _3  // label "a": Box decl
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _5
+    _6 = alloc Object { class: "Box" } in fresh5  // label "Box": Box
+    _6.0 = 0  // label "Box.n": i32 decl owner=fresh5
+    _7 = copy _6  // label "b": Box decl
+    _8 = call Box.consume(move _4) +current -> bb1
+  bb1:
+    _9 = call eatIt<Box>(copy _7) +current -> bb2
+  bb2:
+    _10 = add(copy _8, copy _9)
+    _0 = copy _10
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn Box.consume (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Box [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = add(copy _1.0, 4)
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn eatIt<Box> (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Box [Arg] t
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = call Eat@0.eat(move _1) +current -> bb1
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn Eat@0.eat (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Box [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _0 = copy _1.0
+    storage_dead _2
+    region_exit r0
+    return
+}
+
 == methods/mutate_field.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

@@ -984,6 +984,10 @@ programs/build/methods/method_calls_method.bork::main() -> i32
 programs/build/methods/method_calls_method.bork::Point.sum(this: &Point) -> i32
 programs/build/methods/method_calls_method.bork::Point.twice(this: &Point) -> i32
 programs/build/methods/method_calls_method.bork::Point.fact(this: &Point, k: i32) -> i32
+programs/build/methods/move_this_receiver.bork::eatIt(t: T0) -> i32
+programs/build/methods/move_this_receiver.bork::main() -> i32
+programs/build/methods/move_this_receiver.bork::Box.consume(this: Box) -> i32
+programs/build/methods/move_this_receiver.bork::Eat@0.eat(this: Box) -> i32
 programs/build/methods/mutate_field.bork::main() -> i32
 programs/build/methods/mutate_field.bork::Counter.bump(this: &Counter) -> unit
 programs/build/methods/nested_calls.bork::main() -> i32
