@@ -87,3 +87,13 @@ fn an_impl_method_may_not_add_bounds_the_trait_lacks() {
     let src = "trait Show {\n}\ntrait T {\n    fun m<U>(u: &U)\n}\nclass C {\n    r: f64\n}\nimpl T for C {\n    fun m<U: Show>(u: &U) { }\n}\nfun main() {}\n";
     has(src, "method `m` has bounds that trait `T` does not declare");
 }
+
+#[test]
+fn trait_and_impl_receiver_mode_must_match() {
+    let imp = |trait_recv: &str, impl_recv: &str| {
+        format!("trait T {{\n    fun eat({trait_recv}): i32\n}}\nclass C {{\n    r: f64\n}}\nimpl T for C {{\n    fun eat({impl_recv}): i32 {{ return 1 }}\n}}\nfun main() {{}}\n")
+    };
+    assert_eq!(diags(&imp("move this", "move this")), Vec::<String>::new());
+    has(&imp("move this", ""), "does not take `move this` but trait `T` does");
+    has(&imp("", "move this"), "takes `move this` but trait `T` does not");
+}

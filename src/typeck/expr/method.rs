@@ -207,9 +207,9 @@ pub(super) fn trait_method_sig(
 ) -> Option<(String, Vec<TyId>, TyId)> {
     let name = format!("{}.{method}", env.defs.get(trait_id).name);
     let tm = env.traits[&trait_id].methods.iter().find(|m| m.name == method).expect("the trait declares the method");
-    let (own_names, mut sig_params, sig_ret) = (tm.generic_names.clone(), tm.params.clone(), tm.ret);
+    let (own_names, mut sig_params, sig_ret, receiver_move) = (tm.generic_names.clone(), tm.params.clone(), tm.ret, tm.receiver_move);
     let this_ty = env.tcx.param(crate::ty::ParamIdx(0));
-    sig_params.insert(0, env.tcx.ref_to(this_ty));
+    sig_params.insert(0, super::super::traits::receiver_ty(env.tcx, this_ty, receiver_move));
     // `Self`, the trait's arguments, then the method's own parameters, as the signature was lowered.
     let mut subst_args = vec![self_ty];
     subst_args.extend(trait_args);

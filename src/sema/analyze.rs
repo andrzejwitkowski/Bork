@@ -63,7 +63,7 @@ pub fn analyze_with_members(
             );
             az.fun_param_tys.insert(
                 qualified,
-                std::iter::once(this_type(&class.name))
+                std::iter::once(this_type(&class.name, method.receiver_move))
                     .chain(method.params.iter().map(|p| p.ty.clone()))
                     .collect(),
             );
@@ -80,7 +80,7 @@ pub fn analyze_with_members(
             );
             az.fun_param_tys.insert(
                 qualified,
-                std::iter::once(this_type(&t.name.name)).chain(method.params.iter().map(|p| p.ty.clone())).collect(),
+                std::iter::once(this_type(&t.name.name, method.receiver_move)).chain(method.params.iter().map(|p| p.ty.clone())).collect(),
             );
         }
     }
@@ -92,28 +92,29 @@ pub fn analyze_with_members(
         .collect();
     for class in program.user_classes() {
         for method in &class.methods {
-            roots.push(analyze_function(&mut az, method, Some((&class.name, this_type(&class.name)))));
+            roots.push(analyze_function(&mut az, method, Some((&class.name, this_type(&class.name, method.receiver_move)))));
         }
     }
     for (index, i) in program.impls.iter().enumerate() {
-        let this = Type::Ref { inner: Box::new(i.self_ty.clone()), rw: false, nullable: false };
         let label = format!("{}@{index}", i.trait_name.name);
         for method in &i.methods {
-            roots.push(analyze_function(&mut az, method, Some((&label, this.clone()))));
+            let this = if method.receiver_move {
+                i.self_ty.clone()
+            } else {
+                Type::Ref { inner: Box::new(i.self_ty.clone()), rw: false, nullable: false }
+            };
+            roots.push(analyze_function(&mut az, method, Some((&label, this))));
         }
     }
     (ArenaReport { roots }, az.errors)
 }
 
-fn this_type(class: &str) -> Type {
-    Type::Ref {
-        inner: Box::new(Type::Named {
-            name: class.to_string(),
-                args: Vec::new(),
-            nullable: false,
-        }),
-        rw: false,
-        nullable: false,
+fn this_type(class: &str, receiver_move: bool) -> Type {
+    let named = Type::Named { name: class.to_string(), args: Vec::new(), nullable: false };
+    if receiver_move {
+        named
+    } else {
+        Type::Ref { inner: Box::new(named), rw: false, nullable: false }
     }
 }
 
