@@ -1675,6 +1675,51 @@ programs/build/vec/grow_past_page.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec
 programs/build/vec/grow_past_page.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/vec/grow_past_page.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/vec/grow_past_page.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_concrete.bork::main() -> i32
+programs/build/vec/impl_trait_concrete.bork::vecNew() -> Vec<T0>
+programs/build/vec/impl_trait_concrete.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/vec/impl_trait_concrete.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_concrete.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_concrete.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/vec/impl_trait_concrete.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/vec/impl_trait_concrete.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/vec/impl_trait_concrete.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/vec/impl_trait_concrete.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/vec/impl_trait_concrete.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_concrete.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_concrete.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_concrete.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_concrete.bork::Show@0.show(this: &Vec<i32>) -> i32
+programs/build/vec/impl_trait_generic.bork::main() -> i32
+programs/build/vec/impl_trait_generic.bork::vecNew() -> Vec<T0>
+programs/build/vec/impl_trait_generic.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/vec/impl_trait_generic.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_generic.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_generic.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/vec/impl_trait_generic.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/vec/impl_trait_generic.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/vec/impl_trait_generic.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/vec/impl_trait_generic.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/vec/impl_trait_generic.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_generic.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_generic.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_generic.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_generic.bork::Size@0.size(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_hidden_helper_name.bork::main() -> i32
+programs/build/vec/impl_trait_hidden_helper_name.bork::vecNew() -> Vec<T0>
+programs/build/vec/impl_trait_hidden_helper_name.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/vec/impl_trait_hidden_helper_name.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/vec/impl_trait_hidden_helper_name.bork::Grow@0.reserveExact(this: &Vec<i32>, cap: i32) -> i32
 programs/build/vec/index_call_result.bork::make(n: i32) -> Vec<i32>
 programs/build/vec/index_call_result.bork::idx() -> i32
 programs/build/vec/index_call_result.bork::main() -> i32

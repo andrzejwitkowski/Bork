@@ -1086,6 +1086,10 @@ programs/build/vec/grow_frees_old_buffer.bork: 3680..3683 Vec<Ref<Node>> Lexical
 programs/build/vec/grow_frees_old_buffer.bork: 3680..3683 Vec<String> Lexical LexicalScope(20)
 programs/build/vec/grow_frees_old_buffer.bork: 3680..3683 Vec<i32> Lexical LexicalScope(20)
 programs/build/vec/grow_past_page.bork: 3680..3683 Vec<i32> Lexical LexicalScope(3)
+programs/build/vec/impl_trait_concrete.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
+programs/build/vec/impl_trait_generic.bork: 3680..3683 Vec<String> Lexical LexicalScope(1)
+programs/build/vec/impl_trait_generic.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
+programs/build/vec/impl_trait_hidden_helper_name.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
 programs/build/vec/index_call_result.bork: 3680..3683 Vec<i32> Lexical LexicalScope(4)
 programs/build/vec/index_through_field.bork: 170..171 H Dynamic Program
 programs/build/vec/index_through_field.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
