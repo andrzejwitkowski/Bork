@@ -98,11 +98,7 @@ pub fn analyze_with_members(
     for (index, i) in program.impls.iter().enumerate() {
         let label = format!("{}@{index}", i.trait_name.name);
         for method in &i.methods {
-            let this = if method.receiver_move {
-                i.self_ty.clone()
-            } else {
-                Type::Ref { inner: Box::new(i.self_ty.clone()), rw: false, nullable: false }
-            };
+            let this = receiver_type(i.self_ty.clone(), method.receiver_move);
             roots.push(analyze_function(&mut az, method, Some((&label, this))));
         }
     }
@@ -110,11 +106,15 @@ pub fn analyze_with_members(
 }
 
 fn this_type(class: &str, receiver_move: bool) -> Type {
-    let named = Type::Named { name: class.to_string(), args: Vec::new(), nullable: false };
+    receiver_type(Type::Named { name: class.to_string(), args: Vec::new(), nullable: false }, receiver_move)
+}
+
+/// `this` is the value itself for `move this`, else a shared borrow of it.
+fn receiver_type(self_ty: Type, receiver_move: bool) -> Type {
     if receiver_move {
-        named
+        self_ty
     } else {
-        Type::Ref { inner: Box::new(named), rw: false, nullable: false }
+        Type::Ref { inner: Box::new(self_ty), rw: false, nullable: false }
     }
 }
 
