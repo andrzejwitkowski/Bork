@@ -36,6 +36,27 @@ fn assign_this_is_error() {
 }
 
 #[test]
+fn move_this_in_move_method_is_allowed() {
+    hir_of("class P {\n    x: i32\n    fun eat(move this): i32 {\n        val q = move this\n        return q.x\n    }\n}\nfun main() {}");
+}
+
+#[test]
+fn move_this_call_through_borrow_or_field_is_error() {
+    let class = "class P {\n    x: i32\n    fun eat(move this): i32 { return 1 }\n}\nclass H {\n    p: P\n}\n";
+    let borrow = diags_of(&format!("{class}fun f(r: &P): i32 {{\n    return r.eat()\n}}\nfun main() {{}}"));
+    assert!(borrow.iter().any(|d| d.message.contains("through a borrow")), "{borrow:?}");
+    let field = diags_of(&format!("{class}fun f(h: H): i32 {{\n    return h.p.eat()\n}}\nfun main() {{}}"));
+    assert!(field.iter().any(|d| d.message.contains("on a field or other place")), "{field:?}");
+    hir_of(&format!("{class}fun f(p: P): i32 {{\n    return p.eat()\n}}\nfun main() {{}}"));
+}
+
+#[test]
+fn move_this_trait_call_on_generic_receiver_typechecks() {
+    let src = "trait Eat {\n    fun eat(move this): i32\n}\nfun f<T: Eat>(t: T): i32 {\n    return t.eat()\n}\nfun main() {}";
+    hir_of(src);
+}
+
+#[test]
 fn move_this_is_error() {
     let diags = diags_of("class P {\n    x: i32\n    fun f() {\n        val q = move this\n    }\n}\nfun main() {}");
     assert!(diags.iter().any(|d| d.message.contains("cannot move `this`; it is a borrow")), "{diags:?}");

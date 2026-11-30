@@ -572,7 +572,8 @@ fn enter_function(
     let mut params = Vec::new();
     if owner.is_some() {
         let this_ty = param_tys.remove(0);
-        env.bind("this".to_string(), crate::ast::BindingKind::Val, this_ty, true);
+        let borrowed = env.tcx.is_ref(this_ty);
+        env.bind("this".to_string(), crate::ast::BindingKind::Val, this_ty, borrowed);
         params.push(HirParam { kind: crate::ast::BindingKind::Val, name: "this".to_string(), ty: this_ty });
     }
     params.extend(bind_params(function, param_tys, env));
