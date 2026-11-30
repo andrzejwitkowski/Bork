@@ -1,0 +1,18 @@
+// diag: use of `a` after move
+class Box {
+    n: i32
+
+    fun consume(move this): i32 {
+        return n
+    }
+
+    fun peek(): i32 {
+        return n
+    }
+}
+
+fun main(): i32 {
+    val a = Box(3)
+    val x = a.consume()
+    return x + a.peek()
+}

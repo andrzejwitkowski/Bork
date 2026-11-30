@@ -540,6 +540,12 @@ class RA
 class Outer
 class Bag
 class Vec<Ref<P>>
+== programs/build/methods/move_this_receiver.bork
+fun main
+fun Box.consume
+fun eatIt<Box>
+fun Eat@0.eat
+class Box
 == programs/build/option/option_conversions.bork
 fun main
 fun optionFromRef<Node>

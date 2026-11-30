@@ -1,0 +1,28 @@
+// exit: 7
+class Box {
+    n: i32
+
+    fun consume(move this): i32 {
+        return n + 4
+    }
+}
+
+trait Eat {
+    fun eat(move this): i32
+}
+
+impl Eat for Box {
+    fun eat(move this): i32 {
+        return n
+    }
+}
+
+fun eatIt<T: Eat>(t: T): i32 {
+    return t.eat()
+}
+
+fun main(): i32 {
+    val a = Box(3)
+    val b = Box(0)
+    return a.consume() + eatIt(b)
+}

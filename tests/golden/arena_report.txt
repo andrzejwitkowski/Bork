@@ -6199,6 +6199,17 @@ Arenas
     ├── this [Borrow ← call site]
     ├── k [Local]
     └── IfThen
+== programs/build/methods/move_this_receiver.bork
+Arenas
+├── fun eatIt
+│   └── t [Moved ← fun eatIt]
+├── fun main
+│   ├── a [Moved ← fun main]
+│   └── b [Local]
+├── fun Box.consume
+│   └── this [Local]
+└── fun Eat@0.eat
+    └── this [Local]
 == programs/build/methods/mutate_field.bork
 Arenas
 ├── fun main
@@ -16329,6 +16340,16 @@ Arenas
 └── fun P.f
     ├── this [Borrow ← call site]
     └── q [Local]
+== programs/check_fail/methods/move_this_use_after_move.bork
+Ownership Error [237..238] use of `a` after move from fun main
+Arenas
+├── fun main
+│   ├── a [Moved ← fun main]
+│   └── x [Local]
+├── fun Box.consume
+│   └── this [Local]
+└── fun Box.peek
+    └── this [Borrow ← call site]
 == programs/check_fail/methods/nullable_receiver.bork
 Type Error [90..93] method call on a nullable receiver
 Arenas

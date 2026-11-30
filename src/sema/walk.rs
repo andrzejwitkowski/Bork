@@ -460,7 +460,12 @@ fn walk_call(
     record_borrow: bool,
 ) {
     let (formals, param_tys) = if let Some((receiver, qualified)) = method_call(az, callee) {
-        walk_receiver(az, &receiver, node);
+        // `move this`: the receiver is an owned first parameter, so the call moves it.
+        let consumes = az.fun_param_tys.get(&qualified).and_then(|p| p.first()).is_some_and(|ty| !ty.is_reference());
+        match &receiver {
+            Expr::Ident { name, span, id } if consumes => apply_expr_move(az, name, Some(*span), *id, node),
+            _ => walk_receiver(az, &receiver, node),
+        }
         (
             az.fun_sigs.get(&qualified).map(|f| f[1..].to_vec()),
             az.fun_param_tys.get(&qualified).map(|p| p[1..].to_vec()),
