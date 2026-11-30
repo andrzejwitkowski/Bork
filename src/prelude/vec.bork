@@ -5,14 +5,14 @@ opaque class Vec<T> {
     n: i32
     // Grows to exactly `cap` slots; the buffer is allocated in this vector's own arena. Growth consumes the old
     // backing storage, so a copy of `this.buf` taken before the call must not be used afterwards.
-    fun reserveExact(cap: i32) {
+    unsafe fun reserveExact(cap: i32) {
         unsafe {
             val old = this.buf
             this.buf = bufGrow(&old, cap)
         }
     }
     // Makes room for `cap` elements without growing again; does nothing when there already is.
-    fun reserveAtLeast(cap: i32) {
+    unsafe fun reserveAtLeast(cap: i32) {
         var have = 0
         unsafe {
             have = this.buf.cap()
@@ -54,7 +54,7 @@ opaque class Vec<T> {
         }
     }
     // `pop` of a `Ref` element (typeck rewrites `v.pop()` to this for `Vec<Ref<C>>`): the `Ref` itself, `None` when empty.
-    fun popRef(): T {
+    unsafe fun popRef(): T {
         unsafe {
             if (this.n == 0) {
                 return refNone::<T>()
@@ -84,7 +84,7 @@ opaque class Vec<T> {
     }
     // `outer = promote inner` / `outer = move inner` (typeck rewrites it to this call): `this` takes a copy of `src` in its own arena.
     // A `String` is copied into that arena and a `Ref` is rehomed by `slotStore`, so the copy owns its elements.
-    fun assignFrom(src: &Vec<T>) {
+    unsafe fun assignFrom(src: &Vec<T>) {
         // Release what `this` holds first, so a shorter source leaves no live `Ref` in the old tail.
         this.clear()
         var cap = 0

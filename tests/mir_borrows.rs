@@ -175,3 +175,9 @@ fn writing_a_vec_under_a_live_element_view_is_rejected() {
 fn string_vec_main(body: &str) -> Vec<String> {
     diagnostics(&format!("fun main() {{\n    var v = Vec::<String>()\n    v.push(\"a\")\n{body}}}\n")).expect("builds")
 }
+
+#[test]
+fn a_user_class_named_vec_is_not_the_prelude_vec() {
+    let found = diagnostics("class Vec {\n    n: i32\n    fun push(x: i32) {\n        this.n = x\n    }\n}\nfun main() {\n    var v = Vec(1)\n    val e = &v\n    v.push(2)\n    val x = e.n\n}\n").expect("builds");
+    assert!(!found.iter().any(|m| m.contains("cannot call `push`")), "{found:?}");
+}

@@ -77,7 +77,8 @@ pub(super) fn check_method_call_on(
     let method = if method == "pop" && env.defs.vec_class() == Some(class) && env.tcx.vec_elem(checked.ty).is_some_and(|e| env.tcx.is_managed_ref(e)) { "popRef" } else { method };
     let class_name = env.tcx.class_name(class).to_string();
     let method_def = env.defs.lookup_method(class, method);
-    if !env.in_prelude && method_def.is_some_and(|def| env.class(class).is_some_and(|c| c.unsafe_methods.contains(&def))) {
+    // Only a call the user wrote: `assignFrom` comes from `outer = promote inner` (no source node), `popRef` from a `pop` rewrite.
+    if !env.in_prelude && id != AstId::DUMMY && written == method && method_def.is_some_and(|def| env.class(class).is_some_and(|c| c.unsafe_methods.contains(&def))) {
         env.error(format!("`{class_name}.{method}` is an `unsafe` method private to the prelude"), Some(span));
         return poisoned(args, span, return_ty, env);
     }
@@ -109,12 +110,6 @@ pub(super) fn check_method_call_on(
         return poisoned(args, span, return_ty, env);
     };
     let is_vec = env.defs.vec_class() == Some(class);
-    // The helpers the prelude and the typeck rewrites use are not part of the `Vec` API; only a call the user wrote is rejected
-    // (`assignFrom` comes from `outer = promote inner` with no source node, `popRef` from a `pop` on a `Ref` element).
-    if is_vec && !env.in_prelude && id != AstId::DUMMY && matches!(written, "reserveExact" | "reserveAtLeast" | "assignFrom" | "popRef") {
-        env.error(format!("`Vec.{written}` is private to the prelude"), Some(span));
-        return poisoned(args, span, return_ty, env);
-    }
     if is_vec && matches!(method, "push" | "pop" | "popRef" | "set" | "clear") {
         super::vec::reject_immutable(receiver, env, span);
     }

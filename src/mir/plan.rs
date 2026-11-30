@@ -122,8 +122,8 @@ fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut Hash
             pass.escape_args(args);
         }
         // `Vec.push` / `.set` store their value arguments in a vector that outlives the call.
-        if let Some(Terminator { kind: TermKind::Call { callee, args, .. }, .. }) = &block.term {
-            if matches!(super::borrows::vec_method(callee), Some("push" | "set")) {
+        if let Some(Terminator { kind: TermKind::Call { args, vec_method, .. }, .. }) = &block.term {
+            if matches!(vec_method.as_deref(), Some("push" | "set")) {
                 pass.vec_store(args);
             }
         }

@@ -293,6 +293,8 @@ pub enum TermKind {
         target: Option<BlockId>,
         /// Indexes of `args` the result borrows from (#202 forward compatibility).
         ret_borrows: Vec<u32>,
+        /// The method of the prelude `Vec` this call is (`push`), `None` for every other callee, a user class `Vec` included.
+        vec_method: Option<String>,
     },
     /// A call through a closure value (RFC 0007); `hidden` as for `Call`.
     CallClosure {

@@ -206,7 +206,7 @@ impl<'a> FnBuilder<'a> {
             HirExprKind::Unary { expr, .. } => &**expr,
             _ => r,
         }) {
-            Some(HirExpr { kind: HirExprKind::Ident { name: recv, .. }, .. }) if crate::mir::borrows::vec_method(name).is_some() => Some(ArenaRef::Home(self.lookup(recv, span)?)),
+            Some(HirExpr { kind: HirExprKind::Ident { name: recv, .. }, .. }) if self.prelude_vec_method(name, args).is_some() => Some(ArenaRef::Home(self.lookup(recv, span)?)),
             _ => None,
         };
         let ops = match vec_home {
@@ -231,7 +231,7 @@ impl<'a> FnBuilder<'a> {
             let dest = self.temp(e.ty);
             let target = self.new_block();
             self.terminate(
-                TermKind::Call { callee: name.clone(), args: ops, hidden, dest: Place::local(dest), target: Some(target), ret_borrows: Vec::new() },
+                TermKind::Call { callee: name.clone(), args: ops, hidden, dest: Place::local(dest), target: Some(target), ret_borrows: Vec::new(), vec_method: self.prelude_vec_method(name, args) },
                 span,
                 Some(e.id),
             );

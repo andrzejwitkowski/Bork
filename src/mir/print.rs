@@ -181,7 +181,7 @@ fn term(k: &TermKind) -> String {
                 .collect();
             format!("match {} {{{arms}\n    }}", place(scrutinee))
         }
-        TermKind::Call { callee, args, hidden, dest, target, ret_borrows } => {
+        TermKind::Call { callee, args, hidden, dest, target, ret_borrows, .. } => {
             let h: String = hidden.iter().map(|a| format!(" +{}", arena(a))).collect();
             let t = target.map(|b| format!(" -> bb{}", b.0)).unwrap_or_default();
             let rb = if ret_borrows.is_empty() { String::new() } else { format!(" borrows={ret_borrows:?}") };
