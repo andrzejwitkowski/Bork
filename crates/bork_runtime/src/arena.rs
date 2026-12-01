@@ -58,6 +58,8 @@ struct Arena {
     spare: Vec<Box<Page>>,
     free_lists: [*mut u8; CLASSES],
     large: Vec<(*mut u8, Layout)>,
+    // Sum of the sizes in `large`, so the held-memory peak is constant time to update.
+    large_bytes: usize,
     // Upper bound on the free tail of any page but the newest: lets a miss skip the
     // older-page scan. Anything that grows an older tail must raise it.
     older_max_tail: usize,
@@ -172,6 +174,7 @@ impl Arena {
             spare: Vec::new(),
             free_lists: [std::ptr::null_mut(); CLASSES],
             large: Vec::new(),
+            large_bytes: 0,
             older_max_tail: 0,
             live_bytes: 0,
             allocated_total: 0,
@@ -266,8 +269,7 @@ impl Arena {
     }
 
     fn note_footprint(&mut self) {
-        let large: usize = self.large.iter().map(|(_, layout)| layout.size()).sum();
-        let held = (self.pages.len() + self.spare.len()) * PAGE_SIZE + large;
+        let held = (self.pages.len() + self.spare.len()) * PAGE_SIZE + self.large_bytes;
         self.peak_footprint = self.peak_footprint.max(held);
     }
 
@@ -282,6 +284,7 @@ impl Arena {
             std::alloc::handle_alloc_error(layout);
         }
         self.large.push((ptr, layout));
+        self.large_bytes += layout.size();
         self.note_footprint();
         ptr
     }
@@ -319,6 +322,7 @@ impl Arena {
         // over-aligned ones do not match their size class.
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (p, layout) = self.large.swap_remove(i);
+            self.large_bytes -= layout.size();
             // SAFETY: p/layout come from alloc_large.
             unsafe { std::alloc::dealloc(p, layout) };
             return;
@@ -353,7 +357,9 @@ impl Arena {
             let new_layout =
                 Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
             self.large[i] = (grown, new_layout);
+            self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
             self.live_bytes += block_size(new) - block_size(old);
+            self.allocated_total += block_size(new) - block_size(old);
             self.peak_live = self.peak_live.max(self.live_bytes);
             self.note_footprint();
             return grown;
@@ -365,6 +371,7 @@ impl Arena {
                 page.offset = new_end;
                 self.older_max_tail = PAGE_SIZE;
                 self.live_bytes += new_end - old_end;
+                self.allocated_total += new_end - old_end;
                 self.peak_live = self.peak_live.max(self.live_bytes);
                 return ptr;
             }
@@ -388,6 +395,7 @@ impl Arena {
             }
         }
         self.free_lists = [std::ptr::null_mut(); CLASSES];
+        self.large_bytes = 0;
         for (p, layout) in self.large.drain(..) {
             // SAFETY: p/layout come from alloc_large.
             unsafe { std::alloc::dealloc(p, layout) };
@@ -1182,8 +1190,20 @@ mod tests {
         assert_eq!((arena.allocated_total, arena.peak_live), (128, 128));
         assert_eq!(arena.live_bytes, 0);
         assert_eq!(arena.peak_footprint, PAGE_SIZE);
-        arena.alloc(PAGE_SIZE * 3, 8);
+        let big = arena.alloc(PAGE_SIZE * 3, 8);
         assert!(arena.peak_footprint >= PAGE_SIZE * 4, "a large block adds to the held memory");
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 3);
+        // Growth in place and by `realloc` both count the bytes they add.
+        let before = arena.allocated_total;
+        let big = arena.grow(big, PAGE_SIZE * 3, PAGE_SIZE * 5, 8);
+        assert_eq!(arena.allocated_total, before + PAGE_SIZE * 2);
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 5);
+        arena.free(big, PAGE_SIZE * 5);
+        assert_eq!(arena.large_bytes, 0);
+        let small = arena.alloc(64, 8);
+        let before = arena.allocated_total;
+        arena.grow(small, 64, 256, 8);
+        assert_eq!(arena.allocated_total, before + 192);
     }
 
     #[test]
