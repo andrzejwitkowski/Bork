@@ -1,0 +1,20 @@
+// Index-heavy: a 1M-element vector read 50 times.
+fun main(): i32 {
+    var v = VEC::<i32>()
+    var i = 0
+    while (i < 1000000) {
+        v.push(i)
+        i = i + 1
+    }
+    var sum = 0
+    var round = 0
+    while (round < 50) {
+        i = 0
+        while (i < 1000000) {
+            sum = sum + v.get(i) - i
+            i = i + 1
+        }
+        round = round + 1
+    }
+    return sum
+}
