@@ -30,8 +30,8 @@ pub(super) fn check_construct(
         env.error(format!("`{}` is a built-in type and cannot be constructed like a class", class.name), Some(span));
         return super::method::poisoned(args, span, return_ty, env);
     }
-    if !env.in_prelude && Some(class.id) == env.defs.vec_class() {
-        env.error(format!("`{}` is a built-in type and cannot be constructed like a class; write `Vec::<T>()` or `Vec::<T>(capacity)`", class.name), Some(span));
+    if !env.in_prelude && env.defs.is_vec_def(class.id) {
+        env.error(format!("`{0}` is a built-in type and cannot be constructed like a class; write `{0}::<T>()` or `{0}::<T>(capacity)`", class.name), Some(span));
         return super::method::poisoned(args, span, return_ty, env);
     }
     if env.reject_opaque(class.id, || "construction".to_string(), span) {

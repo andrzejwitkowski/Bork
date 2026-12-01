@@ -31,7 +31,14 @@ impl<'a> FnBuilder<'a> {
             }
             // The `None` handle of a `Ref` type: all zero.
             ("refNone", []) => return Ok(Operand::Const(Const::None)),
-            ("bufEmpty", []) => (IntrinsicOp::BufEmpty, None),
+            ("bufEmpty" | "segEmpty", []) => (IntrinsicOp::BufEmpty, None),
+            ("SegBuf.cap", [_]) => (IntrinsicOp::BufCap, None),
+            ("segGrow", [buf]) => {
+                let cap = self.buf_cap(buf, e);
+                // 28 segments hold 2^30 - 4 slots: `Vec`'s limit.
+                self.abort_unless(&[(BinOp::Lt, cap, Operand::Const(Const::Int((1 << 30) - 4)))], AbortReason::BufGrow, span, e);
+                (IntrinsicOp::SegGrow, Some(self.this_arena(span)?))
+            }
             ("Buf.cap", [_]) => (IntrinsicOp::BufCap, None),
             ("bufAlloc", [_, cap]) => {
                 self.abort_unless(&[(BinOp::Ge, cap.clone(), zero)], AbortReason::NegativeCapacity, span, e);

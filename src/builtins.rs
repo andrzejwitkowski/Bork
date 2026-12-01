@@ -19,6 +19,9 @@ pub(crate) enum Builtin {
     SlotTake,
     RefNone,
     BufGrow,
+    /// `SegBuf` (#364): an empty table, and the next segment added in the arena of `this`.
+    SegEmpty,
+    SegGrow,
     Abort,
     ArenaOf,
 }
@@ -40,6 +43,8 @@ pub(crate) fn resolve(name: &str) -> Option<Builtin> {
         "slotTake" => Some(Builtin::SlotTake),
         "refNone" => Some(Builtin::RefNone),
         "bufGrow" => Some(Builtin::BufGrow),
+        "segEmpty" => Some(Builtin::SegEmpty),
+        "segGrow" => Some(Builtin::SegGrow),
         "abort" => Some(Builtin::Abort),
         "arenaOf" => Some(Builtin::ArenaOf),
         _ => None,
@@ -71,7 +76,7 @@ pub(crate) fn is_borrowed_arg(name: &str, index: usize) -> bool {
 pub(crate) fn is_buf_primitive(name: &str) -> bool {
     matches!(
         resolve(name),
-        Some(Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SlotLoad | Builtin::SlotStore | Builtin::SlotDrop | Builtin::SlotCopy | Builtin::SlotTake | Builtin::RefNone | Builtin::BufGrow | Builtin::Abort | Builtin::ArenaOf)
+        Some(Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SlotLoad | Builtin::SlotStore | Builtin::SlotDrop | Builtin::SlotCopy | Builtin::SlotTake | Builtin::RefNone | Builtin::BufGrow | Builtin::SegEmpty | Builtin::SegGrow | Builtin::Abort | Builtin::ArenaOf)
     )
 }
 
@@ -106,6 +111,8 @@ pub(crate) fn hover_doc(name: &str) -> Option<&'static str> {
         Builtin::BufGrow => {
             "`bufGrow<T>(b: &Buf<T>, newCap: i32): Buf<T>`\nA bigger copy in the arena of `this` (`b` must have been allocated in `this`'s arena); aborts unless `newCap > cap`. Consumes `b`: the old storage is freed (kept until the arena dies for `Ref` elements), so `b` must not be used afterwards. `unsafe` only."
         }
+        Builtin::SegEmpty => "`segEmpty<T>(): SegBuf<T>`\nA segment table with no segment and no memory. `unsafe` only.",
+        Builtin::SegGrow => "`segGrow<T>(b: &SegBuf<T>): SegBuf<T>`\nAdds the next segment (twice the size of the last, first 4 slots) in the arena of `this`; no slot moves. Aborts past 2^30 - 4 slots. `unsafe` only.",
         Builtin::Abort => "`abort()`\nStops the program. `unsafe` only.",
         Builtin::ArenaOf => "`arenaOf(this): Arena`\nThe arena the receiver lives in. `unsafe` only.",
     })
@@ -154,6 +161,8 @@ impl Builtin {
             Builtin::SlotTake => "slotTake",
             Builtin::RefNone => "refNone",
             Builtin::BufGrow => "bufGrow",
+            Builtin::SegEmpty => "segEmpty",
+            Builtin::SegGrow => "segGrow",
             Builtin::Abort => "abort",
             Builtin::ArenaOf => "arenaOf",
         }
@@ -168,7 +177,7 @@ impl Builtin {
             // Typeck checks the counters itself: the argument is any `Ref<T>`.
             Builtin::StrongCount | Builtin::WeakCount => (name, Vec::new(), tcx.i32()),
             // Typeck checks the buffer primitives itself: they are generic over the slot type.
-            Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SlotLoad | Builtin::SlotStore | Builtin::SlotDrop | Builtin::SlotCopy | Builtin::SlotTake | Builtin::RefNone | Builtin::BufGrow | Builtin::Abort | Builtin::ArenaOf => {
+            Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SlotLoad | Builtin::SlotStore | Builtin::SlotDrop | Builtin::SlotCopy | Builtin::SlotTake | Builtin::RefNone | Builtin::BufGrow | Builtin::SegEmpty | Builtin::SegGrow | Builtin::Abort | Builtin::ArenaOf => {
                 (name, Vec::new(), tcx.unit())
             }
             Builtin::Concat => (name, vec![tcx.string(false), tcx.string(false)], tcx.string(false)),

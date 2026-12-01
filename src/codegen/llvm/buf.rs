@@ -46,34 +46,107 @@ impl<'ctx> Codegen<'ctx> {
         Ok(self.builder.build_extract_value(buf, 1, "buf.cap")?.into_int_value())
     }
 
-    /// Address of slot `index` (already bounds-checked).
-    pub(in crate::codegen::llvm) fn buf_slot(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId) -> Result<(PointerValue<'ctx>, inkwell::types::BasicTypeEnum<'ctx>), Diagnostic> {
+    /// Address of slot `index` (already bounds-checked); `seg` for a `SegBuf` handle (#364), whose slot lives in segment
+    /// `floor(log2(index / 4 + 1))`: the one address calculation every indexing view shares.
+    pub(in crate::codegen::llvm) fn buf_slot(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, seg: bool) -> Result<(PointerValue<'ctx>, inkwell::types::BasicTypeEnum<'ctx>), Diagnostic> {
         let (llvm, stride, _) = self.elem_storage(elem)?;
         let ptr = self.builder.build_extract_value(buf, 0, "buf.ptr")?.into_pointer_value();
+        if seg {
+            let (i32_ty, ptr_ty) = (self.context.i32_type(), self.context.ptr_type(AddressSpace::default()));
+            let one = i32_ty.const_int(1, false);
+            let t = self.builder.build_int_add(self.builder.build_right_shift(index, i32_ty.const_int(2, false), false, "seg.q")?, one, "seg.t")?;
+            let ctlz = inkwell::intrinsics::Intrinsic::find("llvm.ctlz").and_then(|i| i.get_declaration(&self.module, &[i32_ty.into()])).ok_or_else(|| super::not_yet_supported("llvm.ctlz", None))?;
+            let lz = self.builder.build_call(ctlz, &[t.into(), self.context.bool_type().const_zero().into()], "seg.lz")?.try_as_basic_value().basic().expect("ctlz returns a value").into_int_value();
+            let s = self.builder.build_int_sub(i32_ty.const_int(31, false), lz, "seg.k")?;
+            // First index of segment `s` is `4 * (2^s - 1)`.
+            let first = self.builder.build_left_shift(self.builder.build_int_sub(self.builder.build_left_shift(one, s, "seg.pow")?, one, "seg.pm1")?, i32_ty.const_int(2, false), "seg.first")?;
+            let offset = self.builder.build_int_sub(index, first, "seg.off")?;
+            let entry = unsafe { self.builder.build_in_bounds_gep(ptr_ty, ptr, &[self.builder.build_int_z_extend(s, self.context.i64_type(), "seg.k64")?], "seg.entry")? };
+            let base = self.builder.build_load(ptr_ty, entry, "seg.base")?.into_pointer_value();
+            let wide = self.builder.build_int_z_extend(offset, self.context.i64_type(), "seg.off64")?;
+            return Ok((self.vec_slot(base, wide, stride)?, llvm));
+        }
         let wide = self.builder.build_int_s_extend(index, self.context.i64_type(), "buf.idx")?;
         Ok((self.vec_slot(ptr, wide, stride)?, llvm))
     }
 
-    pub(in crate::codegen::llvm) fn buf_load(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
-        let (slot, llvm) = self.buf_slot(buf, index, elem)?;
+    /// Slot count of a `SegBuf` with `count` segments: `4 * (2^count - 1)`; MIR keeps `count` at most 28, so this fits an `i32`.
+    pub(in crate::codegen::llvm) fn segbuf_cap(&self, buf: StructValue<'ctx>) -> Result<IntValue<'ctx>, Diagnostic> {
+        let i32_ty = self.context.i32_type();
+        let count = self.buf_cap(buf)?;
+        let one = i32_ty.const_int(1, false);
+        let pow = self.builder.build_left_shift(one, count, "seg.pow")?;
+        Ok(self.builder.build_left_shift(self.builder.build_int_sub(pow, one, "seg.pm1")?, i32_ty.const_int(2, false), "seg.cap")?)
+    }
+
+    /// A `SegBuf` with `count` fresh segments in `arena` (a cross-arena copy keeps the source's shape, #364).
+    pub(in crate::codegen::llvm) fn segbuf_alloc_like(&self, llvm_fn: FunctionValue<'ctx>, arena: PointerValue<'ctx>, count: IntValue<'ctx>, elem: TyId) -> Result<StructValue<'ctx>, Diagnostic> {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let table = self.arena_alloc(arena, self.word(30 * 8), 8)?;
+        if self.debug.is_some() {
+            self.debug_allocation(table, "", &format!("SegTable<{}>", self.tcx.display(elem)), false)?;
+        }
+        let wide = self.builder.build_int_z_extend(count, self.context.i64_type(), "seg.count64")?;
+        self.counted_loop(llvm_fn, wide, |k| {
+            let k32 = self.builder.build_int_truncate(k, self.context.i32_type(), "seg.k32")?;
+            let size = self.builder.build_left_shift(self.context.i32_type().const_int(4, false), k32, "seg.size")?;
+            let segment = self.buf_alloc(arena, elem, size)?;
+            let base = self.builder.build_extract_value(segment, 0, "seg.base")?;
+            let entry = unsafe { self.builder.build_in_bounds_gep(ptr_ty, table, &[k], "seg.entry")? };
+            self.builder.build_store(entry, base)?;
+            Ok(())
+        })?;
+        self.buf_value(table, count)
+    }
+
+    /// `buf` plus one more segment of `4 << count` slots in `arena` (#364); no existing slot moves. The 30-entry table is
+    /// allocated with the first segment. MIR aborted if `count` is already 28 (`2^30 - 4` slots, like `Vec`'s limit).
+    pub(in crate::codegen::llvm) fn segbuf_grow(&self, arena: PointerValue<'ctx>, buf: StructValue<'ctx>, elem: TyId) -> Result<StructValue<'ctx>, Diagnostic> {
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let old = self.builder.build_extract_value(buf, 0, "seg.table")?.into_pointer_value();
+        let count = self.buf_cap(buf)?;
+        let function = self.builder.get_insert_block().and_then(|b| b.get_parent()).ok_or_else(|| super::not_yet_supported("segGrow outside a function", None))?;
+        let (from, fresh, join) = (self.builder.get_insert_block().expect("positioned"), self.context.append_basic_block(function, "seg.table.new"), self.context.append_basic_block(function, "seg.table.join"));
+        let is_null = self.builder.build_is_null(old, "seg.table.null")?;
+        self.builder.build_conditional_branch(is_null, fresh, join)?;
+        self.position_at_end(fresh);
+        let created = self.arena_alloc(arena, self.word(30 * 8), 8)?;
+        if self.debug.is_some() {
+            self.debug_allocation(created, "", &format!("SegTable<{}>", self.tcx.display(elem)), false)?;
+        }
+        self.builder.build_unconditional_branch(join)?;
+        self.position_at_end(join);
+        let table = self.builder.build_phi(ptr_ty, "seg.table.ptr")?;
+        table.add_incoming(&[(&old, from), (&created, fresh)]);
+        let table = table.as_basic_value().into_pointer_value();
+        let size = self.builder.build_left_shift(self.context.i32_type().const_int(4, false), count, "seg.size")?;
+        let segment = self.buf_alloc(arena, elem, size)?;
+        let base = self.builder.build_extract_value(segment, 0, "seg.base")?;
+        let entry = unsafe { self.builder.build_in_bounds_gep(ptr_ty, table, &[self.builder.build_int_z_extend(count, self.context.i64_type(), "seg.k64")?], "seg.entry")? };
+        self.builder.build_store(entry, base)?;
+        self.buf_value(table, self.builder.build_int_add(count, self.context.i32_type().const_int(1, false), "seg.count")?)
+    }
+
+    pub(in crate::codegen::llvm) fn buf_load(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, seg: bool) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+        let (slot, llvm) = self.buf_slot(buf, index, elem, seg)?;
         Ok(self.builder.build_load(llvm, slot, "buf.load")?)
     }
 
-    pub(in crate::codegen::llvm) fn buf_store(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, value: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
-        let (slot, _) = self.buf_slot(buf, index, elem)?;
+    pub(in crate::codegen::llvm) fn buf_store(&self, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, seg: bool, value: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
+        let (slot, _) = self.buf_slot(buf, index, elem, seg)?;
         self.builder.build_store(slot, value)?;
         Ok(())
     }
 
     /// `buf_store` for an element that lives in `arena`: a `Ref` goes through `bork_ref_store_take` (releasing the slot's old
     /// value), a `String` is copied into `arena` first.
-    pub(in crate::codegen::llvm) fn buf_store_in(&self, f: FunctionValue<'ctx>, arena: PointerValue<'ctx>, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, value: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
+    pub(in crate::codegen::llvm) fn buf_store_in(&self, f: FunctionValue<'ctx>, arena: PointerValue<'ctx>, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, seg: bool, value: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
         if self.tcx.is_managed_ref(elem) {
-            let (slot, _) = self.buf_slot(buf, index, elem)?;
+            let (slot, _) = self.buf_slot(buf, index, elem, seg)?;
             return self.ref_store(f, slot, arena, value);
         }
         let copied = self.copy_string_into(arena, value.into_struct_value())?;
-        self.buf_store(buf, index, elem, copied.into())
+        self.buf_store(buf, index, elem, seg, copied.into())
     }
 
     /// A new buffer of `new_cap` (already known larger) in `arena` holding the old `cap` slots. Growth consumes the old

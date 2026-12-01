@@ -76,18 +76,21 @@ pub enum LangItem {
     Range,
     /// `Buf<T>` (#285): a bounds-checked buffer handle, only usable through the unsafe primitives.
     Buf,
+    /// `SegBuf<T>` (#364): a segment table `{ptr, count}`; segment `k` holds `4 << k` slots that never move.
+    SegBuf,
     /// `Arena`: the opaque arena `arenaOf(this)` returns and `bufAlloc` allocates in.
     Arena,
 }
 
 impl LangItem {
-    pub const ALL: [LangItem; 3] = [LangItem::Range, LangItem::Buf, LangItem::Arena];
+    pub const ALL: [LangItem; 4] = [LangItem::Range, LangItem::Buf, LangItem::SegBuf, LangItem::Arena];
     pub const COUNT: usize = Self::ALL.len();
 
     fn from_name(name: &str) -> Option<LangItem> {
         match name {
             "Range" => Some(LangItem::Range),
             "Buf" => Some(LangItem::Buf),
+            "SegBuf" => Some(LangItem::SegBuf),
             "Arena" => Some(LangItem::Arena),
             _ => None,
         }
@@ -105,6 +108,8 @@ pub struct DefTable {
     lang: [Option<DefId>; LangItem::COUNT],
     /// The prelude's `Vec` (#285): the one `opaque class` of that name, written in Bork.
     vec_class: Option<DefId>,
+    /// The prelude's `SegVec` (#364): same surface and field order as `Vec`, on a `SegBuf`.
+    segvec_class: Option<DefId>,
     /// The prelude's `Fn`, `FnMut`, `FnOnce`, by origin; empty when the user's own trait suppressed the chunk.
     fn_traits: [Option<DefId>; 3],
     variants: HashMap<(DefId, String), DefId>,
@@ -189,6 +194,9 @@ impl DefTable {
                 self.classes.insert(class.name.clone(), id);
                 if class.opaque && class.name == "Vec" && !class.intrinsic {
                     self.vec_class = Some(id);
+                }
+                if class.opaque && class.name == "SegVec" && !class.intrinsic {
+                    self.segvec_class = Some(id);
                 }
                 if let (true, Some(item)) = (class.intrinsic, LangItem::from_name(&class.name)) {
                     self.lang[item as usize] = Some(id);
@@ -347,6 +355,15 @@ impl DefTable {
 
     pub fn vec_class(&self) -> Option<DefId> {
         self.vec_class
+    }
+
+    pub fn segvec_class(&self) -> Option<DefId> {
+        self.segvec_class
+    }
+
+    /// `Vec` or `SegVec`: the prelude classes the compiler gives vector syntax (`v[i]`, `&v[i]`, `promote`, element rules).
+    pub fn is_vec_def(&self, def: DefId) -> bool {
+        Some(def) == self.vec_class || Some(def) == self.segvec_class
     }
 
     pub fn lang_item(&self, item: LangItem) -> Option<DefId> {
