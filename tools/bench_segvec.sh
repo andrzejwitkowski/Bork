@@ -19,6 +19,7 @@ sample() {
 
 median() { printf '%s\n' "$@" | sort -g | sed -n "$((($# + 1) / 2))p"; }
 
+raw=()
 printf '%-20s %-8s %9s %12s\n' workload type seconds peak_rss_kb
 for src in "$root"/tools/bench_segvec/*.bork.in; do
     name=$(basename "$src" .bork.in)
@@ -34,8 +35,13 @@ for src in "$root"/tools/bench_segvec/*.bork.in; do
         for type in "${order[@]}"; do
             read -r secs rss < <(sample "$work/$name.$type")
             eval "secs_$type+=(\"\$secs\")"; eval "rss_$type=\$rss"
+            raw+=("$(printf '%-20s round %d  %-6s %ss  (%s ran %s)' "$name" "$i" "$type" "$secs" "$type" "$([[ ${order[0]} == "$type" ]] && echo first || echo second)")")
         done
     done
     printf '%-20s %-8s %9s %12s\n' "$name" Vec "$(median "${secs_Vec[@]}")" "$rss_Vec"
     printf '%-20s %-8s %9s %12s\n' "$name" SegVec "$(median "${secs_SegVec[@]}")" "$rss_SegVec"
 done
+
+# Every sample with its round and whether the type ran first or second in it, so order effects can be read off.
+printf '\nraw samples:\n'
+printf '%s\n' "${raw[@]}"
