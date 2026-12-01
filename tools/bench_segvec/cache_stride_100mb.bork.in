@@ -1,0 +1,19 @@
+// ~100 MB (25M x i32), then 25M reads at a stride of 4099 slots (wrapping): almost every read is a cache and TLB miss.
+fun main(): i32 {
+    var v = VEC::<i32>()
+    var i = 0
+    while (i < 25000000) {
+        v.push(i)
+        i = i + 1
+    }
+    var sum = 0
+    var at = 0
+    var n = 0
+    while (n < 25000000) {
+        sum = sum + v.get(at) - at
+        at = at + 4099
+        if (at >= 25000000) { at = at - 25000000 }
+        n = n + 1
+    }
+    return sum
+}
