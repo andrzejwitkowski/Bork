@@ -515,7 +515,14 @@ BoundaryRoots nie muszą być prawdziwymi rootami. Mogą je utrzymywać martwe a
 
 Kolekcja (każda polityka, także `force_collect`) jest dozwolona **wyłącznie** w `CollectionSafepoint` spełniającym:
 
-> **SP.** Każda wartość, która może zostać użyta po safepoincie i daje dostęp do payloadu areny dynamicznej (uchwyty `ArenaRef`/`Ref`, bezpośrednie uchwyty obiektów klas, borrow i mutable borrow, observation guards, wskaźniki do pól i buforów kontenerów, wartości zwracane między regionami, wartości w trakcie materializacji), ma udowodnioną **ścieżkę ochrony** tej areny: external counted lease, observation pin, counted edge od innego chronionego obiektu, ukryty ownership root, relację `Arena`/`Borrow` albo inny istniejący niezmiennik lifetime.
+> **SP.** Ochrona zależy od rodzaju wartości:
+>
+> - **Bezpośredni dostęp do payloadu** (udana obserwacja, borrow i mutable borrow, bezpośrednie uchwyty obiektów klas, observation guards, wskaźniki do pól i buforów kontenerów, wartości zwracane między regionami, wartości w trakcie materializacji), jeśli może zostać użyty po safepoincie, ma udowodnioną **ścieżkę ochrony** areny: external counted lease, observation pin, counted edge od innego chronionego obiektu, ukryty ownership root albo inny istniejący niezmiennik lifetime.
+> - **Strong i Back** chronią się same: mają własny liczony lease.
+> - **Arena i Borrow** są chronione strukturalnie (ta sama arena lub przodek).
+> - **Weak** nie wymaga ochrony celu. Wystarczy bezpieczna inspekcja metadanych (`weak_count`, kontrolka żyje, §10.2). Pole `object` może być po kolekcji nieaktualne, więc wolno go użyć wyłącznie po udanej obserwacji, a ochrony wymaga ona i dostęp do payloadu, nie sam uchwyt.
+>
+> Wymaganie ochrony celu dla każdego Weak byłoby błędem: lokalny Weak po backedge pętli może wskazywać cykl bez rootu, więc SP byłby niespełnialny, a spięcie celu blokowałoby kolekcję tego cyklu.
 >
 > Dodatkowo: brak otwartego okna T1 (bitowa kopia przed zerowaniem), żadna obserwacja nie jest w stanie przejściowym O1, żaden obiekt nie jest w trakcie konstrukcji, w runtime nie trwa `drain` ani `destroy_set` (`in_destruction == false`), i nie ma aktywnego `borrow_mut` `RuntimeState`.
 
@@ -671,7 +678,7 @@ drain():
 | 1 | ∀a∈G: `phase = Draining`; **pin metadanych** (`weak_count += 1`, z `checked_add`) | kontrolki G żyją, dopóki dropy G mogą wykonywać release do nich |
 | 2 | wszystkie dropy G. Release do celu w G tylko dekrementuje. Cel spoza G, który zejdzie do 0, trafia do `external_pending` **bez przetwarzania** | brak przeplatania z kaskadą zewnętrzną |
 | 3 | ∀a∈G: `assert!(rc(a) == 0)`. W trybie ledger: brak lease z ownerem ∈ G | weryfikacja |
-| 4 | ∀a∈G: `recycle_payload`, `phase = Dead`. Kolejność dowolna, bo G ∩ D_sc = ∅ (S1) | payload po wszystkich dropach (D1) |
+| 4 | ∀a∈G: `recycle_payload`, `phase = Dead`. Kolejność dowolna, bo G ∩ D_sc = ∅ (S1). Kontrolka zostaje, dopóki `weak_count > 0`, więc Weak na zebraną arenę obserwuje `None` bez dostępu do zwolnionej pamięci | payload po wszystkich dropach (D1) |
 | 5 | zdjęcie pinów z fazy 1 (może zwolnić kontrolki), potem `drain(external_pending)` (§10.1), `in_destruction = false` | — |
 
 Pin metadanych z fazy 1 to mechanizm implementacyjny. **Nie** jest semantyczną referencją Weak: nie jest obserwowalny przez program (`weakCount` nie jest wywoływany w trakcie destrukcji, bo drop glue nie zawiera kodu użytkownika), jest zawsze rozliczony i jest ewidencjonowany w ledgerze jako osobna klasa.
@@ -679,7 +686,7 @@ Pin metadanych z fazy 1 to mechanizm implementacyjny. **Nie** jest semantyczną 
 **Niezmienniki D1–D4:**
 
 - D1: payload jest odzyskiwany dopiero po wszystkich dropach jego areny;
-- D2: kontrolka żyje, dopóki możliwy jest release do niej;
+- D2: kontrolka żyje, dopóki możliwy jest release do niej oraz dopóki istnieje Weak; payload i metadane są zwalniane w różnych momentach;
 - D3: brak kolekcji i brak `destroy_set` przy `in_destruction`;
 - D4: drop glue nie zawiera `CollectionSafepoint`.
 
@@ -708,7 +715,7 @@ Liczniki: `ordered_leases`, `adaptive_backward_leases`, `hidden_backward_leases`
 - **B — testy różnicowe runtime:** ta sama sekwencja operacji przez T (referencyjny), R-pure i R-hybrid. Po `force_collect` zbiory żywych aren MUSZĄ być równe. Obserwacje przed kolekcją mogą legalnie się różnić (§3.5). Tryb `BORK_ADAPTIVE_GC_EAGER=1` wykonuje kolekcję na każdym safepoincie.
 - **C — programy Bork:** parent/child, cache graphs, cykle, duże grupy, kontenery (`Vec`/`Buf`/`SegVec` z `Ref`), enumy, closure, generyki, Weak upgrade, cały istniejący korpus `programs/build/**` (0% `Ref`).
 
-Obowiązkowe przypadki: przykłady §3.4, cykl `A -Back→ B -Strong→ C -Strong→ A` z rootem tylko do C, łańcuch 10⁶ (worklista), upgrade w guardzie podczas kolekcji, konwersje §3.3 (w tym wygasły Weak i generyk), próba publikacji scoped (oczekiwany błąd kompilacji lub zmiana placementu), podwójny cleanup obserwacji (O1).
+Obowiązkowe przypadki: przykłady §3.4, cykl `A -Back→ B -Strong→ C -Strong→ A` z rootem tylko do C, łańcuch 10⁶ (worklista), upgrade w guardzie podczas kolekcji, Weak żywy za backedgem pętli wskazujący cykl bez rootu (kolekcja zbiera cykl, po czym `if val` daje `None`, a `IsNone` i `Eq` działają bez UAF), konwersje §3.3 (w tym wygasły Weak i generyk), próba publikacji scoped (oczekiwany błąd kompilacji lub zmiana placementu), podwójny cleanup obserwacji (O1).
 
 ---
 
@@ -836,7 +843,7 @@ Zmiana issues następuje dopiero po akceptacji RFC przez właściciela.
 | D7 | Domyślny `Ref<T>` jest adaptacyjny; dzisiejszy `Ref` zmienia nazwę na `ArenaRef<T>` (jawny, nieadaptacyjny uchwyt). Pierwszy jawny wybór „siły” referencji przez użytkownika, w kontraście z `docs/references.md` („bez Weak<T>”) | tak (decyzja językowa, patrz D10) |
 | D8 | M2 i M8 jako niezależne projekty runtime przed Ref. Gate Type System Project #8 tylko dla M3+ | tak |
 | D9 | Język RFC: repozytorium ma RFC po angielsku. Ten szkic jest po polsku | do decyzji (tłumaczenie przed commitem) |
-| D10 | Zmiana nazw (#400): dzisiejszy `Ref<T>` → `ArenaRef<T>`, `AdapRef<T>` → `Ref<T>`. Rename `ArenaRef` ląduje przed M3 (#386), bez aliasu `Ref`. Korpus jest wtedy w 100% `ArenaRef`, więc bramka §7.2 pozostaje wyłączona. Nazwy runtime (`RefHandle`, `RefKind`) bez zmian | zdecydowane przez właściciela |
+| D10 | Zmiana nazw (#400): dzisiejszy `Ref<T>` → `ArenaRef<T>`, `AdapRef<T>` → `Ref<T>`. Rename `ArenaRef` ląduje przed M3 (#386), bez aliasu `Ref`. Korpus jest wtedy w 100% `ArenaRef`; czy bramka §7.2 pozostaje wyłączona, zależy od wyniku audytu D3 (§7.3), bo `root_strong_if_dynamic` może utworzyć Backward lease bez `Ref`. Nazwy runtime (`RefHandle`, `RefKind`) bez zmian | zdecydowane przez właściciela |
 
 ## 17. Elementy wymagające audytu przed statusem *Accepted*
 
