@@ -1830,7 +1830,7 @@ fn countFirst<closure#0(i32)->i32,i32> (parent=true, sink=false) {
   bb2:
     _6 = copy _5  // label "m": Map<VecIter<i32>, closure#0(i32)->i32> decl
     _7 = borrow _6
-    _8 = call Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _7) +current +current -> bb3
+    _8 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _7) +current +current -> bb3
   bb3:
     match _8 {
       Option#0(_) -> bb5
@@ -1920,7 +1920,7 @@ fn map<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
     return
 }
 
-fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
+fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Map<VecIter<i32>, closure#0(i32)->i32> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -2292,7 +2292,7 @@ fn firstOf<closure#0(i32)->i32,i32> (parent=true, sink=true) {
   bb2:
     _6 = copy _5  // label "m": Map<VecIter<i32>, closure#0(i32)->i32> decl
     _7 = borrow _6
-    _8 = call Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _7) +current +result_sink -> bb3
+    _8 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _7) +current +result_sink -> bb3
   bb3:
     _9 = copy_into _8 in result_sink
     _0 = copy _9
@@ -2367,7 +2367,7 @@ fn map<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
     return
 }
 
-fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
+fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Map<VecIter<i32>, closure#0(i32)->i32> [Arg] this
   let _2: unit [Hidden(DebugScope)]

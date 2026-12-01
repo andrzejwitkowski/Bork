@@ -1,0 +1,22 @@
+// exit: 0
+// stdout: 6\n12\n
+// WHAT THIS TESTS
+// `v.intoIter()` (a `this: Self` method of the prelude's `IntoIter` trait, #373) consumes the Vec and starts the
+// same chain as `iter(move v)`.
+fun main(): i32 {
+    var v = Vec::<i32>()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    var total = 0
+    for (x in v.intoIter()) {
+        total = total + x
+    }
+    println(total)
+    var w = Vec::<i32>()
+    w.push(1)
+    w.push(2)
+    w.push(3)
+    println(fold(map(w.intoIter(), { x -> x * 2 }), 0, { a, x -> a + x }))
+    return 0
+}

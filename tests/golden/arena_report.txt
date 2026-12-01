@@ -2665,19 +2665,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -2823,19 +2825,171 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
+        │   └── IfThen
+        │       └── x [Shared ← MatchArm]
+        └── MatchArm
+== programs/build/iter/vec_into_iter.bork
+Arenas
+├── fun main
+│   ├── v [Local]
+│   ├── total [Local]
+│   ├── w [Moved ← fun main]
+│   ├── Block
+│   │   ├── ?it [Local]
+│   │   ├── v [Moved ← fun main]
+│   │   └── WhileLoop
+│   │       ├── ?it [Borrow ← Block]
+│   │       ├── MatchArm
+│   │       │   ├── x [Local]
+│   │       │   └── total [Copy]
+│   │       └── MatchArm
+│   ├── Closure
+│   │   └── x [Local]
+│   └── Closure
+│       ├── a [Local]
+│       └── x [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun iter
+│   └── v [Moved ← fun iter]
+├── fun map
+│   ├── it [Moved ← fun map]
+│   └── f [Moved ← fun map]
+├── fun filter
+│   ├── it [Moved ← fun filter]
+│   └── p [Moved ← fun filter]
+├── fun fold
+│   ├── it [Local]
+│   ├── init [Local]
+│   ├── f [Local]
+│   ├── acc [Local]
+│   └── Block
+│       ├── ?it [Local]
+│       ├── it [Moved ← fun fold]
+│       └── WhileLoop
+│           ├── ?it [Borrow ← Block]
+│           ├── MatchArm
+│           │   ├── x [Local]
+│           │   ├── f [Shared ← fun fold]
+│           │   └── acc [Copy]
+│           └── MatchArm
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+├── fun Vec.clear
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.clear]
+│           └── i [Copy]
+├── fun Iterator@0.next
+│   ├── this [Borrow ← call site]
+│   ├── x [Local]
+│   └── IfThen
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
+│   ├── this [Borrow ← call site]
+│   ├── MatchArm
+│   │   ├── x [Local]
+│   │   └── this [Shared ← fun Iterator@2.next]
+│   └── MatchArm
+└── fun Iterator@3.next
+    ├── this [Borrow ← call site]
+    └── WhileLoop
+        ├── this [Borrow ← fun Iterator@3.next]
+        ├── MatchArm
+        │   ├── x [Local]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -2978,19 +3132,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -3115,19 +3271,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -7905,19 +8063,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -8046,19 +8206,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -15885,6 +16047,142 @@ Arenas
 ├── fun ret_u8
 └── fun main
     └── x [Local]
+== programs/check_fail/iter/vec_into_iter_use_after_move.bork
+Ownership Error [126..127] use of `v` after move from fun main
+Arenas
+├── fun main
+│   ├── v [Moved ← fun main]
+│   └── it [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun iter
+│   └── v [Moved ← fun iter]
+├── fun map
+│   ├── it [Moved ← fun map]
+│   └── f [Moved ← fun map]
+├── fun filter
+│   ├── it [Moved ← fun filter]
+│   └── p [Moved ← fun filter]
+├── fun fold
+│   ├── it [Local]
+│   ├── init [Local]
+│   ├── f [Local]
+│   ├── acc [Local]
+│   └── Block
+│       ├── ?it [Local]
+│       ├── it [Moved ← fun fold]
+│       └── WhileLoop
+│           ├── ?it [Borrow ← Block]
+│           ├── MatchArm
+│           │   ├── x [Local]
+│           │   ├── f [Shared ← fun fold]
+│           │   └── acc [Copy]
+│           └── MatchArm
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+├── fun Vec.clear
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.clear]
+│           └── i [Copy]
+├── fun Iterator@0.next
+│   ├── this [Borrow ← call site]
+│   ├── x [Local]
+│   └── IfThen
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
+│   ├── this [Borrow ← call site]
+│   ├── MatchArm
+│   │   ├── x [Local]
+│   │   └── this [Shared ← fun Iterator@2.next]
+│   └── MatchArm
+└── fun Iterator@3.next
+    ├── this [Borrow ← call site]
+    └── WhileLoop
+        ├── this [Borrow ← fun Iterator@3.next]
+        ├── MatchArm
+        │   ├── x [Local]
+        │   ├── this [Shared ← fun Iterator@3.next]
+        │   └── IfThen
+        │       └── x [Shared ← MatchArm]
+        └── MatchArm
 == programs/check_fail/iter/vec_used_after_iter.bork
 Ownership Error [196..197] use of `v` after move from fun main
 Arenas
@@ -16003,19 +16301,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm
@@ -16139,19 +16439,21 @@ Arenas
 │   ├── this [Borrow ← call site]
 │   ├── x [Local]
 │   └── IfThen
-├── fun Iterator@1.next
+├── fun IntoIter@1.intoIter
+│   └── this [Moved ← fun IntoIter@1.intoIter]
+├── fun Iterator@2.next
 │   ├── this [Borrow ← call site]
 │   ├── MatchArm
 │   │   ├── x [Local]
-│   │   └── this [Shared ← fun Iterator@1.next]
+│   │   └── this [Shared ← fun Iterator@2.next]
 │   └── MatchArm
-└── fun Iterator@2.next
+└── fun Iterator@3.next
     ├── this [Borrow ← call site]
     └── WhileLoop
-        ├── this [Borrow ← fun Iterator@2.next]
+        ├── this [Borrow ← fun Iterator@3.next]
         ├── MatchArm
         │   ├── x [Local]
-        │   ├── this [Shared ← fun Iterator@2.next]
+        │   ├── this [Shared ← fun Iterator@3.next]
         │   └── IfThen
         │       └── x [Shared ← MatchArm]
         └── MatchArm

@@ -432,8 +432,9 @@ programs/build/iter/filter_many_rejected.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/iter/filter_many_rejected.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/iter/filter_many_rejected.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/iter/filter_many_rejected.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/iter/filter_many_rejected.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/iter/filter_many_rejected.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/iter/filter_many_rejected.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/iter/filter_many_rejected.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/iter/filter_many_rejected.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/iter/vec_chain.bork::main() -> i32
 programs/build/iter/vec_chain.bork::vecNew() -> Vec<T0>
 programs/build/iter/vec_chain.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -453,8 +454,31 @@ programs/build/iter/vec_chain.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/iter/vec_chain.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/iter/vec_chain.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/iter/vec_chain.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/iter/vec_chain.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/iter/vec_chain.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/iter/vec_chain.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/iter/vec_chain.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/iter/vec_chain.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/iter/vec_into_iter.bork::main() -> i32
+programs/build/iter/vec_into_iter.bork::vecNew() -> Vec<T0>
+programs/build/iter/vec_into_iter.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/iter/vec_into_iter.bork::iter(v: Vec<T0>) -> VecIter<T0>
+programs/build/iter/vec_into_iter.bork::map(it: T0, f: T1) -> Map<T0, T1>
+programs/build/iter/vec_into_iter.bork::filter(it: T0, p: T1) -> Filter<T0, T1>
+programs/build/iter/vec_into_iter.bork::fold(it: T0, init: i32, f: T1) -> i32
+programs/build/iter/vec_into_iter.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/iter/vec_into_iter.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/iter/vec_into_iter.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/iter/vec_into_iter.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/iter/vec_into_iter.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/iter/vec_into_iter.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/iter/vec_into_iter.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/iter/vec_into_iter.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/iter/vec_into_iter.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/iter/vec_into_iter.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/iter/vec_into_iter.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/iter/vec_into_iter.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
+programs/build/iter/vec_into_iter.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/iter/vec_into_iter.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/iter/vec_into_iter.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/iter/vec_ref_elems.bork::main() -> i32
 programs/build/iter/vec_ref_elems.bork::vecNew() -> Vec<T0>
 programs/build/iter/vec_ref_elems.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -474,8 +498,9 @@ programs/build/iter/vec_ref_elems.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/iter/vec_ref_elems.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/iter/vec_ref_elems.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/iter/vec_ref_elems.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/iter/vec_ref_elems.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/iter/vec_ref_elems.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/iter/vec_ref_elems.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/iter/vec_ref_elems.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/iter/vec_ref_elems.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/iter/vec_string_elems.bork::main() -> i32
 programs/build/iter/vec_string_elems.bork::vecNew() -> Vec<T0>
 programs/build/iter/vec_string_elems.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -495,8 +520,9 @@ programs/build/iter/vec_string_elems.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/iter/vec_string_elems.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/iter/vec_string_elems.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/iter/vec_string_elems.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/iter/vec_string_elems.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/iter/vec_string_elems.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/iter/vec_string_elems.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/iter/vec_string_elems.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/iter/vec_string_elems.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/loops/call_in_loop_alias_returned.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
 programs/build/loops/call_in_loop_alias_returned.bork::isNone(o: Option<Ref<Node>>) -> bool
 programs/build/loops/call_in_loop_alias_returned.bork::id(o: Option<Ref<Node>>) -> Option<Ref<Node>>
@@ -1266,8 +1292,9 @@ programs/build/traits/iterator_adapter_generic_helper.bork::Vec.len(this: &Vec<T
 programs/build/traits/iterator_adapter_generic_helper.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/traits/iterator_adapter_generic_helper.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/traits/iterator_adapter_generic_helper.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/traits/iterator_adapter_generic_helper.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/traits/iterator_adapter_generic_helper.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/traits/iterator_adapter_generic_helper.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/traits/iterator_adapter_generic_helper.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/traits/iterator_adapter_generic_helper.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/traits/iterator_adapter_generic_return.bork::firstOf(v: Vec<i32>, f: T0) -> T1?
 programs/build/traits/iterator_adapter_generic_return.bork::main() -> i32
 programs/build/traits/iterator_adapter_generic_return.bork::vecNew() -> Vec<T0>
@@ -1288,8 +1315,9 @@ programs/build/traits/iterator_adapter_generic_return.bork::Vec.len(this: &Vec<T
 programs/build/traits/iterator_adapter_generic_return.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/traits/iterator_adapter_generic_return.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/traits/iterator_adapter_generic_return.bork::Iterator@0.next(this: &VecIter<T0>) -> T0?
-programs/build/traits/iterator_adapter_generic_return.bork::Iterator@1.next(this: &Map<T0, T1>) -> T2?
-programs/build/traits/iterator_adapter_generic_return.bork::Iterator@2.next(this: &Filter<T0, T1>) -> T0::Item?
+programs/build/traits/iterator_adapter_generic_return.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
+programs/build/traits/iterator_adapter_generic_return.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
+programs/build/traits/iterator_adapter_generic_return.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
 programs/build/traits/iterator_for.bork::main() -> i32
 programs/build/traits/iterator_for.bork::Iterator@0.next(this: &Counter) -> i32?
 programs/build/vec/assign_concat_through_borrowed_vec.bork::clobber() -> i32
