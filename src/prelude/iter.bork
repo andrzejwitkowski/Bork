@@ -17,6 +17,15 @@ impl<T> Iterator for VecIter<T> {
 fun iter<T>(v: Vec<T>): VecIter<T> {
     return VecIter(move v, 0)
 }
+// `v.intoIter()` consumes the Vec like `iter(move v)`; `v` is unusable afterwards (#373).
+trait IntoIter<T> {
+    fun intoIter(this: Self): VecIter<T>
+}
+impl<T> IntoIter<T> for Vec<T> {
+    fun intoIter(this: Self): VecIter<T> {
+        return VecIter(move this, 0)
+    }
+}
 class Map<I, F> {
     it: I
     f: F

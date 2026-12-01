@@ -37,7 +37,7 @@ const CHUNKS: [Chunk; 13] = [
     Chunk { path: "<bork-prelude>/vec.bork", names: &["Vec", "vecNew", "vecWithCapacity"], needs: &[BUF], source: include_str!("prelude/vec.bork") },
     // `F: Fn(A) -> R` bounds (RFC 0007); the solver gives closures and functions their impls.
     Chunk { path: "<bork-prelude>/fn.bork", names: &["Fn", "FnMut", "FnOnce"], needs: &[], source: include_str!("prelude/fn.bork") },
-    Chunk { path: "<bork-prelude>/iter.bork", names: &["VecIter", "iter", "Map", "map", "Filter", "filter", "fold"], needs: &[OPTION, ITERATOR, VEC, FN], source: include_str!("prelude/iter.bork") },
+    Chunk { path: "<bork-prelude>/iter.bork", names: &["VecIter", "iter", "IntoIter", "intoIter", "Map", "map", "Filter", "filter", "fold"], needs: &[OPTION, ITERATOR, VEC, FN], source: include_str!("prelude/iter.bork") },
     // `Buf<T>` and `Arena` (#285): the opaque types of the unsafe-only buffer primitives.
     Chunk { path: "<bork-prelude>/buf.bork", names: &["Buf", "Arena"], needs: &[], source: include_str!("prelude/buf.bork") },
     // Internal `Stack<T>` (#285 step 1) on `Buf<T>`.

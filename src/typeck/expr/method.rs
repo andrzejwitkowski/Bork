@@ -9,7 +9,7 @@ use crate::ty::{FnSig, Predicate, TraitRef, TyId};
 use super::super::env::{Checked, Env};
 use super::super::MemberRef;
 use super::call::{finish_call, fresh_params, subst_sig, CallSite};
-use super::synthesize;
+use super::{check_ident, synthesize};
 
 /// `receiver.method(args)`; the receiver is borrowed for the call.
 pub(super) fn check_method_call(
@@ -83,7 +83,7 @@ pub(super) fn check_method_call_on(
             }
             return check_field_call(receiver, checked.ty, method, id, site, env);
         }
-        return check_trait_method_call(checked, method, id, site, env);
+        return check_trait_method_call(receiver, checked, method, id, site, env);
     };
     // `pop` of a `Ref` element is the `Ref` itself, as for the compiler `Vec` (a `Ref` already has its own `None`).
     let written = method;
@@ -127,7 +127,11 @@ pub(super) fn check_method_call_on(
         super::vec::reject_immutable(receiver, env, span);
     }
     let receiver_expr = receiver;
-    let receiver = borrow(checked, env);
+    let receiver = if env.tcx.is_ref(sig.params[0]) {
+        borrow(checked, env)
+    } else {
+        consume(receiver_expr, checked, span, env)
+    };
     let result = finish_call(name, params, ret, Some(receiver), site, env);
     if is_vec && matches!(method, "push" | "set") {
         super::vec::check_stored_closure(receiver_expr, &result, span, env);
@@ -168,6 +172,7 @@ struct TraitCandidate {
 /// `recv.m(args)` where `m` is not an inherent method: a trait method from the receiver's bounds
 /// (type parameter) or from an impl (class or enum), compiled to a call of `Trait.m`.
 fn check_trait_method_call(
+    receiver_expr: &Expr,
     checked: Checked,
     method: &str,
     id: AstId,
@@ -191,7 +196,8 @@ fn check_trait_method_call(
     let shown: Vec<String> = params[1..].iter().map(|&p| env.show(p).to_string()).collect();
     let signature = format!("fun {name}({}): {}", shown.join(", "), env.show(ret));
     env.members.insert(id.numbered(), MemberRef::Method { class: trait_name, name: method.to_string(), signature });
-    let receiver = borrow(checked, env);
+    let receiver_move = env.traits[&trait_id].methods.iter().any(|m| m.name == method && m.receiver_move);
+    let receiver = if receiver_move { consume(receiver_expr, checked, span, env) } else { borrow(checked, env) };
     finish_call(name, params, ret, Some(receiver), site, env)
 }
 
@@ -207,9 +213,9 @@ pub(super) fn trait_method_sig(
 ) -> Option<(String, Vec<TyId>, TyId)> {
     let name = format!("{}.{method}", env.defs.get(trait_id).name);
     let tm = env.traits[&trait_id].methods.iter().find(|m| m.name == method).expect("the trait declares the method");
-    let (own_names, mut sig_params, sig_ret) = (tm.generic_names.clone(), tm.params.clone(), tm.ret);
+    let (own_names, mut sig_params, sig_ret, receiver_move) = (tm.generic_names.clone(), tm.params.clone(), tm.ret, tm.receiver_move);
     let this_ty = env.tcx.param(crate::ty::ParamIdx(0));
-    sig_params.insert(0, env.tcx.ref_to(this_ty));
+    sig_params.insert(0, super::super::traits::receiver_ty(env.tcx, this_ty, receiver_move));
     // `Self`, the trait's arguments, then the method's own parameters, as the signature was lowered.
     let mut subst_args = vec![self_ty];
     subst_args.extend(trait_args);
@@ -321,6 +327,23 @@ pub(super) fn is_place(expr: &Expr) -> bool {
             ..
         } => is_place(receiver),
         _ => false,
+    }
+}
+
+/// The receiver of a `this: Self` method: the named value is moved into the call. A borrow, a field or
+/// any other place cannot be moved out of.
+fn consume(receiver_expr: &Expr, checked: Checked, span: Span, env: &mut Env<'_>) -> Checked {
+    match receiver_expr {
+        Expr::Ident { name, id, .. } if env.reject_bare_field(name, span, *id, "cannot call a `this: Self` method on a field; fields are reached through the `this` borrow").is_some() => checked,
+        Expr::Ident { name, id, .. } if !env.tcx.is_ref(checked.ty) => check_ident(name, span, *id, UseKind::Move, env),
+        Expr::Ident { .. } => {
+            env.error("cannot call a `this: Self` method through a borrow", Some(span));
+            checked
+        }
+        _ => {
+            env.error("cannot call a `this: Self` method on a field or other place; move it into a `val` first", Some(span));
+            checked
+        }
     }
 }
 

@@ -86,7 +86,7 @@ fn main (parent=false, sink=false) {
   bb11:
     storage_live _23
     _24 = borrow _20
-    _25 = call Iterator@2.next<VecIter<String>,closure#0(String)->bool>(copy _24) +current +current -> bb14
+    _25 = call Iterator@3.next<VecIter<String>,closure#0(String)->bool>(copy _24) +current +current -> bb14
   bb12:
     _22 = region_reset r3
     goto bb10
@@ -274,7 +274,7 @@ fn filter<VecIter<String>,closure#0(String)->bool> (parent=true, sink=true) {
     return
 }
 
-fn Iterator@2.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=true) {
+fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=true) {
   let _0: String? [Return]
   let _1: &Filter<VecIter<String>, closure#0(String)->bool> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -685,7 +685,7 @@ fn main (parent=false, sink=false) {
   bb23:
     storage_live _47
     _48 = borrow _44
-    _49 = call Iterator@2.next<VecIter<i32>,closure#3(i32)->bool>(copy _48) +current +current -> bb26
+    _49 = call Iterator@3.next<VecIter<i32>,closure#3(i32)->bool>(copy _48) +current +current -> bb26
   bb24:
     _46 = region_reset r2
     goto bb22
@@ -936,7 +936,7 @@ fn fold<Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>,closu
   bb2:
     storage_live _10
     _11 = borrow _7
-    _12 = call Iterator@2.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>(copy _11) +current +current -> bb5
+    _12 = call Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
     goto bb1
@@ -992,7 +992,7 @@ fn filter<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     return
 }
 
-fn Iterator@2.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
+fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Filter<VecIter<i32>, closure#3(i32)->bool> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -1192,7 +1192,7 @@ fn Vec.reserveExact<i32> (parent=true, sink=false) {
     return
 }
 
-fn Iterator@2.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (parent=true, sink=true) {
+fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Filter<Map<VecIter<i32>, closure#0(i32)->i32>, closure#1(i32)->bool> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -1228,7 +1228,7 @@ fn Iterator@2.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
   bb2:
     storage_live _5
     _6 = borrow _1.0
-    _7 = call Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _6) +current +current -> bb5
+    _7 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
     goto bb1
@@ -1345,7 +1345,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     return
 }
 
-fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
+fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Map<VecIter<i32>, closure#0(i32)->i32> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -1551,6 +1551,591 @@ fn main$closure4 (parent=true, sink=false) {
     return
 }
 
+== iter/vec_into_iter.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Vec<i32> [Temp]
+  let _3: Vec<i32> [Var] v
+  let _4: &Vec<i32> [Temp]
+  let _5: unit [Temp]
+  let _6: &Vec<i32> [Temp]
+  let _7: unit [Temp]
+  let _8: &Vec<i32> [Temp]
+  let _9: unit [Temp]
+  let _10: i32 [Var] total
+  let _11: unit [Hidden(DebugScope)]
+  let _12: VecIter<i32> [Temp]
+  let _13: VecIter<i32> [Var] ?it
+  let _14: unit [Hidden(DebugScope)]
+  let _15: unit [Hidden(RegionArena)]
+  let _16: unit [Hidden(DebugScope)]
+  let _17: &VecIter<i32> [Temp]
+  let _18: i32? [Temp]
+  let _19: i32 [Val] x
+  let _20: unit [Hidden(DebugScope)]
+  let _21: i32 [Temp]
+  let _22: unit [Hidden(DebugScope)]
+  let _23: Vec<i32> [Temp]
+  let _24: Vec<i32> [Var] w
+  let _25: &Vec<i32> [Temp]
+  let _26: unit [Temp]
+  let _27: &Vec<i32> [Temp]
+  let _28: unit [Temp]
+  let _29: &Vec<i32> [Temp]
+  let _30: unit [Temp]
+  let _31: VecIter<i32> [Temp]
+  let _32: closure#0(i32)->i32 [Temp]
+  let _33: Map<VecIter<i32>, closure#0(i32)->i32> [Temp]
+  let _34: closure#1(i32, i32)->i32 [Temp]
+  let _35: i32 [Temp]
+  region r0 Block
+  region r1 Block in r0
+  region r2 While in r1
+  region r3 MatchArm in r2
+  region r4 MatchArm in r2
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = call vecNew<i32>() +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "v": Vec<i32> decl
+    _4 = borrow _3
+    _5 = call Vec.push<i32>(copy _4, 1) +current -> bb2
+  bb2:
+    _6 = borrow _3
+    _7 = call Vec.push<i32>(copy _6, 2) +current -> bb3
+  bb3:
+    _8 = borrow _3
+    _9 = call Vec.push<i32>(copy _8, 3) +current -> bb4
+  bb4:
+    _10 = 0  // label "total": i32 decl
+    region_enter r1
+    storage_live _11
+    _12 = call IntoIter@1.intoIter<i32>(move _3) +current +current -> bb5
+  bb5:
+    _13 = copy _12  // label "?it": VecIter<i32> decl
+    region_enter r2
+    storage_live _14
+    goto bb6
+  bb6:
+    switch true [ 1 -> bb7, else -> bb9]
+  bb7:
+    storage_live _16
+    _17 = borrow _13
+    _18 = call Iterator@0.next<i32>(copy _17) +current +current -> bb10
+  bb8:
+    _15 = region_reset r2
+    goto bb6
+  bb9:
+    storage_dead _14
+    region_exit r2
+    storage_dead _11
+    region_exit r1
+    intrinsic PrintlnInt(copy _10)
+    _23 = call vecNew<i32>() +current +current -> bb14
+  bb10:
+    match _18 {
+      Option#0(bind) _19=_18@0.0 -> bb12
+      Option#1() -> bb13
+    }
+  bb11:
+    storage_dead _16
+    goto bb8
+  bb12:
+    storage_live _20
+    _21 = add(copy _10, copy _19)
+    _10 = copy _21
+    storage_dead _20
+    goto bb11
+  bb13:
+    storage_live _22
+    storage_dead _22
+    storage_dead _16
+    goto bb9
+  bb14:
+    _24 = copy _23  // label "w": Vec<i32> decl
+    _25 = borrow _24
+    _26 = call Vec.push<i32>(copy _25, 1) +current -> bb15
+  bb15:
+    _27 = borrow _24
+    _28 = call Vec.push<i32>(copy _27, 2) +current -> bb16
+  bb16:
+    _29 = borrow _24
+    _30 = call Vec.push<i32>(copy _29, 3) +current -> bb17
+  bb17:
+    _31 = call IntoIter@1.intoIter<i32>(move _24) +current +current -> bb18
+  bb18:
+    _32 = closure main$closure0() in current
+    _33 = call map<VecIter<i32>,closure#0(i32)->i32,i32>(copy _31, copy _32) +current +current -> bb19
+  bb19:
+    _34 = closure main$closure1() in current
+    _35 = call fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32>(copy _33, 0, copy _34) +current -> bb20
+  bb20:
+    intrinsic PrintlnInt(copy _35)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn vecNew<i32> (parent=true, sink=true) {
+  let _0: Vec<i32> [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Buf<i32> [Temp]
+  let _3: Vec<i32> [Temp]
+  let _4: Vec<i32> [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = intrinsic BufEmpty()
+    _3 = alloc Object { class: "Vec<i32>" } in result_sink  // label "Vec<i32>": Vec<i32>
+    _3.0 = copy _2  // label "Vec<i32>.buf": Buf<i32> decl owner=result_sink
+    _3.1 = 0  // label "Vec<i32>.n": i32 decl owner=result_sink
+    _4 = copy_into _3 in result_sink
+    _0 = copy _4
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn Vec.push<i32> (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: &Vec<i32> [Arg] this
+  let _2: i32 [Arg] v
+  let _3: unit [Hidden(DebugScope)]
+  let _4: i32 [Var] cap
+  let _5: unit [Hidden(DebugScope)]
+  let _6: Buf<i32> [Temp]
+  let _7: i32 [Temp]
+  let _8: bool [Temp]
+  let _9: unit [Hidden(DebugScope)]
+  let _10: i32 [Temp]
+  let _11: i32 [Var] next
+  let _12: bool [Temp]
+  let _13: unit [Hidden(DebugScope)]
+  let _14: bool [Temp]
+  let _15: unit [Hidden(DebugScope)]
+  let _16: &Vec<i32> [Temp]
+  let _17: unit [Temp]
+  let _18: unit [Hidden(DebugScope)]
+  let _19: Buf<i32> [Val] b
+  let _20: i32 [Temp]
+  let _21: i32 [Temp]
+  let _22: bool [Temp]
+  let _23: bool [Temp]
+  let _24: i32 [Temp]
+  region r0 Block
+  region r1 Block in r0
+  region r2 IfThen in r0
+  region r3 IfThen in r2
+  region r4 IfThen in r2
+  region r5 Block in r0
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = 0  // label "cap": i32 decl
+    storage_live _5
+    _6 = copy _1.0
+    _7 = intrinsic BufCap(copy _6)
+    _4 = copy _7
+    storage_dead _5
+    _8 = eq(copy _1.1, copy _4)
+    switch copy _8 [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _9
+    _10 = mul(copy _4, 2)
+    _11 = copy _10  // label "next": i32 decl
+    _12 = eq(copy _11, 0)
+    switch copy _12 [ 1 -> bb3, else -> bb4]
+  bb2:
+    storage_live _18
+    _19 = copy _1.0  // label "b": Buf<i32> decl
+    _20 = copy _1.1
+    _21 = intrinsic BufCap(reborrow _19)
+    _22 = ge(copy _20, 0)
+    switch copy _22 [ 1 -> bb9, else -> bb8]
+  bb3:
+    storage_live _13
+    _11 = 4
+    storage_dead _13
+    goto bb4
+  bb4:
+    _14 = gt(copy _4, 1073741823)
+    switch copy _14 [ 1 -> bb5, else -> bb6]
+  bb5:
+    storage_live _15
+    _11 = 2147483647
+    storage_dead _15
+    goto bb6
+  bb6:
+    _16 = borrow _1
+    _17 = call Vec.reserveExact<i32>(copy _16, copy _11) +current -> bb7
+  bb7:
+    storage_dead _9
+    goto bb2
+  bb8:
+    abort Bounds
+  bb9:
+    _23 = lt(copy _20, copy _21)
+    switch copy _23 [ 1 -> bb10, else -> bb8]
+  bb10:
+    intrinsic SlotStore(reborrow _19, copy _20, copy _2)
+    storage_dead _18
+    _24 = add(copy _1.1, 1)
+    _1.1 = copy _24  // label "Vec<i32>.n": i32 decl owner=object_arena(_1)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn IntoIter@1.intoIter<i32> (parent=true, sink=true) {
+  let _0: VecIter<i32> [Return]
+  let _1: Vec<i32> [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  let _3: VecIter<i32> [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc Object { class: "VecIter<i32>" } in result_sink  // label "VecIter<i32>": VecIter<i32>
+    _3.0 = move _1  // label "VecIter<i32>.v": Vec<i32> decl owner=result_sink
+    _3.1 = 0  // label "VecIter<i32>.i": i32 decl owner=result_sink
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn Iterator@0.next<i32> (parent=true, sink=true) {
+  let _0: i32? [Return]
+  let _1: &VecIter<i32> [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  let _3: &Vec<i32> [Temp]
+  let _4: i32 [Temp]
+  let _5: bool [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: i32? [Temp]
+  let _8: i32? [Temp]
+  let _9: &Vec<i32> [Temp]
+  let _10: i32 [Temp]
+  let _11: i32 [Val] x
+  let _12: i32 [Temp]
+  let _13: i32? [Temp]
+  let _14: i32? [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = borrow _1.0
+    _4 = call Vec.len<i32>(copy _3) +current -> bb1
+  bb1:
+    _5 = ge(copy _1.1, copy _4)
+    switch copy _5 [ 1 -> bb2, else -> bb3]
+  bb2:
+    region_enter r1
+    storage_live _6
+    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _8 = copy_into _7 in result_sink
+    _0 = copy _8
+    storage_dead _6
+    storage_dead _2
+    region_exit r1
+    region_exit r0
+    return
+  bb3:
+    _9 = borrow _1.0
+    _10 = call Vec.get<i32>(copy _9, copy _1.1) +current -> bb4
+  bb4:
+    _11 = copy _10  // label "x": i32 decl
+    _12 = add(copy _1.1, 1)
+    _1.1 = copy _12  // label "VecIter<i32>.i": i32 decl owner=object_arena(_1)
+    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
+    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _14 = copy_into _13 in result_sink
+    _0 = copy _14
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn map<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
+  let _0: Map<VecIter<i32>, closure#0(i32)->i32> [Return]
+  let _1: VecIter<i32> [Arg] it
+  let _2: closure#0(i32)->i32 [Arg] f
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Map<VecIter<i32>, closure#0(i32)->i32> [Temp]
+  let _5: closure#0(i32)->i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = alloc Object { class: "Map<VecIter<i32>,closure#0(i32)->i32>" } in result_sink  // label "Map<VecIter<i32>,closure#0(i32)->i32>": Map<VecIter<i32>, closure#0(i32)->i32>
+    _4.0 = move _1  // label "Map<VecIter<i32>,closure#0(i32)->i32>.it": VecIter<i32> decl owner=result_sink
+    _5 = copy_into _2 in result_sink
+    _4.1 = copy _5  // label "Map<VecIter<i32>,closure#0(i32)->i32>.f": closure#0(i32)->i32 decl owner=result_sink
+    _0 = copy _4
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32> (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Map<VecIter<i32>, closure#0(i32)->i32> [Arg] it
+  let _2: i32 [Arg] init
+  let _3: closure#1(i32, i32)->i32 [Arg] f
+  let _4: unit [Hidden(DebugScope)]
+  let _5: i32 [Var] acc
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Map<VecIter<i32>, closure#0(i32)->i32> [Var] ?it
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(RegionArena)]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: &Map<VecIter<i32>, closure#0(i32)->i32> [Temp]
+  let _12: i32? [Temp]
+  let _13: i32 [Val] x
+  let _14: unit [Hidden(DebugScope)]
+  let _15: i32 [Temp]
+  let _16: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 Block in r0
+  region r2 While in r1
+  region r3 MatchArm in r2
+  region r4 MatchArm in r2
+  bb0:
+    storage_live _4
+    region_enter r0
+    _5 = copy _2  // label "acc": i32 decl
+    region_enter r1
+    storage_live _6
+    _7 = move _1  // label "?it": Map<VecIter<i32>, closure#0(i32)->i32> decl
+    region_enter r2
+    storage_live _8
+    goto bb1
+  bb1:
+    switch true [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _10
+    _11 = borrow _7
+    _12 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _11) +current +current -> bb5
+  bb3:
+    _9 = region_reset r2
+    goto bb1
+  bb4:
+    storage_dead _8
+    region_exit r2
+    storage_dead _6
+    region_exit r1
+    _0 = copy _5
+    storage_dead _4
+    region_exit r0
+    return
+  bb5:
+    match _12 {
+      Option#0(bind) _13=_12@0.0 -> bb7
+      Option#1() -> bb8
+    }
+  bb6:
+    storage_dead _10
+    goto bb3
+  bb7:
+    storage_live _14
+    _15 = call_closure copy _3(copy _5, copy _13) +current -> bb9
+  bb8:
+    storage_live _16
+    storage_dead _16
+    storage_dead _10
+    goto bb4
+  bb9:
+    _5 = copy _15
+    storage_dead _14
+    goto bb6
+}
+
+fn Vec.reserveExact<i32> (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: &Vec<i32> [Arg] this
+  let _2: i32 [Arg] cap
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Buf<i32> [Val] old
+  let _5: i32 [Temp]
+  let _6: bool [Temp]
+  let _7: Buf<i32> [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = copy _1.0  // label "old": Buf<i32> decl
+    _5 = intrinsic BufCap(reborrow _4)
+    _6 = gt(copy _2, copy _5)
+    switch copy _6 [ 1 -> bb2, else -> bb1]
+  bb1:
+    abort BufGrow
+  bb2:
+    _7 = intrinsic BufGrow(reborrow _4, copy _2) in object_arena(_1)
+    _1.0 = copy _7  // label "Vec<i32>.buf": Buf<i32> decl owner=object_arena(_1)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn Vec.len<i32> (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: &Vec<i32> [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _0 = copy _1.1
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn Vec.get<i32> (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: &Vec<i32> [Arg] this
+  let _2: i32 [Arg] i
+  let _3: unit [Hidden(DebugScope)]
+  let _4: bool [Temp]
+  let _5: bool [Temp]
+  let _6: bool [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: Buf<i32> [Val] b
+  let _9: i32 [Temp]
+  let _10: bool [Temp]
+  let _11: bool [Temp]
+  let _12: i32 [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _3
+    region_enter r0
+    _5 = lt(copy _2, 0)
+    switch copy _5 [ 0 -> bb1, else -> bb2]
+  bb1:
+    _6 = ge(copy _2, copy _1.1)
+    _4 = copy _6
+    goto bb3
+  bb2:
+    _4 = true
+    goto bb3
+  bb3:
+    switch copy _4 [ 1 -> bb4, else -> bb5]
+  bb4:
+    storage_live _7
+    abort Explicit
+  bb5:
+    _8 = copy _1.0  // label "b": Buf<i32> decl
+    _9 = intrinsic BufCap(reborrow _8)
+    _10 = ge(copy _2, 0)
+    switch copy _10 [ 1 -> bb7, else -> bb6]
+  bb6:
+    abort Bounds
+  bb7:
+    _11 = lt(copy _2, copy _9)
+    switch copy _11 [ 1 -> bb8, else -> bb6]
+  bb8:
+    _12 = intrinsic SlotLoad(reborrow _8, copy _2)
+    _0 = copy _12
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
+  let _0: i32? [Return]
+  let _1: &Map<VecIter<i32>, closure#0(i32)->i32> [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  let _3: &VecIter<i32> [Temp]
+  let _4: i32? [Temp]
+  let _5: i32 [Val] x
+  let _6: unit [Hidden(DebugScope)]
+  let _7: i32 [Temp]
+  let _8: i32? [Temp]
+  let _9: i32? [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: i32? [Temp]
+  let _12: i32? [Temp]
+  region r0 Block
+  region r1 MatchArm in r0
+  region r2 MatchArm in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = borrow _1.0
+    _4 = call Iterator@0.next<i32>(copy _3) +current +result_sink -> bb1
+  bb1:
+    match _4 {
+      Option#0(bind) _5=_4@0.0 -> bb3
+      Option#1() -> bb4
+    }
+  bb2:
+    unreachable
+  bb3:
+    region_enter r1
+    storage_live _6
+    _7 = call_closure copy _1.1(copy _5) +current -> bb5
+  bb4:
+    region_enter r2
+    storage_live _10
+    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _12 = copy_into _11 in result_sink
+    _0 = copy _12
+    storage_dead _10
+    storage_dead _2
+    region_exit r2
+    region_exit r0
+    return
+  bb5:
+    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
+    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _9 = copy_into _8 in result_sink
+    _0 = copy _9
+    storage_dead _6
+    storage_dead _2
+    region_exit r1
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] x
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = mul(copy _1, 2)
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn main$closure1 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] a
+  let _2: i32 [Arg] x
+  let _3: unit [Hidden(DebugScope)]
+  let _4: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = add(copy _1, copy _2)
+    _0 = copy _4
+    storage_dead _3
+    region_exit r0
+    return
+}
+
 == iter/vec_ref_elems.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
@@ -1650,7 +2235,7 @@ fn main (parent=false, sink=false) {
   bb7:
     storage_live _22
     _23 = borrow _19
-    _24 = call Iterator@2.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>(copy _23) +current +current -> bb10
+    _24 = call Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>(copy _23) +current +current -> bb10
   bb8:
     _21 = region_reset r2
     goto bb6
@@ -1900,7 +2485,7 @@ fn filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, sink=true
     return
 }
 
-fn Iterator@2.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, sink=true) {
+fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, sink=true) {
   let _0: Option<Ref<Node>> [Return]
   let _1: &Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Arg] this
   let _2: unit [Hidden(DebugScope)]
@@ -2397,7 +2982,7 @@ fn fold<Map<VecIter<String>,closure#0(String)->i32>,closure#1(i32,i32)->i32> (pa
   bb2:
     storage_live _10
     _11 = borrow _7
-    _12 = call Iterator@1.next<VecIter<String>,closure#0(String)->i32,i32>(copy _11) +current +current -> bb5
+    _12 = call Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
     goto bb1
@@ -2459,7 +3044,7 @@ fn Vec.reserveExact<String> (parent=true, sink=false) {
     return
 }
 
-fn Iterator@1.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sink=true) {
+fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sink=true) {
   let _0: i32? [Return]
   let _1: &Map<VecIter<String>, closure#0(String)->i32> [Arg] this
   let _2: unit [Hidden(DebugScope)]

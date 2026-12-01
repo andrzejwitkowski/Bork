@@ -137,6 +137,7 @@ programs/build/generics/ref_local_wrapped_in_option.bork: hits=14 hash=85a537e20
 programs/build/generics/tree_regions.bork: hits=439 hash=6f2c86b03899d4b9
 programs/build/iter/filter_many_rejected.bork: hits=52 hash=cbf4cf72fb8393be
 programs/build/iter/vec_chain.bork: hits=127 hash=bf565bab68d99876
+programs/build/iter/vec_into_iter.bork: hits=88 hash=3090cbd2ee83b6a4
 programs/build/iter/vec_ref_elems.bork: hits=65 hash=5f52bc0b91192d81
 programs/build/iter/vec_string_elems.bork: hits=25 hash=d8b0628c2f2e1d76
 programs/build/loops/call_in_loop_alias_returned.bork: hits=67 hash=2044f4caa87da2d4
@@ -199,6 +200,7 @@ programs/build/methods/explicit_this.bork: hits=15 hash=a820212c26b86970
 programs/build/methods/field_receiver.bork: hits=33 hash=d0dce14e2be6cdc1
 programs/build/methods/if_val_receiver.bork: hits=47 hash=0bd6f392baa465b4
 programs/build/methods/method_calls_method.bork: hits=44 hash=0c30cd97985b24bc
+programs/build/methods/move_this_receiver.bork: hits=23 hash=a1c0981058824f0b
 programs/build/methods/mutate_field.bork: hits=23 hash=bb2c597d66a8698a
 programs/build/methods/nested_calls.bork: hits=24 hash=03dff4b6db0e6e31
 programs/build/methods/owning_return.bork: hits=49 hash=459369fbaaae9b8a
@@ -537,6 +539,7 @@ programs/check_fail/inference/literal_conflicting_uses.bork: hits=5 hash=7f8de47
 programs/check_fail/inference/literal_vs_return_type.bork: hits=7 hash=26c492d6c5524493
 programs/check_fail/inference/none_without_annotation.bork: hits=1 hash=cd4e4748d3484768
 programs/check_fail/inference/u8_then_f32.bork: hits=7 hash=333e2743dbfa43c0
+programs/check_fail/iter/vec_into_iter_use_after_move.bork: hits=27 hash=9343f5148f6d9213
 programs/check_fail/iter/vec_used_after_iter.bork: hits=19 hash=366ce5bd50c6220d
 programs/check_fail/iter/wrong_closure_type.bork: hits=9 hash=ddf418bdcf302ce3
 programs/check_fail/loops/break_outside_loop.bork: hits=0 hash=cbf29ce484222325
@@ -556,6 +559,7 @@ programs/check_fail/methods/borrow_bare_field.bork: hits=8 hash=075c07f90490a6ca
 programs/check_fail/methods/duplicate_method.bork: hits=1 hash=aee1cbdbfa4f45b6
 programs/check_fail/methods/method_field_clash.bork: hits=1 hash=cfb6cc83c69ce327
 programs/check_fail/methods/move_this.bork: hits=2 hash=408e079c186110cb
+programs/check_fail/methods/move_this_use_after_move.bork: hits=27 hash=b882fc4e95763142
 programs/check_fail/methods/nullable_receiver.bork: hits=3 hash=42e3e3d0de63cef4
 programs/check_fail/methods/ref_receiver.bork: hits=3 hash=f6bedcc94ee29f3e
 programs/check_fail/methods/temporary_receiver.bork: hits=5 hash=f269a6957471a497

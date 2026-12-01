@@ -263,6 +263,11 @@ class Map<VecIter<i32>,closure#0(i32)->i32> size=24 align=8 fields=[0, 16]
 class Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> size=24 align=8 fields=[0, 16]
 class Vec<i32> size=24 align=8 fields=[0, 16]
 enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
+== programs/build/iter/vec_into_iter.bork
+class Map<VecIter<i32>,closure#0(i32)->i32> size=24 align=8 fields=[0, 16]
+class VecIter<i32> size=24 align=8 fields=[0, 16]
+class Vec<i32> size=24 align=8 fields=[0, 16]
+enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
 == programs/build/iter/vec_ref_elems.bork
 class Node size=4 align=4 fields=[0]
 class VecIter<Ref<Node>> size=24 align=8 fields=[0, 16]
@@ -489,6 +494,8 @@ class Outer size=16 align=8 fields=[0]
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/methods/method_calls_method.bork
 class Point size=8 align=4 fields=[0, 4]
+== programs/build/methods/move_this_receiver.bork
+class Box size=4 align=4 fields=[0]
 == programs/build/methods/mutate_field.bork
 class Counter size=4 align=4 fields=[0]
 == programs/build/methods/nested_calls.bork

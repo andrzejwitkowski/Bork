@@ -436,7 +436,7 @@ fn collect_method_sigs(
             );
             let identity = tcx.identity_args(class.generics.len());
             let class_ty = tcx.class(owner, identity);
-            let this_ty = tcx.ref_to(class_ty);
+            let this_ty = traits::receiver_ty(tcx, class_ty, method.receiver_move);
             let mut sig = FnSig::new(std::iter::once(this_ty).chain(params).collect(), return_ty);
             sig.generics = scope.iter().map(|(_, idx)| *idx).collect();
             sig.generic_names = scope.iter().map(|(name, _)| name.clone()).collect();
@@ -572,7 +572,8 @@ fn enter_function(
     let mut params = Vec::new();
     if owner.is_some() {
         let this_ty = param_tys.remove(0);
-        env.bind("this".to_string(), crate::ast::BindingKind::Val, this_ty, true);
+        let borrowed = env.tcx.is_ref(this_ty);
+        env.bind("this".to_string(), crate::ast::BindingKind::Val, this_ty, borrowed);
         params.push(HirParam { kind: crate::ast::BindingKind::Val, name: "this".to_string(), ty: this_ty });
     }
     params.extend(bind_params(function, param_tys, env));
