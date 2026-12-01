@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# `Vec` vs `SegVec` (#364): median run time (runs alternate Vec/SegVec) and peak RSS (a proxy for arena bytes; the runtime has no byte counter) of each
+# `Vec` vs `SegVec` (#364): median run time (runs alternate Vec/SegVec), peak RSS and the runtime's arena byte counters
+# (`BORK_ARENA_STATS=1`: bytes ever allocated, peak live bytes, peak bytes held from the system) of each
 # workload in tools/bench_segvec/*.bork.in, with VEC replaced by the class and the factory.
 #
 #   tools/bench_segvec.sh BORK [runs]
@@ -20,7 +21,7 @@ sample() {
 median() { printf '%s\n' "$@" | sort -g | sed -n "$((($# + 1) / 2))p"; }
 
 raw=()
-printf '%-20s %-8s %9s %12s\n' workload type seconds peak_rss_kb
+printf '%-20s %-8s %9s %12s %14s %14s %14s\n' workload type seconds peak_rss_kb arena_alloc arena_peak_live arena_footprint
 for src in "$root"/tools/bench_segvec/*.bork.in; do
     name=$(basename "$src" .bork.in)
     # Both executables are built before any run, and each round runs them in alternating order (Vec first on even rounds),
@@ -38,8 +39,12 @@ for src in "$root"/tools/bench_segvec/*.bork.in; do
             raw+=("$(printf '%-20s round %d  %-6s %ss  (%s ran %s)' "$name" "$i" "$type" "$secs" "$type" "$([[ ${order[0]} == "$type" ]] && echo first || echo second)")")
         done
     done
-    printf '%-20s %-8s %9s %12s\n' "$name" Vec "$(median "${secs_Vec[@]}")" "$rss_Vec"
-    printf '%-20s %-8s %9s %12s\n' "$name" SegVec "$(median "${secs_SegVec[@]}")" "$rss_SegVec"
+    for type in Vec SegVec; do
+        # One extra, untimed run for the arena counters.
+        stats=$(BORK_ARENA_STATS=1 "$work/$name.$type" 2>&1 >/dev/null | sed -n 's/.*allocated_bytes=\([0-9]*\) peak_live_bytes=\([0-9]*\) peak_footprint_bytes=\([0-9]*\).*/\1 \2 \3/p')
+        eval "secs=(\"\${secs_$type[@]}\")"; eval "rss=\$rss_$type"
+        printf '%-20s %-8s %9s %12s %14s %14s %14s\n' "$name" "$type" "$(median "${secs[@]}")" "$rss" $stats
+    done
 done
 
 # Every sample with its round and whether the type ran first or second in it, so order effects can be read off.
