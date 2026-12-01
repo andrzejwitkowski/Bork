@@ -27,9 +27,9 @@ const FN: usize = 5;
 const BUF: usize = 7;
 /// Chunks from here on are always added: `==` and `<` on objects resolve `Eq` / `Ord` without the
 /// program naming them. Each trait is its own chunk, so a program's own `Display` leaves `Eq` alone.
-const ALWAYS_FROM: usize = 9;
+const ALWAYS_FROM: usize = 10;
 
-const CHUNKS: [Chunk; 13] = [
+const CHUNKS: [Chunk; 14] = [
     Chunk { path: "<bork-prelude>/option.bork", names: &["Option"], needs: &[], source: include_str!("prelude/option.bork") },
     Chunk { path: "<bork-prelude>/result.bork", names: &["Result"], needs: &[], source: include_str!("prelude/result.bork") },
     Chunk { path: "<bork-prelude>/option_conv.bork", names: &["optionFromRef", "optionToRef"], needs: &[OPTION], source: include_str!("prelude/option_conv.bork") },
@@ -39,9 +39,11 @@ const CHUNKS: [Chunk; 13] = [
     Chunk { path: "<bork-prelude>/fn.bork", names: &["Fn", "FnMut", "FnOnce"], needs: &[], source: include_str!("prelude/fn.bork") },
     Chunk { path: "<bork-prelude>/iter.bork", names: &["VecIter", "iter", "Map", "map", "Filter", "filter", "fold"], needs: &[OPTION, ITERATOR, VEC, FN], source: include_str!("prelude/iter.bork") },
     // `Buf<T>` and `Arena` (#285): the opaque types of the unsafe-only buffer primitives.
-    Chunk { path: "<bork-prelude>/buf.bork", names: &["Buf", "Arena"], needs: &[], source: include_str!("prelude/buf.bork") },
+    Chunk { path: "<bork-prelude>/buf.bork", names: &["Buf", "SegBuf", "Arena"], needs: &[], source: include_str!("prelude/buf.bork") },
     // Internal `Stack<T>` (#285 step 1) on `Buf<T>`.
     Chunk { path: "<bork-prelude>/stack.bork", names: &["Stack", "newStack"], needs: &[BUF], source: include_str!("prelude/stack.bork") },
+    // `SegVec<T>` (#364): the explicit segmented vector on `SegBuf<T>`.
+    Chunk { path: "<bork-prelude>/segvec.bork", names: &["SegVec", "segVecNew", "segVecWithCapacity"], needs: &[BUF], source: include_str!("prelude/segvec.bork") },
     // Always added (index >= ALWAYS_FROM): a literal `a..b` has the type `Range<i32>` without naming it.
     Chunk { path: "<bork-prelude>/range.bork", names: &["Range"], needs: &[], source: include_str!("prelude/range.bork") },
     Chunk { path: "<bork-prelude>/eq.bork", names: &["Eq"], needs: &[], source: include_str!("prelude/eq.bork") },

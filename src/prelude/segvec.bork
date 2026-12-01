@@ -1,0 +1,129 @@
+// `SegVec` (#364): a vector on `SegBuf<T>`. Growth adds a segment and never moves or copies an element, so a slot's
+// address is stable and `push` does not invalidate `&v[i]`. Same surface and field order as `Vec` (`vec_class_view`
+// reads field 0 as the buffer and field 1 as the length).
+opaque class SegVec<T> {
+    segs: SegBuf<T>
+    n: i32
+    // Adds one segment (4, 8, 16, ... slots); aborts past 2^30 - 4 slots.
+    unsafe fun grow() {
+        unsafe {
+            val old = this.segs
+            this.segs = segGrow(&old)
+        }
+    }
+    // Makes room for `cap` elements; does nothing when there already is.
+    unsafe fun reserveAtLeast(cap: i32) {
+        var have = 0
+        unsafe {
+            have = this.segs.cap()
+        }
+        while (have < cap) {
+            this.grow()
+            unsafe {
+                have = this.segs.cap()
+            }
+        }
+    }
+    fun push(v: T) {
+        var cap = 0
+        unsafe {
+            cap = this.segs.cap()
+        }
+        if (this.n == cap) {
+            this.grow()
+        }
+        unsafe {
+            val b = this.segs
+            slotStore(&b, this.n, v)
+        }
+        this.n = this.n + 1
+    }
+    fun pop(): T? {
+        if (this.n == 0) {
+            return None
+        }
+        this.n = this.n - 1
+        unsafe {
+            val b = this.segs
+            return Some(slotLoad(&b, this.n))
+        }
+    }
+    // `pop` of a `Ref` element (typeck rewrites `v.pop()` to this for `SegVec<Ref<C>>`): the `Ref` itself, `None` when empty.
+    unsafe fun popRef(): T {
+        unsafe {
+            if (this.n == 0) {
+                return refNone::<T>()
+            }
+            this.n = this.n - 1
+            val b = this.segs
+            return slotTake(&b, this.n)
+        }
+    }
+    fun get(i: i32): T {
+        unsafe {
+            if (i < 0 || i >= this.n) {
+                abort()
+            }
+            val b = this.segs
+            return slotLoad(&b, i)
+        }
+    }
+    fun set(i: i32, v: T) {
+        unsafe {
+            if (i < 0 || i >= this.n) {
+                abort()
+            }
+            val b = this.segs
+            slotStore(&b, i, v)
+        }
+    }
+    // `outer = promote inner` / `outer = move inner` (typeck rewrites it to this call): `this` takes a copy of `src` in its own
+    // arena, element by element (segments are arena-local).
+    unsafe fun assignFrom(src: &SegVec<T>) {
+        this.clear()
+        this.reserveAtLeast(src.len())
+        var i = 0
+        while (i < src.len()) {
+            unsafe {
+                val b = this.segs
+                slotCopy(&b, i, src.get(i))
+            }
+            i = i + 1
+        }
+        this.n = src.len()
+    }
+    fun len(): i32 {
+        return this.n
+    }
+    fun capacity(): i32 {
+        unsafe {
+            return this.segs.cap()
+        }
+    }
+    fun clear() {
+        var i = 0
+        while (i < this.n) {
+            unsafe {
+                val b = this.segs
+                slotDrop(&b, i)
+            }
+            i = i + 1
+        }
+        this.n = 0
+    }
+}
+fun segVecNew<T>(): SegVec<T> {
+    unsafe {
+        return SegVec(segEmpty::<T>(), 0)
+    }
+}
+fun segVecWithCapacity<T>(n: i32): SegVec<T> {
+    if (n < 0) {
+        unsafe {
+            abort()
+        }
+    }
+    val v: SegVec<T> = segVecNew()
+    v.reserveAtLeast(n)
+    return v
+}
