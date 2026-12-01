@@ -1997,6 +1997,9 @@ programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.assignFrom(this: &SegVe
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.len(this: &SegVec<T0>) -> i32
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/segvec/user_factory_name.bork::segVecNew() -> Box
+programs/build/segvec/user_factory_name.bork::make() -> Box
+programs/build/segvec/user_factory_name.bork::main() -> i32
 programs/build/segvec/user_segbuf_keeps_vec.bork::main() -> i32
 programs/build/segvec/user_segbuf_keeps_vec.bork::vecNew() -> Vec<T0>
 programs/build/segvec/user_segbuf_keeps_vec.bork::vecWithCapacity(n: i32) -> Vec<T0>

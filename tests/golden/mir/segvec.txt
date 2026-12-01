@@ -20601,6 +20601,97 @@ fn SegVec.grow<i32> (parent=true, sink=false) {
     return
 }
 
+== segvec/user_factory_name.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = call make() +current +current -> bb1
+  bb1:
+    _0 = copy _2.0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn make (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: i32 [Var] i
+  let _3: bool [Temp]
+  let _4: unit [Hidden(DebugScope)]
+  let _5: unit [Hidden(DebugScope)]
+  let _6: Box [Temp]
+  let _7: Box [Val] n
+  let _8: bool [Temp]
+  let _9: unit [Hidden(DebugScope)]
+  let _10: i32 [Temp]
+  let _11: Box [Temp]
+  region r0 Block
+  region r1 While in r0
+  region r2 IfThen in r1
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = 0  // label "i": i32 decl
+    storage_live _4
+    goto bb1
+  bb1:
+    _3 = lt(copy _2, 3)
+    switch copy _3 [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _5
+    _6 = call segVecNew() +current +result_sink -> bb5
+  bb3:
+    goto bb1
+  bb4:
+    storage_dead _4
+    _11 = alloc Object { class: "Box" } in result_sink  // label "Box": Box
+    _11.0 = 0  // label "Box.x": i32 decl owner=result_sink
+    _0 = copy _11
+    storage_dead _1
+    region_exit r0
+    return
+  bb5:
+    _7 = copy _6  // label "n": Box decl
+    _8 = eq(copy _2, 2)
+    switch copy _8 [ 1 -> bb6, else -> bb7]
+  bb6:
+    storage_live _9
+    _0 = move _7
+    storage_dead _9
+    storage_dead _5
+    storage_dead _4
+    storage_dead _1
+    region_exit r0
+    return
+  bb7:
+    _10 = add(copy _2, 1)
+    _2 = copy _10
+    storage_dead _5
+    goto bb3
+}
+
+fn segVecNew (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Box" } in result_sink  // label "Box": Box
+    _2.0 = 5  // label "Box.x": i32 decl owner=result_sink
+    _0 = copy _2
+    storage_dead _1
+    region_exit r0
+    return
+}
+
 == segvec/user_segbuf_keeps_vec.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

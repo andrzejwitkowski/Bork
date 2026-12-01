@@ -12552,6 +12552,17 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun SegVec.clear]
             └── i [Copy]
+== programs/build/segvec/user_factory_name.bork
+Arenas
+├── fun segVecNew
+├── fun make
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── n [Local]
+│       ├── i [Copy]
+│       └── IfThen
+│           └── n [Moved ← WhileLoop]
+└── fun main
 == programs/build/segvec/user_segbuf_keeps_vec.bork
 Arenas
 ├── fun main

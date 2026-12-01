@@ -1100,6 +1100,8 @@ programs/build/segvec/return_vec_of_linked_refs.bork: 3131..3137 SegVec<Ref<B>> 
 programs/build/segvec/set_past_len_aborts.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/strings.bork: 3131..3137 SegVec<String> Lexical LexicalScope(1)
 programs/build/segvec/two_vectors_in_a_loop.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(4)
+programs/build/segvec/user_factory_name.bork: 322..325 Box Lexical LexicalScope(0)
+programs/build/segvec/user_factory_name.bork: 485..488 Box Lexical LexicalScope(1)
 programs/build/segvec/user_segbuf_keeps_vec.bork: 227..233 SegBuf Lexical LexicalScope(0)
 programs/build/segvec/user_segbuf_keeps_vec.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
 programs/build/segvec/vec_field_repeated.bork: 121..122 H Dynamic Program

@@ -798,6 +798,8 @@ class SegVec<i32> size=24 align=8 fields=[0, 16]
 class SegVec<String> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/two_vectors_in_a_loop.bork
 class SegVec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/segvec/user_factory_name.bork
+class Box size=4 align=4 fields=[0]
 == programs/build/segvec/user_segbuf_keeps_vec.bork
 class SegBuf size=4 align=4 fields=[0]
 class Vec<i32> size=24 align=8 fields=[0, 16]
