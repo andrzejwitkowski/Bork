@@ -1,0 +1,12 @@
+// exit: 0
+// A program that defines its own `SegBuf` turns the prelude `SegBuf` off but not `Buf`, so `Vec` still works (#364).
+class SegBuf {
+    x: i32
+}
+
+fun main(): i32 {
+    var v = Vec::<i32>()
+    v.push(3)
+    val s = SegBuf(4)
+    return v.get(0) + s.x - 7
+}

@@ -1,0 +1,15 @@
+// exit: 0
+// `push` under a live element view is allowed: growth adds a segment and never moves a slot (#364), so the view stays valid
+// (the same program with a `Vec` is rejected, see `check_fail/vec`).
+fun main(): i32 {
+    var v = SegVec::<String>()
+    v.push("seven")
+    val first = &v[0]
+    var i = 0
+    while (i < 100) {
+        v.push("x")
+        i = i + 1
+    }
+    if (first.length != 5 || v.len() != 101) { return 1 }
+    return 0
+}

@@ -106,7 +106,7 @@ impl<'a> Layouts<'a> {
         if tcx.is_string(ty) || tcx.is_array(ty) {
             return Some(Layout { size: 2 * ptr, align: self.data.pointer_align, fields: vec![0, ptr], repr: Repr::Descriptor });
         }
-        if tcx.buf_elem(ty).is_some() {
+        if tcx.any_buf_elem(ty).is_some() {
             let mut l = aggregate([(ptr, self.data.pointer_align), (4, 4)]);
             l.repr = Repr::BufHandle;
             return Some(l);

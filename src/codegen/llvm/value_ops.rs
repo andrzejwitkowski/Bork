@@ -187,16 +187,24 @@ impl<'ctx> Codegen<'ctx> {
         let entry = self.builder.get_insert_block().expect("inside a function");
         let fill = self.context.append_basic_block(llvm_fn, "vec.copy.fill");
         let done = self.context.append_basic_block(llvm_fn, "vec.copy.done");
-        let nonempty = self.builder.build_int_compare(inkwell::IntPredicate::NE, n, self.context.i32_type().const_zero(), "vec.nonempty")?;
+        // A `SegVec` keeps its allocated segments even when it holds no element, so its copy does too.
+        let held = if self.tcx.is_segvec(ty) { self.buf_cap(buf)? } else { n };
+        let nonempty = self.builder.build_int_compare(inkwell::IntPredicate::NE, held, self.context.i32_type().const_zero(), "vec.nonempty")?;
         self.builder.build_conditional_branch(nonempty, fill, done)?;
         self.position_at_end(fill);
-        let copied = self.buf_alloc(arena, elem_ty, n)?;
+        let seg = self.tcx.is_segvec(ty);
+        let copied = if seg { self.segbuf_alloc_like(llvm_fn, arena, self.buf_cap(buf)?, elem_ty)? } else { self.buf_alloc(arena, elem_ty, n)? };
         let (llvm_elem, stride, _) = self.elem_storage(elem_ty)?;
         let from = self.builder.build_extract_value(buf, 0, "vec.from")?.into_pointer_value();
         let to = self.builder.build_extract_value(copied, 0, "vec.to")?.into_pointer_value();
         let count = self.builder.build_int_s_extend(n, self.context.i64_type(), "vec.count")?;
         self.counted_loop(llvm_fn, count, |i| {
-            let (src, dst) = (self.vec_slot(from, i, stride)?, self.vec_slot(to, i, stride)?);
+            let (src, dst) = if seg {
+                let i32_idx = self.builder.build_int_truncate(i, self.context.i32_type(), "vec.idx")?;
+                (self.buf_slot(buf, i32_idx, elem_ty, true)?.0, self.buf_slot(copied, i32_idx, elem_ty, true)?.0)
+            } else {
+                (self.vec_slot(from, i, stride)?, self.vec_slot(to, i, stride)?)
+            };
             if self.tcx.is_callable(elem_ty) {
                 let env = self.builder.build_load(self.context.ptr_type(inkwell::AddressSpace::default()), src, "vec.env")?.into_pointer_value();
                 let moved = self.copy_closure_into(llvm_fn, arena, env)?;

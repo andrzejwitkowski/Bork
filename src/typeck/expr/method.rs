@@ -60,7 +60,7 @@ pub(super) fn check_method_call_on(
     }
     // An inherent method shadows a trait method of the same name.
     // `Buf<T>` is intrinsic, so not a record, but its prelude `intrinsic fun cap()` is an inherent method.
-    let buf = env.tcx.buf_elem(checked.ty).and(env.tcx.buf_def());
+    let buf = env.tcx.buf_elem(checked.ty).and(env.tcx.buf_def()).or(env.tcx.segbuf_elem(checked.ty).and(env.tcx.segbuf_def()));
     let mut inherent = env.tcx.record_def(checked.ty).or(buf).filter(|&class| env.defs.lookup_method(class, method).is_some());
     // `trait_candidates` allocates inference variables, so it is asked at most once per call.
     let mut has_trait_method = None;
@@ -87,7 +87,7 @@ pub(super) fn check_method_call_on(
     };
     // `pop` of a `Ref` element is the `Ref` itself, as for the compiler `Vec` (a `Ref` already has its own `None`).
     let written = method;
-    let method = if method == "pop" && env.defs.vec_class() == Some(class) && env.tcx.vec_elem(checked.ty).is_some_and(|e| env.tcx.is_managed_ref(e)) { "popRef" } else { method };
+    let method = if method == "pop" && env.defs.is_vec_def(class) && env.tcx.vec_elem(checked.ty).is_some_and(|e| env.tcx.is_managed_ref(e)) { "popRef" } else { method };
     let class_name = env.tcx.class_name(class).to_string();
     let method_def = env.defs.lookup_method(class, method);
     // Only a call the user wrote: `assignFrom` comes from `outer = promote inner` (no source node), `popRef` from a `pop` rewrite.
@@ -103,8 +103,8 @@ pub(super) fn check_method_call_on(
         return poisoned(args, span, return_ty, env);
     };
     // Hover shows the instantiated receiver (`Vec<Ref<Node>>.push`), not the generic `T`.
-    let signature = match env.tcx.vec_elem(checked.ty).filter(|_| env.defs.vec_class() == Some(class)) {
-        Some(elem) => format!("Vec<{}>.{written}", env.show(elem)),
+    let signature = match env.tcx.vec_elem(checked.ty).filter(|_| env.defs.is_vec_def(class)) {
+        Some(elem) => format!("{class_name}<{}>.{written}", env.show(elem)),
         None => signature,
     };
     // A call synthesized by `v[i]` on `Vec` has no source node to hover over.
@@ -122,7 +122,7 @@ pub(super) fn check_method_call_on(
     let Some((params, ret)) = instantiate_method(&name, class, &sig, &checked, span, env) else {
         return poisoned(args, span, return_ty, env);
     };
-    let is_vec = env.defs.vec_class() == Some(class);
+    let is_vec = env.defs.is_vec_def(class);
     if is_vec && matches!(method, "push" | "pop" | "popRef" | "set" | "clear") {
         super::vec::reject_immutable(receiver, env, span);
     }

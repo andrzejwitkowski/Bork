@@ -190,6 +190,8 @@ pub enum IntrinsicOp {
     SlotViewRw,
     /// `(buf, newCap)`: a new `Buf` in `arena` holding a copy of the old `cap` slots.
     BufGrow,
+    /// `(segbuf)`: a `SegBuf` with one more segment, allocated in `arena` (#364).
+    SegGrow,
     /// `(buf)`: its slot count.
     BufCap,
     /// `arenaOf(this)`, no args: the arena `ObjectArena(this)` names.

@@ -1,0 +1,15 @@
+// exit: 3
+// `outer = move inner` copies like `promote`; a shorter source than the target's capacity (4 + 8 slots) reuses its segments.
+fun main(): i32 {
+    var outer: SegVec<i32> = segVecWithCapacity(8)
+    outer.push(9)
+    {
+        var inner: SegVec<i32> = segVecNew()
+        inner.push(1)
+        inner.push(2)
+        inner.push(3)
+        outer = move inner
+    }
+    if (outer.capacity() != 12) { return 100 }
+    return outer.len()
+}

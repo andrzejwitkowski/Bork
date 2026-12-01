@@ -136,22 +136,22 @@ impl LowerCx<'_> {
     /// A class or enum name applied to the lowered type arguments `args`.
     fn lower_class(&mut self, name: &str, args: Vec<TyId>, nullable: bool) -> TyId {
         let Some((class, is_enum)) = self.resolve_class(name) else { return self.tcx.error() };
-        if !self.prelude && Some(class) == self.tcx.buf_def() {
-            self.error("`Buf` is private to the prelude");
+        if !self.prelude && (Some(class) == self.tcx.buf_def() || Some(class) == self.tcx.segbuf_def()) {
+            self.error(format!("`{name}` is private to the prelude"));
             return self.tcx.error();
         }
         if !self.check_arity(name, self.defs.get(class).arity, args.len()) || !self.check_type_args(name, &args) {
             return self.tcx.error();
         }
-        if Some(class) == self.defs.vec_class() {
+        if self.defs.is_vec_def(class) {
             // The Bork `Vec` keeps the rules of the compiler one: not nullable, and only the supported element types.
             if nullable {
-                self.error("`Vec` cannot be nullable");
+                self.error(format!("`{name}` cannot be nullable"));
                 return self.tcx.error();
             }
             self.check_elem(args[0], TyCtx::is_vec_elem_supported, TyCtx::vec_elem_message);
         }
-        if Some(class) == self.tcx.buf_def() {
+        if Some(class) == self.tcx.buf_def() || Some(class) == self.tcx.segbuf_def() {
             // Codegen lowers only these elements (`plain_buf`); reject the rest here, with a span.
             self.check_elem(args[0], TyCtx::is_vec_elem_supported, TyCtx::buf_elem_message);
         }

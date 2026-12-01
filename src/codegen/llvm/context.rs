@@ -188,7 +188,7 @@ impl<'ctx> Codegen<'ctx> {
         if self.tcx.is_array(ty) {
             return Some(self.buffer_descriptor_type().into());
         }
-        if self.tcx.buf_elem(ty).is_some() {
+        if self.tcx.any_buf_elem(ty).is_some() {
             return Some(self.buf_type().into());
         }
         if self.tcx.is_arena(ty) {

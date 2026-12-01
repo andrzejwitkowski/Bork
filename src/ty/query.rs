@@ -187,13 +187,36 @@ impl TyCtx {
             _ => self.intrinsic_arg(base, self.buf_def()),
         }
     }
+
+    pub fn segbuf_def(&self) -> Option<DefId> {
+        self.lang[LangItem::SegBuf as usize]
+    }
+
+    /// The slot type of a `SegBuf<T>`, through borrows (#364).
+    pub fn segbuf_elem(&self, id: TyId) -> Option<TyId> {
+        let base = self.base(id);
+        match self.data(base) {
+            TyData::Ref(inner, _) => self.segbuf_elem(*inner),
+            _ => self.intrinsic_arg(base, self.segbuf_def()),
+        }
+    }
+
+    /// The slot type of a `Buf<T>` or a `SegBuf<T>`: the handles codegen lowers to `{ptr, i32}`.
+    pub fn any_buf_elem(&self, id: TyId) -> Option<TyId> {
+        self.buf_elem(id).or_else(|| self.segbuf_elem(id))
+    }
+
+    pub fn segbuf_of(&mut self, elem: TyId) -> TyId {
+        let Some(def) = self.segbuf_def() else { return self.error() };
+        self.add(TyData::Class(def, vec![elem]))
+    }
+
     /// `Range`, `Buf` and `Arena` are classes in name only: no object layout. `Vec` is not one of them.
-    /// `Vec` and `Range` are classes in name only: one type argument, no fields, no object layout.
     pub fn is_intrinsic_def(&self, def: DefId) -> bool {
         self.lang.contains(&Some(def))
     }
 
-    /// A user class or an enum: the types that can implement traits. Lang items (`Range`, `Buf`, `Arena`) are not; `Vec` is an ordinary prelude class.
+    /// A user class or an enum: the types that can implement traits. Lang items (`Range`, `Buf`, `SegBuf`, `Arena`) are not; `Vec` is an ordinary prelude class.
     pub fn is_object_type(&self, id: TyId) -> bool {
         match self.data(id) {
             TyData::Class(def, _) => !self.is_intrinsic_def(*def),
@@ -244,13 +267,28 @@ impl TyCtx {
         let base = self.base(id);
         match self.data(base) {
             TyData::Ref(inner, _) => self.vec_elem(*inner),
-            TyData::Class(def, args) if self.vec_class == Some(*def) => args.first().copied(),
+            TyData::Class(def, args) if self.is_vec_def(*def) => args.first().copied(),
             _ => None,
         }
     }
 
     pub fn is_vec(&self, id: TyId) -> bool {
-        matches!(self.data(id), TyData::Class(def, _) if self.vec_class == Some(*def))
+        matches!(self.data(id), TyData::Class(def, _) if self.is_vec_def(*def))
+    }
+
+    /// `Vec` or `SegVec` (#364).
+    pub fn is_vec_def(&self, def: DefId) -> bool {
+        Some(def) == self.vec_class || Some(def) == self.segvec_class
+    }
+
+    /// `SegVec<T>`, not through borrows.
+    pub fn is_segvec(&self, id: TyId) -> bool {
+        matches!(self.data(id), TyData::Class(def, _) if Some(*def) == self.segvec_class)
+    }
+
+    pub fn segvec_of(&mut self, elem: TyId) -> TyId {
+        let Some(def) = self.segvec_class else { return self.error() };
+        self.add(TyData::Class(def, vec![elem]))
     }
 
     pub fn range_elem(&self, id: TyId) -> Option<TyId> {
@@ -325,7 +363,7 @@ impl TyCtx {
 
     /// The element of a `Buf<T>` that `Buf` cannot hold (same set as `Vec`).
     fn buf_elem_unsupported(&self, id: TyId) -> Option<TyId> {
-        self.buf_elem(id).filter(|&e| !self.is_unknown(e) && !self.is_vec_elem_supported(e))
+        self.any_buf_elem(id).filter(|&e| !self.is_unknown(e) && !self.is_vec_elem_supported(e))
     }
 
     pub fn buf_elem_message(&self, elem: TyId) -> String {

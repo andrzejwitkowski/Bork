@@ -1,0 +1,13 @@
+// Two vectors filled in one loop: with `Vec`, each growth leaves an abandoned buffer beside the other vector's.
+fun main(): i32 {
+    var a = VEC::<i32>()
+    var b = VEC::<i32>()
+    var i = 0
+    while (i < 2000000) {
+        a.push(i)
+        b.push(i * 2)
+        i = i + 1
+    }
+    if (a.len() != b.len()) { return 1 }
+    return 0
+}

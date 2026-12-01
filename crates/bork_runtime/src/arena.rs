@@ -58,11 +58,20 @@ struct Arena {
     spare: Vec<Box<Page>>,
     free_lists: [*mut u8; CLASSES],
     large: Vec<(*mut u8, Layout)>,
+    // Sum of the sizes in `large`, so the held-memory peak is constant time to update.
+    large_bytes: usize,
     // Upper bound on the free tail of any page but the newest: lets a miss skip the
     // older-page scan. Anything that grows an older tail must raise it.
     older_max_tail: usize,
     // Bytes handed out and not yet freed (block sizes, so slack counts); lets tests see a freed block come back (#369).
     live_bytes: usize,
+    // Plain counters for `BORK_ARENA_STATS` (#364); kept across `reset`, so a pooled arena reports all its lives.
+    // Block bytes ever requested (a copy made by `grow` counts again, so abandoned buffers show up here).
+    allocated_total: usize,
+    // Highest `live_bytes` seen.
+    peak_live: usize,
+    // Highest memory held from the system: pages (spare ones too) plus large blocks.
+    peak_footprint: usize,
     #[cfg(test)]
     probes: usize,
 }
@@ -165,8 +174,12 @@ impl Arena {
             spare: Vec::new(),
             free_lists: [std::ptr::null_mut(); CLASSES],
             large: Vec::new(),
+            large_bytes: 0,
             older_max_tail: 0,
             live_bytes: 0,
+            allocated_total: 0,
+            peak_live: 0,
+            peak_footprint: PAGE_SIZE,
             #[cfg(test)]
             probes: 0,
         }
@@ -175,6 +188,8 @@ impl Arena {
     fn alloc(&mut self, size: usize, align: usize) -> *mut u8 {
         assert!(align.is_power_of_two(), "align must be a power of two");
         self.live_bytes += block_size(size);
+        self.allocated_total += block_size(size);
+        self.peak_live = self.peak_live.max(self.live_bytes);
         if size > LARGE_THRESHOLD {
             return self.alloc_large(size, align);
         }
@@ -246,10 +261,16 @@ impl Arena {
             let prev_tail = PAGE_SIZE - self.pages[last].offset;
             self.older_max_tail = self.older_max_tail.max(prev_tail);
             self.pages.push(page);
+            self.note_footprint();
         } else {
             self.spare.push(page);
         }
         ptr
+    }
+
+    fn note_footprint(&mut self) {
+        let held = (self.pages.len() + self.spare.len()) * PAGE_SIZE + self.large_bytes;
+        self.peak_footprint = self.peak_footprint.max(held);
     }
 
     fn alloc_large(&mut self, size: usize, align: usize) -> *mut u8 {
@@ -263,6 +284,8 @@ impl Arena {
             std::alloc::handle_alloc_error(layout);
         }
         self.large.push((ptr, layout));
+        self.large_bytes += layout.size();
+        self.note_footprint();
         ptr
     }
 
@@ -299,6 +322,7 @@ impl Arena {
         // over-aligned ones do not match their size class.
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (p, layout) = self.large.swap_remove(i);
+            self.large_bytes -= layout.size();
             // SAFETY: p/layout come from alloc_large.
             unsafe { std::alloc::dealloc(p, layout) };
             return;
@@ -333,7 +357,11 @@ impl Arena {
             let new_layout =
                 Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
             self.large[i] = (grown, new_layout);
+            self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
             self.live_bytes += block_size(new) - block_size(old);
+            self.allocated_total += block_size(new) - block_size(old);
+            self.peak_live = self.peak_live.max(self.live_bytes);
+            self.note_footprint();
             return grown;
         }
         if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
@@ -343,6 +371,8 @@ impl Arena {
                 page.offset = new_end;
                 self.older_max_tail = PAGE_SIZE;
                 self.live_bytes += new_end - old_end;
+                self.allocated_total += new_end - old_end;
+                self.peak_live = self.peak_live.max(self.live_bytes);
                 return ptr;
             }
         }
@@ -365,6 +395,7 @@ impl Arena {
             }
         }
         self.free_lists = [std::ptr::null_mut(); CLASSES];
+        self.large_bytes = 0;
         for (p, layout) in self.large.drain(..) {
             // SAFETY: p/layout come from alloc_large.
             unsafe { std::alloc::dealloc(p, layout) };
@@ -429,9 +460,29 @@ struct RuntimeState {
     controls: HashMap<ArenaId, ArenaControl>,
 }
 
-#[cfg(feature = "debug-runtime")]
+impl RuntimeState {
+    /// `BORK_ARENA_STATS=1`: one line on stderr when the runtime goes away. Sums over every arena the program used; peaks are
+    /// per arena, so for a program that fills one arena they are the program's peaks (#364).
+    fn report_stats(&self) {
+        if std::env::var_os("BORK_ARENA_STATS").is_none() {
+            return;
+        }
+        let arenas = self.pool.free.iter().map(|a| &**a).chain(self.controls.values().filter_map(|c| c.payload.as_deref()));
+        let (mut n, mut allocated, mut peak_live, mut peak_footprint) = (0usize, 0usize, 0usize, 0usize);
+        for a in arenas {
+            n += 1;
+            allocated += a.allocated_total;
+            peak_live += a.peak_live;
+            peak_footprint += a.peak_footprint;
+        }
+        eprintln!("bork arena stats: arenas={n} allocated_bytes={allocated} peak_live_bytes={peak_live} peak_footprint_bytes={peak_footprint}");
+    }
+}
+
 impl Drop for RuntimeState {
     fn drop(&mut self) {
+        self.report_stats();
+        #[cfg(feature = "debug-runtime")]
         debug::invalidate();
     }
 }
@@ -1126,6 +1177,33 @@ mod tests {
         arena.free(ptr, 0);
         arena.reset();
         assert!(arena.large.is_empty());
+    }
+
+    #[test]
+    fn stats_count_requested_peak_and_held_bytes() {
+        let mut arena = Arena::new();
+        let a = arena.alloc(64, 8);
+        let b = arena.alloc(64, 8);
+        arena.free(a, 64);
+        arena.free(b, 64);
+        // 128 bytes were requested over the arena's life, and both blocks were live at once.
+        assert_eq!((arena.allocated_total, arena.peak_live), (128, 128));
+        assert_eq!(arena.live_bytes, 0);
+        assert_eq!(arena.peak_footprint, PAGE_SIZE);
+        let big = arena.alloc(PAGE_SIZE * 3, 8);
+        assert!(arena.peak_footprint >= PAGE_SIZE * 4, "a large block adds to the held memory");
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 3);
+        // Growth in place and by `realloc` both count the bytes they add.
+        let before = arena.allocated_total;
+        let big = arena.grow(big, PAGE_SIZE * 3, PAGE_SIZE * 5, 8);
+        assert_eq!(arena.allocated_total, before + PAGE_SIZE * 2);
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 5);
+        arena.free(big, PAGE_SIZE * 5);
+        assert_eq!(arena.large_bytes, 0);
+        let small = arena.alloc(64, 8);
+        let before = arena.allocated_total;
+        arena.grow(small, 64, 256, 8);
+        assert_eq!(arena.allocated_total, before + 192);
     }
 
     #[test]

@@ -1,0 +1,19 @@
+// exit: 0
+// A reserved but empty `SegVec` returned from a loop body is copied to the result arena (`copy_into`); the copy keeps the
+// allocated segments (capacity 12), not just the live elements.
+fun make(): SegVec<i32> {
+    var i = 0
+    while (i < 3) {
+        var v: SegVec<i32> = segVecWithCapacity(5)
+        if (i == 2) { return move v }
+        i = i + 1
+    }
+    return SegVec::<i32>()
+}
+
+fun main(): i32 {
+    val v = make()
+    if (v.len() != 0) { return 1 }
+    if (v.capacity() != 12) { return 2 }
+    return 0
+}

@@ -131,7 +131,7 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
         .blocks
         .iter()
         .filter_map(|b| match b.term.as_ref().map(|t| &t.kind) {
-            Some(TermKind::Call { args, vec_method: Some(m), .. }) if vec_mutates(m) => args.first()?.place().map(|p| p.local),
+            Some(TermKind::Call { callee, args, vec_method: Some(m), .. }) if call_mutates(callee, m) => args.first()?.place().map(|p| p.local),
             _ => None,
         })
         .collect();
@@ -195,9 +195,9 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
         }
         if let Some(Terminator { kind, span, .. }) = &block.term {
             // `v.push(..)` and the rest of the `Vec` methods under a live view of one of its elements.
-            if let TermKind::Call { args, vec_method, .. } = kind {
+            if let TermKind::Call { callee, args, vec_method, .. } = kind {
                 if let (Some(method), Some(recv)) = (vec_method.as_deref(), args.first().and_then(|a| a.place())) {
-                    let mutates = vec_mutates(method);
+                    let mutates = call_mutates(callee, method);
                     for (holder, loan) in st.iter().filter(|(h, _)| live[i].1.contains(h) && **h != recv.local).flat_map(|(h, ls)| ls.iter().map(move |l| (*h, l))) {
                         // Not through a reborrow of the receiver itself (`v.push(..)` inside a callee holding `&rw v`).
                         let own = st.get(&recv.local).is_some_and(|ls| ls.iter().any(|l| l.via.contains(&holder)));
@@ -258,10 +258,15 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
 
 /// The method a monomorphised callee name stands for (`Vec.push<i32>` is `push`); the one place the name format is parsed.
 pub(crate) fn vec_method_name(callee: &str) -> Option<&str> {
-    callee.strip_prefix("Vec.")?.split('<').next()
+    callee.strip_prefix("Vec.").or_else(|| callee.strip_prefix("SegVec."))?.split('<').next()
 }
 
 /// Whether the `Vec` method writes the vector (and so may reallocate its buffer).
+/// `vec_mutates` for a call of `callee`: a `SegVec` never moves an element, so growing it leaves views valid (#364).
+pub(crate) fn call_mutates(callee: &str, method: &str) -> bool {
+    vec_mutates(method) && !(callee.starts_with("SegVec.") && matches!(method, "push" | "reserveExact" | "reserveAtLeast"))
+}
+
 pub(crate) fn vec_mutates(method: &str) -> bool {
     matches!(method, "push" | "pop" | "popRef" | "set" | "clear" | "assignFrom" | "reserveExact" | "reserveAtLeast")
 }

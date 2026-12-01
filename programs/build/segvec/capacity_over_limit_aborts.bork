@@ -1,0 +1,6 @@
+// exit: 1
+// A capacity above the 28-segment limit (2^30 - 4 slots) aborts before any segment is allocated.
+fun main(): i32 {
+    val v = SegVec::<i32>(2000000000)
+    return v.len()
+}

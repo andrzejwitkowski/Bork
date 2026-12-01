@@ -1,0 +1,20 @@
+// ~100 MB (25M x i32) filled by push, then read sequentially 4 times: bandwidth-bound, prefetcher friendly.
+fun main(): i32 {
+    var v = VEC::<i32>()
+    var i = 0
+    while (i < 25000000) {
+        v.push(i)
+        i = i + 1
+    }
+    var sum = 0
+    var round = 0
+    while (round < 4) {
+        i = 0
+        while (i < 25000000) {
+            sum = sum + v.get(i) - i
+            i = i + 1
+        }
+        round = round + 1
+    }
+    return sum
+}

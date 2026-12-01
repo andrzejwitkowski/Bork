@@ -1,0 +1,11 @@
+// Push-heavy: one vector grown to 4M elements, then summed once.
+fun main(): i32 {
+    var v = VEC::<i32>()
+    var i = 0
+    while (i < 4000000) {
+        v.push(i)
+        i = i + 1
+    }
+    if (v.len() != 4000000) { return 1 }
+    return 0
+}

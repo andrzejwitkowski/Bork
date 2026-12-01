@@ -142,9 +142,10 @@ pub(super) fn check_call(
 ) -> Checked {
     // `Vec::<T>()` / `Vec::<T>(capacity)` (the Bork `Vec`): the factory function builds it.
     if let (Expr::Ident { name, span, .. }, [_]) = (callee, type_args) {
-        if env.defs.vec_class().is_some_and(|vec| env.defs.lookup_class(name) == Some(vec)) {
+        if env.defs.lookup_class(name).is_some_and(|c| env.defs.is_vec_def(c)) {
+            let seg = env.defs.lookup_class(name) == env.defs.segvec_class();
             if args.len() > 1 {
-                env.error("`Vec` takes at most one argument, the capacity", Some(*span));
+                env.error(format!("`{name}` takes at most one argument, the capacity"), Some(*span));
                 return super::method::poisoned(args, *span, return_ty, env);
             }
             // Lower the whole `Vec<T>` so the element rule is enforced in one place.
@@ -152,7 +153,12 @@ pub(super) fn check_call(
             if env.tcx.is_error(whole) {
                 return super::method::poisoned(args, *span, return_ty, env);
             }
-            let factory = if args.is_empty() { "vecNew" } else { "vecWithCapacity" };
+            let factory = match (seg, args.is_empty()) {
+                (false, true) => "vecNew",
+                (false, false) => "vecWithCapacity",
+                (true, true) => "segVecNew",
+                (true, false) => "segVecWithCapacity",
+            };
             return check_factory_call(factory, *span, type_args, args, expected, return_ty, env);
         }
     }
@@ -642,7 +648,7 @@ fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: 
         return super::method::poisoned(site.args, span, site.return_ty, env);
     }
     let builtin = crate::builtins::resolve(name).expect("a buffer primitive is a builtin");
-    let generic = matches!(builtin, Builtin::BufAlloc | Builtin::BufEmpty | Builtin::RefNone);
+    let generic = matches!(builtin, Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SegEmpty | Builtin::RefNone);
     if !type_args.is_empty() && !(generic && type_args.len() == 1) {
         let want = if generic { "one type argument" } else { "no type arguments" };
         env.error(format!("`{name}` takes {want}"), Some(span));
@@ -656,6 +662,7 @@ fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: 
         _ => env.infcx.new_var(env.tcx, VarKind::General),
     };
     let buf = env.tcx.buf_of(elem);
+    let seg = env.tcx.segbuf_of(elem);
     let arena = env.tcx.arena();
     // Arity, result, and the types of the arguments after the `&b` handle.
     let (arity, result, rest) = match builtin {
@@ -669,6 +676,8 @@ fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: 
         Builtin::RefNone => (0, elem, vec![]),
         Builtin::BufEmpty => (0, buf, vec![]),
         Builtin::BufGrow => (2, buf, vec![i32_ty]),
+        Builtin::SegEmpty => (0, seg, vec![]),
+        Builtin::SegGrow => (1, seg, vec![]),
         Builtin::Abort => (0, unit, vec![]),
         Builtin::ArenaOf => (1, arena, vec![]),
         _ => unreachable!("not a buffer primitive"),
@@ -681,8 +690,8 @@ fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: 
         env.error("`arenaOf` can only be called inside a method: it names the arena of `this`", Some(span));
         return super::method::poisoned(site.args, span, site.return_ty, env);
     }
-    if builtin == Builtin::BufGrow && env.binding("this").is_none() {
-        env.error("`bufGrow` can only be called inside a method: it allocates in the arena of `this`", Some(span));
+    if matches!(builtin, Builtin::BufGrow | Builtin::SegGrow) && env.binding("this").is_none() {
+        env.error(format!("`{name}` can only be called inside a method: it allocates in the arena of `this`"), Some(span));
         return super::method::poisoned(site.args, span, site.return_ty, env);
     }
     let expected = |index: usize| match builtin {
@@ -693,11 +702,13 @@ fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: 
     check_builtin_call(name, site, env, arity, expected, result, |checked, env| {
         let typed = match builtin {
             Builtin::BufAlloc => vec![(&checked[0], arena), (&checked[1], i32_ty)],
-            Builtin::Abort | Builtin::ArenaOf | Builtin::RefNone | Builtin::BufEmpty => Vec::new(),
+            Builtin::Abort | Builtin::ArenaOf | Builtin::RefNone | Builtin::BufEmpty | Builtin::SegEmpty => Vec::new(),
             _ => {
                 let handle = &checked[0];
                 let borrowed = matches!(&handle.kind, HirExprKind::Unary { op: UnaryOp::Borrow { .. }, .. });
-                match env.tcx.buf_elem(handle.ty).filter(|_| borrowed) {
+                // `SegBuf` takes the slot primitives too, but not `bufGrow` (it would treat the table as slots).
+                let slots = if builtin == Builtin::BufGrow { env.tcx.buf_elem(handle.ty) } else if builtin == Builtin::SegGrow { env.tcx.segbuf_elem(handle.ty) } else { env.tcx.any_buf_elem(handle.ty) };
+                match slots.filter(|_| borrowed) {
                     Some(slot) => {
                         env.same(elem, slot);
                     }

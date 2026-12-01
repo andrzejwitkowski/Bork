@@ -76,12 +76,17 @@ fn plain_value(cx: &Codegen<'_>, ty: TyId) -> bool {
 /// The element of a `Buf<T>` codegen lowers (#285).
 // shortcut: scalar elements only (slots are copied bitwise, never cloned or dropped); allow handles once a slot
 // gets the Ref/text ownership protocol.
+/// Whether `ty` is a `SegBuf` handle (#364) rather than a `Buf`.
+fn is_seg(cx: &Codegen<'_>, ty: TyId) -> bool {
+    cx.tcx.segbuf_elem(cx.tcx.ref_inner(ty).unwrap_or(ty)).is_some()
+}
+
 fn plain_buf(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
     // `buf_elem` also looks through `?`, but a `Buf?` is an enum slot handle, not `{ptr, cap}`.
     let ty = cx.tcx.ref_inner(ty).unwrap_or(ty);
     (!cx.tcx.is_nullable(ty)).then_some(())?;
     // Scalars, text, `Ref`s and closures: the elements `Buf` has glue for.
-    cx.tcx.buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_managed_ref(e) || cx.tcx.is_callable(e))
+    cx.tcx.any_buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_managed_ref(e) || cx.tcx.is_callable(e))
 }
 
 /// Answers depend only on the type, so they are memoised on `cx` (keyed with the reference
@@ -501,7 +506,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                     operand(&args[1])?;
                     operand(&args[2])?;
                 }
-                StmtKind::Intrinsic { dst, op: op @ (IntrinsicOp::BufAlloc | IntrinsicOp::BufEmpty | IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotDrop | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::BufCap | IntrinsicOp::ArenaOf), args, arena } => {
+                StmtKind::Intrinsic { dst, op: op @ (IntrinsicOp::BufAlloc | IntrinsicOp::BufEmpty | IntrinsicOp::SegGrow | IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotDrop | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::BufCap | IntrinsicOp::ArenaOf), args, arena } => {
                     let dty = dst.as_ref().filter(|d| d.is_bare()).and_then(|d| body.local(d.local)).map(|l| l.ty);
                     let buf = |op: &Operand| op_place_ty(cx, body, op).and_then(|t| plain_buf(cx, t));
                     match (op, args.as_slice(), arena) {
@@ -538,6 +543,9 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                         (IntrinsicOp::SlotDrop, [b, i], None) if dst.is_none() => {
                             buf(b)?;
                             operand(i)?;
+                        }
+                        (IntrinsicOp::SegGrow, [b], Some(a)) if arena_ok(a) => {
+                            (Some(buf(b)?) == plain_buf(cx, dty?)).then_some(())?;
                         }
                         (IntrinsicOp::BufGrow, [b, c], Some(a)) if arena_ok(a) => {
                             (Some(buf(b)?) == plain_buf(cx, dty?)).then_some(())?;
@@ -1395,7 +1403,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let out = cx.string_from_utf8(self.llvm_fn, arena, buffer, start, count, dty)?;
                 self.store(d, out.into())?;
             }
-            StmtKind::Intrinsic { dst, op: op @ (IntrinsicOp::BufAlloc | IntrinsicOp::BufEmpty | IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotDrop | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::BufCap | IntrinsicOp::ArenaOf), args, arena } => {
+            StmtKind::Intrinsic { dst, op: op @ (IntrinsicOp::BufAlloc | IntrinsicOp::BufEmpty | IntrinsicOp::SegGrow | IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotDrop | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::BufCap | IntrinsicOp::ArenaOf), args, arena } => {
                 self.buf_intrinsic(*op, dst.as_ref(), args, arena.as_ref(), stmt.region)?;
             }
             StmtKind::Intrinsic { op, args, .. } => {
@@ -1420,9 +1428,9 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         let cx = self.cx;
         let i32_ty = cx.i32_ty();
         let int = |op: &Operand| -> Result<inkwell::values::IntValue<'ctx>, Diagnostic> { self.int_as(self.operand(op, i32_ty)?, i32_ty) };
-        let buf = |op: &Operand| -> Result<(inkwell::values::StructValue<'ctx>, TyId), Diagnostic> {
+        let buf = |op: &Operand| -> Result<(inkwell::values::StructValue<'ctx>, TyId, bool), Diagnostic> {
             let ty = self.op_ty(op).expect("checked buffer");
-            Ok((self.operand(op, ty)?.into_struct_value(), plain_buf(cx, ty).expect("checked element")))
+            Ok((self.operand(op, ty)?.into_struct_value(), plain_buf(cx, ty).expect("checked element"), is_seg(cx, ty)))
         };
         let value: Option<BasicValueEnum<'ctx>> = match (op, args) {
             (IntrinsicOp::ArenaOf, []) => Some(self.arena_ref(arena.expect("checked arena"), region)?.into()),
@@ -1432,52 +1440,60 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 Some(cx.buf_alloc(arena, elem, int(cap)?)?.into())
             }
             (IntrinsicOp::BufEmpty, []) => Some(cx.buf_empty()?.into()),
-            (IntrinsicOp::BufCap, [b]) => Some(cx.buf_cap(buf(b)?.0)?.into()),
+            (IntrinsicOp::BufCap, [b]) => {
+                let (b, _, seg) = buf(b)?;
+                Some(if seg { cx.segbuf_cap(b)? } else { cx.buf_cap(b)? }.into())
+            }
+            (IntrinsicOp::SegGrow, [b]) => {
+                let arena = self.arena_ref(arena.expect("checked arena"), region)?;
+                let (b, elem, _) = buf(b)?;
+                Some(cx.segbuf_grow(arena, b, elem)?.into())
+            }
             (IntrinsicOp::SlotTake, [b, i]) => {
-                let (b, elem) = buf(b)?;
+                let (b, elem, seg) = buf(b)?;
                 let index = int(i)?;
-                let taken = cx.buf_load(b, index, elem)?;
+                let taken = cx.buf_load(b, index, elem, seg)?;
                 if cx.tcx.is_managed_ref(elem) {
                     // The handle moved out: the slot reads `None` now, so the buffer's drop releases nothing for it.
-                    let (slot, _) = cx.buf_slot(b, index, elem)?;
+                    let (slot, _) = cx.buf_slot(b, index, elem, seg)?;
                     cx.builder.build_store(slot, cx.ref_handle_type().const_zero())?;
                 }
                 Some(taken)
             }
             (IntrinsicOp::SlotLoad, [b, i]) => {
-                let (b, elem) = buf(b)?;
-                let loaded = cx.buf_load(b, int(i)?, elem)?;
+                let (b, elem, seg) = buf(b)?;
+                let loaded = cx.buf_load(b, int(i)?, elem, seg)?;
                 // The slot keeps its own reference; the loaded value is a new one.
                 Some(if cx.tcx.is_managed_ref(elem) { cx.ref_clone(self.llvm_fn, loaded)? } else { loaded })
             }
             (IntrinsicOp::SlotStore, [b, i, v]) => {
-                let (b, elem) = buf(b)?;
+                let (b, elem, seg) = buf(b)?;
                 let (index, value) = (int(i)?, self.operand(v, elem)?);
                 if cx.tcx.is_managed_ref(elem) || cx.tcx.is_text(elem) {
                     // Both live in the arena of the buffer's owner: a `Ref` is stored through it, a `String` is copied into it.
                     let arena = self.arena_ref(arena.expect("checked arena"), region)?;
-                    cx.buf_store_in(self.llvm_fn, arena, b, index, elem, value)?;
+                    cx.buf_store_in(self.llvm_fn, arena, b, index, elem, seg, value)?;
                 } else {
-                    cx.buf_store(b, index, elem, value)?;
+                    cx.buf_store(b, index, elem, seg, value)?;
                 }
                 None
             }
             // A view borrows the slot, so it does not take a reference of its own.
             (IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, [_, b, i]) => {
-                let (b, elem) = buf(b)?;
-                Some(cx.buf_load(b, int(i)?, elem)?)
+                let (b, elem, seg) = buf(b)?;
+                Some(cx.buf_load(b, int(i)?, elem, seg)?)
             }
             (IntrinsicOp::SlotDrop, [b, i]) => {
-                let (b, elem) = buf(b)?;
+                let (b, elem, seg) = buf(b)?;
                 if cx.tcx.is_managed_ref(elem) {
-                    let (slot, _) = cx.buf_slot(b, int(i)?, elem)?;
+                    let (slot, _) = cx.buf_slot(b, int(i)?, elem, seg)?;
                     cx.builder.build_call(cx.ref_drop_slot_fn(), &[slot.into()], "")?;
                 }
                 None
             }
             (IntrinsicOp::BufGrow, [b, c]) => {
                 let arena = self.arena_ref(arena.expect("checked arena"), region)?;
-                let (b, elem) = buf(b)?;
+                let (b, elem, _) = buf(b)?;
                 Some(cx.buf_grow(arena, b, int(c)?, elem)?.into())
             }
             _ => unreachable!("filtered by supported"),

@@ -1,0 +1,24 @@
+// exit: 5
+// A user function that shares a name with a prelude vector factory (`segVecNew`) is an ordinary call: its result follows the
+// normal result-sink rules, so a value it returns can be moved out of a loop (the same program with `vecNew` was rejected).
+class Box {
+    x: i32
+}
+
+fun segVecNew(): Box {
+    return Box(5)
+}
+
+fun make(): Box {
+    var i = 0
+    while (i < 3) {
+        val n = segVecNew()
+        if (i == 2) { return move n }
+        i = i + 1
+    }
+    return Box(0)
+}
+
+fun main(): i32 {
+    return make().x
+}

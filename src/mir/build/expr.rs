@@ -15,8 +15,13 @@ pub(super) fn span_of(e: &HirExpr) -> Span {
 
 /// `vecNew` / `vecWithCapacity` (#285): a vector is allocated where it is declared, like the compiler `Vec` header was,
 /// not in the function's result sink, so closures built in its arena can capture the declaring block's objects.
+/// A call to one of those whose result is a prelude vector: a user function that merely shares the name keeps the normal result-sink rules.
+pub(super) fn is_vec_factory_call_of(tcx: &crate::ty::TyCtx, name: &str, result: crate::ty::TyId) -> bool {
+    is_vec_factory(name) && tcx.is_vec(result)
+}
+
 pub(super) fn is_vec_factory(name: &str) -> bool {
-    ["vecNew", "vecWithCapacity"].iter().any(|f| name == *f || name.strip_prefix(f).is_some_and(|rest| rest.starts_with('<')))
+    ["vecNew", "vecWithCapacity", "segVecNew", "segVecWithCapacity"].iter().any(|f| name == *f || name.strip_prefix(f).is_some_and(|rest| rest.starts_with('<')))
 }
 
 impl<'a> FnBuilder<'a> {
@@ -193,7 +198,7 @@ impl<'a> FnBuilder<'a> {
         };
         let through_value = *use_kind == UseKind::Copy;
         // `Buf.cap` is matched by name: a user class `Buf` with its own `cap` must not take the intrinsic path.
-        let buf_cap = name == "Buf.cap" && args.first().is_some_and(|recv| self.tcx.buf_elem(recv.ty).is_some());
+        let buf_cap = matches!(name.as_str(), "Buf.cap" | "SegBuf.cap") && args.first().is_some_and(|recv| self.tcx.any_buf_elem(recv.ty).is_some());
         if !through_value && (builtins::is_buf_primitive(name) || buf_cap) {
             return self.buf_primitive(e, name, args);
         }
@@ -226,7 +231,7 @@ impl<'a> FnBuilder<'a> {
                 hidden.push(ArenaRef::Current);
             }
             if abi.result_sink {
-                hidden.push(if is_vec_factory(name) { self.sink.clone() } else { self.call_result_sink(e.id, e.ty) });
+                hidden.push(if is_vec_factory_call_of(self.tcx, name, e.ty) { self.sink.clone() } else { self.call_result_sink(e.id, e.ty) });
             }
             let dest = self.temp(e.ty);
             let target = self.new_block();

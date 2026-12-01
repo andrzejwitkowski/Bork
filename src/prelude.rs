@@ -25,11 +25,12 @@ const ITERATOR: usize = 3;
 const VEC: usize = 4;
 const FN: usize = 5;
 const BUF: usize = 7;
+const SEGBUF: usize = 9;
 /// Chunks from here on are always added: `==` and `<` on objects resolve `Eq` / `Ord` without the
 /// program naming them. Each trait is its own chunk, so a program's own `Display` leaves `Eq` alone.
-const ALWAYS_FROM: usize = 9;
+const ALWAYS_FROM: usize = 11;
 
-const CHUNKS: [Chunk; 13] = [
+const CHUNKS: [Chunk; 15] = [
     Chunk { path: "<bork-prelude>/option.bork", names: &["Option"], needs: &[], source: include_str!("prelude/option.bork") },
     Chunk { path: "<bork-prelude>/result.bork", names: &["Result"], needs: &[], source: include_str!("prelude/result.bork") },
     Chunk { path: "<bork-prelude>/option_conv.bork", names: &["optionFromRef", "optionToRef"], needs: &[OPTION], source: include_str!("prelude/option_conv.bork") },
@@ -42,6 +43,10 @@ const CHUNKS: [Chunk; 13] = [
     Chunk { path: "<bork-prelude>/buf.bork", names: &["Buf", "Arena"], needs: &[], source: include_str!("prelude/buf.bork") },
     // Internal `Stack<T>` (#285 step 1) on `Buf<T>`.
     Chunk { path: "<bork-prelude>/stack.bork", names: &["Stack", "newStack"], needs: &[BUF], source: include_str!("prelude/stack.bork") },
+    // `SegBuf<T>` (#364) is its own chunk, so a user `SegBuf` does not turn `Buf` (and `Vec`) off.
+    Chunk { path: "<bork-prelude>/segbuf.bork", names: &["SegBuf"], needs: &[], source: include_str!("prelude/segbuf.bork") },
+    // `SegVec<T>` (#364): the explicit segmented vector on `SegBuf<T>`.
+    Chunk { path: "<bork-prelude>/segvec.bork", names: &["SegVec", "segVecNew", "segVecWithCapacity"], needs: &[BUF, SEGBUF], source: include_str!("prelude/segvec.bork") },
     // Always added (index >= ALWAYS_FROM): a literal `a..b` has the type `Range<i32>` without naming it.
     Chunk { path: "<bork-prelude>/range.bork", names: &["Range"], needs: &[], source: include_str!("prelude/range.bork") },
     Chunk { path: "<bork-prelude>/eq.bork", names: &["Eq"], needs: &[], source: include_str!("prelude/eq.bork") },

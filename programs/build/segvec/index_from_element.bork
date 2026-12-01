@@ -1,0 +1,12 @@
+// exit: 2
+// index read from an array element: the index is copied to a temporary, not read through a projection;
+// the indexed receiver is a `SegVec`
+fun main(): i32 {
+    var a = SegVec::<i32>()
+    a.push(1)
+    a.push(2)
+    a.push(3)
+    a.push(4)
+    var b: [i32; 2] = [0, 1]
+    return a[b[1]]
+}
