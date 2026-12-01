@@ -118,7 +118,8 @@ fun segVecNew<T>(): SegVec<T> {
     }
 }
 fun segVecWithCapacity<T>(n: i32): SegVec<T> {
-    if (n < 0) {
+    // 28 segments hold 2^30 - 4 slots: a larger request cannot succeed, so reject it before the first allocation.
+    if (n < 0 || n > 1073741820) {
         unsafe {
             abort()
         }

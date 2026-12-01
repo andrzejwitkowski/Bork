@@ -654,6 +654,8 @@ enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
 enum Option<String> size=24 align=8 variants=[[0, 8], [0]]
 == programs/build/segvec/assign_concat_through_borrowed_vec.bork
 class SegVec<String> size=24 align=8 fields=[0, 16]
+== programs/build/segvec/capacity_over_limit_aborts.bork
+class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/closure_elems_grow.bork
 class SegVec<()->i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/closure_elems_inner_ref_capture.bork
@@ -727,6 +729,8 @@ class SegVec<i32> size=24 align=8 fields=[0, 16]
 class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/index_call_result.bork
 class SegVec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/segvec/index_from_element.bork
+class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/index_through_field.bork
 class H size=16 align=8 fields=[0]
 class SegVec<i32> size=24 align=8 fields=[0, 16]
@@ -792,6 +796,9 @@ class SegVec<i32> size=24 align=8 fields=[0, 16]
 class SegVec<String> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/two_vectors_in_a_loop.bork
 class SegVec<i32> size=24 align=8 fields=[0, 16]
+== programs/build/segvec/user_segbuf_keeps_vec.bork
+class SegBuf size=4 align=4 fields=[0]
+class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/vec_field_repeated.bork
 class H size=16 align=8 fields=[0]
 class SegVec<i32> size=24 align=8 fields=[0, 16]

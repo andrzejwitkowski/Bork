@@ -1212,6 +1212,20 @@ programs/build/segvec/assign_concat_through_borrowed_vec.bork::SegVec.assignFrom
 programs/build/segvec/assign_concat_through_borrowed_vec.bork::SegVec.len(this: &SegVec<T0>) -> i32
 programs/build/segvec/assign_concat_through_borrowed_vec.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/assign_concat_through_borrowed_vec.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::main() -> i32
+programs/build/segvec/capacity_over_limit_aborts.bork::segVecNew() -> SegVec<T0>
+programs/build/segvec/capacity_over_limit_aborts.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/segvec/capacity_over_limit_aborts.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/segvec/closure_elems_grow.bork::main() -> i32
 programs/build/segvec/closure_elems_grow.bork::segVecNew() -> SegVec<T0>
 programs/build/segvec/closure_elems_grow.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
@@ -1600,6 +1614,19 @@ programs/build/segvec/index_call_result.bork::SegVec.len(this: &SegVec<T0>) -> i
 programs/build/segvec/index_call_result.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/index_call_result.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/segvec/index_from_element.bork::main() -> i32
+programs/build/segvec/index_from_element.bork::segVecNew() -> SegVec<T0>
+programs/build/segvec/index_from_element.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/segvec/index_from_element.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/segvec/index_from_element.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/segvec/index_from_element.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/segvec/index_from_element.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/segvec/index_from_element.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/segvec/index_from_element.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/segvec/index_from_element.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/segvec/index_from_element.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/segvec/index_from_element.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/segvec/index_from_element.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/segvec/index_from_element.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/segvec/index_through_field.bork::main() -> i32
 programs/build/segvec/index_through_field.bork::segVecNew() -> SegVec<T0>
 programs/build/segvec/index_through_field.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
@@ -1955,6 +1982,20 @@ programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.assignFrom(this: &SegVe
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.len(this: &SegVec<T0>) -> i32
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/two_vectors_in_a_loop.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::main() -> i32
+programs/build/segvec/user_segbuf_keeps_vec.bork::vecNew() -> Vec<T0>
+programs/build/segvec/user_segbuf_keeps_vec.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/segvec/user_segbuf_keeps_vec.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/segvec/vec_field_repeated.bork::main() -> i32
 programs/build/segvec/vec_field_repeated.bork::segVecNew() -> SegVec<T0>
 programs/build/segvec/vec_field_repeated.bork::segVecWithCapacity(n: i32) -> SegVec<T0>

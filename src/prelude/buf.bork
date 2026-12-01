@@ -1,8 +1,4 @@
 intrinsic class Buf<T> {
     intrinsic fun cap(): i32
 }
-// `SegBuf<T>` (#364): segment `k` holds `4 << k` slots, allocated once and never moved.
-intrinsic class SegBuf<T> {
-    intrinsic fun cap(): i32
-}
 intrinsic class Arena {}

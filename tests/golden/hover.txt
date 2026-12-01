@@ -262,6 +262,7 @@ programs/build/recursions/factorial.bork: hits=4 hash=333e1945c8d00531
 programs/build/recursions/recursive_in_if.bork: hits=4 hash=d5f9b922800d3b6d
 programs/build/recursions/recursive_qsort_small.bork: hits=77 hash=8812a03c043d3040
 programs/build/segvec/assign_concat_through_borrowed_vec.bork: hits=52 hash=a346ac12b27eeae9
+programs/build/segvec/capacity_over_limit_aborts.bork: hits=5 hash=03f75f31a5079a0d
 programs/build/segvec/closure_elems_grow.bork: hits=41 hash=25d5339ad6088d17
 programs/build/segvec/closure_elems_inner_ref_capture.bork: hits=32 hash=165fd3a3106f5d95
 programs/build/segvec/closure_elems_loop.bork: hits=27 hash=2bf3fc44c7f370da
@@ -287,9 +288,9 @@ programs/build/segvec/factory_names_shadowed.bork: hits=76 hash=ebf097408ab518b5
 programs/build/segvec/get_between_len_and_cap_aborts.bork: hits=16 hash=ac4777c78f556220
 programs/build/segvec/get_negative_aborts.bork: hits=10 hash=f4d7de506c5aad8f
 programs/build/segvec/grow_frees_old_buffer.bork: hits=214 hash=cb3a2127f157f14d
-programs/build/segvec/grow_past_page.bork: hits=32 hash=acd1a74df4935b9e
+programs/build/segvec/grow_past_page.bork: hits=36 hash=60a7582c4c1db650
 programs/build/segvec/index_call_result.bork: hits=38 hash=87b31c667235b776
-programs/build/segvec/index_from_element.bork: hits=4 hash=a01a16811fb85a90
+programs/build/segvec/index_from_element.bork: hits=24 hash=4406b95ad5f05576
 programs/build/segvec/index_through_field.bork: hits=24 hash=1ccf39bec24c9d58
 programs/build/segvec/methods.bork: hits=187 hash=4f730f84964b73a7
 programs/build/segvec/move_into_outer.bork: hits=67 hash=9e267e1184898143
@@ -315,6 +316,7 @@ programs/build/segvec/return_vec_of_linked_refs.bork: hits=64 hash=b7aee4eac7d43
 programs/build/segvec/set_past_len_aborts.bork: hits=10 hash=d8214f000df90019
 programs/build/segvec/strings.bork: hits=32 hash=c9008dada0dfeded
 programs/build/segvec/two_vectors_in_a_loop.bork: hits=35 hash=e9f817d704c3b2ac
+programs/build/segvec/user_segbuf_keeps_vec.bork: hits=12 hash=13661aef80dc1366
 programs/build/segvec/vec_field_repeated.bork: hits=18 hash=dfabe242060f143b
 programs/build/segvec/with_capacity.bork: hits=281 hash=4fee4598d90b91da
 programs/build/text/byte_index.bork: hits=20 hash=cc545498e004ce90

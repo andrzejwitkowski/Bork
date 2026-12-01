@@ -995,6 +995,7 @@ programs/build/option/when_some_first.bork: 729..736 Option<i32> Dynamic Program
 programs/build/option/when_some_first.bork: 756..760 Option<i32> Dynamic Program
 programs/build/option/when_some_first.bork: 788..795 Option<i32> Lexical LexicalScope(12)
 programs/build/segvec/assign_concat_through_borrowed_vec.bork: 3131..3137 SegVec<String> Lexical LexicalScope(3)
+programs/build/segvec/capacity_over_limit_aborts.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/closure_elems_grow.bork: 3131..3137 SegVec<()->i32> Lexical LexicalScope(6)
 programs/build/segvec/closure_elems_inner_ref_capture.bork: 314..318 Node Dynamic Program
 programs/build/segvec/closure_elems_inner_ref_capture.bork: 3131..3137 SegVec<()->i32> Lexical LexicalScope(5)
@@ -1040,8 +1041,9 @@ programs/build/segvec/grow_frees_old_buffer.bork: 1787..1791 Node Dynamic Progra
 programs/build/segvec/grow_frees_old_buffer.bork: 3131..3137 SegVec<Ref<Node>> Lexical LexicalScope(20)
 programs/build/segvec/grow_frees_old_buffer.bork: 3131..3137 SegVec<String> Lexical LexicalScope(20)
 programs/build/segvec/grow_frees_old_buffer.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(20)
-programs/build/segvec/grow_past_page.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(3)
+programs/build/segvec/grow_past_page.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(4)
 programs/build/segvec/index_call_result.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(4)
+programs/build/segvec/index_from_element.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/index_through_field.bork: 173..174 H Dynamic Program
 programs/build/segvec/index_through_field.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/methods.bork: 1252..1256 Option<i32> Lexical LexicalScope(25)
@@ -1097,6 +1099,8 @@ programs/build/segvec/return_vec_of_linked_refs.bork: 3131..3137 SegVec<Ref<B>> 
 programs/build/segvec/set_past_len_aborts.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/strings.bork: 3131..3137 SegVec<String> Lexical LexicalScope(1)
 programs/build/segvec/two_vectors_in_a_loop.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(4)
+programs/build/segvec/user_segbuf_keeps_vec.bork: 227..233 SegBuf Lexical LexicalScope(0)
+programs/build/segvec/user_segbuf_keeps_vec.bork: 3680..3683 Vec<i32> Lexical LexicalScope(1)
 programs/build/segvec/vec_field_repeated.bork: 121..122 H Dynamic Program
 programs/build/segvec/vec_field_repeated.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
 programs/build/segvec/with_capacity.bork: 1381..1385 Node Dynamic Program

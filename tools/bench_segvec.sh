@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `Vec` vs `SegVec` (#364): median run time and peak RSS (a proxy for arena bytes; the runtime has no byte counter) of each
+# `Vec` vs `SegVec` (#364): median run time (runs alternate Vec/SegVec) and peak RSS (a proxy for arena bytes; the runtime has no byte counter) of each
 # workload in tools/bench_segvec/*.bork.in, with VEC replaced by the class and the factory.
 #
 #   tools/bench_segvec.sh BORK [runs]
@@ -11,24 +11,31 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# "median_seconds peak_rss_kb" of `"$@"` over $runs runs.
-measure() {
-    local times=() rss=0 i out
-    for ((i = 0; i < runs; i++)); do
-        /usr/bin/time -o "$work/time" -f '%e %M' "$@" >/dev/null 2>&1 || true
-        out=$(tail -1 "$work/time")
-        times+=("${out% *}"); rss=${out#* }
-    done
-    echo "$(printf '%s\n' "${times[@]}" | sort -g | sed -n "$((runs / 2 + 1))p") $rss"
+# One sample of `"$@"`: "seconds peak_rss_kb". A workload that exits nonzero (a failed check, a crash, an abort) stops the run.
+sample() {
+    /usr/bin/time -o "$work/time" -f '%e %M' "$@" >/dev/null 2>&1 || { echo "FAILED: $*" >&2; exit 1; }
+    tail -1 "$work/time"
 }
 
-printf '%-14s %-8s %9s %12s\n' workload type seconds peak_rss_kb
+median() { printf '%s\n' "$@" | sort -g | sed -n "$((($# + 1) / 2))p"; }
+
+printf '%-20s %-8s %9s %12s\n' workload type seconds peak_rss_kb
 for src in "$root"/tools/bench_segvec/*.bork.in; do
     name=$(basename "$src" .bork.in)
+    # Both executables are built before any run, and each round runs them in alternating order (Vec first on even rounds),
+    # so cache, clock and thermal state do not favour one type.
     for type in Vec SegVec; do
         sed "s/VEC::</$type::</g" "$src" > "$work/$name.$type.bork"
         "$bork" build -o "$work/$name.$type" "$work/$name.$type.bork"
-        read -r secs rss < <(measure "$work/$name.$type")
-        printf '%-14s %-8s %9s %12s\n' "$name" "$type" "$secs" "$rss"
     done
+    secs_Vec=(); secs_SegVec=(); rss_Vec=0; rss_SegVec=0
+    for ((i = 0; i < runs; i++)); do
+        order=(Vec SegVec); ((i % 2)) && order=(SegVec Vec)
+        for type in "${order[@]}"; do
+            read -r secs rss < <(sample "$work/$name.$type")
+            eval "secs_$type+=(\"\$secs\")"; eval "rss_$type=\$rss"
+        done
+    done
+    printf '%-20s %-8s %9s %12s\n' "$name" Vec "$(median "${secs_Vec[@]}")" "$rss_Vec"
+    printf '%-20s %-8s %9s %12s\n' "$name" SegVec "$(median "${secs_SegVec[@]}")" "$rss_SegVec"
 done
