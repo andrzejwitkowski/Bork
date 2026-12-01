@@ -1726,6 +1726,21 @@ programs/build/segvec/pop_set_clear.bork::SegVec.assignFrom(this: &SegVec<T0>, s
 programs/build/segvec/pop_set_clear.bork::SegVec.len(this: &SegVec<T0>) -> i32
 programs/build/segvec/pop_set_clear.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/pop_set_clear.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::make() -> SegVec<i32>
+programs/build/segvec/promote_empty_keeps_segments.bork::main() -> i32
+programs/build/segvec/promote_empty_keeps_segments.bork::segVecNew() -> SegVec<T0>
+programs/build/segvec/promote_empty_keeps_segments.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/segvec/promote_empty_keeps_segments.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/segvec/promote_outlives_inner.bork::main() -> i32
 programs/build/segvec/promote_outlives_inner.bork::segVecNew() -> SegVec<T0>
 programs/build/segvec/promote_outlives_inner.bork::segVecWithCapacity(n: i32) -> SegVec<T0>

@@ -1057,6 +1057,7 @@ programs/build/segvec/negative_capacity_aborts.bork: 3131..3137 SegVec<i32> Lexi
 programs/build/segvec/pop_set_clear.bork: 1252..1256 Option<i32> Lexical LexicalScope(14)
 programs/build/segvec/pop_set_clear.bork: 1361..1387 Option<i32> Lexical LexicalScope(15)
 programs/build/segvec/pop_set_clear.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(1)
+programs/build/segvec/promote_empty_keeps_segments.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(6)
 programs/build/segvec/promote_outlives_inner.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(3)
 programs/build/segvec/promote_strings.bork: 3131..3137 SegVec<String> Lexical LexicalScope(2)
 programs/build/segvec/push_grow_sum.bork: 3131..3137 SegVec<i32> Lexical LexicalScope(3)

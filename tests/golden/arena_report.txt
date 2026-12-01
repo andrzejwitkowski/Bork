@@ -10818,6 +10818,94 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun SegVec.clear]
             └── i [Copy]
+== programs/build/segvec/promote_empty_keeps_segments.bork
+Arenas
+├── fun make
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── v [Local]
+│       ├── i [Copy]
+│       └── IfThen
+│           └── v [Moved ← WhileLoop]
+├── fun main
+│   ├── v [Local]
+│   ├── IfThen
+│   └── IfThen
+├── fun segVecNew (compacted 1 brace)
+├── fun segVecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun SegVec.grow (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   └── old [Local]
+├── fun SegVec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.reserveAtLeast]
+│   └── WhileLoop
+│       ├── this [Borrow ← fun SegVec.reserveAtLeast]
+│       └── Block
+│           └── this [Borrow ← fun SegVec.reserveAtLeast]
+├── fun SegVec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.push]
+│   ├── IfThen
+│   │   └── this [Borrow ← fun SegVec.push]
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun SegVec.push]
+│       └── v [Shared ← fun SegVec.push]
+├── fun SegVec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun SegVec.pop]
+├── fun SegVec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun SegVec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun SegVec.assignFrom]
+├── fun SegVec.len
+│   └── this [Borrow ← call site]
+├── fun SegVec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun SegVec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun SegVec.clear]
+            └── i [Copy]
 == programs/build/segvec/promote_outlives_inner.bork
 Arenas
 ├── fun main

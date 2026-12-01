@@ -298,6 +298,7 @@ programs/build/segvec/move_to_outer.bork: hits=94 hash=533224fc99458eaf
 programs/build/segvec/move_vec_field.bork: hits=6 hash=2c827c3a45eaa690
 programs/build/segvec/negative_capacity_aborts.bork: hits=13 hash=2402276e29d2908d
 programs/build/segvec/pop_set_clear.bork: hits=69 hash=63819c9e1f223ae9
+programs/build/segvec/promote_empty_keeps_segments.bork: hits=19 hash=2de3e6e9cc0111be
 programs/build/segvec/promote_outlives_inner.bork: hits=94 hash=cffa9b22c018abab
 programs/build/segvec/promote_strings.bork: hits=72 hash=f4f9dd695ca9349c
 programs/build/segvec/push_grow_sum.bork: hits=32 hash=33fc570be5b2b8d4

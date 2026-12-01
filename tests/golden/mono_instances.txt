@@ -926,6 +926,16 @@ fun SegVec.clear<i32>
 fun SegVec.len<i32>
 fun SegVec.grow<i32>
 class SegVec<i32>
+== programs/build/segvec/promote_empty_keeps_segments.bork
+fun main
+fun make
+fun SegVec.len<i32>
+fun SegVec.capacity<i32>
+fun segVecWithCapacity<i32>
+fun segVecNew<i32>
+fun SegVec.reserveAtLeast<i32>
+fun SegVec.grow<i32>
+class SegVec<i32>
 == programs/build/segvec/promote_outlives_inner.bork
 fun main
 fun segVecNew<i32>

@@ -749,6 +749,8 @@ class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/pop_set_clear.bork
 class SegVec<i32> size=24 align=8 fields=[0, 16]
 enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
+== programs/build/segvec/promote_empty_keeps_segments.bork
+class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/promote_outlives_inner.bork
 class SegVec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/segvec/promote_strings.bork

@@ -187,7 +187,9 @@ impl<'ctx> Codegen<'ctx> {
         let entry = self.builder.get_insert_block().expect("inside a function");
         let fill = self.context.append_basic_block(llvm_fn, "vec.copy.fill");
         let done = self.context.append_basic_block(llvm_fn, "vec.copy.done");
-        let nonempty = self.builder.build_int_compare(inkwell::IntPredicate::NE, n, self.context.i32_type().const_zero(), "vec.nonempty")?;
+        // A `SegVec` keeps its allocated segments even when it holds no element, so its copy does too.
+        let held = if self.tcx.is_segvec(ty) { self.buf_cap(buf)? } else { n };
+        let nonempty = self.builder.build_int_compare(inkwell::IntPredicate::NE, held, self.context.i32_type().const_zero(), "vec.nonempty")?;
         self.builder.build_conditional_branch(nonempty, fill, done)?;
         self.position_at_end(fill);
         let seg = self.tcx.is_segvec(ty);
