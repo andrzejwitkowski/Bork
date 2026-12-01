@@ -1,8 +1,6 @@
 name: Mira
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -20,22 +18,16 @@ jobs:
     name: Mira review
     # Use the trusted base workflow. Mira reads PR files via GitHub's API
     # without checking out or executing PR code.
-    if: >-
-      (github.event_name == 'workflow_dispatch' &&
-       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-      (github.event_name == 'pull_request_target' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) &&
-       !github.event.pull_request.draft && github.event.pull_request.user.type != 'Bot')
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
-      group: mira-pr-${{ github.event.pull_request.number || inputs.pr_number }}
+      group: mira-pr-${{ inputs.pr_number }}
       cancel-in-progress: true
     steps:
       - name: Review and publish findings
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          PR_NUMBER: ${{ inputs.pr_number }}
           GH_TOKEN: ${{ github.token }}
           MIRA_OPENCODE_GO_KEY: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
         run: |

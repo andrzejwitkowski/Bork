@@ -1,0 +1,8 @@
+// diag: use of `v` after move
+fun main(): i32 {
+    var v = Vec::<i32>()
+    v.push(1)
+    val it = v.intoIter()
+    println(v.len())
+    return 0
+}

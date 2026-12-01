@@ -1079,3 +1079,40 @@ fn unsafe_is_rejected_in_user_source_not_a_parse_panic() {
         assert!(matches!(parse(src), Err(ParseError::User { error }) if error.contains("only allowed in the prelude")), "{src}");
     }
 }
+
+#[test]
+fn parses_move_this_receiver_in_class_method() {
+    let prog = parse("class B {\n    v: i32\n    fun eat(this: Self): i32 { return 1 }\n    fun eat2(this: Self, k: i32): i32 { return k }\n    fun peek(): i32 { return 1 }\n}\n").expect("parse");
+    let m = &prog.classes[0].methods;
+    assert!(m[0].receiver_move && m[0].params.is_empty());
+    assert!(m[1].receiver_move && m[1].params.len() == 1);
+    assert!(!m[2].receiver_move);
+}
+
+#[test]
+fn parses_move_this_receiver_in_trait_method() {
+    let prog = parse("trait C {\n    fun eat(this: Self): i32\n    fun peek(): i32\n}\n").expect("parse");
+    assert!(prog.traits[0].methods[0].receiver_move);
+    assert!(!prog.traits[0].methods[1].receiver_move);
+}
+
+#[test]
+fn parses_move_this_receiver_in_impl_method() {
+    let prog = parse("trait C {\n    fun eat(this: Self): i32\n}\nclass B {}\nimpl C for B {\n    fun eat(this: Self): i32 { return 1 }\n}\n").expect("parse");
+    assert!(prog.impls[0].methods[0].receiver_move);
+}
+
+#[test]
+fn rejects_move_this_in_free_function() {
+    assert!(parse("fun f(this: Self): i32 { return 1 }").is_err());
+}
+
+#[test]
+fn rejects_move_this_after_ordinary_param() {
+    assert!(parse("class B {\n    fun f(k: i32, this: Self): i32 { return k }\n}\n").is_err());
+}
+
+#[test]
+fn rejects_receiver_with_a_type_other_than_self() {
+    assert!(parse("class B {\n    fun f(this: i32): i32 { return 1 }\n}\n").is_err());
+}

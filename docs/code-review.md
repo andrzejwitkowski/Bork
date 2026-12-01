@@ -36,7 +36,9 @@ explicitly included instead of falling through OCR's default exclusions.
 The **`OpenCodeReview / strict (main)` commit status** fails for high/critical or unclassified findings,
 incomplete or waived coverage, files too large to review, token/round limits,
 invalid output, or an operational failure. OCR is instructed to omit low-severity
-findings and preserve the actual severity. The action groups medium findings
+findings and preserve the actual severity. High and critical findings must cite a reachable
+trigger, trace it through the relevant checks to the failure, and account for
+any relevant existing tests or snapshots. The action groups medium findings
 and any remaining low findings in the PR summary. OCR posts high, critical and
 unclassified findings inline when it can attach them to a changed line.
 Deduplication can skip a finding if its lines overlap another finding or a
@@ -162,17 +164,13 @@ event intentionally skips its model work and may finish green.
 CodeRabbit and OpenCodeReview run side by side. Keep CodeRabbit's automatic
 reviews enabled; each reviewer publishes its own findings and status.
 
-Mira also reviews ready PRs from branches in this repository when they open,
-reopen, become ready, or receive new commits. Automatic runs require a human
-owner, member, or collaborator as the PR author. Mira runs the trusted base
-workflow on a GitHub-hosted runner and reads PR files through the GitHub API.
-It uses DeepSeek V4.1 Flash and the `OCR_LLM_AUTH_TOKEN` secret configured in
-[step 1](#1-start-the-configured-machine). Suggestions and nitpicks share a
-five-comment cap. Warnings and blockers can still be posted above that cap.
-
-For a fork or a manual rerun, a maintainer can use **Actions → Mira → Run
-workflow** on the default branch and enter the PR number. Manual runs also
-require an open, ready PR from a human author.
+For a second opinion on an open, ready PR from a human author, a maintainer
+can use **Actions → Mira → Run workflow** on the default branch and enter
+the PR number. This also works for fork PRs. Mira reads PR files through the
+GitHub API on a GitHub-hosted runner. It uses DeepSeek V4.1 Flash and the
+`OCR_LLM_AUTH_TOKEN` secret configured in [step 1](#1-start-the-configured-machine).
+Suggestions and nitpicks share a five-comment cap. Warnings and blockers can
+still be posted above that cap.
 
 ## Trust boundary and local checks
 

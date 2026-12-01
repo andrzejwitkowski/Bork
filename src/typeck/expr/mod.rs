@@ -327,7 +327,7 @@ pub(super) fn check_ident(name: &str, span: Span, id: AstId, requested: UseKind,
             let unknown = env.tcx.error();
             return env.expr_at(ident(requested), unknown, span);
         }
-        if matches!(requested, UseKind::Move | UseKind::Promote) {
+        if matches!(requested, UseKind::Move | UseKind::Promote) && env.binding("this").is_some_and(|b| b.explicit_ref) {
             env.error("cannot move `this`; it is a borrow", Some(span));
         }
     }

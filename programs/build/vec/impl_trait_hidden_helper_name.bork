@@ -1,0 +1,11 @@
+// exit: 7
+trait Grow {
+    fun reserveExact(cap: i32): i32
+}
+impl Grow for Vec<i32> {
+    fun reserveExact(cap: i32): i32 { return cap + 5 }
+}
+fun main(): i32 {
+    var v = Vec::<i32>()
+    return v.reserveExact(2)
+}

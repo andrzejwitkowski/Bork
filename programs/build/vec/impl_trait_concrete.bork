@@ -1,0 +1,14 @@
+// exit: 3
+trait Show {
+    fun show(): i32
+}
+impl Show for Vec<i32> {
+    fun show(): i32 { return this.len() }
+}
+fun main(): i32 {
+    var v = Vec::<i32>()
+    v.push(1)
+    v.push(2)
+    v.push(3)
+    return v.show()
+}

@@ -28,6 +28,13 @@ pub(super) struct TraitMethodInfo {
     pub param_names: Vec<String>,
     pub params: Vec<TyId>,
     pub ret: TyId,
+    /// Declared `this: Self`: the receiver is `Self`, not `&Self`.
+    pub receiver_move: bool,
+}
+
+/// Type of a method's `this`: the value itself for `this: Self`, else a shared borrow of it.
+pub(super) fn receiver_ty(tcx: &mut TyCtx, self_ty: TyId, receiver_move: bool) -> TyId {
+    if receiver_move { self_ty } else { tcx.ref_to(self_ty) }
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +74,6 @@ pub(super) fn hir_signatures(
     tcx: &mut TyCtx,
 ) -> (Vec<crate::hir::HirTrait>, Vec<crate::hir::HirImpl>) {
     let this_ty = tcx.param(ParamIdx(0));
-    let this_ref = tcx.ref_to(this_ty);
     let mut hir_traits = Vec::new();
     for (index, t) in program.traits.iter().enumerate() {
         let id = defs.trait_id(index);
@@ -80,7 +86,7 @@ pub(super) fn hir_signatures(
                 name: m.name.clone(),
                 generics: std::iter::once("Self".to_string()).chain(info.generics.clone()).chain(m.generic_names.clone()).collect(),
                 own_generics: m.generic_names.len(),
-                params: std::iter::once(this_ref).chain(m.params.iter().copied()).collect(),
+                params: std::iter::once(receiver_ty(tcx, this_ty, m.receiver_move)).chain(m.params.iter().copied()).collect(),
                 ret: m.ret,
             })
             .collect();
@@ -270,6 +276,7 @@ fn lower_trait(t: &Trait, defs: &DefTable, tcx: &mut TyCtx, diagnostics: &mut Ve
             param_names: method.params.iter().map(|p| p.name.name.clone()).collect(),
             params,
             ret,
+            receiver_move: method.receiver_move,
         });
     }
     tcx.set_param_names(Vec::new());
@@ -370,7 +377,7 @@ fn check_impl(
         tcx.set_param_names(Vec::new());
         return None;
     }
-    if !tcx.is_object_type(self_ty) || tcx.record_def(self_ty).is_some_and(|d| defs.is_vec_def(d)) {
+    if !tcx.is_object_type(self_ty) {
         let message = format!("`impl {trait_name} for {}`: only classes and enums can implement a trait yet", tcx.display(self_ty));
         diagnostics.push(type_error(message, Some(i.self_span)));
         tcx.set_param_names(Vec::new());
@@ -448,6 +455,11 @@ fn check_method(
         let message = format!("method `{name}` has bounds that trait `{trait_name}` does not declare");
         diagnostics.push(type_error(message, Some(bound.name.span)));
     }
+    if method.receiver_move != expected.receiver_move {
+        let (has, wants) = if method.receiver_move { ("takes", "does not") } else { ("does not take", "does") };
+        diagnostics.push(type_error(format!("method `{name}` {has} `this: Self` but trait `{trait_name}` {wants}"), span));
+        return None;
+    }
     if method.params.len() != expected.params.len() {
         let message = format!(
             "method `{name}` has {} parameters but trait `{trait_name}` declares {}",
@@ -503,7 +515,7 @@ fn check_method(
     if diagnostics.len() != errors_before {
         return None;
     }
-    let this_ty = tcx.ref_to(self_ty);
+    let this_ty = receiver_ty(tcx, self_ty, method.receiver_move);
     let mut sig = FnSig::new(std::iter::once(this_ty).chain(params).collect(), ret);
     sig.generics = scope.iter().map(|(_, idx)| *idx).collect();
     sig.generic_names = scope.iter().map(|(name, _)| name.clone()).collect();
