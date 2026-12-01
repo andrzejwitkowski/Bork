@@ -1,0 +1,55 @@
+// exit: 0
+// `SegVec::<T>(n)` adds segments (4, 8, 16, ...) until `n` slots fit, so n pushes never grow it; the next push adds one more
+// segment. `capacity()` makes this visible. The exit code is 0, or the number of the last check that failed.
+class Node {
+    id: i32
+}
+
+fun main(): i32 {
+    var code = 0
+
+    var plain = SegVec::<i32>()
+    if (plain.capacity() != 0) { code = 1 }
+    plain.push(1)
+    if (plain.capacity() != 4) { code = 2 }
+    var i = 0
+    while (i < 4) {
+        plain.push(i)
+        i = i + 1
+    }
+    if (plain.capacity() != 12) { code = 3 }
+
+    // Capacity 100 needs five segments (4 + 8 + 16 + 32 + 64 = 124); 124 pushes stay put, the 125th adds a sixth (252).
+    var big = SegVec::<i32>(100)
+    if (big.capacity() != 124) { code = 4 }
+    i = 0
+    while (i < 124) {
+        big.push(i)
+        i = i + 1
+    }
+    if (big.capacity() != 124) { code = 5 }
+    big.push(124)
+    if (big.capacity() != 252) { code = 6 }
+    if (big.len() != 125) { code = 7 }
+
+    var odd = SegVec::<i32>(3)
+    if (odd.capacity() != 4) { code = 8 }
+
+    var zero = SegVec::<i32>(0)
+    if (zero.capacity() != 0) { code = 9 }
+    zero.push(1)
+    if (zero.capacity() != 4) { code = 10 }
+
+    var words = SegVec::<String>(2)
+    words.push("a")
+    words.push("b")
+    if (words.capacity() != 4) { code = 11 }
+    var nodes = SegVec::<Ref<Node>>(2)
+    nodes.push(Node(1))
+    nodes.push(Node(2))
+    nodes.push(Node(3))
+    nodes.push(Node(4))
+    nodes.push(Node(5))
+    if (nodes.capacity() != 12) { code = 12 }
+    return code
+}

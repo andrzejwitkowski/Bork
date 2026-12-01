@@ -1,0 +1,11 @@
+// exit: 111
+// #361: locals named like the prelude's generated `Vec` factories do not capture `SegVec::<T>(..)`, and still call as closures
+fun main(): i32 {
+    val segVecNew = { -> 7 }
+    val segVecWithCapacity = { n -> n + 100 }
+    var v = SegVec::<i32>()
+    v.push(1)
+    var w = SegVec::<i32>(4)
+    w.push(2)
+    return segVecNew() + segVecWithCapacity(1) + v.get(0) + w.get(0)
+}
