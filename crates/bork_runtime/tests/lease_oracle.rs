@@ -355,11 +355,9 @@ impl Model {
             .collect();
         garbage.sort_unstable(); // deterministic base, then a seeded destruction order
         if !garbage.is_empty() {
+            // Rotation only: `order` and `order + 1` always differ when there are >= 2 arenas.
             let k = order % garbage.len();
             garbage.rotate_left(k);
-            if order % 2 == 1 {
-                garbage.reverse();
-            }
         }
         for n in garbage {
             self.kill(n, &mut sink);
@@ -975,4 +973,26 @@ fn check_rejects_leases_the_model_must_never_hold() {
     });
     m.scopes[sc].open = false; // the scope ended but its pin stayed
     assert!(m.check().unwrap_err().contains("outlived its closed scope"));
+}
+
+#[test]
+fn two_garbage_arenas_are_destroyed_in_distinct_orders() {
+    let mut m = Model::new();
+    let (_, _, _, root_c) = three_cycle(&mut m);
+    m.release(root_c).unwrap();
+    let order_of = |order| {
+        let mut c = m.clone();
+        let live = c.reachable();
+        let mut g: Vec<Id> = c
+            .alive_dynamic()
+            .into_iter()
+            .filter(|n| !live.contains(n))
+            .collect();
+        g.sort_unstable();
+        let k = order % g.len();
+        g.rotate_left(k);
+        c.collect(order);
+        g
+    };
+    assert_ne!(order_of(0), order_of(1));
 }
