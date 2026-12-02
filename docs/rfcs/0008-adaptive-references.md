@@ -1,30 +1,30 @@
-# RFC 0008: Adaptive references (`Ref<T>`) i kolekcja cykli na poziomie aren
+# RFC 0008: Adaptive references (`Ref<T>`) and arena-level cycle collection
 
-- **Status:** Accepted (2026-12-02, #380). Audyty A4, A6, A7, A8 są bramkami weryfikowanymi w issues implementacyjnych (§17).
+- **Status:** Accepted (2026-12-02, #380). Audits A4, A6, A7, A8 are gates verified in the implementation issues (§17).
 - **Date:** 2026-12-01
-- **Issues:** #106–#125 (mapowanie w §14; treść issues wymaga weryfikacji)
+- **Issues:** #106–#125 (mapping in §14; issue contents require verification)
 - **Builds on:** [RFC 0002](0002-ownership-typeck-contract.md) (ownership), [RFC 0003](0003-borrows-regions-generics.md) (regions, borrows), [RFC 0006](0006-mir.md) (MIR), [docs/references.md](../references.md) (`ArenaRef<T>`), [docs/arena-allocation.md](../arena-allocation.md).
-- **Number:** 0005 jest zarezerwowany przez RFC 0004 (returned borrows).
-- **Implementation gate:** kroki M3+ czekają na Type System Project #8. Kroki M0–M2 i M8 są od niego niezależne (§12).
+- **Number:** 0005 is reserved by RFC 0004 (returned borrows).
+- **Implementation gate:** steps M3+ wait for Type System Project #8. Steps M0–M2 and M8 are independent of it (§12).
 
-Konwencje:
+Conventions:
 
-- **MUSI**, **NIE MOŻE** i **POWINIEN** oznaczają wymagania normatywne.
-- Bloki oznaczone **[AUDYT]** wymagają potwierdzenia na kodzie lub testach przed zmianą statusu na *Accepted*.
-- Sekcje 3–4 są **normatywną semantyką języka**. Sekcje 5–11 opisują **model formalny i implementację**. Implementacja może się zmieniać, o ile zachowuje §3–§5.
+- **MUST**, **MUST NOT** and **SHOULD** denote normative requirements.
+- Blocks marked **[AUDIT]** require confirmation against code or tests before the status changes to *Accepted*.
+- Sections 3–4 are the **normative language semantics**. Sections 5–11 describe the **formal model and implementation**. The implementation may change as long as it preserves §3–§5.
 
 ---
 
-## 1. Motywacja
+## 1. Motivation
 
-`ArenaRef<T>` w Borku jest zarządzanym uchwytem do obiektu `class`. Runtime klasyfikuje każdy uchwyt na podstawie relacji między areną źródła i areną celu. Krawędź do młodszej areny jest `Strong`, a krawędź do starszej jest `Weak`. Krawędzie `Strong` między różnymi arenami prowadzą zawsze od mniejszego `arena_id` do większego, więc arena-level reference counting nigdy nie spotyka cyklu i nie potrzebuje kolektora.
+`ArenaRef<T>` in Bork is a managed handle to a `class` object. The runtime classifies each handle based on the relationship between the source arena and the target arena. An edge to a younger arena is `Strong`, and an edge to an older arena is `Weak`. `Strong` edges between different arenas always lead from the smaller `arena_id` to the larger, so arena-level reference counting never meets a cycle and needs no collector.
 
-Ceną jest to, że **młodszy obiekt nie może utrzymać przy życiu starszego**:
+The price is that **a younger object cannot keep an older one alive**:
 
 ```bork
 class Node {
     id: i32
-    parent: ArenaRef<Node>   // child → parent: Weak (child jest młodszy)
+    parent: ArenaRef<Node>   // child → parent: Weak (child is younger)
     child: ArenaRef<Node>    // parent → child: Strong
 }
 
@@ -34,107 +34,107 @@ fun main(): i32 {
         val parent = Node(1, None, None)
         val child = Node(2, parent, None)
         parent.child = child
-        saved = child               // child przeżywa blok
+        saved = child               // child outlives the block
     }
-    // parent stracił jedyny strong root; child.parent wygasł
+    // parent lost its only strong root; child.parent has expired
     if val c = saved {
-        if val p = c.parent { return p.id }   // nie wykona się
+        if val p = c.parent { return p.id }   // will not execute
     }
     return 0
 }
 ```
 
-`Ref<T>` pozwala wyrazić relację „dopóki holder jest osiągalny, cel też jest osiągalny”, także wtedy, gdy holder jest młodszy od celu:
+`Ref<T>` makes it possible to express the relation "as long as the holder is reachable, the target is reachable too", even when the holder is younger than the target:
 
 ```bork
 class Node {
     id: i32
-    parent: Ref<Node>   // child → parent: liczone także wstecz
+    parent: Ref<Node>   // child → parent: counted backwards as well
     child: ArenaRef<Node>
 }
-// ten sam main(): zwraca 1 — parent żyje, bo jest osiągalny przez saved → child → parent
+// the same main(): returns 1 — parent is alive, because it is reachable through saved → child → parent
 ```
 
-Tak powstają cykle (`parent → child → parent`). Gdy cały taki cykl przestaje być osiągalny, musi zostać odzyskany, a RC sam tego nie zrobi. RFC definiuje:
+This is how cycles (`parent → child → parent`) arise. When such a whole cycle stops being reachable, it MUST be reclaimed, and RC alone will not do it. The RFC defines:
 
-1. semantykę `Ref`;
-2. model liczonych zależności, który rozszerza istniejące arena-level RC;
-3. dwie wymienne polityki kolekcji cykli działające na poziomie aren, wybierane przy starcie programu;
-4. warunki safety, completeness i progress;
-5. zmiany w runtime, MIR i plannerze oraz plan wdrożenia.
+1. the semantics of `Ref`;
+2. a model of counted dependencies that extends the existing arena-level RC;
+3. two interchangeable cycle-collection policies operating at the arena level, selected at program start;
+4. safety, completeness and progress conditions;
+5. changes in the runtime, MIR and planner, and a rollout plan.
 
-### 1.1 Cele
+### 1.1 Goals
 
-- G1. Bork pozostaje językiem opartym na arenach. Nie ma globalnego GC obejmującego wszystkie obiekty.
-- G2. `Ref` jest opcjonalny. Program bez `Ref` nie wymaga cycle collection (§7.2).
-- G3. Stabilne adresy obiektów. Obiekt nigdy nie zmienia adresu fizycznego.
-- G4. Wymienne polityki kolekcji cykli wybierane przy starcie (`BORK_ADAPTIVE_GC`), to samo binarium.
-- G5. Brak przedwczesnego zniszczenia osiągalnego obiektu w każdej polityce.
-- G6. Ograniczenie fragmentacji małych aren dynamicznych.
-- G7. Izolowane domeny pamięci per wątek.
+- G1. Bork remains an arena-based language. There is no global GC covering all objects.
+- G2. `Ref` is optional. A program without `Ref` does not require cycle collection (§7.2).
+- G3. Stable object addresses. An object never changes its physical address.
+- G4. Interchangeable cycle-collection policies selected at startup (`BORK_ADAPTIVE_GC`), the same binary.
+- G5. No premature destruction of a reachable object in any policy.
+- G6. Limiting fragmentation of small dynamic arenas.
+- G7. Isolated memory domains per thread.
 
-### 1.2 Nie-cele (MVP)
+### 1.2 Non-goals (MVP)
 
-- Fizyczna relokacja, kompakcja, ewakuacja.
-- Współbieżny lub inkrementalny kolektor.
-- Współdzielenie `ArenaRef`/`Ref` między wątkami.
-- Statyczna analiza cykli (SCC typów lub allocation groups).
-- User-defined destruktory i zasoby wymagające deterministycznego `close`.
+- Physical relocation, compaction, evacuation.
+- A concurrent or incremental collector.
+- Sharing `ArenaRef`/`Ref` between threads.
+- Static cycle analysis (type SCCs or allocation groups).
+- User-defined destructors and resources requiring a deterministic `close`.
 
 ---
 
-## 2. Stan istniejący (punkt odniesienia)
+## 2. Existing state (reference point)
 
-Wszystkie odwołania dotyczą `main` @ `a3a2d39`.
+All references are to `main` @ `a3a2d39`.
 
-| Element | Miejsce | Fakt istotny dla RFC |
+| Element | Location | Fact relevant to the RFC |
 |---|---|---|
-| `RefHandle { control, object, kind }` | `crates/bork_runtime/src/refs.rs` | `control` to token `ArenaId` (nie wskaźnik), `object` to stabilny adres |
+| `RefHandle { control, object, kind }` | `crates/bork_runtime/src/refs.rs` | `control` is an `ArenaId` token (not a pointer), `object` is a stable address |
 | `RefKind { None, Arena, Borrow, Strong, Weak }` | `arena.rs` | `repr(u8)` |
-| `classify_internal` | `arena.rs` | `src == tgt` → Arena; cel jest przodkiem → Borrow; `src.id < tgt.id` → Strong; w pozostałych przypadkach Weak |
+| `classify_internal` | `arena.rs` | `src == tgt` → Arena; target is an ancestor → Borrow; `src.id < tgt.id` → Strong; otherwise Weak |
 | `ArenaControl` | `arena.rs` | `strong_count`, `weak_count`, `live_scoped_children`, `state`, `mode`, `payload`, `drops` |
-| `ArenaMode` | `arena.rs` | `DomainRoot`, `Lexical`, `DynamicFree` (rodzic R0), `DynamicScoped` (rodzic leksykalny) |
-| `destroy_control` | `arena.rs` | `Alive → Destroying → Dead`. Dropy LIFO. Asercja `scoped dynamic child outlived its parent`. **Kaskada rekurencyjna** |
-| `Arena::new` | `arena.rs` | alokuje od razu stronę 4 KiB |
-| `RuntimeState` | `arena.rs` | `thread_local` + `RefCell` + `HashMap<ArenaId, ArenaControl>`. Id monotoniczne, bez reuse |
-| Placement | planner (`memory.rs`), plan 2026-10-06 | construction group: obiekt + owned pola. Arena wybierana **przed alokacją**. Brak retroaktywnej relokacji. `LexicalScope` (scoped) tylko z confinement proof. Argumenty wywołań i zwracane `ArenaRef` → `Program` |
-| `construct_arena` | `src/mir/build/own.rs` | `ArenaCreateDynamic` i zaraz po nim `RegisterStrongRoot { owner, arena: fresh }` |
-| `root_object_arena` | `src/codegen/llvm/value_ops.rs` | `bork_arena_root_strong_if_dynamic(owner, object_arena)` przy kopiowaniu wartości trzymającej obiekt (closure env, nullable, enum). **Bez kontroli porządku id** |
-| `RefOp::MoveOut` | `src/mir/build/refs.rs` | zawsze `dst: Place::local(..)` |
-| Observation | `refs.rs` | `observe` pinuje Strong/Weak przez `retain_strong`. `release_observation` bierze `RefObservation` **przez wartość** i nie zeruje slotu, więc `ObservationRelease` po którym następuje drop zarejestrowanego slotu zwalnia ten sam guard dwa razy (underflow `strong_count`) |
-| `bork_ref_equal` | `refs.rs` | najpierw `ref_is_none` (wygasłe Weak są równe), potem `(control, object)` |
+| `ArenaMode` | `arena.rs` | `DomainRoot`, `Lexical`, `DynamicFree` (parent R0), `DynamicScoped` (lexical parent) |
+| `destroy_control` | `arena.rs` | `Alive → Destroying → Dead`. LIFO drops. Assertion `scoped dynamic child outlived its parent`. **Recursive cascade** |
+| `Arena::new` | `arena.rs` | immediately allocates a 4 KiB page |
+| `RuntimeState` | `arena.rs` | `thread_local` + `RefCell` + `HashMap<ArenaId, ArenaControl>`. Ids are monotonic, no reuse |
+| Placement | planner (`memory.rs`), plan 2026-10-06 | construction group: object + owned fields. Arena chosen **before allocation**. No retroactive relocation. `LexicalScope` (scoped) only with a confinement proof. Call arguments and returned `ArenaRef` → `Program` |
+| `construct_arena` | `src/mir/build/own.rs` | `ArenaCreateDynamic` and right after it `RegisterStrongRoot { owner, arena: fresh }` |
+| `root_object_arena` | `src/codegen/llvm/value_ops.rs` | `bork_arena_root_strong_if_dynamic(owner, object_arena)` when copying a value holding an object (closure env, nullable, enum). **No id-order check** |
+| `RefOp::MoveOut` | `src/mir/build/refs.rs` | always `dst: Place::local(..)` |
+| Observation | `refs.rs` | `observe` pins Strong/Weak via `retain_strong`. `release_observation` takes `RefObservation` **by value** and does not zero the slot, so an `ObservationRelease` followed by a drop of the registered slot releases the same guard twice (`strong_count` underflow) |
+| `bork_ref_equal` | `refs.rs` | first `ref_is_none` (expired Weaks are equal), then `(control, object)` |
 
 ---
 
-## 3. Semantyka języka (normatywna)
+## 3. Language semantics (normative)
 
-### 3.1 Typ `Ref<T>`
+### 3.1 The `Ref<T>` type
 
-- `Ref<T>` podlega tym samym ograniczeniom co `ArenaRef<T>`: `T` to nie-nullowalna `class`, a `Ref<Ref<T>>` i `Ref<ArenaRef<T>>` nie są wspierane.
-- Dostęp wymaga obserwacji (`if val`, `when`, `?.`), tak jak w `ArenaRef<T>`.
-- `Ref<T>` może wystąpić wszędzie tam, gdzie `ArenaRef<T>`: lokal, pole, element tablicy/`Vec`/`Buf`, payload enumu, capture closure, parametr generyczny po monomorfizacji.
+- `Ref<T>` is subject to the same restrictions as `ArenaRef<T>`: `T` is a non-nullable `class`, and `Ref<Ref<T>>` and `Ref<ArenaRef<T>>` are not supported.
+- Access requires observation (`if val`, `when`, `?.`), just as with `ArenaRef<T>`.
+- `Ref<T>` may appear anywhere `ArenaRef<T>` may: local, field, array/`Vec`/`Buf` element, enum payload, closure capture, generic parameter after monomorphization.
 
-### 3.2 Osiągalność
+### 3.2 Reachability
 
-**Definicja (Live).** Obiekt jest **osiągalny**, jeśli istnieje ścieżka od rootu programu do jego areny po krawędziach liczonych (§5.2). Rooty to: domena (R0), aktywne areny leksykalne, wartości trzymane przez aktywne ramki wykonania i aktywne obserwacje.
+**Definition (Live).** An object is **reachable** if there is a path from a program root to its arena along counted edges (§5.2). The roots are: the domain (R0), active lexical arenas, values held by active execution frames, and active observations.
 
-- Krawędź `ArenaRef<T>` od areny młodszej do starszej **nie** utrzymuje celu (Weak).
-- Krawędź `Ref<T>` **zawsze** utrzymuje cel, dopóki holder jest osiągalny.
-- Osiągalność jest pojęciem grafowym. „Niezależny holder” to holder osiągalny od rootu ścieżką, która nie prowadzi przez sam cel. Jest to równoważne zwykłej osiągalności: najkrótsza ścieżka od rootu do celu nie przechodzi przez cel.
+- An `ArenaRef<T>` edge from a younger arena to an older one does **not** keep the target alive (Weak).
+- A `Ref<T>` edge **always** keeps the target alive, as long as the holder is reachable.
+- Reachability is a graph notion. An "independent holder" is a holder reachable from a root by a path that does not lead through the target itself. This is equivalent to ordinary reachability: the shortest path from a root to the target does not pass through the target.
 
-**Jednostka życia.** Obiekt żyje dokładnie tak długo jak jego **arena logiczna** (§4.1). Jeśli arena zawiera kilka obiektów (construction group), osiągalność jednego utrzymuje wszystkie (*arena-granular lifetime*). To istniejąca semantyka `ArenaRef<T>`.
+**Unit of life.** An object lives exactly as long as its **logical arena** (§4.1). If an arena contains several objects (a construction group), the reachability of one keeps all of them alive (*arena-granular lifetime*). This is the existing semantics of `ArenaRef<T>`.
 
-### 3.3 Konwersje
+### 3.3 Conversions
 
-| Konwersja | Semantyka |
+| Conversion | Semantics |
 |---|---|
-| `ArenaRef<T> → Ref<T>` | dozwolona niejawnie przy przypisaniu do slotu `Ref`. Jeśli źródło jest wygasłym Weak, wynikiem jest `None`. Może **przedłużyć** życie celu |
-| `Ref<T> → ArenaRef<T>` | dozwolona. Wynik klasyfikowany jak zwykły `ArenaRef` (może być Weak). Może **skrócić** życie celu |
-| kopia, `move`, zapis pola, push do kontenera | jak dla `ArenaRef<T>`. Klasyfikacja względem nowego właściciela slotu |
+| `ArenaRef<T> → Ref<T>` | allowed implicitly on assignment to a `Ref` slot. If the source is an expired Weak, the result is `None`. May **extend** the target's life |
+| `Ref<T> → ArenaRef<T>` | allowed. The result is classified like a plain `ArenaRef` (may be Weak). May **shorten** the target's life |
+| copy, `move`, field store, push to a container | as for `ArenaRef<T>`. Classification relative to the new owner of the slot |
 
-**Właściwość I12.** Niepusty `Ref<T>` nigdy nie wygasa: obserwacja niepustego `Ref` zawsze się udaje. `None` w `Ref` powstaje wyłącznie przez przypisanie `None`, `move` albo konwersję z wygasłego `ArenaRef`.
+**Property I12.** A non-empty `Ref<T>` never expires: observing a non-empty `Ref` always succeeds. `None` in a `Ref` arises only through assigning `None`, `move`, or conversion from an expired `ArenaRef`.
 
-### 3.4 Przykłady
+### 3.4 Examples
 
 ```bork
 class Node {
@@ -143,12 +143,12 @@ class Node {
     child: ArenaRef<Node>
 }
 
-// (a) Niezależny holder utrzymuje cel
+// (a) An independent holder keeps the target alive
 fun a(): i32 {
     var keep: ArenaRef<Node> = None
     {
         val p = Node(1, None, None)
-        val c = Node(2, p, None)   // c.parent: Ref do starszego p (liczone)
+        val c = Node(2, p, None)   // c.parent: Ref to the older p (counted)
         p.child = c
         keep = c
     }
@@ -158,15 +158,15 @@ fun a(): i32 {
     return 0
 }
 
-// (b) Cykl bez rootu jest odzyskiwany
+// (b) A cycle without a root is reclaimed
 fun b() {
     val p = Node(1, None, None)
     val c = Node(2, p, None)
     p.child = c
 }
-// po wyjściu: p ⇄ c tworzą cykl bez rootu → zostanie odzyskany (§3.5)
+// after exit: p ⇄ c form a cycle without a root → it will be reclaimed (§3.5)
 
-// (c) Zwykły ArenaRef nie aktywuje adopcji
+// (c) A plain ArenaRef does not activate adoption
 class Plain {
     id: i32
     parent: ArenaRef<Plain>
@@ -182,211 +182,210 @@ fun c(): i32 {
     if val q = keep {
         if val p = q.parent { return p.id }
     }
-    return 0   // 0 — jak dziś
+    return 0   // 0 — as today
 }
 
-// (d) Konwersje
+// (d) Conversions
 fun d(r: ArenaRef<Node>): ArenaRef<Node> {
-    val strong: Ref<Node> = r      // ArenaRef → Ref: liczony lease
-    val back: ArenaRef<Node> = strong       // Ref → ArenaRef: zwykła klasyfikacja
+    val strong: Ref<Node> = r      // ArenaRef → Ref: counted lease
+    val back: ArenaRef<Node> = strong       // Ref → ArenaRef: plain classification
     return back
 }
 ```
 
-### 3.5 Kontrakt obserwacji (relaxed)
+### 3.5 Observation contract (relaxed)
 
-**[DECYZJA WŁAŚCICIELA D1]**
+**[OWNER DECISION D1]**
 
-1. Każdy osiągalny obiekt pozostaje dostępny. Żadna polityka nie może zniszczyć osiągalnego obiektu.
-2. Nieosiągalny obiekt **może** pozostać fizycznie żywy do momentu jego kolekcji.
-3. Obserwacja Weak (`if val` na `ArenaRef` w kierunku wstecznym) nieodzyskanego obiektu **może** się udać. Udana obserwacja tworzy liczony lease, więc obiekt znów staje się osiągalny.
-4. Po rozpoczęciu niszczenia areny obserwacja i upgrade są niemożliwe.
-5. Od momentu kolekcji, a więc od polityki, zależą: wynik Weak upgrade, `IsNone`, `Eq` (wygasłe Weak są równe sobie), `strongCount` i `weakCount`.
-6. Dopóki w domenie nie powstał żaden backward lease (§7.2), kolektor nie działa, a powyższe operacje zachowują się dokładnie jak w Borku sprzed tego RFC.
-7. `strongCount` i `weakCount` są **diagnostyką runtime**, a nie stabilnym kontraktem między politykami. **[DECYZJA D6]**
+1. Every reachable object remains accessible. No policy may destroy a reachable object.
+2. An unreachable object **may** remain physically alive until it is collected.
+3. A Weak observation (`if val` on an `ArenaRef` in the backward direction) of an unreclaimed object **may** succeed. A successful observation creates a counted lease, so the object becomes reachable again.
+4. Once destruction of an arena has begun, observation and upgrade are impossible.
+5. From the moment of collection, and therefore on the policy, depend: the result of a Weak upgrade, `IsNone`, `Eq` (expired Weaks are equal to each other), `strongCount` and `weakCount`.
+6. As long as no backward lease (§7.2) has arisen in the domain, the collector does not run, and the above operations behave exactly as in Bork before this RFC.
+7. `strongCount` and `weakCount` are **runtime diagnostics**, not a stable contract between policies. **[DECISION D6]**
 
 ### 3.6 Collection points
 
-- MVP: brak publicznego builtin `collect()`. **[DECYZJA D2]** Runtime test harness udostępnia `force_collect()`: pełną kolekcję (§9.3) wykonywaną wyłącznie w stanie spełniającym SP (§8.4).
-- Po `force_collect()` zbiór żywych aren jest **kanoniczny względem bieżącego grafu i rootów** (= zbiór osiągalnych). Nie oznacza to identycznego stanu dwóch wykonań, które wcześniej różniły się wynikiem obserwacji (§3.5 pkt 5).
+- MVP: no public builtin `collect()`. **[DECISION D2]** The runtime test harness exposes `force_collect()`: a full collection (§9.3) performed only in a state satisfying SP (§8.4).
+- After `force_collect()` the set of live arenas is **canonical with respect to the current graph and roots** (= the set of reachable ones). This does not mean an identical state for two executions that previously differed in the result of observations (§3.5 item 5).
 
 ---
+## 4. Logical and physical memory
 
-## 4. Pamięć logiczna i fizyczna
+### 4.1 Logical arena
 
-### 4.1 Arena logiczna
+A logical arena is the unit of ownership and lifetime:
 
-Arena logiczna to jednostka własności i życia:
-
-- `ArenaControl` (id, rodzic, stan, liczniki);
-- rozliczanie lease'ów;
+- `ArenaControl` (id, parent, state, counters);
+- lease accounting;
 - drop registry;
-- stan kolekcji.
+- collection state.
 
-Każdy obiekt należy do dokładnie jednej areny logicznej przez całe życie. **Fizyczny adres obiektu nigdy się nie zmienia.**
+Every object belongs to exactly one logical arena for its whole lifetime. **An object's physical address never changes.**
 
-### 4.2 Payload i allocator fizyczny
+### 4.2 Payload and physical allocator
 
 ```text
 Logical arena        ArenaControl · lease accounting · drop registry · collection state
      │
-Payload storage      Small { bloki size-class } | Paged (dzisiejsza Arena) ; duże bloki osobno
+Payload storage      Small { size-class blocks } | Paged (today's Arena) ; large blocks separately
      │
 Physical allocator   size classes · spans · allocation bitmaps · page pool
 ```
 
-- **Small:** arena posiada listę (inline, mała pojemność) bloków z globalnych size classes. Alokacja to nowy blok. `free`/`grow` zwracają blok do size class. Zniszczenie areny zwalnia jej bloki.
-- **Paged:** dzisiejsza `Arena` (strony 4 KiB, bump, free listy). Przejście Small → Paged następuje po przekroczeniu progu bajtów lub liczby bloków. Istniejące bloki zostają na miejscu.
-- **Large:** bloki powyżej progu size classes, z osobnej ścieżki.
-- Areny leksykalne pozostają Paged.
+- **Small:** the arena holds a list (inline, small capacity) of blocks from the global size classes. An allocation is a new block. `free`/`grow` return the block to its size class. Destroying the arena releases its blocks.
+- **Paged:** today's `Arena` (4 KiB pages, bump, free lists). The Small → Paged transition happens once a byte or block-count threshold is exceeded. Existing blocks stay in place.
+- **Large:** blocks above the size-class threshold, served by a separate path.
+- Lexical arenas remain Paged.
 
-Rozmiary `ArenaControl`, `SmallPayload`, `BlockRef` i `DropEntry` to **cele projektowe** (hot control ~64 B), weryfikowane przez `size_of` w testach z uwzględnieniem paddingu i metadanych spanów. **[AUDYT A6]**
+The sizes of `ArenaControl`, `SmallPayload`, `BlockRef` and `DropEntry` are **design targets** (hot control ~64 B), verified by `size_of` in tests, taking padding and span metadata into account. **[AUDIT A6]**
 
-### 4.3 Konsekwencja: floating garbage
+### 4.3 Consequence: floating garbage
 
-Arena jest najmniejszą jednostką odzyskiwania. `Ref` do małego obiektu w dużej construction group utrzymuje całą grupę. Size classes rozwiązują problem małych aren zajmujących pełną stronę, ale **nie** retencję dużych grup. Środki zaradcze w kolejności: (1) granice construction groups w plannerze, (2) dopiero potem ewentualna relokacja w osobnym RFC.
+The arena is the smallest unit of reclamation. A `Ref` to a small object in a large construction group keeps the whole group alive. Size classes solve the problem of small arenas occupying a full page, but **not** the retention of large groups. Mitigations, in order: (1) construction group boundaries in the planner, (2) only then possibly relocation in a separate RFC.
 
 ---
 
-## 5. Model formalny
+## 5. Formal model
 
-### 5.1 Węzły i właściciele lease'ów
+### 5.1 Nodes and lease owners
 
 ```text
-R0                 domena (root, żyje przez cały proces)
-L                  areny leksykalne (Alive ⇒ root; bez licznika)
-D = D_free ∪ D_sc  areny dynamiczne (licznik rc); D_sc = DynamicScoped
+R0                 domain (root, lives for the whole process)
+L                  lexical arenas (Alive ⇒ root; no counter)
+D = D_free ∪ D_sc  dynamic arenas (counter rc); D_sc = DynamicScoped
 ```
 
-Każdy **counted lease** ma logicznego właściciela:
+Every **counted lease** has a logical owner:
 
 ```text
 LeaseOwner =
-    ExternalRoot                 // R0, globalne rooty domeny
-  | LexicalOwner(l)              // lease zarejestrowany w arenie leksykalnej l (np. ukryty root)
-  | ScopedTemporary(scope)       // wartość tymczasowa ramki/regionu; żyje nie dłużej niż scope
-  | ScopedObservation(scope)     // observation guard; żyje nie dłużej niż scope
-  | DynamicOwner(d)              // lease przechowywany w payloadzie lub drop registry areny d ∈ D
+    ExternalRoot                 // R0, the domain's global roots
+  | LexicalOwner(l)              // lease registered in lexical arena l (e.g. a hidden root)
+  | ScopedTemporary(scope)       // temporary value of a frame/region; lives no longer than scope
+  | ScopedObservation(scope)     // observation guard; lives no longer than scope
+  | DynamicOwner(d)              // lease stored in the payload or drop registry of arena d ∈ D
 ```
 
-Fizyczne miejsce przechowania (rejestr, lokal LLVM, slot) **nie** wyznacza właściciela. Właściciela wyznacza protokół (§5.5).
+The physical storage location (register, LLVM local, slot) does **not** determine the owner. The owner is determined by the protocol (§5.5).
 
-**L0.** `owner ≠ target` dla każdego lease z `DynamicOwner`. Self-reference wewnątrz areny jest niepoliczonym `RefKind::Arena`. Runtime MUSI asertować L0 w każdym punkcie atrybucji (§5.5), również w `register_strong_root`.
+**L0.** `owner ≠ target` for every lease with a `DynamicOwner`. A self-reference inside an arena is an uncounted `RefKind::Arena`. The runtime MUST assert L0 at every attribution point (§5.5), including in `register_strong_root`.
 
-### 5.2 Krawędzie i `RefKind`
+### 5.2 Edges and `RefKind`
 
-Klasyfikacja uchwytu (`adaptive` wynika ze statycznego typu slotu docelowego):
+Handle classification (`adaptive` follows from the static type of the target slot):
 
 ```text
 classify(owner_arena, target, adaptive):
-    if owner_arena == target                 → Arena    (nie liczony)
-    if target ścisłym przodkiem owner_arena  → Borrow   (nie liczony)
-    if id(owner_arena) < id(target)          → Strong   (liczony, Ordered; bez zmian względem dzisiejszego classify_internal)
-    if adaptive                              → Back     (liczony, Backward; jedyna zmiana: gałąź id(owner) > id(target))
-    else                                     → Weak     (nie liczony; weak_count metadanych)
+    owner_arena == target                    → Arena    (not counted)
+    target is a strict ancestor of owner_arena → Borrow (not counted)
+    if id(owner_arena) < id(target)          → Strong   (counted, Ordered; unchanged relative to today's classify_internal)
+    if adaptive                              → Back     (counted, Backward; the only change: the branch id(owner) > id(target))
+                                             → Weak     (not counted; metadata weak_count)
 ```
 
-| `RefKind` | Liczony | Klasa lease | Uwagi |
+| `RefKind` | Counted | Lease class | Notes |
 |---|---|---|---|
-| `None` | — | — | pusty |
-| `Arena` | nie | — | życie wynika z życia tej samej areny |
-| `Borrow` | nie | — | cel jest przodkiem (R0 lub leksykalny) |
-| `Strong` | tak | Ordered | `id(owner) < id(target)` |
-| `Weak` | nie | — | tylko `ArenaRef`. Obserwacja może zawieść |
-| `Back` | tak | Backward | tylko `Ref`. `id(owner) > id(target)` |
+| `None` | — | — | empty |
+| `Arena` | no | — | lifetime follows from the lifetime of the same arena |
+| `Borrow` | no | — | the target is an ancestor (R0 or lexical) |
+| `Strong` | yes | Ordered | `id(owner) < id(target)` |
+| `Weak` | no | — | `ArenaRef` only. Observation may fail |
+| `Back` | yes | Backward | `Ref` only. `id(owner) > id(target)` |
 
-Pozostałe liczone lease'y, nie będące uchwytami:
+Other counted leases that are not handles:
 
-| Źródło | Owner | Klasa |
+| Source | Owner | Class |
 |---|---|---|
-| `RegisterStrongRoot` po `ArenaCreateDynamic` | Lexical / Dynamic / ScopedTemporary (result sink) | Ordered lub External. Cel jest świeży, więc ma maksymalne id |
-| `root_strong_if_dynamic` (kopie wartości z obiektem) | owner kopii | Ordered **lub Backward** (hidden backward lease, §7.3) |
+| `RegisterStrongRoot` after `ArenaCreateDynamic` | Lexical / Dynamic / ScopedTemporary (result sink) | Ordered or External. The target is fresh, so it has the maximum id |
+| `root_strong_if_dynamic` (copies of a value containing an object) | owner of the copy | Ordered **or Backward** (hidden backward lease, §7.3) |
 | observation pin | ScopedObservation | External |
-| uchwyt tymczasowy (in-flight) | ScopedTemporary | External |
+| temporary (in-flight) handle | ScopedTemporary | External |
 
-Krawędzie grafu to pary `owner → target` dla lease'ów z `DynamicOwner`. Lease'y pozostałych klas są **zewnętrzne** dla D. `rc(n)` to liczba wszystkich liczonych lease'ów z `target = n` (I3).
+The graph's edges are `owner → target` pairs for leases with a `DynamicOwner`. Leases of the other classes are **external** to D. `rc(n)` is the number of all counted leases with `target = n` (I3).
 
-### 5.3 Niezmienniki strukturalne
+### 5.3 Structural invariants
 
-| # | Niezmiennik |
+| # | Invariant |
 |---|---|
-| **L0** | brak self-lease (§5.1) |
-| **I1** | lease `Strong`/`RegisterStrongRoot` z `DynamicOwner(o)` ma `id(o) < id(target)` |
-| **I2′** | każdy cykl liczonych krawędzi leży w D i zawiera Backward lease. *Dowód:* źródła nie-D nie mają krawędzi wchodzących (`retain_strong` wymaga celu dynamicznego). W cyklu ⊆ D suma przyrostów id wynosi 0, więc istnieje krawędź malejąca. L0 wyklucza cykl jednoelementowy |
-| **I3** | `rc(n)` = liczba liczonych lease'ów z celem `n` |
-| **I5′** | cel każdego niepustego `Ref` oraz każdego Backward lease należy do `D_free` |
+| **L0** | no self-lease (§5.1) |
+| **I1** | a `Strong`/`RegisterStrongRoot` lease with `DynamicOwner(o)` has `id(o) < id(target)` |
+| **I2′** | every cycle of counted edges lies in D and contains a Backward lease. *Proof:* non-D sources have no incoming edges (`retain_strong` requires a dynamic target). In a cycle ⊆ D the sum of id increments is 0, so a decreasing edge exists. L0 rules out a one-element cycle |
+| **I3** | `rc(n)` = number of counted leases with target `n` |
+| **I5′** | the target of every non-empty `Ref` and of every Backward lease belongs to `D_free` |
 | **Conf** | §5.4 |
-| **I6** | arena w stanie `Draining`, `AwaitingChildren` lub `Dead` nie przyjmuje `retain_strong` ani upgrade |
-| **I12** | niepusty `Ref` nie ma `RefKind::Weak` |
+| **I6** | an arena in state `Draining`, `AwaitingChildren` or `Dead` accepts neither `retain_strong` nor upgrade |
+| **I12** | a non-empty `Ref` does not have `RefKind::Weak` |
 
-### 5.4 Conf — zamknięcie aren DynamicScoped
+### 5.4 Conf — closure of DynamicScoped arenas
 
 ```text
-Lifetime(x)  = przedział czasu życia ownera x
-Scope(L)     = właściciele, których Lifetime ⊆ Lifetime(L):
-               LexicalOwner(L) i leksykalnych potomków L,
-               DynamicOwner(b) dla b ∈ D_sc z parent(b) ∈ Scope(L),
-               ScopedTemporary(s) i ScopedObservation(s) dla s zagnieżdżonych w L
+Lifetime(x)  = lifetime interval of owner x
+Scope(L)     = owners whose Lifetime ⊆ Lifetime(L):
+               LexicalOwner(L) and lexical descendants of L,
+               DynamicOwner(b) for b ∈ D_sc with parent(b) ∈ Scope(L),
+               ScopedTemporary(s) and ScopedObservation(s) for s nested in L
 
 Conf:  ∀ counted lease (owner → B), B ∈ D_sc, parent(B) = L :  owner ∈ Scope(L)
 ```
 
-Dla tymczasowych lease'ów i obserwacji nie wystarczy, że powstały w czasie życia L. MUSZĄ zostać zwolnione przed finalizacją L (`LeaseLifetime ⊆ Lifetime(L)`). `DynamicOwner(f)` z `f ∈ D_free` nigdy nie należy do `Scope(L)`.
+For temporary leases and observations it is not enough that they were created during the lifetime of L. They MUST be released before L is finalized (`LeaseLifetime ⊆ Lifetime(L)`). A `DynamicOwner(f)` with `f ∈ D_free` never belongs to `Scope(L)`.
 
-**Lemat S1.** Przy Conf, I2′ i I5′ żaden cykl liczonych krawędzi nie zawiera areny z `D_sc`.
-*Dowód.* Krawędź wchodząca do `B ∈ D_sc` w cyklu ma ownera dynamicznego w `Scope(parent(B))`, czyli należącego do `D_sc`. Indukcyjnie po cyklu wszystkie jego węzły należą do `D_sc`. Z I2′ cykl zawiera Backward lease, którego cel należy do `D_sc`, co przeczy I5′. ∎
+**Lemma S1.** Given Conf, I2′ and I5′, no cycle of counted edges contains an arena from `D_sc`.
+*Proof.* An edge entering `B ∈ D_sc` in a cycle has a dynamic owner in `Scope(parent(B))`, i.e. one belonging to `D_sc`. By induction along the cycle, all of its nodes belong to `D_sc`. By I2′ the cycle contains a Backward lease whose target belongs to `D_sc`, which contradicts I5′. ∎
 
-**Lemat S2.** Przy Conf i S1 `pop(L)` niszczy wszystkie areny `D_sc` z rodzicem L wyłącznie przez RC i worklistę (§10.1), bez kolektora.
-*Dowód.* W chwili finalizacji L wszystkie lease'y do tych aren mają ownerów, których Lifetime już się zakończył (LexicalOwner L po dropach L, potomkowie, temporaries, obserwacje), albo ownerów z `D_sc` pod L. Podgraf `D_sc` pod L jest acykliczny (S1) i nie ma krawędzi z zewnątrz, więc RC sprowadza go do zera. ∎
+**Lemma S2.** Given Conf and S1, `pop(L)` destroys all `D_sc` arenas with parent L solely through RC and the worklist (§10.1), without a collector.
+*Proof.* At the moment L is finalized, all leases to these arenas have owners whose Lifetime has already ended (LexicalOwner L after the drops of L, descendants, temporaries, observations), or owners from `D_sc` under L. The `D_sc` subgraph under L is acyclic (S1) and has no edges from outside, so RC reduces it to zero. ∎
 
-**Egzekwowanie.**
+**Enforcement.**
 
-1. **Planner (gwarancja główna).** Confinement proof dla `LifetimeDomain::LexicalScope` MUSI obejmować wszystkich potencjalnych ownerów lease'ów: pola i kontenery dowolnych aren, hidden ownership leases (`root_object_arena`), observation guards, tymczasowe uchwyty przekazywane poza zakres oraz `AdaptivePublication` (§6.1). Reguła **P3**: jeśli przepływ (provenance) może utworzyć lease od ownera spoza `Scope(L)` do grupy planowanej jako `LexicalScope(L)`, grupa przechodzi do `Program` (`D_free`). Propagacja trwa do fixed point. P3 **może** zmienić placement programów, które dziś działają (np. tymczasowy lease Free → Scoped zwalniany przed `pop`). Zmianę trzeba zmierzyć. **[AUDYT A2]**
-2. **Runtime (obrona w głąb).** Przy atrybucji lease do `B ∈ D_sc`:
+1. **Planner (primary guarantee).** The confinement proof for `LifetimeDomain::LexicalScope` MUST cover all potential lease owners: fields and containers of any arenas, hidden ownership leases (`root_object_arena`), observation guards, temporary handles passed out of the scope, and `AdaptivePublication` (§6.1). Rule **P3**: if a flow (provenance) can create a lease from an owner outside `Scope(L)` to a group planned as `LexicalScope(L)`, the group moves to `Program` (`D_free`). Propagation continues to a fixed point. P3 **may** change the placement of programs that work today (e.g. a temporary Free → Scoped lease released before `pop`). The change must be measured. **[AUDIT A2]**
+2. **Runtime (defense in depth).** On attributing a lease to `B ∈ D_sc`:
    ```rust
    assert!(owner_is_confined_to(owner, parent(B)), "counted lease escapes scoped arena (planner bug)");
    ```
-   Dla `LexicalOwner`/`DynamicOwner` sprawdzenie to `is_ancestor_or_self(parent(B), owner_arena)` (O(depth)). Dla `ScopedTemporary`/`ScopedObservation` runtime nie zna `scope`, więc warunek jest **statycznym obowiązkiem plannera i weryfikatora MIR**, a w `debug-runtime` sprawdza go ledger (§11.1): lease zwolniony po finalizacji L to błąd.
-3. **Audyt:** licznik `scoped_escape_attempts` w `BORK_LEASE_AUDIT` (§11.2).
+   For `LexicalOwner`/`DynamicOwner` the check is `is_ancestor_or_self(parent(B), owner_arena)` (O(depth)). For `ScopedTemporary`/`ScopedObservation` the runtime does not know `scope`, so the condition is a **static obligation of the planner and the MIR verifier**, and under `debug-runtime` the ledger checks it (§11.1): a lease released after the finalization of L is an error.
+3. **Audit:** a `scoped_escape_attempts` counter in `BORK_LEASE_AUDIT` (§11.2).
 
-Naruszenie asercji to **błąd kompilatora**. Poprawny program użytkownika NIE MOŻE prowadzić do panic: planner wybiera `D_free` albo odrzuca program statycznie.
+An assertion violation is a **compiler bug**. A correct user program MUST NOT lead to a panic: the planner chooses `D_free` or rejects the program statically.
 
-### 5.5 Protokół lease'ów i T1
+### 5.5 Lease protocol and T1
 
-Model logiczny (oracle, §11.3) operuje na:
+The logical model (oracle, §11.3) operates on:
 
 ```text
 Acquire(owner, target)      // rc += 1
 Release(owner, target)      // rc -= 1
-Clone(owner, target)        // = Acquire dla tego samego ownera
-Transfer(old, new, target)  // zmiana ownera, rc bez zmian
+Clone(owner, target)        // = Acquire for the same owner
+Transfer(old, new, target)  // owner change, rc unchanged
 ```
 
-**Punkty atrybucji** (runtime zna ownera i cel): `bork_ref_create*` (source), `bork_ref_store*`/`rehome*` (destination owner), `register_strong_root(owner)`, `root_strong_if_dynamic(owner)`, `register_observation_drop(owner)`.
+**Attribution points** (the runtime knows the owner and the target): `bork_ref_create*` (source), `bork_ref_store*`/`rehome*` (destination owner), `register_strong_root(owner)`, `root_strong_if_dynamic(owner)`, `register_observation_drop(owner)`.
 
-**T1 (kontrakt transferów).** Zmiana ownera liczonego lease jest dozwolona wyłącznie jako:
+**T1 (transfer contract).** Changing the owner of a counted lease is allowed only as:
 
-- (a) `MoveOut`/`SlotTake`: `DynamicOwner`/`LexicalOwner` → `ScopedTemporary`. Chroniony tymczasowy root nie zmniejsza osiągalności celu ani jego zależności;
-- (b) `Store`/`Rehome`/`StoreTake`: realizowane jako `Acquire(new) ; Release(old)` (retain-before-release, jak dziś w `refs.rs::store`).
+- (a) `MoveOut`/`SlotTake`: `DynamicOwner`/`LexicalOwner` → `ScopedTemporary`. The protected temporary root does not reduce the reachability of the target or its dependencies;
+- (b) `Store`/`Rehome`/`StoreTake`: implemented as `Acquire(new) ; Release(old)` (retain-before-release, as today in `refs.rs::store`).
 
-Bitowy zapis `RefHandle` do slotu innego ownera jest zabroniony. Wyjątek: kopia w obrębie jednej areny, której źródło jest zerowane przed najbliższym safepointem (np. `Buf` grow).
+A bitwise write of a `RefHandle` into a slot of a different owner is forbidden. Exception: a copy within a single arena whose source is zeroed before the nearest safepoint (e.g. `Buf` grow).
 
-**Lemat zdarzeń.** Każda operacja, która może spowodować utratę osiągalności, generuje `Release` na celu usuwanej krawędzi:
+**Event lemma.** Every operation that can cause a loss of reachability generates a `Release` on the target of the removed edge:
 
-- `Store` (b) i drop to jawny `Release`;
-- (a) nie zmniejsza osiągalności;
-- zniszczenie areny wykonuje `Release` dla każdego jej lease'u (drop glue).
+- `Store` (b) and drop are an explicit `Release`;
+- (a) does not reduce reachability;
+- destroying an arena performs a `Release` for each of its leases (drop glue).
 
-Przyszła optymalizacja, która wprowadzi transfer bez `Acquire;Release`, MUSI generować równoważne powiadomienie kandydata. **[AUDYT A1]** Stan `main`: `MoveOut` celuje wyłącznie w lokal (`src/mir/build/refs.rs`).
+A future optimization that introduces a transfer without `Acquire;Release` MUST generate an equivalent candidate notification. **[AUDIT A1]** State of `main`: `MoveOut` targets only a local (`src/mir/build/refs.rs`).
 
-### 5.6 Cykl życia obserwacji (O1)
+### 5.6 Observation lifecycle (O1)
 
 ```text
 Unregistered → Released
 Unregistered → Registered → Released
 ```
 
-Zwolnienie (jawne `ObservationRelease` lub drop registry) MUSI **konsumować** slot:
+Release (explicit `ObservationRelease` or the drop registry) MUST **consume** the slot:
 
 ```rust
 fn release_observation_slot(o: &mut RefObservation) {
@@ -395,101 +394,100 @@ fn release_observation_slot(o: &mut RefObservation) {
 }
 ```
 
-Ponowny cleanup slotu w stanie `Released` nie wykonuje release. To poprawka istniejącego kodu: `release_observation` (`refs.rs`) i `bork_ref_release_observation_ptr` nie zerują slotu, a `drop_observation_runtime` czyta go bez zerowania. Jawny `ObservationRelease` (`src/mir/build/own.rs`) oraz drop zarejestrowany przez `ObservationRegister` (`src/codegen/llvm/lower.rs`) mogą więc zwolnić ten sam guard dwa razy. Poprawka jest niezależna od `Ref`. **[AUDYT A3]**: czy istnieje ścieżka MIR z rejestracją, jawnym release i dropem tego samego slotu.
+Repeated cleanup of a slot in the `Released` state does not perform a release. This is a fix to existing code: `release_observation` (`refs.rs`) and `bork_ref_release_observation_ptr` do not zero the slot, and `drop_observation_runtime` reads it without zeroing. An explicit `ObservationRelease` (`src/mir/build/own.rs`) and a drop registered by `ObservationRegister` (`src/codegen/llvm/lower.rs`) can therefore release the same guard twice. The fix is independent of `Ref`. **[AUDIT A3]**: does a MIR path exist with registration, explicit release and drop of the same slot.
 
 ---
 
-## 6. Kompilator
+## 6. Compiler
 
 ### 6.1 Planner
 
-- **P1′.** `AdaptivePublication` jest rodzajem ucieczki propagowanym przez provenance analysis, a nie tylko przez typ slotu. Każdy przepływ wartości (bezpośredni, przez konwersję, generyk, enum, kontener albo closure) do operacji `adaptive` unieważnia confinement proof celu, więc cel trafia do `Program` (`D_free`).
+- **P1′.** `AdaptivePublication` is a kind of escape propagated by provenance analysis, not only by the slot type. Every flow of a value (direct, through a conversion, generic, enum, container or closure) into an `adaptive` operation invalidates the confinement proof of the target, so the target goes to `Program` (`D_free`).
 - **P3.** §5.4.
-- Stan obecny upraszcza P1′: argumenty wywołań i zwracane `ArenaRef` są już `Program`. Przyszłe interproceduralne escape summaries MUSZĄ przenosić `AdaptivePublication`.
+- The current state simplifies P1′: call arguments and returned `ArenaRef`s are already `Program`. Future interprocedural escape summaries MUST carry `AdaptivePublication`.
 
 ### 6.2 MIR
 
-| Zmiana | Opis |
+| Change | Description |
 |---|---|
-| `RefOp::{Create, Store, Rehome}` + `adaptive: bool` | z typu slotu docelowego. Weryfikator odrzuca klasyfikującą `RefOp` bez jawnej flagi |
+| `RefOp::{Create, Store, Rehome}` + `adaptive: bool` | from the type of the target slot. The verifier rejects a classifying `RefOp` without an explicit flag |
 | `StmtKind::CollectionSafepoint` | §8.4. Lowering: `if pending_flag { bork_gc_poll() }` |
-| weryfikator | SP (§8.4), T1 (§5.5), O1 (§5.6) |
+| verifier | SP (§8.4), T1 (§5.5), O1 (§5.6) |
 
-Miejsca reklasyfikacji w codegen (stan `main`) dostają `adaptive` z typu: `lower.rs` (`RefOp`), `value_ops.rs` (closure copy, enum copy, kopie elementów), `buf.rs`, `ref_ops.rs`, `mir/build/{own,place,refs,stmt}.rs`. **[AUDYT A1]**
+Reclassification sites in codegen (state of `main`) get `adaptive` from the type: `lower.rs` (`RefOp`), `value_ops.rs` (closure copy, enum copy, element copies), `buf.rs`, `ref_ops.rs`, `mir/build/{own,place,refs,stmt}.rs`. **[AUDIT A1]**
 
 ### 6.3 Runtime ABI
 
-| Entry point | Zmiana |
+| Entry point | Change |
 |---|---|
-| `bork_ref_create_adaptive(_out)`, `bork_ref_store_take_adaptive(_ptr)`, `bork_ref_rehome_adaptive(_out)` | nowe. Wołają `validate_adaptive_target` i `classify(.., adaptive = true)` |
-| `bork_ref_{clone_same_owner, move, drop, observe, equal, is_none}` | bez zmian. `Back` traktowany jak `Strong` |
-| `bork_ref_release_observation_ptr`, drop obserwacji | konsumujące (O1) |
+| `bork_ref_create_adaptive(_out)`, `bork_ref_store_take_adaptive(_ptr)`, `bork_ref_rehome_adaptive(_out)` | new. They call `validate_adaptive_target` and `classify(.., adaptive = true)` |
+| `bork_ref_{clone_same_owner, move, drop, observe, equal, is_none}` | unchanged. `Back` is treated like `Strong` |
+| `bork_ref_release_observation_ptr`, observation drop | consuming (O1) |
 | `bork_gc_poll()` | safepoint (§8.4) |
-| `bork_force_collect()` | tylko test harness |
-| `RefKind::Back` | nowy wariant `repr(u8)` |
+| `bork_force_collect()` | test harness only |
+| `RefKind::Back` | new `repr(u8)` variant |
 
-`validate_adaptive_target(target)` MUSI być wykonywane w **każdej** operacji `adaptive`, niezależnie od wynikowego `RefKind` (I5′). Layout `RefHandle` się nie zmienia.
+`validate_adaptive_target(target)` MUST be executed in **every** `adaptive` operation, regardless of the resulting `RefKind` (I5′). The `RefHandle` layout does not change.
 
 ---
+## 7. Graph of counted dependencies and the gate
 
-## 7. Graf liczonych zależności i bramka
+### 7.1 Trace and the TE / TE+ conditions
 
-### 7.1 Ślad (trace) i warunki TE / TE+
+The arena's drop registry is extended with a **glue kind** (`RefSlot`, `BufRefs`, `VecRefs`, `StrongRoot`, `Observation`, `Enum(id)`, `Closure(id)`). From it the runtime derives both `drop` and `trace`. `trace(d)` enumerates the leases from `DynamicOwner(d)`: `Strong`/`Back` handles and `StrongRoot` entries. It does not enumerate `Weak`, `Arena`, `Borrow` or observations.
 
-Drop registry areny jest rozszerzony o **rodzaj glue** (`RefSlot`, `BufRefs`, `VecRefs`, `StrongRoot`, `Observation`, `Enum(id)`, `Closure(id)`). Z niego runtime wywodzi zarówno `drop`, jak i `trace`. `trace(d)` enumeruje lease'y z `DynamicOwner(d)`: uchwyty `Strong`/`Back` oraz wpisy `StrongRoot`. Nie enumeruje `Weak`, `Arena`, `Borrow` ani obserwacji.
+For a set `S ⊆ D`: `Enum(S)` is the multiset of edges returned by `trace` for owners in S, and `Leases(S)` is the multiset of actual counted leases whose owner is in S.
 
-Dla zbioru `S ⊆ D`: `Enum(S)` to multizbiór krawędzi zwróconych przez `trace` dla ownerów w S, a `Leases(S)` to multizbiór faktycznych liczonych lease'ów z ownerem w S.
+- **TE (safety):** `Enum(S) ⊆ Leases(S)`. Over-approximation breaks memory safety.
+- **TE+ (precision):** `Enum(S) = Leases(S)`, each lease exactly once. Under-approximation yields only conservative retention.
 
-- **TE (safety):** `Enum(S) ⊆ Leases(S)`. Zawyżenie łamie memory safety.
-- **TE+ (precyzja):** `Enum(S) = Leases(S)`, każdy lease dokładnie raz. Zaniżenie daje wyłącznie konserwatywną retencję.
+Rules supporting TE+:
 
-Reguły wspierające TE+:
+- a `RefHandle` slot belongs to exactly one registry entry;
+- `move` zeroes the source;
+- old buffers are zeroed after a grow;
+- a block with registered slots is not returned to the free list while an entry exists;
+- bitwise copies outside T1 are forbidden.
 
-- slot `RefHandle` należy do dokładnie jednego wpisu registry;
-- `move` zeruje źródło;
-- stare bufory po grow są zerowane;
-- blok z zarejestrowanymi slotami nie jest zwalniany do free listy, dopóki istnieje wpis;
-- bitowe kopie spoza T1 są zabronione.
+**[AUDIT A4]**: verification with the ledger (§11.1) on the whole corpus.
 
-**[AUDYT A4]**: weryfikacja ledgerem (§11.1) na całym korpusie.
-
-### 7.2 Bramka backward-edge
+### 7.2 The backward-edge gate
 
 ```text
-domain.backward_seen: bool   // monotoniczne false → true, nigdy nie wraca
-przy atrybucji lease (DynamicOwner(o) → t) z id(o) > id(t):
+domain.backward_seen: bool   // monotonic false → true, never goes back
+on attributing a lease (DynamicOwner(o) → t) with id(o) > id(t):
     assert t ∈ D_free           // I5′
     backward_seen = true
 ```
 
-**Twierdzenie G.** Dopóki `backward_seen == false`, graf liczonych krawędzi jest acykliczny (I2′), więc arena-level RC jest kompletne, a kolektor nie jest potrzebny.
+**Theorem G.** As long as `backward_seen == false`, the graph of counted edges is acyclic (I2′), so arena-level RC is complete and the collector is not needed.
 
-**Twierdzenie G2.** Martwy cykl może powstać tylko po przełączeniu bramki, więc buforowanie kandydatów od chwili przełączenia nie gubi zdarzeń.
+**Theorem G2.** A dead cycle can arise only after the gate is flipped, so buffering candidates from the moment of the flip does not lose events.
 
-Gwarancja dla programów bez backward leases: **nie wymagają uruchamiania kolektora**. Brak regresji wydajności i identyczność zachowania istniejącego korpusu (koszt warunków, nowy allocator, zmieniona kolejność niszczenia) trzeba potwierdzić testami i benchmarkami (§13).
+Guarantee for programs without backward leases: they **do not require running the collector**. No performance regression and identical behavior of the existing corpus (the cost of the conditions, the new allocator, the changed destruction order) must be confirmed by tests and benchmarks (§13).
 
 ### 7.3 Hidden backward leases
 
-`root_strong_if_dynamic` może utworzyć Backward lease bez `Ref`.
+`root_strong_if_dynamic` can create a Backward lease without a `Ref`.
 
-- **Cel normatywny:** zwykły kod bez `Ref` nie wymaga cycle collection.
-- **Warunek implementacyjny:** wszystkie liczone zależności bez `Ref` zachowują udowodnioną acykliczność.
+- **Normative goal:** ordinary code without `Ref` does not require cycle collection.
+- **Implementation condition:** all counted dependencies without `Ref` retain proven acyclicity.
 
-Procedura: najpierw audyt (§11.2, liczniki `hidden_backward_leases`), potem decyzja **[DECYZJA D3]** spośród:
+Procedure: first an audit (§11.2, `hidden_backward_leases` counters), then the decision **[OWNER DECISION D3]** among:
 
-- poprawka placementu;
-- poprawka granic ownership;
-- zmiana mechanizmu hidden ownership;
-- statyczne odrzucenie przepływu;
-- świadome rozszerzenie zakresu kolektora.
+- a placement fix;
+- a fix to ownership boundaries;
+- a change to the hidden-ownership mechanism;
+- static rejection of the flow;
+- a deliberate extension of the collector's scope.
 
-Zamiana hidden lease na Weak **nie** jest dopuszczalna bez dowodu, że nie prowadzi do UAF bezpośredniego uchwytu obiektu.
+Replacing a hidden lease with Weak is **not** permitted without a proof that it does not lead to a UAF of a direct object handle.
 
 ---
 
-## 8. Osiągalność, safety i safepointy
+## 8. Reachability, safety and safepoints
 
-### 8.1 Definicje
+### 8.1 Definitions
 
 ```text
 internal_S(n)    = |{ e ∈ Enum(S) : e.target = n }|
@@ -499,140 +497,140 @@ Reachable(S)     = closure(BoundaryRoots(S), Enum(S))
 Garbage(S)       = S − Reachable(S)
 ```
 
-BoundaryRoots nie muszą być prawdziwymi rootami. Mogą je utrzymywać martwe areny spoza S, co jest bezpieczne, ale konserwatywne.
+BoundaryRoots need not be true roots. They can be kept alive by dead arenas outside S, which is safe but conservative.
 
 ### 8.2 Safety
 
-**Lemat Safety.** TE ⇒ `Garbage(S) ∩ Live = ∅`.
-*Dowód.* Niech `n ∈ S` będzie osiągalny i niech P będzie ścieżką od prawdziwego rootu do n. Wybierzmy na P **ostatnią** krawędź `e = (u → v)` nienależącą do `Enum(S)`. Taka krawędź istnieje, bo pierwsza krawędź P wychodzi od rootu, czyli spoza D. Lease e nie został odjęty, więc `external_S(v) > 0`, a stąd `v ∈ BoundaryRoots(S)`. Pozostała część P od v do n składa się z krawędzi z `Enum(S)` o węzłach w S, więc `n ∈ Reachable(S)`. ∎
+**Safety Lemma.** TE ⇒ `Garbage(S) ∩ Live = ∅`.
+*Proof.* Let `n ∈ S` be reachable and let P be a path from a true root to n. Choose on P the **last** edge `e = (u → v)` not belonging to `Enum(S)`. Such an edge exists, because the first edge of P leaves a root, that is, from outside D. The lease e was not subtracted, so `external_S(v) > 0`, hence `v ∈ BoundaryRoots(S)`. The remainder of P from v to n consists of edges from `Enum(S)` with nodes in S, so `n ∈ Reachable(S)`. ∎
 
-### 8.3 Precyzja
+### 8.3 Precision
 
-**Lemat Precision.** TE+ i `S = D` ⇒ `Garbage(D) = D − Live`.
-*Dowód.* Przy TE+ `external_D(n)` > 0 dokładnie wtedy, gdy n ma lease spoza D (root, leksykalny, temporary, obserwacja). Domknięcie po wszystkich krawędziach D jest więc dokładnie zbiorem osiągalnym. ∎
+**Precision Lemma.** TE+ and `S = D` ⇒ `Garbage(D) = D − Live`.
+*Proof.* Under TE+, `external_D(n)` > 0 exactly when n has a lease from outside D (root, lexical, temporary, observation). The closure over all edges of D is therefore exactly the reachable set. ∎
 
-### 8.4 SP — warunek safepointu
+### 8.4 SP — the safepoint condition
 
-Kolekcja (każda polityka, także `force_collect`) jest dozwolona **wyłącznie** w `CollectionSafepoint` spełniającym:
+Collection (any policy, including `force_collect`) is allowed **only** at a `CollectionSafepoint` that satisfies:
 
-> **SP.** Ochrona zależy od rodzaju wartości:
+> **SP.** Protection depends on the kind of value:
 >
-> - **Bezpośredni dostęp do payloadu** (udana obserwacja, borrow i mutable borrow, bezpośrednie uchwyty obiektów klas, observation guards, wskaźniki do pól i buforów kontenerów, wartości zwracane między regionami, wartości w trakcie materializacji), jeśli może zostać użyty po safepoincie, ma udowodnioną **ścieżkę ochrony** areny: external counted lease, observation pin, counted edge od innego chronionego obiektu, ukryty ownership root albo inny istniejący niezmiennik lifetime.
-> - **Strong i Back** chronią się same: mają własny liczony lease.
-> - **Arena i Borrow** są chronione strukturalnie (ta sama arena lub przodek).
-> - **Weak** nie wymaga ochrony celu. Wystarczy bezpieczna inspekcja metadanych (`weak_count`, kontrolka żyje, §10.2). Pole `object` może być po kolekcji nieaktualne, więc wolno go użyć wyłącznie po udanej obserwacji, a ochrony wymaga ona i dostęp do payloadu, nie sam uchwyt.
+> - **Direct access to a payload** (a successful observation, borrow and mutable borrow, direct handles to class objects, observation guards, pointers to fields and container buffers, values returned between regions, values being materialized), if it can be used after the safepoint, has a proven arena **protection path**: an external counted lease, an observation pin, a counted edge from another protected object, a hidden ownership root, or another existing lifetime invariant.
+> - **Strong and Back** protect themselves: they have their own counted lease.
+> - **Arena and Borrow** are protected structurally (the same arena or an ancestor).
+> - **Weak** does not require protection of its target. Safe inspection of metadata is enough (`weak_count`, the control block is alive, §10.2). The `object` field may be stale after a collection, so it may be used only after a successful observation, and it is the observation and the payload access that require protection, not the handle itself.
 >
-> Wymaganie ochrony celu dla każdego Weak byłoby błędem: lokalny Weak po backedge pętli może wskazywać cykl bez rootu, więc SP byłby niespełnialny, a spięcie celu blokowałoby kolekcję tego cyklu.
+> Requiring target protection for every Weak would be a mistake: a local Weak after a loop backedge may point to a cycle without a root, so SP would be unsatisfiable, and pinning the target would block collection of that cycle.
 >
-> Dodatkowo: brak otwartego okna T1 (bitowa kopia przed zerowaniem), żadna obserwacja nie jest w stanie przejściowym O1, żaden obiekt nie jest w trakcie konstrukcji, w runtime nie trwa `drain` ani `destroy_set` (`in_destruction == false`), i nie ma aktywnego `borrow_mut` `RuntimeState`.
+> Additionally: there is no open T1 window (a bitwise copy before zeroing), no observation is in the transient state O1, no object is under construction, no `drain` or `destroy_set` is in progress in the runtime (`in_destruction == false`), and there is no active `borrow_mut` of `RuntimeState`.
 
-SP nie wymaga pinowania każdego wskaźnika ani stack maps. Kompilator wykorzystuje istniejące dowody ownership i borrow.
+SP does not require pinning every pointer or stack maps. The compiler uses the existing ownership and borrow evidence.
 
-Kolekcja **nie** jest uruchamiana wewnątrz `bork_arena_pop` ani `bork_arena_reset`, bo granice życia aren nie są automatycznie safepointami.
+Collection is **not** run inside `bork_arena_pop` or `bork_arena_reset`, because arena lifetime boundaries are not automatically safepoints.
 
-**Emisja (MVP):**
+**Emission (MVP):**
 
-- na granicy instrukcji bezpośrednio po `RegionExit`/`RegionReset` regionów blokowych;
-- na **każdym** loop backedge (pętla bez alokacji nie ma regionu);
-- przed `return`;
-- na wejściu funkcji zawierających wywołania (rekursja).
+- at the instruction boundary immediately after `RegionExit`/`RegionReset` of block regions;
+- on **every** loop backedge (a loop without allocation has no region);
+- before `return`;
+- on entry to functions that contain calls (recursion).
 
-Weryfikator MIR jest źródłem prawdy co do SP. **[AUDYT A5]**
+The MIR verifier is the source of truth for SP. **[AUDIT A5]**
 
-Hoisting pollu poza pętlę jest dozwolony tylko wtedy, gdy przed wejściem do pętli nie ma pending work, pending work zostało w całości obsłużone albo wewnątrz pętli zachowany jest okresowy poll.
+Hoisting a poll out of a loop is allowed only if there is no pending work before entering the loop, the pending work has been fully handled, or a periodic poll is kept inside the loop.
 
 ---
 
-## 9. Polityki kolekcji
+## 9. Collection policies
 
-### 9.1 Wspólny kontrakt
+### 9.1 Common contract
 
 ```rust
-enum Policy { RPure(Trial), RHybrid(Trial, Budget), T(MarkSweep) }   // statyczny dispatch
+enum Policy { RPure(Trial), RHybrid(Trial, Budget), T(MarkSweep) }   // static dispatch
 
 trait CyclePolicy {
     fn on_gate_open(&mut self);
-    fn on_create(&mut self, a: ArenaId);              // T: dodaj do zbioru D
-    fn on_decrement_nonzero(&mut self, a: ArenaId);   // R: buforuj; T: licznik pracy
+    fn on_create(&mut self, a: ArenaId);              // T: add to the set D
+    fn on_decrement_nonzero(&mut self, a: ArenaId);   // R: buffer; T: work counter
     fn on_destroy(&mut self, a: ArenaId);
     fn has_pending(&self) -> bool;
     fn collect(&mut self, rt: &mut Runtime, mode: Mode);  // Mode: Incremental | Full
 }
 ```
 
-- Polityka jest wybierana raz, przy inicjalizacji domeny: `BORK_ADAPTIVE_GC=rc|rc-hybrid|tracing`. Kod skompilowany jest identyczny.
-- Wspólne metadane: `rc`, `weak`, `state`, flagi, drop/trace registry.
-- Metadane specyficzne: R ma bit `buffered` i bufor, T ma członkostwo w D. Oba używają side-table (`trial`, kolory/marki) alokowanej na czas kolekcji.
-- `force_collect()` = `collect(Full)`, czyli pełny count-rooted mark-sweep (§9.3) w obu politykach.
+- The policy is chosen once, at domain initialization: `BORK_ADAPTIVE_GC=rc|rc-hybrid|tracing`. The compiled code is identical.
+- Shared metadata: `rc`, `weak`, `state`, flags, the drop/trace registry.
+- Policy-specific metadata: R has a `buffered` bit and a buffer, T has membership in D. Both use a side table (`trial`, colors/marks) allocated for the duration of a collection.
+- `force_collect()` = `collect(Full)`, that is, a full count-rooted mark-sweep (§9.3) in both policies.
 
-### 9.2 Polityka R — candidate-based trial deletion
+### 9.2 Policy R — candidate-based trial deletion
 
 ```text
-on_decrement_nonzero(a):           // tylko a ∈ D, tylko po bramce
+on_decrement_nonzero(a):           // only a ∈ D, only after the gate
     if !buffered(a): buffered(a) = true; next.push(token(a))
-    if next.len() > CAP: request_full_collection()     // overflow: NIE odrzucamy wpisów
+    if next.len() > CAP: request_full_collection()     // overflow: we do NOT drop entries
     request_collection()
 
 collect(Incremental):
-    batch = take(&mut next)                            // nowe zdarzenia → nowa generacja
-    for tok in batch: if alive(tok): buffered(a(tok)) = false   // pełny token (index+generation)
-    S = ForwardClosure(alive(batch))                   // iteracyjnie, po Enum
+    batch = take(&mut next)                            // new events → new generation
+    for tok in batch: if alive(tok): buffered(a(tok)) = false   // full token (index+generation)
+    S = ForwardClosure(alive(batch))                   // iteratively, over Enum
     destroy_set(Garbage(S))                            // §10.2
 ```
 
-**Coverage invariant (CI).** Na stabilnym safepoincie, po zakończeniu kaskad RC:
+**Coverage invariant (CI).** At a stable safepoint, after the RC cascades have finished:
 
 ```text
 ResidualGarbage ⊆ ForwardClosure(Pending)
 ```
 
-gdzie `ResidualGarbage` to martwe areny D, które przetrwały RC, a `Pending` to wpisy bufora (wszystkich generacji).
+where `ResidualGarbage` is the dead arenas of D that survived RC, and `Pending` is the buffer entries (of all generations).
 
-*Utrzymanie CI* (szkic do formalizacji w oracle):
+*Maintaining CI* (a sketch to be formalized in the oracle):
 
-1. Przed bramką graf jest acykliczny, więc `ResidualGarbage = ∅`.
-2. Dodanie krawędzi nie zmniejsza osiągalności.
-3. Usunięcie krawędzi `(u → t)` może zmniejszyć osiągalność tylko w podgrafie osiągalnym z t.
-4. Jeśli `rc(t)` pozostaje > 0, t trafia do bufora (Lemat zdarzeń), więc nowe martwe węzły są w `ForwardClosure(t)`.
-5. Jeśli t ginie, jego dropy wykonują `Release` dla jego krawędzi i stosujemy krok 3–5 rekurencyjnie (worklista).
-6. `MoveOut` do chronionego temporary nie zmniejsza osiągalności.
-7. Kandydaci generowani podczas kolekcji trafiają do następnej generacji.
-8. Wpisy usuwane z bufora dotyczą wyłącznie aren zniszczonych (sprawdzenie pełnego tokenu). Żywego kandydata nie usuwa się bez analizy.
-9. Wskrzeszenie przez Weak upgrade (§3.5) zmniejsza `ResidualGarbage`.
+1. Before the gate the graph is acyclic, so `ResidualGarbage = ∅`.
+2. Adding an edge does not reduce reachability.
+3. Removing an edge `(u → t)` can reduce reachability only in the subgraph reachable from t.
+4. If `rc(t)` stays > 0, t goes into the buffer (Events Lemma), so the newly dead nodes are in `ForwardClosure(t)`.
+5. If t dies, its drops perform `Release` for its edges and we apply steps 3–5 recursively (worklist).
+6. `MoveOut` into a protected temporary does not reduce reachability.
+7. Candidates generated during a collection go into the next generation.
+8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis.
+9. Resurrection through Weak upgrade (§3.5) reduces `ResidualGarbage`.
 
-**Twierdzenie R (kompletność jednej kolekcji).** CI, TE+ i batch = cały bufor ⇒ `Garbage(S) = ResidualGarbage`.
-*Dowód.* Weźmy martwy węzeł `n ∈ S`. Każdy liczony lease do n pochodzi od martwego ownera, bo żywy owner czyniłby n osiągalnym, a temporaries i obserwacje są żywymi rootami. Martwy owner nie zniszczony przez RC należy do `ResidualGarbage ⊆ S` (CI). Przy TE+ `internal_S(n) = rc(n)`, więc martwe węzły nie są BoundaryRoots i nie są osiągalne z żywych. Stąd `Garbage(S) ⊇ ResidualGarbage`. Lemat Safety daje inkluzję odwrotną. ∎
+**Theorem R (completeness of a single collection).** CI, TE+ and batch = whole buffer ⇒ `Garbage(S) = ResidualGarbage`.
+*Proof.* Take a dead node `n ∈ S`. Every counted lease to n comes from a dead owner, because a live owner would make n reachable, and temporaries and observations are live roots. A dead owner not destroyed by RC belongs to `ResidualGarbage ⊆ S` (CI). Under TE+ `internal_S(n) = rc(n)`, so dead nodes are not BoundaryRoots and are not reachable from live ones. Hence `Garbage(S) ⊇ ResidualGarbage`. The Safety Lemma gives the reverse inclusion. ∎
 
-Przy częściowym batchu (limit rozmiaru) kompletność wymaga wielu kolekcji. Każda zmniejsza `ResidualGarbage`, a fixed point osiąga `collect(Full)`.
+With a partial batch (a size limit), completeness requires multiple collections. Each reduces `ResidualGarbage`, and `collect(Full)` reaches the fixed point.
 
-**Złożoność:** O(|S| + |Enum(S)|) na kolekcję. Przy powtarzanych dekrementacjach dużego żywego grafu N pesymistycznie O(k·N). Brak gwarancji kosztu zamortyzowanego.
+**Complexity:** O(|S| + |Enum(S)|) per collection. In the pessimistic case of repeated decrements on a large live graph, the cost is O(k·N), where N is the size of that graph. There is no amortized-cost guarantee.
 
-### 9.3 Polityka T — count-rooted mark-sweep
+### 9.3 Policy T — count-rooted mark-sweep
 
 ```text
 collect(Full | Incremental):
-    S = snapshot(D)                                  // zamrożony; zmiany członkostwa → następna kolekcja
+    S = snapshot(D)                                  // frozen; membership changes → next collection
     trial[n] = rc(n) for n ∈ S
     for n ∈ S: for (n → t) ∈ trace(n), t ∈ S: trial[t] -= 1
     roots = { n ∈ S | trial[n] > 0 }
-    mark z roots po trace w S (iteracyjnie)
+    mark from roots along trace within S (iteratively)
     destroy_set(S − marked)
 ```
 
-- Kompletna w jednym przebiegu (Lemat Precision).
-- Złożoność O(|D| + |E_D|) na kolekcję.
-- Mutator nie płaci za bufor, tylko zwiększa licznik pracy.
-- Opóźnia reclaim do triggera.
+- Complete in a single pass (Precision Lemma).
+- Complexity O(|D| + |E_D|) per collection.
+- The mutator does not pay for a buffer, it only increments a work counter.
+- Delays reclamation until the trigger.
 
-### 9.4 Polityka R-hybrid
+### 9.4 Policy R-hybrid
 
-R z budżetem: gdy praca R od ostatniej kolekcji `Full` przekroczy `β·(|D| + |E_D|)`, następna kolekcja jest `Full`. To **heurystyka**. Ogranicza liczbę lokalnych analiz między kolekcjami pełnymi, ale nie daje samodzielnej gwarancji stałego kosztu zamortyzowanego. W benchmarkach porównawczych czysta R (`RPure`) MUSI być dostępna osobno. **[DECYZJA D5]**
+R with a budget: when R's work since the last `Full` collection exceeds `β·(|D| + |E_D|)`, the next collection is `Full`. This is a **heuristic**. It limits the number of local analyses between full collections, but does not by itself guarantee a constant amortized cost. In comparative benchmarks pure R (`RPure`) MUST be available separately. **[OWNER DECISION D5]**
 
 ---
 
 ## 10. Destruction engine
 
-### 10.1 Worklista (zastępuje rekurencyjny `destroy_control`)
+### 10.1 Worklist (replaces the recursive `destroy_control`)
 
 ```text
 Phase(a) ∈ { Alive, Draining, AwaitingChildren, Dead }
@@ -662,37 +660,36 @@ drain():
                 if phase(p) == AwaitingChildren && p.live_scoped_children == 0:
                     pending.push_back(Finalize(p))
             if weak_count(a) == 0: free_control(a)
-    assert!(no arena in AwaitingChildren)   // odpowiednik „scoped dynamic child outlived its parent”
+    assert!(no arena in AwaitingChildren)   // equivalent of "scoped dynamic child outlived its parent"
     in_destruction = false
 ```
 
-- Głębokość stosu O(1).
-- `bork_arena_pop(L)` wraca dopiero po pełnym `drain`, więc dla kodu skompilowanego L jest zniszczona, tak jak dziś.
-- Kolejność niszczenia może się różnić od dzisiejszej, co trzeba sprawdzić na korpusie. **[AUDYT A7]**
+- Stack depth is O(1).
+- `bork_arena_pop(L)` returns only after a full `drain`, so for compiled code L is destroyed, just as today.
+- The destruction order may differ from today's, which must be checked on the corpus. **[AUDIT A7]**
 
-### 10.2 `destroy_set(G)` — transakcja
+### 10.2 `destroy_set(G)` — a transaction
 
-| Faza | Działanie | Wymaganie |
+| Phase | Action | Requirement |
 |---|---|---|
-| 0 | `assert!(!in_destruction)`, `in_destruction = true`, `policy.detach(G)` | brak reentrancy |
-| 1 | ∀a∈G: `phase = Draining`; **pin metadanych** (`weak_count += 1`, z `checked_add`) | kontrolki G żyją, dopóki dropy G mogą wykonywać release do nich |
-| 2 | wszystkie dropy G. Release do celu w G tylko dekrementuje. Cel spoza G, który zejdzie do 0, trafia do `external_pending` **bez przetwarzania** | brak przeplatania z kaskadą zewnętrzną |
-| 3 | ∀a∈G: `assert!(rc(a) == 0)`. W trybie ledger: brak lease z ownerem ∈ G | weryfikacja |
-| 4 | ∀a∈G: `recycle_payload`, `phase = Dead`. Kolejność dowolna, bo G ∩ D_sc = ∅ (S1). Kontrolka zostaje, dopóki `weak_count > 0`, więc Weak na zebraną arenę obserwuje `None` bez dostępu do zwolnionej pamięci | payload po wszystkich dropach (D1) |
-| 5 | zdjęcie pinów z fazy 1 (może zwolnić kontrolki), potem `drain(external_pending)` (§10.1), `in_destruction = false` | — |
+| 0 | `assert!(!in_destruction)`, `in_destruction = true`, `policy.detach(G)` | no reentrancy |
+| 1 | ∀a∈G: `phase = Draining`; **metadata pin** (`weak_count += 1`, with `checked_add`) | the control blocks of G stay alive as long as the drops of G may perform a release into them |
+| 2 | all drops of G. A release to a target in G only decrements. A target outside G that drops to 0 goes into `external_pending` **without processing** | no interleaving with the external cascade |
+| 3 | ∀a∈G: `assert!(rc(a) == 0)`. In ledger mode: no lease with an owner ∈ G | verification |
+| 4 | ∀a∈G: `recycle_payload`, `phase = Dead`. Any order, because G ∩ D_sc = ∅ (S1). The control block stays while `weak_count > 0`, so a Weak to a collected arena observes `None` without accessing freed memory | payload after all drops (D1) |
+| 5 | remove the pins from phase 1 (may free control blocks), then `drain(external_pending)` (§10.1), `in_destruction = false` | — |
 
-Pin metadanych z fazy 1 to mechanizm implementacyjny. **Nie** jest semantyczną referencją Weak: nie jest obserwowalny przez program (`weakCount` nie jest wywoływany w trakcie destrukcji, bo drop glue nie zawiera kodu użytkownika), jest zawsze rozliczony i jest ewidencjonowany w ledgerze jako osobna klasa.
+The metadata pin from phase 1 is an implementation mechanism. It is **not** a semantic Weak reference: it is not observable by the program (`weakCount` is not called during destruction, because drop glue contains no user code), it is always accounted for, and it is recorded in the ledger as a separate class.
 
-**Niezmienniki D1–D4:**
+**Invariants D1–D4:**
 
-- D1: payload jest odzyskiwany dopiero po wszystkich dropach jego areny;
-- D2: kontrolka żyje, dopóki możliwy jest release do niej oraz dopóki istnieje Weak; payload i metadane są zwalniane w różnych momentach;
-- D3: brak kolekcji i brak `destroy_set` przy `in_destruction`;
-- D4: drop glue nie zawiera `CollectionSafepoint`.
+- D1: the payload is reclaimed only after all drops of its arena;
+- D2: the control block stays alive as long as a release into it is possible and as long as a Weak exists; the payload and the metadata are freed at different moments;
+- D3: no collection and no `destroy_set` while `in_destruction`;
+- D4: drop glue contains no `CollectionSafepoint`.
 
 ---
-
-## 11. Weryfikacja
+## 11. Verification
 
 ### 11.1 Debug lease ledger (`debug-runtime`)
 
@@ -700,160 +697,160 @@ Pin metadanych z fazy 1 to mechanizm implementacyjny. **Nie** jest semantyczną 
 struct DebugLease { id: LeaseId, owner: LeaseOwner, target: ArenaId, class: LeaseClass }
 ```
 
-- Każdy `retain_strong` lub pin dostaje `LeaseId` w punkcie atrybucji. `Transfer` aktualizuje ownera, `release` usuwa wpis.
-- Na każdym safepoincie w trybie testowym porównujemy **multizbiory** `Enum(D)` i `{l ∈ ledger | owner ∈ D}` (TE+). Asercja `trial ≥ 0` nie wystarcza.
-- Sprawdzane są też L0, I1, I5′, Conf (temporaries zwolnione przed finalizacją scope) i O1.
-- Ledger nie istnieje w release runtime.
+- Every `retain_strong` or pin gets a `LeaseId` at the attribution point. `Transfer` updates the owner, `release` removes the entry.
+- At every safepoint in test mode we compare the **multisets** `Enum(D)` and `{l ∈ ledger | owner ∈ D}` (TE+). The assertion `trial ≥ 0` is not enough.
+- L0, I1, I5′, Conf (temporaries released before scope finalization) and O1 are also checked.
+- The ledger does not exist in the release runtime.
 
 ### 11.2 `BORK_LEASE_AUDIT=1`
 
-Liczniki: `ordered_leases`, `adaptive_backward_leases`, `hidden_backward_leases`, `external_leases`, `observation_pins`, `self_lease_attempts`, `scoped_escape_attempts`. W trybie audytu asercje L0 i Conf raportują zamiast przerywać.
+Counters: `ordered_leases`, `adaptive_backward_leases`, `hidden_backward_leases`, `external_leases`, `observation_pins`, `self_lease_attempts`, `scoped_escape_attempts`. In audit mode the L0 and Conf assertions report instead of aborting.
 
-### 11.3 Trzy poziomy testów
+### 11.3 Three levels of tests
 
-- **A — oracle grafowy:** niezależny model (węzły = areny, krawędzie = lease'y z ownerem, jawne rooty, operacje `Acquire/Release/Transfer/Clone`, observation, hidden lease, losowa kolejność niszczenia). Po każdym kroku sprawdzamy CI. Po `collect` porównujemy z osiągalnością.
-- **B — testy różnicowe runtime:** ta sama sekwencja operacji przez T (referencyjny), R-pure i R-hybrid. Po `force_collect` zbiór żywych aren każdego runtime MUSI być równy osiągalności w jego własnym grafie i rootach. Zbiory różnych runtime muszą być równe tylko wtedy, gdy ich wyniki obserwacji były zgodne. Obserwacje przed kolekcją mogą legalnie się różnić (§3.5). Tryb `BORK_ADAPTIVE_GC_EAGER=1` wykonuje kolekcję na każdym safepoincie.
-- **C — programy Bork:** parent/child, cache graphs, cykle, duże grupy, kontenery (`Vec`/`Buf`/`SegVec` z `Ref`), enumy, closure, generyki, Weak upgrade, cały istniejący korpus `programs/build/**` (0% `Ref`).
+- **A — graph oracle:** an independent model (nodes = arenas, edges = leases with an owner, explicit roots, operations `Acquire/Release/Transfer/Clone`, observation, hidden lease, random destruction order). After every step we check CI. After `collect` we compare against reachability.
+- **B — runtime differential tests:** the same sequence of operations through T (reference), R-pure and R-hybrid. After `force_collect` the set of live arenas of each runtime MUST equal reachability in its own graph and roots. The sets of different runtimes must be equal only if their observation results agreed. Observations before a collection may legitimately differ (§3.5). Mode `BORK_ADAPTIVE_GC_EAGER=1` runs a collection at every safepoint.
+- **C — Bork programs:** parent/child, cache graphs, cycles, large groups, containers (`Vec`/`Buf`/`SegVec` with `Ref`), enums, closures, generics, Weak upgrade, the whole existing `programs/build/**` corpus (0% `Ref`).
 
-Obowiązkowe przypadki: przykłady §3.4, cykl `A -Back→ B -Strong→ C -Strong→ A` z rootem tylko do C, łańcuch 10⁶ (worklista), upgrade w guardzie podczas kolekcji, Weak żywy za backedgem pętli wskazujący cykl bez rootu (kolekcja zbiera cykl, po czym `if val` daje `None`, a `IsNone` i `Eq` działają bez UAF), konwersje §3.3 (w tym wygasły Weak i generyk), próba publikacji scoped (oczekiwany błąd kompilacji lub zmiana placementu), podwójny cleanup obserwacji (O1).
+Mandatory cases: the examples of §3.4, the cycle `A -Back→ B -Strong→ C -Strong→ A` with a root only to C, a chain of 10⁶ (worklist), an upgrade in a guard during a collection, a live Weak behind a loop backedge pointing at a cycle with no root (the collection collects the cycle, after which `if val` gives `None`, and `IsNone` and `Eq` work without UAF), the conversions of §3.3 (including an expired Weak and a generic), an attempt to publish a scoped value (expected compile error or placement change), double observation cleanup (O1).
 
 ---
 
-## 12. Plan wdrożenia
+## 12. Rollout plan
 
-| Krok | Zakres | Zależności | Niezależny od Ref |
+| Step | Scope | Dependencies | Independent of Ref |
 |---|---|---|---|
-| **M0** | Akceptacja RFC i decyzji D1–D8 | — | — |
-| **M1** | Oracle grafowy + generator (§11.3 A) | M0 | tak |
-| **M2** | Runtime hardening: worklista (§10.1), konsumujące O1, atrybucja ownerów, L0/I1/Conf asercje, bramka, `BORK_LEASE_AUDIT`, ledger | — | **tak** |
-| **M3** | `Ref<T>`: typeck, P1′/P3 w plannerze, `adaptive` w MIR, entrypointy, `RefKind::Back`, `validate_adaptive_target` | M2, **Type System Project #8** | — |
-| **M4** | Trace glue (rodzaje glue w registry), weryfikacja TE+ na korpusie | M2 | częściowo |
-| **M5** | `CollectionSafepoint` + weryfikator SP + `bork_gc_poll` | M3 | — |
-| **M6** | Polityka T + `destroy_set` + `force_collect` + EAGER — **koniec minimalnego bezpiecznego MVP** | M4, M5 | — |
-| M7 | Polityka R-pure (generacje, overflow → full), R-hybrid | M6 | — |
-| M8 | SmallArena + slab kontrolek | — (równolegle) | **tak** |
-| M9 | Triggery (pressure / progress / active drain), benchmarki (§13) | M7, M8 | — |
-| M10 | Statyczny filtr na grafie allocation groups, testowany różnicowo vs bramka | M9 | — |
-| M11 | Opcjonalnie: tło dla zwalniania spanów, incremental, transfer domen | M10 | — |
+| **M0** | Acceptance of the RFC and decisions D1–D8 | — | — |
+| **M1** | Graph oracle + generator (§11.3 A) | M0 | yes |
+| **M2** | Runtime hardening: worklist (§10.1), consuming O1, owner attribution, L0/I1/Conf assertions, gate, `BORK_LEASE_AUDIT`, ledger | — | **yes** |
+| **M3** | `Ref<T>`: typeck, P1′/P3 in the planner, `adaptive` in MIR, entrypoints, `RefKind::Back`, `validate_adaptive_target` | M2, **Type System Project #8** | — |
+| **M4** | Trace glue (glue kinds in the registry), TE+ verification on the corpus | M2 | partially |
+| **M5** | `CollectionSafepoint` + SP verifier + `bork_gc_poll` | M3 | — |
+| **M6** | Policy T + `destroy_set` + `force_collect` + EAGER — **end of the minimal safe MVP** | M4, M5 | — |
+| M7 | Policy R-pure (generations, overflow → full), R-hybrid | M6 | — |
+| M8 | SmallArena + control slab | — (in parallel) | **yes** |
+| M9 | Triggers (pressure / progress / active drain), benchmarks (§13) | M7, M8 | — |
+| M10 | Static filter on the allocation-group graph, tested differentially against the gate | M9 | — |
+| M11 | Optional: background span release, incremental, domain transfer | M10 | — |
 
-### 12.1 Triggery i progress (M9)
+### 12.1 Triggers and progress (M9)
 
 ```text
 pressure:  work ≥ work_threshold
-           work = bajty zaalokowane w D / c + liczba nonzero decrements po bramce
-progress:  pending_since ≠ NONE && safepoints − pending_since ≥ K   → wejście w active drain
-active:    w trybie active drain kolekcja na KAŻDYM kolejnym safepoincie, aż has_pending() == false
+           work = bytes allocated in D / c + number of nonzero decrements after the gate
+progress:  pending_since ≠ NONE && safepoints − pending_since ≥ K   → enter active drain
+active:    in active drain mode, a collection at EVERY following safepoint, until has_pending() == false
 forced:    force_collect()
 ```
 
-- **Pending work nie może zostać utracone.** Kolekcja pobiera bieżącą generację, a po zakończeniu stan pending wynika z `has_pending()` (w tym z kandydatów wygenerowanych podczas `destroy_set`), a nie z bezwarunkowego zerowania.
-- **Gwarancja progress P.** Jeśli bramka jest aktywna, a graf ustabilizował się (brak dalszych mutacji tworzących lub usuwających krawędzie do rozważanych aren), to areny martwe w chwili stabilizacji zostają odzyskane najpóźniej po `K + c` safepointach, gdzie `c` to liczba dodatkowych kolekcji w active drain (`c = 0` dla T i R z batchem = cały bufor, wg Twierdzenia R).
-- Gwarancja nie obejmuje obiektów, które w międzyczasie legalnie znów stały się osiągalne (§3.5), ani programów kończących się wcześniej. Pamięć domeny wraca przy jej zakończeniu.
-- Program wykonujący nieskończenie wiele kroków przechodzi przez nieskończenie wiele safepointów, bo safepoint jest na każdym backedge i przy każdym return (§8.4).
+- **Pending work MUST NOT be lost.** A collection takes the current generation, and after it finishes the pending state follows from `has_pending()` (including candidates generated during `destroy_set`), not from unconditional zeroing.
+- **Progress guarantee P.** If the gate is active and the graph has stabilized (no further mutations creating or removing edges to the arenas under consideration), then arenas that were dead at the moment of stabilization are reclaimed after at most `K + c` safepoints, where `c` is the number of additional collections in active drain (`c = 0` for T and for R with batch = the whole buffer, per Theorem R).
+- The guarantee does not cover objects that legitimately became reachable again in the meantime (§3.5), nor programs that terminate earlier. The domain's memory returns when it ends.
+- A program executing infinitely many steps passes through infinitely many safepoints, because there is a safepoint on every backedge and at every return (§8.4).
 
 ---
 
-## 13. Macierz benchmarków
+## 13. Benchmark matrix
 
-Osie niezależne: **allocator** {Paged, SmallArena} × **polityka** {bramka nieaktywna / brak Ref, R-pure, R-hybrid, T}.
+Independent axes: **allocator** {Paged, SmallArena} × **policy** {gate inactive / no Ref, R-pure, R-hybrid, T}.
 
-| Workload | Cel |
+| Workload | Goal |
 |---|---|
-| `arena_baseline`, `ref_baseline` | brak regresji ścieżek bez Ref |
-| `ref_graph_1m` | fragmentacja i metadane dzisiejszych aren dynamicznych (Paged vs Small) |
-| `adaptive_mixed` 0 / 1 / 5 / 10 / 50 / 100 % | koszt proporcjonalny do użycia Ref |
-| `adaptive_chain`, `adaptive_fanout`, `adaptive_cycles`, `adaptive_scc` (duże SCC) | kształty grafów |
-| `adaptive_churn`, churn bez alokacji | trigger pressure vs progress |
-| `last_root_then_idle_loop` | progress bez alokacji (backedge safepoints) |
-| `repeat_decrement_big_live_graph` | adversarial dla R (O(k·N)) |
+| `arena_baseline`, `ref_baseline` | no regression of paths without Ref |
+| `ref_graph_1m` | fragmentation and metadata of today's dynamic arenas (Paged vs Small) |
+| `adaptive_mixed` 0 / 1 / 5 / 10 / 50 / 100 % | cost proportional to Ref usage |
+| `adaptive_chain`, `adaptive_fanout`, `adaptive_cycles`, `adaptive_scc` (large SCC) | graph shapes |
+| `adaptive_churn`, churn without allocation | trigger pressure vs progress |
+| `last_root_then_idle_loop` | progress without allocation (backedge safepoints) |
+| `repeat_decrement_big_live_graph` | adversarial for R (O(k·N)) |
 | `small_dead_cycle_in_big_graph`, `many_small_cycles` | R vs T |
-| `weak_observation_heavy` | koszt i zmienność obserwacji (§3.5) |
-| `long_cascade` (10⁶) | worklista |
-| `adaptive_large_group_retention` | retencja dużych construction groups (§4.3) |
-| `survivors_1 / 1000 / 10000` (#108) | pamięć holderów, retained pages, peak i steady state, proporcje żywe/martwe, powtarzane rundy |
+| `weak_observation_heavy` | cost and variability of observations (§3.5) |
+| `long_cascade` (10⁶) | worklist |
+| `adaptive_large_group_retention` | retention of large construction groups (§4.3) |
+| `survivors_1 / 1000 / 10000` (#108) | holder memory, retained pages, peak and steady state, live/dead proportions, repeated rounds |
 
-**Metryki:**
+**Metrics:**
 
-- czas wykonania, throughput;
-- peak RSS, live/reserved bytes, metadane;
-- latencja alokacji i aktualizacji referencji;
-- liczba i koszt kolekcji (osobno: analiza, `destroy_set`, reclaim payloadu);
-- P50/P95/P99/max pauz;
-- reclamation latency (w safepointach i czasie);
-- liczba backward leases.
+- execution time, throughput;
+- peak RSS, live/reserved bytes, metadata;
+- latency of allocation and of reference updates;
+- number and cost of collections (separately: analysis, `destroy_set`, payload reclaim);
+- P50/P95/P99/max pauses;
+- reclamation latency (in safepoints and in time);
+- number of backward leases.
 
 ---
 
-## 14. Mapowanie issues #106–#125
+## 14. Mapping of issues #106–#125
 
-**[WYMAGA WERYFIKACJI]** Treść #106, #108, #118 i #122 jest znana ze streszczenia recenzenta. Pozostałe issues tylko z tytułów. Mapowanie jest propozycją do sprawdzenia przez właściciela.
+**[NEEDS VERIFICATION]** The content of #106, #108, #118 and #122 is known from the reviewer's summary. The other issues are known only from their titles. The mapping is a proposal for the owner to check.
 
-| Issue | Temat | Nowa architektura | Proponowany status |
+| Issue | Topic | New architecture | Proposed status |
 |---|---|---|---|
-| #106 | formalna semantyka | §3, §5. Wymagania (niezależny holder, kolekcja rootless cycles, zwykły ArenaRef nie adoptuje, `toRef`, expired targets, kandydat nie przez target) pokryte przez §3.2–§3.5 | przepisać na RFC 0008 |
-| #107 | relokowalna tożsamość | odrzucone (§15) | zamknąć jako *superseded* |
-| #108 | placement i bounded retention | eager placement + SmallArena (§4.2), benchmarki survivors (§13) | przepisać zakres |
-| #113 | stabilna tożsamość i ABI | tożsamość = stabilny adres. ABI: §6.3 | przepisać (ABI) |
-| #114 | relocation metadata | odrzucone | *superseded* |
-| #115 | reverse candidate registry | zastąpione przez count-rooted roots i bufor kandydatów (§9) | *superseded* |
-| #116 | pinning, borrow barriers | niepotrzebne bez relokacji. Ochrona przez SP (§8.4) | *superseded* / część M5 |
-| #117 | wybór adoptującego właściciela | niepotrzebne (adopcja emergentna z RC) | *superseded* |
-| #118 | last-strong handoff | ta sama relacja Live bez handoffu (§3.2) | *superseded* |
-| #119 | fizyczna relokacja | odrzucone | *superseded* |
-| #120 | reklasyfikacja referencji | `classify(.., adaptive)` i rehome (§5.2, §6.2) | przepisać |
-| #121 | packing ocalałych | zastąpione przez SmallArena | *superseded* |
-| #122 | SCC, cykle, wielu adoptujących | `Garbage(S)`, R i T (§8–§9). SCC tylko w dowodach | przepisać |
-| #123 | integration tests | §11.3 | przepisać |
-| #124 | performance | §13 | przepisać |
-| #125 | thread safety | izolowane domeny. Brak współdzielenia w MVP (§1.2) | przepisać, odroczyć |
-| #109–#112 | nieznane | — | **do weryfikacji** |
+| #106 | formal semantics | §3, §5. The requirements (independent holder, collection of rootless cycles, a plain ArenaRef does not adopt, `toRef`, expired targets, candidate not via target) are covered by §3.2–§3.5 | rewrite as RFC 0008 |
+| #107 | relocatable identity | rejected (§15) | close as *superseded* |
+| #108 | placement and bounded retention | eager placement + SmallArena (§4.2), survivors benchmarks (§13) | rewrite the scope |
+| #113 | stable identity and ABI | identity = stable address. ABI: §6.3 | rewrite (ABI) |
+| #114 | relocation metadata | rejected | *superseded* |
+| #115 | reverse candidate registry | replaced by count-rooted roots and the candidate buffer (§9) | *superseded* |
+| #116 | pinning, borrow barriers | unnecessary without relocation. Protection through SP (§8.4) | *superseded* / part of M5 |
+| #117 | choice of the adopting owner | unnecessary (adoption is emergent from RC) | *superseded* |
+| #118 | last-strong handoff | the same Live relation without a handoff (§3.2) | *superseded* |
+| #119 | physical relocation | rejected | *superseded* |
+| #120 | reference reclassification | `classify(.., adaptive)` and rehome (§5.2, §6.2) | rewrite |
+| #121 | packing of survivors | replaced by SmallArena | *superseded* |
+| #122 | SCC, cycles, multiple adopters | `Garbage(S)`, R and T (§8–§9). SCC only in proofs | rewrite |
+| #123 | integration tests | §11.3 | rewrite |
+| #124 | performance | §13 | rewrite |
+| #125 | thread safety | isolated domains. No sharing in the MVP (§1.2) | rewrite, defer |
+| #109–#112 | unknown | — | **to be verified** |
 
-Zmiana issues następuje dopiero po akceptacji RFC przez właściciela.
+Changing the issues happens only after the owner accepts the RFC.
 
 ---
 
-## 15. Odrzucone koncepcje
+## 15. Rejected concepts
 
-| Koncepcja | Powód odrzucenia |
+| Concept | Reason for rejection |
 |---|---|
-| Fizyczna promocja Arena → Adaptive Heap | unieważnia `object` we wszystkich aliasach (Weak po promocji widzi `None`), wymaga domknięcia po krawędziach `Arena`/owned, nie da się przeklasyfikować `Borrow` do przodka leksykalnego, psuje `DropEntry.value` i nagłówki `Vec` (pole `arena`), komplikuje equality, daje stan niespójny przy OOM w trakcie promocji. Narusza istniejącą zasadę „placement przed alokacją” |
-| `ObjectControl` / indirekcja / zmiana layoutu `RefHandle` | przy późnej konwersji `ArenaRef → Ref` każdy cel `ArenaRef` musiałby być relokowalny, więc fast path zwykłego `ArenaRef` znika |
-| HoldHeap | duplikuje istniejące mechanizmy: observation pin to liczony lease, a stan `Draining` blokuje upgrade. Bez relokacji nie ma okna „rozstrzygania” |
-| Reverse index wszystkich referencji | rooty wynikają z liczników (`external_S`), a krawędzie z trace |
-| Osobny object-level heap/GC | tworzy mieszane cykle arena–heap niewidoczne dla obu mechanizmów |
-| Czysty tracing od zarejestrowanych rootów | wymaga stack maps albo skanowania wszystkich aren leksykalnych (globalny GC). Traci deterministyczne RC dla acyklicznych śmieci |
-| Runtime SCC (Tarjan) | niepotrzebne dla poprawności. SCC służy tylko w dowodach |
-| Statyczny `may_cycle` (SCC typów) w MVP | graf typów ≠ graf własności (construction groups, współlokacja, hidden leases). Fałszywe `false` łamie kompletność. Przesunięte do M10 na grafie allocation groups |
-| Strict Weak semantics | downstream retention (obiekt acykliczny trzymany przez cykl), plus `Eq` i `strongCount` zależne od momentu kolekcji. Pełna deterministyczność wymagałaby kolekcji przy obserwacjach |
-| Kolekcja wewnątrz `pop`/`reset` | granice życia aren nie są automatycznie spójnymi safepointami |
-| Zamiana hidden leases na Weak bez dowodu | ryzyko UAF bezpośrednich uchwytów obiektów |
+| Physical promotion Arena → Adaptive Heap | invalidates `object` in all aliases (a Weak after promotion sees `None`), requires closure over `Arena`/owned edges, a `Borrow` into a lexical ancestor cannot be reclassified, breaks `DropEntry.value` and `Vec` headers (the `arena` field), complicates equality, and leaves an inconsistent state on OOM during promotion. Violates the existing principle “placement before allocation” |
+| `ObjectControl` / indirection / change of the `RefHandle` layout | with late conversion `ArenaRef → Ref` every `ArenaRef` target would have to be relocatable, so the fast path of a plain `ArenaRef` disappears |
+| HoldHeap | duplicates existing mechanisms: an observation pin is a counted lease, and the `Draining` state blocks upgrade. Without relocation there is no “resolving” window |
+| Reverse index of all references | roots follow from the counters (`external_S`), and edges from the trace |
+| A separate object-level heap/GC | creates mixed arena–heap cycles invisible to both mechanisms |
+| Pure tracing from registered roots | requires stack maps or scanning all lexical arenas (a global GC). Loses deterministic RC for acyclic garbage |
+| Runtime SCC (Tarjan) | unnecessary for correctness. SCC is used only in proofs |
+| Static `may_cycle` (SCC of types) in the MVP | the type graph ≠ the ownership graph (construction groups, colocation, hidden leases). A false `false` breaks completeness. Moved to M10 on the allocation-group graph |
+| Strict Weak semantics | downstream retention (an acyclic object held by a cycle), plus `Eq` and `strongCount` depending on the moment of collection. Full determinism would require a collection at observations |
+| Collection inside `pop`/`reset` | arena lifetime boundaries are not automatically consistent safepoints |
+| Replacing hidden leases with Weak without proof | risk of UAF of direct object handles |
 
 ---
 
-## 16. Decyzje oczekujące na właściciela projektu
+## 16. Decisions awaiting the project owner
 
-| # | Decyzja | Decyzja właściciela (2026-12-02) |
+| # | Decision | Owner decision (2026-12-02) |
 |---|---|---|
-| D1 | Kontrakt obserwacji relaxed (§3.5) | tak |
-| D2 | Publiczny builtin `collect()` | nie w MVP. `force_collect()` tylko w harness |
-| D3 | Hidden backward leases (§7.3) | najpierw audyt, potem decyzja. Cel: kod bez Ref bez kolektora |
-| D4 | `ArenaRef → Ref` dozwolone przy P1′/P3 | tak |
-| D5 | Polityki: R-pure i T podstawowe, R-hybrid opcjonalna. Domyślna polityka produkcyjna po benchmarkach | tak |
-| D6 | `strongCount`/`weakCount` jako diagnostyka | tak |
-| D7 | Domyślny `Ref<T>` jest adaptacyjny; dzisiejszy `Ref` zmienia nazwę na `ArenaRef<T>` (jawny, nieadaptacyjny uchwyt). Pierwszy jawny wybór „siły” referencji przez użytkownika, w kontraście z `docs/references.md` („bez Weak<T>”) | tak (decyzja językowa, patrz D10) |
-| D8 | M2 i M8 jako niezależne projekty runtime przed Ref. Gate Type System Project #8 tylko dla M3+ | tak |
-| D9 | Język RFC: angielski (repozytorium ma RFC po angielsku) | zaakceptowane. **Tłumaczenie tego dokumentu jest zaległe** i jest śledzone osobno (follow-up do #380) |
-| D10 | Zmiana nazw (#400): dzisiejszy `Ref<T>` → `ArenaRef<T>`, `AdapRef<T>` → `Ref<T>`. Rename `ArenaRef` ląduje przed M3 (#386), bez aliasu `Ref`. Korpus jest wtedy w 100% `ArenaRef`; czy bramka §7.2 pozostaje wyłączona, zależy od wyniku audytu D3 (§7.3), bo `root_strong_if_dynamic` może utworzyć Backward lease bez `Ref`. Nazwy runtime (`RefHandle`, `RefKind`) bez zmian | zdecydowane przez właściciela |
+| D1 | Relaxed observation contract (§3.5) | yes |
+| D2 | Public builtin `collect()` | not in the MVP. `force_collect()` only in the harness |
+| D3 | Hidden backward leases (§7.3) | audit first, then decide. Goal: code without Ref has no collector |
+| D4 | `ArenaRef → Ref` allowed under P1′/P3 | yes |
+| D5 | Policies: R-pure and T are primary, R-hybrid optional. The default production policy after benchmarks | yes |
+| D6 | `strongCount`/`weakCount` as diagnostics | yes |
+| D7 | The default `Ref<T>` is adaptive; today's `Ref` is renamed to `ArenaRef<T>` (an explicit, non-adaptive handle). The first explicit choice of reference “strength” by the user, in contrast to `docs/references.md` (“no Weak<T>”) | yes (a language decision, see D10) |
+| D8 | M2 and M8 as independent runtime projects before Ref. Gate Type System Project #8 only for M3+ | yes |
+| D9 | RFC language: English (repository convention). Translated from the Polish draft in #380 | accepted |
+| D10 | Renaming (#400): today's `Ref<T>` → `ArenaRef<T>`, `AdapRef<T>` → `Ref<T>`. The `ArenaRef` rename lands before M3 (#386), without a `Ref` alias. The corpus is then 100% `ArenaRef`; whether the gate of §7.2 stays off depends on the result of the D3 audit (§7.3), because `root_strong_if_dynamic` can create a Backward lease without `Ref`. Runtime names (`RefHandle`, `RefKind`) unchanged | decided by the owner |
 
-## 17. Elementy wymagające audytu przed statusem *Accepted*
+## 17. Items requiring an audit before the *Accepted* status
 
-| # | Audyt | Metoda | Wynik (2026-12-02) |
+| # | Audit | Method | Result (2026-12-02) |
 |---|---|---|---|
-| A1 | T1 i kompletność flagi `adaptive` we wszystkich miejscach reklasyfikacji i intrinsics | przegląd `mir/build`, `codegen/llvm`, weryfikator MIR | **Wynik:** ODROCZONY do #388 (flaga `adaptive` i `RefKind::Back` jeszcze nie istnieją) |
-| A2 | Wpływ P3 na placement korpusu | diff `MemoryPlan` przed i po na `programs/**` | **Wynik:** N/A przed P3 (#387). Baseline `MemoryPlan` do zdjęcia w #387 |
-| A3 | Podwójny release observation (O1) w dzisiejszym MIR | ledger + przegląd ścieżek `ObservationRelease` | **Wynik:** ZROBIONY: w `mir/build/refs.rs` (`if val`) slot jest rejestrowany (`ObservationRegister`) i nie jest jawnie zwalniany. W `mir/build/own.rs:252` jawny `ObservationRelease` dotyczy slotu bez rejestracji. Nie znaleziono ścieżki MIR z rejestracją i jawnym release tego samego slotu. Poprawka runtime z §5.6 nadal wymagana (obrona w głąb) |
-| A4 | TE+ (drop registry = dokładny trace) | ledger na całym korpusie | **Wynik:** ODROCZONY do #385/#389 (ledger) |
-| A5 | Emisja safepointów spełniająca SP | weryfikator MIR, testy z EAGER | **Wynik:** ODROCZONY do #390 (safepointy jeszcze nie istnieją) |
-| A6 | Rozmiary metadanych | testy `size_of`, benchmark `ref_graph_1m` | **Wynik:** ODROCZONY do #393/#394 (`size_of`, `ref_graph_1m`) |
-| A7 | Zmiana kolejności niszczenia przez worklistę | korpus + testy kolejności dropów | **Wynik:** ODROCZONY do #382 (worklista) |
-| A8 | Hidden backward leases i scoped escapes | `BORK_LEASE_AUDIT` na korpusie | **Wynik:** ODROCZONY do #385 (`BORK_LEASE_AUDIT`) |
+| A1 | T1 and completeness of the `adaptive` flag at all reclassification sites and intrinsics | review of `mir/build`, `codegen/llvm`, the MIR verifier | **Result:** DEFERRED to #388 (the `adaptive` flag and `RefKind::Back` do not exist yet) |
+| A2 | Impact of P3 on corpus placement | diff of `MemoryPlan` before and after on `programs/**` | **Result:** N/A before P3 (#387). Baseline `MemoryPlan` to be captured in #387 |
+| A3 | Double observation release (O1) in today's MIR | ledger + review of `ObservationRelease` paths | **Result:** DONE: in `mir/build/refs.rs` (`if val`) the slot is registered (`ObservationRegister`) and is not explicitly released. In `mir/build/own.rs:252` an explicit `ObservationRelease` concerns a slot without registration. No MIR path was found with a registration and an explicit release of the same slot. The runtime fix from §5.6 is still required (defense in depth) |
+| A4 | TE+ (drop registry = exact trace) | ledger over the whole corpus | **Result:** DEFERRED to #385/#389 (ledger) |
+| A5 | Safepoint emission satisfying SP | MIR verifier, tests with EAGER | **Result:** DEFERRED to #390 (safepoints do not exist yet) |
+| A6 | Metadata sizes | `size_of` tests, benchmark `ref_graph_1m` | **Result:** DEFERRED to #393/#394 (`size_of`, `ref_graph_1m`) |
+| A7 | Change of destruction order by the worklist | corpus + drop-order tests | **Result:** DEFERRED to #382 (worklist) |
+| A8 | Hidden backward leases and scoped escapes | `BORK_LEASE_AUDIT` on the corpus | **Result:** DEFERRED to #385 (`BORK_LEASE_AUDIT`) |
