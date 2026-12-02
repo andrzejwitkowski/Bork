@@ -546,4 +546,51 @@ mod tests {
             unsafe { bork_arena_release_weak(arena) };
         }
     }
+    /// Runs `f` on a fresh thread (fresh runtime) with a stack too small for recursion.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn long_strong_root_chain_destroys_without_deep_recursion() {
+        on_small_stack(|| {
+            const N: usize = 5_000;
+            let root = bork_arena_root();
+            let base = control_count();
+            let arenas: Vec<usize> = (0..N)
+                .map(|_| unsafe { bork_arena_create_dynamic(root, 0) } as usize)
+                .collect();
+            for pair in arenas.windows(2) {
+                unsafe {
+                    bork_arena_register_strong_root(pair[0] as *mut c_void, pair[1] as *mut c_void)
+                };
+            }
+            unsafe { bork_arena_release_strong(arenas[0] as *mut c_void) };
+            assert_eq!(control_count(), base);
+        });
+    }
+
+    // debug-runtime's diag::Arena parent chain (Rc) has its own recursive Drop; not covered here.
+    #[cfg(not(feature = "debug-runtime"))]
+    #[test]
+    fn long_dead_parent_chain_frees_without_deep_recursion() {
+        on_small_stack(|| {
+            const N: usize = 5_000;
+            let base = control_count();
+            let mut arenas = vec![unsafe { bork_arena_push_child(std::ptr::null_mut()) }];
+            for _ in 1..N {
+                arenas.push(unsafe { bork_arena_push_child(*arenas.last().unwrap()) });
+            }
+            // Parents die first but stay pinned by their children's weak leases.
+            for a in &arenas {
+                unsafe { bork_arena_pop(*a) };
+            }
+            assert_eq!(control_count(), base);
+        });
+    }
 }
