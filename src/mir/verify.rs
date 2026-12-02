@@ -12,7 +12,7 @@
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use super::body::*;
@@ -50,6 +50,31 @@ enum Event {
     Read,
     Consume,
     Define,
+}
+
+/// Who owns the slots of a `Buf`/`SegBuf` local: a missing entry is "not proven".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BufOwner {
+    /// No slots (`bufEmpty`): compatible with every owner.
+    Empty,
+    /// The arena of the object `_n` points to.
+    Object(Local),
+    /// Not a buffer: the arena value `arenaOf(_n)` names.
+    ArenaOf(Local),
+}
+
+type BufFacts = BTreeMap<Local, BufOwner>;
+
+fn join_buf_facts(a: &BufFacts, b: &BufFacts) -> BufFacts {
+    a.iter()
+        .filter_map(|(l, x)| {
+            let y = b.get(l)?;
+            match (x, y) {
+                (BufOwner::Empty, o) | (o, BufOwner::Empty) => Some((*l, *o)),
+                _ => (x == y).then_some((*l, *x)),
+            }
+        })
+        .collect()
 }
 
 /// Region stack and live `Ref` temporaries at a point of the CFG.
@@ -123,6 +148,121 @@ impl Verifier<'_> {
         }
         if self.errors.is_empty() {
             self.check_values();
+        }
+        if self.errors.is_empty() {
+            self.check_buf_owners();
+        }
+    }
+
+    fn is_buf_local(&self, l: Local) -> bool {
+        self.body.local(l).is_some_and(|d| self.tcx.buf_elem(d.ty).or_else(|| self.tcx.segbuf_elem(d.ty)).is_some())
+    }
+
+    /// The owner of the buffer a place names. A bare local follows the facts; `x.f` (fields behind handles only) is
+    /// owned by the arena of `x`: every store into such a field is checked below, so the field invariant holds.
+    fn buf_owner_of(&self, f: &BufFacts, p: &Place) -> Option<BufOwner> {
+        if p.is_bare() {
+            f.get(&p.local).copied()
+        } else {
+            p.proj.iter().all(|pr| matches!(pr, Proj::Deref | Proj::Field(_))).then_some(BufOwner::Object(p.local))
+        }
+    }
+
+    /// RFC 0008 5.5 T1, the relocation exception: a `Buf`/`SegBuf` is moved bitwise only inside one owner. The owner is
+    /// a compile-time fact (a `Buf` carries no arena): forward fixpoint, `BufEmpty` is `Empty`, `bufGrow`/`segGrow`
+    /// yield `Object(x)` when their arena is `ObjectArena(x)`, a join keeps a fact only when both sides agree
+    /// (`Empty` yields to the other side). `BufGrow`/`SegGrow`/`SlotStore` need their destination arena to be the owner
+    /// of the buffer operand, and a buffer stored into `x.f` must be owned by `x`.
+    /// shortcut: a `Buf` that reaches a function through a parameter or a call result has no fact, so it is rejected
+    /// where an owner is needed; the prelude keeps its buffers in fields of `this`, extend if a `Buf` ever leaves it.
+    fn check_buf_owners(&mut self) {
+        let body = self.body;
+        let mut at: HashMap<usize, BufFacts> = HashMap::from([(0, BufFacts::new())]);
+        let mut work = VecDeque::from([0usize]);
+        while let Some(bi) = work.pop_front() {
+            let mut f = at[&bi].clone();
+            self.buf_block(bi, &mut f, &mut |_, _| {});
+            for next in body.blocks[bi].term.iter().flat_map(|t| t.kind.successors()) {
+                let n = next.0 as usize;
+                let merged = match at.get(&n) {
+                    None => f.clone(),
+                    Some(old) => join_buf_facts(old, &f),
+                };
+                if at.get(&n) != Some(&merged) {
+                    at.insert(n, merged);
+                    work.push_back(n);
+                }
+            }
+        }
+        let mut reached: Vec<usize> = at.keys().copied().collect();
+        reached.sort_unstable();
+        let mut found = Vec::new();
+        for bi in reached {
+            let mut f = at[&bi].clone();
+            self.buf_block(bi, &mut f, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
+        }
+        for (b, si, m) in found {
+            self.err(Some(b), Some(si), format!("T1: {m}"));
+        }
+    }
+
+    fn buf_block(&self, bi: usize, f: &mut BufFacts, on_err: &mut dyn FnMut(usize, String)) {
+        for (si, s) in self.body.blocks[bi].stmts.iter().enumerate() {
+            match &s.kind {
+                StmtKind::Assign(dst, Rvalue::Use(src)) => {
+                    let src_owner = src.place().and_then(|p| self.buf_owner_of(f, p));
+                    if dst.is_bare() && self.is_buf_local(dst.local) {
+                        match src_owner {
+                            Some(o) => f.insert(dst.local, o),
+                            None => f.remove(&dst.local),
+                        };
+                    } else if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_buf_local(p.local)) {
+                        if src_owner != Some(BufOwner::Empty) && src_owner != Some(BufOwner::Object(dst.local)) {
+                            on_err(si, format!("a buffer is stored into `{dst:?}` without a proof that its owner is the object `_{}`", dst.local.0));
+                        }
+                    }
+                }
+                StmtKind::Intrinsic { dst, op, args, arena } => {
+                    let buf = args.first().and_then(Operand::place).and_then(|p| self.buf_owner_of(f, p));
+                    let obj = match arena {
+                        Some(ArenaRef::ObjectArena(x)) => Some(*x),
+                        _ => None,
+                    };
+                    let result = match op {
+                        IntrinsicOp::BufEmpty => Some(BufOwner::Empty),
+                        IntrinsicOp::ArenaOf => obj.map(BufOwner::ArenaOf),
+                        IntrinsicOp::BufAlloc => match args.first().and_then(Operand::place).and_then(|p| self.buf_owner_of(f, p)) {
+                            Some(BufOwner::ArenaOf(x)) => Some(BufOwner::Object(x)),
+                            _ => None,
+                        },
+                        IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_some() => {
+                            let ok = match (buf, obj) {
+                                (Some(BufOwner::Empty), _) => true,
+                                (Some(BufOwner::Object(o)), Some(x)) => o == x,
+                                _ => false,
+                            };
+                            if !ok {
+                                on_err(si, format!("{op:?}: the source buffer is not proven to be owned by the destination arena"));
+                            }
+                            obj.map(BufOwner::Object)
+                        }
+                        IntrinsicOp::SlotStore if arena.is_some() => {
+                            if !matches!((buf, obj), (Some(BufOwner::Object(o)), Some(x)) if o == x) {
+                                on_err(si, "SlotStore: the buffer is not proven to be owned by the destination arena".into());
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(d) = dst.as_ref().filter(|d| d.is_bare() && (self.is_buf_local(d.local) || *op == IntrinsicOp::ArenaOf)) {
+                        match result {
+                            Some(o) => f.insert(d.local, o),
+                            None => f.remove(&d.local),
+                        };
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -406,8 +546,8 @@ impl Verifier<'_> {
     /// RFC 0008 5.5 T1, as far as MIR can see it. A counted lease is written only as: a same-owner clone or a move
     /// into a bare Ref temporary (`Clone`, `MoveOut`, `SlotLoad`, `SlotTake`), through an owner-naming store
     /// (`Store`, `Rehome`, `SlotStore`: acquire, then release), or as the one bitwise relocation, `BufGrow`.
-    /// shortcut: a bare Ref temporary is not proven to be a `ScopedTemporary` and `Buf` carries no arena, so the
-    /// `BufGrow` source/target owner equality is not checked, tighten in #412.
+    /// shortcut: a bare Ref temporary is not proven to be a `ScopedTemporary`, tighten with the lease-owner lattice (#412).
+    /// The `BufGrow` owner equality is `check_buf_owners`.
     fn check_t1(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
         let mut problem = None;
         match kind {

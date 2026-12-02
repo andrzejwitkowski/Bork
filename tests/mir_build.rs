@@ -180,9 +180,10 @@ const BUF_SNIPPET: &str = "class H {\n    n: i32\n    unsafe fun fresh(cap: i32)
 class S {\n    buf: Buf<i32>\n    n: i32\n\
     unsafe fun get(i: i32): i32 {\n        val b = this.buf\n        return slotLoad(&b, i)\n    }\n\
     unsafe fun put(i: i32, v: i32) {\n        val b = this.buf\n        slotStore(&b, i, v)\n    }\n\
+    unsafe fun init(cap: i32) {\n        this.buf = bufAlloc::<i32>(arenaOf(this), cap)\n    }\n\
     unsafe fun grow(c: i32) {\n        val b = this.buf\n        this.buf = bufGrow(&b, c)\n    }\n\
     unsafe fun size(): i32 {\n        return this.buf.cap()\n    }\n}\n\
-fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh(2), 0)\n        s.put(0, 40)\n        s.put(1, 2)\n        s.grow(4)\n        s.put(3, s.size())\n        return s.get(0) + s.get(1) + s.get(3) - 4\n    }\n}\n";
+fun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<i32>(), 0)\n        s.init(2)\n        s.put(0, 40)\n        s.put(1, 2)\n        s.grow(4)\n        s.put(3, s.size())\n        return s.get(0) + s.get(1) + s.get(3) - 4\n    }\n}\n";
 
 fn buf_fn(name: &str) -> String {
     let text = bork::mir::emit::emit_mir(&bork::frontend::check_allowing_unsafe(BUF_SNIPPET)).expect("Buf snippet builds");
@@ -215,7 +216,7 @@ fn buf_grow_aborts_unless_larger_and_allocates_in_the_object_arena() {
 
 #[test]
 fn buf_alloc_arena_of_and_cap_shapes() {
-    let fresh = buf_fn("H.fresh");
+    let fresh = buf_fn("S.init");
     assert!(fresh.lines().any(|l| l.contains("intrinsic ArenaOf(")), "{fresh}");
     assert!(fresh.contains("abort NegativeCapacity") && fresh.contains("intrinsic BufAlloc("), "{fresh}");
     assert!(buf_fn("S.size").contains("intrinsic BufCap("));
@@ -230,13 +231,13 @@ fn a_user_class_named_buf_keeps_its_own_cap_method() {
 
 /// `Buf<Ref<C>>` in prelude-shaped code: real MIR to mutate for the T1 checks (RFC 0008 5.5, #411).
 const REF_BUF_SNIPPET: &str = "class C {\n    n: i32\n}\n\
-class H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<Ref<C>> {\n        return bufAlloc::<Ref<C>>(arenaOf(this), cap)\n    }\n}\n\
 class S {\n    buf: Buf<Ref<C>>\n    n: i32\n\
     unsafe fun put(i: i32, v: Ref<C>) {\n        val b = this.buf\n        slotStore(&b, i, v)\n    }\n\
     unsafe fun get(i: i32): Ref<C> {\n        val b = this.buf\n        return slotLoad(&b, i)\n    }\n\
     unsafe fun take(i: i32): Ref<C> {\n        val b = this.buf\n        return slotTake(&b, i)\n    }\n\
+    unsafe fun init(cap: i32) {\n        this.buf = bufAlloc::<Ref<C>>(arenaOf(this), cap)\n    }\n\
     unsafe fun grow(c: i32) {\n        val b = this.buf\n        this.buf = bufGrow(&b, c)\n    }\n}\n\
-fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh(2), 0)\n        val c: Ref<C> = C(1)\n        s.put(0, c)\n        val t = s.take(0)\n        s.put(1, s.get(0))\n        s.grow(4)\n        return 0\n    }\n}\n";
+fun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<Ref<C>>(), 0)\n        s.init(2)\n        val c: Ref<C> = C(1)\n        s.put(0, c)\n        val t = s.take(0)\n        s.put(1, s.get(0))\n        s.grow(4)\n        return 0\n    }\n}\n";
 
 fn ref_bodies() -> (Vec<bork::mir::body::Body>, bork::ty::TyCtx) {
     let mut result = bork::frontend::check_allowing_unsafe(REF_BUF_SNIPPET);
@@ -420,4 +421,23 @@ fn t1_rejects_seg_grow_without_an_arena_and_slot_ops_without_a_destination() {
         let m = t1_after(f, op, |b, bi, si| *intrinsic_mut(b, bi, si).0 = None);
         assert!(m.iter().any(|m| m.contains("has no destination")), "{f}: {m:?}");
     }
+}
+
+#[test]
+fn t1_rejects_buf_grow_and_slot_store_into_an_arena_that_does_not_own_the_buffer() {
+    use bork::mir::body::{ArenaRef, IntrinsicOp::*};
+    for arena in [ArenaRef::Root, ArenaRef::Current] {
+        let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(arena.clone()));
+        assert!(m.iter().any(|m| m.contains("T1: BufGrow: the source buffer is not proven")), "{arena:?}: {m:?}");
+        let m = t1_after("S.put", SlotStore, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(arena.clone()));
+        assert!(m.iter().any(|m| m.contains("T1: SlotStore: the buffer is not proven")), "{arena:?}: {m:?}");
+    }
+}
+
+#[test]
+fn t1_rejects_a_buffer_from_another_object_stored_into_this_one() {
+    use bork::mir::body::{IntrinsicOp::*, Local};
+    // `this.buf = bufGrow(&b, c)`: pretend the grown buffer's arena is another object's (a parameter-less method has only `this`).
+    let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(bork::mir::body::ArenaRef::ObjectArena(Local(b.locals.len() as u32 - 1))));
+    assert!(m.iter().any(|m| m.contains("T1:")), "{m:?}");
 }
