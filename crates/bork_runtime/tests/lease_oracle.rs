@@ -69,6 +69,8 @@ struct Model {
     owned_by: Vec<Vec<LeaseId>>, // leases whose owner is Dynamic(node)
     scopes: Vec<Scope>,
     stack: Vec<Id>, // open lexical arenas; stack[0] is R0
+    /// Candidate buffer of policy R (RFC §9.2): targets of a decrement that left rc > 0.
+    pending: HashSet<Id>,
 }
 
 impl Model {
@@ -225,8 +227,13 @@ impl Model {
     /// RC destruction with a worklist (RFC §10.1); never recursive.
     fn cascade(&mut self, mut work: Vec<Id>) {
         while let Some(n) = work.pop() {
-            if self.nodes[n].alive && self.is_dynamic(n) && self.nodes[n].rc == 0 {
+            if !self.nodes[n].alive || !self.is_dynamic(n) {
+                continue;
+            }
+            if self.nodes[n].rc == 0 {
                 self.kill(n, &mut work);
+            } else {
+                self.pending.insert(n); // on_decrement_nonzero
             }
         }
     }
@@ -319,6 +326,28 @@ impl Model {
                 self.kill(n, &mut sink);
             }
         }
+        self.pending.clear(); // full collection: nothing is garbage any more
+    }
+
+    /// Deliberately naive fixed point, independent of `reachable`'s worklist closure.
+    fn reachable_naive(&self) -> HashSet<Id> {
+        let mut live = HashSet::new();
+        loop {
+            let before = live.len();
+            for lease in self.leases.iter().flatten() {
+                let rooted = match lease.owner {
+                    Owner::Dynamic(o) => live.contains(&o),
+                    Owner::Lexical(x) => self.nodes[x].alive,
+                    _ => true,
+                };
+                if rooted {
+                    live.insert(lease.target);
+                }
+            }
+            if live.len() == before {
+                return live;
+            }
+        }
     }
 
     /// Structural invariants of RFC §5.3.
@@ -399,11 +428,43 @@ impl Model {
                 }
             }
         }
+        // CI (RFC §9.2): ResidualGarbage ⊆ ForwardClosure(Pending).
+        let mut forward: HashMap<Id, Vec<Id>> = HashMap::new();
+        for lease in self.leases.iter().flatten() {
+            if let Owner::Dynamic(o) = lease.owner {
+                forward.entry(o).or_default().push(lease.target);
+            }
+        }
+        let mut covered = HashSet::new();
+        let mut work: Vec<Id> = self
+            .pending
+            .iter()
+            .copied()
+            .filter(|&n| self.nodes[n].alive)
+            .collect();
+        while let Some(n) = work.pop() {
+            if covered.insert(n) {
+                work.extend(forward.get(&n).into_iter().flatten().copied());
+            }
+        }
+        let live = self.reachable();
+        if let Some(n) = self
+            .alive_dynamic()
+            .into_iter()
+            .find(|n| !live.contains(n) && !covered.contains(n))
+        {
+            return Err(format!(
+                "CI: garbage arena {n} is not covered by the candidate buffer"
+            ));
+        }
         Ok(())
     }
 
     fn check_collect(&mut self) -> Result<(), String> {
         let reach = self.reachable();
+        if reach != self.reachable_naive() {
+            return Err("reachable() disagrees with the naive reference".into());
+        }
         self.collect();
         if self.alive_dynamic() != reach {
             return Err(format!(
@@ -428,8 +489,9 @@ impl Rng {
 }
 
 fn random_owner(m: &Model, r: &mut Rng) -> Owner {
-    let dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
-    // Mostly dynamic owners: rooted-only graphs would leave collect nothing to reclaim.
+    let mut dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
+    dynamic.sort_unstable(); // HashSet order varies per run; the seed must replay
+                             // Mostly dynamic owners: rooted-only graphs would leave collect nothing to reclaim.
     match r.below(12) {
         0 => Owner::External,
         1 => Owner::Lexical(m.stack[r.below(m.stack.len())]),
@@ -465,7 +527,8 @@ fn run_seed(seed: u64, steps: usize) -> (usize, usize, usize) {
                 m.create(kind, owner).map(|_| ())
             }
             2..=4 => {
-                let dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
+                let mut dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
+                dynamic.sort_unstable(); // HashSet order varies per run; the seed must replay
                 if dynamic.is_empty() {
                     continue;
                 }
@@ -589,7 +652,8 @@ fn rooted_cycle_survives_and_rootless_cycle_is_collected() {
     m.check_collect().unwrap();
     assert_eq!(m.alive_dynamic(), HashSet::from([a, b, c]));
     m.release(root_c).unwrap();
-    // The cycle keeps every rc above zero: only collect reclaims it.
+    m.check().unwrap(); // CI: the cycle is covered by the buffered target
+                        // The cycle keeps every rc above zero: only collect reclaims it.
     assert_eq!(m.alive_dynamic().len(), 3);
     m.check_collect().unwrap();
     assert!(m.alive_dynamic().is_empty());
@@ -697,4 +761,22 @@ fn every_invariant_check_can_fail() {
     let (mut m, a, _) = fresh();
     m.nodes[a].alive = false;
     assert!(m.check().unwrap_err().starts_with("I6"));
+}
+
+#[test]
+fn ci_fails_when_the_buffer_misses_a_dead_cycle() {
+    let mut m = Model::new();
+    let (_, _, _, root_c) = three_cycle(&mut m);
+    m.release(root_c).unwrap();
+    m.pending.clear(); // simulate a lost candidate
+    assert!(m.check().unwrap_err().starts_with("CI"));
+}
+
+#[test]
+fn naive_reachability_agrees_on_the_fixed_cases() {
+    let mut m = Model::new();
+    let (_, _, _, root_c) = three_cycle(&mut m);
+    assert_eq!(m.reachable(), m.reachable_naive());
+    m.release(root_c).unwrap();
+    assert_eq!(m.reachable(), m.reachable_naive());
 }
