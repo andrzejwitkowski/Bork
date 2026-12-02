@@ -441,3 +441,40 @@ fn t1_rejects_a_buffer_from_another_object_stored_into_this_one() {
     let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(bork::mir::body::ArenaRef::ObjectArena(Local(b.locals.len() as u32 - 1))));
     assert!(m.iter().any(|m| m.contains("T1:")), "{m:?}");
 }
+
+/// Chained presence binding (registered guards, a failed tail) and `r?.f` (explicit release): the observation protocol (RFC 0008 5.4, 5.6).
+const OBS_SNIPPET: &str = "class Node {\n    value: i32\n}\nfun source(step: i32): Ref<Node> {\n    return Node(step)\n}\n\
+fun main(): i32 {\n    val r: Ref<Node> = Node(1)\n    var t = 0\n    if val (a = source(1), b = source(2)) {\n        t = a.value + b.value\n    } else {\n        t = 9\n    }\n    val x = r?.value\n    return t\n}\n";
+
+fn obs_after(mutate: impl Fn(&mut Vec<bork::mir::body::Statement>)) -> Vec<String> {
+    let mut result = bork::frontend::check_allowing_unsafe(OBS_SNIPPET);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut bodies = build_program(&mono, &result.tcx).expect("observation snippet builds");
+    let body = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+    for blk in &mut body.blocks {
+        mutate(&mut blk.stmts);
+    }
+    verify(body, &result.tcx).into_iter().map(|e| e.message).collect()
+}
+
+#[test]
+fn observation_protocol_verifies_clean_and_rejects_leaks_and_double_release() {
+    use bork::mir::body::StmtKind;
+    assert!(obs_after(|_| {}).is_empty());
+    // a registered guard that is never registered holds its pin past its region
+    let m = obs_after(|s| s.retain(|x| !matches!(x.kind, StmtKind::ObservationRegister { .. })));
+    assert!(m.iter().any(|m| m.contains("outlives the region") || m.contains("still holds its pin")), "{m:?}");
+    // `r?.f` without its release
+    let m = obs_after(|s| s.retain(|x| !matches!(x.kind, StmtKind::ObservationRelease(_))));
+    assert!(m.iter().any(|m| m.contains("outlives the region") || m.contains("still holds its pin")), "{m:?}");
+    // a second explicit release
+    let m = obs_after(|s| {
+        if let Some(i) = s.iter().position(|x| matches!(x.kind, StmtKind::ObservationRelease(_))) {
+            let dup = s[i].clone();
+            s.insert(i + 1, dup);
+        }
+    });
+    assert!(m.iter().any(|m| m.contains("released twice")), "{m:?}");
+}

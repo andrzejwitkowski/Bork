@@ -52,6 +52,48 @@ enum Event {
     Define,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum ObsSt {
+    /// Observed a present target: the pin is held.
+    Pinned,
+    /// Observed an absent target: nothing to release.
+    NoPin,
+    /// Registered in a region: that region's drop registry releases it.
+    Registered(RegionId),
+    Released,
+}
+
+#[derive(Clone, PartialEq, Eq, Default)]
+struct ObsFacts {
+    regions: Vec<RegionId>,
+    /// Per `Observe` local: the region it was taken in and its possible states.
+    obs: BTreeMap<Local, (Option<RegionId>, BTreeSet<ObsSt>)>,
+}
+
+impl ObsFacts {
+    fn join(&self, o: &ObsFacts) -> ObsFacts {
+        let mut obs = self.obs.clone();
+        for (l, (r, st)) in &o.obs {
+            let e = obs.entry(*l).or_insert((*r, BTreeSet::new()));
+            e.1.extend(st.iter().copied());
+        }
+        ObsFacts { regions: self.regions.clone(), obs }
+    }
+
+    /// Region `r` ends or is reset: its registrations are released, a pin taken in it must be gone.
+    fn close(&mut self, r: RegionId, on_err: &mut dyn FnMut(String)) {
+        for (l, (born, st)) in &mut self.obs {
+            if *born == Some(r) && st.contains(&ObsSt::Pinned) {
+                on_err(format!("observation _{} outlives the region it was taken in", l.0));
+                st.remove(&ObsSt::Pinned);
+            }
+            if st.remove(&ObsSt::Registered(r)) {
+                st.insert(ObsSt::Released);
+            }
+        }
+    }
+}
+
 /// Who owns the slots of a `Buf`/`SegBuf` local: a missing entry is "not proven".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BufOwner {
@@ -151,6 +193,124 @@ impl Verifier<'_> {
         }
         if self.errors.is_empty() {
             self.check_buf_owners();
+        }
+        if self.errors.is_empty() {
+            self.check_observations();
+        }
+    }
+
+    /// RFC 0008 5.4/5.6: an observation pin is released before the region it was taken in ends, on every path, and
+    /// at most once explicitly. Forward fixpoint; a join is the union of the possible states. `Observe` leaves
+    /// `{Pinned, NoPin}` and the `absent` switch tells them apart, so a failed guard needs no release. A registered
+    /// observation is released by its region's drop registry (consuming, #409), so it needs no explicit release.
+    /// shortcut: pins are tracked per `Observe` local, not through copies of the guard; the builder never copies one.
+    fn check_observations(&mut self) {
+        let body = self.body;
+        let mut absent: HashMap<Local, Local> = HashMap::new();
+        for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+            if let StmtKind::Observe { obs, absent: a, .. } = &s.kind {
+                absent.insert(*a, *obs);
+            }
+        }
+        if absent.is_empty() {
+            return;
+        }
+        let mut at: HashMap<usize, ObsFacts> = HashMap::from([(0, ObsFacts::default())]);
+        let mut work = VecDeque::from([0usize]);
+        while let Some(bi) = work.pop_front() {
+            let mut f = at[&bi].clone();
+            self.obs_block(bi, &mut f, &mut |_, _| {});
+            for (next, edge) in self.obs_edges(bi, &f, &absent) {
+                let n = next.0 as usize;
+                let merged = match at.get(&n) {
+                    None => edge,
+                    Some(old) => old.join(&edge),
+                };
+                if at.get(&n) != Some(&merged) {
+                    at.insert(n, merged);
+                    work.push_back(n);
+                }
+            }
+        }
+        let mut reached: Vec<usize> = at.keys().copied().collect();
+        reached.sort_unstable();
+        let mut found = Vec::new();
+        for bi in reached {
+            let mut f = at[&bi].clone();
+            self.obs_block(bi, &mut f, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
+        }
+        for (b, si, m) in found {
+            self.err(Some(b), si, m);
+        }
+    }
+
+    /// The state on each outgoing edge of `bi`, refined by the `absent` flag of a switch (`1` means absent: no pin).
+    fn obs_edges(&self, bi: usize, f: &ObsFacts, absent: &HashMap<Local, Local>) -> Vec<(BlockId, ObsFacts)> {
+        let Some(term) = &self.body.blocks[bi].term else { return Vec::new() };
+        let refine = |g: &mut ObsFacts, obs: Local, gone: bool| {
+            if let Some(st) = g.obs.get_mut(&obs) {
+                let keep = if gone { ObsSt::NoPin } else { ObsSt::Pinned };
+                if st.1.contains(&keep) {
+                    st.1.retain(|x| *x == keep || !matches!(x, ObsSt::Pinned | ObsSt::NoPin));
+                }
+            }
+        };
+        match &term.kind {
+            TermKind::Switch { value: Operand::Copy(v) | Operand::Move(v), cases, otherwise } if v.is_bare() && absent.contains_key(&v.local) => {
+                let obs = absent[&v.local];
+                let mut out = Vec::new();
+                for (c, t) in cases {
+                    let mut g = f.clone();
+                    refine(&mut g, obs, *c != 0);
+                    out.push((*t, g));
+                }
+                let mut g = f.clone();
+                refine(&mut g, obs, cases.iter().all(|(c, _)| *c == 0));
+                out.push((*otherwise, g));
+                out
+            }
+            k => k.successors().into_iter().map(|t| (t, f.clone())).collect(),
+        }
+    }
+
+    fn obs_block(&self, bi: usize, f: &mut ObsFacts, on_err: &mut dyn FnMut(Option<usize>, String)) {
+        let block = &self.body.blocks[bi];
+        for (si, s) in block.stmts.iter().enumerate() {
+            let here = f.regions.last().copied();
+            match &s.kind {
+                StmtKind::RegionEnter(r) => f.regions.push(*r),
+                StmtKind::RegionExit(r) | StmtKind::RegionReset { region: r, .. } => {
+                    f.close(*r, &mut |m| on_err(Some(si), m));
+                    if matches!(s.kind, StmtKind::RegionExit(_)) {
+                        f.regions.pop();
+                    }
+                }
+                StmtKind::Observe { obs, .. } => {
+                    if f.obs.get(obs).is_some_and(|(_, st)| st.iter().any(|x| matches!(x, ObsSt::Pinned | ObsSt::Registered(_)))) {
+                        on_err(Some(si), format!("observation _{} is taken again while its pin is still held", obs.0));
+                    }
+                    f.obs.insert(*obs, (here, BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin])));
+                }
+                StmtKind::ObservationRegister { obs, .. } => match f.obs.get_mut(obs) {
+                    Some((_, st)) if *st == BTreeSet::from([ObsSt::Pinned]) => *st = BTreeSet::from([here.map_or(ObsSt::Released, ObsSt::Registered)]),
+                    _ => on_err(Some(si), format!("observation _{} is registered without a pin on every path", obs.0)),
+                },
+                StmtKind::ObservationRelease(obs) => match f.obs.get_mut(obs) {
+                    Some((_, st)) if !st.contains(&ObsSt::Released) => {
+                        st.retain(|x| *x != ObsSt::Pinned && !matches!(x, ObsSt::Registered(_)));
+                        st.insert(ObsSt::Released);
+                    }
+                    _ => on_err(Some(si), format!("observation _{} is released twice or never taken", obs.0)),
+                },
+                _ => {}
+            }
+        }
+        if matches!(block.term.as_ref().map(|t| &t.kind), Some(TermKind::Return)) {
+            for (l, (_, st)) in &f.obs {
+                if st.contains(&ObsSt::Pinned) {
+                    on_err(None, format!("observation _{} still holds its pin at return", l.0));
+                }
+            }
         }
     }
 
