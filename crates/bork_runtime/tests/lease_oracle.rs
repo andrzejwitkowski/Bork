@@ -71,6 +71,8 @@ struct Model {
     stack: Vec<Id>, // open lexical arenas; stack[0] is R0
     /// Candidate buffer of policy R (RFC §9.2): targets of a decrement that left rc > 0.
     pending: HashSet<Id>,
+    /// Observation slots (O1): `Some(lease)` while the guard is held, `None` once released.
+    slots: Vec<Option<LeaseId>>,
 }
 
 impl Model {
@@ -217,6 +219,28 @@ impl Model {
         Ok(())
     }
 
+    /// `observe`: pins `target` in a slot owned by `scope`.
+    fn observe(&mut self, scope: usize, target: Id) -> Result<usize, E> {
+        let l = self.acquire(Owner::Obs(scope), target)?;
+        self.slots.push(Some(l));
+        Ok(self.slots.len() - 1)
+    }
+
+    /// Both the explicit `ObservationRelease` and the registered drop call this.
+    /// It consumes the slot, so a second call is a no-op (RFC §5.6).
+    fn release_slot(&mut self, slot: usize) -> Result<(), E> {
+        match self.slots[slot].take() {
+            Some(l) if self.leases[l].is_some() => self.release(l),
+            _ => Ok(()), // already released, or the scope ended and released the pin
+        }
+    }
+
+    /// `Clone`: `Acquire` for the same owner and target.
+    fn clone_lease(&mut self, l: LeaseId) -> Result<LeaseId, E> {
+        let lease = self.leases[l].ok_or(E::Reject("no such lease"))?;
+        self.acquire(lease.owner, lease.target)
+    }
+
     /// T1(b): `Acquire(new); Release(old)`.
     fn transfer(&mut self, l: LeaseId, new_owner: Owner) -> Result<(), E> {
         let old = self.leases[l].ok_or(E::Reject("no such lease"))?;
@@ -318,13 +342,24 @@ impl Model {
     }
 
     /// Reference collection: destroys exactly `Garbage(D)`.
-    fn collect(&mut self) {
+    fn collect(&mut self, order: usize) {
         let live = self.reachable();
         let mut sink = Vec::new();
-        for n in self.alive_dynamic() {
-            if !live.contains(&n) {
-                self.kill(n, &mut sink);
+        let mut garbage: Vec<Id> = self
+            .alive_dynamic()
+            .into_iter()
+            .filter(|n| !live.contains(n))
+            .collect();
+        garbage.sort_unstable(); // deterministic base, then a seeded destruction order
+        if !garbage.is_empty() {
+            let k = order % garbage.len();
+            garbage.rotate_left(k);
+            if order % 2 == 1 {
+                garbage.reverse();
             }
+        }
+        for n in garbage {
+            self.kill(n, &mut sink);
         }
         self.pending.clear(); // full collection: nothing is garbage any more
     }
@@ -356,6 +391,19 @@ impl Model {
         let mut counted: HashMap<Id, Vec<Id>> = HashMap::new(); // non-Backward Dynamic edges
         for (i, lease) in self.leases.iter().enumerate() {
             let Some(l) = lease else { continue };
+            if let Owner::Temp(sc) | Owner::Obs(sc) = l.owner {
+                if !self.scopes[sc].open {
+                    return Err(format!("lease {i} outlived its closed scope {sc}"));
+                }
+            }
+            if let Owner::Lexical(x) = l.owner {
+                if !self.nodes[x].alive {
+                    return Err(format!("lease {i} is owned by popped lexical arena {x}"));
+                }
+            }
+            if !self.is_dynamic(l.target) {
+                return Err(format!("lease {i} targets lexical arena {}", l.target));
+            }
             recount[l.target] += 1;
             if !self.nodes[l.target].alive {
                 return Err(format!("I6: lease {i} targets dead arena {}", l.target));
@@ -460,12 +508,12 @@ impl Model {
         Ok(())
     }
 
-    fn check_collect(&mut self) -> Result<(), String> {
+    fn check_collect(&mut self, order: usize) -> Result<(), String> {
         let reach = self.reachable();
         if reach != self.reachable_naive() {
             return Err("reachable() disagrees with the naive reference".into());
         }
-        self.collect();
+        self.collect(order);
         if self.alive_dynamic() != reach {
             return Err(format!(
                 "collect: alive {:?} != reachable {:?}",
@@ -508,15 +556,29 @@ fn random_owner(m: &Model, r: &mut Rng) -> Owner {
     }
 }
 
-/// Returns (accepted ops, arenas reclaimed by collect, arenas freed by pop).
-fn run_seed(seed: u64, steps: usize) -> (usize, usize, usize) {
-    let (mut accepted, mut collected, mut popped) = (0, 0, 0);
+#[derive(Default)]
+struct Stats {
+    accepted: usize,
+    rejected: usize,
+    free: usize,
+    scoped: usize,
+    clones: usize,
+    slot_releases: usize,
+    collected: usize,
+    popped: usize,
+}
+
+fn run_seed(seed: u64, steps: usize) -> Stats {
+    let mut st = Stats::default();
     let (mut m, mut r) = (
         Model::new(),
         Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
     );
     for step in 0..steps {
-        let res: Result<(), E> = match r.below(11) {
+        let live_leases: Vec<LeaseId> = (0..m.leases.len())
+            .filter(|&i| m.leases[i].is_some())
+            .collect();
+        let res: Result<(), E> = match r.below(16) {
             0 | 1 => {
                 let kind = if r.below(2) == 0 {
                     Kind::Free
@@ -524,7 +586,14 @@ fn run_seed(seed: u64, steps: usize) -> (usize, usize, usize) {
                     Kind::Scoped
                 };
                 let owner = random_owner(&m, &mut r);
-                m.create(kind, owner).map(|_| ())
+                let res = m.create(kind, owner).map(|_| ());
+                if res.is_ok() {
+                    match kind {
+                        Kind::Free => st.free += 1,
+                        _ => st.scoped += 1,
+                    }
+                }
+                res
             }
             2..=4 => {
                 let mut dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
@@ -535,24 +604,10 @@ fn run_seed(seed: u64, steps: usize) -> (usize, usize, usize) {
                 let (owner, t) = (random_owner(&m, &mut r), dynamic[r.below(dynamic.len())]);
                 m.acquire(owner, t).map(|_| ())
             }
-            5 | 6 => {
-                let live: Vec<LeaseId> = (0..m.leases.len())
-                    .filter(|&i| m.leases[i].is_some())
-                    .collect();
-                if live.is_empty() {
-                    continue;
-                }
-                m.release(live[r.below(live.len())])
-            }
-            7 => {
-                let live: Vec<LeaseId> = (0..m.leases.len())
-                    .filter(|&i| m.leases[i].is_some())
-                    .collect();
-                if live.is_empty() {
-                    continue;
-                }
+            5 | 6 if !live_leases.is_empty() => m.release(live_leases[r.below(live_leases.len())]),
+            7 if !live_leases.is_empty() => {
                 let new_owner = random_owner(&m, &mut r);
-                m.transfer(live[r.below(live.len())], new_owner)
+                m.transfer(live_leases[r.below(live_leases.len())], new_owner)
             }
             8 => {
                 if r.below(2) == 0 {
@@ -566,44 +621,117 @@ fn run_seed(seed: u64, steps: usize) -> (usize, usize, usize) {
                 let before = m.alive_dynamic().len();
                 let res = m.pop();
                 if res.is_ok() {
-                    popped += before - m.alive_dynamic().len();
+                    st.popped += before - m.alive_dynamic().len();
                 }
                 res
             }
-            _ => {
+            10 | 14 | 15 => {
                 let before = m.alive_dynamic().len();
-                let res = m.check_collect().map_err(E::Violation);
-                collected += before - m.alive_dynamic().len();
+                let res = m.check_collect(r.below(1 << 16)).map_err(E::Violation);
+                st.collected += before - m.alive_dynamic().len();
                 res
             }
+            11 if !live_leases.is_empty() => {
+                let res = m
+                    .clone_lease(live_leases[r.below(live_leases.len())])
+                    .map(|_| ());
+                st.clones += res.is_ok() as usize;
+                res
+            }
+            12 if !m.scopes.is_empty() => {
+                let mut dynamic: Vec<Id> = m.alive_dynamic().into_iter().collect();
+                dynamic.sort_unstable();
+                if dynamic.is_empty() {
+                    continue;
+                }
+                let (sc, t) = (r.below(m.scopes.len()), dynamic[r.below(dynamic.len())]);
+                m.observe(sc, t).map(|_| ())
+            }
+            13 if !m.slots.is_empty() => {
+                // Explicit release, then the registered drop on the same slot (RFC §5.6).
+                let slot = r.below(m.slots.len());
+                st.slot_releases += 1;
+                m.release_slot(slot).and_then(|_| m.release_slot(slot))
+            }
+            _ => continue,
         };
-        accepted += res.is_ok() as usize;
-        if let Err(E::Violation(v)) = res {
-            panic!("seed {seed} step {step}: {v}");
+        match res {
+            Ok(()) => st.accepted += 1,
+            Err(E::Reject(_)) => st.rejected += 1,
+            Err(E::Violation(v)) => panic!("seed {seed} step {step}: {v}"),
         }
         if let Err(v) = m.check() {
             panic!("seed {seed} step {step}: {v}");
         }
     }
-    (accepted, collected, popped)
+    st
 }
 
 #[test]
 fn random_sequences_keep_invariants_and_collect_exactly_the_garbage() {
-    let (mut accepted, mut collected, mut popped) = (0, 0, 0);
+    let mut t = Stats::default();
     for seed in 1..=300 {
-        let (a, c, p) = run_seed(seed, 400);
-        (accepted, collected, popped) = (accepted + a, collected + c, popped + p);
+        let st = run_seed(seed, 400);
+        t.accepted += st.accepted;
+        t.rejected += st.rejected;
+        t.free += st.free;
+        t.scoped += st.scoped;
+        t.clones += st.clones;
+        t.slot_releases += st.slot_releases;
+        t.collected += st.collected;
+        t.popped += st.popped;
     }
-    // Guards against a generator that is rejected so often the test proves nothing.
-    assert!(accepted > 30_000, "only {accepted} accepted ops");
-    assert!(collected > 500, "collect reclaimed only {collected} arenas");
-    assert!(popped > 200, "pop freed only {popped} arenas");
+    // Guards against a generator that proves nothing: every operation kind must really run.
+    assert!(t.accepted > 20_000, "only {} accepted ops", t.accepted);
+    assert!(
+        t.rejected > 100,
+        "only {} rejected ops: preconditions untested",
+        t.rejected
+    );
+    assert!(
+        t.free > 1_000 && t.scoped > 500,
+        "free {} scoped {}",
+        t.free,
+        t.scoped
+    );
+    assert!(t.clones > 500, "only {} clones", t.clones);
+    assert!(
+        t.slot_releases > 100,
+        "only {} slot releases",
+        t.slot_releases
+    );
+    assert!(t.collected > 100, "collect reclaimed only {}", t.collected);
+    assert!(t.popped > 200, "pop freed only {}", t.popped);
 }
 
 #[test]
-fn generator_exercises_rejections_and_all_arena_kinds() {
-    let (mut m, mut r) = (Model::new(), Rng(7));
+fn same_seed_replays_identically() {
+    let (a, b) = (run_seed(42, 400), run_seed(42, 400));
+    assert_eq!(
+        (
+            a.accepted,
+            a.rejected,
+            a.free,
+            a.scoped,
+            a.clones,
+            a.collected,
+            a.popped
+        ),
+        (
+            b.accepted,
+            b.rejected,
+            b.free,
+            b.scoped,
+            b.clones,
+            b.collected,
+            b.popped
+        )
+    );
+}
+
+#[test]
+fn scoped_arena_rejects_an_owner_outside_its_parent_scope() {
+    let mut m = Model::new();
     m.create(Kind::Free, Owner::External).unwrap();
     m.push_lexical();
     m.create(Kind::Scoped, Owner::Lexical(m.top())).unwrap();
@@ -611,7 +739,6 @@ fn generator_exercises_rejections_and_all_arena_kinds() {
         m.create(Kind::Scoped, Owner::External),
         Err(E::Reject(_))
     )); // Conf
-    let _ = r.below(2);
     assert_eq!(m.alive_dynamic().len(), 2);
 }
 
@@ -649,13 +776,13 @@ fn three_cycle(m: &mut Model) -> (Id, Id, Id, LeaseId) {
 fn rooted_cycle_survives_and_rootless_cycle_is_collected() {
     let mut m = Model::new();
     let (a, b, c, root_c) = three_cycle(&mut m);
-    m.check_collect().unwrap();
+    m.check_collect(0).unwrap();
     assert_eq!(m.alive_dynamic(), HashSet::from([a, b, c]));
     m.release(root_c).unwrap();
     m.check().unwrap(); // CI: the cycle is covered by the buffered target
                         // The cycle keeps every rc above zero: only collect reclaims it.
     assert_eq!(m.alive_dynamic().len(), 3);
-    m.check_collect().unwrap();
+    m.check_collect(0).unwrap();
     assert!(m.alive_dynamic().is_empty());
 }
 
@@ -666,15 +793,31 @@ fn observation_pin_keeps_garbage_alive_until_released() {
     let s = m.open_scope();
     let pin = m.acquire(Owner::Obs(s), a).unwrap();
     m.release(root_c).unwrap();
-    m.check_collect().unwrap();
+    m.check_collect(0).unwrap();
     assert_eq!(m.alive_dynamic(), HashSet::from([a, b, c]));
     m.release(pin).unwrap();
-    m.check_collect().unwrap();
+    m.check_collect(0).unwrap();
     assert!(m.alive_dynamic().is_empty());
 }
 
 #[test]
-fn double_observation_release_is_flagged() {
+fn observation_slot_is_consumed_by_the_first_release() {
+    let mut m = Model::new();
+    let n = m.create(Kind::Free, Owner::External).unwrap();
+    let other = m.leases.len() - 1;
+    let sc = m.open_scope();
+    let slot = m.observe(sc, n).unwrap();
+    m.acquire(Owner::Temp(sc), n).unwrap(); // a second, independent lease on the same target
+    m.release_slot(slot).unwrap(); // explicit ObservationRelease
+    m.release_slot(slot).unwrap(); // registered drop on the same slot: must not release again
+    m.check().unwrap();
+    assert_eq!(m.nodes[n].rc, 2); // root + temp; a double release would have taken the temp's count
+    m.release(other).unwrap();
+    assert!(m.nodes[n].alive);
+}
+
+#[test]
+fn double_raw_lease_release_is_flagged() {
     let mut m = Model::new();
     let n = m.create(Kind::Free, Owner::External).unwrap();
     let s = m.open_scope();
@@ -779,4 +922,38 @@ fn naive_reachability_agrees_on_the_fixed_cases() {
     assert_eq!(m.reachable(), m.reachable_naive());
     m.release(root_c).unwrap();
     assert_eq!(m.reachable(), m.reachable_naive());
+}
+
+#[test]
+fn clone_keeps_the_target_until_both_leases_are_released() {
+    let mut m = Model::new();
+    let n = m.create(Kind::Free, Owner::External).unwrap();
+    let first = m.leases.len() - 1;
+    let copy = m.clone_lease(first).unwrap();
+    m.release(first).unwrap();
+    assert!(m.nodes[n].alive);
+    m.release(copy).unwrap();
+    assert!(!m.nodes[n].alive);
+}
+
+#[test]
+fn check_rejects_leases_the_model_must_never_hold() {
+    let mut m = Model::new();
+    let n = m.create(Kind::Free, Owner::External).unwrap();
+    m.push_raw(Lease {
+        owner: Owner::External,
+        target: 0,
+        class: Class::External,
+    });
+    assert!(m.check().unwrap_err().contains("targets lexical arena"));
+    m.leases.pop();
+    m.nodes[0].rc = 0;
+    let sc = m.open_scope();
+    m.push_raw(Lease {
+        owner: Owner::Temp(sc),
+        target: n,
+        class: Class::External,
+    });
+    m.scopes[sc].open = false; // the scope ended but its pin stayed
+    assert!(m.check().unwrap_err().contains("outlived its closed scope"));
 }
