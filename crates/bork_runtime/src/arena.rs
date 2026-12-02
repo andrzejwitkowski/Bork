@@ -852,28 +852,78 @@ pub unsafe extern "C" fn bork_arena_register_drop(
     register_drop_internal(arena, value, drop_fn);
 }
 
-/// Attributes a counted lease `owner -> target` (RFC 0008 §5.1, §5.4, §7.2): asserts L0, I5' and Conf,
-/// and records the first backward edge in `backward_seen`.
-pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void) {
-    let (o, t) = (id_from_token(owner), id_from_token(target));
-    assert!(o != t, "L0: a counted lease must not target its own owner arena");
+/// Logical owner of a counted lease (RFC 0008 §5.1). Derived from the owner arena's mode at attribution time,
+/// never stored per reference, and never from where the handle physically lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // the scoped variants have no runtime representation: confinement is a planner/MIR obligation (§5.4)
+enum LeaseOwner {
+    ExternalRoot,
+    Lexical(ArenaId),
+    ScopedTemporary,
+    ScopedObservation,
+    Dynamic(ArenaId),
+}
+
+/// Which protocol created a counted lease; I1 binds only the ordered ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseOrigin {
+    /// A counted `RefKind::Strong` handle (create, store, rehome).
+    Strong,
+    /// `RegisterStrongRoot` on a fresh dynamic arena.
+    StrongRoot,
+    /// Hidden ownership of an object's arena (`root_strong_if_dynamic`); may be backward (§7.3, D3 pending).
+    HiddenRoot,
+}
+
+fn lease_owner(runtime: &RuntimeState, owner: ArenaId) -> LeaseOwner {
+    match runtime.controls.get(&owner).unwrap_or_else(|| panic!("unknown arena handle {}", owner.as_u64())).mode {
+        ArenaMode::DomainRoot => LeaseOwner::ExternalRoot,
+        ArenaMode::Lexical => LeaseOwner::Lexical(owner),
+        ArenaMode::DynamicFree | ArenaMode::DynamicScoped => LeaseOwner::Dynamic(owner),
+    }
+}
+
+/// `owner ∈ Scope(scope)` (RFC §5.4) for a lexical `scope`. Temporaries and observations are not visible to the
+/// runtime, so they pass here and stay a static obligation.
+fn owner_is_confined_to(runtime: &RuntimeState, owner: LeaseOwner, scope: ArenaId) -> bool {
+    match owner {
+        LeaseOwner::ExternalRoot => false,
+        LeaseOwner::Lexical(l) => l == scope || is_ancestor(runtime, scope, l),
+        LeaseOwner::Dynamic(d) => {
+            let control = &runtime.controls[&d];
+            control.mode == ArenaMode::DynamicScoped
+                && owner_is_confined_to(runtime, LeaseOwner::Lexical(control.parent.expect("scoped arena has a parent")), scope)
+        }
+        LeaseOwner::ScopedTemporary | LeaseOwner::ScopedObservation => true,
+    }
+}
+
+/// Single attribution point for a counted lease `owner -> target` (RFC 0008 §5.1-5.5, §7.2). Asserts
+/// L0 and I1/I5' (only for a `DynamicOwner`) and Conf (for every owner), and sets `backward_seen` for a
+/// backward edge. A lexical or external owner with a newer id is an external root, not a graph edge.
+pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) {
+    let target = id_from_token(target);
+    let owner = id_from_token(owner);
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let target_control = runtime
-            .controls
-            .get(&t)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", t.as_u64()));
-        let (mode, parent) = (target_control.mode, target_control.parent);
-        if o.as_u64() > t.as_u64() {
-            assert!(
-                mode == ArenaMode::DynamicFree,
-                "I5': backward lease target must be a free dynamic arena"
-            );
-            runtime.backward_seen = true;
-        } else if mode == ArenaMode::DynamicScoped {
+        let owner = lease_owner(&runtime, owner);
+        let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
+        let (mode, parent) = (control.mode, control.parent);
+        if let LeaseOwner::Dynamic(o) = owner {
+            assert!(o != target, "L0: a counted lease must not target its own owner arena");
+            if o.as_u64() > target.as_u64() {
+                assert!(
+                    origin == LeaseOrigin::HiddenRoot,
+                    "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
+                );
+                assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
+                runtime.backward_seen = true;
+            }
+        }
+        if mode == ArenaMode::DynamicScoped {
             let scope = parent.expect("scoped arena has a parent");
             assert!(
-                o == scope || is_ancestor(&runtime, scope, o),
+                owner_is_confined_to(&runtime, owner, scope),
                 "Conf: counted lease escapes scoped arena (planner bug)"
             );
         }
@@ -891,7 +941,7 @@ unsafe extern "C" fn drop_strong_root(value: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void) {
-    attribute_lease(owner, target);
+    attribute_lease(owner, target, LeaseOrigin::StrongRoot);
     register_drop_internal(owner, target, drop_strong_root);
 }
 
@@ -1039,13 +1089,14 @@ pub(crate) fn retain_strong_internal(arena: *mut c_void) {
 /// (lexical, already freed) is left alone, as its lifetime is not counted.
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, target: *mut c_void) {
-    // A self-root would hold the arena up from inside itself; attribute_lease asserts L0 on it.
+    // Same arena: the object copy needs no lease (a self-lease would pin the arena from inside), so it is no L0 violation.
     let dynamic = !target.is_null()
+        && owner != target
         && with_control(target, |c| {
             c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
         });
     if dynamic {
-        attribute_lease(owner, target);
+        attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
         retain_strong_internal(target);
         register_drop_internal(owner, target, drop_strong_root);
     }

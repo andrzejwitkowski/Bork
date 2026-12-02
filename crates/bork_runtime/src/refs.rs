@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr;
 
 use super::arena::{
-    classify_internal, register_drop_internal, release_strong_internal, release_weak_internal,
+    attribute_lease, classify_internal, register_drop_internal, LeaseOrigin, release_strong_internal, release_weak_internal,
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
     weak_upgrade_internal, ArenaState, RefKind,
 };
@@ -50,7 +50,10 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void) -> 
     assert_eq!(state_of(target), ArenaState::Alive);
     let kind = classify_internal(source, target);
     match kind {
-        RefKind::Strong => retain_strong_internal(target),
+        RefKind::Strong => {
+            attribute_lease(source, target, LeaseOrigin::Strong);
+            retain_strong_internal(target)
+        }
         RefKind::Weak => retain_weak_target_internal(target),
         RefKind::Arena | RefKind::Borrow => {}
         RefKind::None => unreachable!("live arenas never classify as None"),
@@ -503,7 +506,7 @@ mod buf_tests {
     //! `bork_buf_drop_refs`, slots filled through `store_take`, growth by copy and zeroing the old slots.
     use super::*;
     use crate::arena::{
-        bork_arena_alloc, bork_arena_create_dynamic, bork_arena_pop, bork_arena_push, bork_arena_register_drop,
+        bork_arena_alloc, bork_arena_create_dynamic, bork_arena_pop, bork_arena_push, bork_arena_push_child, bork_arena_register_drop,
         bork_arena_release_strong, bork_arena_strong_count, control_count, weak_count_of,
     };
 
@@ -581,6 +584,51 @@ mod buf_tests {
             bork_arena_release_strong(t1);
             bork_arena_release_strong(t2);
             assert_eq!(control_count(), base, "every arena and lease is released");
+        }
+    }
+
+    #[test]
+    fn counted_strong_refs_are_attributed_through_create_store_and_rehome() {
+        unsafe {
+            let (owner, other) = (bork_arena_push(), bork_arena_push());
+            let older = bork_arena_create_dynamic(ptr::null_mut(), 0);
+            let newer = bork_arena_create_dynamic(ptr::null_mut(), 0);
+            let (older_before, newer_before) = (counts(older), counts(newer));
+            let mut slot = bork_ref_create(other, older, object());
+            assert_eq!(slot.kind, RefKind::Strong);
+            let incoming = bork_ref_create(owner, newer, object());
+            assert_eq!(incoming.kind, RefKind::Strong);
+            assert_eq!(counts(newer).0, newer_before.0 + 1);
+            // Owner-changing transfer: the new lease is taken (and attributed) before the old one is released.
+            bork_ref_store(&mut slot, other, incoming);
+            assert_eq!(counts(older), older_before, "old lease released");
+            assert_eq!(counts(newer).0, newer_before.0 + 2, "incoming kept, rebased copy added");
+            bork_ref_drop(&mut slot);
+            bork_ref_drop(&mut { incoming });
+            assert_eq!(counts(newer), newer_before);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn strong_ref_from_a_free_dynamic_owner_to_a_scoped_arena_violates_conf() {
+        let free = unsafe { bork_arena_create_dynamic(ptr::null_mut(), 0) };
+        let scoped = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
+        create_ref(free, scoped, object());
+    }
+
+    #[test]
+    fn rehome_into_a_lexical_descendant_of_the_scope_is_allowed() {
+        unsafe {
+            let parent = bork_arena_push();
+            let inner = bork_arena_push_child(parent); // a newer lexical owner would get an uncounted Weak instead
+            let scoped = bork_arena_create_dynamic(parent, 1);
+            let mut handle = create_ref(parent, scoped, object());
+            assert_eq!(handle.kind, RefKind::Strong);
+            let mut moved = rehome(inner, handle);
+            assert_eq!(moved.kind, RefKind::Strong);
+            bork_ref_drop(&mut handle);
+            bork_ref_drop(&mut moved);
         }
     }
 
