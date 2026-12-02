@@ -41,6 +41,7 @@ struct Lease {
     class: Class,
 }
 
+#[derive(Clone)]
 struct Node {
     kind: Kind,
     alive: bool,
@@ -48,6 +49,7 @@ struct Node {
     rc: u32, // cached; I3 compares it with a recount
 }
 
+#[derive(Clone)]
 struct Scope {
     lexical: Id,
     open: bool,
@@ -62,7 +64,7 @@ enum E {
     Violation(String),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Model {
     nodes: Vec<Node>,
     leases: Vec<Option<Lease>>,
@@ -187,6 +189,7 @@ impl Model {
             Err(e) => {
                 self.nodes.pop();
                 self.owned_by.pop();
+                debug_assert_eq!(self.nodes.len(), self.owned_by.len());
                 Err(e)
             }
         }
@@ -373,7 +376,8 @@ impl Model {
                 let rooted = match lease.owner {
                     Owner::Dynamic(o) => live.contains(&o),
                     Owner::Lexical(x) => self.nodes[x].alive,
-                    _ => true,
+                    Owner::Temp(sc) | Owner::Obs(sc) => self.scopes[sc].open,
+                    Owner::External => true,
                 };
                 if rooted {
                     live.insert(lease.target);
@@ -508,10 +512,25 @@ impl Model {
         Ok(())
     }
 
+    /// Observable state: arena liveness and rc, the lease table and the candidate buffer.
+    fn fingerprint(&self) -> String {
+        let nodes: Vec<_> = self.nodes.iter().map(|n| (n.alive, n.rc)).collect();
+        let mut pending: Vec<_> = self.pending.iter().collect();
+        pending.sort();
+        format!("{nodes:?} {:?} {pending:?}", self.leases)
+    }
+
     fn check_collect(&mut self, order: usize) -> Result<(), String> {
         let reach = self.reachable();
         if reach != self.reachable_naive() {
             return Err("reachable() disagrees with the naive reference".into());
+        }
+        // Destruction order must not be observable: collect clones in two different orders.
+        let (mut a, mut b) = (self.clone(), self.clone());
+        a.collect(order);
+        b.collect(order + 1);
+        if a.fingerprint() != b.fingerprint() {
+            return Err("collect result depends on the destruction order".into());
         }
         self.collect(order);
         if self.alive_dynamic() != reach {
