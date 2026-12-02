@@ -478,3 +478,56 @@ fn observation_protocol_verifies_clean_and_rejects_leaks_and_double_release() {
     });
     assert!(m.iter().any(|m| m.contains("released twice")), "{m:?}");
 }
+
+/// Every `programs/build` body that makes a `DynamicScoped` arena, with the verifier's tcx.
+fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| x == "bork") { out.push(p) }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build"), &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for f in files {
+        let mut result = bork::frontend::check(&std::fs::read_to_string(&f).unwrap());
+        if !result.is_ok() {
+            continue;
+        }
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let Ok(mono) = monomorphize(&hir, &mut result.tcx, &report) else { continue };
+        let Ok(bodies) = build_program(&mono, &result.tcx) else { continue };
+        let tcx = std::rc::Rc::new(result.tcx);
+        for b in bodies {
+            if b.blocks.iter().flat_map(|x| &x.stmts).any(|s| matches!(s.kind, bork::mir::body::StmtKind::ArenaCreateDynamic { scoped: true, .. })) {
+                found.push((b, tcx.clone()));
+            }
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    found
+}
+
+#[test]
+fn conf_rejects_leases_into_a_scoped_arena_from_outside_its_scope() {
+    use bork::mir::body::{ArenaRef, StmtKind};
+    let bodies = scoped_bodies();
+    assert!(!bodies.is_empty(), "the corpus has a DynamicScoped arena");
+    for (body, tcx) in bodies {
+        assert!(verify(&body, &tcx).is_empty(), "{}: unmodified body verifies", body.name);
+        for bad in [ArenaRef::Root] {
+            let mut b = body.clone();
+            for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
+                if let StmtKind::RegisterStrongRoot { owner, .. } = &mut s.kind {
+                    *owner = bad.clone();
+                }
+            }
+            let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
+            assert!(m.iter().any(|m| m.starts_with("Conf:")), "{bad:?}: {m:?}");
+        }
+    }
+}

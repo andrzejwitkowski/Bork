@@ -197,6 +197,40 @@ impl Verifier<'_> {
         if self.errors.is_empty() {
             self.check_observations();
         }
+        if self.errors.is_empty() {
+            self.check_conf();
+        }
+    }
+
+    /// RFC 0008 5.4 Conf, as far as the arena operands of one body show it: every counted lease into a `DynamicScoped`
+    /// arena (`RegisterStrongRoot`, `RefOp::Create`) belongs to `Scope(parent)`: the lexical `current`/region, or a
+    /// scoped sibling. A `DynamicFree` arena, the result sink, the caller's parent, `root` and an unknown owner are
+    /// not in any scope, so the lease is rejected statically. The scoped arena's own parent must be lexical.
+    /// shortcut: leases made by `Store`/`Rehome`/calls are not followed to their target (needs the owner lattice, #412).
+    fn check_conf(&mut self) {
+        let body = self.body;
+        let scoped: BTreeSet<u32> = body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match s.kind {
+            StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } => Some(dst.0),
+            _ => None,
+        }).collect();
+        let in_scope = |a: &ArenaRef| matches!(a, ArenaRef::Current | ArenaRef::Region(_)) || matches!(a, ArenaRef::Fresh(n) if scoped.contains(n));
+        for (bi, block) in body.blocks.iter().enumerate() {
+            for (si, s) in block.stmts.iter().enumerate() {
+                let at = (Some(BlockId(bi as u32)), Some(si));
+                match &s.kind {
+                    StmtKind::ArenaCreateDynamic { parent, scoped: true, .. } if !matches!(parent, ArenaRef::Current | ArenaRef::Region(_)) => {
+                        self.err(at.0, at.1, format!("Conf: a DynamicScoped arena needs a lexical parent, got {parent:?}"));
+                    }
+                    StmtKind::RegisterStrongRoot { owner, arena } if scoped.contains(&arena.0) && !in_scope(owner) => {
+                        self.err(at.0, at.1, format!("Conf: counted lease {owner:?} -> scoped arena _{} is outside Scope(parent)", arena.0));
+                    }
+                    StmtKind::Ref(RefOp::Create { source, target: ArenaRef::Fresh(n), .. }) if scoped.contains(n) && !in_scope(source) => {
+                        self.err(at.0, at.1, format!("Conf: counted lease {source:?} -> scoped arena _{n} is outside Scope(parent)"));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// RFC 0008 5.4/5.6: an observation pin is released before the region it was taken in ends, on every path, and
