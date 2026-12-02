@@ -344,6 +344,7 @@ impl Verifier<'_> {
                     }
                     _ => {}
                 }
+                self.check_t1(&s.kind, b, si);
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
                 s.kind.walk(&mut |u| {
@@ -390,6 +391,36 @@ impl Verifier<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// RFC 0008 5.5 T1: a `Ref` handle changes owner only through an owner-carrying store, or lands in a temporary.
+    /// shortcut: syntactic; `Buf` carries no arena in MIR, so a `BufGrow` source owner cannot be compared with its
+    /// target (always `this`), tighten when `Buf` records its arena.
+    fn check_t1(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
+        let StmtKind::Intrinsic { dst, op, args, arena } = kind else { return };
+        let is_ref = |tcx: &TyCtx, ty| tcx.is_managed_ref(ty);
+        match op {
+            // The handle leaves the buffer's owner: it must land in a bare temporary, never in a field or slot.
+            IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad => {
+                if let Some(d) = dst {
+                    let ty = self.body.local(d.local).map(|l| l.ty);
+                    if ty.is_some_and(|t| is_ref(self.tcx, t)) && !(d.is_bare() && self.is_ref_temp(d.local)) {
+                        self.err(Some(b), Some(si), format!("T1: {op:?} writes a Ref handle outside a temporary"));
+                    }
+                }
+            }
+            // A raw handle stored without the destination owner would be a bitwise cross-owner write.
+            IntrinsicOp::SlotStore => {
+                let ref_value = args.get(2).and_then(|a| a.place()).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local)).is_some_and(|l| is_ref(self.tcx, l.ty));
+                if ref_value && arena.is_none() {
+                    self.err(Some(b), Some(si), "T1: SlotStore of a Ref handle without a destination owner");
+                }
+            }
+            IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => {
+                self.err(Some(b), Some(si), format!("T1: {op:?} without a destination arena"));
+            }
+            _ => {}
         }
     }
 

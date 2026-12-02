@@ -321,3 +321,32 @@ fn a_store_into_a_projected_place_needs_its_base_and_index() {
     // An assigned base is fine, and the store does not initialise it.
     assert_eq!(messages(&e, &with_ints(&e, vec![set(3, 1), store(field(3)), set(0, 0)], TermKind::Return)), Vec::<String>::new());
 }
+
+fn intrinsic(dst: Option<u32>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaRef>) -> StmtKind {
+    StmtKind::Intrinsic { dst: dst.map(p), op, args, arena }
+}
+
+fn t1(e: &Env, b: &Body) -> Vec<String> {
+    messages(e, b).into_iter().filter(|m| m.contains("T1")).collect()
+}
+
+#[test]
+fn t1_rejects_raw_ref_store_and_slot_take_outside_temp() {
+    let e = env();
+    let (c, r) = (Operand::Const(Const::Int(0)), Operand::Copy(p(1)));
+    let store = intrinsic(None, IntrinsicOp::SlotStore, vec![c.clone(), c.clone(), r.clone()], None);
+    has(&t1(&e, &body(&e, vec![ref_create(1), store], TermKind::Return)), "T1: SlotStore");
+    // `_0` is the Return local, not a temporary.
+    let mut b = body(&e, vec![intrinsic(Some(0), IntrinsicOp::SlotTake, vec![c.clone(), c], None)], TermKind::Return);
+    b.locals[0].ty = e.handle;
+    has(&t1(&e, &b), "T1: SlotTake");
+}
+
+#[test]
+fn t1_accepts_owned_store_and_take_into_temp() {
+    let e = env();
+    let (c, r) = (Operand::Const(Const::Int(0)), Operand::Copy(p(1)));
+    let store = intrinsic(None, IntrinsicOp::SlotStore, vec![c.clone(), c.clone(), r], Some(ArenaRef::Root));
+    let take = intrinsic(Some(1), IntrinsicOp::SlotTake, vec![c.clone(), c], None);
+    assert!(t1(&e, &body(&e, vec![ref_create(1), store, take], TermKind::Return)).is_empty());
+}
