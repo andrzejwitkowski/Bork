@@ -57,7 +57,7 @@ jobs:
             api_style: chat
             base_url: https://opencode.ai/inference/go/openai/v1
             api_key_env: MIRA_OPENCODE_GO_KEY
-            model: deepseek-v4.1-flash
+            model: gpt-5.6-luna
             review_reasoning_effort: "off"
           review:
             max_concurrent_chunks: 1
@@ -69,8 +69,7 @@ jobs:
               "extra_headers": {
                 "User-Agent": "mira/0.11.1",
                 "x-opencode-session": "bork-mira-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-              },
-              "reasoning_off_payload": {"thinking": {"type": "disabled"}}
+              }
             }
           }
           JSON

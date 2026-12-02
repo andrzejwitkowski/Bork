@@ -1,7 +1,7 @@
 # Automatic strict code review
 
 OpenCodeReview runs on a dedicated **self-hosted Linux x64 runner** labelled
-`bork-review`. The selected model is **DeepSeek V4.1 Flash through OpenCode Go**.
+`bork-review`. The selected model is **GPT-5.6 Luna through OpenCode Go**.
 The machine runs OCR and the Actions runner; inference uses the Go API.
 
 ## What runs
@@ -59,9 +59,9 @@ range cannot overwrite a failed PR review on the same commit.
 
 The API key belongs in `~/.config/bork-review/opencode-go.key`, mode `0600`,
 not in this repository. It is also stored as the encrypted Actions secret
-`OCR_LLM_AUTH_TOKEN`. The workflow defaults already select the Go endpoint,
-`deepseek-v4.1-flash`, the OpenAI protocol, and Go's required user-agent/session
-headers. There are no model variables or URL secrets to configure manually.
+`OCR_LLM_AUTH_TOKEN`. The workflow defaults select the Go endpoint,
+`gpt-5.6-luna`, the OpenAI protocol, and Go's required user-agent/session
+headers. Optional model and request-body overrides are described below.
 
 Run in a normal terminal on the machine:
 
@@ -125,20 +125,21 @@ need a maintainer's comment command or manual workflow dispatch to start it.
 
 The default full endpoint is
 `https://opencode.ai/inference/go/openai/v1/chat/completions` and the model ID is
-`deepseek-v4.1-flash`. OCR sends its own `User-Agent` automatically; do not add it
+`gpt-5.6-luna`. OCR sends its own `User-Agent` automatically; do not add it
 to extra headers, where OCR rejects reserved headers. Both local and CI requests
 add a stable `x-opencode-session` for each review, as required by
 [OpenCode Go](https://opencode.ai/docs/console/go/).
-The request body uses the upstream Action's default `thinking: disabled` for
-compatible tool calls. OCR's own `effort: high` review pipeline remains enabled.
+The default request body is `{}`. Do not send `thinking: disabled` to GPT-5.6 Luna:
+OpenCode Go routes it through the Responses interface, which rejects that field.
+OCR's own `effort: high` review pipeline remains enabled.
 
-The supplied key needs an active Go subscription with access to DeepSeek. Go may
+The supplied key needs an active Go subscription with access to GPT-5.6 Luna. Go may
 require Global regions enabled in the workspace's Privacy settings; a rejected
 model-access test must be resolved there before the installer continues.
 
 Optional overrides remain available through the `OCR_LLM_URL` secret and
 `OCR_LLM_MODEL`, `OCR_LLM_PROTOCOL`, `OCR_LLM_EXTRA_BODY` repository variables.
-The local profile uses DeepSeek V4.1 Flash. To match a different CI model, edit
+The local profile uses GPT-5.6 Luna. To match a different CI model, edit
 the local profile separately.
 
 ## 3. Enable and verify
@@ -167,7 +168,7 @@ reviews enabled; each reviewer publishes its own findings and status.
 For a second opinion on an open, ready PR from a human author, a maintainer
 can use **Actions → Mira → Run workflow** on the default branch and enter
 the PR number. This also works for fork PRs. Mira reads PR files through the
-GitHub API on a GitHub-hosted runner. It uses DeepSeek V4.1 Flash and the
+GitHub API on a GitHub-hosted runner. It uses GPT-5.6 Luna and the
 `OCR_LLM_AUTH_TOKEN` secret configured in [step 1](#1-start-the-configured-machine).
 Suggestions and nitpicks share a five-comment cap. Warnings and blockers can
 still be posted above that cap.
