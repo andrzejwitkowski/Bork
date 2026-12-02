@@ -428,7 +428,19 @@ fn conf_rejects_an_unrelated_lexical_region_and_incompatible_scoped_owners() {
         (R2, StmtKind::RegionExit(R2)),
         (R0, StmtKind::RegionExit(R0)),
     ]);
-    has(&lmsgs(&sibling), "Conf:");
+    // r2 is entered after the target exists, so `id(owner) > id(target)`: a `Weak` lease, not counted (RFC 5.2).
+    assert_clean(&sibling);
+    // The same owner entered *before* the target is `Strong`, counted, and outside Scope(r1).
+    let older_owner = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::ArenaCreateDynamic { dst: Local(3), parent: ArenaRef::Current, scoped: true }),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        (R1, root_into(ArenaRef::Fresh(3))),
+        (R1, StmtKind::RegionExit(R1)),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    has(&lmsgs(&older_owner), "Conf:");
     // A scoped owner is in Scope(L) only when its own parent is inside L.
     let scoped_owner = |owner_parent: ArenaRef, target_parent: ArenaRef| {
         one(vec![
@@ -598,4 +610,77 @@ fn a_registered_ref_slot_is_written_only_by_store() {
     let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaRef::Current, value: Operand::Const(Const::None), fresh: false });
     assert_clean(&with(store));
     has(&lmsgs(&with(StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))), "only `Store` may write it");
+}
+
+#[test]
+fn a_closure_environment_owns_a_counted_lease_only_when_its_arena_is_older_than_the_target() {
+    let capture = |free_first: bool| {
+        let free = (R0, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaRef::Root, scoped: false });
+        let target = vec![
+            (R0, StmtKind::RegionEnter(R1)),
+            (R1, create_scoped(ArenaRef::Current)),
+            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Current, target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        ];
+        let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaRef::Fresh(8) }));
+        let mut v = vec![(R0, StmtKind::RegionEnter(R0))];
+        if free_first {
+            v.push(free.clone());
+        }
+        v.extend(target);
+        if !free_first {
+            v.push((R1, free.1.clone()));
+        }
+        v.extend([closure, (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+        one(v)
+    };
+    // Free arena first: `Strong`, counted, DynamicFree -> DynamicScoped.
+    has(&lmsgs(&capture(true)), "Conf: closure capture");
+    // Free arena after the target: `Weak`, not counted (the `closure_field_ref_outer_block` program).
+    assert_clean(&capture(false));
+}
+
+#[test]
+fn a_ref_into_a_scoped_arena_does_not_leave_the_body_by_call_or_return() {
+    let head = || {
+        vec![
+            (R0, StmtKind::RegionEnter(R0)),
+            (R0, StmtKind::RegionEnter(R1)),
+            (R1, create_scoped(ArenaRef::Current)),
+            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Current, target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        ]
+    };
+    let call = lbody(
+        &env(),
+        vec![[head(), vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]].concat(), vec![]],
+        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+    );
+    has(&lmsgs(&call), "passed to a call");
+    let mut ret = lbody(&env(), vec![[head(), vec![(R1, StmtKind::Assign(p(0), Rvalue::Use(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]].concat()], vec![TermKind::Return]);
+    ret.locals[0].ty = env().handle;
+    has(&lmsgs(&ret), "returned");
+}
+
+#[test]
+fn an_observation_of_a_ref_read_from_a_field_may_target_any_scoped_arena() {
+    let field = Place { local: Local(4), proj: vec![Proj::Field(0)] };
+    let body = |arena: ArenaRef| {
+        lbody(
+            &env(),
+            vec![
+                vec![
+                    (R0, StmtKind::RegionEnter(R0)),
+                    (R0, StmtKind::RegionEnter(R1)),
+                    (R1, create_scoped(ArenaRef::Current)),
+                    (R1, StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(field.clone()) })),
+                    (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) }),
+                    (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+                ],
+                vec![(R1, StmtKind::ObservationRegister { arena, obs: Local(5) })],
+                vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+            ],
+            vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(2)), TermKind::Return],
+        )
+    };
+    assert_clean(&body(ArenaRef::Current));
+    has(&lmsgs(&body(ArenaRef::Region(R0))), "Conf: observation");
 }

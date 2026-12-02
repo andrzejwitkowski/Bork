@@ -71,6 +71,8 @@ enum Own {
     CallerParent,
     /// The arena of the object an argument held at entry.
     Param(Local),
+    /// The target of a `Ref` read out of a field or a buffer slot: any `DynamicScoped` arena this body made.
+    AnyScoped,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -112,6 +114,11 @@ struct S {
     flag: BTreeMap<Local, Local>,
     /// Ref slots registered for drop in a lexical arena, until that region ends.
     registered: BTreeMap<Local, RegionId>,
+    /// Arenas that exist on every path to here (regions entered, dynamic arenas created).
+    created: BTreeSet<Own>,
+    /// For each arena, the ones that certainly existed before it did: arena ids grow with creation, so a lease from
+    /// it to one of those has `id(owner) > id(target)` and is `Weak` (not counted) while no `Back` kind exists (#388).
+    older: BTreeMap<Own, BTreeSet<Own>>,
 }
 
 fn agree<V: Copy + PartialEq>(a: &BTreeMap<Local, V>, b: &BTreeMap<Local, V>) -> BTreeMap<Local, V> {
@@ -168,6 +175,8 @@ fn join(a: &S, b: &S) -> S {
         obs,
         flag: agree(&a.flag, &b.flag),
         registered,
+        created: a.created.intersection(&b.created).copied().collect(),
+        older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
     }
 }
 
@@ -254,6 +263,15 @@ impl Ctx<'_> {
         }
     }
 
+    /// The `DynamicScoped` arenas `o` may be: itself, or every one of this body for `AnyScoped`.
+    fn scoped_targets(&self, o: Own) -> Vec<Own> {
+        match o {
+            Own::AnyScoped => self.scoped.keys().map(|n| Own::Dyn(*n)).collect(),
+            Own::Dyn(_) if self.scoped_parent(o).is_some() => vec![o],
+            _ => Vec::new(),
+        }
+    }
+
     /// `Scope(p)` (RFC 5.4): the arenas whose lifetime lies inside region `p`.
     fn in_scope(&self, o: Own, p: RegionId) -> bool {
         match o {
@@ -332,6 +350,11 @@ impl Ctx<'_> {
         }
     }
 
+    /// The target of a `Ref` read through a projection: not tracked per field, so any scoped arena of this body.
+    fn field_target(&self, p: &Place) -> Option<Own> {
+        (!p.is_bare() && !self.scoped.is_empty()).then_some(Own::AnyScoped)
+    }
+
     /// The owner whose kind a `Ref` read from `p` carries.
     fn carrier_of(&self, st: &S, p: &Place) -> Option<Own> {
         if !p.is_bare() {
@@ -343,13 +366,17 @@ impl Ctx<'_> {
         })
     }
 
-    fn conf(&self, owner: Option<Own>, target: Option<Own>, what: &str, rep: &mut Report, si: Option<usize>) {
-        let Some(t) = target else { return };
-        let Some(q) = self.scoped_parent(t) else { return };
-        match owner {
-            Some(o) if self.in_scope(o, q) => {}
-            Some(o) => rep(si, format!("Conf: {what}: counted lease {o:?} -> scoped arena {t:?} is outside Scope(parent r{})", q.0)),
-            None => rep(si, format!("Conf: {what}: the owner of a counted lease into scoped arena {t:?} is not proven")),
+    fn conf(&self, st: &S, owner: Option<Own>, target: Option<Own>, what: &str, rep: &mut Report, si: Option<usize>) {
+        for t in target.map(|t| self.scoped_targets(t)).unwrap_or_default() {
+            let Some(q) = self.scoped_parent(t) else { continue };
+            if owner.is_some_and(|o| st.older.get(&o).is_some_and(|x| x.contains(&t))) {
+                continue;
+            }
+            match owner {
+                Some(o) if self.in_scope(o, q) => {}
+                Some(o) => rep(si, format!("Conf: {what}: counted lease {o:?} -> scoped arena {t:?} is outside Scope(parent r{})", q.0)),
+                None => rep(si, format!("Conf: {what}: the owner of a counted lease into scoped arena {t:?} is not proven")),
+            }
         }
     }
 
@@ -357,8 +384,10 @@ impl Ctx<'_> {
     fn outlives(&self, target: Option<Own>, carrier: Option<Own>, r: RegionId) -> Option<String> {
         let ends = |o: Own| matches!(o, Own::Lex(x) if self.nested(x, r));
         if let Some(t) = target {
-            if self.scoped_parent(t).is_some_and(|q| self.nested(q, r)) {
-                return Some(format!("outlives the lexical parent (r{}) of its DynamicScoped target {t:?}", r.0));
+            for t in self.scoped_targets(t) {
+                if self.scoped_parent(t).is_some_and(|q| self.nested(q, r)) {
+                    return Some(format!("outlives the lexical parent (r{}) of its DynamicScoped target {t:?}", r.0));
+                }
             }
             if ends(t) {
                 return Some(format!("outlives its target arena {t:?}"));
@@ -414,7 +443,15 @@ impl Ctx<'_> {
         for d in tdef {
             st.live.insert(d, Lease { target: None, carrier: None });
         }
+        let args: &[Operand] = match &t.kind {
+            TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
+            _ => &[],
+        };
+        for a in args {
+            self.leaves_body(st, a, "passed to a call", rep, None);
+        }
         if let TermKind::Return = t.kind {
+            self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
             for (l, o) in &st.obs {
                 if o.st.contains(&ObsSt::Pinned) {
                     rep(None, format!("observation _{} still holds its pin at return", l.0));
@@ -435,6 +472,19 @@ impl Ctx<'_> {
             Use::Local(l) => defs.push(l),
             Use::Consume(p) | Use::Op(Operand::Move(p)) => tcons.extend(temp(p)),
             _ => {}
+        }
+    }
+
+    /// A `Ref` whose target is a `DynamicScoped` arena may not leave the body by a call, a return or a capture: the
+    /// callee or the caller could store it under an owner outside `Scope(parent)`. The planner keeps such groups out of
+    /// those flows (P3); this checks it.
+    fn leaves_body(&self, st: &S, op: &Operand, how: &str, rep: &mut Report, si: Option<usize>) {
+        let Some(p) = op.place().filter(|p| p.is_bare()) else { return };
+        if !self.body.local(p.local).is_some_and(|d| self.tcx.is_managed_ref(d.ty)) {
+            return;
+        }
+        if let Some(t) = st.f.get(&p.local).copied().filter(|t| self.scoped_parent(*t).is_some()) {
+            rep(si, format!("Conf: a Ref into scoped arena {t:?} is {how}"));
         }
     }
 
@@ -514,13 +564,23 @@ impl Ctx<'_> {
                 rep(Some(si), "Conf: a DynamicScoped arena needs a lexical parent".into());
             }
             StmtKind::RegisterStrongRoot { owner, arena } => {
-                self.conf(self.resolve(owner, region, st), Some(Own::Dyn(*arena)), "RegisterStrongRoot", rep, Some(si));
+                self.conf(st, self.resolve(owner, region, st), Some(Own::Dyn(*arena)), "RegisterStrongRoot", rep, Some(si));
             }
             StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => {
                 self.copy(st, dst, src, site, rep, si, &mut gens);
             }
             StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.place_ty(src).is_some_and(|t| self.holds_buf(t, 0)) => {
                 rep(Some(si), "T1: a value holding a raw `Buf` is copied across arenas without its slots being re-homed".into());
+            }
+            // A captured `Ref` the environment owns is a lease from the environment's arena.
+            StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, arena, .. }) => {
+                let owner = self.resolve(arena, region, st);
+                for (c, owned) in captures.iter().zip(owned_refs) {
+                    let target = c.place().filter(|p| p.is_bare()).and_then(|p| st.f.get(&p.local).copied());
+                    if *owned {
+                        self.conf(st, owner, target, "closure capture", rep, Some(si));
+                    }
+                }
             }
             StmtKind::Ref(op) => self.ref_op(st, op, region, rep, si, &mut gens),
             StmtKind::RegisterDrop { arena, place, glue: DropGlue::RefSlot } if place.is_bare() => {
@@ -546,12 +606,13 @@ impl Ctx<'_> {
             StmtKind::ObservationRegister { arena, obs } => match st.obs.get(obs) {
                 Some(o) if o.st == BTreeSet::from([ObsSt::Pinned]) => {
                     let a = self.resolve(arena, region, st);
-                    match (a, o.target.and_then(|t| self.scoped_parent(t))) {
-                        (None, _) => rep(Some(si), format!("observation _{} is registered in an arena that is not proven", obs.0)),
-                        (Some(a), Some(q)) if !self.in_scope(a, q) => {
+                    if a.is_none() {
+                        rep(Some(si), format!("observation _{} is registered in an arena that is not proven", obs.0));
+                    }
+                    for q in o.target.map(|t| self.scoped_targets(t)).unwrap_or_default().into_iter().filter_map(|t| self.scoped_parent(t)) {
+                        if a.is_some_and(|a| !self.in_scope(a, q)) {
                             rep(Some(si), format!("Conf: observation _{} is registered in {a:?}, outside Scope(parent r{}) of its target", obs.0, q.0));
                         }
-                        _ => {}
                     }
                     if let Some(a) = a {
                         obs_edit = Some((*obs, ObsSt::Registered(a), vec![ObsSt::Pinned]));
@@ -597,6 +658,15 @@ impl Ctx<'_> {
         if let Some(i) = dead {
             st.dead.insert(i);
         }
+        let born = match &s.kind {
+            StmtKind::RegionEnter(r) => Some(Own::Lex(*r)),
+            StmtKind::ArenaCreateDynamic { dst, .. } => Some(Own::Dyn(*dst)),
+            _ => None,
+        };
+        if let Some(o) = born {
+            st.older.insert(o, st.created.clone());
+            st.created.insert(o);
+        }
         for d in tdef {
             st.live.insert(d, Lease { target: st.f.get(&d).copied(), carrier: st.carrier.get(&d).copied() });
         }
@@ -624,7 +694,7 @@ impl Ctx<'_> {
         match op {
             RefOp::Create { dst, source, target, .. } => {
                 let (o, t) = (self.resolve(source, region, st), self.resolve(target, region, st));
-                self.conf(o, t, "Create", rep, Some(si));
+                self.conf(st, o, t, "Create", rep, Some(si));
                 if dst.is_bare() {
                     let mut g = Gen::new(dst.local);
                     (g.own, g.carrier) = (t, o);
@@ -636,27 +706,27 @@ impl Ctx<'_> {
                     let mut g = Gen::new(dst.local);
                     // Same-owner clone keeps `Arena`/`Borrow` kinds uncounted, so the copy is valid only while the
                     // arena of the source lives: it carries that owner.
-                    (g.own, g.carrier) = (target_of(src), self.carrier_of(st, p));
+                    (g.own, g.carrier) = (target_of(src).or_else(|| self.field_target(p)), self.carrier_of(st, p));
                     gens.push(g);
                 }
             }
             RefOp::MoveOut { dst, src } => {
                 if dst.is_bare() {
                     let mut g = Gen::new(dst.local);
-                    (g.own, g.carrier) = (self.read(st, src).filter(|_| src.is_bare()), self.carrier_of(st, src));
+                    (g.own, g.carrier) = (self.read(st, src).filter(|_| src.is_bare()).or_else(|| self.field_target(src)), self.carrier_of(st, src));
                     gens.push(g);
                 }
             }
             RefOp::Rehome { dst, owner, value } => {
                 let (o, t) = (self.resolve(owner, region, st), target_of(value));
-                self.conf(o, t, "Rehome", rep, Some(si));
+                self.conf(st, o, t, "Rehome", rep, Some(si));
                 if dst.is_bare() {
                     let mut g = Gen::new(dst.local);
                     (g.own, g.carrier) = (t, o);
                     gens.push(g);
                 }
             }
-            RefOp::Store { owner, value, .. } => self.conf(self.resolve(owner, region, st), target_of(value), "Store", rep, Some(si)),
+            RefOp::Store { owner, value, .. } => self.conf(st, self.resolve(owner, region, st), target_of(value), "Store", rep, Some(si)),
             _ => {}
         }
     }
@@ -688,9 +758,9 @@ impl Ctx<'_> {
                     rep(Some(si), "T1: SlotStore: the buffer is not proven to be owned by the destination arena".into());
                 }
                 let value = args.get(2).and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| st.f.get(&p.local).copied());
-                self.conf(dest, value, "SlotStore", rep, Some(si));
+                self.conf(st, dest, value, "SlotStore", rep, Some(si));
             }
-            IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake => carrier = buf_owner,
+            IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake => (carrier, own) = (buf_owner, (!self.scoped.is_empty()).then_some(Own::AnyScoped)),
             _ => {}
         }
         let Some(d) = dst else { return };

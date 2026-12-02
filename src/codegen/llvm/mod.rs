@@ -211,6 +211,48 @@ mod tests {
         assert!(managed.contains("@llvm.memset"), "old Ref slots are zeroed instead: {managed}");
     }
 
+    /// RFC 0008 5.5 T1, the relocation exception: handles are copied bitwise only inside one arena, and the source is
+    /// zeroed right after the copy, with no call between them that could be a safepoint (#412).
+    #[test]
+    fn ref_buf_grow_zeroes_the_source_right_after_the_bitwise_copy() {
+        let ir = ir_of("class C { id: i32 }\nfun main() { var v = Vec::<Ref<C>>()\n v.push(C(1)) }\n");
+        let start = ir.find("define internal void @\"bork.Vec.reserveExact<Ref<C>>\"(").expect("reserveExact instance");
+        let body = &ir[start..];
+        let body = &body[..body.find("\n}\n").expect("end of function")];
+        let copy = body.find("call void @llvm.memcpy").expect("the bitwise copy");
+        let zero = copy + body[copy..].find("call void @llvm.memset").expect("the source is zeroed after the copy");
+        assert!(!body[copy + 1..zero].contains("call "), "a call between the copy and the zeroing:\n{}", &body[copy..zero]);
+        // The destination is the arena of the vector itself (`this`'s arena), the one the new buffer is allocated in.
+        assert!(body.contains("%home.arena"), "{body}");
+    }
+
+    /// `SegGrow` adds a segment and copies no slot, so no handle is relocated.
+    #[test]
+    fn seg_grow_copies_no_slots() {
+        let ir = ir_of("class C { id: i32 }\nfun main() { var v = SegVec::<Ref<C>>()\n v.push(C(1))\n v.push(C(2)) }\n");
+        for name in ir.match_indices("define internal").map(|(i, _)| i) {
+            let body = &ir[name..];
+            let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
+            if body.lines().next().is_some_and(|l| l.contains("SegVec") && l.contains("grow")) {
+                assert!(!body.contains("@llvm.memcpy"), "{body}");
+            }
+        }
+        assert!(!ir.contains("@llvm.memmove"), "{ir}");
+    }
+
+    /// A closure environment that owns a `Ref` is re-homed by the Ref protocol (clone, then store with the new owner, then
+    /// register), never by a raw copy of the handle (#412 audit of `closure_copy_glue`).
+    #[test]
+    fn closure_env_copy_rehomes_owned_refs() {
+        let ir = ir_of(
+            "class Node { id: i32 }\nfun main(): i32 {\n val n = Node(3)\n val r: Ref<Node> = n\n var v = Vec::<() -> i32>()\n v.push(move (r) { -> if val x = r { x.id } else { 0 } })\n return v.len()\n}\n",
+        );
+        let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains("bork.closure.copy."))).expect("copy glue");
+        let glue = &ir[start..];
+        let glue = &glue[..glue.find("\n}\n").expect("end of glue")];
+        assert!(glue.contains("@bork_ref_clone_same_owner_out") && glue.contains("@bork_ref_store_take_ptr") && glue.contains("@bork_arena_register_ref_drop"), "{glue}");
+    }
+
     #[test]
     fn debug_local_shadowing_parameter_is_not_an_argument() {
         let source = "fun bump(x: i32): i32 {\n val x = x + 1\n return x\n}\nfun main(): i32 { return bump(1) }\n";
