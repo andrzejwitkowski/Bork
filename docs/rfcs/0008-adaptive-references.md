@@ -1,6 +1,6 @@
 # RFC 0008: Adaptive references (`Ref<T>`) i kolekcja cykli na poziomie aren
 
-- **Status:** Draft — design consensus between reviewers, pending project-owner approval and implementation audits.
+- **Status:** Accepted (2026-12-02, #380). Audyty A4, A6, A7, A8 są bramkami weryfikowanymi w issues implementacyjnych (§17).
 - **Date:** 2026-12-01
 - **Issues:** #106–#125 (mapowanie w §14; treść issues wymaga weryfikacji)
 - **Builds on:** [RFC 0002](0002-ownership-typeck-contract.md) (ownership), [RFC 0003](0003-borrows-regions-generics.md) (regions, borrows), [RFC 0006](0006-mir.md) (MIR), [docs/references.md](../references.md) (`ArenaRef<T>`), [docs/arena-allocation.md](../arena-allocation.md).
@@ -91,7 +91,7 @@ Wszystkie odwołania dotyczą `main` @ `a3a2d39`.
 |---|---|---|
 | `RefHandle { control, object, kind }` | `crates/bork_runtime/src/refs.rs` | `control` to token `ArenaId` (nie wskaźnik), `object` to stabilny adres |
 | `RefKind { None, Arena, Borrow, Strong, Weak }` | `arena.rs` | `repr(u8)` |
-| `classify_internal` | `arena.rs` | Arena / Borrow (ancestor) / Strong (`src < tgt`) / Weak |
+| `classify_internal` | `arena.rs` | `src == tgt` → Arena; cel jest przodkiem → Borrow; `src.id < tgt.id` → Strong; w pozostałych przypadkach Weak |
 | `ArenaControl` | `arena.rs` | `strong_count`, `weak_count`, `live_scoped_children`, `state`, `mode`, `payload`, `drops` |
 | `ArenaMode` | `arena.rs` | `DomainRoot`, `Lexical`, `DynamicFree` (rodzic R0), `DynamicScoped` (rodzic leksykalny) |
 | `destroy_control` | `arena.rs` | `Alive → Destroying → Dead`. Dropy LIFO. Asercja `scoped dynamic child outlived its parent`. **Kaskada rekurencyjna** |
@@ -101,7 +101,7 @@ Wszystkie odwołania dotyczą `main` @ `a3a2d39`.
 | `construct_arena` | `src/mir/build/own.rs` | `ArenaCreateDynamic` i zaraz po nim `RegisterStrongRoot { owner, arena: fresh }` |
 | `root_object_arena` | `src/codegen/llvm/value_ops.rs` | `bork_arena_root_strong_if_dynamic(owner, object_arena)` przy kopiowaniu wartości trzymającej obiekt (closure env, nullable, enum). **Bez kontroli porządku id** |
 | `RefOp::MoveOut` | `src/mir/build/refs.rs` | zawsze `dst: Place::local(..)` |
-| Observation | `refs.rs` | `observe` pinuje Strong/Weak przez `retain_strong`. `release_observation` **nie zeruje** slotu |
+| Observation | `refs.rs` | `observe` pinuje Strong/Weak przez `retain_strong`. `release_observation` bierze `RefObservation` **przez wartość** i nie zeruje slotu, więc `ObservationRelease` po którym następuje drop zarejestrowanego slotu zwalnia ten sam guard dwa razy (underflow `strong_count`) |
 | `bork_ref_equal` | `refs.rs` | najpierw `ref_is_none` (wygasłe Weak są równe), potem `(control, object)` |
 
 ---
@@ -281,8 +281,8 @@ Klasyfikacja uchwytu (`adaptive` wynika ze statycznego typu slotu docelowego):
 classify(owner_arena, target, adaptive):
     if owner_arena == target                 → Arena    (nie liczony)
     if target ścisłym przodkiem owner_arena  → Borrow   (nie liczony)
-    if id(owner_arena) < id(target)          → Strong   (liczony, Ordered)
-    if adaptive                              → Back     (liczony, Backward)
+    if id(owner_arena) < id(target)          → Strong   (liczony, Ordered; bez zmian względem dzisiejszego classify_internal)
+    if adaptive                              → Back     (liczony, Backward; jedyna zmiana: gałąź id(owner) > id(target))
     else                                     → Weak     (nie liczony; weak_count metadanych)
 ```
 
@@ -395,7 +395,7 @@ fn release_observation_slot(o: &mut RefObservation) {
 }
 ```
 
-Ponowny cleanup slotu w stanie `Released` nie wykonuje release. To poprawka istniejącego kodu (`drop_observation_runtime` i `bork_ref_release_observation_ptr` dziś nie zerują slotu), niezależna od `Ref`. **[AUDYT A3]**: czy istnieje ścieżka MIR z rejestracją, jawnym release i dropem tego samego slotu.
+Ponowny cleanup slotu w stanie `Released` nie wykonuje release. To poprawka istniejącego kodu: `release_observation` (`refs.rs`) i `bork_ref_release_observation_ptr` nie zerują slotu, a `drop_observation_runtime` czyta go bez zerowania. Jawny `ObservationRelease` (`src/mir/build/own.rs`) oraz drop zarejestrowany przez `ObservationRegister` (`src/codegen/llvm/lower.rs`) mogą więc zwolnić ten sam guard dwa razy. Poprawka jest niezależna od `Ref`. **[AUDYT A3]**: czy istnieje ścieżka MIR z rejestracją, jawnym release i dropem tego samego slotu.
 
 ---
 
@@ -712,7 +712,7 @@ Liczniki: `ordered_leases`, `adaptive_backward_leases`, `hidden_backward_leases`
 ### 11.3 Trzy poziomy testów
 
 - **A — oracle grafowy:** niezależny model (węzły = areny, krawędzie = lease'y z ownerem, jawne rooty, operacje `Acquire/Release/Transfer/Clone`, observation, hidden lease, losowa kolejność niszczenia). Po każdym kroku sprawdzamy CI. Po `collect` porównujemy z osiągalnością.
-- **B — testy różnicowe runtime:** ta sama sekwencja operacji przez T (referencyjny), R-pure i R-hybrid. Po `force_collect` zbiory żywych aren MUSZĄ być równe. Obserwacje przed kolekcją mogą legalnie się różnić (§3.5). Tryb `BORK_ADAPTIVE_GC_EAGER=1` wykonuje kolekcję na każdym safepoincie.
+- **B — testy różnicowe runtime:** ta sama sekwencja operacji przez T (referencyjny), R-pure i R-hybrid. Po `force_collect` zbiór żywych aren każdego runtime MUSI być równy osiągalności w jego własnym grafie i rootach. Zbiory różnych runtime muszą być równe tylko wtedy, gdy ich wyniki obserwacji były zgodne. Obserwacje przed kolekcją mogą legalnie się różnić (§3.5). Tryb `BORK_ADAPTIVE_GC_EAGER=1` wykonuje kolekcję na każdym safepoincie.
 - **C — programy Bork:** parent/child, cache graphs, cykle, duże grupy, kontenery (`Vec`/`Buf`/`SegVec` z `Ref`), enumy, closure, generyki, Weak upgrade, cały istniejący korpus `programs/build/**` (0% `Ref`).
 
 Obowiązkowe przypadki: przykłady §3.4, cykl `A -Back→ B -Strong→ C -Strong→ A` z rootem tylko do C, łańcuch 10⁶ (worklista), upgrade w guardzie podczas kolekcji, Weak żywy za backedgem pętli wskazujący cykl bez rootu (kolekcja zbiera cykl, po czym `if val` daje `None`, a `IsNone` i `Eq` działają bez UAF), konwersje §3.3 (w tym wygasły Weak i generyk), próba publikacji scoped (oczekiwany błąd kompilacji lub zmiana placementu), podwójny cleanup obserwacji (O1).
@@ -832,7 +832,7 @@ Zmiana issues następuje dopiero po akceptacji RFC przez właściciela.
 
 ## 16. Decyzje oczekujące na właściciela projektu
 
-| # | Decyzja | Rekomendacja recenzentów |
+| # | Decyzja | Decyzja właściciela (2026-12-02) |
 |---|---|---|
 | D1 | Kontrakt obserwacji relaxed (§3.5) | tak |
 | D2 | Publiczny builtin `collect()` | nie w MVP. `force_collect()` tylko w harness |
@@ -842,18 +842,18 @@ Zmiana issues następuje dopiero po akceptacji RFC przez właściciela.
 | D6 | `strongCount`/`weakCount` jako diagnostyka | tak |
 | D7 | Domyślny `Ref<T>` jest adaptacyjny; dzisiejszy `Ref` zmienia nazwę na `ArenaRef<T>` (jawny, nieadaptacyjny uchwyt). Pierwszy jawny wybór „siły” referencji przez użytkownika, w kontraście z `docs/references.md` („bez Weak<T>”) | tak (decyzja językowa, patrz D10) |
 | D8 | M2 i M8 jako niezależne projekty runtime przed Ref. Gate Type System Project #8 tylko dla M3+ | tak |
-| D9 | Język RFC: repozytorium ma RFC po angielsku. Ten szkic jest po polsku | do decyzji (tłumaczenie przed commitem) |
+| D9 | Język RFC: angielski (repozytorium ma RFC po angielsku) | zaakceptowane. **Tłumaczenie tego dokumentu jest zaległe** i jest śledzone osobno (follow-up do #380) |
 | D10 | Zmiana nazw (#400): dzisiejszy `Ref<T>` → `ArenaRef<T>`, `AdapRef<T>` → `Ref<T>`. Rename `ArenaRef` ląduje przed M3 (#386), bez aliasu `Ref`. Korpus jest wtedy w 100% `ArenaRef`; czy bramka §7.2 pozostaje wyłączona, zależy od wyniku audytu D3 (§7.3), bo `root_strong_if_dynamic` może utworzyć Backward lease bez `Ref`. Nazwy runtime (`RefHandle`, `RefKind`) bez zmian | zdecydowane przez właściciela |
 
 ## 17. Elementy wymagające audytu przed statusem *Accepted*
 
-| # | Audyt | Metoda |
-|---|---|---|
-| A1 | T1 i kompletność flagi `adaptive` we wszystkich miejscach reklasyfikacji i intrinsics | przegląd `mir/build`, `codegen/llvm`, weryfikator MIR |
-| A2 | Wpływ P3 na placement korpusu | diff `MemoryPlan` przed i po na `programs/**` |
-| A3 | Podwójny release observation (O1) w dzisiejszym MIR | ledger + przegląd ścieżek `ObservationRelease` |
-| A4 | TE+ (drop registry = dokładny trace) | ledger na całym korpusie |
-| A5 | Emisja safepointów spełniająca SP | weryfikator MIR, testy z EAGER |
-| A6 | Rozmiary metadanych | testy `size_of`, benchmark `ref_graph_1m` |
-| A7 | Zmiana kolejności niszczenia przez worklistę | korpus + testy kolejności dropów |
-| A8 | Hidden backward leases i scoped escapes | `BORK_LEASE_AUDIT` na korpusie |
+| # | Audyt | Metoda | Wynik (2026-12-02) |
+|---|---|---|---|
+| A1 | T1 i kompletność flagi `adaptive` we wszystkich miejscach reklasyfikacji i intrinsics | przegląd `mir/build`, `codegen/llvm`, weryfikator MIR | **Wynik:** ODROCZONY do #388 (flaga `adaptive` i `RefKind::Back` jeszcze nie istnieją) |
+| A2 | Wpływ P3 na placement korpusu | diff `MemoryPlan` przed i po na `programs/**` | **Wynik:** N/A przed P3 (#387). Baseline `MemoryPlan` do zdjęcia w #387 |
+| A3 | Podwójny release observation (O1) w dzisiejszym MIR | ledger + przegląd ścieżek `ObservationRelease` | **Wynik:** ZROBIONY: w `mir/build/refs.rs` (`if val`) slot jest rejestrowany (`ObservationRegister`) i nie jest jawnie zwalniany. W `mir/build/own.rs:252` jawny `ObservationRelease` dotyczy slotu bez rejestracji. Nie znaleziono ścieżki MIR z rejestracją i jawnym release tego samego slotu. Poprawka runtime z §5.6 nadal wymagana (obrona w głąb) |
+| A4 | TE+ (drop registry = dokładny trace) | ledger na całym korpusie | **Wynik:** ODROCZONY do #385/#389 (ledger) |
+| A5 | Emisja safepointów spełniająca SP | weryfikator MIR, testy z EAGER | **Wynik:** ODROCZONY do #390 (safepointy jeszcze nie istnieją) |
+| A6 | Rozmiary metadanych | testy `size_of`, benchmark `ref_graph_1m` | **Wynik:** ODROCZONY do #393/#394 (`size_of`, `ref_graph_1m`) |
+| A7 | Zmiana kolejności niszczenia przez worklistę | korpus + testy kolejności dropów | **Wynik:** ODROCZONY do #382 (worklista) |
+| A8 | Hidden backward leases i scoped escapes | `BORK_LEASE_AUDIT` na korpusie | **Wynik:** ODROCZONY do #385 (`BORK_LEASE_AUDIT`) |
