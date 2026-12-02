@@ -308,22 +308,116 @@ fn t1_rejects_a_buffer_operand_that_hides_the_slot_type() {
     assert!(m.iter().any(|m| m.contains("T1: SlotStore")), "{m:?}");
 }
 
-#[test]
-fn t1_rejects_ref_clone_and_move_out_into_a_projected_place() {
-    use bork::mir::body::{Place, Proj, RefOp, StmtKind};
-    let (mut bodies, tcx) = ref_bodies();
-    let body = bodies.iter_mut().find(|b| b.name == "main").unwrap();
-    let mut hit = false;
-    for blk in &mut body.blocks {
-        for s in &mut blk.stmts {
-            if let StmtKind::Ref(RefOp::Clone { dst, .. } | RefOp::MoveOut { dst, .. }) = &mut s.kind {
-                let mut p = Place::local(dst.local);
-                p.proj.push(Proj::Field(0));
-                *dst = p;
-                hit = true;
+/// Plain program with a `move` of a `Ref` into a field: `MoveOut` into a temporary, then `Store` with the field owner.
+const MOVE_SNIPPET: &str = "class Node {\n    id: i32\n}\nclass Holder {\n    r: Ref<Node>\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val h = Holder(None)\n    h.r = move a\n    return 0\n}\n";
+
+/// Rewrite the destination of the first `Ref` op picked by `pick` in `func` of `source`, return verifier messages.
+fn t1_ref_op(func: &str, source: &str, pick: fn(&mut bork::mir::body::RefOp) -> Option<&mut bork::mir::body::Place>, to: impl Fn(&bork::mir::body::Body, bork::mir::body::Place) -> bork::mir::body::Place) -> Vec<String> {
+    let mut result = bork::frontend::check_allowing_unsafe(source);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut bodies = build_program(&mono, &result.tcx).unwrap();
+    let body = bodies.iter_mut().find(|b| b.name == func).unwrap();
+    let mut target = None;
+    for (bi, blk) in body.blocks.iter_mut().enumerate() {
+        for (si, s) in blk.stmts.iter_mut().enumerate() {
+            if let bork::mir::body::StmtKind::Ref(op) = &mut s.kind {
+                if pick(op).is_some() && target.is_none() {
+                    target = Some((bi, si));
+                }
             }
         }
     }
-    assert!(hit, "main has a Clone or MoveOut");
-    assert!(verify(body, &tcx).iter().any(|e| e.message.contains("T1:")));
+    let (bi, si) = target.expect("the program has the op");
+    let old = {
+        let bork::mir::body::StmtKind::Ref(op) = &mut body.blocks[bi].stmts[si].kind else { unreachable!() };
+        pick(op).unwrap().clone()
+    };
+    let new = to(body, old);
+    let bork::mir::body::StmtKind::Ref(op) = &mut body.blocks[bi].stmts[si].kind else { unreachable!() };
+    *pick(op).unwrap() = new;
+    verify(body, &result.tcx).into_iter().map(|e| e.message).collect()
+}
+
+fn field_of(_: &bork::mir::body::Body, mut p: bork::mir::body::Place) -> bork::mir::body::Place {
+    p.proj.push(bork::mir::body::Proj::Field(0));
+    p
+}
+
+fn clone_dst(op: &mut bork::mir::body::RefOp) -> Option<&mut bork::mir::body::Place> {
+    if let bork::mir::body::RefOp::Clone { dst, .. } = op { Some(dst) } else { None }
+}
+
+fn move_out_dst(op: &mut bork::mir::body::RefOp) -> Option<&mut bork::mir::body::Place> {
+    if let bork::mir::body::RefOp::MoveOut { dst, .. } = op { Some(dst) } else { None }
+}
+
+fn rehome_dst(op: &mut bork::mir::body::RefOp) -> Option<&mut bork::mir::body::Place> {
+    if let bork::mir::body::RefOp::Rehome { dst, .. } = op { Some(dst) } else { None }
+}
+
+fn t1_hit(m: &[String], what: &str) {
+    assert!(m.iter().any(|m| m.contains("T1:")), "{what}: {m:?}");
+}
+
+#[test]
+fn t1_rejects_clone_into_a_projected_or_return_destination() {
+    t1_hit(&t1_ref_op("main", REF_BUF_SNIPPET, clone_dst, field_of), "projected");
+    t1_hit(&t1_ref_op("main", REF_BUF_SNIPPET, clone_dst, |b, _| bork::mir::body::Place::local(b.ret)), "return");
+}
+
+#[test]
+fn t1_rejects_move_out_into_a_projected_destination_or_a_non_temporary() {
+    t1_hit(&t1_ref_op("main", MOVE_SNIPPET, move_out_dst, field_of), "projected");
+    let source_local = |b: &bork::mir::body::Body, _| bork::mir::body::Place::local(b.locals.iter().position(|l| l.kind == bork::mir::body::LocalKind::Val).map(|i| bork::mir::body::Local(i as u32)).expect("a val"));
+    t1_hit(&t1_ref_op("main", MOVE_SNIPPET, move_out_dst, source_local), "val");
+}
+
+#[test]
+fn t1_rejects_rehome_into_a_projected_destination() {
+    t1_hit(&t1_ref_op("S.take", REF_BUF_SNIPPET, rehome_dst, field_of), "projected");
+}
+
+#[test]
+fn t1_accepts_move_out_followed_by_store_and_take_followed_by_rehome() {
+    let mut result = bork::frontend::check_allowing_unsafe(MOVE_SNIPPET);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let bodies = build_program(&mono, &result.tcx).unwrap();
+    let text: String = bodies.iter().map(|b| bork::mir::print::print_body(b, &result.tcx)).collect();
+    assert!(text.contains("ref_move_out") && text.contains("ref_store"), "{text}");
+    for b in &bodies {
+        assert!(verify(b, &result.tcx).is_empty(), "{}: {:?}", b.name, verify(b, &result.tcx));
+    }
+    // `S.take`/`S.get` (slotTake/slotLoad, then rehome into the result sink) verify clean in `t1_unmutated_ref_buf_mir_verifies_clean`.
+}
+
+const SEG_SNIPPET: &str = "class H {\n    n: i32\n    unsafe fun fresh(): SegBuf<Ref<Node>> {\n        return segEmpty::<Ref<Node>>()\n    }\n}\nclass Node {\n    id: i32\n}\n\
+class S {\n    segs: SegBuf<Ref<Node>>\n    unsafe fun grow() {\n        val old = this.segs\n        this.segs = segGrow(&old)\n    }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh())\n        s.grow()\n        return 0\n    }\n}\n";
+
+#[test]
+fn t1_rejects_seg_grow_without_an_arena_and_slot_ops_without_a_destination() {
+    use bork::mir::body::{IntrinsicOp::*, StmtKind};
+    let mut result = bork::frontend::check_allowing_unsafe(SEG_SNIPPET);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut bodies = build_program(&mono, &result.tcx).unwrap();
+    let body = bodies.iter_mut().find(|b| b.name == "S.grow").unwrap();
+    assert!(verify(body, &result.tcx).is_empty(), "{:?}", verify(body, &result.tcx));
+    for blk in &mut body.blocks {
+        for s in &mut blk.stmts {
+            if let StmtKind::Intrinsic { op: SegGrow, arena, .. } = &mut s.kind {
+                *arena = None;
+            }
+        }
+    }
+    t1_hit(&verify(body, &result.tcx).into_iter().map(|e| e.message).collect::<Vec<_>>(), "SegGrow");
+    for (f, op) in [("S.get", SlotLoad), ("S.take", SlotTake)] {
+        let m = t1_after(f, op, |b, bi, si| *intrinsic_mut(b, bi, si).0 = None);
+        assert!(m.iter().any(|m| m.contains("has no destination")), "{f}: {m:?}");
+    }
 }

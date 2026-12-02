@@ -277,6 +277,15 @@ impl Verifier<'_> {
         }
     }
 
+    fn is_ref_ty(&self, l: Local) -> bool {
+        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
+    }
+
+    /// A bare local of a managed-Ref type whose kind is one of `kinds`.
+    fn is_ref_local(&self, p: &Place, kinds: &[LocalKind]) -> bool {
+        p.is_bare() && self.is_ref_ty(p.local) && self.body.local(p.local).is_some_and(|d| kinds.contains(&d.kind))
+    }
+
     fn is_ref_temp(&self, l: Local) -> bool {
         self.body
             .local(l)
@@ -402,8 +411,16 @@ impl Verifier<'_> {
     fn check_t1(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
         let mut problem = None;
         match kind {
-            StmtKind::Ref(RefOp::Clone { dst, .. } | RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. }) if !dst.is_bare() => {
-                problem = Some("a counted lease is written into a projected place without `Store`".to_string());
+            // A clone is one more lease for a local of its own; a move, rehome or create yields a protected temporary.
+            StmtKind::Ref(RefOp::Clone { dst, .. }) if !self.is_ref_local(dst, &[LocalKind::Temp, LocalKind::Var, LocalKind::Val]) => {
+                problem = Some(format!("Clone writes a lease into `{dst:?}`, not a bare Ref local"));
+            }
+            StmtKind::Ref(RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. } | RefOp::Create { dst, .. }) if !self.is_ref_local(dst, &[LocalKind::Temp]) => {
+                problem = Some(format!("a transferred lease is written into `{dst:?}`, not a bare Ref temporary"));
+            }
+            // A raw handle copy into a field or slot: only `Store` may write a lease there.
+            StmtKind::Assign(dst, Rvalue::Use(src)) if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_ref_ty(p.local)) => {
+                problem = Some(format!("a Ref handle is copied into `{dst:?}` without `Store`"));
             }
             StmtKind::Intrinsic { dst, op, args, arena } => {
                 let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
@@ -415,8 +432,9 @@ impl Verifier<'_> {
                     }
                     IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad if ref_elem => dst
                         .as_ref()
-                        .filter(|d| !(d.is_bare() && self.is_ref_temp(d.local)))
-                        .map(|d| format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary")),
+                        .map_or(Some(format!("{op:?} of a Ref has no destination")), |d| {
+                            (!self.is_ref_local(d, &[LocalKind::Temp])).then(|| format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"))
+                        }),
                     IntrinsicOp::SlotStore if ref_elem && arena.is_none() => Some("SlotStore of a Ref handle without a destination owner".into()),
                     IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => Some(format!("{op:?} without a destination arena")),
                     _ => None,

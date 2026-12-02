@@ -527,6 +527,9 @@ programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork: 447..451 N
 programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork: 467..468 P Dynamic Program
 programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork: 506..510 Node Dynamic Program
 programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork: 526..527 P Dynamic Program
+programs/build/managed_refs/ref_move_into_field_and_vec.bork: 323..327 Node Dynamic Program
+programs/build/managed_refs/ref_move_into_field_and_vec.bork: 429..435 Holder Lexical LexicalScope(0)
+programs/build/managed_refs/ref_move_into_field_and_vec.bork: 3680..3683 Vec<Ref<Node>> Lexical LexicalScope(1)
 programs/build/managed_refs/return_chain_local_ref.bork: 244..245 A Lexical LexicalScope(0)
 programs/build/managed_refs/return_chain_local_ref.bork: 246..247 P Lexical LexicalScope(0)
 programs/build/managed_refs/return_chain_local_ref.bork: 264..265 A Lexical LexicalScope(0)
