@@ -666,3 +666,80 @@ fn conf_follows_a_lease_made_through_an_object_arena() {
     }
     panic!("no `ref_create ... object_arena` into a scoped arena in the corpus");
 }
+
+/// In `S.grow`: the local that holds `this.buf` before the grow, and the grow's position.
+fn grow_site(b: &bork::mir::body::Body) -> (bork::mir::body::Local, bork::mir::body::Place, usize, usize) {
+    use bork::mir::body::{IntrinsicOp::BufGrow, Operand, Rvalue, StmtKind};
+    let (bi, si) = find_intrinsic(b, BufGrow);
+    let StmtKind::Intrinsic { args, .. } = &b.blocks[bi].stmts[si].kind else { unreachable!() };
+    let buf = args[0].place().unwrap().local;
+    let load = b.blocks.iter().flat_map(|blk| &blk.stmts).find_map(|s| match &s.kind {
+        StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if d.local == buf && d.is_bare() => Some(src.clone()),
+        _ => None,
+    });
+    (buf, load.expect("`val b = this.buf`"), bi, si)
+}
+
+fn push_after_grow(b: &mut bork::mir::body::Body, extra: Vec<bork::mir::body::StmtKind>) {
+    let (_, _, bi, si) = grow_site(b);
+    let template = b.blocks[bi].stmts[si].clone();
+    let end = b.blocks[bi].stmts.len();
+    for (i, kind) in extra.into_iter().enumerate() {
+        let mut s = template.clone();
+        s.kind = kind;
+        b.blocks[bi].stmts.insert(end + i, s);
+    }
+}
+
+fn buf_local(b: &mut bork::mir::body::Body) -> bork::mir::body::Local {
+    let (buf, ..) = grow_site(b);
+    let decl = b.locals[buf.0 as usize].clone();
+    b.locals.push(decl);
+    bork::mir::body::Local(b.locals.len() as u32 - 1)
+}
+
+#[test]
+fn a_second_load_of_the_same_buffer_field_is_the_same_storage() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Rvalue, StmtKind};
+    let m = buf_mutated("S.grow", |b, _| {
+        let (_, load, bi, si) = grow_site(b);
+        let extra = buf_local(b);
+        let mut s = b.blocks[bi].stmts[si].clone();
+        s.kind = StmtKind::Assign(Place::local(extra), Rvalue::Use(Operand::Copy(load)));
+        b.blocks[bi].stmts.insert(si, s);
+        push_after_grow(b, vec![StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(extra))], arena: None }]);
+    });
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "an independent load of the old storage after the grow: {m:?}");
+}
+
+#[test]
+fn a_copy_of_a_relocated_buffer_stays_relocated() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Rvalue, StmtKind};
+    let m = buf_mutated("S.grow", |b, _| {
+        let (old, ..) = grow_site(b);
+        let copy = buf_local(b);
+        push_after_grow(b, vec![
+            StmtKind::Assign(Place::local(copy), Rvalue::Use(Operand::Copy(Place::local(old)))),
+            StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(copy))], arena: None },
+        ]);
+    });
+    let n = m.iter().filter(|m| m.contains("relocated by a grow")).count();
+    assert!(n >= 2, "the copy itself, then its use: {m:?}");
+}
+
+#[test]
+fn a_new_buffer_field_store_revives_the_field_but_not_the_old_alias() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Proj, Rvalue, StmtKind};
+    // `S.grow` stores the grown buffer back, so a fresh load of the field is fine; the old local is not.
+    let ok = buf_mutated("S.grow", |b, _| {
+        let (_, load, ..) = grow_site(b);
+        let fresh = buf_local(b);
+        push_after_grow(b, vec![
+            StmtKind::Assign(Place::local(fresh), Rvalue::Use(Operand::Copy(load))),
+            StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(fresh))], arena: None },
+        ]);
+        let _ = Proj::Deref;
+    });
+    assert!(!ok.iter().any(|m| m.contains("relocated by a grow")), "{ok:?}");
+}
+

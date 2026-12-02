@@ -428,8 +428,8 @@ fn conf_rejects_an_unrelated_lexical_region_and_incompatible_scoped_owners() {
         (R2, StmtKind::RegionExit(R2)),
         (R0, StmtKind::RegionExit(R0)),
     ]);
-    // r2 is entered after the target exists, so `id(owner) > id(target)`: a `Weak` lease, not counted (RFC 5.2).
-    assert_clean(&sibling);
+    // `RegisterStrongRoot` registers a counted lease whatever the creation order: a newer sibling region is no exemption.
+    has(&lmsgs(&sibling), "Conf:");
     // The same owner entered *before* the target is `Strong`, counted, and outside Scope(r1).
     let older_owner = one(vec![
         (R0, StmtKind::RegionEnter(R0)),
@@ -683,4 +683,148 @@ fn an_observation_of_a_ref_read_from_a_field_may_target_any_scoped_arena() {
     };
     assert_clean(&body(ArenaRef::Current));
     has(&lmsgs(&body(ArenaRef::Region(R0))), "Conf: observation");
+}
+
+// --- may-provenance, creation order, Store and Clone (RFC 0008 5.2, 5.4, 5.5; #412) ---
+
+/// `Create` into `dst` (`_1`) with the given target arena local.
+fn create_into(dst: u32, target: u32) -> (RegionId, StmtKind) {
+    (R1, StmtKind::Ref(RefOp::Create { dst: p(dst), source: ArenaRef::Current, target: ArenaRef::Fresh(target), object: Operand::Const(Const::Int(0)) }))
+}
+
+fn call_with(arg: u32) -> TermKind {
+    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None }
+}
+
+/// Two branches make `_1` point into different scoped arenas (`_2` and `_8`); `merge` runs after the join.
+fn two_targets(merge: Vec<(RegionId, StmtKind)>, term: TermKind) -> Body {
+    let keep = merge.is_empty() && matches!(term, TermKind::Goto(_));
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaRef::Current, scoped: true }),
+    ];
+    lbody(
+        &env(),
+        vec![head, vec![create_into(1, 2)], vec![create_into(1, 8)], merge, [vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))], if keep { vec![lease_end()] } else { vec![] }].concat()],
+        vec![
+            TermKind::Switch { value: Operand::Const(Const::Bool(true)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) },
+            TermKind::Goto(BlockId(3)),
+            TermKind::Goto(BlockId(3)),
+            term,
+            TermKind::Return,
+        ],
+    )
+}
+
+#[test]
+fn a_ref_merged_from_branches_keeps_every_scoped_target() {
+    // After the join `_1` may point into `_2` or `_8`; neither the merge nor the escape may forget one of them.
+    has(&lmsgs(&two_targets(vec![], call_with(1))), "passed to a call");
+    // Still live where r1 ends: the union has a target whose parent is r1.
+    let m = lmsgs(&two_targets(vec![], TermKind::Goto(BlockId(4))));
+    assert!(m.iter().any(|m| m.contains("lexical parent") || m.contains("different live Ref temporaries")), "{m:?}");
+    // Observed after the join, then left pinned past r1.
+    let observe = vec![(R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) }), (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))];
+    let m = lmsgs(&two_targets(observe, TermKind::Goto(BlockId(4))));
+    assert!(m.iter().any(|m| m.contains("outlives")), "{m:?}");
+}
+
+#[test]
+fn a_ref_of_unknown_provenance_is_treated_as_possibly_scoped() {
+    // `_1` is cloned out of a field of an argument object: its target is not tracked, so it may be any scoped arena.
+    let field = Place { local: Local(4), proj: vec![Proj::Field(0), Proj::Field(1)] };
+    let b = lbody(
+        &env(),
+        vec![
+            vec![
+                (R0, StmtKind::RegionEnter(R0)),
+                (R0, StmtKind::RegionEnter(R1)),
+                (R1, create_scoped(ArenaRef::Current)),
+                (R1, StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(field) })),
+            ],
+            vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+    );
+    has(&lmsgs(&b), "passed to a call");
+}
+
+#[test]
+fn a_store_keeps_the_scoped_target_of_the_stored_ref() {
+    // `_4` receives a Ref into the scoped arena by `Store`; a clone of `_4` that is passed on must still be rejected.
+    let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaRef::Current, value: Operand::Move(p(1)), fresh: false });
+    let b = lbody(
+        &env(),
+        vec![
+            vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaRef::Current)), create_into(1, 2), (R1, store), (R1, StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(p(4)) }))],
+            vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![call_with_next(1), TermKind::Return],
+    );
+    has(&lmsgs(&b), "passed to a call");
+}
+
+fn call_with_next(arg: u32) -> TermKind {
+    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }
+}
+
+#[test]
+fn register_strong_root_is_counted_whatever_the_creation_order() {
+    // L0: a scoped arena holding a lease on itself.
+    let b = one(vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaRef::Current)), (R1, root_into(ArenaRef::Fresh(2))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    has(&lmsgs(&b), "L0");
+    // I1: a scoped owner created after its target cannot hold the counted lease.
+    let newer = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        (R1, StmtKind::ArenaCreateDynamic { dst: Local(3), parent: ArenaRef::Current, scoped: true }),
+        (R1, root_into(ArenaRef::Fresh(3))),
+        (R1, exit_r1()),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    has(&lmsgs(&newer), "I1");
+}
+
+/// The closure capture of the `Weak` exemption test, in a loop: the site runs again, so its order proves nothing.
+fn capture_loop(reenter: bool) -> Body {
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaRef::Root, scoped: false });
+    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaRef::Fresh(8) }));
+    let body = vec![(R1, create_scoped(ArenaRef::Current)), create_into(1, 2), free, closure];
+    if reenter {
+        // r1 is left and entered again, so every arena of the first pass is gone and `_2` is a new instance.
+        let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))];
+        v.extend([(R1, create_scoped(ArenaRef::Current)), (R1, exit_r1()), (R0, StmtKind::RegionEnter(R1))]);
+        v.extend(body);
+        v.extend([(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+        return one(v);
+    }
+    lbody(
+        &env(),
+        vec![vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))], body, vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]],
+        vec![TermKind::Goto(BlockId(1)), TermKind::Switch { value: Operand::Const(Const::Bool(true)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }, TermKind::Return],
+    )
+}
+
+#[test]
+fn creation_order_does_not_survive_a_loop_or_a_region_that_is_entered_again() {
+    has(&lmsgs(&capture_loop(false)), "Conf: closure capture");
+    has(&lmsgs(&capture_loop(true)), "Conf: closure capture");
+}
+
+#[test]
+fn a_clone_into_a_variable_needs_carried_arenas_that_outlive_it() {
+    // `_1` carries the kind of r2's arena; `_4` lives in r1, which is not inside r2.
+    let b = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R2)),
+        (R2, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Current, target: ArenaRef::Root, object: Operand::Const(Const::Int(0)) })),
+        (R2, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+        (R2, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+        (R2, StmtKind::RegionExit(R2)),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    has(&lmsgs(&b), "same-owner clone");
 }
