@@ -751,8 +751,13 @@ fn a_new_buffer_field_store_revives_the_field_but_not_the_old_alias() {
         let _ = Proj::Deref;
     });
     assert!(!ok.iter().any(|m| m.contains("relocated by a grow")), "{ok:?}");
+    // The field is live again, the old name for the old storage is not: reviving the field must not revive aliases.
+    let stale = buf_mutated("S.grow", |b, _| {
+        let (old, ..) = grow_site(b);
+        push_after_grow(b, vec![StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(old))], arena: None }]);
+    });
+    assert!(stale.iter().any(|m| m.contains("relocated by a grow")), "{stale:?}");
 }
-
 
 #[test]
 fn a_load_through_another_local_of_a_relocated_field_is_dead_too() {
@@ -829,3 +834,95 @@ fn none_into_a_ref_field_initialises_an_empty_slot_but_never_overwrites_a_lease(
     assert!(replace(1).iter().any(|m| m.contains("written without `Store`")), "{:?}", replace(1));
 }
 
+
+#[test]
+fn a_projected_buffer_that_is_grown_is_relocated_with_its_aliases() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Proj, StmtKind};
+    let field = |depth: usize| Place { local: bork::mir::body::Local(1), proj: vec![Proj::Field(0); depth] };
+    let grown_through = |depth: usize| {
+        buf_mutated("S.grow", |b, _| {
+            let (bi, si) = find_intrinsic(b, BufGrow);
+            let mut after = b.blocks[bi].stmts[si].clone();
+            after.kind = StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(field(1))], arena: None };
+            let StmtKind::Intrinsic { args, .. } = &mut b.blocks[bi].stmts[si].kind else { unreachable!() };
+            args[0] = Operand::Reborrow(field(depth));
+            b.blocks[bi].stmts.insert(si + 1, after);
+        })
+    };
+    // `this.buf` grown directly: the old storage is dead until the field is stored, and the local that loaded it too.
+    let m = grown_through(1);
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+    // A projection that is not one field cannot be tracked and is rejected.
+    let m = grown_through(2);
+    assert!(m.iter().any(|m| m.contains("not one field")), "{m:?}");
+}
+
+fn move_main_after(mutate: impl Fn(&mut bork::mir::body::Body)) -> Vec<String> {
+    let mut result = bork::frontend::check_allowing_unsafe(MOVE_SNIPPET);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut main = build_program(&mono, &result.tcx).unwrap().into_iter().find(|b| b.name == "main").unwrap();
+    assert!(verify(&main, &result.tcx).is_empty());
+    mutate(&mut main);
+    verify(&main, &result.tcx).into_iter().map(|e| e.message).collect()
+}
+
+fn fresh_store_at(b: &bork::mir::body::Body, fresh: bool) -> (usize, usize) {
+    use bork::mir::body::{RefOp, StmtKind};
+    b.blocks.iter().enumerate().find_map(|(bi, blk)| blk.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Ref(RefOp::Store { fresh: f, .. }) if *f == fresh)).map(|si| (bi, si))).expect("store")
+}
+
+#[test]
+fn a_fresh_store_must_hit_an_empty_slot_of_an_unaliased_new_object() {
+    use bork::mir::body::{Operand, Place, RefOp, Rvalue, StmtKind};
+    // Initialisation of the constructor's slot passes (`move_main_after` checks the unmutated body first).
+    let dup = move_main_after(|b| {
+        let (bi, si) = fresh_store_at(b, true);
+        let again = b.blocks[bi].stmts[si].clone();
+        b.blocks[bi].stmts.insert(si + 1, again);
+    });
+    assert!(dup.iter().any(|m| m.contains("fresh Store") && m.contains("empty slot")), "repeated initialisation: {dup:?}");
+    // A store the builder emitted as non-fresh, forced fresh: the slot already holds the moved lease.
+    let forced = move_main_after(|b| {
+        let (bi, si) = fresh_store_at(b, false);
+        if let StmtKind::Ref(RefOp::Store { fresh, .. }) = &mut b.blocks[bi].stmts[si].kind {
+            *fresh = true;
+        }
+    });
+    assert!(forced.iter().any(|m| m.contains("fresh Store")), "{forced:?}");
+    // An alias of the new object: a write through it makes the `fresh` store through the original unprovable.
+    let aliased = move_main_after(|b| {
+        let (bi, si) = fresh_store_at(b, true);
+        let StmtKind::Ref(RefOp::Store { slot, .. }) = &b.blocks[bi].stmts[si].kind else { unreachable!() };
+        let obj = slot.local;
+        let decl = b.locals[obj.0 as usize].clone();
+        b.locals.push(decl);
+        let alias = bork::mir::body::Local(b.locals.len() as u32 - 1);
+        let mut copy = b.blocks[bi].stmts[si].clone();
+        copy.kind = StmtKind::Assign(Place::local(alias), Rvalue::Use(Operand::Copy(Place::local(obj))));
+        b.blocks[bi].stmts.insert(si, copy);
+    });
+    assert!(aliased.iter().any(|m| m.contains("fresh Store")), "{aliased:?}");
+}
+
+#[test]
+fn a_value_holding_a_buf_through_an_enum_or_a_nullable_is_not_copied_across_arenas() {
+    use bork::mir::body::{ArenaRef, Place, StmtKind};
+    let src = "class S {\n    buf: Buf<i32>\n    n: i32\n}\nenum W {\n    Has(s: S)\n    No\n}\nfun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<i32>(), 0)\n        val w = W.Has(s)\n        val o: S? = Some(s)\n        return 0\n    }\n}\n";
+    let mut result = bork::frontend::check_allowing_unsafe(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let main = build_program(&mono, &result.tcx).unwrap().into_iter().find(|b| b.name == "main").unwrap();
+    for name in ["W", "S?"] {
+        let local = main.locals.iter().position(|l| result.tcx.display(l.ty).to_string() == name).unwrap_or_else(|| panic!("a local of type {name}"));
+        let mut b = main.clone();
+        let ret = b.blocks.iter().position(|blk| matches!(blk.term.as_ref().map(|t| &t.kind), Some(bork::mir::body::TermKind::Return))).expect("a return block");
+        let mut s = b.blocks[ret].stmts.last().cloned().unwrap_or_else(|| b.blocks[0].stmts[0].clone());
+        let l = bork::mir::body::Local(local as u32);
+        s.kind = StmtKind::CopyInto { dst: Place::local(l), src: Place::local(l), arena: ArenaRef::Root };
+        b.blocks[ret].stmts.push(s);
+        let m: Vec<String> = verify(&b, &result.tcx).into_iter().map(|e| e.message).collect();
+        assert!(m.iter().any(|m| m.contains("copied across arenas")), "{name}: {m:?}");
+    }
+}

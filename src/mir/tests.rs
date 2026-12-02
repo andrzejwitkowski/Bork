@@ -621,7 +621,7 @@ fn a_closure_environment_owns_a_counted_lease_only_when_its_arena_is_older_than_
             (R1, create_scoped(ArenaRef::Current)),
             (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Current, target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) })),
         ];
-        let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaRef::Fresh(8) }));
+        let closure = (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaRef::Fresh(8) }));
         let mut v = vec![(R0, StmtKind::RegionEnter(R0))];
         if free_first {
             v.push(free.clone());
@@ -932,3 +932,92 @@ fn an_uncounted_same_arena_reference_is_not_an_l0_violation() {
     assert_clean(&b);
 }
 
+
+// --- clone registration, unknown carriers, closure confinement (#412 review 4) ---
+
+/// `_1 = Create`, then `Clone _4 <- _1` in r1, then `reg` in r1, `_1` dropped, regions closed.
+fn clone_registered(reg: Vec<(RegionId, StmtKind)>) -> Body {
+    let mut v = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Root, target: ArenaRef::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+    ];
+    v.extend(reg);
+    v.extend([(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    one(v)
+}
+
+fn reg(arena: ArenaRef) -> (RegionId, StmtKind) {
+    (R1, StmtKind::RegisterDrop { arena, place: p(4), glue: DropGlue::RefSlot })
+}
+
+#[test]
+fn a_clone_is_released_by_exactly_the_arena_that_owns_it() {
+    assert_clean(&clone_registered(vec![reg(ArenaRef::Current)]));
+    // The outer region releases it after the variable's region ended; the root never does.
+    has(&lmsgs(&clone_registered(vec![reg(ArenaRef::Region(R0))])), "not in the arena that owns it");
+    has(&lmsgs(&clone_registered(vec![reg(ArenaRef::Root)])), "not in the arena that owns it");
+    // Twice would release the lease twice.
+    has(&lmsgs(&clone_registered(vec![reg(ArenaRef::Current), reg(ArenaRef::Current)])), "registered for release twice");
+    // Never: the region ends with the obligation pending.
+    has(&lmsgs(&clone_registered(vec![])), "never registered for release");
+}
+
+#[test]
+fn a_return_with_a_clone_still_pending_is_rejected() {
+    let mut b = one(vec![
+        (R0, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Root, target: ArenaRef::Root, object: Operand::Const(Const::Int(0)) })),
+        (R0, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+        (R0, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+    ]);
+    b.abi.caller_parent = true;
+    has(&lmsgs(&b), "still waiting for its release registration");
+}
+
+#[test]
+fn a_ref_whose_owner_cannot_be_resolved_is_unknown_not_empty() {
+    // `Create` from `home(_4)` (not tracked): the temporary's carrier is unknown, so cloning it into a variable is rejected.
+    let b = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Home(Local(4)), target: ArenaRef::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+        reg(ArenaRef::Current),
+        (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+        (R1, exit_r1()),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    has(&lmsgs(&b), "same-owner clone");
+}
+
+/// A closure that captures the Ref `_1` (target: the scoped arena), then `use_it` with the closure in `_6`.
+fn captured(use_it: Option<TermKind>) -> Body {
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        create_into(1, 2),
+        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], by_ref: false, owned_refs: vec![false], arena: ArenaRef::Current })),
+        (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+    ];
+    let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+    match use_it {
+        Some(t) => lbody(&env(), vec![head, tail], vec![t, TermKind::Return]),
+        None => {
+            let mut h = head;
+            h.push((R1, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))));
+            h.extend(tail);
+            let mut b = lbody(&env(), vec![h], vec![TermKind::Return]);
+            b.locals[0].ty = env().handle;
+            b
+        }
+    }
+}
+
+#[test]
+fn a_closure_that_captured_a_scoped_ref_does_not_leave_the_body() {
+    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(6))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    has(&lmsgs(&captured(Some(call))), "passed to a call");
+    has(&lmsgs(&captured(None)), "returned");
+}
