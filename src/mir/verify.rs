@@ -9,6 +9,9 @@
 //! - **Value facts**, joined as a fixpoint over the CFG: a bare local is not read after it was moved (maybe-moved,
 //!   union at joins) or before it was initialised (definitely-initialised, intersection at joins).
 //!
+//! - **Lease ownership** (RFC 0008 5.4, 5.5, #412): `Buf` owner provenance for grow and slot stores, observation pin
+//!   confinement, and Conf for leases into `DynamicScoped` arenas.
+//!
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
@@ -51,6 +54,11 @@ enum Event {
     Consume,
     Define,
 }
+
+/// Receives `(statement, message)` for each violation; the statement is `None` for the terminator.
+/// The state on each outgoing edge of a block.
+type Edges<S> = Vec<(BlockId, S)>;
+type Report<'a> = dyn FnMut(Option<usize>, String) + 'a;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum ObsSt {
@@ -249,37 +257,14 @@ impl Verifier<'_> {
         if absent.is_empty() {
             return;
         }
-        let mut at: HashMap<usize, ObsFacts> = HashMap::from([(0, ObsFacts::default())]);
-        let mut work = VecDeque::from([0usize]);
-        while let Some(bi) = work.pop_front() {
-            let mut f = at[&bi].clone();
-            self.obs_block(bi, &mut f, &mut |_, _| {});
-            for (next, edge) in self.obs_edges(bi, &f, &absent) {
-                let n = next.0 as usize;
-                let merged = match at.get(&n) {
-                    None => edge,
-                    Some(old) => old.join(&edge),
-                };
-                if at.get(&n) != Some(&merged) {
-                    at.insert(n, merged);
-                    work.push_back(n);
-                }
-            }
-        }
-        let mut reached: Vec<usize> = at.keys().copied().collect();
-        reached.sort_unstable();
-        let mut found = Vec::new();
-        for bi in reached {
-            let mut f = at[&bi].clone();
-            self.obs_block(bi, &mut f, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
-        }
+        let found = self.fixpoint(ObsFacts::default(), &|bi, f, on_err| self.obs_block(bi, f, on_err), &|bi, f| self.obs_edges(bi, f, &absent), &|a, b| a.join(b));
         for (b, si, m) in found {
             self.err(Some(b), si, m);
         }
     }
 
     /// The state on each outgoing edge of `bi`, refined by the `absent` flag of a switch (`1` means absent: no pin).
-    fn obs_edges(&self, bi: usize, f: &ObsFacts, absent: &HashMap<Local, Local>) -> Vec<(BlockId, ObsFacts)> {
+    fn obs_edges(&self, bi: usize, f: &ObsFacts, absent: &HashMap<Local, Local>) -> Edges<ObsFacts> {
         let Some(term) = &self.body.blocks[bi].term else { return Vec::new() };
         let refine = |g: &mut ObsFacts, obs: Local, gone: bool| {
             if let Some(st) = g.obs.get_mut(&obs) {
@@ -307,7 +292,7 @@ impl Verifier<'_> {
         }
     }
 
-    fn obs_block(&self, bi: usize, f: &mut ObsFacts, on_err: &mut dyn FnMut(Option<usize>, String)) {
+    fn obs_block(&self, bi: usize, f: &mut ObsFacts, on_err: &mut Report) {
         let block = &self.body.blocks[bi];
         for (si, s) in block.stmts.iter().enumerate() {
             let here = f.regions.last().copied();
@@ -370,18 +355,39 @@ impl Verifier<'_> {
     /// shortcut: a `Buf` that reaches a function through a parameter or a call result has no fact, so it is rejected
     /// where an owner is needed; the prelude keeps its buffers in fields of `this`, extend if a `Buf` ever leaves it.
     fn check_buf_owners(&mut self) {
-        let body = self.body;
-        let mut at: HashMap<usize, BufFacts> = HashMap::from([(0, BufFacts::new())]);
+        let found = self.fixpoint(
+            BufFacts::new(),
+            &|bi, f, on_err| self.buf_block(bi, f, on_err),
+            &|bi, f| self.successors(bi).into_iter().map(|t| (t, f.clone())).collect(),
+            &join_buf_facts,
+        );
+        for (b, si, m) in found {
+            self.err(Some(b), si, format!("T1: {m}"));
+        }
+    }
+
+    fn successors(&self, bi: usize) -> Vec<BlockId> {
+        self.body.blocks[bi].term.iter().flat_map(|t| t.kind.successors()).collect()
+    }
+
+    /// A forward fixpoint from the entry block (unreachable blocks are never analysed): `step` advances a block's state,
+    /// `edges` gives the state on each outgoing edge, `join` merges two states at a block entry. Returns the violations
+    /// of the settled states, once per block in order; `None` is the terminator.
+    fn fixpoint<S: Clone + PartialEq>(
+        &self,
+        entry: S,
+        step: &dyn Fn(usize, &mut S, &mut Report),
+        edges: &dyn Fn(usize, &S) -> Edges<S>,
+        join: &dyn Fn(&S, &S) -> S,
+    ) -> Vec<(BlockId, Option<usize>, String)> {
+        let mut at: HashMap<usize, S> = HashMap::from([(0, entry)]);
         let mut work = VecDeque::from([0usize]);
         while let Some(bi) = work.pop_front() {
-            let mut f = at[&bi].clone();
-            self.buf_block(bi, &mut f, &mut |_, _| {});
-            for next in body.blocks[bi].term.iter().flat_map(|t| t.kind.successors()) {
+            let mut st = at[&bi].clone();
+            step(bi, &mut st, &mut |_, _| {});
+            for (next, edge) in edges(bi, &st) {
                 let n = next.0 as usize;
-                let merged = match at.get(&n) {
-                    None => f.clone(),
-                    Some(old) => join_buf_facts(old, &f),
-                };
+                let merged = at.get(&n).map_or(edge.clone(), |old| join(old, &edge));
                 if at.get(&n) != Some(&merged) {
                     at.insert(n, merged);
                     work.push_back(n);
@@ -392,15 +398,13 @@ impl Verifier<'_> {
         reached.sort_unstable();
         let mut found = Vec::new();
         for bi in reached {
-            let mut f = at[&bi].clone();
-            self.buf_block(bi, &mut f, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
+            let mut st = at[&bi].clone();
+            step(bi, &mut st, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
         }
-        for (b, si, m) in found {
-            self.err(Some(b), Some(si), format!("T1: {m}"));
-        }
+        found
     }
 
-    fn buf_block(&self, bi: usize, f: &mut BufFacts, on_err: &mut dyn FnMut(usize, String)) {
+    fn buf_block(&self, bi: usize, f: &mut BufFacts, on_err: &mut Report) {
         for (si, s) in self.body.blocks[bi].stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Assign(dst, Rvalue::Use(src)) => {
@@ -410,10 +414,12 @@ impl Verifier<'_> {
                             Some(o) => f.insert(dst.local, o),
                             None => f.remove(&dst.local),
                         };
-                    } else if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_buf_local(p.local)) {
-                        if src_owner != Some(BufOwner::Empty) && src_owner != Some(BufOwner::Object(dst.local)) {
-                            on_err(si, format!("a buffer is stored into `{dst:?}` without a proof that its owner is the object `_{}`", dst.local.0));
-                        }
+                    } else if !dst.is_bare()
+                        && src.place().is_some_and(|p| p.is_bare() && self.is_buf_local(p.local))
+                        && src_owner != Some(BufOwner::Empty)
+                        && src_owner != Some(BufOwner::Object(dst.local))
+                    {
+                        on_err(Some(si), format!("a buffer is stored into `{dst:?}` without a proof that its owner is the object `_{}`", dst.local.0));
                     }
                 }
                 StmtKind::Intrinsic { dst, op, args, arena } => {
@@ -436,13 +442,13 @@ impl Verifier<'_> {
                                 _ => false,
                             };
                             if !ok {
-                                on_err(si, format!("{op:?}: the source buffer is not proven to be owned by the destination arena"));
+                                on_err(Some(si), format!("{op:?}: the source buffer is not proven to be owned by the destination arena"));
                             }
                             obj.map(BufOwner::Object)
                         }
                         IntrinsicOp::SlotStore if arena.is_some() => {
                             if !matches!((buf, obj), (Some(BufOwner::Object(o)), Some(x)) if o == x) {
-                                on_err(si, "SlotStore: the buffer is not proven to be owned by the destination arena".into());
+                                on_err(Some(si), "SlotStore: the buffer is not proven to be owned by the destination arena".into());
                             }
                             None
                         }
