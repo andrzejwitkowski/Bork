@@ -828,3 +828,107 @@ fn a_clone_into_a_variable_needs_carried_arenas_that_outlive_it() {
     ]);
     has(&lmsgs(&b), "same-owner clone");
 }
+
+// --- same-owner Clone, stale flags, views, call destinations, L0/I1, initialisation (#412 review 3) ---
+
+fn clone_into_var(src: Place, register: bool) -> Body {
+    let mut v = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Root, target: ArenaRef::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(src) })),
+    ];
+    if register {
+        v.push((R1, StmtKind::RegisterDrop { arena: ArenaRef::Current, place: p(4), glue: DropGlue::RefSlot }));
+    }
+    v.extend([(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    one(v)
+}
+
+#[test]
+fn a_clone_into_a_variable_needs_a_known_carrier_and_a_registered_release() {
+    assert_clean(&clone_into_var(p(1), true));
+    // The new lease has no owner that will release it.
+    has(&lmsgs(&clone_into_var(p(1), false)), "never registered for release");
+    // A source read through two class fields has no known owner: unknown is not "no obligations".
+    let deep = Place { local: Local(4), proj: vec![Proj::Field(0), Proj::Field(1)] };
+    has(&lmsgs(&clone_into_var(deep, true)), "same-owner clone");
+}
+
+#[test]
+fn a_reused_observation_local_forgets_the_flags_of_its_previous_observation() {
+    // Observe #1 (flag _7), then observe #2 into the same `_5` with flag `_9`; a switch on the first flag says nothing about #2.
+    let mut b = lbody(
+        &env(),
+        vec![
+            vec![
+                (R0, StmtKind::RegionEnter(R0)),
+                (R0, StmtKind::RegionEnter(R1)),
+                (R1, create_scoped(ArenaRef::Current)),
+                create_into(1, 2),
+                (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) }),
+                (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(9), value: Operand::Copy(p(1)) }),
+                (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+            ],
+            vec![(R1, StmtKind::ObservationRelease(Local(5)))],
+            vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(2)), TermKind::Return],
+    );
+    b.locals.push(local(env().boolean, LocalKind::Temp));
+    // The second observation is still pinned when the stale flag sends control on: no pin is proven, and it outlives r1.
+    let m = lmsgs(&b);
+    assert!(m.iter().any(|m| m.contains("taken again while its pin is still held") || m.contains("outlives") || m.contains("no pin on every path")), "{m:?}");
+}
+
+
+#[test]
+fn a_call_result_never_overwrites_a_registered_ref_slot() {
+    let b = lbody(
+        &env(),
+        vec![
+            vec![
+                (R0, StmtKind::RegionEnter(R0)),
+                (R0, StmtKind::RegionEnter(R1)),
+                (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))),
+                (R1, StmtKind::RegisterDrop { arena: ArenaRef::Current, place: p(4), glue: DropGlue::RefSlot }),
+            ],
+            vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+    );
+    has(&lmsgs(&b), "overwritten by a call result");
+}
+
+fn free_roots(owner_first: bool, same: bool) -> Body {
+    let (a, b) = (StmtKind::ArenaCreateDynamic { dst: Local(3), parent: ArenaRef::Root, scoped: false }, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaRef::Root, scoped: false });
+    let (owner, target) = if same { (ArenaRef::Fresh(3), 3) } else { (ArenaRef::Fresh(3), 8) };
+    let order = if owner_first { vec![a, b] } else { vec![b, a] };
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0))];
+    v.extend(order.into_iter().map(|k| (R0, k)));
+    v.extend([(R0, StmtKind::RegisterStrongRoot { owner, arena: Local(target) }), (R0, StmtKind::RegionExit(R0))]);
+    one(v)
+}
+
+#[test]
+fn counted_roots_into_a_free_arena_obey_l0_and_i1() {
+    has(&lmsgs(&free_roots(true, true)), "L0");
+    has(&lmsgs(&free_roots(false, false)), "I1");
+    assert_clean(&free_roots(true, false));
+}
+
+#[test]
+fn an_uncounted_same_arena_reference_is_not_an_l0_violation() {
+    // `Create` with source == target is a `RefKind::Arena` reference: uncounted, legitimate.
+    let b = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Fresh(2), target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+        (R1, exit_r1()),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    assert_clean(&b);
+}
+

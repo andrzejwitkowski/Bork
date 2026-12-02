@@ -680,6 +680,16 @@ fn grow_site(b: &bork::mir::body::Body) -> (bork::mir::body::Local, bork::mir::b
     (buf, load.expect("`val b = this.buf`"), bi, si)
 }
 
+fn push_right_after_grow(b: &mut bork::mir::body::Body, extra: Vec<bork::mir::body::StmtKind>) {
+    let (_, _, bi, si) = grow_site(b);
+    let template = b.blocks[bi].stmts[si].clone();
+    for (i, kind) in extra.into_iter().enumerate() {
+        let mut s = template.clone();
+        s.kind = kind;
+        b.blocks[bi].stmts.insert(si + 1 + i, s);
+    }
+}
+
 fn push_after_grow(b: &mut bork::mir::body::Body, extra: Vec<bork::mir::body::StmtKind>) {
     let (_, _, bi, si) = grow_site(b);
     let template = b.blocks[bi].stmts[si].clone();
@@ -741,5 +751,81 @@ fn a_new_buffer_field_store_revives_the_field_but_not_the_old_alias() {
         let _ = Proj::Deref;
     });
     assert!(!ok.iter().any(|m| m.contains("relocated by a grow")), "{ok:?}");
+}
+
+
+#[test]
+fn a_load_through_another_local_of_a_relocated_field_is_dead_too() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Proj, Rvalue, StmtKind};
+    // Two locals can name one object: `y.buf` after `x.buf` was grown is the same relocated storage.
+    let m = buf_mutated("S.grow", |b, y| {
+        let extra = buf_local(b);
+        push_right_after_grow(b, vec![
+            StmtKind::Assign(Place::local(extra), Rvalue::Use(Operand::Copy(Place { local: y, proj: vec![Proj::Field(0)] }))),
+            StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(extra))], arena: None },
+        ]);
+    });
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+}
+
+#[test]
+fn a_redefined_base_local_does_not_make_the_old_storage_live_again() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Proj, Rvalue, StmtKind};
+    let m = buf_mutated("S.grow", |b, y| {
+        let extra = buf_local(b);
+        let this = bork::mir::body::Local(1);
+        push_right_after_grow(b, vec![
+            // `this = y` rebinds the local, the grown object is still reachable through another name.
+            StmtKind::Assign(Place::local(this), Rvalue::Use(Operand::Copy(Place::local(y)))),
+            StmtKind::Assign(Place::local(extra), Rvalue::Use(Operand::Copy(Place { local: this, proj: vec![Proj::Field(0)] }))),
+            StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(extra))], arena: None },
+        ]);
+    });
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+}
+
+#[test]
+fn a_view_of_a_relocated_buffer_is_rejected() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, StmtKind};
+    let m = buf_mutated("S.grow", |b, _| {
+        let (old, ..) = grow_site(b);
+        push_after_grow(b, vec![StmtKind::Intrinsic { dst: None, op: SlotView, args: vec![Operand::Reborrow(Place::local(bork::mir::body::Local(1))), Operand::Reborrow(Place::local(old)), Operand::Const(bork::mir::body::Const::Int(0))], arena: None }]);
+    });
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+}
+
+#[test]
+fn none_into_a_ref_field_initialises_an_empty_slot_but_never_overwrites_a_lease() {
+    use bork::mir::body::{Const, Operand, RefOp, Rvalue, StmtKind};
+    let build = || {
+        let mut result = bork::frontend::check_allowing_unsafe(MOVE_SNIPPET);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+        let bodies = build_program(&mono, &result.tcx).unwrap();
+        (bodies.into_iter().find(|b| b.name == "main").unwrap(), result.tcx)
+    };
+    let replace = |nth: usize| {
+        let (mut main, tcx) = build();
+        assert!(verify(&main, &tcx).is_empty());
+        let mut seen = 0;
+        'find: for blk in main.blocks.iter_mut() {
+            for i in 0..blk.stmts.len() {
+                if let StmtKind::Ref(RefOp::Store { slot, .. }) = &blk.stmts[i].kind {
+                    if seen == nth {
+                        let mut extra = blk.stmts[i].clone();
+                        extra.kind = StmtKind::Assign(slot.clone(), Rvalue::Use(Operand::Const(Const::None)));
+                        blk.stmts.insert(i, extra);
+                        break 'find;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        verify(&main, &tcx).into_iter().map(|e| e.message).collect::<Vec<_>>()
+    };
+    // A `None` written into the slot just before the constructor's `ref_store_fresh _7.0 none` initialises an empty slot.
+    assert!(!replace(0).iter().any(|m| m.contains("written without `Store`")), "{:?}", replace(0));
+    // The later `h.r = move a` replaces a lease that exists: a bare `None` would leak it.
+    assert!(replace(1).iter().any(|m| m.contains("written without `Store`")), "{:?}", replace(1));
 }
 

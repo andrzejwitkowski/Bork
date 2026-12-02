@@ -141,6 +141,11 @@ struct S {
     flag: BTreeMap<Local, Local>,
     /// Ref slots registered for drop in a lexical arena, until that region ends.
     registered: BTreeMap<Local, RegionId>,
+    /// Variables a `Clone` wrote that are not yet registered for release in their own region's arena.
+    pending: BTreeSet<Local>,
+    /// Objects allocated here whose fields may still be uninitialised, and the `Ref` fields written since.
+    fresh: BTreeSet<Local>,
+    inited: BTreeSet<(Local, u32)>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
     /// For each arena, the ones that certainly existed before it did.
@@ -218,6 +223,9 @@ fn join(a: &S, b: &S) -> S {
         obs,
         flag: agree(&a.flag, &b.flag),
         registered,
+        pending: a.pending.union(&b.pending).copied().collect(),
+        fresh: a.fresh.intersection(&b.fresh).copied().collect(),
+        inited: a.inited.union(&b.inited).copied().collect(),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
@@ -482,7 +490,8 @@ impl Ctx<'_> {
         if !p.is_bare() {
             return Self::contained_base(p).and_then(|b| st.f.get(&b).copied()).map_or_else(unknown, |o| BTreeSet::from([o]));
         }
-        let mut c = st.carrier.get(&p.local).cloned().unwrap_or_default();
+        // No fact is unknown, not "no obligations".
+        let mut c = st.carrier.get(&p.local).cloned().unwrap_or_else(unknown);
         if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) {
             c.insert(self.eff(d.region));
         }
@@ -499,26 +508,35 @@ impl Ctx<'_> {
         }
     }
 
-    /// Conf (RFC 5.4) for a counted lease `owner -> targets`. `classified`: the lease comes from an ordinary `Ref`
-    /// operation, which is `Weak` (not counted) when the owner is the newer arena (5.2). `RegisterStrongRoot` is counted
-    /// whatever the order, so it is never exempt; its owner must also be older than the target (I1) and may not be the
-    /// target itself (L0).
+    /// L0 and I1 (RFC 5.1, 5.3) for a lease that is counted whatever the arena order (`RegisterStrongRoot`): the owner
+    /// is not the target, and a dynamic owner is older than its target. Free and scoped targets alike. An ordinary
+    /// `Ref` operation with owner == target is an uncounted `RefKind::Arena` and is not checked here.
+    fn counted_order(&self, st: &S, owner: Option<Own>, target: Own, what: &str, rep: &mut Report, si: Option<usize>) {
+        if owner == Some(target) {
+            rep(si, format!("Conf: {what}: L0, {target:?} holds a counted lease on itself"));
+        } else if let Some(o @ Own::Dyn(_)) = owner {
+            let older = !st.multi.contains(&o) && !st.multi.contains(&target) && st.older.get(&target).is_some_and(|x| x.contains(&o));
+            if !older {
+                rep(si, format!("Conf: {what}: I1, counted lease {o:?} -> {target:?} is not proven to go from an older arena to a newer one"));
+            }
+        }
+    }
+
+    /// Conf (RFC 5.4) for a lease `owner -> targets`. `classified`: the lease comes from an ordinary `Ref` operation,
+    /// which is `Weak` (not counted) when the owner is the newer arena (5.2) and `Arena` when it is the target itself.
+    /// `RegisterStrongRoot` is counted whatever the order, so it gets neither exemption.
     #[allow(clippy::too_many_arguments)]
     fn conf(&self, st: &S, owner: Option<Own>, targets: &Tg, what: &str, classified: bool, rep: &mut Report, si: Option<usize>) {
         for t in self.expand(targets) {
             let Some(q) = self.scoped_parent(t) else { continue };
-            let single = |o: Own| !st.multi.contains(&o) && !st.multi.contains(&t);
-            if owner == Some(t) {
-                rep(si, format!("Conf: {what}: L0, {t:?} holds a lease on itself"));
-                continue;
-            }
-            let newer_owner = owner.is_some_and(|o| single(o) && st.older.get(&o).is_some_and(|x| x.contains(&t)));
-            if classified && newer_owner {
-                continue;
-            }
-            if !classified && matches!(owner, Some(Own::Dyn(_))) && !owner.is_some_and(|o| single(o) && st.older.get(&t).is_some_and(|x| x.contains(&o))) {
-                rep(si, format!("Conf: {what}: I1, counted lease {owner:?} -> {t:?} is not proven to go from an older arena to a newer one"));
-                continue;
+            if classified {
+                if owner == Some(t) {
+                    continue;
+                }
+                let single = |o: Own| !st.multi.contains(&o) && !st.multi.contains(&t);
+                if owner.is_some_and(|o| single(o) && st.older.get(&o).is_some_and(|x| x.contains(&t))) {
+                    continue;
+                }
             }
             match owner {
                 Some(o) if self.in_scope(o, q) => {}
@@ -566,6 +584,12 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        for l in &st.pending {
+            if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
+                rep(Some(si), format!("T1: Clone into `_{}` was never registered for release before its region ends", l.0));
+            }
+        }
+        st.pending.retain(|l| !self.body.local(*l).is_some_and(|d| self.nested(d.region, r)));
         // The arenas that die here no longer order against anything: a later instance of the same site is a new arena.
         let gone: Vec<Own> = st.created.iter().copied().filter(|o| self.dies_with(*o, r)).collect();
         for o in gone {
@@ -608,6 +632,9 @@ impl Ctx<'_> {
             _ => &[],
         };
         for d in &defs {
+            if st.registered.contains_key(d) {
+                rep(None, format!("T1: registered Ref slot _{} is overwritten by a call result without releasing its lease", d.0));
+            }
             self.kill(st, *d);
             // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
             // was given, so it carries the kind of one of those.
@@ -657,23 +684,32 @@ impl Ctx<'_> {
     }
 
     fn kill(&self, st: &mut S, l: Local) {
+        st.fresh.remove(&l);
         st.f.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
         st.buf_id.remove(&l);
         st.flag.remove(&l);
         st.deadl.remove(&l);
-        // `l.f` named a field of the old object: nothing aliases the new one's storage.
-        st.buf_id.retain(|_, k| !matches!(k, BufKey::Field(b, _) if *b == l));
-        st.dead.retain(|k| !matches!(k, BufKey::Field(b, _) if *b == l));
+        // Marks on `l.f` stay: another local may name the same object, so the old storage can still be reachable.
+        // Nothing here revives it; only a store into a field does.
     }
 
     /// Whether the buffer a place names may have been consumed by a relocation.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
         if p.is_bare() {
-            st.deadl.contains(&p.local) || st.buf_id.get(&p.local).is_some_and(|k| st.dead.contains(k))
+            st.deadl.contains(&p.local) || st.buf_id.get(&p.local).is_some_and(|k| Self::key_dead(st, k))
         } else {
-            Self::field_key(p).is_some_and(|k| st.dead.contains(&k))
+            Self::field_key(p).is_some_and(|k| Self::key_dead(st, &k))
+        }
+    }
+
+    /// `x.f` and `y.f` may be the same storage (two locals can name one object; no alias analysis is used), so a
+    /// consumed field is consumed under every base local until a store revives the exact path that consumed it.
+    fn key_dead(st: &S, k: &BufKey) -> bool {
+        match k {
+            BufKey::Field(_, i) => st.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
+            BufKey::Site(_) => st.dead.contains(k),
         }
     }
 
@@ -741,6 +777,10 @@ impl Ctx<'_> {
         let mut gens: Vec<Gen> = Vec::new();
         let mut dead: Vec<Local> = Vec::new();
         let mut revive: Vec<BufKey> = Vec::new();
+        let mut pend: Vec<Local> = Vec::new();
+        let mut fresh_obj: Option<Local> = None;
+        let mut wrote: Vec<(Local, u32)> = Vec::new();
+        let mut init_field: Option<(Local, u32)> = None;
         let mut after: Option<(Local, Obs)> = None;
         let mut flag: Option<(Local, Local)> = None;
         let mut registered: Option<(Local, RegionId)> = None;
@@ -748,6 +788,7 @@ impl Ctx<'_> {
         let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
+                fresh_obj = Some(dst.local);
                 let mut g = Gen::new(dst.local);
                 g.own = self.resolve(arena, region, st);
                 gens.push(g);
@@ -757,11 +798,19 @@ impl Ctx<'_> {
             }
             StmtKind::RegisterStrongRoot { owner, arena } => {
                 let targets = BTreeSet::from([Own::Dyn(*arena)]);
-                self.conf(st, self.resolve(owner, region, st), &targets, "RegisterStrongRoot", false, rep, Some(si));
+                let o = self.resolve(owner, region, st);
+                self.counted_order(st, o, Own::Dyn(*arena), "RegisterStrongRoot", rep, Some(si));
+                self.conf(st, o, &targets, "RegisterStrongRoot", false, rep, Some(si));
             }
             // A field holding a `Ref` is written only by `Store` (acquire, then release): a plain write drops a lease unreleased.
-            StmtKind::Assign(dst, Rvalue::Use(op)) if ref_field(dst) && op.place().is_some() => {
-                rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease is not released"));
+            StmtKind::Assign(dst, Rvalue::Use(op)) if ref_field(dst) => {
+                // Initialising an empty slot is not an overwrite: a constant into a field of an object allocated here that
+                // nothing has written yet. Anything else drops a lease unreleased.
+                let key = Self::field_base(dst).zip(dst.proj.last()).and_then(|(b, f)| if let Proj::Field(i) = f { Some((b, *i)) } else { None });
+                match key {
+                    Some((b, i)) if op.place().is_none() && st.fresh.contains(&b) && !st.inited.contains(&(b, i)) => init_field = Some((b, i)),
+                    _ => rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease may not be released")),
+                }
             }
             StmtKind::Move { dst, .. } if ref_field(dst) => {
                 rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease is not released"));
@@ -781,7 +830,7 @@ impl Ctx<'_> {
                     }
                 }
             }
-            StmtKind::Ref(op) => self.ref_op(st, op, region, rep, si, &mut gens),
+            StmtKind::Ref(op) => self.ref_op(st, op, region, rep, si, &mut gens, &mut pend, &mut wrote),
             StmtKind::RegisterDrop { arena, place, glue: DropGlue::RefSlot } if place.is_bare() => {
                 if let Some(Own::Lex(r)) = self.resolve(arena, region, st) {
                     registered = Some((place.local, r));
@@ -869,7 +918,11 @@ impl Ctx<'_> {
         for l in dead {
             if let Some(k) = st.buf_id.get(&l).copied() {
                 st.dead.insert(k);
-                let aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| **x == k).map(|(a, _)| *a).collect();
+                let same = |x: &BufKey| match (x, &k) {
+                    (BufKey::Field(_, i), BufKey::Field(_, j)) => i == j,
+                    _ => *x == k,
+                };
+                let aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a).collect();
                 st.deadl.extend(aliases);
             }
             st.deadl.insert(l);
@@ -894,6 +947,8 @@ impl Ctx<'_> {
             st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default() });
         }
         if let Some((l, o)) = after {
+            // A reused observation local: every flag that described its previous observation is stale.
+            st.flag.retain(|_, v| *v != l);
             st.obs.insert(l, o);
         }
         if let Some((a, o)) = flag {
@@ -901,7 +956,16 @@ impl Ctx<'_> {
         }
         if let Some((l, r)) = registered {
             st.registered.insert(l, r);
+            // The slot's drop is registered in an arena of this body: that arena's destruction releases the lease.
+            st.pending.remove(&l);
         }
+        st.pending.extend(pend);
+        if let Some(l) = fresh_obj {
+            st.fresh.insert(l);
+            st.inited.retain(|(b, _)| *b != l);
+        }
+        st.inited.extend(init_field);
+        st.inited.extend(wrote);
         if let Some((l, add, remove)) = obs_edit {
             if let Some(o) = st.obs.get_mut(&l) {
                 for r in remove {
@@ -912,7 +976,8 @@ impl Ctx<'_> {
         }
     }
 
-    fn ref_op(&self, st: &S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>) {
+    #[allow(clippy::too_many_arguments)]
+    fn ref_op(&self, st: &S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, pend: &mut Vec<Local>, wrote: &mut Vec<(Local, u32)>) {
         let owners = |a: &ArenaRef| self.resolve(a, region, st).into_iter().collect::<Tg>();
         match op {
             RefOp::Create { dst, source, target, .. } => {
@@ -931,6 +996,8 @@ impl Ctx<'_> {
                         if let Some(c) = from.iter().find(|c| !self.outlives_holder(**c, d.region)) {
                             rep(Some(si), format!("T1: Clone into `_{}` is not proven to be a same-owner clone: it carries the kind of {c:?}, which can end before the variable", dst.local.0));
                         }
+                        // The new lease needs its drop registration (a `RegisterDrop` of the slot), or nothing releases it.
+                        pend.push(dst.local);
                     }
                     gens.push(Gen { local: dst.local, tg: Some(self.op_targets(st, src)), carrier: Some(from), ..Gen::default() });
                 }
@@ -951,6 +1018,9 @@ impl Ctx<'_> {
                 let t = self.op_targets(st, value);
                 self.conf(st, self.resolve(owner, region, st), &t, "Store", true, rep, Some(si));
                 // The slot now holds the stored value: its targets and its owner follow.
+                if let (Some(b), Some(Proj::Field(i))) = (Self::field_base(slot), slot.proj.last()) {
+                    wrote.push((b, *i));
+                }
                 if slot.is_bare() {
                     gens.push(Gen { local: slot.local, tg: Some(t), carrier: Some(owners(owner)), ..Gen::default() });
                 }
@@ -961,8 +1031,9 @@ impl Ctx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn intrinsic(&self, st: &S, dst: Option<&Place>, op: IntrinsicOp, args: &[Operand], arena: Option<&ArenaRef>, region: RegionId, site: u32, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, dead: &mut Vec<Local>, revive: &mut Vec<BufKey>) {
-        let a0 = args.first().and_then(Operand::place);
-        if matches!(op, IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow | IntrinsicOp::BufCap) {
+        // A view is `(receiver, buf, i)`: the buffer is the second operand.
+        let a0 = args.get(usize::from(matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw))).and_then(Operand::place);
+        if matches!(op, IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow | IntrinsicOp::BufCap) {
             if let Some(p) = a0 {
                 self.live_buf(st, p, rep, si);
             }
