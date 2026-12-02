@@ -345,7 +345,8 @@ impl Model {
     }
 
     /// Reference collection: destroys exactly `Garbage(D)`.
-    fn collect(&mut self, order: usize) {
+    /// Returns the order in which the garbage arenas were destroyed.
+    fn collect(&mut self, order: usize) -> Vec<Id> {
         let live = self.reachable();
         let mut sink = Vec::new();
         let mut garbage: Vec<Id> = self
@@ -359,10 +360,11 @@ impl Model {
             let k = order % garbage.len();
             garbage.rotate_left(k);
         }
-        for n in garbage {
+        for &n in &garbage {
             self.kill(n, &mut sink);
         }
         self.pending.clear(); // full collection: nothing is garbage any more
+        garbage
     }
 
     /// Deliberately naive fixed point, independent of `reachable`'s worklist closure.
@@ -980,19 +982,11 @@ fn two_garbage_arenas_are_destroyed_in_distinct_orders() {
     let mut m = Model::new();
     let (_, _, _, root_c) = three_cycle(&mut m);
     m.release(root_c).unwrap();
-    let order_of = |order| {
-        let mut c = m.clone();
-        let live = c.reachable();
-        let mut g: Vec<Id> = c
-            .alive_dynamic()
-            .into_iter()
-            .filter(|n| !live.contains(n))
-            .collect();
-        g.sort_unstable();
-        let k = order % g.len();
-        g.rotate_left(k);
-        c.collect(order);
-        g
-    };
-    assert_ne!(order_of(0), order_of(1));
+    let (first, second) = (m.clone().collect(0), m.clone().collect(1));
+    assert_eq!(first.len(), 3);
+    assert_ne!(first, second);
+    let mut sorted = first.clone();
+    sorted.sort_unstable();
+    assert_eq!(first, sorted); // order 0 = ascending ids; order 1 = rotated by one
+    assert_eq!(second, [sorted[1], sorted[2], sorted[0]]);
 }
