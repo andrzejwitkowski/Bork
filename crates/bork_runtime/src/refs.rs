@@ -357,6 +357,16 @@ fn release_observation(observation: RefObservation) {
     }
 }
 
+/// Consumes the slot (RFC 0008 O1): a second release or a registry drop of the same slot is a no-op.
+///
+/// # Safety
+/// `slot` must point to an initialized, writable observation.
+unsafe fn release_observation_slot(slot: *mut RefObservation) {
+    // SAFETY: Guaranteed by the caller.
+    let old = unsafe { ptr::replace(slot, RefObservation::none()) };
+    release_observation(old);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bork_ref_release_observation(observation: RefObservation) {
     #[cfg(feature = "debug-runtime")]
@@ -365,14 +375,14 @@ pub unsafe extern "C" fn bork_ref_release_observation(observation: RefObservatio
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bork_ref_release_observation_ptr(observation: *const RefObservation) {
+pub unsafe extern "C" fn bork_ref_release_observation_ptr(observation: *mut RefObservation) {
     #[cfg(feature = "debug-runtime")]
-    super::arena::debug::diag::check(observation as usize, std::mem::size_of::<RefObservation>(), false);
+    super::arena::debug::diag::check(observation as usize, std::mem::size_of::<RefObservation>(), true);
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
     assert!(!observation.is_null(), "Observation input must not be null");
-    // SAFETY: The ABI caller provides a readable observation slot.
-    unsafe { release_observation(*observation) };
+    // SAFETY: The ABI caller provides a readable and writable observation slot.
+    unsafe { release_observation_slot(observation) };
 }
 
 fn ref_is_none(reference: RefHandle) -> bool {
@@ -456,10 +466,9 @@ unsafe extern "C" fn drop_ref_slot_runtime(value: *mut c_void) {
 
 unsafe extern "C" fn drop_observation_runtime(value: *mut c_void) {
     #[cfg(feature = "debug-runtime")]
-    super::arena::debug::diag::check(value as usize, std::mem::size_of::<RefObservation>(), false);
+    super::arena::debug::diag::check(value as usize, std::mem::size_of::<RefObservation>(), true);
     // SAFETY: The drop registry contains a pointer to an initialized observation slot.
-    let observation = unsafe { *value.cast::<RefObservation>() };
-    release_observation(observation);
+    unsafe { release_observation_slot(value.cast()) };
 }
 
 #[no_mangle]
@@ -572,6 +581,31 @@ mod buf_tests {
             bork_arena_release_strong(t1);
             bork_arena_release_strong(t2);
             assert_eq!(control_count(), base, "every arena and lease is released");
+        }
+    }
+
+    #[test]
+    fn registered_observation_is_released_once_across_explicit_release_and_drop() {
+        unsafe {
+            let base = control_count();
+            let target = bork_arena_create_dynamic(ptr::null_mut(), 0);
+            let before = counts(target);
+            let owner = bork_arena_push(); // newer than target: the handle is weak
+            let mut handle = bork_ref_create(owner, target, object());
+            let mut slot = bork_ref_observe(handle);
+            assert!(!slot.object.is_null());
+            assert_eq!(counts(target).0, before.0 + 1, "observation holds one strong lease");
+            bork_arena_register_observation_drop(owner, &mut slot);
+            bork_ref_release_observation_ptr(&mut slot);
+            assert_eq!(counts(target), (before.0, before.1 + 1), "released; only the weak handle remains");
+            assert_eq!(slot, RefObservation::none(), "slot is consumed");
+            bork_ref_release_observation_ptr(&mut slot);
+            assert_eq!(counts(target).0, before.0, "second explicit release is a no-op");
+            bork_ref_drop(&mut handle);
+            bork_arena_pop(owner); // registry drop sees the consumed slot
+            assert_eq!(counts(target), before, "registry drop did not release again");
+            bork_arena_release_strong(target);
+            assert_eq!(control_count(), base);
         }
     }
 }

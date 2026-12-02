@@ -81,7 +81,7 @@ extern "C" {
     fn bork_debug_frame_exit();
     fn bork_debug_copy_origin(source: *const c_void, destination: *const c_void);
     fn bork_ref_is_none_ptr(p: *const c_void) -> bool;
-    fn bork_ref_release_observation_ptr(p: *const c_void);
+    fn bork_ref_release_observation_ptr(p: *mut c_void);
     fn bork_buf_drop_refs(p: *mut c_void);
     fn bork_string_hash(p: *const u8, size: usize) -> u64;
 }
