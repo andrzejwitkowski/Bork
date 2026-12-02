@@ -390,6 +390,14 @@ fun Vec.len<Ref<Node>>
 fun Vec.get<Ref<Node>>
 class Node
 class Vec<Ref<Node>>
+== programs/build/managed_refs/ref_move_into_field_and_vec.bork
+fun main
+fun vecNew<Ref<Node>>
+fun Vec.push<Ref<Node>>
+fun Vec.reserveExact<Ref<Node>>
+class Node
+class Holder
+class Vec<Ref<Node>>
 == programs/build/managed_refs/return_chain_local_ref.bork
 fun main
 fun make

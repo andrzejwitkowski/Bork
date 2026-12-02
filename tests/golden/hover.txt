@@ -174,6 +174,7 @@ programs/build/managed_refs/none_arg_to_ref_param.bork: hits=4 hash=0fd5995ab49e
 programs/build/managed_refs/presence_int_result.bork: hits=40 hash=6a90237e74bfbada
 programs/build/managed_refs/program_dynamic_across_blocks.bork: hits=93 hash=b505111b552f06df
 programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork: hits=12 hash=0f5609e3b750ca66
+programs/build/managed_refs/ref_move_into_field_and_vec.bork: hits=94 hash=407e3fcd5c146ce7
 programs/build/managed_refs/return_chain_local_ref.bork: hits=35 hash=53c2e98cda695fd4
 programs/build/managed_refs/return_enum_payload_obj.bork: hits=37 hash=5fefb12494945026
 programs/build/managed_refs/return_generic_box.bork: hits=29 hash=792aeaa2793d7db3

@@ -167,7 +167,8 @@ impl<'ctx> Codegen<'ctx> {
         self.position_at_end(copy);
         self.builder.build_memcpy(new, align as u32, old, align as u32, bytes)?;
         if self.tcx.is_managed_ref(elem) {
-            // The handles moved: zero the old slots so the old buffer's registered drop releases nothing twice.
+            // T1 (RFC 0008 5.5): the one bitwise handle move. Allowed because source zeroed here, before any safepoint;
+            // shortcut: same owner is by convention (`this`), not proved (#412). Zeroing stops the old drop releasing twice.
             // shortcut: the old slots are not freed, their registered drop (`BufHeader`) is out of reach here;
             // free them once growth can disarm it (#362); until then growth of `Buf<Ref<T>>` keeps every old buffer.
             self.builder.build_memset(old, 1, self.context.i8_type().const_zero(), bytes)?;
