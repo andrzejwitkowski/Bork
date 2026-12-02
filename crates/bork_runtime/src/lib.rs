@@ -470,8 +470,17 @@ mod tests {
         unsafe { bork_arena_release_weak(child) };
     }
 
+    /// `backward_seen` is thread-local and monotonic, so each gate test gets a fresh runtime thread.
+    fn fresh_runtime(test: impl FnOnce() + Send + 'static) {
+        std::thread::spawn(test).join().unwrap();
+    }
+
+    // The extern "C" wrappers abort on panic, so the assertion tests call `attribute_lease` directly.
+    use crate::arena::{attribute_lease, LeaseOrigin::{HiddenRoot, StrongRoot}};
+
     #[test]
     fn root_strong_if_dynamic_ignores_a_self_root() {
+        // Same-arena object copies need no lease, so L0 must not reject them (codegen `root_object_arena`).
         let owner = bork_arena_push();
         let child = unsafe { bork_arena_create_dynamic(owner, 1) };
         unsafe {
@@ -482,6 +491,103 @@ mod tests {
         }
         assert_eq!(unsafe { bork_arena_state(child) }, ArenaState::Dead);
         unsafe { bork_arena_release_weak(child) };
+    }
+
+    #[test]
+    #[should_panic(expected = "L0")]
+    fn dynamic_owner_self_lease_asserts() {
+        let child = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
+        attribute_lease(child, child, StrongRoot);
+    }
+
+    #[test]
+    fn newer_lexical_owner_of_an_older_free_arena_is_external_not_backward() {
+        fresh_runtime(|| {
+            let free = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+            let newer = bork_arena_push();
+            unsafe { bork_arena_register_strong_root(newer, free) };
+            unsafe { bork_arena_root_strong_if_dynamic(newer, free) };
+            assert!(!backward_seen());
+        });
+    }
+
+    #[test]
+    fn hidden_backward_lease_from_a_dynamic_owner_to_a_free_arena_sets_backward_seen() {
+        fresh_runtime(|| {
+            let older = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+            let newer = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+            assert!(!backward_seen());
+            unsafe { bork_arena_root_strong_if_dynamic(older, newer) }; // forward: ordered
+            assert!(!backward_seen());
+            unsafe { bork_arena_root_strong_if_dynamic(newer, older) };
+            assert!(backward_seen());
+            let third = bork_arena_push();
+            unsafe { bork_arena_root_strong_if_dynamic(third, older) }; // later forward-only leases never clear it
+            assert!(backward_seen());
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "I1")]
+    fn register_strong_root_from_a_newer_dynamic_owner_violates_i1() {
+        let older = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+        let newer = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+        attribute_lease(newer, older, StrongRoot);
+    }
+
+    #[test]
+    #[should_panic(expected = "I5'")]
+    fn hidden_backward_lease_to_a_scoped_arena_violates_i5() {
+        let parent = bork_arena_push();
+        let older = unsafe { bork_arena_create_dynamic(parent, 1) };
+        let newer = unsafe { bork_arena_create_dynamic(parent, 1) };
+        attribute_lease(newer, older, HiddenRoot);
+    }
+
+    #[test]
+    fn lexical_descendant_with_a_newer_id_may_root_a_scoped_arena() {
+        fresh_runtime(|| {
+            let parent = bork_arena_push();
+            let sibling = unsafe { bork_arena_create_dynamic(parent, 1) }; // older scoped dynamic owner, same scope
+            let scoped = unsafe { bork_arena_create_dynamic(parent, 1) };
+            let inner = unsafe { bork_arena_push_child(parent) }; // newer lexical descendant
+            unsafe {
+                bork_arena_register_strong_root(inner, scoped);
+                bork_arena_register_strong_root(sibling, scoped);
+            }
+            assert!(!backward_seen());
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn older_lexical_outsider_of_a_scoped_arena_violates_conf() {
+        let (outsider, parent) = (bork_arena_push(), bork_arena_push());
+        let scoped = unsafe { bork_arena_create_dynamic(parent, 1) };
+        attribute_lease(outsider, scoped, StrongRoot);
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn newer_lexical_outsider_of_a_scoped_arena_violates_conf() {
+        let parent = bork_arena_push();
+        let scoped = unsafe { bork_arena_create_dynamic(parent, 1) };
+        attribute_lease(bork_arena_push(), scoped, StrongRoot);
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn free_dynamic_owner_of_a_scoped_arena_violates_conf() {
+        let free = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+        let scoped = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
+        attribute_lease(free, scoped, StrongRoot); // ordered (free < scoped), so only Conf can object
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn external_root_of_a_scoped_arena_violates_conf() {
+        let scoped = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
+        attribute_lease(bork_arena_root(), scoped, StrongRoot);
     }
 
     #[test]
