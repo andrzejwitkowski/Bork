@@ -8,6 +8,7 @@ pub mod capability;
 pub mod emit;
 pub mod escape;
 pub mod layout;
+mod lease;
 pub mod plan;
 pub mod ref_expiry;
 pub mod print;

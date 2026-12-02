@@ -311,6 +311,7 @@ impl<'a> FnBuilder<'a> {
             regions: self.regions,
             abi: self.abi,
             ret: self.ret,
+            classes: std::rc::Rc::new(self.mono.hir.classes.iter().map(|c| (c.name.clone(), c.fields.iter().map(|f| f.ty).collect())).collect()),
         })
     }
 
