@@ -394,41 +394,38 @@ impl Verifier<'_> {
         }
     }
 
-    /// RFC 0008 5.5 T1, as far as MIR can see it. Four different operations must not be mixed up:
-    /// - same-owner clone (`Clone`, `SlotLoad`): one more counted lease, written to a bare local only;
-    /// - move into a temporary (`MoveOut`, `SlotTake`): bare Ref temporary only;
-    /// - cross-owner store (`Store`, `Rehome`, `SlotStore`): names the destination owner, so the runtime does
-    ///   acquire-then-release (`refs.rs::store`);
-    /// - same-owner relocation (`BufGrow`): the only bitwise handle move; codegen zeroes the source at once.
+    /// RFC 0008 5.5 T1, as far as MIR can see it. A counted lease is written only as: a same-owner clone or a move
+    /// into a bare Ref temporary (`Clone`, `MoveOut`, `SlotLoad`, `SlotTake`), through an owner-naming store
+    /// (`Store`, `Rehome`, `SlotStore`: acquire, then release), or as the one bitwise relocation, `BufGrow`.
     /// shortcut: a bare Ref temporary is not proven to be a `ScopedTemporary` and `Buf` carries no arena, so the
-    /// `BufGrow` source/target owner equality is not checked (#412).
+    /// `BufGrow` source/target owner equality is not checked, tighten in #412.
     fn check_t1(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
-        let t1 = |this: &mut Self, m: String| this.err(Some(b), Some(si), format!("T1: {m}"));
+        let mut problem = None;
         match kind {
             StmtKind::Ref(RefOp::Clone { dst, .. } | RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. }) if !dst.is_bare() => {
-                t1(self, "a counted lease is written into a projected place without `Store`".into());
+                problem = Some("a counted lease is written into a projected place without `Store`".to_string());
             }
             StmtKind::Intrinsic { dst, op, args, arena } => {
-                let buf_ty = args.first().and_then(|a| a.place()).map(|p| (p.is_bare(), self.body.local(p.local).map(|l| l.ty)));
-                let elem = buf_ty.and_then(|(bare, ty)| ty.filter(|_| bare)).and_then(|t| self.tcx.buf_elem(t).or_else(|| self.tcx.segbuf_elem(t)));
+                let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
+                let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));
                 let ref_elem = elem.is_some_and(|e| self.tcx.is_managed_ref(e));
-                let slot_op = matches!(op, IntrinsicOp::SlotStore | IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake);
-                if slot_op && elem.is_none() {
-                    t1(self, format!("{op:?}: buffer operand is not a bare `Buf`/`SegBuf` local, slot type unknown"));
-                    return;
-                }
-                match op {
-                    IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad if ref_elem => {
-                        if let Some(d) = dst.as_ref().filter(|d| !(d.is_bare() && self.is_ref_temp(d.local))) {
-                            t1(self, format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"));
-                        }
+                problem = match op {
+                    IntrinsicOp::SlotStore | IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake if elem.is_none() => {
+                        Some(format!("{op:?}: buffer operand is not a bare `Buf`/`SegBuf` local, slot type unknown"))
                     }
-                    IntrinsicOp::SlotStore if ref_elem && arena.is_none() => t1(self, "SlotStore of a Ref handle without a destination owner".into()),
-                    IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => t1(self, format!("{op:?} without a destination arena")),
-                    _ => {}
-                }
+                    IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad if ref_elem => dst
+                        .as_ref()
+                        .filter(|d| !(d.is_bare() && self.is_ref_temp(d.local)))
+                        .map(|d| format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary")),
+                    IntrinsicOp::SlotStore if ref_elem && arena.is_none() => Some("SlotStore of a Ref handle without a destination owner".into()),
+                    IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => Some(format!("{op:?} without a destination arena")),
+                    _ => None,
+                };
             }
             _ => {}
+        }
+        if let Some(m) = problem {
+            self.err(Some(b), Some(si), format!("T1: {m}"));
         }
     }
 
