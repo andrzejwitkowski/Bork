@@ -854,3 +854,18 @@ Changing the issues happens only after the owner accepts the RFC.
 | A6 | Metadata sizes | `size_of` tests, benchmark `ref_graph_1m` | **Result:** DEFERRED to #393/#394 (`size_of`, `ref_graph_1m`) |
 | A7 | Change of destruction order by the worklist | corpus + drop-order tests | **Result:** DEFERRED to #382 (worklist) |
 | A8 | Hidden backward leases and scoped escapes | `BORK_LEASE_AUDIT` on the corpus | **Result:** DEFERRED to #385 (`BORK_LEASE_AUDIT`) |
+
+### 17.1 MIR verifier status for §5.4 and §5.5 (#412)
+
+Enforced in `src/mir/verify.rs`, with negative tests in `tests/mir_build.rs`:
+
+- `check_buf_owners` (T1 relocation exception): `BufGrow`, `SegGrow` and `SlotStore` need their destination arena to be the proven owner of the buffer operand, and a buffer stored into `x.f` must be owned by `x`. The owner is a compile-time fact; a `Buf` carries no arena.
+- `check_observations` (§5.4 confinement, §5.6 O1): a pin is released or registered on every path before its region ends, and released at most once explicitly. A registered guard is released by the drop registry, so no second release is required.
+- `check_conf` (§5.4 Conf): a counted lease into a `DynamicScoped` arena (`RegisterStrongRoot`, `RefOp::Create`) must have a lexical or scoped-sibling owner; `DynamicFree`, result sink, caller parent and `root` are rejected.
+
+Not yet enforced, and not claimed as done:
+
+- A general `LeaseOwner` lattice across assignments, calls and projections. Leases made by `Store`/`Rehome`/calls are not followed to their target in `check_conf`, and a `Buf` passed through a parameter or call result has no owner fact (it is rejected where an owner is needed). Bare `Ref` temporaries are not proven to be `ScopedTemporary`.
+- Observation pins are tracked per `Observe` local, not through copies of the guard.
+- Same-owner `Clone` (`bork_ref_clone_same_owner*`) and the aggregate copies in `value_ops.rs` are not audited by MIR.
+- Dependencies: planner rule P3 and `AdaptivePublication` (#387), `RefKind::Back` (#388), debug lease ledger and `BORK_LEASE_AUDIT` (#385), safepoint verifier (#390). The relocation exception's "cleared before the nearest safepoint" is satisfied today because no safepoint exists; #390 must re-check it.
