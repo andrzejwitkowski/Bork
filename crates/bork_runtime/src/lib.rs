@@ -471,17 +471,33 @@ mod tests {
     }
 
     #[test]
-    fn root_strong_if_dynamic_ignores_a_self_root() {
+    #[should_panic(expected = "L0")]
+    fn root_strong_if_dynamic_asserts_on_a_self_root() {
         let owner = bork_arena_push();
         let child = unsafe { bork_arena_create_dynamic(owner, 1) };
+        crate::arena::attribute_lease(child, child); // the extern "C" wrappers abort on panic, so call the Rust fn
+    }
+
+    #[test]
+    fn backward_root_to_a_free_arena_sets_backward_seen() {
+        let parent = bork_arena_push();
+        let free = unsafe { bork_arena_create_dynamic(parent, 0) };
+        let newer = bork_arena_push(); // created after `free`, so its id is larger
+        assert!(!backward_seen());
+        unsafe { bork_arena_register_strong_root(newer, free) };
+        assert!(backward_seen());
         unsafe {
-            bork_arena_retain_weak(child);
-            bork_arena_register_strong_root(owner, child);
-            bork_arena_root_strong_if_dynamic(child, child);
-            bork_arena_pop(owner);
+            bork_arena_pop(newer);
+            bork_arena_pop(parent);
         }
-        assert_eq!(unsafe { bork_arena_state(child) }, ArenaState::Dead);
-        unsafe { bork_arena_release_weak(child) };
+    }
+
+    #[test]
+    #[should_panic(expected = "Conf")]
+    fn scoped_target_rooted_from_outside_its_scope_asserts() {
+        let (parent, outsider) = (bork_arena_push(), bork_arena_push());
+        let scoped = unsafe { bork_arena_create_dynamic(parent, 1) };
+        crate::arena::attribute_lease(outsider, scoped);
     }
 
     #[test]

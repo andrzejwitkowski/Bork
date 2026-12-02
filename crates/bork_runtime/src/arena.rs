@@ -460,6 +460,8 @@ struct RuntimeState {
     pool: ArenaPool,
     next_arena_id: usize,
     controls: HashMap<ArenaId, ArenaControl>,
+    /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
+    backward_seen: bool,
 }
 
 impl RuntimeState {
@@ -513,6 +515,7 @@ impl RuntimeState {
             pool: ArenaPool::default(),
             next_arena_id: 2,
             controls,
+            backward_seen: false,
         }
     }
 
@@ -849,12 +852,46 @@ pub unsafe extern "C" fn bork_arena_register_drop(
     register_drop_internal(arena, value, drop_fn);
 }
 
+/// Attributes a counted lease `owner -> target` (RFC 0008 §5.1, §5.4, §7.2): asserts L0, I5' and Conf,
+/// and records the first backward edge in `backward_seen`.
+pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void) {
+    let (o, t) = (id_from_token(owner), id_from_token(target));
+    assert!(o != t, "L0: a counted lease must not target its own owner arena");
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let target_control = runtime
+            .controls
+            .get(&t)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", t.as_u64()));
+        let (mode, parent) = (target_control.mode, target_control.parent);
+        if o.as_u64() > t.as_u64() {
+            assert!(
+                mode == ArenaMode::DynamicFree,
+                "I5': backward lease target must be a free dynamic arena"
+            );
+            runtime.backward_seen = true;
+        } else if mode == ArenaMode::DynamicScoped {
+            let scope = parent.expect("scoped arena has a parent");
+            assert!(
+                o == scope || is_ancestor(&runtime, scope, o),
+                "Conf: counted lease escapes scoped arena (planner bug)"
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn backward_seen() -> bool {
+    RUNTIME.with(|runtime| runtime.borrow().backward_seen)
+}
+
 unsafe extern "C" fn drop_strong_root(value: *mut c_void) {
     release_strong_internal(value);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void) {
+    attribute_lease(owner, target);
     register_drop_internal(owner, target, drop_strong_root);
 }
 
@@ -1002,13 +1039,13 @@ pub(crate) fn retain_strong_internal(arena: *mut c_void) {
 /// (lexical, already freed) is left alone, as its lifetime is not counted.
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, target: *mut c_void) {
-    // A self-root would hold the arena up from inside itself, so it could never be destroyed.
+    // A self-root would hold the arena up from inside itself; attribute_lease asserts L0 on it.
     let dynamic = !target.is_null()
-        && owner != target
         && with_control(target, |c| {
             c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
         });
     if dynamic {
+        attribute_lease(owner, target);
         retain_strong_internal(target);
         register_drop_internal(owner, target, drop_strong_root);
     }
