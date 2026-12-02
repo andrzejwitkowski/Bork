@@ -2,8 +2,8 @@
 pub(crate) mod debug;
 
 use std::alloc::Layout;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::num::NonZeroUsize;
 
@@ -146,6 +146,8 @@ struct ArenaControl {
     mode: ArenaMode,
     payload: Option<Box<Arena>>,
     drops: Vec<DropEntry>,
+    /// Drops ran but scoped children are still live; the last one re-queues Finalize.
+    awaiting_children: bool,
 }
 
 /// Page blocks are at least `MIN_CLASS` bytes, so every freed block can join a free list.
@@ -504,6 +506,7 @@ impl RuntimeState {
                 mode: ArenaMode::DomainRoot,
                 payload: None,
                 drops: Vec::new(),
+                awaiting_children: false,
             },
         );
         Self {
@@ -598,29 +601,32 @@ pub(crate) fn retain_weak_target_internal(arena: *mut c_void) {
 }
 
 fn free_control(id: ArenaId) {
-    #[cfg(feature = "debug-runtime")]
-    let _mutation = debug::Mutation::begin();
-    let parent = RUNTIME.with(|runtime| {
-        let mut runtime = runtime.borrow_mut();
-        let control = runtime
-            .controls
-            .remove(&id)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-        assert_ne!(
-            control.mode,
-            ArenaMode::DomainRoot,
-            "cannot free domain root"
-        );
-        assert_eq!(control.state, ArenaState::Dead, "arena is not Dead");
-        assert_eq!(control.weak_count, 0, "arena still has weak leases");
-        control.parent
-    });
-    if let Some(parent) = parent {
-        release_weak_id(parent);
+    // Iterative: freeing a control may drop the last weak lease on its (Dead) parent.
+    let mut next = Some(id);
+    while let Some(id) = next {
+        #[cfg(feature = "debug-runtime")]
+        let _mutation = debug::Mutation::begin();
+        let parent = RUNTIME.with(|runtime| {
+            let mut runtime = runtime.borrow_mut();
+            let control = runtime
+                .controls
+                .remove(&id)
+                .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+            assert_ne!(
+                control.mode,
+                ArenaMode::DomainRoot,
+                "cannot free domain root"
+            );
+            assert_eq!(control.state, ArenaState::Dead, "arena is not Dead");
+            assert_eq!(control.weak_count, 0, "arena still has weak leases");
+            control.parent
+        });
+        next = parent.and_then(release_weak_step);
     }
 }
 
-fn release_weak_id(id: ArenaId) {
+/// Drops one weak lease; returns `id` when its control is now freeable.
+fn release_weak_step(id: ArenaId) -> Option<ArenaId> {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
     let should_free = RUNTIME.with(|runtime| {
@@ -635,7 +641,11 @@ fn release_weak_id(id: ArenaId) {
             && control.state == ArenaState::Dead
             && control.mode != ArenaMode::DomainRoot
     });
-    if should_free {
+    should_free.then_some(id)
+}
+
+fn release_weak_id(id: ArenaId) {
+    if let Some(id) = release_weak_step(id) {
         free_control(id);
     }
 }
@@ -695,38 +705,85 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 mode,
                 payload: Some(payload),
                 drops: Vec::new(),
+                awaiting_children: false,
             },
         );
         id.token()
     })
 }
 
+#[cfg(feature = "debug-runtime")]
+type Site = debug::diag::Location;
+#[cfg(not(feature = "debug-runtime"))]
+type Site = ();
+
+enum Task {
+    RunDrops(ArenaId, Site),
+    Finalize(ArenaId),
+}
+
+thread_local! {
+    // Separate from RUNTIME: drops run with no RUNTIME borrow and re-enter destroy_control.
+    static PENDING: RefCell<VecDeque<Task>> = const { RefCell::new(VecDeque::new()) };
+    static IN_DESTRUCTION: Cell<bool> = const { Cell::new(false) };
+    // Arenas whose drops ran but that still wait for scoped children.
+    static AWAITING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Clears the drain state even if a drop panics, so later destroys still drain.
+struct DrainGuard;
+
+impl Drop for DrainGuard {
+    fn drop(&mut self) {
+        PENDING.with(|q| q.borrow_mut().clear());
+        AWAITING.set(0);
+        IN_DESTRUCTION.set(false);
+    }
+}
+
 fn destroy_control(id: ArenaId) {
     #[cfg(feature = "debug-runtime")]
     let release_site = debug::diag::current_location();
+    #[cfg(not(feature = "debug-runtime"))]
+    let release_site = ();
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
     #[cfg(feature = "debug-runtime")]
     debug::remove_owner(id.as_usize());
-    let mut drops = RUNTIME.with(|runtime| {
-        let mut runtime = runtime.borrow_mut();
-        let control = runtime
-            .controls
-            .get_mut(&id)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+    with_control_mut(id.token(), |control| {
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
         control.state = ArenaState::Destroying;
-        std::mem::take(&mut control.drops)
     });
-
-    while let Some(entry) = drops.pop() {
-        // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
-        unsafe { (entry.drop_fn)(entry.value) };
+    PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
+    // A nested release only enqueues; the outermost call drains before returning.
+    if !IN_DESTRUCTION.replace(true) {
+        let guard = DrainGuard;
+        drain();
+        let stuck = AWAITING.get() != 0;
+        drop(guard);
+        assert!(!stuck, "scoped dynamic child outlived its parent");
     }
+}
 
-    #[cfg(feature = "debug-runtime")]
-    debug::diag::retired(id.as_usize(), release_site);
+fn drain() {
+    while let Some(task) = PENDING.with(|q| q.borrow_mut().pop_front()) {
+        match task {
+            Task::RunDrops(id, _site) => {
+                let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
+                while let Some(entry) = drops.pop() {
+                    // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
+                    unsafe { (entry.drop_fn)(entry.value) };
+                }
+                #[cfg(feature = "debug-runtime")]
+                debug::diag::retired(id.as_usize(), _site);
+                finalize(id);
+            }
+            Task::Finalize(id) => finalize(id),
+        }
+    }
+}
 
+fn finalize(id: ArenaId) {
     let should_free = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let (payload, parent, mode, weak_count) = {
@@ -734,16 +791,21 @@ fn destroy_control(id: ArenaId) {
                 .controls
                 .get_mut(&id)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-            assert_eq!(
-                control.live_scoped_children, 0,
-                "scoped dynamic child outlived its parent"
-            );
+            if control.live_scoped_children > 0 {
+                // The last scoped child re-queues Finalize.
+                if !control.awaiting_children {
+                    control.awaiting_children = true;
+                    AWAITING.set(AWAITING.get() + 1);
+                }
+                return false;
+            }
+            if control.awaiting_children {
+                control.awaiting_children = false;
+                AWAITING.set(AWAITING.get() - 1);
+            }
             let payload = control.payload.take().expect("Alive arena has no payload");
-            let parent = control.parent;
-            let mode = control.mode;
-            let weak_count = control.weak_count;
             control.state = ArenaState::Dead;
-            (payload, parent, mode, weak_count)
+            (payload, control.parent, control.mode, control.weak_count)
         };
         if mode == ArenaMode::DynamicScoped {
             let parent = parent.expect("scoped arena has no parent");
@@ -756,6 +818,9 @@ fn destroy_control(id: ArenaId) {
                 "scoped child count underflow"
             );
             parent_control.live_scoped_children -= 1;
+            if parent_control.live_scoped_children == 0 && parent_control.awaiting_children {
+                PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(parent)));
+            }
         }
         runtime.pool.release(payload);
         weak_count == 0
@@ -966,7 +1031,7 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert!(control.strong_count > 0, "arena strong_count underflow");
         control.strong_count -= 1;
-        control.strong_count == 0
+        control.strong_count == 0 && control.state == ArenaState::Alive
     });
     if destroy {
         destroy_control(id);
