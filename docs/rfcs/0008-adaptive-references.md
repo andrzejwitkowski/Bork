@@ -855,17 +855,38 @@ Changing the issues happens only after the owner accepts the RFC.
 | A7 | Change of destruction order by the worklist | corpus + drop-order tests | **Result:** DEFERRED to #382 (worklist) |
 | A8 | Hidden backward leases and scoped escapes | `BORK_LEASE_AUDIT` on the corpus | **Result:** DEFERRED to #385 (`BORK_LEASE_AUDIT`) |
 
-### 17.1 MIR verifier status for §5.4 and §5.5 (#412)
+### 17.1 MIR verifier for §5.4, §5.5 and §5.6 (#412)
 
-Enforced in `src/mir/verify.rs`, with negative tests in `tests/mir_build.rs`:
+`src/mir/lease.rs` runs one forward fixpoint per body (`verify` calls it after the structural checks). It maps each local
+to a stable arena identity (`Lex(region)`, `Dyn(creating local)`, `Root`, `Sink`, `CallerParent`, `Param`, `Empty`,
+`AnyScoped`), not to another local, and drops a local's facts on every definition. `ArenaRef` is resolved as lowering does
+(`arena_of`: nearest pushed region). Unknown provenance is an error wherever a proof is required.
 
-- `check_buf_owners` (T1 relocation exception): `BufGrow`, `SegGrow` and `SlotStore` need their destination arena to be the proven owner of the buffer operand, and a buffer stored into `x.f` must be owned by `x`. The owner is a compile-time fact; a `Buf` carries no arena.
-- `check_observations` (§5.4 confinement, §5.6 O1): a pin is released or registered on every path before its region ends, and released at most once explicitly. A registered guard is released by the drop registry, so no second release is required.
-- `check_conf` (§5.4 Conf): a counted lease into a `DynamicScoped` arena (`RegisterStrongRoot`, `RefOp::Create`) must have a lexical or scoped-sibling owner; `DynamicFree`, result sink, caller parent and `root` are rejected.
+| Rule | Check | Tests |
+|---|---|---|
+| Conf (§5.4) | A counted lease (`RegisterStrongRoot`, `Create`, `Rehome`, `Store`, `SlotStore`, owned closure capture) into a `DynamicScoped` arena has an owner in `Scope(parent(target))`: a lexical region nested in the parent, or a scoped arena whose own parent is. `DynamicFree`, `root`, the sink, an outer region and an unproven owner are rejected. A lease from an arena created after the target has `id(owner) > id(target)`, is `Weak` and is not counted (§5.2), so it is accepted. | `conf_is_relative_to_the_parent_of_the_target`, `conf_rejects_an_unrelated_lexical_region_and_incompatible_scoped_owners`, `a_closure_environment_owns_a_counted_lease_only_when_its_arena_is_older_than_the_target`, `conf_follows_a_lease_made_through_an_object_arena` |
+| Temporaries | A live `Ref` temporary is rejected at `RegionExit` or `RegionReset` of `r` when its target is a scoped arena whose parent is inside `r`, its target is a lexical arena inside `r`, or it carries (`Clone`, `MoveOut`, `SlotLoad`) the kind of an arena inside `r`. Joins keep every path's temporaries. | `a_temporary_into_a_scoped_arena_cannot_outlive_the_parent_or_survive_a_reset`, `a_temporary_consumed_before_the_region_ends_is_fine_and_a_branch_that_keeps_it_is_not`, `a_clone_carries_the_owner_it_was_cloned_from` |
+| Leaving the body | A `Ref` whose target is a scoped arena is not a call or closure-call argument and is not returned. | `a_ref_into_a_scoped_arena_does_not_leave_the_body_by_call_or_return` |
+| Observations (§5.4, §5.6) | A pin is released, or registered in an arena that is in `Scope(parent(target))`, before its region and its target's parent end. A registration is cleanup only when its resolved arena closes. A switch on the `absent` flag splits the states only while the flag is not redefined. A path that never reached `Observe` is `Unborn`, not `Pinned`. A second explicit release is an error. | `observation_protocol_verifies_clean_and_rejects_leaks_and_double_release`, `an_observation_registers_where_it_is_cleaned_up_and_that_must_be_inside_the_target_scope`, `an_overwritten_absent_flag_no_longer_proves_the_pin`, `a_path_that_never_took_the_observation_is_not_a_path_that_holds_its_pin`, `an_observation_of_a_ref_read_from_a_field_may_target_any_scoped_arena` |
+| Buffer owner (T1, relocation) | `BufGrow`, `SegGrow` and `SlotStore` need the buffer's proven owner to equal their destination arena; `x.f = buf` needs `x`'s arena; `x.f = y.f`, nested projections, a call result and a copy of a value that holds a raw `Buf` (`CopyInto`, `Promote`) are rejected. After a grow the source buffer and every copy of it are dead. | `buf_owner_facts_die_when_the_owner_local_is_redefined`, `buf_fields_are_written_only_with_a_buffer_the_object_owns`, `a_buffer_from_another_objects_arena_cannot_construct_this_one`, `a_relocated_buffer_and_its_copies_are_dead_after_a_grow`, `a_value_holding_a_raw_buf_is_not_copied_across_arenas` |
+| Codegen side of the relocation | `bufGrow` of `Ref` elements is `memcpy` then `memset` of the source with no call between; `segGrow` copies nothing; closure environments are re-homed by clone, store and register, never by a raw handle copy. | `ref_buf_grow_zeroes_the_source_right_after_the_bitwise_copy`, `seg_grow_copies_no_slots`, `closure_env_copy_rehomes_owned_refs` |
+| Event lemma (§5.5) | A `Ref` slot registered for drop is written only by `Store` (acquire, then release). Owner-changing writes are the existing `check_t1` shapes (`MoveOut`/`SlotTake` into a temporary, `Store`/`Rehome`/`SlotStore`). | `a_registered_ref_slot_is_written_only_by_store`, `t1_*` in `tests/mir_build.rs` |
 
-Not yet enforced, and not claimed as done:
+Audit of bitwise handle copies in codegen: `bork_ref_clone_same_owner*` is reached from `RefOp::Clone`, `SlotLoad` of a
+`Ref` and the element copies of arrays and `Vec`; each result is a temporary that carries the source owner, which the
+check above bounds. `memcpy` in `value_ops.rs` copies plain bytes only (text, plain arrays, descriptors); every `Ref`
+element, field and closure capture is cloned and stored with the new owner. `buf.rs` is the only bitwise handle move.
 
-- A general `LeaseOwner` lattice across assignments, calls and projections. Leases made by `Store`/`Rehome`/calls are not followed to their target in `check_conf`, and a `Buf` passed through a parameter or call result has no owner fact (it is rejected where an owner is needed). Bare `Ref` temporaries are not proven to be `ScopedTemporary`.
-- Observation pins are tracked per `Observe` local, not through copies of the guard.
-- Same-owner `Clone` (`bork_ref_clone_same_owner*`) and the aggregate copies in `value_ops.rs` are not audited by MIR.
-- Dependencies: planner rule P3 and `AdaptivePublication` (#387), `RefKind::Back` (#388), debug lease ledger and `BORK_LEASE_AUDIT` (#385), safepoint verifier (#390). The relocation exception's "cleared before the nearest safepoint" is satisfied today because no safepoint exists; #390 must re-check it.
+Limits of the proof (these are reported, not hidden):
+
+- Facts do not cross a call. A `Buf` or object reaching a body through a parameter has a `Param` fact only for objects; a
+  `Buf` argument or a call result has none and is rejected where an owner is needed. A `Ref` with a scoped target may not
+  be passed to a call or returned, so the callee needs no fact about it.
+- A `Ref` read through a field or a buffer slot has target `AnyScoped`: every scoped arena of the body. This is sound and
+  can be too strict for a body with several scoped arenas.
+- Facts about `Ref` targets are per local; they are not kept per field.
+- Planner rule P3 and `AdaptivePublication` (#387) choose where groups live; this verifier checks the result. `RefKind::Back`
+  (#388) changes which leases are counted: today a lease from an older to a newer arena is `Strong`, the reverse is `Weak`,
+  and the creation-order test above assumes exactly that. The debug lease ledger and `BORK_LEASE_AUDIT` (#385) and the
+  safepoint verifier (#390) are separate milestones. The relocation exception's "cleared before the nearest safepoint"
+  holds today because no safepoint exists; #390 must re-check it.
