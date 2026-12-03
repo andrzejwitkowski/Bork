@@ -19168,21 +19168,21 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/build_fail/borrow/store_ref_into_borrowed_array.bork
-Ownership Error [126..139] storing a `String`, array or `Ref` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
+Ownership Error [131..144] storing a `String`, array or `ArenaRef` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
 Arenas
 ├── fun set
 │   └── buf [Borrow ← call site]
 └── fun main
     └── a [Local]
 == programs/build_fail/borrow/store_string_into_borrowed_array.bork
-Ownership Error [102..131] storing a `String`, array or `Ref` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
+Ownership Error [107..136] storing a `String`, array or `ArenaRef` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
 Arenas
 ├── fun set
 │   └── buf [Borrow ← call site]
 └── fun main
     └── a [Local]
 == programs/build_fail/borrow/store_string_through_borrow_alias.bork
-Ownership Error [143..174] storing a `String`, array or `Ref` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
+Ownership Error [148..179] storing a `String`, array or `ArenaRef` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
 Arenas
 ├── fun set
 │   ├── buf [Borrow ← call site]
@@ -20310,7 +20310,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/borrow/rw_as_arena_ref_target.bork
-Type Error [65..66] managed Ref target must be a non-nullable class or enum, got `&rw P`
+Type Error [62..63] ArenaRef target must be a non-nullable class or enum, got `&rw P`
 Arenas
 ├── fun f
 │   └── v [Local]
@@ -20911,7 +20911,7 @@ Arenas
     ├── IfThen
     └── IfElse
 == programs/check_fail/enums/generic_enum_instance_invalid.bork
-Type Error [] payload `r` of `E<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [] payload `r` of `E<i32>`: ArenaRef target must be a non-nullable class or enum, got `i32`
 Arenas
 └── fun main
     └── e [Local]
@@ -21273,20 +21273,20 @@ Arenas
 │   └── x [Moved ← fun f]
 └── fun main
 == programs/check_fail/generics/ref_field_of_non_class.bork
-Type Error [] field `r` of `Holder<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [] field `r` of `Holder<i32>`: ArenaRef target must be a non-nullable class or enum, got `i32`
 Arenas
 └── fun main
     ├── h [Local]
     └── n [Local]
 == programs/check_fail/generics/ref_of_non_class.bork
-Type Error [219..220] `g<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [216..217] `g<i32>`: ArenaRef target must be a non-nullable class or enum, got `i32`
 Arenas
 ├── fun g
 │   └── x [Local]
 └── fun main
     └── r [Local]
 == programs/check_fail/generics/ref_of_non_class_param.bork
-Type Error [261..265] `take<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [258..262] `take<i32>`: ArenaRef target must be a non-nullable class or enum, got `i32`
 Arenas
 ├── fun take
 │   └── r [Local]
@@ -22032,7 +22032,7 @@ Arenas
 └── fun P.f
     └── this [Borrow ← call site]
 == programs/check_fail/methods/ref_receiver.bork
-Type Error [138..141] method call on managed Ref requires `if val` or `when`
+Type Error [135..138] method call on ArenaRef requires `if val` or `when`
 Arenas
 ├── fun main
 │   └── r [Local]

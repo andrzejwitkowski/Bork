@@ -74,7 +74,7 @@ fn the_codegen_gate_accepts_when_over_enums_and_rejects_when_over_ref() {
     // MIR reports the first unsupported construct of a function (`match-ref`; its `Some`/`None` arms are not reported too).
     let over_ref = "class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n";
     let rejected = gate(over_ref);
-    assert!(rejected.iter().any(|d| d.message.contains("`when` over a `Ref`")), "{rejected:?}");
+    assert!(rejected.iter().any(|d| d.message.contains("`when` over a `ArenaRef`")), "{rejected:?}");
 }
 
 #[test]

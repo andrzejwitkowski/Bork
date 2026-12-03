@@ -8,7 +8,7 @@ import unittest
 
 
 CPP_FIXTURE = '''#include <cstdint>
-namespace bork { template<class T> struct Ref { uintptr_t control; T* object; unsigned char kind; }; template<class T> struct Object { uintptr_t arena; T* object; }; }
+namespace bork { template<class T> struct ArenaRef { uintptr_t control; T* object; unsigned char kind; }; template<class T> struct Object { uintptr_t arena; T* object; }; }
 struct Payload { int answer; };
 struct Registry { uintptr_t version,sequence,arenas,arena_count,slots,slot_count; };
 uintptr_t pages[]={0,0,64};

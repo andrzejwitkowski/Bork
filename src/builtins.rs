@@ -95,7 +95,7 @@ pub(crate) fn hover_doc(name: &str) -> Option<&'static str> {
             "`stringFromUtf8(&bytes: &[u8; N], start: i32, count: i32): String?`\nCopies a byte range; `None` if it is not valid UTF-8."
         }
         Builtin::StrongCount => {
-            "`strongCount(r: ArenaRef<T>): i32`\nStrong count of the arena `r` points into (shared by all its Refs). `None` reads as 0."
+            "`strongCount(r: ArenaRef<T>): i32`\nStrong count of the arena `r` points into (shared by all its `ArenaRef`s). `None` reads as 0."
         }
         Builtin::WeakCount => {
             "`weakCount(r: ArenaRef<T>): i32`\nWeak count of the arena `r` points into, including its child arenas. `None` reads as 0."
@@ -105,11 +105,11 @@ pub(crate) fn hover_doc(name: &str) -> Option<&'static str> {
         Builtin::SlotLoad => "`slotLoad<T>(b: &Buf<T>, i: i32): T`\nReads slot `i`; aborts outside `0..cap`. `unsafe` only.",
         Builtin::SlotStore => "`slotStore<T>(b: &Buf<T>, i: i32, v: T)`\nWrites slot `i`; aborts outside `0..cap`. `unsafe` only.",
         Builtin::SlotCopy => "`slotCopy<T>(b: &Buf<T>, i: i32, v: T)`\nLike `slotStore`, but a closure `v` first has its environment copied into the arena of `this` (a closure built at the call site is already there and uses `slotStore`). `unsafe` only.",
-        Builtin::SlotTake => "`slotTake<T>(b: &Buf<T>, i: i32): T`\nMoves the value out of slot `i`: a `Ref` leaves `None` behind. Aborts outside `0..cap`. `unsafe` only.",
+        Builtin::SlotTake => "`slotTake<T>(b: &Buf<T>, i: i32): T`\nMoves the value out of slot `i`: an `ArenaRef` leaves `None` behind. Aborts outside `0..cap`. `unsafe` only.",
         Builtin::RefNone => "`refNone<T>(): T`\nThe `None` handle of a `ArenaRef<C>` type `T`. `unsafe` only.",
-        Builtin::SlotDrop => "`slotDrop<T>(b: &Buf<T>, i: i32)`\nReleases the `Ref` in slot `i` and leaves it `None`; does nothing for other slot types. Aborts outside `0..cap`. `unsafe` only.",
+        Builtin::SlotDrop => "`slotDrop<T>(b: &Buf<T>, i: i32)`\nReleases the `ArenaRef` in slot `i` and leaves it `None`; does nothing for other slot types. Aborts outside `0..cap`. `unsafe` only.",
         Builtin::BufGrow => {
-            "`bufGrow<T>(b: &Buf<T>, newCap: i32): Buf<T>`\nA bigger copy in the arena of `this` (`b` must have been allocated in `this`'s arena); aborts unless `newCap > cap`. Consumes `b`: the old storage is freed (kept until the arena dies for `Ref` elements), so `b` must not be used afterwards. `unsafe` only."
+            "`bufGrow<T>(b: &Buf<T>, newCap: i32): Buf<T>`\nA bigger copy in the arena of `this` (`b` must have been allocated in `this`'s arena); aborts unless `newCap > cap`. Consumes `b`: the old storage is freed (kept until the arena dies for `ArenaRef` elements), so `b` must not be used afterwards. `unsafe` only."
         }
         Builtin::SegEmpty => "`segEmpty<T>(): SegBuf<T>`\nA segment table with no segment and no memory. `unsafe` only.",
         Builtin::SegGrow => "`segGrow<T>(b: &SegBuf<T>): SegBuf<T>`\nAdds the next segment (twice the size of the last, first 4 slots) in the arena of `this`; no slot moves. Aborts past 2^30 - 4 slots. `unsafe` only.",

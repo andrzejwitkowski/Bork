@@ -125,8 +125,8 @@ fn arena_ref_target_must_be_nonnullable_class() {
         assert!(
             diagnostics.iter().any(|diagnostic| diagnostic
                 .message
-                .contains("managed Ref target must be a non-nullable class")),
-            "missing managed Ref target diagnostic for {source:?}: {diagnostics:?}"
+                .contains("ArenaRef target must be a non-nullable class")),
+            "missing ArenaRef target diagnostic for {source:?}: {diagnostics:?}"
         );
     }
 
@@ -258,6 +258,16 @@ fn class_fields_cannot_keep_guard_borrows_after_cleanup() {
         diagnostics.iter().any(|d| d
             .message
             .contains("borrowed references cannot be stored in class fields")),
+        "{diagnostics:?}"
+    );
+}
+
+// RFC 0008 D10: no compatibility alias. Replace this test when the adaptive `Ref<T>` lands (#386).
+#[test]
+fn old_ref_spelling_is_not_an_alias_for_arena_ref() {
+    let diagnostics = diags_of("class Box { value: i32 }\nfun main() { val x: Ref<Box> = None }");
+    assert!(
+        diagnostics.iter().any(|d| d.message.contains("unknown named type `Ref`")),
         "{diagnostics:?}"
     );
 }

@@ -154,7 +154,7 @@ fn class_instance_name_reaches_as_far_as_record_name() {
     let _ = monomorphize(&hir, &mut checked.tcx, &report).unwrap();
     let tcx = &checked.tcx;
     assert_eq!(class_instance_name(tcx, object).as_deref(), Some("Pair<i32,String>"));
-    assert_eq!(class_instance_name(tcx, managed), None, "a managed Ref has no record name");
+    assert_eq!(class_instance_name(tcx, managed), None, "a ArenaRef has no record name");
     assert_eq!(tcx.record_name(managed), None);
 }
 
@@ -163,7 +163,7 @@ fn an_instance_that_makes_ref_of_a_non_class_is_rejected() {
     let src = "fun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun main() {\n    val r = g(1)\n}\n";
     let diagnostics = rejected(src);
     assert!(
-        diagnostics.iter().any(|d| d.message.contains("g<i32>") && d.message.contains("managed Ref target")),
+        diagnostics.iter().any(|d| d.message.contains("g<i32>") && d.message.contains("ArenaRef target")),
         "{diagnostics:?}"
     );
     assert!(diagnostics.iter().all(|d| d.span.is_some()), "{diagnostics:?}");
@@ -180,7 +180,7 @@ fn an_instance_that_makes_vec_of_a_class_is_rejected() {
 fn a_class_instance_with_an_ill_formed_field_is_rejected() {
     let src = "class Cell<T> {\n    next: ArenaRef<T>\n}\nfun main() {\n    val c: Cell<i32> = Cell(None)\n}\n";
     let diagnostics = rejected(src);
-    assert!(diagnostics.iter().any(|d| d.message.contains("managed Ref target")), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.message.contains("ArenaRef target")), "{diagnostics:?}");
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn every_ill_formed_type_of_one_instance_is_reported() {
     let src = "class P {\n    n: i32\n}\nfun f<A, B>(a: A, b: B): ArenaRef<A> {\n    var v = Vec::<B>()\n    return None\n}\nfun main() {\n    val r = f(1, P(1))\n}\n";
     let diagnostics = rejected(src);
     let in_instance = |needle: &str| diagnostics.iter().filter(|d| d.message.contains("f<i32,P>") && d.message.contains(needle)).count();
-    assert_eq!((in_instance("managed Ref target"), in_instance("`Vec` element")), (1, 1), "{diagnostics:?}");
+    assert_eq!((in_instance("ArenaRef target"), in_instance("`Vec` element")), (1, 1), "{diagnostics:?}");
 }
 
 #[test]

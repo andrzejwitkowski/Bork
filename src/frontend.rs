@@ -257,7 +257,7 @@ fun main() {
     #[test]
     fn instantiation_error_notes_the_generic_definition() {
         let result = check("fun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun main(): i32 {\n    val r = g(1)\n    return 0\n}\n");
-        let error = result.diagnostics.iter().find(|d| d.message.contains("managed Ref target")).expect("instance error");
+        let error = result.diagnostics.iter().find(|d| d.message.contains("ArenaRef target")).expect("instance error");
         assert_eq!(error.notes.len(), 1, "{error:?}");
         assert!(error.notes[0].span.is_some() && error.notes[0].message.contains("generic definition"));
     }

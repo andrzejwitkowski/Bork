@@ -111,7 +111,7 @@ impl<'ctx> Codegen<'ctx> {
         }
         if self.tcx.is_arena_ref(ty) {
             let (Some(token), Some(home)) = (token, home) else {
-                panic!("managed Ref local `{name}` needs a scope token and a home arena");
+                panic!("ArenaRef local `{name}` needs a scope token and a home arena");
             };
             self.debug_label_slot(home, ptr, name, ty, token, self.context.i64_type().const_all_ones())?;
         }

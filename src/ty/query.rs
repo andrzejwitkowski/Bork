@@ -353,7 +353,7 @@ impl TyCtx {
 
     /// The message for an invalid `ArenaRef<inner>` target.
     pub fn arena_ref_target_message(&self, inner: TyId) -> String {
-        format!("managed Ref target must be a non-nullable class or enum, got `{}`", self.display(inner))
+        format!("ArenaRef target must be a non-nullable class or enum, got `{}`", self.display(inner))
     }
 
     /// The message for an invalid `Vec<elem>` element.

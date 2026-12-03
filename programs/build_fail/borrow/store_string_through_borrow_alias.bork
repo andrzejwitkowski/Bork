@@ -1,4 +1,4 @@
-// diag: storing a `String`, array or `Ref` into a borrowed array
+// diag: storing a `String`, array or `ArenaRef` into a borrowed array
 fun set(buf: &rw [String; 2]) {
     val alias: &rw [String; 2] = &rw buf
     alias[1] = concat("hello", "x")

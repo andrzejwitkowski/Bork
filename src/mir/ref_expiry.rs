@@ -61,7 +61,7 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
                         let Some(target) = body.local(*t) else { continue };
                         let Some(name) = target.name.clone() else { continue };
                         if matches!(target.kind, LocalKind::Val | LocalKind::Var) && target.region != owner.region && encloses(body, owner.region, target.region) {
-                            found.push((s.span, format!("`{name}` is freed at the end of its block, but `{owner_name}` outlives it and stores a Ref to it; reading that Ref later gives none")));
+                            found.push((s.span, format!("`{name}` is freed at the end of its block, but `{owner_name}` outlives it and stores an `ArenaRef` to it; reading that `ArenaRef` later gives none")));
                         }
                     }
                 }

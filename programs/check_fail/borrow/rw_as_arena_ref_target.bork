@@ -1,4 +1,4 @@
-// diag: managed Ref target must be
+// diag: ArenaRef target must be
 class P {
     x: i32
 }

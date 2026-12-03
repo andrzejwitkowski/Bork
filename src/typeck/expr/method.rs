@@ -51,7 +51,7 @@ pub(super) fn check_method_call_on(
         return poisoned(args, span, return_ty, env);
     }
     if env.tcx.is_arena_ref(checked.ty) {
-        env.error("method call on managed Ref requires `if val` or `when`", Some(span));
+        env.error("method call on ArenaRef requires `if val` or `when`", Some(span));
         return poisoned(args, span, return_ty, env);
     }
     if env.tcx.is_nullable(checked.ty) || safe {

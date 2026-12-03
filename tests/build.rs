@@ -460,7 +460,7 @@ fn build_rejects_invalid_arena_ref_targets() {
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert_eq!(build.status.code(), Some(1), "stderr: {stderr}");
         assert!(
-            stderr.contains("managed Ref target must be a non-nullable class"),
+            stderr.contains("ArenaRef target must be a non-nullable class"),
             "stderr: {stderr}"
         );
         assert!(!binary.exists());
@@ -1033,7 +1033,7 @@ fn build_rejects_an_instance_that_makes_an_ill_formed_type() {
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(!binary.exists());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("managed Ref target"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ArenaRef target"));
 }
 
 /// Layout of `{ i32 tag, payload.. }` per variant: the arena slot is as big and as aligned as the

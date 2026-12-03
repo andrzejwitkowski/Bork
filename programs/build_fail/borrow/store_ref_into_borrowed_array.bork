@@ -1,4 +1,4 @@
-// diag: storing a `String`, array or `Ref` into a borrowed array
+// diag: storing a `String`, array or `ArenaRef` into a borrowed array
 class P { n: i32 }
 fun set(buf: &rw [ArenaRef<P>; 2]) {
     buf[1] = P(3)
