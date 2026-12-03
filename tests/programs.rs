@@ -251,6 +251,9 @@ mod codegen {
         collect_bork_files(&programs_root(), &mut files);
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let mut totals = std::collections::BTreeMap::<String, u64>::new();
+        let mut audited = 0usize;
+        // Expected-failure programs that could not be audited, with how they ended.
+        let mut unaudited = Vec::<String>::new();
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
             let source = fs::read_to_string(path).unwrap();
             let expect = parse_directives(&source);
@@ -260,7 +263,13 @@ mod codegen {
             let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().expect("run binary");
             let stderr = String::from_utf8_lossy(&run.stderr);
             let want_exit = expect.exit.unwrap_or(0);
-            // Same mapping as `build_and_run`: a signal counts as exit 1.
+            // Same mapping as `build_and_run` for the expectation (a signal counts as exit 1), but the way the
+            // run really ended is kept apart: a clean `exit(n)` and a signal are different outcomes.
+            let ended = match (run.status.code(), std::os::unix::process::ExitStatusExt::signal(&run.status)) {
+                (Some(c), _) => format!("exit {c}"),
+                (None, Some(sig)) => format!("signal {sig}"),
+                (None, None) => "unknown".to_string(),
+            };
             let code = run.status.code().unwrap_or(1);
             assert_eq!(code, want_exit, "{}: exit {code}, want {want_exit}, stderr:\n{stderr}", path.display());
             if let Some(want_out) = &expect.stdout {
@@ -270,9 +279,13 @@ mod codegen {
             // program must print a complete one. Violation and mismatch lines fail in both cases.
             let report = match parse_audit_report(&stderr) {
                 Ok(report) => report,
-                Err(e) if want_exit != 0 && e.starts_with("no audit report") => continue,
+                Err(e) if want_exit != 0 && e.starts_with("no audit report") => {
+                    unaudited.push(format!("{} (expected exit {want_exit}, ended with {ended})", path.display()));
+                    continue;
+                }
                 Err(e) => panic!("{}: {e}\nstderr:\n{stderr}", path.display()),
             };
+            audited += 1;
             for (k, v) in report {
                 if k == "hidden_backward_leases" && v > 0 {
                     println!("hidden backward: {} = {v}", path.display());
@@ -281,6 +294,11 @@ mod codegen {
             }
         }
         println!("BORK_LEASE_AUDIT corpus totals: {totals:?}");
+        println!("BORK_LEASE_AUDIT audited {audited} programs with a complete report; {} expected-failure programs could not be audited:", unaudited.len());
+        for program in &unaudited {
+            println!("  unaudited: {program}");
+        }
+        assert!(audited > 0, "no program produced an audit report");
         // Guards against a silently dead audit: the corpus does create leases and observation pins.
         for key in ["ordered_leases", "external_leases", "observation_pins"] {
             assert!(totals[key] > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");

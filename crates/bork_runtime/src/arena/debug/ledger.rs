@@ -201,9 +201,12 @@ pub(crate) fn release(kinds: &[Kind], owner: Option<usize>, target: usize) {
     }
 }
 
-/// The release a raw `bork_arena_release_strong` performs: whichever count the caller holds.
-pub(crate) fn release_any(target: usize) {
-    release(&[Kind::Retain, Kind::Initial, Kind::Handle, Kind::ObservationPin, Kind::Root], None, target);
+/// The release a raw `bork_arena_release_strong` performs. Contract: a raw caller owns exactly the counts it got
+/// from `bork_arena_create_dynamic` (`Initial`), `bork_arena_retain_strong` and `bork_arena_weak_upgrade`
+/// (`Retain`). Handle, pin and root leases are released by their own protocols, so a raw release that finds only
+/// those is an ownership violation and is counted as unmatched instead of consuming an unrelated lease.
+pub(crate) fn release_raw(target: usize) {
+    release(&[Kind::Retain, Kind::Initial], None, target);
 }
 
 /// Moves every lease owned by `from` to `to` (RFC `Transfer`).

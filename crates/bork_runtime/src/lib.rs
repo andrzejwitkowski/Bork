@@ -182,6 +182,8 @@ mod tests {
         unsafe { bork_arena_retain_weak(older) };
         assert!(unsafe { bork_arena_weak_upgrade(older) });
         assert_eq!(unsafe { bork_arena_strong_count(older) }, 2);
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean(); // the raw upgrade is ledgered: cardinality 2 == strong_count 2
         unsafe { bork_arena_release_strong(older) };
         assert_eq!(unsafe { bork_arena_state(older) }, ArenaState::Alive);
         unsafe { bork_arena_release_strong(older) };
@@ -191,6 +193,8 @@ mod tests {
             bork_arena_release_weak(older);
             bork_arena_release_strong(newer);
         }
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean(); // a failed upgrade records nothing; every release matched
     }
 
     #[test]
@@ -256,6 +260,8 @@ mod tests {
         unsafe { bork_ref_release_observation(observation) };
         assert_eq!(unsafe { bork_arena_state(target) }, ArenaState::Dead);
         unsafe { bork_arena_release_weak(target) };
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean();
     }
 
     #[test]
@@ -477,6 +483,16 @@ mod tests {
         }
     }
 
+    /// Stable-boundary check (RFC 0008 §11.1): ledger cardinality equals `strong_count` for every arena and no
+    /// mismatch or unmatched release was counted. The teardown check cannot fail a test (no panic from a TLS
+    /// destructor), so tests call this explicitly.
+    #[cfg(feature = "debug-runtime")]
+    fn assert_ledger_clean() {
+        crate::arena::verify_live_leases();
+        let c = crate::arena::debug::ledger::counters();
+        assert_eq!((c.ledger_mismatch, c.unmatched_release, c.live_mismatch, c.invariant_aborts), (0, 0, 0, 0), "{c:?}");
+    }
+
     // The extern "C" wrappers abort on panic, so the assertion tests call `attribute_lease` directly.
     use crate::arena::{attribute_lease, LeaseOrigin::{HiddenRoot, StrongRoot}};
 
@@ -516,16 +532,7 @@ mod tests {
             unsafe { bork_arena_alloc(arena, 8, 8) }
         }
 
-        /// Ledger cardinality equals `strong_count`, and nothing is outstanding or mismatched.
-        fn assert_clean() {
-            verify_live_leases();
-            let c = counters();
-            assert_eq!(
-                (c.ledger_mismatch, c.unmatched_release, c.live_mismatch, c.invariant_aborts),
-                (0, 0, 0, 0),
-                "{c:?}"
-            );
-        }
+        use super::assert_ledger_clean as assert_clean;
 
         #[test]
         fn every_acquisition_path_is_ledgered_and_fully_released() {
@@ -667,6 +674,39 @@ mod tests {
                 let a = dynamic();
                 retain_strong_internal(a); // a count without a lease
                 verify_live_leases();
+            });
+        }
+
+        #[test]
+        fn raw_release_does_not_consume_a_handle_or_root_lease() {
+            fresh_runtime(|| {
+                let (older, target) = (dynamic(), dynamic());
+                let object = alloc_object(target);
+                let handle = unsafe { bork_ref_create(older, target, object) };
+                unsafe { bork_arena_release_strong(target) }; // the creator's initial count
+                assert_clean();
+                // `target` now holds only the Handle lease: a second raw release is a protocol violation.
+                unsafe { bork_arena_retain_weak(target) };
+                assert_eq!(counters().unmatched_release, 0);
+                crate::arena::debug::ledger::release_raw(target.addr());
+                assert_eq!(counters().unmatched_release, 1);
+                let _ = handle;
+            });
+        }
+
+        #[test]
+        fn raw_upgrade_is_ledgered_and_released_by_the_raw_caller() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                unsafe { bork_arena_retain_weak(a) };
+                assert!(unsafe { bork_arena_weak_upgrade(a) });
+                assert_clean();
+                unsafe { bork_arena_release_strong(a) };
+                assert_clean();
+                unsafe { bork_arena_release_strong(a) };
+                unsafe { bork_arena_release_weak(a) };
+                assert_eq!(outstanding(), 0);
+                assert_eq!(counters().unmatched_release, 0);
             });
         }
 

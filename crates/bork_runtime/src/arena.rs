@@ -1220,7 +1220,7 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_release_strong(arena: *mut c_void) {
     #[cfg(feature = "debug-runtime")]
-    debug::ledger::release_any(arena.addr());
+    debug::ledger::release_raw(arena.addr());
     release_strong_internal(arena);
 }
 
@@ -1246,7 +1246,14 @@ pub(crate) fn weak_upgrade_internal(arena: *mut c_void) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_weak_upgrade(arena: *mut c_void) -> bool {
-    weak_upgrade_internal(arena)
+    let upgraded = weak_upgrade_internal(arena);
+    // The raw caller owns this count and releases it with `bork_arena_release_strong`. Observe and rehome record
+    // their own kinds around `weak_upgrade_internal`.
+    #[cfg(feature = "debug-runtime")]
+    if upgraded {
+        debug::ledger::acquire(debug::ledger::Kind::Retain, None, arena.addr(), None);
+    }
+    upgraded
 }
 
 fn is_ancestor(runtime: &RuntimeState, ancestor: ArenaId, source: ArenaId) -> bool {
