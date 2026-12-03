@@ -926,3 +926,131 @@ fn a_value_holding_a_buf_through_an_enum_or_a_nullable_is_not_copied_across_aren
         assert!(m.iter().any(|m| m.contains("copied across arenas")), "{name}: {m:?}");
     }
 }
+
+// --- #414 review: a buffer is published into one field only; a call hands out a fresh object ---
+
+/// Verifier messages of `S.t` in a snippet of a two-`Buf`-field object (the prelude shape, written by hand). `mutate`
+/// edits the built MIR: the language's ownership rules forbid some of these stores in source, MIR lowering must not allow them.
+fn publish_msgs(body: &str, mutate: impl Fn(&mut bork::mir::body::Body)) -> Vec<String> {
+    let src = format!("class S {{\n    a: Buf<i32>\n    b: Buf<i32>\n    unsafe fun t(c: i32): i32 {{\n{body}\n        return 0\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val s = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        return s.t(4)\n    }}\n}}\n");
+    let mut result = bork::frontend::check_allowing_unsafe(&src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut bodies = build_program(&mono, &result.tcx).expect("builds");
+    let b = bodies.iter_mut().find(|b| b.name == "S.t").expect("S.t");
+    mutate(b);
+    verify(b, &result.tcx).into_iter().map(|e| e.message).collect()
+}
+
+/// Every `field = move local` store, as (statement, destination, source), whichever way the builder spells the move.
+fn field_moves(b: &mut bork::mir::body::Body) -> Vec<&mut bork::mir::body::Statement> {
+    use bork::mir::body::{Operand, Rvalue, StmtKind};
+    b.blocks
+        .iter_mut()
+        .flat_map(|blk| blk.stmts.iter_mut())
+        .filter(|s| match &s.kind {
+            StmtKind::Move { dst, src } => !dst.is_bare() && src.is_bare(),
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Move(src))) => !dst.is_bare() && src.is_bare(),
+            _ => false,
+        })
+        .collect()
+}
+
+/// Turn every `field = move local` into a copy; with `same`, make each of them store the first one's local: one
+/// allocation published into several fields, still nameable through its local.
+fn keep_locals(b: &mut bork::mir::body::Body, same: bool) {
+    use bork::mir::body::{Operand, Rvalue, StmtKind};
+    let mut first = None;
+    for s in field_moves(b) {
+        let (dst, src) = match &s.kind {
+            StmtKind::Move { dst, src } => (dst.clone(), src.clone()),
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Move(src))) => (dst.clone(), src.clone()),
+            _ => unreachable!(),
+        };
+        let src = if same { first.get_or_insert(src).clone() } else { src };
+        s.kind = StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src)));
+    }
+}
+
+fn publish_one_local(b: &mut bork::mir::body::Body) {
+    keep_locals(b, true);
+}
+
+const NO_ALIAS: &str = "no other field holds";
+const ALLOC: &str = "        val x = bufAlloc::<i32>(arenaOf(this), 2)\n";
+const ALLOC2: &str = "        val z = bufAlloc::<i32>(arenaOf(this), 2)\n";
+
+#[test]
+fn one_allocation_is_published_into_one_field_only() {
+    // Control: a new allocation per field is fine.
+    let ok = publish_msgs(&format!("{ALLOC}{ALLOC2}        this.a = move x\n        this.b = move z"), |_| {});
+    assert!(ok.is_empty(), "{ok:?}");
+    // The same allocation into two fields (different field indices).
+    let m = publish_msgs(&format!("{ALLOC}{ALLOC2}        this.a = move x\n        this.b = move z"), publish_one_local);
+    assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+    // A buffer loaded from one field and written into another.
+    let m = publish_msgs("        val x = this.a\n        this.b = move x", |_| {});
+    assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+    // The same field: the field is given storage it already holds.
+    let m = publish_msgs("        val x = this.a\n        this.a = move x", |_| {});
+    assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+}
+
+#[test]
+fn a_same_arena_field_copy_between_objects_is_not_a_publication_proof() {
+    // `y = this` makes the arena of `y` provably the same, which `field_store` accepts; the storage is still shared.
+    let m = publish_msgs("        val y = this\n        this.a = y.a", |_| {});
+    assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+}
+
+#[test]
+fn an_in_place_grow_relocates_every_name_of_the_published_storage() {
+    // `x` is published into `this.a` (kept as a copy), then `this.a` is grown in place: `x` names the old storage.
+    let grow = "        val o = this.a\n        this.a = bufGrow(&o, c)\n";
+    let keep = |b: &mut bork::mir::body::Body| keep_locals(b, false);
+    let m = publish_msgs(&format!("{ALLOC}        this.a = move x\n{grow}        return slotLoad(&o, 0) + slotLoad(&o, 1)"), keep);
+    // `o` loaded the field before the grow, so it is dead afterwards (control for the alias below).
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+    // The allocation's own local, used after the in-place grow, is the alias the field-keyed relocation must reach.
+    let src = format!("{ALLOC}        this.a = move x\n{grow}");
+    let alias_use = |b: &mut bork::mir::body::Body| {
+        use bork::mir::body::{IntrinsicOp::BufCap, Operand, Place, StmtKind};
+        keep(b);
+        let (bi, si) = find_intrinsic(b, bork::mir::body::IntrinsicOp::BufGrow);
+        let x = b.blocks.iter().flat_map(|blk| &blk.stmts).find_map(|s| match &s.kind {
+            StmtKind::Assign(d, bork::mir::body::Rvalue::Use(Operand::Copy(src))) if !d.is_bare() && src.is_bare() => Some(src.local),
+            _ => None,
+        }).expect("the published local");
+        let mut s = b.blocks[bi].stmts[si].clone();
+        s.kind = StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(x))], arena: None };
+        let end = b.blocks[bi].stmts.len();
+        b.blocks[bi].stmts.insert(end, s);
+    };
+    let m = publish_msgs(&src, alias_use);
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+    // Control: no use of the alias, nothing reported.
+    let ok = publish_msgs(&src, keep);
+    assert!(ok.is_empty(), "{ok:?}");
+}
+
+#[test]
+fn a_fresh_object_handed_to_a_call_is_no_longer_provably_fresh() {
+    use bork::mir::body::{BlockId, Block, Operand, Place, RefOp, StmtKind, TermKind};
+    let m = move_main_after(|b| {
+        let (bi, si) = fresh_store_at(b, true);
+        let StmtKind::Ref(RefOp::Store { slot, .. }) = &b.blocks[bi].stmts[si].kind else { unreachable!() };
+        let obj = slot.local;
+        // Cut the block before the fresh store: `call g(obj)` ends the first half, the store starts the second.
+        let template = b.blocks[bi].term.clone().expect("terminator");
+        let rest = b.blocks[bi].stmts.split_off(si);
+        let tail = Block { stmts: rest, term: b.blocks[bi].term.take() };
+        b.blocks.push(tail);
+        let next = BlockId(b.blocks.len() as u32 - 1);
+        let mut call = template;
+        call.kind = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(Place::local(obj))], hidden: vec![], dest: Place::local(b.ret), target: Some(next), ret_borrows: vec![], vec_method: None };
+        b.blocks[bi].term = Some(call);
+    });
+    assert!(m.iter().any(|m| m.contains("fresh Store") && m.contains("empty slot")), "{m:?}");
+}

@@ -827,6 +827,8 @@ fn a_clone_into_a_variable_needs_carried_arenas_that_outlive_it() {
         (R0, StmtKind::RegionExit(R0)),
     ]);
     has(&lmsgs(&b), "same-owner clone");
+    // The clone is released by r2's arena, which ends before the variable's region does.
+    has(&lmsgs(&b), "can end before the variable's region");
 }
 
 // --- same-owner Clone, stale flags, views, call destinations, L0/I1, initialisation (#412 review 3) ---
@@ -877,8 +879,10 @@ fn a_reused_observation_local_forgets_the_flags_of_its_previous_observation() {
     );
     b.locals.push(local(env().boolean, LocalKind::Temp));
     // The second observation is still pinned when the stale flag sends control on: no pin is proven, and it outlives r1.
+    // The "taken again" report fires either way; only a stale flag that refines the second observation to "absent" hides
+    // the pin that is still held when `r1` ends, so require the reports that exist only with the flag invalidation.
     let m = lmsgs(&b);
-    assert!(m.iter().any(|m| m.contains("taken again while its pin is still held") || m.contains("outlives") || m.contains("no pin on every path")), "{m:?}");
+    assert!(m.iter().any(|m| m.contains("outlives") || m.contains("no pin on every path") || m.contains("still holds its pin")), "{m:?}");
 }
 
 
@@ -1020,4 +1024,49 @@ fn a_closure_that_captured_a_scoped_ref_does_not_leave_the_body() {
     let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(6))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
     has(&lmsgs(&captured(Some(call))), "passed to a call");
     has(&lmsgs(&captured(None)), "returned");
+}
+
+// --- #414 review: pending overwrite, nested/field closure captures ---
+
+fn clone_into_4() -> (RegionId, StmtKind) {
+    (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) }))
+}
+
+#[test]
+fn a_second_clone_into_a_slot_before_its_registration_loses_the_first_lease() {
+    // Clone, Clone, RegisterDrop: one pending entry would hide that the first handle was overwritten without Release.
+    has(&lmsgs(&clone_registered(vec![clone_into_4(), reg(ArenaRef::Current)])), "overwritten before its release registration");
+    // The same after the registration: the registered lease is dropped unreleased.
+    has(&lmsgs(&clone_registered(vec![reg(ArenaRef::Current), clone_into_4()])), "overwritten by a Clone");
+}
+
+fn closure_head() -> Vec<(RegionId, StmtKind)> {
+    vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaRef::Current)),
+        create_into(1, 2),
+        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], by_ref: false, owned_refs: vec![false], arena: ArenaRef::Current })),
+        (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+    ]
+}
+
+#[test]
+fn a_closure_capturing_a_capturing_closure_does_not_leave_the_body() {
+    // `_6` captured the scoped `Ref`; `_0` (an int-typed closure value, so only its captures speak) captured `_6`, and is passed on.
+    let mut head = closure_head();
+    head.push((R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "g".into(), captures: vec![Operand::Copy(p(6))], by_ref: false, owned_refs: vec![false], arena: ArenaRef::Current })));
+    let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+    let call = TermKind::Call { callee: "h".into(), args: vec![Operand::Copy(p(0))], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
+}
+
+#[test]
+fn a_closure_stored_in_a_field_makes_its_holder_carry_the_captures() {
+    let mut head = closure_head();
+    head.push((R1, StmtKind::Assign(p(5), Rvalue::Use(Operand::Const(Const::Int(0))))));
+    head.push((R1, StmtKind::Assign(Place { local: Local(5), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(p(6))))));
+    let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(5))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
 }

@@ -147,6 +147,8 @@ struct S {
     pending: BTreeSet<(Local, Own)>,
     /// Objects allocated here whose fields may still be uninitialised, and the `Ref` fields written since.
     fresh: BTreeSet<Local>,
+    /// Buffer storage already written into a field: a second field (or a copy from a field) would alias it.
+    published: BTreeSet<BufKey>,
     inited: BTreeSet<(Local, u32)>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
@@ -235,6 +237,7 @@ fn join(a: &S, b: &S) -> S {
         registered,
         pending: a.pending.union(&b.pending).copied().collect(),
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
+        published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
@@ -297,6 +300,8 @@ struct Gen {
     fresh: bool,
     /// The buffer is a copy of one that was relocated.
     dead: bool,
+    /// Storage this definition has just written into a field.
+    publish: Option<BufKey>,
 }
 
 impl Gen {
@@ -636,6 +641,12 @@ impl Ctx<'_> {
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         t.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
+        // A callee may initialise the fields of, or publish, an object it is handed: it is no longer provably fresh.
+        let mut aliased: Vec<Local> = Vec::new();
+        t.kind.walk(&mut |u| Self::note_alias(st, u, &mut aliased));
+        for l in aliased {
+            st.fresh.remove(&l);
+        }
         let args: &[Operand] = match &t.kind {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
@@ -662,6 +673,9 @@ impl Ctx<'_> {
             _ => &[],
         };
         for d in &defs {
+            if st.pending.iter().any(|(l, _)| l == d) {
+                rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
+            }
             if st.registered.contains_key(d) {
                 rep(None, format!("T1: registered Ref slot _{} is overwritten by a call result without releasing its lease", d.0));
             }
@@ -765,6 +779,24 @@ impl Ctx<'_> {
         }
     }
 
+    /// A buffer local written into a field. `field_store` proves the arena only, not that the storage has one name, so
+    /// the storage must be a fresh allocation, not yet published, and the local then names the field (a later grow of
+    /// that field relocates it). A copy of a field, or a second publication, would alias one storage under two fields.
+    /// No alias analysis: anything not provably unique is rejected. `bufEmpty` has no storage.
+    #[allow(clippy::too_many_arguments)]
+    fn publish(&self, st: &S, src: &Place, dst: &Place, owner: Option<Own>, rep: &mut Report, si: usize, gens: &mut Vec<Gen>) {
+        if owner == Some(Own::Empty) {
+            return;
+        }
+        let key = src.is_bare().then(|| st.buf_id.get(&src.local).copied()).flatten();
+        match (key, Self::field_key(dst)) {
+            (Some(k @ BufKey::Site(_)), Some(f)) if !st.published.contains(&k) => {
+                gens.push(Gen { local: src.local, buf: Some(f), publish: Some(k), ..Gen::default() });
+            }
+            _ => rep(Some(si), format!("T1: the buffer stored into `{dst:?}` is not proven to be a new allocation that no other field holds")),
+        }
+    }
+
     /// `dst = src` for a plain use (assignment, move, borrow): the facts follow the value.
     #[allow(clippy::too_many_arguments)]
     fn copy(&self, st: &S, dst: &Place, src: &Operand, site: u32, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, revive: &mut Vec<BufKey>) {
@@ -778,12 +810,19 @@ impl Ctx<'_> {
             if !dst.is_bare() {
                 self.field_store(st, dst, owner, rep, si);
                 revive.extend(Self::field_key(dst));
+                self.publish(st, sp, dst, owner, rep, si, gens);
             } else {
                 let mut g = Gen::new(dst.local);
                 g.own = owner;
                 // The same storage keeps one identity however often it is loaded; a copy of a consumed buffer is consumed.
                 g.buf = if sp.is_bare() { st.buf_id.get(&sp.local).copied() } else { Self::field_key(sp) }.or(Some(BufKey::Site(site)));
                 g.dead = self.is_dead(st, sp);
+                gens.push(g);
+            }
+        } else if !dst.is_bare() {
+            if let Some(c) = src_place.filter(|p| p.is_bare()).and_then(|p| st.caps.get(&p.local)) {
+                let mut g = Gen::new(dst.local);
+                g.caps = Some(c.clone());
                 gens.push(g);
             }
         } else if dst.is_bare() {
@@ -800,6 +839,15 @@ impl Ctx<'_> {
         }
     }
 
+    /// A use of a bare fresh object's handle: the object may now be reached some other way.
+    fn note_alias(st: &S, u: Use<'_>, out: &mut Vec<Local>) {
+        let place = match u {
+            Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => Some(p),
+            _ => None,
+        };
+        out.extend(place.filter(|p| p.is_bare() && st.fresh.contains(&p.local)).map(|p| p.local));
+    }
+
     fn stmt(&self, st: &mut S, s: &Statement, site: u32, si: usize, rep: &mut Report) {
         let region = s.region;
         match &s.kind {
@@ -811,13 +859,12 @@ impl Ctx<'_> {
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
         let mut aliased: Vec<Local> = Vec::new();
-        s.kind.walk(&mut |u| {
-            let place = match u {
-                Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => Some(p),
-                _ => None,
-            };
-            aliased.extend(place.filter(|p| p.is_bare() && st.fresh.contains(&p.local)).map(|p| p.local));
-        });
+        s.kind.walk(&mut |u| Self::note_alias(st, u, &mut aliased));
+        for d in &defs {
+            if st.pending.iter().any(|(l, _)| l == d) {
+                rep(Some(si), format!("T1: the clone in _{} is overwritten before its release registration, so its lease is lost", d.0));
+            }
+        }
         let mut gens: Vec<Gen> = Vec::new();
         let mut dead: Vec<Place> = Vec::new();
         let mut revive: Vec<BufKey> = Vec::new();
@@ -874,11 +921,16 @@ impl Ctx<'_> {
                         // A captured `Ref` keeps its targets inside the closure value, owned or by reference.
                         caps.extend(self.op_targets(st, c));
                     }
+                    // A captured closure carries what it captured (nested closures).
+                    if let Some(inner) = c.place().filter(|p| p.is_bare()).and_then(|p| st.caps.get(&p.local)) {
+                        caps.extend(inner.iter().copied());
+                    }
                     if *owned {
                         self.conf(st, owner, &self.op_targets(st, c), "closure capture", true, rep, Some(si));
                     }
                 }
-                if dst.is_bare() && !caps.is_empty() {
+                if !caps.is_empty() {
+                    // Into a field the object holds it: the base local carries the captures (it is passed or returned whole).
                     let mut g = Gen::new(dst.local);
                     g.caps = Some(caps);
                     gens.push(g);
@@ -970,17 +1022,19 @@ impl Ctx<'_> {
                 st.carrier.insert(g.local, c);
             }
             if let Some(c) = g.caps {
-                st.caps.insert(g.local, c);
+                st.caps.entry(g.local).or_default().extend(c);
             }
             if let Some(b) = g.buf {
                 st.buf_id.insert(g.local, b);
                 if g.fresh {
                     st.dead.remove(&b);
+                    st.published.remove(&b);
                 }
             }
             if g.dead {
                 st.deadl.insert(g.local);
             }
+            st.published.extend(g.publish);
         }
         // A relocation consumes the storage and every local that names it; a store into a field then revives that field.
         // Locals marked here stay marked: reviving the field does not make an older name for the old storage live.
@@ -1067,6 +1121,9 @@ impl Ctx<'_> {
                     let from = self.carriers_of(st, p);
                     // A clone into a variable is held until its region ends: every arena whose (uncounted) kind the copy
                     // carries must outlive that region. A temporary is protected by the live-temporary check instead.
+                    if st.registered.contains_key(&dst.local) {
+                        rep(Some(si), format!("T1: registered Ref slot _{} is overwritten by a Clone without releasing its lease", dst.local.0));
+                    }
                     if let Some(d) = self.body.local(dst.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
                         if let Some(c) = from.iter().find(|c| !self.outlives_holder(**c, d.region)) {
                             rep(Some(si), format!("T1: Clone into `_{}` is not proven to be a same-owner clone: it carries the kind of {c:?}, which can end before the variable", dst.local.0));
@@ -1075,7 +1132,15 @@ impl Ctx<'_> {
                         // the arena the slot is registered in. That owner must be in `Scope(parent)` of any scoped target, and
                         // the registration (a `RegisterDrop` in exactly that arena) must follow before the region ends.
                         let owner = self.eff(region);
-                        self.conf(st, Some(owner), &self.op_targets(st, src), "Clone", true, rep, Some(si));
+                        // `clone_same_owner` keeps the source's `RefKind` and does not reclassify it for this owner, so the
+                        // Weak/Arena exemptions are not proven: check as if the clone were counted.
+                        self.conf(st, Some(owner), &self.op_targets(st, src), "Clone", false, rep, Some(si));
+                        // The owner arena releases the slot, so it must not die before the variable's region does. A `Val` is
+                        // initialised once, where it is bound (its declared region is the enclosing one), so only a `Var`,
+                        // which another region may assign, can outlive the arena it was cloned in.
+                        if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
+                            rep(Some(si), format!("T1: Clone into `_{}` is made in {owner:?}, which can end before the variable's region", dst.local.0));
+                        }
                         pend.push((dst.local, owner));
                     }
                     gens.push(Gen { local: dst.local, tg: Some(self.op_targets(st, src)), carrier: Some(from), ..Gen::default() });
@@ -1230,5 +1295,25 @@ mod tests {
         a.obs.insert(o, Obs { born: BTreeSet::new(), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
         let merged = join(&a, &s());
         assert_eq!(merged.obs[&o].st, BTreeSet::from([ObsSt::Pinned, ObsSt::Unborn]));
+    }
+
+    #[test]
+    fn a_join_keeps_registration_and_pending_facts_of_either_path() {
+        // May-facts: a slot registered (or awaiting registration) on one path only must still be treated as such.
+        let (l, r) = (Local(4), RegionId(1));
+        let mut a = s();
+        a.registered.insert(l, r);
+        a.pending.insert((l, Own::Lex(r)));
+        for merged in [join(&a, &s()), join(&s(), &a)] {
+            assert_eq!(merged.registered.get(&l), Some(&r));
+            assert!(merged.pending.contains(&(l, Own::Lex(r))));
+        }
+    }
+
+    #[test]
+    fn a_join_publishes_a_buffer_when_either_path_did() {
+        let mut a = s();
+        a.published.insert(BufKey::Site(1));
+        assert!(join(&a, &s()).published.contains(&BufKey::Site(1)));
     }
 }
