@@ -1223,3 +1223,20 @@ fn an_age_proof_does_not_survive_the_arena_instance_it_was_made_for() {
     // After the target is made again the exemption is withdrawn.
     has(&lmsgs(&steps(true)), "Conf: Create");
 }
+
+#[test]
+fn a_closure_stored_into_a_holder_is_carried_by_an_alias_made_before_the_store() {
+    // `_10 = _5` (alias), then `_5.0 = closure`, then `g(_10)`: the captures were recorded on `_5` only unless every
+    // possible holder of the object is given them.
+    let holder = Place { local: Local(5), proj: vec![Proj::Field(0)] };
+    let e = env();
+    let mut head = closure_head();
+    head.push((R1, StmtKind::Assign(p(5), Rvalue::Use(Operand::Const(Const::Int(0))))));
+    head.push((R1, StmtKind::Assign(p(10), Rvalue::Use(Operand::Copy(p(5))))));
+    head.push((R1, StmtKind::Assign(holder, Rvalue::Use(Operand::Copy(p(6))))));
+    let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+    let mut b = lbody(&e, vec![head, tail], vec![call_of(Operand::Copy(p(10))), TermKind::Return]);
+    assert_eq!(b.locals.len(), 10);
+    b.locals.push(local(e.unit, LocalKind::Temp));
+    has(&messages(&e, &b), "passed to a call");
+}

@@ -241,6 +241,9 @@ mod tests {
         }
         assert!(!allocs.is_empty(), "`%buf.new` is not derived from an arena allocation:\n{body}");
         assert!(allocs.iter().all(|a| a.contains("@bork_arena_alloc(ptr %home.arena,")), "the new buffer storage is not allocated in the home arena: {allocs:?}");
+        // ... and that buffer is what the bitwise copy writes into: the destination operand of the `llvm.memcpy`.
+        let memcpy = body.lines().find(|l| l.contains("call void @llvm.memcpy")).expect("the bitwise copy");
+        assert!(memcpy.contains("(ptr align 8 %buf.new,") || memcpy.contains("(ptr align 4 %buf.new,"), "the copy does not write into `%buf.new`: {memcpy}");
     }
 
     /// `SegGrow` adds a segment and copies no slot, so no handle is relocated.

@@ -780,6 +780,18 @@ impl Ctx<'_> {
         }
     }
 
+    /// The locals that may name the object `l` names: no alias analysis, so every local of the same type. A closure stored
+    /// into a field is held by all of them (an alias made before the store included).
+    fn holders_of(&self, l: Local) -> Vec<Local> {
+        let Some(ty) = self.body.local(l).map(|d| d.ty) else { return vec![l] };
+        let same = |d: &LocalDecl| d.ty == ty && !matches!(d.kind, LocalKind::Hidden(_));
+        let mut out: Vec<Local> = self.body.locals.iter().enumerate().filter(|(_, d)| same(d)).map(|(i, _)| Local(i as u32)).collect();
+        if !out.contains(&l) {
+            out.push(l);
+        }
+        out
+    }
+
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
         st.f.remove(&l);
@@ -790,6 +802,15 @@ impl Ctx<'_> {
         st.may_buf.retain(|(x, _)| *x != l);
         st.flag.remove(&l);
         st.deadl.remove(&l);
+        // A consumed `l.f` may still be reachable through another name of the object, and `l` is about to name another
+        // object, so a later store through `l` must not revive it: the mark moves to a base no local can ever be.
+        let moved: Vec<BufKey> = st.dead.iter().filter(|k| matches!(k, BufKey::Field(b, _) if *b == l)).copied().collect();
+        for k in moved {
+            st.dead.remove(&k);
+            if let BufKey::Field(_, i) = k {
+                st.dead.insert(BufKey::Field(Local(u32::MAX), i));
+            }
+        }
         // Marks on `l.f` stay: another local may name the same object, so the old storage can still be reachable.
         // Nothing here revives it; only a store into a field does.
     }
@@ -873,9 +894,7 @@ impl Ctx<'_> {
             }
         } else if !dst.is_bare() {
             if let Some(c) = src_place.filter(|p| p.is_bare()).and_then(|p| st.caps.get(&p.local)) {
-                let mut g = Gen::new(dst.local);
-                g.caps = Some(c.clone());
-                gens.push(g);
+                gens.extend(self.holders_of(dst.local).into_iter().map(|l| Gen { caps: Some(c.clone()), ..Gen::new(l) }));
             }
         } else if dst.is_bare() {
             let mut g = Gen::new(dst.local);
@@ -986,9 +1005,13 @@ impl Ctx<'_> {
                 }
                 if !caps.is_empty() {
                     // Into a field the object holds it: the base local carries the captures (it is passed or returned whole).
-                    let mut g = Gen::new(dst.local);
-                    g.caps = Some(caps);
-                    gens.push(g);
+                    if dst.is_bare() {
+                        let mut g = Gen::new(dst.local);
+                        g.caps = Some(caps);
+                        gens.push(g);
+                    } else {
+                        gens.extend(self.holders_of(dst.local).into_iter().map(|l| Gen { caps: Some(caps.clone()), ..Gen::new(l) }));
+                    }
                 }
             }
             StmtKind::Ref(op) => self.ref_op(st, op, region, rep, si, &mut gens, &mut pend, &mut wrote),

@@ -650,23 +650,26 @@ fn a_value_holding_a_raw_buf_is_not_copied_across_arenas() {
 fn conf_follows_a_lease_made_through_an_object_arena() {
     use bork::mir::body::{ArenaRef, RefOp, StmtKind};
     // The corpus makes `ref_create source=current target=object_arena(_n)` into a scoped arena; from `root` it must fail.
-    let bodies = scoped_bodies();
-    let mut hit = 0;
-    for (body, tcx) in bodies {
+    // A body whose `Create` targets an unscoped object arena says nothing: every body is tried, and the rule must fire in at
+    // least one (one with a `Create` into a scoped arena), not in the first body that has any `Create`.
+    let (mut mutated, mut fired) = (0, 0);
+    for (body, tcx) in scoped_bodies() {
         let mut b = body.clone();
+        let mut hit = false;
         for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
             if let StmtKind::Ref(RefOp::Create { source, target: ArenaRef::ObjectArena(_), .. }) = &mut s.kind {
                 *source = ArenaRef::Root;
-                hit += 1;
+                hit = true;
             }
         }
-        if hit > 0 {
+        if hit {
+            mutated += 1;
             let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
-            assert!(m.iter().any(|m| m.starts_with("Conf: Create")), "{m:?}");
-            return;
+            fired += m.iter().any(|m| m.starts_with("Conf: Create")) as usize;
         }
     }
-    panic!("no `ref_create ... object_arena` into a scoped arena in the corpus");
+    assert!(mutated > 0, "no `ref_create ... object_arena` in a scoped-arena body of the corpus");
+    assert!(fired > 0, "the rule never fired in {mutated} mutated bodies");
 }
 
 /// In `S.grow`: the local that holds `this.buf` before the grow, and the grow's position.
@@ -1159,4 +1162,60 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
         }
     }
     assert!(rejected > 0, "the lease rule never fired ({blocked_by_structure} candidates stopped by the structural pass)");
+}
+
+/// Verifier messages of `fn_name` for a whole source (`S` has the two-`Buf`-field shape of `publish_msgs`).
+fn source_msgs(src: &str, fn_name: &str) -> Vec<String> {
+    let mut result = bork::frontend::check_allowing_unsafe(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let bodies = build_program(&mono, &result.tcx).expect("builds");
+    let b = bodies.iter().find(|b| b.name == fn_name).unwrap_or_else(|| panic!("no {fn_name}"));
+    verify(b, &result.tcx).into_iter().map(|e| e.message).collect()
+}
+
+#[test]
+fn rebinding_a_base_local_does_not_revive_a_consumed_field_still_named_by_an_alias() {
+    use bork::mir::body::{IntrinsicOp::*, Operand, Place, Proj, Rvalue, StmtKind};
+    // alias = this; old = this.buf; grown = grow(old) (not stored back); this = y; this.buf = bufEmpty(); read alias.buf.
+    // `alias` still names the old object, whose field still holds the relocated storage.
+    let m = buf_mutated("S.grow", |b, y| {
+        let (bi, si) = find_intrinsic(b, BufGrow);
+        let (grown, bare) = (buf_local(b), buf_local(b));
+        let (empty, extra) = (buf_local(b), buf_local(b));
+        let this = bork::mir::body::Local(1);
+        let decl = b.locals[this.0 as usize].clone();
+        b.locals.push(decl);
+        let alias = bork::mir::body::Local(b.locals.len() as u32 - 1);
+        let _ = bare;
+        // The grown buffer is not stored back: drop the builder's `this.buf = grown`, so nothing revives the field.
+        let _ = grown;
+        b.blocks[bi].stmts.retain(|s| !matches!(&s.kind, StmtKind::Assign(d, _) | StmtKind::Move { dst: d, .. } if !d.is_bare() && d.local == this));
+        let field = |l| Place { local: l, proj: vec![Proj::Field(0)] };
+        let after = vec![
+            StmtKind::Assign(Place::local(alias), Rvalue::Use(Operand::Copy(Place::local(this)))),
+            StmtKind::Assign(Place::local(this), Rvalue::Use(Operand::Copy(Place::local(y)))),
+            StmtKind::Intrinsic { dst: Some(Place::local(empty)), op: BufEmpty, args: vec![], arena: None },
+            StmtKind::Assign(field(this), Rvalue::Use(Operand::Copy(Place::local(empty)))),
+            StmtKind::Assign(Place::local(extra), Rvalue::Use(Operand::Copy(field(alias)))),
+            StmtKind::Intrinsic { dst: None, op: BufCap, args: vec![Operand::Reborrow(Place::local(extra))], arena: None },
+        ];
+        let template = b.blocks[bi].stmts[si].clone();
+        for (k, kind) in after.into_iter().enumerate() {
+            let mut s = template.clone();
+            s.kind = kind;
+            b.blocks[bi].stmts.insert(si + 1 + k, s);
+        }
+    });
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+}
+
+#[test]
+fn two_distinct_objects_of_one_arena_do_not_share_a_buffer_across_field_indices() {
+    // `x` and `y` are both allocated in main's arena (`field_store` accepts the owner), and `b` is `y.b` (field 1) stored into
+    // `x.a` (field 0): one storage under two fields, different indices.
+    let src = "class S {\n    a: Buf<i32>\n    b: Buf<i32>\n}\nfun main(): i32 {\n    unsafe {\n        val x = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val y = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val b = y.b\n        x.a = move b\n        return 0\n    }\n}\n";
+    let m = source_msgs(src, "main");
+    assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
 }
