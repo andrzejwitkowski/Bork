@@ -367,3 +367,60 @@ fn analyses_still_report_arena_ref_errors_next_to_an_adaptive_ref() {
     let messages: Vec<_> = crate::frontend::check(&with_adaptive).diagnostics.into_iter().map(|d| d.message).collect();
     assert_eq!(messages, baseline, "an unrelated adaptive function must not hide or add diagnostics");
 }
+
+#[test]
+fn a_shadowed_none_or_some_is_read_as_a_value_in_a_reference_slot() {
+    for kind in ["ArenaRef", "Ref"] {
+        let source = format!(
+            "class Node {{\n    id: i32\n}}\nclass H {{\n    r: {kind}<Node>\n}}\nfun pick(): i32 {{\n    val n = Node(1)\n    val None: {kind}<Node> = n\n    val h = H(None)\n    return 0\n}}\nfun main() {{}}\n"
+        );
+        let (hir, _) = checked_of(&source);
+        let pick = hir.functions.iter().find(|f| f.name == "pick").unwrap();
+        let HirStmt::VarDecl { value, .. } = &pick.body.stmts[2] else { panic!("expected val h") };
+        let HirExprKind::ObjectConstruct { fields, .. } = &value.kind else { panic!("expected construct") };
+        assert!(matches!(fields[0].kind, HirExprKind::Ident { .. }), "{kind}: the local `None` must be read, got {:?}", fields[0].kind);
+    }
+    // The shadow is converted like any other operand: an `ArenaRef` local named `None` into a `Ref` field.
+    let (hir, _) = checked_of(
+        "class Node {\n    id: i32\n}\nclass H {\n    r: Ref<Node>\n}\nfun pick(): i32 {\n    val n = Node(1)\n    val None: ArenaRef<Node> = n\n    val h = H(None)\n    return 0\n}\nfun main() {}\n",
+    );
+    let pick = hir.functions.iter().find(|f| f.name == "pick").unwrap();
+    let HirStmt::VarDecl { value, .. } = &pick.body.stmts[2] else { panic!("expected val h") };
+    let HirExprKind::ObjectConstruct { fields, .. } = &value.kind else { panic!("expected construct") };
+    assert!(matches!(fields[0].kind, HirExprKind::ArenaToRef(_)), "{:?}", fields[0].kind);
+}
+
+#[test]
+fn equality_between_the_kinds_is_rejected_through_branching_operands_too() {
+    // The peer's type is an inference hint for `None` / `Some` only; no branch of an `if` / `if val` / `when` operand
+    // becomes a conversion destination, in either direction, for `==` and `!=`, nested or not. `X` is the operand's
+    // value: the other kind than the peer.
+    let operands = [
+        "if (c) { X } else { X }",
+        "if (c) { if (c) { X } else { X } } else { X }",
+        "if val n = X { X } else { X }",
+        "when c {\n        true => { X }\n        false => { X }\n    }",
+    ];
+    for op in ["==", "!="] {
+        for template in operands {
+            // `ArenaRef` peer, `Ref` operand, and the reverse.
+            for (peer, value) in [("a", "r"), ("r", "a")] {
+                let operand = template.replace('X', value);
+                for source in [
+                    format!("{NODE}fun f(c: bool, a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    return {peer} {op} {operand}\n}}\nfun main() {{}}\n"),
+                    format!("{NODE}fun f(c: bool, a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    return {operand} {op} {peer}\n}}\nfun main() {{}}\n"),
+                ] {
+                    let d = diags_of(&source);
+                    assert!(has(&d, "equality operands must have the same type"), "{peer} {op} {operand}: {d:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn equality_of_one_kind_and_none_still_checks() {
+    hir_of(&format!(
+        "{NODE}fun f(c: bool, a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    val x = r == None\n    val y = None != r\n    val z = a == None\n    return if (c) {{ r == r }} else {{ a == a }}\n}}\nfun main() {{}}\n"
+    ));
+}

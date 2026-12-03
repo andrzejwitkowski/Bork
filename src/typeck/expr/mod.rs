@@ -398,13 +398,18 @@ fn check_managed_ref(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
+    // A local or constant named `None` / `Some` wins over the literal (same rule as in `dispatch`), so it is read as a
+    // value here and converted like any other reference operand.
+    let shadowed = |env: &Env<'_>, name: &str| env.binding(name).is_some() || env.constants.contains_key(name) || env.fun_sig(name).is_some();
     if let Expr::None { span, .. } = expr {
-        return env.expr_at(HirExprKind::None, expected, *span);
+        if !shadowed(env, "None") {
+            return env.expr_at(HirExprKind::None, expected, *span);
+        }
     }
 
     let expected_inner = env.tcx.managed_ref_inner(expected);
     let source = match expr {
-        Expr::Some { expr, .. } => dispatch(expr, expected_inner, return_ty, env),
+        Expr::Some { expr, .. } if !shadowed(env, "Some") => dispatch(expr, expected_inner, return_ty, env),
         other => synthesize(other, return_ty, env),
     };
     if source.ty == expected {

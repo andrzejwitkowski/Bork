@@ -1,5 +1,5 @@
 use crate::ast::{BinOp, Expr, UnaryOp};
-use crate::hir::{HirExpr, HirExprKind};
+use crate::hir::HirExprKind;
 use crate::span::Span;
 use crate::ty::{Predicate, TraitRef, TyId};
 
@@ -120,7 +120,7 @@ fn check_operands(
     if guide_from_rhs {
         let rhs = synthesize(rhs, return_ty, env);
         let peer = (!env.tcx.is_unknown(rhs.ty)).then_some(rhs.ty);
-        let lhs = unconverted(dispatch(lhs, peer, return_ty, env), op);
+        let lhs = peer_hint(op, lhs, peer, return_ty, env);
         (lhs, rhs)
     } else {
         let lhs = dispatch(lhs, outer_numeric, return_ty, env);
@@ -129,21 +129,22 @@ fn check_operands(
             || (matches!(op, BinOp::Eq | BinOp::Ne) && env.tcx.is_text(lhs.ty));
         let peer = (!env.tcx.is_unknown(lhs.ty) && !hintless).then_some(lhs.ty);
         let rhs_expected = outer_numeric.or(peer);
-        let rhs = dispatch(rhs, rhs_expected, return_ty, env);
-        (lhs, unconverted(rhs, op))
+        let rhs = if outer_numeric.is_some() { dispatch(rhs, rhs_expected, return_ty, env) } else { peer_hint(op, rhs, peer, return_ty, env) };
+        (lhs, rhs)
     }
 }
 
-/// An operand is only a *hint* for its peer, never a slot that requires a conversion: `==` between an `ArenaRef<T>` and a
-/// `Ref<T>` must name the conversion, so the one the peer hint produced is undone (RFC 0008 section 3.3).
-fn unconverted(operand: Checked, op: &BinOp) -> Checked {
-    if !matches!(op, BinOp::Eq | BinOp::Ne) {
-        return operand;
+/// Checks an operand against its peer's type. For `==` / `!=` over a reference the peer type is an inference hint for the
+/// literals `None` / `Some(..)` only: any other operand is checked on its own, so no expression below it (an `if`, `if val`
+/// or `when` branch included) is ever a destination that inserts an `ArenaRef<T>` <-> `Ref<T>` conversion. Comparing the
+/// two kinds must name the conversion (RFC 0008 section 3.3).
+fn peer_hint(op: &BinOp, operand: &Expr, peer: Option<TyId>, return_ty: TyId, env: &mut Env<'_>) -> Checked {
+    let reference_peer = peer.is_some_and(|ty| env.tcx.is_managed_ref(ty));
+    let literal = matches!(operand, Expr::None { .. } | Expr::Some { .. });
+    if matches!(op, BinOp::Eq | BinOp::Ne) && reference_peer && !literal {
+        return synthesize(operand, return_ty, env);
     }
-    match operand.hir.kind {
-        HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) => Checked { ty: inner.ty, hir: *inner },
-        kind => Checked { hir: HirExpr { kind, ..operand.hir }, ty: operand.ty },
-    }
+    dispatch(operand, peer, return_ty, env)
 }
 
 /// The type of `lhs op rhs`, reporting operands the operator does not accept.
