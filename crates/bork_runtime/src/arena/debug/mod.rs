@@ -2,6 +2,7 @@
 mod abi;
 mod registry;
 mod slots;
+pub(crate) mod ledger;
 pub(crate) mod diag;
 #[cfg(test)]
 mod diag_tests;

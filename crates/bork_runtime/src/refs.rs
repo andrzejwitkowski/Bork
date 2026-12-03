@@ -42,6 +42,9 @@ impl RefObservation {
     }
 }
 
+#[cfg(feature = "debug-runtime")]
+use super::arena::debug::ledger::Kind;
+
 fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void) -> RefHandle {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check_handle(target as usize, object as usize);
@@ -51,8 +54,10 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void) -> 
     let kind = classify_internal(source, target);
     match kind {
         RefKind::Strong => {
-            attribute_lease(source, target, LeaseOrigin::Strong);
-            retain_strong_internal(target)
+            let _class = attribute_lease(source, target, LeaseOrigin::Strong);
+            retain_strong_internal(target);
+            #[cfg(feature = "debug-runtime")]
+            super::arena::debug::ledger::acquire(Kind::Handle, Some(source.addr()), target.addr(), Some(_class));
         }
         RefKind::Weak => retain_weak_target_internal(target),
         RefKind::Arena | RefKind::Borrow => {}
@@ -94,7 +99,11 @@ pub unsafe extern "C" fn bork_ref_create_out(
 
 fn drop_ref_value(reference: RefHandle) {
     match reference.kind {
-        RefKind::Strong => release_strong_internal(reference.control),
+        RefKind::Strong => {
+            #[cfg(feature = "debug-runtime")]
+            super::arena::debug::ledger::release(&[Kind::Handle], None, reference.control.addr());
+            release_strong_internal(reference.control)
+        }
         RefKind::Weak => release_weak_internal(reference.control),
         RefKind::None | RefKind::Arena | RefKind::Borrow => {}
     }
@@ -114,7 +123,12 @@ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
 
 fn clone_same_owner(reference: RefHandle) -> RefHandle {
     match reference.kind {
-        RefKind::Strong => retain_strong_internal(reference.control),
+        RefKind::Strong => {
+            retain_strong_internal(reference.control);
+            // A clone has the same owner as its source, but the handle does not carry it.
+            #[cfg(feature = "debug-runtime")]
+            super::arena::debug::ledger::acquire(Kind::Handle, None, reference.control.addr(), None);
+        }
         // Expired weak handles remain clonable because the source Weak keeps metadata alive.
         RefKind::Weak => retain_weak_internal(reference.control),
         RefKind::None | RefKind::Arena | RefKind::Borrow => {}
@@ -180,12 +194,16 @@ fn rehome(new_source: *mut c_void, reference: RefHandle) -> RefHandle {
         if !weak_upgrade_internal(reference.control) {
             return RefHandle::none();
         }
+        #[cfg(feature = "debug-runtime")]
+        super::arena::debug::ledger::acquire(Kind::TempPin, None, reference.control.addr(), None);
         true
     } else {
         false
     };
     let rebased = create_ref(new_source, reference.control, reference.object);
     if pinned {
+        #[cfg(feature = "debug-runtime")]
+        super::arena::debug::ledger::release(&[Kind::TempPin], None, reference.control.addr());
         release_strong_internal(reference.control);
     }
     rebased
@@ -299,6 +317,8 @@ fn observe(reference: RefHandle) -> RefObservation {
             }
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::diag::check_handle(reference.control as usize, reference.object as usize);
+            #[cfg(feature = "debug-runtime")]
+            super::arena::debug::ledger::acquire(Kind::ObservationPin, None, reference.control.addr(), None);
             RefObservation {
                 object: reference.object,
                 guard: reference.control,
@@ -309,6 +329,8 @@ fn observe(reference: RefHandle) -> RefObservation {
             super::arena::debug::diag::check_handle(reference.control as usize, reference.object as usize);
             // Pin independently from the storage slot: the block may overwrite that slot.
             retain_strong_internal(reference.control);
+            #[cfg(feature = "debug-runtime")]
+            super::arena::debug::ledger::acquire(Kind::ObservationPin, None, reference.control.addr(), None);
             RefObservation {
                 object: reference.object,
                 guard: reference.control,
@@ -334,7 +356,8 @@ fn observe(reference: RefHandle) -> RefObservation {
 pub unsafe extern "C" fn bork_ref_observe(reference: RefHandle) -> RefObservation {
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    observe(reference)
+    let observation = observe(reference);
+    observation
 }
 
 #[no_mangle]
@@ -351,11 +374,14 @@ pub unsafe extern "C" fn bork_ref_observe_out(
     assert!(!output.is_null(), "Observation output must not be null");
     assert!(!reference.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides readable input and writable output slots.
-    unsafe { ptr::write(output, observe(*reference)) };
+    let observation = unsafe { observe(*reference) };
+    unsafe { ptr::write(output, observation) };
 }
 
 fn release_observation(observation: RefObservation) {
     if !observation.guard.is_null() {
+        #[cfg(feature = "debug-runtime")]
+        super::arena::debug::ledger::release(&[Kind::ObservationPin], None, observation.guard.addr());
         release_strong_internal(observation.guard);
     }
 }

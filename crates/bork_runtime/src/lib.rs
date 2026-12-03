@@ -182,6 +182,8 @@ mod tests {
         unsafe { bork_arena_retain_weak(older) };
         assert!(unsafe { bork_arena_weak_upgrade(older) });
         assert_eq!(unsafe { bork_arena_strong_count(older) }, 2);
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean(); // the raw upgrade is ledgered: cardinality 2 == strong_count 2
         unsafe { bork_arena_release_strong(older) };
         assert_eq!(unsafe { bork_arena_state(older) }, ArenaState::Alive);
         unsafe { bork_arena_release_strong(older) };
@@ -191,6 +193,8 @@ mod tests {
             bork_arena_release_weak(older);
             bork_arena_release_strong(newer);
         }
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean(); // a failed upgrade records nothing; every release matched
     }
 
     #[test]
@@ -256,6 +260,8 @@ mod tests {
         unsafe { bork_ref_release_observation(observation) };
         assert_eq!(unsafe { bork_arena_state(target) }, ArenaState::Dead);
         unsafe { bork_arena_release_weak(target) };
+        #[cfg(feature = "debug-runtime")]
+        assert_ledger_clean();
     }
 
     #[test]
@@ -472,7 +478,19 @@ mod tests {
 
     /// `backward_seen` is thread-local and monotonic, so each gate test gets a fresh runtime thread.
     fn fresh_runtime(test: impl FnOnce() + Send + 'static) {
-        std::thread::spawn(test).join().unwrap();
+        if let Err(panic) = std::thread::spawn(test).join() {
+            std::panic::resume_unwind(panic); // keep the message for `should_panic(expected)`
+        }
+    }
+
+    /// Stable-boundary check (RFC 0008 §11.1): ledger cardinality equals `strong_count` for every arena and no
+    /// mismatch or unmatched release was counted. The teardown check cannot fail a test (no panic from a TLS
+    /// destructor), so tests call this explicitly.
+    #[cfg(feature = "debug-runtime")]
+    fn assert_ledger_clean() {
+        crate::arena::verify_live_leases();
+        let c = crate::arena::debug::ledger::counters();
+        assert_eq!((c.ledger_mismatch, c.unmatched_release, c.live_mismatch, c.invariant_aborts), (0, 0, 0, 0), "{c:?}");
     }
 
     // The extern "C" wrappers abort on panic, so the assertion tests call `attribute_lease` directly.
@@ -498,6 +516,209 @@ mod tests {
     fn dynamic_owner_self_lease_asserts() {
         let child = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
         attribute_lease(child, child, StrongRoot);
+    }
+
+    #[cfg(feature = "debug-runtime")]
+    mod ledger {
+        use super::*;
+        use crate::arena::debug::ledger::{check_enum, counters, forge, forget, outstanding, transfer, Kind};
+        use crate::arena::{retain_strong_internal, verify_live_leases};
+
+        fn dynamic() -> *mut c_void {
+            unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) }
+        }
+
+        fn alloc_object(arena: *mut c_void) -> *mut c_void {
+            unsafe { bork_arena_alloc(arena, 8, 8) }
+        }
+
+        use super::assert_ledger_clean as assert_clean;
+
+        #[test]
+        fn every_acquisition_path_is_ledgered_and_fully_released() {
+            fresh_runtime(|| {
+                let older = dynamic();
+                let target = dynamic();
+                let newer = dynamic();
+                let lexical = bork_arena_push();
+                let object = alloc_object(target);
+                assert_eq!(outstanding(), 3); // three initial counts
+                unsafe {
+                    bork_arena_register_strong_root(older, target); // initial count of `target` moves to `older`
+                    bork_arena_root_strong_if_dynamic(newer, target); // hidden backward
+                    bork_arena_root_strong_if_dynamic(lexical, target); // external
+                }
+                assert_clean();
+                let c = counters();
+                assert_eq!((c.ordered, c.hidden_backward, c.external), (1, 1, 1));
+                // Strong Ref from an older source, a clone and an observation.
+                let mut strong = unsafe { bork_ref_create(older, target, object) };
+                assert_eq!(strong.kind, RefKind::Strong);
+                let mut clone = unsafe { bork_ref_clone_same_owner(strong) };
+                let observation = unsafe { bork_ref_observe(strong) };
+                assert_clean();
+                assert_eq!(counters().pins, 1);
+                unsafe {
+                    bork_ref_release_observation(observation);
+                    bork_ref_drop(&mut clone);
+                    bork_ref_drop(&mut strong);
+                }
+                assert_clean();
+                unsafe {
+                    bork_arena_pop(lexical); // releases its hidden lease
+                    bork_arena_release_strong(newer);
+                    bork_arena_release_strong(older); // drops the StrongRoot lease on `target`
+                }
+                assert_clean();
+                assert_eq!(outstanding(), 0, "complete cleanup leaves no ledger entry");
+            });
+        }
+
+        #[test]
+        fn weak_upgrade_observation_and_rehome_pins_are_ledgered() {
+            fresh_runtime(|| {
+                let older = dynamic();
+                let target = dynamic();
+                let newer = dynamic();
+                let object = alloc_object(target);
+                let weak = unsafe { bork_ref_create(newer, target, object) };
+                assert_eq!(weak.kind, RefKind::Weak);
+                let observation = unsafe { bork_ref_observe(weak) }; // upgrade pin
+                let mut rehomed = unsafe { bork_ref_rehome(older, weak) }; // temp pin + Strong
+                assert_clean();
+                unsafe {
+                    bork_ref_release_observation(observation);
+                    bork_ref_drop(&mut rehomed);
+                    bork_ref_drop_value(weak);
+                    bork_arena_release_strong(target);
+                    bork_arena_release_strong(newer);
+                    bork_arena_release_strong(older);
+                }
+                assert_clean();
+                assert_eq!(outstanding(), 0);
+            });
+        }
+
+        #[test]
+        fn duplicate_edges_are_separate_leases() {
+            fresh_runtime(|| {
+                let (a, b) = (dynamic(), dynamic());
+                unsafe {
+                    bork_arena_root_strong_if_dynamic(a, b);
+                    bork_arena_root_strong_if_dynamic(a, b);
+                }
+                assert_clean();
+                assert_eq!(counters().ordered, 2);
+                check_enum(a.addr(), vec![b.addr(), b.addr()]);
+                unsafe {
+                    bork_arena_release_strong(a); // runs both drops
+                    bork_arena_release_strong(b);
+                }
+                assert_clean();
+                assert_eq!(outstanding(), 0);
+            });
+        }
+
+        #[test]
+        fn ownership_transfer_changes_the_enum_owner() {
+            fresh_runtime(|| {
+                let (a, b, c) = (dynamic(), dynamic(), dynamic());
+                unsafe { bork_arena_root_strong_if_dynamic(a, c) };
+                transfer(a.addr(), b.addr());
+                check_enum(b.addr(), vec![c.addr()]); // the lease now belongs to b
+                let moved_away = std::panic::catch_unwind(|| check_enum(a.addr(), vec![c.addr()]));
+                assert!(moved_away.is_err(), "Enum(a) still lists the lease the ledger moved to b");
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "TE+")]
+        fn enum_lists_a_lease_the_ledger_lacks() {
+            fresh_runtime(|| check_enum(dynamic().addr(), vec![dynamic().addr()]));
+        }
+
+        #[test]
+        #[should_panic(expected = "TE+")]
+        fn ledger_holds_a_lease_enum_lacks() {
+            fresh_runtime(|| {
+                let (a, b) = (dynamic(), dynamic());
+                forge(Kind::Root, Some(a.addr()), b.addr());
+                check_enum(a.addr(), vec![]);
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "ledger holds 2 leases, strong_count is 1")]
+        fn extra_ledger_entry_is_detected_by_cardinality() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                forge(Kind::Handle, None, a.addr());
+                verify_live_leases();
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "ledger holds 0 leases, strong_count is 1")]
+        fn missing_ledger_entry_is_detected_by_cardinality() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                forget(a.addr());
+                verify_live_leases();
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "ledger holds 1 leases, strong_count is 2")]
+        fn incorrect_rc_is_detected() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                retain_strong_internal(a); // a count without a lease
+                verify_live_leases();
+            });
+        }
+
+        #[test]
+        fn raw_release_does_not_consume_a_handle_or_root_lease() {
+            fresh_runtime(|| {
+                let (older, target) = (dynamic(), dynamic());
+                let object = alloc_object(target);
+                let handle = unsafe { bork_ref_create(older, target, object) };
+                unsafe { bork_arena_release_strong(target) }; // the creator's initial count
+                assert_clean();
+                // `target` now holds only the Handle lease: a second raw release is a protocol violation.
+                unsafe { bork_arena_retain_weak(target) };
+                assert_eq!(counters().unmatched_release, 0);
+                crate::arena::debug::ledger::release_raw(target.addr());
+                assert_eq!(counters().unmatched_release, 1);
+                let _ = handle;
+            });
+        }
+
+        #[test]
+        fn raw_upgrade_is_ledgered_and_released_by_the_raw_caller() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                unsafe { bork_arena_retain_weak(a) };
+                assert!(unsafe { bork_arena_weak_upgrade(a) });
+                assert_clean();
+                unsafe { bork_arena_release_strong(a) };
+                assert_clean();
+                unsafe { bork_arena_release_strong(a) };
+                unsafe { bork_arena_release_weak(a) };
+                assert_eq!(outstanding(), 0);
+                assert_eq!(counters().unmatched_release, 0);
+            });
+        }
+
+        #[test]
+        fn release_without_a_lease_is_counted() {
+            fresh_runtime(|| {
+                let a = dynamic();
+                forget(a.addr());
+                unsafe { bork_arena_release_strong(a) };
+                assert_eq!(counters().unmatched_release, 1);
+            });
+        }
     }
 
     #[test]
