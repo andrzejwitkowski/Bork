@@ -191,8 +191,57 @@ mod codegen {
         run_build_corpus(true);
     }
 
-    /// RFC 0008 audit A8 / D3: runs the build corpus on the debug runtime with `BORK_LEASE_AUDIT=1`.
-    /// Prints the totals and the programs with hidden backward leases (input for decision D3, not a failure).
+    const AUDIT_KEYS: [&str; 12] = [
+        "ordered_leases", "adaptive_backward_leases", "hidden_backward_leases", "external_leases", "observation_pins",
+        "self_lease_attempts", "scoped_escape_attempts", "ledger_mismatch", "unmatched_release", "live_mismatch",
+        "invariant_aborts", "outstanding",
+    ];
+
+    /// The one complete `BORK_LEASE_AUDIT` report of a run. A missing, partial or repeated report, or any
+    /// violation/mismatch line, is an error: an aborted program must not pass by omitting its report.
+    fn parse_audit_report(stderr: &str) -> Result<std::collections::BTreeMap<String, u64>, String> {
+        if let Some(line) = stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT violation") || l.starts_with("BORK_LEASE_AUDIT mismatch") || l.starts_with("BORK_LEASE_AUDIT unmatched")) {
+            return Err(format!("audit reported: {line}"));
+        }
+        let mut reports = stderr.lines().filter(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases="));
+        let line = reports.next().ok_or("no audit report (the program aborted or never reached teardown)")?;
+        if reports.next().is_some() {
+            return Err("more than one audit report".into());
+        }
+        let mut counters = std::collections::BTreeMap::new();
+        for kv in line.split_whitespace().skip(1) {
+            let (k, v) = kv.split_once('=').ok_or(format!("malformed field `{kv}`"))?;
+            counters.insert(k.to_string(), v.parse::<u64>().map_err(|e| format!("{k}: {e}"))?);
+        }
+        let keys: Vec<_> = counters.keys().map(String::as_str).collect();
+        let mut want = AUDIT_KEYS.to_vec();
+        want.sort_unstable();
+        if keys != want {
+            return Err(format!("incomplete report, fields {keys:?}"));
+        }
+        for key in ["self_lease_attempts", "scoped_escape_attempts", "ledger_mismatch", "unmatched_release", "live_mismatch", "invariant_aborts"] {
+            if counters[key] != 0 {
+                return Err(format!("{key}={}", counters[key]));
+            }
+        }
+        Ok(counters)
+    }
+
+    #[test]
+    fn audit_report_cannot_be_skipped_by_aborting() {
+        let full = "BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0\n";
+        assert!(parse_audit_report(full).is_ok());
+        assert!(parse_audit_report("").is_err(), "an aborted run with no report must fail");
+        assert!(parse_audit_report("thread panicked at I1\n").is_err());
+        assert!(parse_audit_report("BORK_LEASE_AUDIT violation I1\n").is_err());
+        assert!(parse_audit_report("BORK_LEASE_AUDIT ordered_leases=1\n").is_err(), "partial report");
+        assert!(parse_audit_report(&full.replace("ledger_mismatch=0", "ledger_mismatch=2")).is_err());
+        assert!(parse_audit_report(&format!("{full}{full}")).is_err());
+    }
+
+    /// RFC 0008 audit A8 / D3: runs the build corpus on the debug runtime with `BORK_LEASE_AUDIT=1`, with the same
+    /// exit and stdout expectations as `programs_corpus_debug_build_and_build_fail`, and requires every run's report.
+    /// Hidden backward leases are printed as input for decision D3, they do not fail the test.
     #[test]
     fn programs_corpus_lease_audit() {
         let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-programs-audit");
@@ -203,29 +252,38 @@ mod codegen {
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let mut totals = std::collections::BTreeMap::<String, u64>::new();
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+            let source = fs::read_to_string(path).unwrap();
+            let expect = parse_directives(&source);
             let bin = scratch.join(path.file_stem().unwrap());
             let build = build_command(true).arg(&bin).arg(path).output().expect("spawn bork build");
-            assert!(build.status.success(), "{}: build failed", path.display());
+            assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
             let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().expect("run binary");
             let stderr = String::from_utf8_lossy(&run.stderr);
-            // Programs that never touch the arena runtime print no line.
-            let Some(line) = stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases")) else { continue };
-            for kv in line.split_whitespace().skip(1) {
-                let (k, v) = kv.split_once('=').unwrap();
-                let v: u64 = v.parse().unwrap();
-                *totals.entry(k.to_string()).or_default() += v;
+            let want_exit = expect.exit.unwrap_or(0);
+            // Same mapping as `build_and_run`: a signal counts as exit 1.
+            let code = run.status.code().unwrap_or(1);
+            assert_eq!(code, want_exit, "{}: exit {code}, want {want_exit}, stderr:\n{stderr}", path.display());
+            if let Some(want_out) = &expect.stdout {
+                assert_eq!(String::from_utf8_lossy(&run.stdout), *want_out, "{}: stdout mismatch", path.display());
+            }
+            // A program that is expected to abort never reaches teardown, so its report may be absent; every other
+            // program must print a complete one. Violation and mismatch lines fail in both cases.
+            let report = match parse_audit_report(&stderr) {
+                Ok(report) => report,
+                Err(e) if want_exit != 0 && e.starts_with("no audit report") => continue,
+                Err(e) => panic!("{}: {e}\nstderr:\n{stderr}", path.display()),
+            };
+            for (k, v) in report {
                 if k == "hidden_backward_leases" && v > 0 {
                     println!("hidden backward: {} = {v}", path.display());
                 }
+                *totals.entry(k).or_default() += v;
             }
         }
         println!("BORK_LEASE_AUDIT corpus totals: {totals:?}");
         // Guards against a silently dead audit: the corpus does create leases and observation pins.
         for key in ["ordered_leases", "external_leases", "observation_pins"] {
-            assert!(totals.get(key).copied().unwrap_or(0) > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");
-        }
-        for key in ["ledger_mismatch", "self_lease_attempts", "scoped_escape_attempts"] {
-            assert_eq!(totals.get(key).copied().unwrap_or(0), 0, "{key} must be 0 on the corpus: {totals:?}");
+            assert!(totals[key] > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");
         }
     }
 

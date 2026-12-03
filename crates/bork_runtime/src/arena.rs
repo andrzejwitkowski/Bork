@@ -487,6 +487,8 @@ impl Drop for RuntimeState {
     fn drop(&mut self) {
         self.report_stats();
         #[cfg(feature = "debug-runtime")]
+        debug::ledger::verify_live(&self.live_strong_counts(), false);
+        #[cfg(feature = "debug-runtime")]
         debug::invalidate();
     }
 }
@@ -511,12 +513,20 @@ impl RuntimeState {
                 awaiting_children: false,
             },
         );
+        #[cfg(feature = "debug-runtime")]
+        debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
         Self {
             pool: ArenaPool::default(),
             next_arena_id: 2,
             controls,
             backward_seen: false,
         }
+    }
+
+    /// `(id, strong_count)` of every arena still held: the snapshot `ledger::verify_live` checks.
+    #[cfg(feature = "debug-runtime")]
+    fn live_strong_counts(&self) -> Vec<(usize, usize)> {
+        self.controls.iter().map(|(id, c)| (id.as_usize(), c.strong_count)).collect()
     }
 
     fn next_id(&mut self) -> ArenaId {
@@ -765,7 +775,19 @@ fn destroy_control(id: ArenaId) {
         let stuck = AWAITING.get() != 0;
         drop(guard);
         assert!(!stuck, "scoped dynamic child outlived its parent");
+        // A stable boundary: every drop of this destruction has run. Quadratic in live arenas, so audit mode only.
+        #[cfg(feature = "debug-runtime")]
+        if debug::ledger::audit_enabled() {
+            verify_live_leases();
+        }
     }
+}
+
+/// Checks ledger cardinality against `strong_count` for every arena (RFC 0008 §11.1). Call at stable boundaries.
+#[cfg(feature = "debug-runtime")]
+pub(crate) fn verify_live_leases() {
+    let snapshot = RUNTIME.with(|runtime| runtime.borrow().live_strong_counts());
+    debug::ledger::verify_live(&snapshot, true);
 }
 
 fn drain() {
@@ -786,7 +808,7 @@ fn drain() {
                 while let Some(entry) = drops.pop() {
                     #[cfg(feature = "debug-runtime")]
                     if entry.drop_fn as usize == drop_strong_root as DropFn as usize {
-                        debug::ledger::remove(id.as_usize(), entry.value.addr());
+                        debug::ledger::release(&[debug::ledger::Kind::Root], Some(id.as_usize()), entry.value.addr());
                     }
                     // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
                     unsafe { (entry.drop_fn)(entry.value) };
@@ -912,10 +934,15 @@ fn owner_is_confined_to(runtime: &RuntimeState, owner: LeaseOwner, scope: ArenaI
     }
 }
 
+#[cfg(feature = "debug-runtime")]
+pub(crate) type Attributed = debug::ledger::LeaseClass;
+#[cfg(not(feature = "debug-runtime"))]
+pub(crate) type Attributed = ();
+
 /// Single attribution point for a counted lease `owner -> target` (RFC 0008 §5.1-5.5, §7.2). Asserts
 /// L0 and I1/I5' (only for a `DynamicOwner`) and Conf (for every owner), and sets `backward_seen` for a
 /// backward edge. A lexical or external owner with a newer id is an external root, not a graph edge.
-pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) {
+pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) -> Attributed {
     let target = id_from_token(target);
     let owner = id_from_token(owner);
     // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
@@ -944,6 +971,14 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                 panic!("L0: a counted lease must not target its own owner arena");
             }
             if o.as_u64() > target.as_u64() {
+                #[cfg(feature = "debug-runtime")]
+                if origin != LeaseOrigin::HiddenRoot {
+                    debug::ledger::violation("I1");
+                }
+                #[cfg(feature = "debug-runtime")]
+                if mode != ArenaMode::DynamicFree {
+                    debug::ledger::violation("I5'");
+                }
                 assert!(
                     origin == LeaseOrigin::HiddenRoot,
                     "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
@@ -970,12 +1005,9 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
             }
         }
     });
-    // Enum(owner) lists only StrongRoot drop entries until trace glue exists (M4), so only those enter the ledger.
     #[cfg(feature = "debug-runtime")]
-    if origin == LeaseOrigin::Strong {
-        debug::ledger::count(class);
-    } else {
-        debug::ledger::record(owner.as_usize(), target.as_usize(), class);
+    {
+        class
     }
 }
 
@@ -990,7 +1022,10 @@ unsafe extern "C" fn drop_strong_root(value: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void) {
-    attribute_lease(owner, target, LeaseOrigin::StrongRoot);
+    let _class = attribute_lease(owner, target, LeaseOrigin::StrongRoot);
+    // The creator's initial count becomes the owner's lease; no retain happens here.
+    #[cfg(feature = "debug-runtime")]
+    debug::ledger::root_from_initial(owner.addr(), target.addr(), _class);
     register_drop_internal(owner, target, drop_strong_root);
 }
 
@@ -1032,7 +1067,10 @@ pub unsafe extern "C" fn bork_arena_create_dynamic(parent: *mut c_void, scoped: 
         });
         ArenaMode::DynamicScoped
     };
-    new_control(parent, mode, 1)
+    let arena = new_control(parent, mode, 1);
+    #[cfg(feature = "debug-runtime")]
+    debug::ledger::acquire(debug::ledger::Kind::Initial, None, arena.addr(), None);
+    arena
 }
 
 #[no_mangle]
@@ -1145,8 +1183,10 @@ pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, t
             c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
         });
     if dynamic {
-        attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
+        let _class = attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
         retain_strong_internal(target);
+        #[cfg(feature = "debug-runtime")]
+        debug::ledger::acquire(debug::ledger::Kind::Root, Some(owner.addr()), target.addr(), Some(_class));
         register_drop_internal(owner, target, drop_strong_root);
     }
 }
@@ -1154,6 +1194,8 @@ pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, t
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_retain_strong(arena: *mut c_void) {
     retain_strong_internal(arena);
+    #[cfg(feature = "debug-runtime")]
+    debug::ledger::acquire(debug::ledger::Kind::Retain, None, arena.addr(), None);
 }
 
 pub(crate) fn release_strong_internal(arena: *mut c_void) {
@@ -1177,6 +1219,8 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_release_strong(arena: *mut c_void) {
+    #[cfg(feature = "debug-runtime")]
+    debug::ledger::release_any(arena.addr());
     release_strong_internal(arena);
 }
 

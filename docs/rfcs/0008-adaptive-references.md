@@ -706,6 +706,12 @@ struct DebugLease { id: LeaseId, owner: LeaseOwner, target: ArenaId, class: Leas
 
 Counters: `ordered_leases`, `adaptive_backward_leases`, `hidden_backward_leases`, `external_leases`, `observation_pins`, `self_lease_attempts`, `scoped_escape_attempts`. In audit mode the L0 and Conf assertions report instead of aborting.
 
+**Status (#385, `debug-runtime`).** The ledger gives a `LeaseId` to the initial count of a dynamic arena (it moves to the owner at `RegisterStrongRoot`), hidden roots, Strong `Ref` creation and clone, observation pins, Weak-upgrade temporaries in `rehome` and raw `retain_strong`; every release removes one. `Enum(owner)` (the StrongRoot drop entries) is compared with the ledger when an arena's drops run, and `verify_live` checks that the ledger cardinality per arena equals `strong_count` at teardown and, in audit mode, at the end of each outermost destruction. Audit mode also prints `unmatched_release`, `live_mismatch`, `invariant_aborts` and `outstanding`; I1/I5' still abort, but print `BORK_LEASE_AUDIT violation <name>` first.
+
+Open (so §11.1 is **not** fully satisfied): a released `RefHandle` carries no owner and the ABI is not grown for debugging, so a `Handle` release removes some `Handle` lease of the target and owner attribution of `Handle` leases is not checked against `Enum`. `MoveOut`/`SlotTake` are bitwise moves without an owner argument, so they cannot `Transfer` in the ledger. Needed: an owner on release/move at the compiler or runtime interface (or a debug-only side table). The leases protected by #414 are statically verified and have no runtime representation, so the ledger cannot see them. Trace-glue enumeration (M4) and safepoints (M5) are not part of this.
+
+**A8 result** (`programs_corpus_lease_audit`, `programs/build/**` on the debug runtime, exit codes and stdout checked, a report required from every program that is expected to exit 0): ordered 66, external 16127, observation pins 308, hidden backward **0**, adaptive backward 0, self-lease 0, scoped escape 0, mismatches 0. This is empirical evidence for D3, not a proof of acyclicity: D3 stays an outstanding owner decision.
+
 ### 11.3 Three levels of tests
 
 - **A — graph oracle:** an independent model (nodes = arenas, edges = leases with an owner, explicit roots, operations `Acquire/Release/Transfer/Clone`, observation, hidden lease, random destruction order). After every step we check CI. After `collect` we compare against reachability.
