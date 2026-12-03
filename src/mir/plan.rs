@@ -56,6 +56,8 @@ struct State {
     edges: HashSet<(NodeId, NodeId)>,
     nested: HashSet<(NodeId, NodeId)>,
     returned: HashSet<NodeId>,
+    /// Where each allocation lives: `(body, region)` of every site that allocates it (one node per generic instance).
+    scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
 }
 
 impl State {
@@ -67,6 +69,7 @@ impl State {
             + self.edges.len()
             + self.nested.len()
             + self.returned.len()
+            + self.scopes.values().map(HashSet::len).sum::<usize>()
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
@@ -90,6 +93,22 @@ impl State {
             }
         }
     }
+}
+
+/// `inner` is `outer` or nested in it.
+fn within(body: &Body, outer: RegionId, inner: RegionId) -> bool {
+    outer == inner || encloses(body, outer, inner)
+}
+
+/// The owner of a counted lease (RFC 0008 5.4 `Scope(L)`): a region's arena, the arenas of some objects, or something
+/// the planner cannot place (result sink, caller, root, fresh arena, an object it knows nothing about).
+enum Owner {
+    Region(RegionId),
+    Nodes(Origins),
+    External,
+    /// The caller's result sink or parent arena. Not proven here: returned values are placed by the `returned` rule,
+    /// and promoting them as unknown owners moved ~220 corpus allocations to `Program` (#387 A2). Open obligation.
+    Returned,
 }
 
 fn encloses(body: &Body, ancestor: RegionId, region: RegionId) -> bool {
@@ -139,7 +158,60 @@ impl Pass<'_> {
         op.place().map(|p| self.local_origins(p.local)).unwrap_or_default()
     }
 
+    /// P1' (`AdaptivePublication`): a value that flows into something typed through an adaptive `Ref<T>` may be reached
+    /// by a `Back` lease, so its target loses every confinement proof. Even when the `Ref` never leaves its scope.
+    fn adaptive(&self, ty: TyId) -> bool {
+        self.tcx.is_adap_ref(ty) || self.tcx.data(ty).children().into_iter().any(|c| self.adaptive(c))
+    }
+
+    fn publish_if_adaptive(&mut self, ty: TyId, value: &Origins) {
+        if self.adaptive(ty) {
+            self.st.mark_program(value);
+        }
+    }
+
+    fn resolve(&self, target: &ArenaTarget, here: RegionId) -> Owner {
+        match target {
+            ArenaTarget::Current => Owner::Region(here),
+            ArenaTarget::Region(r) => Owner::Region(*r),
+            ArenaTarget::Home(l) => Owner::Region(self.body.locals[l.0 as usize].region),
+            ArenaTarget::ObjectArena(l) => Owner::Nodes(self.local_origins(*l)),
+            ArenaTarget::Root | ArenaTarget::Fresh(_) => Owner::External,
+            ArenaTarget::ResultSink | ArenaTarget::CallerParent => Owner::Returned,
+        }
+    }
+
+    /// The regions of this body in which `node` is allocated (sites of other bodies are checked in their own pass).
+    fn sites_of(&self, node: NodeId) -> Vec<RegionId> {
+        self.st.scopes.get(&node).into_iter().flatten().filter(|(b, _)| *b == self.id).map(|(_, r)| *r).collect()
+    }
+
+    /// P3: a counted lease from `owner` to each of `targets` needs the owner to live inside the target's scope.
+    /// Whatever cannot be shown to (unknown owner, no site in this body) leaves the target program-lived.
+    fn confine(&mut self, owner: Owner, targets: &Origins) {
+        for t in targets {
+            let scopes = self.sites_of(*t);
+            let ok = !scopes.is_empty()
+                && match &owner {
+                    Owner::External => false,
+                    Owner::Returned => true,
+                    Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
+                    Owner::Nodes(ns) => {
+                        !ns.is_empty() && ns.iter().all(|n| {
+                            let owner_sites = self.sites_of(*n);
+                            !owner_sites.is_empty() && owner_sites.iter().all(|o| scopes.iter().all(|s| within(self.body, *s, *o)))
+                        })
+                    }
+                };
+            if !ok {
+                self.st.mark_program(&Origins::from([*t]));
+            }
+        }
+    }
+
     fn add(&mut self, l: Local, more: &Origins) {
+        let ty = self.ty_of(l);
+        self.publish_if_adaptive(ty, more);
         if !more.is_empty() {
             self.st.org.entry((self.id, l)).or_default().extend(more.iter().copied());
         }
@@ -176,14 +248,27 @@ impl Pass<'_> {
                 self.alloc(s, dst, name)
             }
             StmtKind::Assign(dst, rv) => self.assign(s, dst, rv),
-            StmtKind::Ref(op) => self.ref_op(op),
+            StmtKind::Ref(op) => self.ref_op(op, s.region),
             // Builtins that are calls in HIR (`strongCount`, `weakCount`, intrinsics): arguments become program-lived.
             StmtKind::Intrinsic { args, .. } => self.escape_args(args),
-            StmtKind::Observe { object, value, .. } => {
+            StmtKind::Observe { obs, object, value, .. } => {
                 let v = self.origins(value);
+                if let Some(t) = self.operand_ty(value) {
+                    self.publish_if_adaptive(t, &v);
+                }
+                // The observation pin is a lease owned by its guard's region.
+                self.confine(Owner::Region(self.body.locals[obs.0 as usize].region), &v);
                 self.add(*object, &v);
             }
-            StmtKind::Promote { dst, src, .. } | StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } | StmtKind::CopyInto { dst, src, .. } => {
+            StmtKind::Promote { dst, src, arena } | StmtKind::CopyInto { dst, src, arena } => {
+                let v = self.local_origins(src.local);
+                // A copy holding an object roots its arena in the destination (`root_object_arena`): neutral MIR does not
+                // show that lease, so it is modelled here with the owner the copy lands in.
+                let owner = self.resolve(arena, s.region);
+                self.confine(owner, &v);
+                self.add(dst.local, &v);
+            }
+            StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => {
                 let v = self.local_origins(src.local);
                 self.add(dst.local, &v);
             }
@@ -194,6 +279,7 @@ impl Pass<'_> {
     fn alloc(&mut self, s: &Statement, dst: &Place, name: &str) {
         let (Some(node), true) = (s.node, dst.is_bare()) else { return };
         let scope = self.body.regions[s.region.0 as usize].arena;
+        self.st.scopes.entry(node).or_default().insert((self.id, s.region));
         self.sites.entry(node).or_insert_with(|| ArenaPlan {
             node,
             allocation_site: s.span,
@@ -214,7 +300,18 @@ impl Pass<'_> {
             }
             Rvalue::Unary(_, a) | Rvalue::Cast(a, _) | Rvalue::Slice { base: a, .. } => self.origins(a),
             // The environment holds what it captures, so it carries their origins.
-            Rvalue::Closure { captures, .. } => captures.iter().flat_map(|c| self.origins(c)).collect(),
+            Rvalue::Closure { captures, arena, .. } => {
+                let v: Origins = captures.iter().flat_map(|c| self.origins(c)).collect();
+                for c in captures {
+                    if let (Some(t), o) = (self.operand_ty(c), self.origins(c)) {
+                        self.publish_if_adaptive(t, &o);
+                    }
+                }
+                // The environment holds its captures (hidden roots), owned by the arena it is allocated in.
+                let owner = self.resolve(arena, s.region);
+                self.confine(owner, &v);
+                v
+            }
             _ => Origins::new(),
         };
         let src_ty = match rv {
@@ -234,8 +331,12 @@ impl Pass<'_> {
     fn assign_local(&mut self, s: &Statement, local: Local, value: &Origins) {
         let decl = &self.body.locals[local.0 as usize];
         self.add(local, value);
+        if self.tcx.is_managed_ref(decl.ty) {
+            let region = decl.region;
+            self.confine(Owner::Region(region), value);
+        }
         if local == self.body.ret {
-            if self.tcx.is_arena_ref(decl.ty) {
+            if self.tcx.is_managed_ref(decl.ty) {
                 self.st.mark_program(value);
             } else {
                 self.st.returned.extend(value.iter().copied());
@@ -250,7 +351,7 @@ impl Pass<'_> {
     /// A nested object stored in an object, or a `Ref` array stored in a field.
     fn assign_field(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
         let tcx = self.tcx;
-        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_arena_ref(e))) {
+        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_managed_ref(e))) {
             self.st.mark_program(value);
         } else if src_ty.is_some_and(|t| tcx.holds_object(t)) {
             let owners = self.local_origins(local);
@@ -269,40 +370,56 @@ impl Pass<'_> {
     /// An array literal carries the origins of its elements; a `Ref` element makes them program-lived.
     fn assign_index(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
         self.add(local, value);
-        if src_ty.is_some_and(|t| self.tcx.is_arena_ref(t)) {
+        if src_ty.is_some_and(|t| self.tcx.is_managed_ref(t)) {
             self.mark_local_program(local);
         }
     }
 
     fn vec_store(&mut self, args: &[Operand]) {
         // A pushed closure holds the objects its `Ref` captures reach, so they outlive the pushing scope too.
-        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_arena_ref(t) || self.tcx.is_callable(t));
+        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t));
         if pushes_ref {
             let all = args.iter().flat_map(|a| self.origins(a)).collect();
             self.st.mark_program(&all);
         }
     }
 
-    fn ref_op(&mut self, op: &RefOp) {
+    /// The counted lease a `Ref` held in the local `dst` makes: its owner is the region the local was declared in.
+    fn local_lease(&mut self, dst: &Place, v: &Origins) {
+        let region = self.body.locals[dst.local.0 as usize].region;
+        self.confine(Owner::Region(region), v);
+    }
+
+    fn ref_op(&mut self, op: &RefOp, here: RegionId) {
         match op {
             RefOp::Create { dst, object, .. } => {
                 let v = self.origins(object);
                 self.st.mark_dynamic(&v);
+                self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
             RefOp::Clone { dst, src } => {
                 let v = self.clone_origins(src);
+                self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
             RefOp::MoveOut { dst, src } => {
                 let v = self.local_origins(src.local);
+                self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
-            RefOp::Rehome { dst, value, .. } => {
+            RefOp::Rehome { dst, value, owner } => {
                 let v = self.origins(value);
+                let owner = self.resolve(owner, here);
+                self.confine(owner, &v);
                 self.add(dst.local, &v);
             }
-            RefOp::Store { slot, value, .. } => self.ref_store(slot, value),
+            RefOp::Store { slot, value, owner, .. } => {
+                self.ref_store(slot, value);
+                let v = self.origins(value);
+                let owner = self.resolve(owner, here);
+                self.confine(owner, &v);
+            }
             RefOp::Count { value, .. } => {
                 let v = self.origins(value);
                 self.st.mark_program(&v);
@@ -326,6 +443,9 @@ impl Pass<'_> {
 
     fn ref_store(&mut self, slot: &Place, value: &Operand) {
         let targets = self.origins(value);
+        if let Some(t) = self.operand_ty(value) {
+            self.publish_if_adaptive(t, &targets);
+        }
         if let Some(Proj::Index(_)) = slot.proj.last() {
             self.add(slot.local, &targets);
             self.mark_local_program(slot.local);

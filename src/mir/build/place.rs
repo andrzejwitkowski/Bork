@@ -95,7 +95,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn index(&mut self, e: &HirExpr) -> Res<Operand> {
         let span = span_of(e);
         let place = self.place_of(e)?;
-        if self.tcx.is_arena_ref(e.ty) {
+        if self.tcx.is_managed_ref(e.ty) {
             let dst = self.temp(e.ty);
             self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(place) }), span, Some(e.id));
             return Ok(Operand::Copy(Place::local(dst)));
@@ -144,7 +144,7 @@ impl<'a> FnBuilder<'a> {
         for (i, (op, el)) in ops.into_iter().zip(elements).enumerate() {
             let index = Operand::Const(Const::Int(i as i64));
             let slot = Place { local: dst, proj: vec![Proj::Index(Box::new(index.clone()))] };
-            if self.tcx.is_arena_ref(el.ty) {
+            if self.tcx.is_managed_ref(el.ty) {
                 self.ref_element_store(slot.clone(), op, el, &arena, true, index);
                 self.stmt(StmtKind::RegisterDrop { arena: arena.clone(), place: slot, glue: DropGlue::RefSlot }, span_of(el), None);
                 continue;
@@ -165,14 +165,14 @@ impl<'a> FnBuilder<'a> {
         let t = self.tcx;
         // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
         if t.is_rw_ref(ty)
-            && (t.is_arena_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
+            && (t.is_managed_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
         {
             return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
         }
         let base = Place::local(local);
         self.bounds_guard(&base, &idx, span, value);
         let slot = Place { local, proj: vec![Proj::Index(Box::new(idx.clone()))] };
-        if self.tcx.is_arena_ref(value.ty) {
+        if self.tcx.is_managed_ref(value.ty) {
             self.ref_element_store(slot, v, value, &ArenaTarget::Home(local), false, idx);
             return Ok(());
         }
@@ -183,7 +183,7 @@ impl<'a> FnBuilder<'a> {
     /// Copies arena-resident values (`String`, arrays, `Vec`, nullables) into `arena`; handles and scalars pass through.
     pub(super) fn materialize(&mut self, op: Operand, ty: TyId, arena: &ArenaTarget, span: Span) -> Res<Operand> {
         let t = self.tcx;
-        if t.is_arena_ref(ty) {
+        if t.is_managed_ref(ty) {
             let dst = self.temp(ty);
             self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op }), span, None);
             return Ok(Operand::Move(Place::local(dst)));

@@ -36,7 +36,7 @@ impl<'a> FnBuilder<'a> {
     }
 
     pub(super) fn make_none(&mut self, ty: TyId, span: Span) -> Res<Operand> {
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             return Ok(Operand::Const(Const::None));
         }
         let name = self.enum_name(ty, span)?;
@@ -48,7 +48,7 @@ impl<'a> FnBuilder<'a> {
     }
 
     pub(super) fn make_some(&mut self, ty: TyId, inner: Operand, inner_ty: TyId, span: Span) -> Res<Operand> {
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             return Ok(inner);
         }
         let name = self.enum_name(ty, span)?;
@@ -152,7 +152,7 @@ impl<'a> FnBuilder<'a> {
         }
         let Some(name) = crate::mono::enum_instance_name(self.tcx, ty).filter(|_| depth < 8) else { return false };
         let Some(decl) = self.mono.hir.enums.iter().find(|e| e.name == name) else { return false };
-        let field_ok = |t: TyId| self.tcx.is_arena_ref(t) || self.tcx.is_callable(t) || !self.moves_handle(t) || self.copies_on_escape(t, depth + 1);
+        let field_ok = |t: TyId| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t) || !self.moves_handle(t) || self.copies_on_escape(t, depth + 1);
         decl.variants.iter().flat_map(|v| &v.fields).all(|f| field_ok(f.ty))
     }
 
@@ -166,7 +166,7 @@ impl<'a> FnBuilder<'a> {
             .enums
             .iter()
             .find(|e| e.name == enum_name)
-            .is_some_and(|e| e.variants.iter().any(|v| v.fields.iter().any(|f| self.tcx.is_arena_ref(f.ty))))
+            .is_some_and(|e| e.variants.iter().any(|v| v.fields.iter().any(|f| self.tcx.is_managed_ref(f.ty))))
     }
 
     pub(super) fn exprs(&mut self, es: &[HirExpr]) -> Res<Vec<Operand>> {
@@ -178,7 +178,7 @@ impl<'a> FnBuilder<'a> {
     /// `field` names the slot for the debug registry (`Class.field`, `Enum.Variant.field`) and its declaration site.
     pub(super) fn store_owned(&mut self, slot: Place, op: Operand, ty: TyId, arena: &ArenaTarget, register: bool, span: Span, field: Option<(String, &HirClassField)>) -> Res<()> {
         let label = field.map(|(name, f)| DebugLabel { name, ty, span: f.span, source: f.source, declaration: true, argument: None, owner: Some(arena.clone()), index: None });
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             // Object fields (registered) and enum payloads are fresh memory; assignments overwrite a live handle.
             let fresh = register || slot.proj.iter().any(|p| matches!(p, Proj::Variant(_)));
             self.stmt_with(StmtKind::Ref(RefOp::Store { slot: slot.clone(), owner: arena.clone(), value: op, fresh }), span, None, label);
@@ -199,7 +199,7 @@ impl<'a> FnBuilder<'a> {
             if self.tcx.is_nullable(e.ty) && self.is_enum_ty(self.nullable_payload(e.ty)) {
                 return Err(BuildError::unsupported(Capability::SafeFieldEnum, span));
             }
-            if self.tcx.is_arena_ref(self.tcx.deref_ty(receiver.ty)) {
+            if self.tcx.is_managed_ref(self.tcx.deref_ty(receiver.ty)) {
                 return self.safe_ref_field(e, receiver, field_index);
             }
             let flatten = Some(self.class_field_ty(self.nullable_payload(receiver.ty), field_index)?);
@@ -209,11 +209,11 @@ impl<'a> FnBuilder<'a> {
             });
         }
         let mut place = self.place_of(receiver)?;
-        if self.tcx.is_arena_ref(self.tcx.deref_ty(receiver.ty)) {
+        if self.tcx.is_managed_ref(self.tcx.deref_ty(receiver.ty)) {
             place.proj.push(Proj::Deref);
         }
         place.proj.push(Proj::Field(field_index as u32));
-        if self.tcx.is_arena_ref(e.ty) {
+        if self.tcx.is_managed_ref(e.ty) {
             let dst = self.temp(e.ty);
             self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(place) }), span, Some(e.id));
             return Ok(Operand::Copy(Place::local(dst)));
@@ -224,7 +224,7 @@ impl<'a> FnBuilder<'a> {
     /// `r?.f` on a `Ref`: `None` when the target is gone, otherwise `Some(f)` read through an observation.
     fn safe_ref_field(&mut self, e: &HirExpr, receiver: &HirExpr, field_index: usize) -> Res<Operand> {
         let span = span_of(e);
-        let target = self.tcx.arena_ref_inner(self.tcx.deref_ty(receiver.ty)).ok_or_else(|| BuildError::Internal("`?.` Ref without a target".into()))?;
+        let target = self.tcx.managed_ref_inner(self.tcx.deref_ty(receiver.ty)).ok_or_else(|| BuildError::Internal("`?.` Ref without a target".into()))?;
         let r = self.expr(receiver)?;
         let obs = self.temp(self.unit);
         let object = self.new_local(target, LocalKind::Val, None);
@@ -240,7 +240,7 @@ impl<'a> FnBuilder<'a> {
         self.cur = some_b;
         let field_ty = self.nullable_payload(e.ty);
         let field = Place { local: object, proj: vec![Proj::Deref, Proj::Field(field_index as u32)] };
-        let value = if self.tcx.is_arena_ref(field_ty) {
+        let value = if self.tcx.is_managed_ref(field_ty) {
             let dst = self.temp(field_ty);
             self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(field) }), span, Some(e.id));
             Operand::Move(Place::local(dst))
@@ -323,7 +323,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn not_null_assert(&mut self, e: &HirExpr, inner: &HirExpr) -> Res<Operand> {
         let span = span_of(e);
         let place = self.place_of(inner)?;
-        if self.tcx.is_arena_ref(inner.ty) {
+        if self.tcx.is_managed_ref(inner.ty) {
             return Err(BuildError::unlowered("`!!` on a `Ref`", span));
         }
         let value = self.temp(e.ty);
@@ -340,7 +340,7 @@ impl<'a> FnBuilder<'a> {
         let span = span_of(e);
         let result = self.temp(e.ty);
         let (some_b, none_b, end) = (self.new_block(), self.new_block(), self.new_block());
-        if self.tcx.is_arena_ref(lhs.ty) {
+        if self.tcx.is_managed_ref(lhs.ty) {
             let l = self.expr(lhs)?;
             let is_none = self.temp(self.bool_ty);
             self.stmt(StmtKind::Ref(RefOp::IsNone { dst: Place::local(is_none), value: super::refs::as_copy(&l) }), span, Some(e.id));
@@ -368,7 +368,7 @@ impl<'a> FnBuilder<'a> {
         let span = span_of(e);
         let t = self.tcx;
         let result = self.temp(self.bool_ty);
-        if t.is_arena_ref(lhs.ty) || t.is_arena_ref(rhs.ty) {
+        if t.is_managed_ref(lhs.ty) || t.is_managed_ref(rhs.ty) {
             let (l, r) = (self.expr(lhs)?, self.expr(rhs)?);
             self.stmt(StmtKind::Ref(RefOp::Eq { dst: Place::local(result), lhs: l, rhs: r }), span, Some(e.id));
         } else if t.is_nullable(lhs.ty) || t.is_nullable(rhs.ty) || matches!(lhs.kind, HirExprKind::None) || matches!(rhs.kind, HirExprKind::None) {
@@ -470,7 +470,7 @@ impl<'a> FnBuilder<'a> {
 
     pub(super) fn match_expr(&mut self, e: &HirExpr, scrutinee: &HirExpr, arms: &[HirArm]) -> Res<Operand> {
         let span = span_of(e);
-        if self.tcx.is_arena_ref(self.tcx.deref_ty(scrutinee.ty)) {
+        if self.tcx.is_managed_ref(self.tcx.deref_ty(scrutinee.ty)) {
             return Err(BuildError::unsupported(Capability::MatchRef, span));
         }
         let place = self.place_of(scrutinee)?;
@@ -486,7 +486,7 @@ impl<'a> FnBuilder<'a> {
             .iter()
             .map(|(pat, bound, target)| MirArm {
                 pat: pat.clone(),
-                bindings: bound.iter().filter(|b| !self.tcx.is_arena_ref(b.ty)).map(|b| (b.local, b.place.clone())).collect(),
+                bindings: bound.iter().filter(|b| !self.tcx.is_managed_ref(b.ty)).map(|b| (b.local, b.place.clone())).collect(),
                 target: *target,
             })
             .collect();
@@ -497,7 +497,7 @@ impl<'a> FnBuilder<'a> {
             let force = pat_binds_owned_ref(self.tcx, &arm.pat);
             let (peeled, _, _) = self.enter_region(RegionSite::MatchArm, &arm.body, force, None, span)?;
             for b in &bound {
-                if self.tcx.is_arena_ref(b.ty) {
+                if self.tcx.is_managed_ref(b.ty) {
                     self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(b.local), src: Operand::Copy(b.place.clone()) }), span, None);
                     self.register_ref_local(b.local, b.ty, span);
                 }

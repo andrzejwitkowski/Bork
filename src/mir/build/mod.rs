@@ -82,6 +82,13 @@ pub fn build_function_results_neutral(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Res<B
     build_each(mono, tcx, Mode::Lifetimes)
 }
 
+/// [`build_program_neutral`] for the allocation planner only (RFC 0008 P1'/P3, #387): adaptive `Ref<T>` is lowered, so
+/// the planner sees where a value is published into one. Never executable: `Mode::Plan` still rejects `Ref<T>`
+/// (`check_no_adaptive_ref`), and `ArenaToRef` / `RefToArena` become `RefOp::Clone` between the two handle types.
+pub fn build_program_for_planner(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Body>> {
+    build_each(mono, tcx, Mode::Planner)?.into_iter().collect()
+}
+
 fn build_program_with(mono: &Mono, tcx: &TyCtx, neutral: bool) -> Res<Vec<Body>> {
     build_each(mono, tcx, if neutral { Mode::Neutral } else { Mode::Plan })?.into_iter().collect()
 }
@@ -214,6 +221,8 @@ fn build_each(mono: &Mono, tcx: &TyCtx, mode: Mode) -> Res<Vec<Res<Body>>> {
     let taint = if mode == Mode::Plan {
         check_no_adaptive_ref(mono, tcx)?;
         None
+    } else if mode == Mode::Planner {
+        None
     } else {
         Some(AdaptiveTaint::of(mono, tcx))
     };
@@ -252,6 +261,8 @@ enum Mode {
     Neutral,
     /// [`Mode::Neutral`] for lifetime analyses (`check`).
     Lifetimes,
+    /// [`Mode::Neutral`] that also lowers adaptive `Ref<T>` (planner input only, see [`build_program_for_planner`]).
+    Planner,
 }
 
 /// An arena as the builder names it, independent of whether the region owns a pushed arena (`codegen_push`), so the
@@ -611,6 +622,10 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// Built for the lifetime analysis (see [`build_function_results_neutral`]).
+    pub(super) fn planner(&self) -> bool {
+        self.mode == Mode::Planner
+    }
+
     pub(super) fn lifetimes(&self) -> bool {
         self.mode == Mode::Lifetimes
     }

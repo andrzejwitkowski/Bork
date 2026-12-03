@@ -773,7 +773,7 @@ fn plan_instances(mono: &mut Mono, tcx: &TyCtx, escape: bool, mir: bool) -> Resu
         }
     }
     if mir {
-        match crate::mir::build::build_program_neutral(mono, tcx) {
+        match crate::mir::build::build_program_for_planner(mono, tcx) {
             Ok(bodies) => {
                 mono.memory_plan = crate::mir::plan::derive_memory_plan(&bodies, tcx);
                 for (root, body) in mono.report.roots.iter_mut().zip(&bodies) {

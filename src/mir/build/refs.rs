@@ -39,7 +39,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn moves_handle(&self, ty: TyId) -> bool {
         let t = self.tcx;
         let payload = if t.is_nullable(ty) { t.enum_args(ty).and_then(|(_, a)| a.first().copied()).unwrap_or(ty) } else { ty };
-        t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_arena_ref(ty))
+        t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_managed_ref(ty))
     }
 
     /// Whether the arena `decl` is not freed before the arena `dest` names: the same region, an enclosing one, or one
@@ -140,7 +140,7 @@ impl<'a> FnBuilder<'a> {
 
     /// Registers the release of a `Ref` local with its home arena.
     pub(super) fn register_ref_local(&mut self, local: Local, ty: TyId, span: Span) {
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             self.stmt(StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: Place::local(local), glue: DropGlue::RefSlot }, span, None);
         }
     }

@@ -29,7 +29,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn expr(&mut self, e: &HirExpr) -> Res<Operand> {
         let op = self.expr_inner(e)?;
         match op {
-            Operand::Copy(p) if p.is_bare() && self.tcx.is_arena_ref(e.ty) && self.locals[p.local.0 as usize].kind == LocalKind::Temp => {
+            Operand::Copy(p) if p.is_bare() && self.tcx.is_managed_ref(e.ty) && self.locals[p.local.0 as usize].kind == LocalKind::Temp => {
                 Ok(Operand::Move(p))
             }
             other => Ok(other),
@@ -64,7 +64,13 @@ impl<'a> FnBuilder<'a> {
             }
             HirExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms),
             HirExprKind::RefCreate(inner) => self.ref_create(e, inner),
-            // Unreachable through the gate (`check_no_adaptive_ref`); stay a clean error if a caller skips it.
+            // Unreachable through the gate (`check_no_adaptive_ref`); only the planner input lowers them.
+            HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) if self.planner() => {
+                let src = self.expr(inner)?;
+                let dst = self.temp(e.ty);
+                self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src }), span, Some(e.id));
+                Ok(Operand::Copy(Place::local(dst)))
+            }
             HirExprKind::ArenaToRef(_) | HirExprKind::RefToArena(_) => Err(BuildError::unsupported(Capability::AdaptiveRef, span)),
             HirExprKind::PresenceMatch { bindings, some_block, none_block } => self.presence(e, bindings, some_block, none_block.as_ref()),
         }
@@ -94,7 +100,7 @@ impl<'a> FnBuilder<'a> {
             BinOp::RangeTo => return Err(BuildError::unlowered("a range outside `for`", span)),
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Gt | BinOp::Lt | BinOp::Ge | BinOp::Le | BinOp::Eq | BinOp::Ne => {}
         }
-        let special = |t| self.tcx.is_arena_ref(t) || self.tcx.is_text(t) || self.tcx.is_nullable(t);
+        let special = |t| self.tcx.is_managed_ref(t) || self.tcx.is_text(t) || self.tcx.is_nullable(t);
         if matches!(op, BinOp::Eq | BinOp::Ne)
             && (special(lhs.ty) || special(rhs.ty) || matches!(lhs.kind, HirExprKind::None) || matches!(rhs.kind, HirExprKind::None))
         {
@@ -343,7 +349,7 @@ impl<'a> FnBuilder<'a> {
             self.with_sink(arena.clone(), |b| b.exprs(captures))?
         };
         let owns = (is_move || kind == ClosureKind::FnOnce) && !by_ref;
-        let owned_refs: Vec<bool> = captures.iter().map(|c| owns && self.tcx.is_arena_ref(c.ty)).collect();
+        let owned_refs: Vec<bool> = captures.iter().map(|c| owns && self.tcx.is_managed_ref(c.ty)).collect();
         // The environment stores its own handle: the captured variable keeps (and later releases) the original.
         for ((op, owned), hir) in operands.iter_mut().zip(&owned_refs).zip(captures) {
             if *owned {
@@ -402,7 +408,7 @@ impl<'a> FnBuilder<'a> {
         match last {
             HirStmt::Expr(value) => {
                 let mut v = self.expr(value)?;
-                if let Some(arena) = rehome.filter(|_| self.tcx.is_arena_ref(value.ty)) {
+                if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty)) {
                     v = self.materialize(v, value.ty, arena, span_of(value))?;
                 }
                 self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(v)), span_of(value), Some(value.id));
