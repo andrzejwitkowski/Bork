@@ -211,7 +211,10 @@ mod codegen {
         let mut counters = std::collections::BTreeMap::new();
         for kv in line.split_whitespace().skip(1) {
             let (k, v) = kv.split_once('=').ok_or(format!("malformed field `{kv}`"))?;
-            counters.insert(k.to_string(), v.parse::<u64>().map_err(|e| format!("{k}: {e}"))?);
+            let v = v.parse::<u64>().map_err(|e| format!("{k}: {e}"))?;
+            if counters.insert(k.to_string(), v).is_some() {
+                return Err(format!("duplicate counter `{k}`"));
+            }
         }
         let keys: Vec<_> = counters.keys().map(String::as_str).collect();
         let mut want = AUDIT_KEYS.to_vec();
@@ -237,6 +240,9 @@ mod codegen {
         assert!(parse_audit_report("BORK_LEASE_AUDIT ordered_leases=1\n").is_err(), "partial report");
         assert!(parse_audit_report(&full.replace("ledger_mismatch=0", "ledger_mismatch=2")).is_err());
         assert!(parse_audit_report(&format!("{full}{full}")).is_err());
+        // A nonzero counter must not be hidden by a later duplicate zero.
+        let dup = full.replace("ledger_mismatch=0", "ledger_mismatch=2 ledger_mismatch=0");
+        assert!(parse_audit_report(&dup).unwrap_err().contains("duplicate"), "{dup}");
     }
 
     /// RFC 0008 audit A8 / D3: runs the build corpus on the debug runtime with `BORK_LEASE_AUDIT=1`, with the same
@@ -280,6 +286,13 @@ mod codegen {
             let report = match parse_audit_report(&stderr) {
                 Ok(report) => report,
                 Err(e) if want_exit != 0 && e.starts_with("no audit report") => {
+                    // The corpus aborts with `abort()`; any other signal (SIGSEGV, ...) is a crash, not an expected abort.
+                    assert_eq!(
+                        std::os::unix::process::ExitStatusExt::signal(&run.status),
+                        Some(6),
+                        "{}: expected-failure program must end with SIGABRT, ended with {ended}\nstderr:\n{stderr}",
+                        path.display()
+                    );
                     unaudited.push(format!("{} (expected exit {want_exit}, ended with {ended})", path.display()));
                     continue;
                 }
