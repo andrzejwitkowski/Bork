@@ -180,3 +180,190 @@ fn codegen_gate_still_accepts_arena_ref_programs() {
     let messages = gate_messages("class Node {\n    id: i32\n}\nfun main() {\n    val n = Node(1)\n    val r: ArenaRef<Node> = n\n    var v = Vec::<ArenaRef<Node>>()\n    v.push(r)\n}\n");
     assert!(messages.is_empty(), "{messages:?}");
 }
+
+fn conversions_in(source: &str) -> Vec<&'static str> {
+    use crate::hir::{ChildMut, HirBlock, HirExpr};
+    fn block(b: &mut HirBlock, out: &mut Vec<&'static str>) {
+        for stmt in &mut b.stmts {
+            stmt.children_mut().into_iter().for_each(|c| child(c, out));
+        }
+    }
+    fn child(c: ChildMut<'_>, out: &mut Vec<&'static str>) {
+        match c {
+            ChildMut::Expr(e) => expr(e, out),
+            ChildMut::Block(b) => block(b, out),
+        }
+    }
+    fn expr(e: &mut HirExpr, out: &mut Vec<&'static str>) {
+        match &e.kind {
+            HirExprKind::ArenaToRef(_) => out.push("ArenaToRef"),
+            HirExprKind::RefToArena(_) => out.push("RefToArena"),
+            HirExprKind::None => out.push("None"),
+            _ => {}
+        }
+        e.children_mut().into_iter().for_each(|c| child(c, out));
+    }
+    let mut hir = hir_of(source);
+    let mut out = Vec::new();
+    let function = hir.functions.iter_mut().find(|f| f.name == "pick").expect("a function named pick");
+    block(&mut function.body, &mut out);
+    out
+}
+
+#[test]
+fn branches_of_a_value_if_convert_individually_toward_the_declared_type() {
+    // Mixed kinds: the declared slot is `Ref<Node>`, so only the `ArenaRef` branch converts.
+    let to_ref = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>): Ref<Node> {{\n    val out: Ref<Node> = if (c) {{ a }} else {{ r }}\n    return out\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(to_ref, ["ArenaToRef"]);
+    // And the other direction: an `ArenaRef` slot converts the `Ref` branch.
+    let to_arena = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>): ArenaRef<Node> {{\n    val out: ArenaRef<Node> = if (c) {{ a }} else {{ r }}\n    return out\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(to_arena, ["RefToArena"]);
+}
+
+#[test]
+fn the_return_type_is_the_context_of_a_returned_branching_expression() {
+    let converted = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>): Ref<Node> {{\n    return if (c) {{ a }} else {{ r }}\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(converted, ["ArenaToRef"]);
+}
+
+#[test]
+fn none_in_a_branch_takes_the_declared_reference_kind() {
+    let converted = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>): Ref<Node> {{\n    val out: Ref<Node> = if (c) {{ a }} else {{ None }}\n    return out\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(converted, ["ArenaToRef", "None"]);
+}
+
+#[test]
+fn when_and_if_val_branches_convert_toward_the_declared_type() {
+    let when = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>): Ref<Node> {{\n    val out: Ref<Node> = when c {{\n        true => {{ a }}\n        false => {{ r }}\n    }}\n    return out\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(when, ["ArenaToRef"]);
+    let presence = conversions_in(&format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>): Ref<Node> {{\n    val out: Ref<Node> = if val n = r {{ a }} else {{ r }}\n    return out\n}}\nfun main() {{}}\n"
+    ));
+    assert_eq!(presence, ["ArenaToRef"]);
+}
+
+#[test]
+fn mixed_branches_without_a_declared_reference_type_are_never_unified() {
+    // No context, no conversion: as for any disagreeing branches the `if` is a unit statement, not a reference of
+    // either kind, and no conversion node appears.
+    let source = format!(
+        "{NODE}fun pick(c: bool, a: ArenaRef<Node>, r: Ref<Node>) {{\n    val out = if (c) {{ a }} else {{ r }}\n}}\nfun main() {{}}\n"
+    );
+    let (hir, tcx) = checked_of(&source);
+    let HirStmt::VarDecl { ty, .. } = &hir.functions.iter().find(|f| f.name == "pick").unwrap().body.stmts[0] else { panic!("expected val") };
+    assert!(!tcx.is_managed_ref(*ty), "{}", shown(&tcx, *ty));
+    assert!(conversions_in(&source).is_empty());
+}
+
+const GEN: &str = "class Node {\n    id: i32\n}\n";
+
+#[test]
+fn generic_ref_parameters_receive_arena_refs_through_a_conversion() {
+    // `Ref<T>` parameter: the argument converts per call, and `T` is inferred from the target.
+    let (hir, _) = checked_of(&format!(
+        "{GEN}fun keep<T>(r: Ref<T>) {{}}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    keep(a)\n    keep::<Node>(a)\n}}\n"
+    ));
+    let main = hir.functions.iter().find(|f| f.name == "main").unwrap();
+    let converted = main.body.stmts.iter().filter(|s| matches!(s, HirStmt::Expr(e) if matches!(&e.kind, HirExprKind::Call { args, .. } if args.iter().any(|a| matches!(a.kind, HirExprKind::ArenaToRef(_)))))).count();
+    assert_eq!(converted, 2, "{:?}", main.body.stmts);
+}
+
+#[test]
+fn a_type_parameter_is_never_both_reference_kinds() {
+    let d = diags_of(&format!(
+        "{GEN}fun both<T>(a: Ref<T>, b: ArenaRef<T>) {{}}\nfun one<T>(a: T, b: Ref<T>) {{}}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    one(a, a)\n}}\n"
+    ));
+    assert!(!d.is_empty(), "T = ArenaRef<Node> makes `Ref<T>` a nested reference: {d:?}");
+}
+
+#[test]
+fn vec_elements_convert_one_by_one_and_the_vec_does_not() {
+    hir_of(&format!(
+        "{GEN}fun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    var v = Vec::<Ref<Node>>()\n    v.push(a)\n    val r: Ref<Node> = Node(2)\n    var w = Vec::<ArenaRef<Node>>()\n    w.push(r)\n    val popped: Ref<Node> = v.pop()\n    val back: ArenaRef<Node> = v.get(0)\n}}\n"
+    ));
+}
+
+#[test]
+fn segvec_elements_convert_one_by_one_and_the_container_does_not() {
+    hir_of(&format!(
+        "{GEN}fun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    var v = SegVec::<Ref<Node>>()\n    v.push(a)\n}}\n"
+    ));
+    let d = diags_of(&format!(
+        "{GEN}fun main() {{\n    var v = SegVec::<Ref<Node>>()\n    val w: SegVec<ArenaRef<Node>> = v\n}}\n"
+    ));
+    assert!(!d.is_empty());
+}
+
+#[test]
+fn conversion_nodes_survive_monomorphization() {
+    let mut checked = crate::frontend::check(&format!(
+        "{GEN}fun widen<T>(a: ArenaRef<T>): Ref<T> {{ return a }}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    val r = widen(a)\n}}\n"
+    ));
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let instance = mono.hir.functions.iter().find(|f| f.name == "widen<Node>").expect("instance widen<Node>");
+    let HirStmt::Return { value: Some(value) } = &instance.body.stmts[0] else { panic!("expected return") };
+    assert!(matches!(value.kind, HirExprKind::ArenaToRef(_)), "{:?}", value.kind);
+    assert_eq!(shown(&checked.tcx, value.ty), "Ref<Node>");
+}
+
+#[test]
+fn generic_fields_and_trait_matching_keep_the_reference_kind() {
+    let (hir, tcx) = checked_of(&format!(
+        "{GEN}class Cell<T> {{\n    value: T\n}}\ntrait Show {{\n    fun show(): i32\n}}\nimpl Show for Node {{\n    fun show(): i32 {{ return id }}\n}}\nfun main() {{\n    val r: Ref<Node> = Node(1)\n    val c = Cell(r)\n}}\n"
+    ));
+    let cell = hir.functions.iter().find(|f| f.name == "main").unwrap();
+    let HirStmt::VarDecl { ty, .. } = &cell.body.stmts[1] else { panic!("expected val") };
+    assert_eq!(shown(&tcx, *ty), "Cell<Ref<Node>>");
+    // A bound on the target type is not satisfied by either reference kind.
+    let d = diags_of(&format!(
+        "{GEN}trait Show {{\n    fun show(): i32\n}}\nimpl Show for Node {{\n    fun show(): i32 {{ return id }}\n}}\nfun need<T: Show>(x: T) {{}}\nfun main() {{\n    val r: Ref<Node> = Node(1)\n    need(r)\n}}\n"
+    ));
+    assert!(!d.is_empty(), "Ref<Node> does not implement Show: {d:?}");
+}
+
+#[test]
+fn nullable_and_option_stay_distinct_from_both_reference_kinds() {
+    // `Ref<T>` already carries presence: `Ref<T>?` is not a type, and `Option<Ref<T>>` is not a `Ref<T>`.
+    assert!(!diags_of(&format!("{GEN}fun main() {{\n    val r: Ref<Node>? = None\n}}\n")).is_empty());
+    let d = diags_of(&format!(
+        "{GEN}fun main() {{\n    val r: Ref<Node> = Node(1)\n    val o: Option<Ref<Node>> = r\n}}\n"
+    ));
+    assert!(!d.is_empty(), "{d:?}");
+    let d = diags_of(&format!(
+        "{GEN}fun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    val o: Option<Ref<Node>> = a\n}}\n"
+    ));
+    assert!(!d.is_empty(), "no conversion into an Option of a reference: {d:?}");
+}
+
+#[test]
+fn codegen_gate_sees_transient_conversion_expressions() {
+    // No declaration, signature or local mentions `Ref<T>`: only the type of the conversion expression does.
+    let messages = gate_messages(&format!(
+        "{GEN}fun id<T>(x: T): T {{ return x }}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    id::<Ref<Node>>(a)\n}}\n"
+    ));
+    assert!(messages.iter().any(|m| m.contains("adaptive `Ref<T>`")), "{messages:?}");
+}
+
+#[test]
+fn analyses_still_report_arena_ref_errors_next_to_an_adaptive_ref() {
+    // An unrelated function keeps its escape diagnostics although the program also uses an adaptive reference (#386
+    // review): only the functions that touch `Ref<T>` are skipped by the MIR analyses.
+    const ESCAPING: &str = "class P { n: i32 }\nclass A { x: P }\nclass H { a: A }\nfun main(): i32 {\n    var h = H(A(P(1)))\n    {\n        val inner = A(P(42))\n        h.a = move inner\n    }\n    return h.a.x.n\n}\n";
+    let baseline: Vec<_> = crate::frontend::check(ESCAPING).diagnostics.into_iter().map(|d| d.message).collect();
+    assert!(baseline.iter().any(|m| m.contains("is freed before the value that stores it")), "{baseline:?}");
+    let with_adaptive = format!("{}class Node {{\n    id: i32\n}}\nfun lonely(): i32 {{\n    val r: Ref<Node> = None\n    return 0\n}}\n", ESCAPING.replace("    return h.a.x.n", "    lonely()\n    return h.a.x.n"));
+    let messages: Vec<_> = crate::frontend::check(&with_adaptive).diagnostics.into_iter().map(|d| d.message).collect();
+    assert_eq!(messages, baseline, "an unrelated adaptive function must not hide or add diagnostics");
+}

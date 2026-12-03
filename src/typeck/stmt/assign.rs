@@ -114,7 +114,7 @@ fn check_receiver_field(
     let receiver = expr::synthesize(receiver, return_ty, env);
     if env.tcx.is_managed_ref(receiver.ty) {
         env.error(
-            "ArenaRef must be unwrapped before assigning one of its fields",
+            format!("`{}` must be unwrapped before assigning one of its fields", env.show(receiver.ty)),
             Some(field_span),
         );
         let value = expr::synthesize(value, return_ty, env);

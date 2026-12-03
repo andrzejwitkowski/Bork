@@ -65,7 +65,7 @@ pub(super) fn check_pat(
                 Some(target) => (target, Binds::Shared),
                 None => {
                     if !env.tcx.is_unknown(ty) {
-                        env.error(format!("`Some` pattern requires `ArenaRef<T>` or an enum with a `Some` variant, got {}", env.show(ty)), Some(span));
+                        env.error(format!("`Some` pattern requires `ArenaRef<T>`, `Ref<T>` or an enum with a `Some` variant, got {}", env.show(ty)), Some(span));
                     }
                     (env.tcx.error(), Binds::Value)
                 }
@@ -74,7 +74,7 @@ pub(super) fn check_pat(
         }
         Pattern::None { .. } => {
             if !env.tcx.is_managed_ref(ty) && !env.tcx.is_unknown(ty) {
-                env.error(format!("`None` pattern requires `ArenaRef<T>` or an enum with a `None` variant, got {}", env.show(ty)), Some(span));
+                env.error(format!("`None` pattern requires `ArenaRef<T>`, `Ref<T>` or an enum with a `None` variant, got {}", env.show(ty)), Some(span));
             }
             HirPatKind::None
         }

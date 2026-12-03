@@ -393,14 +393,14 @@ impl TyCtx {
 
     pub fn buf_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `{}`",
+            "`Buf` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `{}`",
             self.display(elem)
         )
     }
 
     pub fn vec_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `{}`",
+            "`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `{}`",
             self.display(elem)
         )
     }

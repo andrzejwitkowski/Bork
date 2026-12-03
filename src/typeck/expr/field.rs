@@ -61,7 +61,7 @@ pub(super) fn check_field(
         );
     }
     if safe && !through_arena_ref && named && !env.tcx.is_unknown(receiver.ty) {
-        env.error("?. on a class field requires ArenaRef<T>", Some(span));
+        env.error("?. on a class field requires ArenaRef<T> or Ref<T>", Some(span));
     }
 
     let field = class.and_then(|class| {

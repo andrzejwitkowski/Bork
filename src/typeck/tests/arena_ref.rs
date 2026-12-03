@@ -155,7 +155,7 @@ fn safe_class_field_requires_arena_ref() {
                 .iter()
                 .any(|diagnostic| diagnostic
                     .message
-                    .contains("?. on a class field requires ArenaRef<T>")),
+                    .contains("?. on a class field requires ArenaRef<T> or Ref<T>")),
             "missing safe class field diagnostic for {source:?}: {:?}",
             result.diagnostics
         );
@@ -178,7 +178,7 @@ fn chained_presence_reports_duplicate_and_forward_names() {
     for (header, expected) in [
         ("a = r, a = r", "duplicate conditional binding 'a'"),
         ("a = b.next, b = r", "unknown binding `b`"),
-        ("a = r, b = 1", "presence matching requires ArenaRef<T>, got i32"),
+        ("a = r, b = 1", "presence matching requires ArenaRef<T> or Ref<T>, got i32"),
     ] {
         let source = format!(
             "class Node {{ next: ArenaRef<Node> }}\nfun use(r: ArenaRef<Node>) {{ if val ({header}) {{}} }}"

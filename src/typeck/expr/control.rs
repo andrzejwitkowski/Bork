@@ -265,7 +265,7 @@ fn check_conditional_binding(
                     ""
                 };
                 env.error(
-                    format!("presence matching requires ArenaRef<T>{hint}, got {}", env.show(value.ty)),
+                    format!("presence matching requires ArenaRef<T> or Ref<T>{hint}, got {}", env.show(value.ty)),
                     Some(binding.value_span),
                 );
             }

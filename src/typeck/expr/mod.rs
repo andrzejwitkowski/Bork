@@ -56,7 +56,11 @@ pub(super) fn dispatch(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    if let Some(expected) = expected.filter(|&ty| env.tcx.is_managed_ref(ty)) {
+    // A value-producing `if` / `if val` / `when` keeps the expected reference type for its branches, so each branch
+    // converts on its own (RFC 0008 section 3.3) and the HIR keeps one explicit node per branch. The reference kinds are
+    // never unified: the join only sees branches that already have the expected type.
+    let branching = matches!(expr, Expr::If { .. } | Expr::IfVal { .. } | Expr::Match { .. });
+    if let Some(expected) = expected.filter(|&ty| env.tcx.is_managed_ref(ty) && !branching) {
         return check_managed_ref(expr, expected, return_ty, env);
     }
     let expected = expected.map(|ty| env.settle(ty));

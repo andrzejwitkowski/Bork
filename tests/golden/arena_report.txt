@@ -20248,7 +20248,7 @@ Arenas
     │   └── r [Shared ← fun run]
     └── IfValNone
 == programs/check_fail/arena_refs/chained_wrong_type.bork
-Type Error [132..133] presence matching requires ArenaRef<T>, got i32
+Type Error [132..133] presence matching requires ArenaRef<T> or Ref<T>, got i32
 Arenas
 └── fun use
     ├── r [Local]
@@ -20790,8 +20790,8 @@ Arenas
     ├── a [Local]
     └── b [Local]
 == programs/check_fail/classes/owned_layout_cycle.bork
-Type Error [45..46] class `A` has a recursive by-value layout (A -> B -> A); use `ArenaRef<..>` for the recursive field
-Type Error [62..63] class `B` has a recursive by-value layout (B -> A -> B); use `ArenaRef<..>` for the recursive field
+Type Error [45..46] class `A` has a recursive by-value layout (A -> B -> A); use `ArenaRef<..>` or `Ref<..>` for the recursive field
+Type Error [62..63] class `B` has a recursive by-value layout (B -> A -> B); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/classes/ref_dot.bork
@@ -21106,7 +21106,7 @@ Arenas
     │   └── w [Local]
     └── MatchArm
 == programs/check_fail/enums/recursive_by_value.bork
-Type Error [75..79] enum `List` has a recursive by-value layout (List -> List); use `ArenaRef<..>` for the recursive field
+Type Error [75..79] enum `List` has a recursive by-value layout (List -> List); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/enums/return_alias_hoisted.bork
@@ -21351,16 +21351,16 @@ Arenas
 │   └── x [Local]
 └── fun main
 == programs/check_fail/generics/generic_cycle.bork
-Type Error [94..95] class `Bad<T>` has a recursive by-value layout (Bad<T> -> Bad<T>); use `ArenaRef<..>` for the recursive field
+Type Error [94..95] class `Bad<T>` has a recursive by-value layout (Bad<T> -> Bad<T>); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/generic_mutual_cycle.bork
-Type Error [47..48] class `A<T>` has a recursive by-value layout (A<T> -> B<T> -> A<T>); use `ArenaRef<..>` for the recursive field
-Type Error [74..75] class `B<T>` has a recursive by-value layout (B<T> -> A<T> -> B<T>); use `ArenaRef<..>` for the recursive field
+Type Error [47..48] class `A<T>` has a recursive by-value layout (A<T> -> B<T> -> A<T>); use `ArenaRef<..>` or `Ref<..>` for the recursive field
+Type Error [74..75] class `B<T>` has a recursive by-value layout (B<T> -> A<T> -> B<T>); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/instantiation_cycle.bork
-Type Error [110..111] class `A` has a recursive by-value layout (A -> Box<A> -> A); use `ArenaRef<..>` for the recursive field
+Type Error [110..111] class `A` has a recursive by-value layout (A -> Box<A> -> A); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/move_twice_string_instance.bork
@@ -21468,10 +21468,10 @@ Arenas
 │   └── z [Local]
 └── fun main
 == programs/check_fail/generics/vec_of_class.bork
-Type Error [182..185] `vecNew<P>`: `Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
-Type Error [182..185] `vecNew<P>`: `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
-Type Error [212..213] `f<P>`: `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
-Type Error [] field `buf` of `Vec<P>`: `Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
+Type Error [182..185] `vecNew<P>`: `Buf` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `P`
+Type Error [182..185] `vecNew<P>`: `Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `P`
+Type Error [212..213] `f<P>`: `Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `P`
+Type Error [] field `buf` of `Vec<P>`: `Buf` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `P`
 Arenas
 ├── fun f
 │   ├── x [Local]
@@ -22155,7 +22155,7 @@ Arenas
 └── fun P.f
     └── this [Borrow ← call site]
 == programs/check_fail/methods/ref_receiver.bork
-Type Error [135..138] method call on ArenaRef requires `if val` or `when`
+Type Error [140..143] method call on `ArenaRef<P>` requires `if val` or `when`
 Arenas
 ├── fun main
 │   └── r [Local]
@@ -22272,7 +22272,7 @@ Arenas
     │   └── a [Borrow ← pattern binding]
     └── MatchArm
 == programs/check_fail/option/if_val_option_needs_else.bork
-Type Error [247..248] presence matching requires ArenaRef<T> or add an `else` branch explicitly, got i32?
+Type Error [257..258] presence matching requires ArenaRef<T> or Ref<T> or add an `else` branch explicitly, got i32?
 Arenas
 └── fun main
     ├── o [Local]
@@ -23256,7 +23256,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/class_element.bork
-Type Error [89..92] `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `Node`
+Type Error [89..92] `Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `Node`
 Arenas
 ├── fun main
 │   └── v [Local]
@@ -23537,7 +23537,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/closure_fnonce_element.bork
-Type Error [56..59] `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `FnOnce()->i32`
+Type Error [56..59] `Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `FnOnce()->i32`
 Arenas
 ├── fun main
 │   └── v [Local]
@@ -23906,7 +23906,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/count_of_non_ref.bork
-Type Error [102..103] `strongCount` expects a `ArenaRef<T>`, got i32
+Type Error [115..116] `strongCount` expects an `ArenaRef<T>` or `Ref<T>`, got i32
 Arenas
 └── fun main
     └── n [Local]
