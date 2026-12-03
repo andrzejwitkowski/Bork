@@ -19,10 +19,12 @@ pub enum Capability {
     UnitParam,
     UnitField,
     MainSignature,
+    /// Adaptive `Ref<T>` anywhere in a type reaching codegen. Front-end only until the M3 planner/MIR work lands.
+    AdaptiveRef,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::MatchRef,
         Capability::PatPresence,
         Capability::MoveEscapesArena,
@@ -36,6 +38,7 @@ impl Capability {
         Capability::UnitParam,
         Capability::UnitField,
         Capability::MainSignature,
+        Capability::AdaptiveRef,
     ];
 
     pub fn id(self) -> &'static str {
@@ -53,6 +56,7 @@ impl Capability {
             Capability::UnitParam => "unit-param",
             Capability::UnitField => "unit-field",
             Capability::MainSignature => "main-signature",
+            Capability::AdaptiveRef => "adaptive-ref",
         }
     }
 
@@ -72,6 +76,7 @@ impl Capability {
             Capability::UnitParam => "a `unit` parameter is not supported by codegen yet",
             Capability::UnitField => "a `unit` class field is not supported by codegen yet",
             Capability::MainSignature => "`main` must take no parameters and return `i32` or `unit` for codegen",
+            Capability::AdaptiveRef => "the adaptive `Ref<T>` is not supported by codegen yet (RFC 0008, M3); use `ArenaRef<T>`",
         }
     }
 }

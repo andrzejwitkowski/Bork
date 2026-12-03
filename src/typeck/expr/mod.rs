@@ -56,8 +56,12 @@ pub(super) fn dispatch(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    if let Some(expected) = expected.filter(|&ty| env.tcx.is_arena_ref(ty)) {
-        return check_arena_ref(expr, expected, return_ty, env);
+    // A value-producing `if` / `if val` / `when` keeps the expected reference type for its branches, so each branch
+    // converts on its own (RFC 0008 section 3.3) and the HIR keeps one explicit node per branch. The reference kinds are
+    // never unified: the join only sees branches that already have the expected type.
+    let branching = matches!(expr, Expr::If { .. } | Expr::IfVal { .. } | Expr::Match { .. });
+    if let Some(expected) = expected.filter(|&ty| env.tcx.is_managed_ref(ty) && !branching) {
+        return check_managed_ref(expr, expected, return_ty, env);
     }
     let expected = expected.map(|ty| env.settle(ty));
     match expr {
@@ -95,10 +99,10 @@ pub(super) fn dispatch(
         Expr::Move { name, span, id } => check_ident(name, *span, *id, UseKind::Move, env),
         Expr::Promote { name, span, id } => check_ident(name, *span, *id, UseKind::Promote, env),
         // A local, constant or function of the same name wins over the prelude's `None` / `Some`.
-        Expr::None { span, id } if env.binding("None").is_some() || env.constants.contains_key("None") => {
+        Expr::None { span, id } if none_is_shadowed(env) => {
             check_ident("None", *span, *id, UseKind::Local, env)
         }
-        Expr::Some { expr: inner, span, id } if env.fun_sig("Some").is_some() || env.binding("Some").is_some() => {
+        Expr::Some { expr: inner, span, id } if some_is_shadowed(env) => {
             let callee = Expr::Ident { name: "Some".into(), span: *span, id: *id };
             check_call(&callee, &[], std::slice::from_ref(inner), expected, return_ty, env)
         }
@@ -165,6 +169,26 @@ pub(super) fn dispatch(
             return_ty,
             env,
         ),
+    }
+}
+
+/// A local or constant named `None` wins over the prelude's `None`.
+pub(super) fn none_is_shadowed(env: &Env<'_>) -> bool {
+    env.binding("None").is_some() || env.constants.contains_key("None")
+}
+
+/// A local or a function named `Some` wins over the prelude's `Some(..)`.
+pub(super) fn some_is_shadowed(env: &Env<'_>) -> bool {
+    env.fun_sig("Some").is_some() || env.binding("Some").is_some()
+}
+
+/// Whether `expr` is the reference literal `None` / `Some(..)` and not a user's value or call of that name. The one
+/// predicate for every place that treats the two names as literals (`dispatch`, `check_managed_ref`, `==` peer hints).
+pub(super) fn is_reference_literal(expr: &Expr, env: &Env<'_>) -> bool {
+    match expr {
+        Expr::None { .. } => !none_is_shadowed(env),
+        Expr::Some { .. } => !some_is_shadowed(env),
+        _ => false,
     }
 }
 
@@ -241,7 +265,7 @@ fn check_some(inner: &Expr, span: Span, expected: Option<TyId>, return_ty: TyId,
     let wants_ref = match expected {
         Some(ty) => {
             let ty = env.settle(ty);
-            env.tcx.is_arena_ref(ty)
+            env.tcx.is_managed_ref(ty)
         }
         None => false,
     };
@@ -386,19 +410,22 @@ fn constant_use(
     env.expr_at(constant.value.clone(), ty, span)
 }
 
-fn check_arena_ref(
+/// A reference slot expects `expr`: `None`, `Some(e)`, an object of the target class (`RefCreate`), or the other
+/// reference kind (RFC 0008 section 3.3). The conversions live here, in contextual checking, and never in unification.
+fn check_managed_ref(
     expr: &Expr,
     expected: TyId,
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    if let Expr::None { span, .. } = expr {
+    // A shadowed `None` / `Some` is an ordinary value (see `is_reference_literal`), converted like any other operand.
+    if let (Expr::None { span, .. }, false) = (expr, none_is_shadowed(env)) {
         return env.expr_at(HirExprKind::None, expected, *span);
     }
 
-    let expected_inner = env.tcx.arena_ref_inner(expected);
+    let expected_inner = env.tcx.managed_ref_inner(expected);
     let source = match expr {
-        Expr::Some { expr, .. } => dispatch(expr, expected_inner, return_ty, env),
+        Expr::Some { expr, .. } if !some_is_shadowed(env) => dispatch(expr, expected_inner, return_ty, env),
         other => synthesize(other, return_ty, env),
     };
     if source.ty == expected {
@@ -409,6 +436,19 @@ fn check_arena_ref(
     let source_ty = env.settle(source.ty);
     let is_target_object = (env.tcx.class_def(source_ty).is_some() || env.tcx.enum_args(source_ty).is_some())
         && expected_inner.is_some_and(|inner| inner == source_ty || env.same(inner, source_ty));
+    // `ArenaRef<T>` <-> `Ref<T>` with the same target: an explicit HIR conversion, not type equality.
+    let convert = match (env.tcx.is_adap_ref(expected), env.tcx.is_adap_ref(source_ty), env.tcx.is_arena_ref(source_ty)) {
+        (true, false, true) => Some(true),
+        (false, true, false) => Some(false),
+        _ => None,
+    };
+    if let Some(to_adaptive) = convert.filter(|_| {
+        env.tcx.managed_ref_inner(source_ty).zip(expected_inner).is_some_and(|(a, b)| a == b || env.same(a, b))
+    }) {
+        let (span, value) = (source.span, Box::new(source.hir));
+        let kind = if to_adaptive { HirExprKind::ArenaToRef(value) } else { HirExprKind::RefToArena(value) };
+        return Checked { hir: HirExpr { id: crate::hir::NodeId::DUMMY, ty: expected, span, kind }, ty: expected };
+    }
     if is_target_object {
         let span = source.span;
         return Checked {

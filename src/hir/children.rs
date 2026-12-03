@@ -39,7 +39,11 @@ impl HirExpr {
             HirExprKind::ArrayLit { elements } => elements.iter_mut().map(Expr).collect(),
             HirExprKind::Index { receiver, index, .. } => vec![Expr(receiver), Expr(index)],
             HirExprKind::Slice { receiver, lo, hi } => vec![Expr(receiver), Expr(lo), Expr(hi)],
-            HirExprKind::Some(inner) | HirExprKind::RefCreate(inner) | HirExprKind::Unary { expr: inner, .. } => vec![Expr(inner)],
+            HirExprKind::Some(inner)
+            | HirExprKind::RefCreate(inner)
+            | HirExprKind::ArenaToRef(inner)
+            | HirExprKind::RefToArena(inner)
+            | HirExprKind::Unary { expr: inner, .. } => vec![Expr(inner)],
             HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => fields.iter_mut().map(Expr).collect(),
             HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => vec![Expr(receiver)],
             HirExprKind::PresenceMatch { bindings, some_block, none_block } => {

@@ -1,0 +1,6 @@
+// diag: requires `if val`, `when`, or `?.`
+class Node { id: i32 }
+fun main() {
+    val r: Ref<Node> = None
+    r.id
+}

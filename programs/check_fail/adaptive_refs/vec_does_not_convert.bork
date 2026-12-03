@@ -1,0 +1,6 @@
+// diag: expected Vec<ArenaRef<Node>>
+class Node { id: i32 }
+fun main() {
+    var v = Vec::<Ref<Node>>()
+    val w: Vec<ArenaRef<Node>> = v
+}

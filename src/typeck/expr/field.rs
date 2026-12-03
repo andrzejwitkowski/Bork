@@ -54,14 +54,14 @@ pub(super) fn check_field(
     if through_arena_ref && !safe {
         env.error(
             format!(
-                "field access on managed Ref `{}` requires `if val`, `when`, or `?.`",
+                "field access on `{}` requires `if val`, `when`, or `?.`",
                 env.show(receiver.ty)
             ),
             Some(span),
         );
     }
     if safe && !through_arena_ref && named && !env.tcx.is_unknown(receiver.ty) {
-        env.error("?. on a class field requires ArenaRef<T>", Some(span));
+        env.error("?. on a class field requires ArenaRef<T> or Ref<T>", Some(span));
     }
 
     let field = class.and_then(|class| {
@@ -101,7 +101,7 @@ pub(super) fn check_field(
     let field_ty = env.member_ty(receiver.ty, field.ty);
     let result_ty = if env.tcx.is_ref(receiver.ty) && env.tcx.record_def(field_ty).is_some() {
         env.tcx.ref_to_flag(field_ty, env.tcx.is_rw_ref(receiver.ty))
-    } else if through_arena_ref && safe && !env.tcx.is_arena_ref(field_ty) {
+    } else if through_arena_ref && safe && !env.tcx.is_managed_ref(field_ty) {
         if env.tcx.supports_nullable(field_ty) {
             env.tcx.with_nullable(field_ty, true)
         } else {

@@ -15,6 +15,7 @@ mod enums;
 mod generics;
 mod inference;
 mod nullable;
+mod adap_ref;
 mod arena_ref;
 mod methods;
 mod patterns;

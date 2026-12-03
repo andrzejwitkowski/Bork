@@ -120,7 +120,7 @@ fn check_operands(
     if guide_from_rhs {
         let rhs = synthesize(rhs, return_ty, env);
         let peer = (!env.tcx.is_unknown(rhs.ty)).then_some(rhs.ty);
-        let lhs = dispatch(lhs, peer, return_ty, env);
+        let lhs = peer_hint(op, lhs, peer, return_ty, env);
         (lhs, rhs)
     } else {
         let lhs = dispatch(lhs, outer_numeric, return_ty, env);
@@ -129,9 +129,22 @@ fn check_operands(
             || (matches!(op, BinOp::Eq | BinOp::Ne) && env.tcx.is_text(lhs.ty));
         let peer = (!env.tcx.is_unknown(lhs.ty) && !hintless).then_some(lhs.ty);
         let rhs_expected = outer_numeric.or(peer);
-        let rhs = dispatch(rhs, rhs_expected, return_ty, env);
+        let rhs = if outer_numeric.is_some() { dispatch(rhs, rhs_expected, return_ty, env) } else { peer_hint(op, rhs, peer, return_ty, env) };
         (lhs, rhs)
     }
+}
+
+/// Checks an operand against its peer's type. For `==` / `!=` over a reference the peer type is an inference hint for the
+/// literals `None` / `Some(..)` only (not a local or function that shadows those names): any other operand is checked on its own, so no expression below it (an `if`, `if val`
+/// or `when` branch included) is ever a destination that inserts an `ArenaRef<T>` <-> `Ref<T>` conversion. Comparing the
+/// two kinds must name the conversion (RFC 0008 section 3.3).
+fn peer_hint(op: &BinOp, operand: &Expr, peer: Option<TyId>, return_ty: TyId, env: &mut Env<'_>) -> Checked {
+    let reference_peer = peer.is_some_and(|ty| env.tcx.is_managed_ref(ty));
+    let literal = super::is_reference_literal(operand, env);
+    if matches!(op, BinOp::Eq | BinOp::Ne) && reference_peer && !literal {
+        return synthesize(operand, return_ty, env);
+    }
+    dispatch(operand, peer, return_ty, env)
 }
 
 /// The type of `lhs op rhs`, reporting operands the operator does not accept.
@@ -246,7 +259,7 @@ pub(super) fn check_elvis(
         .filter(|&ty| env.tcx.supports_nullable(ty))
         .map(|ty| env.tcx.with_nullable(ty, true));
     let lhs = dispatch(lhs, expected_lhs, return_ty, env);
-    if env.tcx.is_arena_ref(lhs.ty) {
+    if env.tcx.is_managed_ref(lhs.ty) {
         let result_ty = lhs.ty;
         let rhs = check(rhs, result_ty, return_ty, env);
         env.mismatch("right operand of `?:`", rhs.ty, result_ty, Some(expr_span));

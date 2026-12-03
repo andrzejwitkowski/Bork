@@ -157,6 +157,7 @@ fn bind(tcx: &TyCtx, pattern: TyId, actual: TyId, out: &mut [Option<TyId>]) -> b
         }
         (TyData::Ref(p, rp), TyData::Ref(a, ra)) if rp == ra => bind(tcx, *p, *a, out),
         (TyData::ArenaRef(p), TyData::ArenaRef(a)) => bind(tcx, *p, *a, out),
+        (TyData::AdapRef(p), TyData::AdapRef(a)) => bind(tcx, *p, *a, out),
         _ => false,
     }
 }
@@ -437,7 +438,7 @@ pub(crate) fn enum_holds_ref(tcx: &TyCtx, enums: &[crate::hir::HirEnum], ty: TyI
         // By-value enum fields cannot cycle (a recursive enum goes through a `Ref`); the bound is a backstop.
         let Some(name) = enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };
         let Some(decl) = enums.iter().find(|e| e.name == name) else { return false };
-        decl.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.is_arena_ref(f.ty) || tcx.is_callable(f.ty) || (tcx.enum_args(f.ty).is_some() && walk(tcx, enums, f.ty, depth + 1)))
+        decl.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.is_managed_ref(f.ty) || tcx.is_callable(f.ty) || (tcx.enum_args(f.ty).is_some() && walk(tcx, enums, f.ty, depth + 1)))
     }
     walk(tcx, enums, ty, 0)
 }

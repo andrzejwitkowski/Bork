@@ -12,9 +12,9 @@ impl TyCtx {
         matches!(self.data(id), TyData::Prim(_))
     }
 
-    /// Copying the value is a refcount operation on a managed `ArenaRef<T>` (also through `T?`).
+    /// Copying the value is a refcount operation on a managed `ArenaRef<T>` or `Ref<T>` (also through `T?`).
     pub fn is_handle_clone(&self, id: TyId) -> bool {
-        self.is_arena_ref(id)
+        self.is_managed_ref(id)
     }
 
     /// Using the value consumes it: neither a bitwise copy, a handle clone nor a `&T` borrow.
@@ -63,7 +63,7 @@ impl<'a> TyCaps<'a> {
             return self.drop_rec(tcx.base(id), path);
         }
         match tcx.data(id) {
-            TyData::ArenaRef(_) => true,
+            TyData::ArenaRef(_) | TyData::AdapRef(_) => true,
             // Unresolved: assume the worst (RFC 0002 section 4).
             TyData::Param(_) | TyData::Projection(..) | TyData::Infer(_) => true,
             TyData::Array { elem: e, .. } => self.drop_rec(*e, path),

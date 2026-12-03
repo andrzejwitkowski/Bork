@@ -69,7 +69,7 @@ pub(super) fn check_presence(
     if let (true, Some(none_block), None, true) = (
         bindings.tail.is_empty(),
         none_block,
-        env.tcx.arena_ref_inner(head_value.ty),
+        env.tcx.managed_ref_inner(head_value.ty),
         super::pat::has_variants(env.tcx.deref_ty(head_value.ty), &["Some", "None"], env),
     ) {
         let head = &bindings.head;
@@ -255,7 +255,7 @@ fn check_conditional_binding(
             Some(binding.name.span),
         );
     }
-    let binding_ty = match env.tcx.arena_ref_inner(value.ty) {
+    let binding_ty = match env.tcx.managed_ref_inner(value.ty) {
         Some(target) => env.tcx.ref_to(target),
         None => {
             if !env.tcx.is_unknown(value.ty) {
@@ -265,7 +265,7 @@ fn check_conditional_binding(
                     ""
                 };
                 env.error(
-                    format!("presence matching requires ArenaRef<T>{hint}, got {}", env.show(value.ty)),
+                    format!("presence matching requires ArenaRef<T> or Ref<T>{hint}, got {}", env.show(value.ty)),
                     Some(binding.value_span),
                 );
             }

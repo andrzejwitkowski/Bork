@@ -134,7 +134,7 @@ fn borrowed_and_field_chain_receivers_are_accepted() {
 #[test]
 fn method_call_receiver_errors() {
     let cases = [
-        ("class P {\n    fun f() {}\n}\nfun main() {\n    val r: ArenaRef<P> = None\n    r.f()\n}", "method call on ArenaRef requires `if val` or `when`"),
+        ("class P {\n    fun f() {}\n}\nfun main() {\n    val r: ArenaRef<P> = None\n    r.f()\n}", "method call on `ArenaRef<P>` requires `if val` or `when`"),
         ("class P {\n    fun f() {}\n}\nfun g(p: P?) {\n    p.f()\n}\nfun main() {}", "method call on a nullable receiver"),
         ("class P {\n    fun f() {}\n}\nfun main() {\n    P().f()\n}", "method receiver must be a named value; bind it to a `val` first"),
         ("class P {\n    fun f() {}\n}\nfun main() {\n    val p = P()\n    p.g()\n}", "class `P` has no method `g`"),

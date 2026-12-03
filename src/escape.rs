@@ -312,6 +312,8 @@ impl<'h> Escape<'h, '_> {
             }
             HirExprKind::Some(inner)
             | HirExprKind::RefCreate(inner)
+            | HirExprKind::ArenaToRef(inner)
+            | HirExprKind::RefToArena(inner)
             | HirExprKind::Unary { expr: inner, .. }
             | HirExprKind::Field {
                 receiver: inner, ..

@@ -483,7 +483,7 @@ fn build_rejects_invalid_safe_class_field() {
         let (build, binary) = bork_build(&dir, source);
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert_eq!(build.status.code(), Some(1), "stderr: {stderr}");
-        assert!(stderr.contains("?. on a class field requires ArenaRef<T>"), "stderr: {stderr}");
+        assert!(stderr.contains("?. on a class field requires ArenaRef<T> or Ref<T>"), "stderr: {stderr}");
         assert!(!binary.exists());
     }
 }

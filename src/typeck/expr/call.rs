@@ -628,9 +628,9 @@ fn check_ref_count(name: &str, site: CallSite<'_>, env: &mut Env<'_>) -> Checked
     let i32_ty = env.tcx.i32();
     check_builtin_call(name, site, env, 1, |_| None, i32_ty, |checked, env| {
         let reference = &checked[0];
-        if !env.tcx.is_arena_ref(reference.ty) && !env.tcx.is_unknown(reference.ty) {
+        if !env.tcx.is_managed_ref(reference.ty) && !env.tcx.is_unknown(reference.ty) {
             env.error(
-                format!("`{name}` expects a `ArenaRef<T>`, got {}", env.show(reference.ty)),
+                format!("`{name}` expects an `ArenaRef<T>` or `Ref<T>`, got {}", env.show(reference.ty)),
                 reference.span.or(Some(span)),
             );
         }

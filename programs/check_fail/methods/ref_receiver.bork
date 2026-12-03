@@ -1,4 +1,4 @@
-// diag: method call on ArenaRef requires `if val` or `when`
+// diag: method call on `ArenaRef<P>` requires `if val` or `when`
 class P {
     fun f() {}
 }
