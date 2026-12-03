@@ -136,10 +136,10 @@ fn main (parent=false, sink=false) {
   let _1: unit [Hidden(DebugScope)]
   let _2: unit [Hidden(DynamicArena)]
   let _3: Point [Temp]
-  let _4: Ref<Point> [Temp]
-  let _5: Ref<Point> [Val] p
-  let _6: Ref<Point> [Val] n
-  let _7: Ref<Point> [Temp]
+  let _4: ArenaRef<Point> [Temp]
+  let _5: ArenaRef<Point> [Val] p
+  let _6: ArenaRef<Point> [Val] n
+  let _7: ArenaRef<Point> [Temp]
   let _8: unit [Temp]
   let _9: Point [Val]
   let _10: bool [Temp]
@@ -147,7 +147,7 @@ fn main (parent=false, sink=false) {
   let _12: i32? [Temp]
   let _13: i32? [Temp]
   let _14: i32? [Val] a
-  let _15: Ref<Point> [Temp]
+  let _15: ArenaRef<Point> [Temp]
   let _16: unit [Temp]
   let _17: Point [Val]
   let _18: bool [Temp]
@@ -170,9 +170,9 @@ fn main (parent=false, sink=false) {
     _3.0 = 7  // label "Point.x": i32 decl owner=fresh2
     _3.1 = 1  // label "Point.y": i32 decl owner=fresh2
     _4 = ref_create source=current target=object_arena(_3) copy _3
-    _5 = move _4  // label "p": Ref<Point> decl
+    _5 = move _4  // label "p": ArenaRef<Point> decl
     register_drop current _5 RefSlot
-    _6 = none  // label "n": Ref<Point> decl
+    _6 = none  // label "n": ArenaRef<Point> decl
     register_drop current _6 RefSlot
     _7 = ref_clone copy _5
     (_8, _9, _10) = observe copy _7

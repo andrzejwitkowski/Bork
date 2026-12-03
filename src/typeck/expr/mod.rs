@@ -3,7 +3,7 @@
 //! Mode per `Expr` kind (RFC 0001 §5):
 //! - **check** (uses the expected type): `Int`, `Float`, `ArrayLit`, `None`, `Some`, `If`/`IfVal`
 //!   branches, `&` borrow, `!!`, `?:`, arithmetic `Binary`, call/constructor/`Vec` arguments, and a
-//!   managed `Ref<T>` target (wraps `T` in `RefCreate`).
+//!   managed `ArenaRef<T>` target (wraps `T` in `RefCreate`).
 //! - **synthesize**: `Bool`, `Str`, `Index`, `Slice`, `Ident`, `Move`, `Promote`,
 //!   `Field`, `Call`, `!`, other `Binary`.
 //!
@@ -56,8 +56,8 @@ pub(super) fn dispatch(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    if let Some(expected) = expected.filter(|&ty| env.tcx.is_managed_ref(ty)) {
-        return check_managed_ref(expr, expected, return_ty, env);
+    if let Some(expected) = expected.filter(|&ty| env.tcx.is_arena_ref(ty)) {
+        return check_arena_ref(expr, expected, return_ty, env);
     }
     let expected = expected.map(|ty| env.settle(ty));
     match expr {
@@ -237,11 +237,11 @@ fn check_none(span: Span, expected: Option<TyId>, return_ty: TyId, env: &mut Env
 }
 
 fn check_some(inner: &Expr, span: Span, expected: Option<TyId>, return_ty: TyId, env: &mut Env<'_>) -> Checked {
-    // A `Some(e)` with no `Ref<T>` expected is the prelude `Option`'s variant, which is what `T?` is.
+    // A `Some(e)` with no `ArenaRef<T>` expected is the prelude `Option`'s variant, which is what `T?` is.
     let wants_ref = match expected {
         Some(ty) => {
             let ty = env.settle(ty);
-            env.tcx.is_managed_ref(ty)
+            env.tcx.is_arena_ref(ty)
         }
         None => false,
     };
@@ -386,7 +386,7 @@ fn constant_use(
     env.expr_at(constant.value.clone(), ty, span)
 }
 
-fn check_managed_ref(
+fn check_arena_ref(
     expr: &Expr,
     expected: TyId,
     return_ty: TyId,
@@ -396,7 +396,7 @@ fn check_managed_ref(
         return env.expr_at(HirExprKind::None, expected, *span);
     }
 
-    let expected_inner = env.tcx.managed_ref_inner(expected);
+    let expected_inner = env.tcx.arena_ref_inner(expected);
     let source = match expr {
         Expr::Some { expr, .. } => dispatch(expr, expected_inner, return_ty, env),
         other => synthesize(other, return_ty, env),
@@ -405,7 +405,7 @@ fn check_managed_ref(
         return source;
     }
     // An object of the target class (or an enum value of the target enum) becomes a `Ref`; the class arguments may still be inference
-    // variables (`Node(1, None)` for a `Ref<Node<?>>` field), so unify instead of comparing ids.
+    // variables (`Node(1, None)` for a `ArenaRef<Node<?>>` field), so unify instead of comparing ids.
     let source_ty = env.settle(source.ty);
     let is_target_object = (env.tcx.class_def(source_ty).is_some() || env.tcx.enum_args(source_ty).is_some())
         && expected_inner.is_some_and(|inner| inner == source_ty || env.same(inner, source_ty));

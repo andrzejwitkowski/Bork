@@ -1,3 +1,0 @@
-// diag: unknown binding `b`
-class Node { next: Ref<Node> }
-fun use(r: Ref<Node>) { if val (a = b.next, b = r) {} }

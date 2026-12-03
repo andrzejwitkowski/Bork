@@ -75,7 +75,7 @@ fn inventory_mentions_every_variant() {
     let doc = fs::read_to_string(root().join("docs/type-system/inventory.md")).unwrap();
     let variants: &[&str] = &[
         // ast::Type
-        "Primitive", "Named", "Array", "Func", "Ref", "ManagedRef", "Vec",
+        "Primitive", "Named", "Array", "Func", "Ref", "ArenaRef", "Vec",
         // hir::TyKind (the rest are shared with ast::Type)
         "Prim", "Range", "Unknown",
         // ast::Expr

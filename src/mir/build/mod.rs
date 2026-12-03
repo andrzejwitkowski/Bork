@@ -164,7 +164,7 @@ enum Mode {
 #[derive(Clone, PartialEq)]
 pub(super) enum SinkKey {
     Region(RegionId),
-    Other(ArenaRef),
+    Other(ArenaTarget),
 }
 
 /// A point in the open regions and live debug scopes that `exit_to` unwinds to. Captured together so the two
@@ -207,7 +207,7 @@ pub(super) struct FnBuilder<'a> {
     pub(super) unit: TyId,
     pub(super) bool_ty: TyId,
     /// Arena that fresh payloads are allocated in (`alloc_sink` in the LLVM emitter).
-    pub(super) sink: ArenaRef,
+    pub(super) sink: ArenaTarget,
     /// Where each `val`/`var` initialiser was allocated, for deciding whether a `move` of an object may pass its handle.
     pub(super) decl_sinks: HashMap<Local, SinkKey>,
     /// Declarations whose initialiser is allocated in an outer arena (`sinks::decl_sinks`).
@@ -243,7 +243,7 @@ impl<'a> FnBuilder<'a> {
             ret: Local(0),
             unit: tcx.prim_id(Prim::Unit),
             bool_ty: tcx.prim_id(Prim::Bool),
-            sink: ArenaRef::Current,
+            sink: ArenaTarget::Current,
             decl_sinks: HashMap::new(),
             planned_sinks: sinks::decl_sinks(function, tcx),
             mode,
@@ -520,11 +520,11 @@ impl<'a> FnBuilder<'a> {
         self.mode == Mode::Lifetimes
     }
 
-    pub(super) fn sink_key(&self, a: &ArenaRef) -> SinkKey {
+    pub(super) fn sink_key(&self, a: &ArenaTarget) -> SinkKey {
         match a {
-            ArenaRef::Current => SinkKey::Region(self.cur_region()),
+            ArenaTarget::Current => SinkKey::Region(self.cur_region()),
             // A named region is the same arena as the region key: `outlives` compares them by region.
-            ArenaRef::Region(r) => SinkKey::Region(*r),
+            ArenaTarget::Region(r) => SinkKey::Region(*r),
             other => SinkKey::Other(other.clone()),
         }
     }
@@ -554,7 +554,7 @@ impl<'a> FnBuilder<'a> {
         self.scopes.pop();
     }
 
-    pub(super) fn with_sink<T>(&mut self, sink: ArenaRef, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+    pub(super) fn with_sink<T>(&mut self, sink: ArenaTarget, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
         let saved = std::mem::replace(&mut self.sink, sink);
         let r = f(self);
         self.sink = saved;

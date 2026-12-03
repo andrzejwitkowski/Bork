@@ -2,6 +2,6 @@
 class Point { x: i32 }
 
 fun main(): i32 {
-    val p: Ref<Point> = None
+    val p: ArenaRef<Point> = None
     return p.x
 }

@@ -3,7 +3,7 @@
 class Node { id: i32 }
 fun main(): i32 {
     var v = SegVec::<() -> i32>()
-    val r: Ref<Node> = Node(4)
+    val r: ArenaRef<Node> = Node(4)
     if (true) {
         v.push(move (r) { -> if val n = r { n.id } else { 0 } })
     }

@@ -156,7 +156,7 @@ fn bind(tcx: &TyCtx, pattern: TyId, actual: TyId, out: &mut [Option<TyId>]) -> b
             p1.len() == p2.len() && p1.iter().zip(p2).all(|(&p, &a)| bind(tcx, p, a, out)) && bind(tcx, *r1, *r2, out)
         }
         (TyData::Ref(p, rp), TyData::Ref(a, ra)) if rp == ra => bind(tcx, *p, *a, out),
-        (TyData::ManagedRef(p), TyData::ManagedRef(a)) => bind(tcx, *p, *a, out),
+        (TyData::ArenaRef(p), TyData::ArenaRef(a)) => bind(tcx, *p, *a, out),
         _ => false,
     }
 }
@@ -417,7 +417,7 @@ fn retarget_class(tcx: &TyCtx, ty: TyId, class_name: &mut String) {
 
 /// `TyCtx::record_name` for an instance: the name mono gives the `HirClass` of the object `ty` is,
 /// or a borrow of (`Pair<i32,String>`, or just `Point` for a plain class). It reaches exactly as far
-/// as `record_name`, so a managed `Ref<Foo>` has none. Codegen looks layouts up by it.
+/// as `record_name`, so a managed `ArenaRef<Foo>` has none. Codegen looks layouts up by it.
 pub(crate) fn class_instance_name(tcx: &TyCtx, ty: TyId) -> Option<String> {
     tcx.record_def(ty)?;
     let (def, args) = tcx.class_args(ty)?;
@@ -437,7 +437,7 @@ pub(crate) fn enum_holds_ref(tcx: &TyCtx, enums: &[crate::hir::HirEnum], ty: TyI
         // By-value enum fields cannot cycle (a recursive enum goes through a `Ref`); the bound is a backstop.
         let Some(name) = enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };
         let Some(decl) = enums.iter().find(|e| e.name == name) else { return false };
-        decl.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.is_managed_ref(f.ty) || tcx.is_callable(f.ty) || (tcx.enum_args(f.ty).is_some() && walk(tcx, enums, f.ty, depth + 1)))
+        decl.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.is_arena_ref(f.ty) || tcx.is_callable(f.ty) || (tcx.enum_args(f.ty).is_some() && walk(tcx, enums, f.ty, depth + 1)))
     }
     walk(tcx, enums, ty, 0)
 }
@@ -575,7 +575,7 @@ impl<'a> Collector<'a> {
 
     /// Replaces `Param(i)` by `args[i]` in the signature and every type of the body.
     /// The instantiated types are checked too: `lower_type` lets a parameter through
-    /// (`Ref<T>`, `Vec<T>`), so `T = i32` would otherwise reach codegen as `Ref<i32>`.
+    /// (`ArenaRef<T>`, `Vec<T>`), so `T = i32` would otherwise reach codegen as `ArenaRef<i32>`.
     fn substitute_type_arguments(
         &mut self,
         tcx: &mut TyCtx,

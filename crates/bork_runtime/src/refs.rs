@@ -465,14 +465,14 @@ pub unsafe extern "C" fn bork_ref_equal_ptr(lhs: *const RefHandle, rhs: *const R
     unsafe { bork_ref_equal(*lhs, *rhs) }
 }
 
-/// Header of a `Buf<Ref<T>>`: `{ ptr, cap }`.
+/// Header of a `Buf<ArenaRef<T>>`: `{ ptr, cap }`.
 #[repr(C)]
 struct BufHeader {
     ptr: *mut RefHandle,
     cap: usize,
 }
 
-/// Drop registered on a `Buf<Ref<T>>`: releases every slot. Unwritten and moved-out slots are zeroed `None` handles,
+/// Drop registered on a `Buf<ArenaRef<T>>`: releases every slot. Unwritten and moved-out slots are zeroed `None` handles,
 /// which release nothing, so no length is needed.
 #[no_mangle]
 pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
@@ -528,7 +528,7 @@ pub unsafe extern "C" fn bork_arena_register_observation_drop(
 
 #[cfg(test)]
 mod buf_tests {
-    //! `Buf<Ref<T>>` as `codegen/llvm/buf.rs` builds it: a zeroed buffer plus one `{ptr, cap}` header carrying
+    //! `Buf<ArenaRef<T>>` as `codegen/llvm/buf.rs` builds it: a zeroed buffer plus one `{ptr, cap}` header carrying
     //! `bork_buf_drop_refs`, slots filled through `store_take`, growth by copy and zeroing the old slots.
     use super::*;
     use crate::arena::{

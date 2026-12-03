@@ -22,7 +22,7 @@ pub(super) fn walk_if(
     record_borrow: bool,
 ) {
     walk(az, cond, node, None, record_borrow);
-    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ManagedRef));
+    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ArenaRef));
     let before_moved = moved_names(&az.env);
     node.children
         .push(open_ordinary(az, "IfThen", then_block, &[], tail_transfer));
@@ -49,7 +49,7 @@ pub(super) fn walk_if_val(
     record_borrow: bool,
 ) {
     walk(az, &bindings.head.value, node, None, record_borrow);
-    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ManagedRef));
+    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ArenaRef));
     if let (true, Some(else_block)) = (az.option_if_vals.contains(&bindings.head.name.id), else_block) {
         walk_arms(az, &[(then_block, vec![&bindings.head.name]), (else_block, Vec::new())], node, tail_transfer);
         return;
@@ -88,7 +88,7 @@ pub(super) fn walk_match(
     record_borrow: bool,
 ) {
     walk(az, scrutinee, node, None, record_borrow);
-    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ManagedRef));
+    let tail_transfer = transfer.filter(|sink| matches!(sink, TransferSink::ArenaRef));
     let arms: Vec<_> = arms
         .iter()
         .map(|arm| {

@@ -5,11 +5,11 @@
 // freed iteration region (#338). The closure inside the enum cannot be called (a binding from a `when` arm is a borrow),
 // so the enum is checked through its tag: reading freed memory is reported by `-g` as `UnusedInPool`.
 class Node { n: i32 }
-class Holder { keep: Ref<Node> }
+class Holder { keep: ArenaRef<Node> }
 enum FnE { F(f: () -> i32), None2 }
-fun mkHolder(r: Ref<Node>): Holder { return Holder(r) }
+fun mkHolder(r: ArenaRef<Node>): Holder { return Holder(r) }
 fun mkFnE(n: i32): FnE { return FnE.F(move (n) { -> n + 1 }) }
-fun loopHolder(r: Ref<Node>): Holder {
+fun loopHolder(r: ArenaRef<Node>): Holder {
     var i = 0
     while (true) {
         val h = mkHolder(r)
@@ -34,7 +34,7 @@ fun churn(): i32 {
 }
 fun main(): i32 {
     val node = Node(7)
-    val r: Ref<Node> = node
+    val r: ArenaRef<Node> = node
     val h = loopHolder(r)
     val e = loopFnE()
     churn()

@@ -8,10 +8,10 @@ class Node {
 }
 enum Link {
     Nothing,
-    One(a: Ref<Node>),
+    One(a: ArenaRef<Node>),
 }
 class Holder {
-    items: Vec<Ref<Node>>
+    items: Vec<ArenaRef<Node>>
 }
 fun apply(f: () -> i32): i32 {
     return f()
@@ -19,7 +19,7 @@ fun apply(f: () -> i32): i32 {
 fun once<F: FnOnce() -> i32>(f: F): i32 {
     return f()
 }
-fun eatv(v: Vec<Ref<Node>>): i32 {
+fun eatv(v: Vec<ArenaRef<Node>>): i32 {
     return v.len()
 }
 fun eath(h: Holder): i32 {
@@ -35,17 +35,17 @@ fun eatl(l: Link): i32 {
 }
 fun main(): i32 {
     val n = Node(7)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val s0 = strongCount(r)
     val w0 = weakCount(r)
     var got = 0
     {
         val link = Link.One(r)
         got = got + apply() move (link) { -> eatl(link) }
-        var items = Vec::<Ref<Node>>()
+        var items = Vec::<ArenaRef<Node>>()
         items.push(r)
         got = got + once() { -> eatv(move items) }
-        var i2 = Vec::<Ref<Node>>()
+        var i2 = Vec::<ArenaRef<Node>>()
         i2.push(r)
         val h = Holder(move i2)
         got = got + once() { -> eath(move h) }

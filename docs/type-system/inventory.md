@@ -18,7 +18,7 @@ Test locations: parser `tests/parser.rs`; typeck `src/typeck/tests/*.rs`; corpus
 |---|---|---|---|---|---|---|
 | prim types (`i32`, `i64`, `f64`, `bool`, ...) | V:corpus (programs/check, build) | V:src/typeck/tests/mod.rs | UNVERIFIED | UNVERIFIED | V:programs/build/basics (passes gate) | V:programs/build/basics (NOT RUN) |
 | `T?` nullable | V:tests/parser.rs `nullable_function_*` | V:src/typeck/tests/nullable.rs | UNVERIFIED | UNVERIFIED | V:src/codegen_gate.rs `codegen_lowers_nullable` checks; rejects non-lowerable nullable types | V:programs/build/conditionals (NOT RUN) |
-| `Ref<T>` (`ManagedRef`) | V:tests/parser.rs `parses_class_with_managed_ref_fields_and_field_assignment` | V:src/typeck/tests/managed_ref.rs | V:programs/check_fail/managed_refs | UNVERIFIED | V:src/codegen_gate.rs `Ref<Point> ?.x` test | V:programs/build/managed_refs (NOT RUN) |
+| `ArenaRef<T>` | V:tests/parser.rs `parses_class_with_arena_ref_fields_and_field_assignment` | V:src/typeck/tests/arena_ref.rs | V:programs/check_fail/arena_refs | UNVERIFIED | V:src/codegen_gate.rs `ArenaRef<Point> ?.x` test | V:programs/build/arena_refs (NOT RUN) |
 | `&T` (`Ref`) | V:corpus (programs/check/borrow) | V:src/typeck/tests/reference.rs | V:programs/check_fail/borrow | UNVERIFIED | UNVERIFIED | V:programs/build/borrow (NOT RUN) |
 | `[T; N]` | V:tests/arrays.rs `parses_array_type_and_literal` | V:tests/arrays.rs | V:programs/check/borrow | UNVERIFIED | V:src/codegen_gate.rs (`.length`, array-of-Ref move rejected) | V:programs/build/basics (NOT RUN) |
 | `Vec<T>` | V:corpus (programs/build/vec) | V:programs/check_fail/vec; src/typeck/expr/vec.rs (3 unit tests) | UNVERIFIED | UNVERIFIED | UNVERIFIED | V:programs/build/vec (NOT RUN) |
@@ -35,9 +35,9 @@ Test locations: parser `tests/parser.rs`; typeck `src/typeck/tests/*.rs`; corpus
 Every variant must appear below in backticks (enforced by `inventory_mentions_every_variant` in
 `tests/hir_types_golden.rs`).
 
-**`ast::Type`:** `Primitive`, `Named`, `Array`, `Func`, `Ref`, `ManagedRef`, `Vec`.
+**`ast::Type`:** `Primitive`, `Named`, `Array`, `Func`, `Ref`, `ArenaRef`, `Vec`.
 
-**`hir::TyKind`:** `Prim`, `Named`, `Array`, `Func`, `Ref`, `ManagedRef`, `Vec`, `Range`, `Unknown`.
+**`hir::TyKind`:** `Prim`, `Named`, `Array`, `Func`, `Ref`, `ArenaRef`, `Vec`, `Range`, `Unknown`.
 `Unknown` is an error-recovery type; it must not appear in the golden snapshot.
 
 **`ast::Expr`:** `Int`, `Float`, `Bool`, `Str`, `ArrayLit`, `Index`, `Slice`, `VecNew`, `Ident`, `Move`,
@@ -58,7 +58,7 @@ negative test: `Unknown`, `Func` (via closures/calls; `Closure` has its own test
 |---|---|---|
 | prim types, `Range` | any phase that touches inference (Phase 1+) | golden lines for prim params/returns |
 | `T?` | nullability/ADT work | `codegen_lowers_nullable` gate behaviour; programs/check_fail diag text |
-| `Ref<T>`, `&T` | representation/borrow phases | golden `&[T; N]` / `Ref<..>` param lines; check_fail/borrow, managed_refs diags |
+| `ArenaRef<T>`, `&T` | representation/borrow phases | golden `&[T; N]` / `ArenaRef<..>` param lines; check_fail/borrow, arena_refs diags |
 | `[T; N]`, `Vec<T>` | generics phases | `Vec<T>` stays built-in, no general generics (see below) |
 | `String`, classes, methods, consts | ADT/representation phases | corpus exit codes and stdout |
 | closures | closure phase | programs/build/closures output, check_fail/closures diags, gate rejection of owned captures |

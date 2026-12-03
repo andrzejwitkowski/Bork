@@ -10,7 +10,7 @@ fn ast_twin_agrees_with_ty_caps() {
     let def = defs.lookup_class("Node").unwrap();
     let (i, unit, s) = (c.i32(), c.unit(), c.string(false));
     let node = c.class(def, Vec::new());
-    let (r, b, v, a) = (c.managed_ref(node), c.ref_to(node), c.vec_of(i), c.array(i, 2));
+    let (r, b, v, a) = (c.arena_ref(node), c.ref_to(node), c.vec_of(i), c.array(i, 2));
     let opt = c.with_nullable(i, true);
     let opt_ref = c.with_nullable(r, true);
     for t in [i, unit, s, node, r, b, v, a, opt, opt_ref] {

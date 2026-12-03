@@ -2140,50 +2140,50 @@ fn main$closure1 (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: Vec<Ref<Node>> [Temp]
-  let _3: Vec<Ref<Node>> [Var] v
-  let _4: &Vec<Ref<Node>> [Temp]
+  let _2: Vec<ArenaRef<Node>> [Temp]
+  let _3: Vec<ArenaRef<Node>> [Var] v
+  let _4: &Vec<ArenaRef<Node>> [Temp]
   let _5: unit [Hidden(DynamicArena)]
   let _6: Node [Temp]
-  let _7: Ref<Node> [Temp]
+  let _7: ArenaRef<Node> [Temp]
   let _8: unit [Temp]
-  let _9: &Vec<Ref<Node>> [Temp]
+  let _9: &Vec<ArenaRef<Node>> [Temp]
   let _10: unit [Hidden(DynamicArena)]
   let _11: Node [Temp]
-  let _12: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
   let _13: unit [Temp]
   let _14: i32 [Var] count
   let _15: unit [Hidden(DebugScope)]
-  let _16: VecIter<Ref<Node>> [Temp]
-  let _17: closure#0(Ref<Node>)->bool [Temp]
-  let _18: Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Temp]
-  let _19: Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Var] ?it
+  let _16: VecIter<ArenaRef<Node>> [Temp]
+  let _17: closure#0(ArenaRef<Node>)->bool [Temp]
+  let _18: Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Temp]
+  let _19: Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Var] ?it
   let _20: unit [Hidden(DebugScope)]
   let _21: unit [Hidden(RegionArena)]
   let _22: unit [Hidden(DebugScope)]
-  let _23: &Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Temp]
-  let _24: Option<Ref<Node>> [Temp]
-  let _25: Ref<Node> [Val] r
+  let _23: &Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Temp]
+  let _24: Option<ArenaRef<Node>> [Temp]
+  let _25: ArenaRef<Node> [Val] r
   let _26: unit [Hidden(DebugScope)]
   let _27: i32 [Temp]
   let _28: unit [Hidden(DebugScope)]
-  let _29: Vec<Ref<Node>> [Temp]
-  let _30: Vec<Ref<Node>> [Var] w
-  let _31: &Vec<Ref<Node>> [Temp]
+  let _29: Vec<ArenaRef<Node>> [Temp]
+  let _30: Vec<ArenaRef<Node>> [Var] w
+  let _31: &Vec<ArenaRef<Node>> [Temp]
   let _32: unit [Hidden(DynamicArena)]
   let _33: Node [Temp]
-  let _34: Ref<Node> [Temp]
+  let _34: ArenaRef<Node> [Temp]
   let _35: unit [Temp]
   let _36: i32 [Var] seen
   let _37: unit [Hidden(DebugScope)]
-  let _38: VecIter<Ref<Node>> [Temp]
-  let _39: VecIter<Ref<Node>> [Var] ?it
+  let _38: VecIter<ArenaRef<Node>> [Temp]
+  let _39: VecIter<ArenaRef<Node>> [Var] ?it
   let _40: unit [Hidden(DebugScope)]
   let _41: unit [Hidden(RegionArena)]
   let _42: unit [Hidden(DebugScope)]
-  let _43: &VecIter<Ref<Node>> [Temp]
-  let _44: Option<Ref<Node>> [Temp]
-  let _45: Ref<Node> [Val] r
+  let _43: &VecIter<ArenaRef<Node>> [Temp]
+  let _44: Option<ArenaRef<Node>> [Temp]
+  let _45: ArenaRef<Node> [Val] r
   let _46: unit [Hidden(DebugScope)]
   let _47: i32 [Temp]
   let _48: unit [Hidden(DebugScope)]
@@ -2199,16 +2199,16 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call vecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call vecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "v": Vec<Ref<Node>> decl
+    _3 = copy _2  // label "v": Vec<ArenaRef<Node>> decl
     _4 = borrow _3
     _5 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _5
     _6 = alloc Object { class: "Node" } in fresh5  // label "Node": Node
     _6.0 = 1  // label "Node.n": i32 decl owner=fresh5
     _7 = ref_create source=current target=object_arena(_6) copy _6
-    _8 = call Vec.push<Ref<Node>>(copy _4, move _7) +current -> bb2
+    _8 = call Vec.push<ArenaRef<Node>>(copy _4, move _7) +current -> bb2
   bb2:
     _9 = borrow _3
     _10 = arena_create_dynamic parent=root scoped=false
@@ -2216,17 +2216,17 @@ fn main (parent=false, sink=false) {
     _11 = alloc Object { class: "Node" } in fresh10  // label "Node": Node
     _11.0 = 5  // label "Node.n": i32 decl owner=fresh10
     _12 = ref_create source=current target=object_arena(_11) copy _11
-    _13 = call Vec.push<Ref<Node>>(copy _9, move _12) +current -> bb3
+    _13 = call Vec.push<ArenaRef<Node>>(copy _9, move _12) +current -> bb3
   bb3:
     _14 = 0  // label "count": i32 decl
     region_enter r1
     storage_live _15
-    _16 = call iter<Ref<Node>>(move _3) +current +current -> bb4
+    _16 = call iter<ArenaRef<Node>>(move _3) +current +current -> bb4
   bb4:
     _17 = closure main$closure0() in current
-    _18 = call filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>(copy _16, copy _17) +current +current -> bb5
+    _18 = call filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>(copy _16, copy _17) +current +current -> bb5
   bb5:
-    _19 = copy _18  // label "?it": Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> decl
+    _19 = copy _18  // label "?it": Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> decl
     region_enter r2
     storage_live _20
     goto bb6
@@ -2235,7 +2235,7 @@ fn main (parent=false, sink=false) {
   bb7:
     storage_live _22
     _23 = borrow _19
-    _24 = call Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>(copy _23) +current +current -> bb10
+    _24 = call Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>(copy _23) +current +current -> bb10
   bb8:
     _21 = region_reset r2
     goto bb6
@@ -2245,7 +2245,7 @@ fn main (parent=false, sink=false) {
     storage_dead _15
     region_exit r1
     intrinsic PrintlnInt(copy _14)
-    _29 = call vecNew<Ref<Node>>() +current +current -> bb14
+    _29 = call vecNew<ArenaRef<Node>>() +current +current -> bb14
   bb10:
     match _24 {
       Option#0(bind) -> bb12
@@ -2270,21 +2270,21 @@ fn main (parent=false, sink=false) {
     storage_dead _22
     goto bb9
   bb14:
-    _30 = copy _29  // label "w": Vec<Ref<Node>> decl
+    _30 = copy _29  // label "w": Vec<ArenaRef<Node>> decl
     _31 = borrow _30
     _32 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _32
     _33 = alloc Object { class: "Node" } in fresh32  // label "Node": Node
     _33.0 = 7  // label "Node.n": i32 decl owner=fresh32
     _34 = ref_create source=current target=object_arena(_33) copy _33
-    _35 = call Vec.push<Ref<Node>>(copy _31, move _34) +current -> bb15
+    _35 = call Vec.push<ArenaRef<Node>>(copy _31, move _34) +current -> bb15
   bb15:
     _36 = 0  // label "seen": i32 decl
     region_enter r5
     storage_live _37
-    _38 = call iter<Ref<Node>>(move _30) +current +current -> bb16
+    _38 = call iter<ArenaRef<Node>>(move _30) +current +current -> bb16
   bb16:
-    _39 = copy _38  // label "?it": VecIter<Ref<Node>> decl
+    _39 = copy _38  // label "?it": VecIter<ArenaRef<Node>> decl
     region_enter r6
     storage_live _40
     goto bb17
@@ -2293,7 +2293,7 @@ fn main (parent=false, sink=false) {
   bb18:
     storage_live _42
     _43 = borrow _39
-    _44 = call Iterator@0.next<Ref<Node>>(copy _43) +current +current -> bb21
+    _44 = call Iterator@0.next<ArenaRef<Node>>(copy _43) +current +current -> bb21
   bb19:
     _41 = region_reset r6
     goto bb17
@@ -2332,20 +2332,20 @@ fn main (parent=false, sink=false) {
     goto bb20
 }
 
-fn vecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: Vec<Ref<Node>> [Return]
+fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: Vec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: Buf<Ref<Node>> [Temp]
-  let _3: Vec<Ref<Node>> [Temp]
-  let _4: Vec<Ref<Node>> [Temp]
+  let _2: Buf<ArenaRef<Node>> [Temp]
+  let _3: Vec<ArenaRef<Node>> [Temp]
+  let _4: Vec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "Vec<Ref<Node>>" } in result_sink  // label "Vec<Ref<Node>>": Vec<Ref<Node>>
-    _3.0 = copy _2  // label "Vec<Ref<Node>>.buf": Buf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "Vec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "Vec<ArenaRef<Node>>" } in result_sink  // label "Vec<ArenaRef<Node>>": Vec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -2353,14 +2353,14 @@ fn vecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn Vec.push<Ref<Node>> (parent=true, sink=false) {
+fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &Vec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &Vec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: Buf<Ref<Node>> [Temp]
+  let _6: Buf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
@@ -2370,12 +2370,12 @@ fn Vec.push<Ref<Node>> (parent=true, sink=false) {
   let _13: unit [Hidden(DebugScope)]
   let _14: bool [Temp]
   let _15: unit [Hidden(DebugScope)]
-  let _16: &Vec<Ref<Node>> [Temp]
+  let _16: &Vec<ArenaRef<Node>> [Temp]
   let _17: unit [Temp]
   let _18: unit [Hidden(DebugScope)]
-  let _19: Buf<Ref<Node>> [Val] b
+  let _19: Buf<ArenaRef<Node>> [Val] b
   let _20: i32 [Temp]
-  let _21: Ref<Node> [Temp]
+  let _21: ArenaRef<Node> [Temp]
   let _22: i32 [Temp]
   let _23: bool [Temp]
   let _24: bool [Temp]
@@ -2406,7 +2406,7 @@ fn Vec.push<Ref<Node>> (parent=true, sink=false) {
     switch copy _12 [ 1 -> bb3, else -> bb4]
   bb2:
     storage_live _18
-    _19 = copy _1.0  // label "b": Buf<Ref<Node>> decl
+    _19 = copy _1.0  // label "b": Buf<ArenaRef<Node>> decl
     _20 = copy _1.1
     _21 = ref_clone copy _2
     _22 = intrinsic BufCap(reborrow _19)
@@ -2427,7 +2427,7 @@ fn Vec.push<Ref<Node>> (parent=true, sink=false) {
     goto bb6
   bb6:
     _16 = borrow _1
-    _17 = call Vec.reserveExact<Ref<Node>>(copy _16, copy _11) +current -> bb7
+    _17 = call Vec.reserveExact<ArenaRef<Node>>(copy _16, copy _11) +current -> bb7
   bb7:
     storage_dead _9
     goto bb2
@@ -2440,70 +2440,70 @@ fn Vec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _19, copy _20, move _21) in object_arena(_1)
     storage_dead _18
     _25 = add(copy _1.1, 1)
-    _1.1 = copy _25  // label "Vec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn iter<Ref<Node>> (parent=true, sink=true) {
-  let _0: VecIter<Ref<Node>> [Return]
-  let _1: Vec<Ref<Node>> [Arg] v
+fn iter<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: VecIter<ArenaRef<Node>> [Return]
+  let _1: Vec<ArenaRef<Node>> [Arg] v
   let _2: unit [Hidden(DebugScope)]
-  let _3: VecIter<Ref<Node>> [Temp]
+  let _3: VecIter<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = alloc Object { class: "VecIter<Ref<Node>>" } in result_sink  // label "VecIter<Ref<Node>>": VecIter<Ref<Node>>
-    _3.0 = move _1  // label "VecIter<Ref<Node>>.v": Vec<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "VecIter<Ref<Node>>.i": i32 decl owner=result_sink
+    _3 = alloc Object { class: "VecIter<ArenaRef<Node>>" } in result_sink  // label "VecIter<ArenaRef<Node>>": VecIter<ArenaRef<Node>>
+    _3.0 = move _1  // label "VecIter<ArenaRef<Node>>.v": Vec<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "VecIter<ArenaRef<Node>>.i": i32 decl owner=result_sink
     _0 = copy _3
     storage_dead _2
     region_exit r0
     return
 }
 
-fn filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, sink=true) {
-  let _0: Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Return]
-  let _1: VecIter<Ref<Node>> [Arg] it
-  let _2: closure#0(Ref<Node>)->bool [Arg] p
+fn filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (parent=true, sink=true) {
+  let _0: Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Return]
+  let _1: VecIter<ArenaRef<Node>> [Arg] it
+  let _2: closure#0(ArenaRef<Node>)->bool [Arg] p
   let _3: unit [Hidden(DebugScope)]
-  let _4: Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Temp]
-  let _5: closure#0(Ref<Node>)->bool [Temp]
+  let _4: Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Temp]
+  let _5: closure#0(ArenaRef<Node>)->bool [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
-    _4 = alloc Object { class: "Filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>" } in result_sink  // label "Filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>": Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool>
-    _4.0 = move _1  // label "Filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>.it": VecIter<Ref<Node>> decl owner=result_sink
+    _4 = alloc Object { class: "Filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>" } in result_sink  // label "Filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>": Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool>
+    _4.0 = move _1  // label "Filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>.it": VecIter<ArenaRef<Node>> decl owner=result_sink
     _5 = copy_into _2 in result_sink
-    _4.1 = copy _5  // label "Filter<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool>.p": closure#0(Ref<Node>)->bool decl owner=result_sink
+    _4.1 = copy _5  // label "Filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>.p": closure#0(ArenaRef<Node>)->bool decl owner=result_sink
     _0 = copy _4
     storage_dead _3
     region_exit r0
     return
 }
 
-fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, sink=true) {
-  let _0: Option<Ref<Node>> [Return]
-  let _1: &Filter<VecIter<Ref<Node>>, closure#0(Ref<Node>)->bool> [Arg] this
+fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (parent=true, sink=true) {
+  let _0: Option<ArenaRef<Node>> [Return]
+  let _1: &Filter<VecIter<ArenaRef<Node>>, closure#0(ArenaRef<Node>)->bool> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: unit [Hidden(DebugScope)]
   let _4: unit [Hidden(RegionArena)]
   let _5: unit [Hidden(DebugScope)]
-  let _6: &VecIter<Ref<Node>> [Temp]
-  let _7: Option<Ref<Node>> [Temp]
-  let _8: Ref<Node> [Val] x
+  let _6: &VecIter<ArenaRef<Node>> [Temp]
+  let _7: Option<ArenaRef<Node>> [Temp]
+  let _8: ArenaRef<Node> [Val] x
   let _9: unit [Hidden(DebugScope)]
-  let _10: Ref<Node> [Temp]
+  let _10: ArenaRef<Node> [Temp]
   let _11: bool [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: Ref<Node> [Temp]
-  let _14: Option<Ref<Node>> [Temp]
+  let _13: ArenaRef<Node> [Temp]
+  let _14: Option<ArenaRef<Node>> [Temp]
   let _15: unit [Hidden(DebugScope)]
-  let _16: Option<Ref<Node>> [Temp]
-  let _17: Option<Ref<Node>> [Temp]
+  let _16: Option<ArenaRef<Node>> [Temp]
+  let _17: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   region r1 While in r0
   region r2 MatchArm in r1
@@ -2520,15 +2520,15 @@ fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, 
   bb2:
     storage_live _5
     _6 = borrow _1.0
-    _7 = call Iterator@0.next<Ref<Node>>(copy _6) +current +current -> bb5
+    _7 = call Iterator@0.next<ArenaRef<Node>>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
     goto bb1
   bb4:
     storage_dead _3
     region_exit r1
-    _17 = alloc EnumSlot { enum_name: "Option<Ref<Node>>", variant: 1 } in result_sink  // label "Option<Ref<Node>>": Option<Ref<Node>>
-    register_drop result_sink _17 Enum("Option<Ref<Node>>")
+    _17 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop result_sink _17 Enum("Option<ArenaRef<Node>>")
     _0 = copy _17
     storage_dead _2
     region_exit r0
@@ -2551,8 +2551,8 @@ fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, 
   bb8:
     region_enter r4
     storage_live _15
-    _16 = alloc EnumSlot { enum_name: "Option<Ref<Node>>", variant: 1 } in result_sink  // label "Option<Ref<Node>>": Option<Ref<Node>>
-    register_drop result_sink _16 Enum("Option<Ref<Node>>")
+    _16 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop result_sink _16 Enum("Option<ArenaRef<Node>>")
     _0 = copy _16
     storage_dead _15
     storage_dead _5
@@ -2568,9 +2568,9 @@ fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, 
     region_enter r3
     storage_live _12
     _13 = ref_clone copy _8
-    _14 = alloc EnumSlot { enum_name: "Option<Ref<Node>>", variant: 0 } in result_sink  // label "Option<Ref<Node>>": Option<Ref<Node>>
-    ref_store_fresh _14@0.0 owner=result_sink move _13  // label "Option<Ref<Node>>.Some.value": Ref<Node> decl owner=result_sink
-    register_drop result_sink _14 Enum("Option<Ref<Node>>")
+    _14 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _14@0.0 owner=result_sink move _13  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
+    register_drop result_sink _14 Enum("Option<ArenaRef<Node>>")
     _0 = copy _14
     storage_dead _12
     storage_dead _9
@@ -2588,36 +2588,36 @@ fn Iterator@3.next<VecIter<Ref<Node>>,closure#0(Ref<Node>)->bool> (parent=true, 
     goto bb6
 }
 
-fn Iterator@0.next<Ref<Node>> (parent=true, sink=true) {
-  let _0: Option<Ref<Node>> [Return]
-  let _1: &VecIter<Ref<Node>> [Arg] this
+fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: Option<ArenaRef<Node>> [Return]
+  let _1: &VecIter<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: &Vec<Ref<Node>> [Temp]
+  let _3: &Vec<ArenaRef<Node>> [Temp]
   let _4: i32 [Temp]
   let _5: bool [Temp]
   let _6: unit [Hidden(DebugScope)]
-  let _7: Option<Ref<Node>> [Temp]
-  let _8: &Vec<Ref<Node>> [Temp]
-  let _9: Ref<Node> [Temp]
-  let _10: Ref<Node> [Val] x
+  let _7: Option<ArenaRef<Node>> [Temp]
+  let _8: &Vec<ArenaRef<Node>> [Temp]
+  let _9: ArenaRef<Node> [Temp]
+  let _10: ArenaRef<Node> [Val] x
   let _11: i32 [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Option<Ref<Node>> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
     storage_live _2
     region_enter r0
     _3 = borrow _1.0
-    _4 = call Vec.len<Ref<Node>>(copy _3) +current -> bb1
+    _4 = call Vec.len<ArenaRef<Node>>(copy _3) +current -> bb1
   bb1:
     _5 = ge(copy _1.1, copy _4)
     switch copy _5 [ 1 -> bb2, else -> bb3]
   bb2:
     region_enter r1
     storage_live _6
-    _7 = alloc EnumSlot { enum_name: "Option<Ref<Node>>", variant: 1 } in result_sink  // label "Option<Ref<Node>>": Option<Ref<Node>>
-    register_drop result_sink _7 Enum("Option<Ref<Node>>")
+    _7 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop result_sink _7 Enum("Option<ArenaRef<Node>>")
     _0 = copy _7
     storage_dead _6
     storage_dead _2
@@ -2626,36 +2626,36 @@ fn Iterator@0.next<Ref<Node>> (parent=true, sink=true) {
     return
   bb3:
     _8 = borrow _1.0
-    _9 = call Vec.get<Ref<Node>>(copy _8, copy _1.1) +current +result_sink -> bb4
+    _9 = call Vec.get<ArenaRef<Node>>(copy _8, copy _1.1) +current +result_sink -> bb4
   bb4:
-    _10 = move _9  // label "x": Ref<Node> decl
+    _10 = move _9  // label "x": ArenaRef<Node> decl
     register_drop current _10 RefSlot
     _11 = add(copy _1.1, 1)
-    _1.1 = copy _11  // label "VecIter<Ref<Node>>.i": i32 decl owner=object_arena(_1)
+    _1.1 = copy _11  // label "VecIter<ArenaRef<Node>>.i": i32 decl owner=object_arena(_1)
     _12 = ref_clone copy _10
-    _13 = alloc EnumSlot { enum_name: "Option<Ref<Node>>", variant: 0 } in result_sink  // label "Option<Ref<Node>>": Option<Ref<Node>>
-    ref_store_fresh _13@0.0 owner=result_sink move _12  // label "Option<Ref<Node>>.Some.value": Ref<Node> decl owner=result_sink
-    register_drop result_sink _13 Enum("Option<Ref<Node>>")
+    _13 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _13@0.0 owner=result_sink move _12  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
+    register_drop result_sink _13 Enum("Option<ArenaRef<Node>>")
     _0 = copy _13
     storage_dead _2
     region_exit r0
     return
 }
 
-fn Vec.reserveExact<Ref<Node>> (parent=true, sink=false) {
+fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &Vec<Ref<Node>> [Arg] this
+  let _1: &Vec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
-  let _4: Buf<Ref<Node>> [Val] old
+  let _4: Buf<ArenaRef<Node>> [Val] old
   let _5: i32 [Temp]
   let _6: bool [Temp]
-  let _7: Buf<Ref<Node>> [Temp]
+  let _7: Buf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
-    _4 = copy _1.0  // label "old": Buf<Ref<Node>> decl
+    _4 = copy _1.0  // label "old": Buf<ArenaRef<Node>> decl
     _5 = intrinsic BufCap(reborrow _4)
     _6 = gt(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb1]
@@ -2663,15 +2663,15 @@ fn Vec.reserveExact<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _7 = intrinsic BufGrow(reborrow _4, copy _2) in object_arena(_1)
-    _1.0 = copy _7  // label "Vec<Ref<Node>>.buf": Buf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn Vec.len<Ref<Node>> (parent=true, sink=false) {
+fn Vec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &Vec<Ref<Node>> [Arg] this
+  let _1: &Vec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -2683,21 +2683,21 @@ fn Vec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn Vec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &Vec<Ref<Node>> [Arg] this
+fn Vec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &Vec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: Buf<Ref<Node>> [Val] b
+  let _8: Buf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -2718,7 +2718,7 @@ fn Vec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": Buf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": Buf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -2738,7 +2738,7 @@ fn Vec.get<Ref<Node>> (parent=true, sink=true) {
 
 fn main$closure0 (parent=true, sink=false) {
   let _0: bool [Return]
-  let _1: Ref<Node> [Arg] r
+  let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:

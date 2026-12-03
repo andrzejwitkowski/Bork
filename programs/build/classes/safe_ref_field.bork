@@ -5,8 +5,8 @@ class Point {
 }
 
 fun main(): i32 {
-    val p: Ref<Point> = Point(7, 1)
-    val n: Ref<Point> = None
+    val p: ArenaRef<Point> = Point(7, 1)
+    val n: ArenaRef<Point> = None
     val a: i32? = p?.x
     val b: i32? = n?.x
     return (a ?: 0) + (b ?: 0)

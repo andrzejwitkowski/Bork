@@ -229,15 +229,15 @@ fn a_user_class_named_buf_keeps_its_own_cap_method() {
     assert!(!text.contains("BufCap"), "{text}");
 }
 
-/// `Buf<Ref<C>>` in prelude-shaped code: real MIR to mutate for the T1 checks (RFC 0008 5.5, #411).
+/// `Buf<ArenaRef<C>>` in prelude-shaped code: real MIR to mutate for the T1 checks (RFC 0008 5.5, #411).
 const REF_BUF_SNIPPET: &str = "class C {\n    n: i32\n}\n\
-class S {\n    buf: Buf<Ref<C>>\n    n: i32\n\
-    unsafe fun put(i: i32, v: Ref<C>) {\n        val b = this.buf\n        slotStore(&b, i, v)\n    }\n\
-    unsafe fun get(i: i32): Ref<C> {\n        val b = this.buf\n        return slotLoad(&b, i)\n    }\n\
-    unsafe fun take(i: i32): Ref<C> {\n        val b = this.buf\n        return slotTake(&b, i)\n    }\n\
-    unsafe fun init(cap: i32) {\n        this.buf = bufAlloc::<Ref<C>>(arenaOf(this), cap)\n    }\n\
+class S {\n    buf: Buf<ArenaRef<C>>\n    n: i32\n\
+    unsafe fun put(i: i32, v: ArenaRef<C>) {\n        val b = this.buf\n        slotStore(&b, i, v)\n    }\n\
+    unsafe fun get(i: i32): ArenaRef<C> {\n        val b = this.buf\n        return slotLoad(&b, i)\n    }\n\
+    unsafe fun take(i: i32): ArenaRef<C> {\n        val b = this.buf\n        return slotTake(&b, i)\n    }\n\
+    unsafe fun init(cap: i32) {\n        this.buf = bufAlloc::<ArenaRef<C>>(arenaOf(this), cap)\n    }\n\
     unsafe fun grow(c: i32) {\n        val b = this.buf\n        this.buf = bufGrow(&b, c)\n    }\n}\n\
-fun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<Ref<C>>(), 0)\n        s.init(2)\n        val c: Ref<C> = C(1)\n        s.put(0, c)\n        val t = s.take(0)\n        s.put(1, s.get(0))\n        s.grow(4)\n        return 0\n    }\n}\n";
+fun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<ArenaRef<C>>(), 0)\n        s.init(2)\n        val c: ArenaRef<C> = C(1)\n        s.put(0, c)\n        val t = s.take(0)\n        s.put(1, s.get(0))\n        s.grow(4)\n        return 0\n    }\n}\n";
 
 fn ref_bodies() -> (Vec<bork::mir::body::Body>, bork::ty::TyCtx) {
     let mut result = bork::frontend::check_allowing_unsafe(REF_BUF_SNIPPET);
@@ -258,7 +258,7 @@ fn t1_after(fn_name: &str, op: bork::mir::body::IntrinsicOp, mutate: impl Fn(&mu
     verify(body, &tcx).into_iter().map(|e| e.message).collect()
 }
 
-fn intrinsic_mut(b: &mut bork::mir::body::Body, bi: usize, si: usize) -> (&mut Option<bork::mir::body::Place>, &mut Vec<bork::mir::body::Operand>, &mut Option<bork::mir::body::ArenaRef>) {
+fn intrinsic_mut(b: &mut bork::mir::body::Body, bi: usize, si: usize) -> (&mut Option<bork::mir::body::Place>, &mut Vec<bork::mir::body::Operand>, &mut Option<bork::mir::body::ArenaTarget>) {
     match &mut b.blocks[bi].stmts[si].kind {
         bork::mir::body::StmtKind::Intrinsic { dst, args, arena, .. } => (dst, args, arena),
         _ => unreachable!(),
@@ -310,8 +310,8 @@ fn t1_rejects_a_buffer_operand_that_hides_the_slot_type() {
 }
 
 /// Plain program with a `move` of a `Ref` into a field: `MoveOut` into a temporary, then `Store` with the field owner.
-const MOVE_SNIPPET: &str = "class Node {\n    id: i32\n}\nclass Holder {\n    r: Ref<Node>\n}\n\
-fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val h = Holder(None)\n    h.r = move a\n    return 0\n}\n";
+const MOVE_SNIPPET: &str = "class Node {\n    id: i32\n}\nclass Holder {\n    r: ArenaRef<Node>\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val h = Holder(None)\n    h.r = move a\n    return 0\n}\n";
 
 /// Rewrite the destination of the first `Ref` op picked by `pick` in `func` of `source`, return verifier messages.
 fn t1_ref_op(func: &str, source: &str, pick: fn(&mut bork::mir::body::RefOp) -> Option<&mut bork::mir::body::Place>, to: impl Fn(&bork::mir::body::Body, bork::mir::body::Place) -> bork::mir::body::Place) -> Vec<String> {
@@ -395,8 +395,8 @@ fn t1_accepts_move_out_followed_by_store_and_take_followed_by_rehome() {
     // `S.take`/`S.get` (slotTake/slotLoad, then rehome into the result sink) verify clean in `t1_unmutated_ref_buf_mir_verifies_clean`.
 }
 
-const SEG_SNIPPET: &str = "class H {\n    n: i32\n    unsafe fun fresh(): SegBuf<Ref<Node>> {\n        return segEmpty::<Ref<Node>>()\n    }\n}\nclass Node {\n    id: i32\n}\n\
-class S {\n    segs: SegBuf<Ref<Node>>\n    unsafe fun grow() {\n        val old = this.segs\n        this.segs = segGrow(&old)\n    }\n}\n\
+const SEG_SNIPPET: &str = "class H {\n    n: i32\n    unsafe fun fresh(): SegBuf<ArenaRef<Node>> {\n        return segEmpty::<ArenaRef<Node>>()\n    }\n}\nclass Node {\n    id: i32\n}\n\
+class S {\n    segs: SegBuf<ArenaRef<Node>>\n    unsafe fun grow() {\n        val old = this.segs\n        this.segs = segGrow(&old)\n    }\n}\n\
 fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh())\n        s.grow()\n        return 0\n    }\n}\n";
 
 #[test]
@@ -425,8 +425,8 @@ fn t1_rejects_seg_grow_without_an_arena_and_slot_ops_without_a_destination() {
 
 #[test]
 fn t1_rejects_buf_grow_and_slot_store_into_an_arena_that_does_not_own_the_buffer() {
-    use bork::mir::body::{ArenaRef, IntrinsicOp::*};
-    for arena in [ArenaRef::Root, ArenaRef::Current] {
+    use bork::mir::body::{ArenaTarget, IntrinsicOp::*};
+    for arena in [ArenaTarget::Root, ArenaTarget::Current] {
         let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(arena.clone()));
         assert!(m.iter().any(|m| m.contains("T1: BufGrow: the source buffer is not proven")), "{arena:?}: {m:?}");
         let m = t1_after("S.put", SlotStore, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(arena.clone()));
@@ -438,13 +438,13 @@ fn t1_rejects_buf_grow_and_slot_store_into_an_arena_that_does_not_own_the_buffer
 fn t1_rejects_a_buffer_from_another_object_stored_into_this_one() {
     use bork::mir::body::{IntrinsicOp::*, Local};
     // `this.buf = bufGrow(&b, c)`: pretend the grown buffer's arena is another object's (a parameter-less method has only `this`).
-    let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(bork::mir::body::ArenaRef::ObjectArena(Local(b.locals.len() as u32 - 1))));
+    let m = t1_after("S.grow", BufGrow, |b, bi, si| *intrinsic_mut(b, bi, si).2 = Some(bork::mir::body::ArenaTarget::ObjectArena(Local(b.locals.len() as u32 - 1))));
     assert!(m.iter().any(|m| m.contains("T1:")), "{m:?}");
 }
 
 /// Chained presence binding (registered guards, a failed tail) and `r?.f` (explicit release): the observation protocol (RFC 0008 5.4, 5.6).
-const OBS_SNIPPET: &str = "class Node {\n    value: i32\n}\nfun source(step: i32): Ref<Node> {\n    return Node(step)\n}\n\
-fun main(): i32 {\n    val r: Ref<Node> = Node(1)\n    var t = 0\n    if val (a = source(1), b = source(2)) {\n        t = a.value + b.value\n    } else {\n        t = 9\n    }\n    val x = r?.value\n    return t\n}\n";
+const OBS_SNIPPET: &str = "class Node {\n    value: i32\n}\nfun source(step: i32): ArenaRef<Node> {\n    return Node(step)\n}\n\
+fun main(): i32 {\n    val r: ArenaRef<Node> = Node(1)\n    var t = 0\n    if val (a = source(1), b = source(2)) {\n        t = a.value + b.value\n    } else {\n        t = 9\n    }\n    val x = r?.value\n    return t\n}\n";
 
 fn obs_after(mutate: impl Fn(&mut Vec<bork::mir::body::Statement>)) -> Vec<String> {
     let mut result = bork::frontend::check_allowing_unsafe(OBS_SNIPPET);
@@ -516,12 +516,12 @@ fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>)>
 
 #[test]
 fn conf_rejects_leases_into_a_scoped_arena_from_outside_its_scope() {
-    use bork::mir::body::{ArenaRef, StmtKind};
+    use bork::mir::body::{ArenaTarget, StmtKind};
     let bodies = scoped_bodies();
     assert!(!bodies.is_empty(), "the corpus has a DynamicScoped arena");
     for (body, tcx) in bodies {
         assert!(verify(&body, &tcx).is_empty(), "{}: unmodified body verifies", body.name);
-        for bad in [ArenaRef::Root] {
+        for bad in [ArenaTarget::Root] {
             let mut b = body.clone();
             for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
                 if let StmtKind::RegisterStrongRoot { owner, .. } = &mut s.kind {
@@ -552,12 +552,12 @@ fn find_intrinsic(b: &bork::mir::body::Body, op: bork::mir::body::IntrinsicOp) -
 
 #[test]
 fn buf_owner_facts_die_when_the_owner_local_is_redefined() {
-    use bork::mir::body::{ArenaRef, IntrinsicOp::BufGrow, Operand, Place, Rvalue, StmtKind};
+    use bork::mir::body::{ArenaTarget, IntrinsicOp::BufGrow, Operand, Place, Rvalue, StmtKind};
     // `b = x.buf; x = y; BufGrow(b, ObjectArena(x))`: after the reassignment `x` names another object's arena.
     for how in ["assign", "move"] {
         let m = buf_mutated("S.grow", |b, extra| {
             let (bi, si) = find_intrinsic(b, BufGrow);
-            let StmtKind::Intrinsic { arena: Some(ArenaRef::ObjectArena(x)), .. } = &b.blocks[bi].stmts[si].kind else { panic!("object arena") };
+            let StmtKind::Intrinsic { arena: Some(ArenaTarget::ObjectArena(x)), .. } = &b.blocks[bi].stmts[si].kind else { panic!("object arena") };
             let x = *x;
             let kind = match how {
                 "assign" => StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place::local(extra)))),
@@ -608,8 +608,8 @@ fn buf_fields_are_written_only_with_a_buffer_the_object_owns() {
 /// The old fixture: a constructor that takes a buffer allocated in another object's arena.
 #[test]
 fn a_buffer_from_another_objects_arena_cannot_construct_this_one() {
-    let src = "class C {\n    n: i32\n}\nclass H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<Ref<C>> {\n        return bufAlloc::<Ref<C>>(arenaOf(this), cap)\n    }\n}\n\
-class S {\n    buf: Buf<Ref<C>>\n    n: i32\n}\n\
+    let src = "class C {\n    n: i32\n}\nclass H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<ArenaRef<C>> {\n        return bufAlloc::<ArenaRef<C>>(arenaOf(this), cap)\n    }\n}\n\
+class S {\n    buf: Buf<ArenaRef<C>>\n    n: i32\n}\n\
 fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh(2), 0)\n        return 0\n    }\n}\n";
     let mut result = bork::frontend::check_allowing_unsafe(src);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
@@ -637,10 +637,10 @@ fn a_relocated_buffer_and_its_copies_are_dead_after_a_grow() {
 
 #[test]
 fn a_value_holding_a_raw_buf_is_not_copied_across_arenas() {
-    use bork::mir::body::{ArenaRef, Place, StmtKind};
+    use bork::mir::body::{ArenaTarget, Place, StmtKind};
     let m = buf_mutated("S.put", |b, extra| {
         let mut s = b.blocks[0].stmts[0].clone();
-        s.kind = StmtKind::CopyInto { dst: Place::local(extra), src: Place::local(bork::mir::body::Local(1)), arena: ArenaRef::Root };
+        s.kind = StmtKind::CopyInto { dst: Place::local(extra), src: Place::local(bork::mir::body::Local(1)), arena: ArenaTarget::Root };
         b.blocks[0].stmts.insert(0, s);
     });
     assert!(m.iter().any(|m| m.contains("copied across arenas")), "{m:?}");
@@ -648,7 +648,7 @@ fn a_value_holding_a_raw_buf_is_not_copied_across_arenas() {
 
 #[test]
 fn conf_follows_a_lease_made_through_an_object_arena() {
-    use bork::mir::body::{ArenaRef, RefOp, StmtKind};
+    use bork::mir::body::{ArenaTarget, RefOp, StmtKind};
     // The corpus makes `ref_create source=current target=object_arena(_n)` into a scoped arena; from `root` it must fail.
     // A body whose `Create` targets an unscoped object arena says nothing: every body is tried, and the rule must fire in at
     // least one (one with a `Create` into a scoped arena), not in the first body that has any `Create`.
@@ -657,8 +657,8 @@ fn conf_follows_a_lease_made_through_an_object_arena() {
         let mut b = body.clone();
         let mut hit = false;
         for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
-            if let StmtKind::Ref(RefOp::Create { source, target: ArenaRef::ObjectArena(_), .. }) = &mut s.kind {
-                *source = ArenaRef::Root;
+            if let StmtKind::Ref(RefOp::Create { source, target: ArenaTarget::ObjectArena(_), .. }) = &mut s.kind {
+                *source = ArenaTarget::Root;
                 hit = true;
             }
         }
@@ -915,7 +915,7 @@ fn a_fresh_store_must_hit_an_empty_slot_of_an_unaliased_new_object() {
 
 #[test]
 fn a_value_holding_a_buf_through_an_enum_or_a_nullable_is_not_copied_across_arenas() {
-    use bork::mir::body::{ArenaRef, Place, StmtKind};
+    use bork::mir::body::{ArenaTarget, Place, StmtKind};
     let src = "class S {\n    buf: Buf<i32>\n    n: i32\n}\nenum W {\n    Has(s: S)\n    No\n}\nfun main(): i32 {\n    unsafe {\n        val s = S(bufEmpty::<i32>(), 0)\n        val w = W.Has(s)\n        val o: S? = Some(s)\n        return 0\n    }\n}\n";
     let mut result = bork::frontend::check_allowing_unsafe(src);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
@@ -928,7 +928,7 @@ fn a_value_holding_a_buf_through_an_enum_or_a_nullable_is_not_copied_across_aren
         let ret = b.blocks.iter().position(|blk| matches!(blk.term.as_ref().map(|t| &t.kind), Some(bork::mir::body::TermKind::Return))).expect("a return block");
         let mut s = b.blocks[ret].stmts.last().cloned().unwrap_or_else(|| b.blocks[0].stmts[0].clone());
         let l = bork::mir::body::Local(local as u32);
-        s.kind = StmtKind::CopyInto { dst: Place::local(l), src: Place::local(l), arena: ArenaRef::Root };
+        s.kind = StmtKind::CopyInto { dst: Place::local(l), src: Place::local(l), arena: ArenaTarget::Root };
         b.blocks[ret].stmts.push(s);
         let m: Vec<String> = verify(&b, &result.tcx).into_iter().map(|e| e.message).collect();
         assert!(m.iter().any(|m| m.contains("copied across arenas")), "{name}: {m:?}");
@@ -1077,8 +1077,8 @@ fn a_copy_made_before_publication_is_relocated_with_the_field() {
 #[test]
 fn a_ref_payload_slot_of_an_enum_variant_is_written_only_by_store() {
     use bork::mir::body::{Proj, RefOp, Rvalue, StmtKind};
-    let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: Ref<Node>, tag: i32),\n}\n\
-fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Slot.Held(a, 4)\n    return 0\n}\n";
+    let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: ArenaRef<Node>, tag: i32),\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s = Slot.Held(a, 4)\n    return 0\n}\n";
     let mut result = bork::frontend::check_allowing_unsafe(src);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
@@ -1133,7 +1133,7 @@ fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<bor
             }
             for (i, l) in body.locals.iter().enumerate() {
                 let Some(fields) = tcx.record_name(tcx.deref_ty(l.ty)).and_then(|n| body.classes.get(n)) else { continue };
-                if let Some(f) = fields.iter().position(|t| tcx.is_managed_ref(*t)) {
+                if let Some(f) = fields.iter().position(|t| tcx.is_arena_ref(*t)) {
                     out.push((body.clone(), tcx.clone(), bi, bork::mir::body::Local(i as u32), f as u32));
                 }
             }

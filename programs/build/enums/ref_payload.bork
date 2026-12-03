@@ -8,17 +8,17 @@ class Node {
 
 enum Slot {
     Empty,
-    Held(node: Ref<Node>, tag: i8),
+    Held(node: ArenaRef<Node>, tag: i8),
 }
 
-fun hold(node: Ref<Node>) {
+fun hold(node: ArenaRef<Node>) {
     val s = Slot.Held(node, 7)
     println(strongCount(node))
 }
 
 fun main(): i32 {
     val n = Node(5)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val e = Slot.Empty
     println(strongCount(r))
     hold(r)

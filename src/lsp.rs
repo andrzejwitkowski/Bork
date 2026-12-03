@@ -349,12 +349,12 @@ mod tests {
         hover(&analysis, source, byte_offset_to_position(source, offset)).expect("hover")
     }
 
-    const BUILTIN_SRC: &str = "class Node {\n    id: i32\n}\nfun main(): i32 {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    var v = Vec::<Ref<Node>>()\n    v.push(r)\n    return strongCount(r) + weakCount(r) + v.len()\n}\n";
+    const BUILTIN_SRC: &str = "class Node {\n    id: i32\n}\nfun main(): i32 {\n    val n = Node(1)\n    val r: ArenaRef<Node> = n\n    var v = Vec::<ArenaRef<Node>>()\n    v.push(r)\n    return strongCount(r) + weakCount(r) + v.len()\n}\n";
 
     #[test]
     fn hover_on_ref_count_builtins_shows_signature() {
         let strong = hover_at(BUILTIN_SRC, "strongCount", 0);
-        assert!(strong.contains("strongCount(r: Ref<T>): i32"), "{strong}");
+        assert!(strong.contains("strongCount(r: ArenaRef<T>): i32"), "{strong}");
         let weak = hover_at(BUILTIN_SRC, "weakCount", 0);
         assert!(weak.contains("child arenas"), "{weak}");
     }
@@ -362,9 +362,9 @@ mod tests {
     #[test]
     fn hover_on_vec_method_shows_signature() {
         let push = hover_at(BUILTIN_SRC, "push", 0);
-        assert!(push.contains("Vec<Ref<Node>>.push"), "{push}");
+        assert!(push.contains("Vec<ArenaRef<Node>>.push"), "{push}");
         let len = hover_at(BUILTIN_SRC, "len", 0);
-        assert!(len.contains("Vec<Ref<Node>>.len"), "{len}");
+        assert!(len.contains("Vec<ArenaRef<Node>>.len"), "{len}");
     }
 
     #[test]
@@ -548,7 +548,7 @@ fun main(): i32 {
 
     #[test]
     fn hover_resolves_each_chained_binding_and_shadowed_outer_name() {
-        let source = "class Node { next: Ref<Node> }\nfun use(a: Ref<Node>) {\n if val (a = a, b = a.next, c = b.next) { c.next } else { a }\n a\n}";
+        let source = "class Node { next: ArenaRef<Node> }\nfun use(a: ArenaRef<Node>) {\n if val (a = a, b = a.next, c = b.next) { c.next } else { a }\n a\n}";
         let analysis = analyze_source(source);
         assert!(
             analysis.diagnostics.is_empty(),
@@ -563,8 +563,8 @@ fun main(): i32 {
             ("c = b", 0, "&Node", "IfValSome"),
             ("c = b", 4, "&Node", "IfValSome"),
             ("{ c.next", 2, "&Node", "IfValSome"),
-            ("else { a", 7, "Ref<Node>", "IfValNone"),
-            ("a = a", 4, "Ref<Node>", "fun use"),
+            ("else { a", 7, "ArenaRef<Node>", "IfValNone"),
+            ("a = a", 4, "ArenaRef<Node>", "fun use"),
         ] {
             let position = byte_offset_to_position(source, source.find(text).unwrap() + offset);
             let hover = hover_for_analysis(report, source, position).expect(text);
@@ -575,7 +575,7 @@ fun main(): i32 {
 
     #[test]
     fn chained_header_gate_checks_later_rhs() {
-        let source = "class Node { next: Ref<Node> }\nfun pick(c: bool, r: Ref<Node>): Ref<Node> { return r }\nfun use(r: Ref<Node>, p: Node?, q: Node?) {\n if val (a = r, b = pick(p == q, r)) {} }";
+        let source = "class Node { next: ArenaRef<Node> }\nfun pick(c: bool, r: ArenaRef<Node>): ArenaRef<Node> { return r }\nfun use(r: ArenaRef<Node>, p: Node?, q: Node?) {\n if val (a = r, b = pick(p == q, r)) {} }";
         let diagnostics = analyze_source(source).diagnostics;
         assert!(
             diagnostics

@@ -165,7 +165,7 @@ Program
 │       ├── x:    Primitive i32
 │       └── y:    Primitive i32
 └── functions
-    ├── Function sum(p: Ref<Named Point>): i32
+    ├── Function sum(p: ArenaRef<Named Point>): i32
     │   └── Return
     │       └── Binary(+)
     │           ├── Field(Ident p, "x")
@@ -227,7 +227,7 @@ Indeks pola jest tu ustalony raz na zawsze. Codegen użyje go jako indeksu GEP.
 
 `validate_owned_layouts` odrzuca rekurencyjny układ przez wartość, np. klasę,
 która przez pola (bezpośrednio lub pośrednio) zawiera samą siebie. Komunikat
-podpowiada `Ref<T>`.
+podpowiada `ArenaRef<T>`.
 
 ### 2b. `collect_fun_sigs`: sygnatury
 
@@ -275,7 +275,7 @@ if let Expr::Ident { name, span } = callee {
 
 `check_construct` (`src/typeck/expr/object.rs`) dopasowuje argumenty do pól
 pozycyjnie. Każdy argument dostaje oczekiwany typ pola, a za dużo argumentów
-lub brak argumentu to błąd. Brakujące pole `Ref<T>` dostaje `None`. Wynik:
+lub brak argumentu to błąd. Brakujące pole `ArenaRef<T>` dostaje `None`. Wynik:
 
 ~~~text
 HirExpr {
@@ -321,7 +321,7 @@ Call {
 2. Pole klasy jest wyszukiwane w tablicy klas i daje `ObjectField` z indeksem
    pola.
 
-Receiver może być `Point`, `&Point` albo `Ref<Point>`. Dla `Ref<Point>` zwykła
+Receiver może być `Point`, `&Point` albo `ArenaRef<Point>`. Dla `ArenaRef<Point>` zwykła
 kropka jest błędem: potrzebny jest `if val`, `when` albo `?.`.
 
 ~~~text

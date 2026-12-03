@@ -1,7 +1,7 @@
 // exit: 7
 // WHAT THIS TESTS
 // A `move` closure owns a captured `Vec`: it is copied into the environment's arena, so a returned closure
-// outlives the function that built the `Vec`. A `Vec<Ref<Node>>` capture releases its elements with the
+// outlives the function that built the `Vec`. A `Vec<ArenaRef<Node>>` capture releases its elements with the
 // environment (the counts are back at the baseline after the inner block).
 class Node {
     id: i32
@@ -22,12 +22,12 @@ fun main(): i32 {
     val f = make()
     val a = f()
     val n = Node(7)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val s0 = strongCount(r)
     val w0 = weakCount(r)
     var got = 0
     {
-        var w2 = Vec::<Ref<Node>>()
+        var w2 = Vec::<ArenaRef<Node>>()
         w2.push(r)
         got = apply() move (w2) { -> w2.len() }
     }

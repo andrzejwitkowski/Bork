@@ -1,0 +1,18 @@
+// stdout: live\nnone\n
+class Node {
+    name: String
+    next: ArenaRef<Node>
+}
+fun label(r: ArenaRef<Node>) {
+    when r {
+        Some(n) => { println(n.name) }
+        None => { println("none") }
+    }
+}
+
+fun main() {
+    val live: ArenaRef<Node> = Node("live")
+    val dead: ArenaRef<Node> = None
+    label(live)
+    label(dead)
+}

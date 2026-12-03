@@ -10,7 +10,7 @@ impl TyData {
             TyData::Array { elem, .. } => vec![*elem],
             TyData::Func { params, ret, .. } => params.iter().copied().chain([*ret]).collect(),
             TyData::Closure { params, ret, captures, .. } => params.iter().copied().chain([*ret]).chain(captures.iter().copied()).collect(),
-            TyData::Ref(t, _) | TyData::ManagedRef(t) => vec![*t],
+            TyData::Ref(t, _) | TyData::ArenaRef(t) => vec![*t],
             TyData::Class(_, args) | TyData::Enum(_, args) => args.clone(),
             TyData::Projection(self_ty, _, _) => vec![*self_ty],
             _ => Vec::new(),
@@ -60,9 +60,9 @@ pub fn super_fold<F: TypeFolder + ?Sized>(folder: &mut F, ctx: &mut TyCtx, id: T
             let t = folder.fold(ctx, t)?;
             ctx.add(TyData::Ref(t, rw))
         }
-        TyData::ManagedRef(t) => {
+        TyData::ArenaRef(t) => {
             let t = folder.fold(ctx, t)?;
-            ctx.add(TyData::ManagedRef(t))
+            ctx.add(TyData::ArenaRef(t))
         }
         TyData::Class(def, args) => {
             let args = args.into_iter().map(|a| folder.fold(ctx, a)).collect::<Result<_, _>>()?;
@@ -159,7 +159,7 @@ mod tests {
         let arr = c.add(TyData::Array { elem: t, len: 3 });
         let func = c.add(TyData::Func { params: vec![t, u], ret: t, kind: crate::ty::ClosureKind::Fn });
         let r = c.add(TyData::Ref(t, false));
-        let m = c.add(TyData::ManagedRef(t));
+        let m = c.add(TyData::ArenaRef(t));
         let opt = c.nullable(t).unwrap();
         let vec_opt = c.vec_of(opt);
         let text = |c: &TyCtx, id| c.display(id).to_string();
@@ -167,7 +167,7 @@ mod tests {
             (arr, "[i32; 3]"),
             (func, "(i32, bool)->i32"),
             (r, "&i32"),
-            (m, "Ref<i32>"),
+            (m, "ArenaRef<i32>"),
             (opt, "i32?"),
             (vec_opt, "Vec<i32?>"),
         ] {

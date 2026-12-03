@@ -12,12 +12,12 @@ fun apply(f: () -> i32): i32 {
 
 fun main(): i32 {
     val n = Node(7)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val w0 = weakCount(r)
     val s0 = strongCount(r)
     var got = 0
     {
-        val c: Ref<Node> = n
+        val c: ArenaRef<Node> = n
         val w1 = weakCount(r)
         val s1 = strongCount(r)
         // A count that moved during the call shows up in `dw`/`ds` (squared, so they can't cancel) and breaks the result.

@@ -1,0 +1,26 @@
+// exit: 0
+// stdout: 2\n3\n4\n
+// A `Ref` moved out of a variable lands in a field and in a `Vec` slot (Store with the destination owner); the
+// counts follow each transfer and everything is released at exit (RFC 0008 5.5, T1).
+class Node {
+    id: i32
+}
+
+class Holder {
+    r: ArenaRef<Node>
+}
+
+fun main(): i32 {
+    val n = Node(7)
+    val probe: ArenaRef<Node> = n
+    println(strongCount(probe))
+    val a: ArenaRef<Node> = n
+    val h = Holder(None)
+    h.r = move a
+    println(strongCount(probe))
+    val b: ArenaRef<Node> = n
+    var v: Vec<ArenaRef<Node>> = vecNew()
+    v.push(move b)
+    println(strongCount(probe))
+    return 0
+}

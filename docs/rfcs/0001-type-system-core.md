@@ -13,7 +13,7 @@ The type-system work in #31 to #69 fixes representation choices that are expensi
 semantic questions up front so those issues implement them instead of choosing them silently.
 
 Today: types are nominal by class name string (`TyKind::Named(String)`, `src/hir/ty.rs`); there is no
-subtyping; `T?` is `Option<T>` (revised by #54); `Ref<T>` is a separate
+subtyping; `T?` is `Option<T>` (revised by #54); `ArenaRef<T>` is a separate
 `TyKind::ManagedRef` that is "presence-capable" like `T?` (`Ty::is_presence_capable`); `Unknown`
 doubles as the error type; `Vec` and `Range` are hardcoded kinds; compatibility is structural `Ty`
 equality (there is no central assignability function).
@@ -37,7 +37,7 @@ typeck already works.
 - Implicit `&T` to `T` (auto-deref on assignment): hides moves and copies, which the ownership model
   must keep visible.
 
-**Consequences.** Assignability is `ty_a == ty_b` after substitution (sole exception: the `T` to `Ref<T>`
+**Consequences.** Assignability is `ty_a == ty_b` after substitution (sole exception: the `T` to `ArenaRef<T>`
 creation in section 3). Method lookup does not walk a
 class hierarchy. Dynamic dispatch, if ever wanted, arrives as trait objects (#69).
 
@@ -46,7 +46,7 @@ class hierarchy. Dynamic dispatch, if ever wanted, arrives as trait objects (#69
 ## 2. Variance: invariant everywhere in v1
 
 **Decision.** Every type constructor is invariant in each of its parameters: generic parameters,
-`Ref<T>`, `&T`, `Vec<T>`, `[T; N]`, `Range<T>`, and function types. There is no way to declare variance.
+`ArenaRef<T>`, `&T`, `Vec<T>`, `[T; N]`, `Range<T>`, and function types. There is no way to declare variance.
 Changing this requires a new RFC (see #69).
 
 **Rationale.** Without subtyping (section 1) variance has nothing to act on except lifetimes/regions,
@@ -71,13 +71,13 @@ computation pass is needed in HIR.
   nullability on ADTs; with enums (#49-#53) that reason is gone.
 - **`T??` is `Option<Option<T>>`** and is accepted: `Some(None)` and `None` stay distinguishable, and a
   generic `T?` instantiated with `T = U?` is no longer an error. The `NestedNullable` diagnostics are gone.
-- `Ref<T>` remains a separate type with its own absence (a null handle) and is **not** an `Option`. `Ref<T>`
-  and `Option<Ref<T>>` convert explicitly only (`optionFromRef` / `optionToRef`).
+- `ArenaRef<T>` remains a separate type with its own absence (a null handle) and is **not** an `Option`. `ArenaRef<T>`
+  and `Option<ArenaRef<T>>` convert explicitly only (`optionFromRef` / `optionToRef`).
 - `T` to `T?` still needs `Some(..)` (`val a: i32? = 5` is rejected), and no implicit coercion is added in any
   direction.
-- **One exception, kept permanently as a deliberate shorthand:** in checking mode, a value of class type `T` where `Ref<T>` is
+- **One exception, kept permanently as a deliberate shorthand:** in checking mode, a value of class type `T` where `ArenaRef<T>` is
   expected is wrapped in a ref creation (`check_managed_ref`, `src/typeck/expr/mod.rs`; e.g.
-  `val r: Ref<Node> = Node("live")`, used across `programs/*/managed_refs`). It is an allocation into
+  `val r: ArenaRef<Node> = Node("live")`, used across `programs/*/managed_refs`). It is an allocation into
   a managed arena driven by the expected type, not subtyping: it never applies in synthesis mode, never
   to `T?` or `Option<T>`, and never in the other direction. No new coercion may be added without an RFC.
 
@@ -92,7 +92,7 @@ a niche optimisation on `Option` is a possible later layout change that needs no
 - Implicit `T` to `T?` widening everywhere: the compiler accepts `T` where `T?` is expected only
   through explicit `Some` / `None` expressions; this RFC does not widen that.
 
-**Consequences.** `is_presence_capable` (nullable or `Ref<T>`) remains a representation query, not a
+**Consequences.** `is_presence_capable` (nullable or `ArenaRef<T>`) remains a representation query, not a
 subtyping relation. A generic signature that mentions `T?` can be instantiated with a nullable type (it
 nests). Existing `check_fail` diagnostics that spelled "nullable of nullable" are now positive tests.
 
@@ -227,8 +227,8 @@ This RFC adds no `TyKind` variants itself. Follow-up issues change representatio
 ## Reviewer checklist
 
 - [ ] Each of the 7 sections states a decision, rationale and rejected alternatives.
-- [ ] Section 3 rejects `T??` and keeps `T?`, `Ref<T>`, `Option<T>` as explicit conversions only.
-- [ ] Section 3's `T` to `Ref<T>` creation is accepted as the only implicit conversion.
+- [ ] Section 3 rejects `T??` and keeps `T?`, `ArenaRef<T>`, `Option<T>` as explicit conversions only.
+- [ ] Section 3's `T` to `ArenaRef<T>` creation is accepted as the only implicit conversion.
 - [ ] Section 7 defaults literals to `i32` / `f64` and marks the range check as new.
 - [ ] Section 4's supersession of "no general generics" is accepted.
 - [ ] Downstream issues are linked to the sections they depend on (see PR description).
@@ -245,21 +245,21 @@ This RFC adds no `TyKind` variants itself. Follow-up issues change representatio
 
 **Implementation (#45).** `TyData::Class(DefId, Vec<TyId>)` carries the type arguments (empty for a plain class); `subst`/`unify`/`TypeFolder` reach into them. Field and method types are written over `Param` and substituted per receiver (`Env::member_ty`); constructors and methods instantiate with `General` variables (`fresh_params`, reported through `Env::pending`). `validate_owned_layouts` walks instantiations from each class definition (params as leaves) with a depth cap and reports the cycle path. `codegen_gate` rejects generic classes until monomorphization.
 
-**Implementation (#46).** Sema already treated an opaque `T` as move-only (an AST named type is never Copy, and locals of type `T` fall to `Unknown`); #46 pins that with tests. The gap was `escape`: it asks `uses_arena_storage`, which is false for `Param`, so `return move x` on a `T` passed although it is rejected for `String`. `escape` now judges a `Param` as its most restrictive instance (`Escape::maybe_arena`, `TyCtx::has_param`, so `Ref<T>` and `Vec<T>` count too). `tests/generic_ownership.rs` is the differential test (pre-mono accepted implies accepted for `i32`, `String`, a class, `Ref<Class>`).
+**Implementation (#46).** Sema already treated an opaque `T` as move-only (an AST named type is never Copy, and locals of type `T` fall to `Unknown`); #46 pins that with tests. The gap was `escape`: it asks `uses_arena_storage`, which is false for `Param`, so `return move x` on a `T` passed although it is rejected for `String`. `escape` now judges a `Param` as its most restrictive instance (`Escape::maybe_arena`, `TyCtx::has_param`, so `ArenaRef<T>` and `Vec<T>` count too). `tests/generic_ownership.rs` is the differential test (pre-mono accepted implies accepted for `i32`, `String`, a class, `ArenaRef<Class>`).
 
 **Implementation (#47).** `mono::monomorphize` specialises the program reachable from `main`. An instance is `(function, type arguments)`, named `id<i32>` / `Pair.first<i32,String>` (the printer output without spaces); a non-generic function keeps its name. Call-site arguments are not stored in HIR: they are recovered by matching the generic signature against the callee's resolved type (`mono::bind`), and a type parameter that appears in no parameter or return type is reported ("not determined by its signature"). Bodies are clones with `subst` applied through `hir::rewrite`; classes used with arguments become `HirClass` instances (`Pair<i32,String>`) and `ObjectConstruct`/`ObjectField` are renamed to them. Polymorphic recursion is caught by capping the depth of type arguments at 32, the one user-facing diagnostic a post-mono pass emits. The sema root of each generic function is cloned and relabelled per instance, `number_nodes` renumbers the whole result, then escape and the memory plan run per instance. `frontend::check` is unchanged and `bork build` still rejects generics until TS-P3-07 consumes the result.
 
-**Implementation (#48).** `bork build` runs `mono::monomorphize` on the checked program and feeds codegen the `Mono` result (HIR, report and memory plan together, since node ids are renumbered); `frontend::check` and the LSP are unchanged. `codegen_gate` lost its two generic rejections and now sees concrete HIR. Class layouts are keyed by the instance name `mono` gives the `HirClass` (`Pair<i32,String>`); the four places that derived a class name from a type (`emit_field_assign`, the sink choice in `managed_ref.rs`, the debug `Ref` payload and object types) go through `mono::class_instance_name` so the two cannot diverge. There is no per-class glue (drops are registered per slot), so instances need none. Two checker gaps surfaced by the integration programs were fixed on the way: builtin overloads (`println(p.b)`) now look through a bound inference variable, and an object whose class arguments are still variables unifies with the `Ref<Class<..>>` it is stored into.
+**Implementation (#48).** `bork build` runs `mono::monomorphize` on the checked program and feeds codegen the `Mono` result (HIR, report and memory plan together, since node ids are renumbered); `frontend::check` and the LSP are unchanged. `codegen_gate` lost its two generic rejections and now sees concrete HIR. Class layouts are keyed by the instance name `mono` gives the `HirClass` (`Pair<i32,String>`); the four places that derived a class name from a type (`emit_field_assign`, the sink choice in `managed_ref.rs`, the debug `Ref` payload and object types) go through `mono::class_instance_name` so the two cannot diverge. There is no per-class glue (drops are registered per slot), so instances need none. Two checker gaps surfaced by the integration programs were fixed on the way: builtin overloads (`println(p.b)`) now look through a bound inference variable, and an object whose class arguments are still variables unifies with the `ArenaRef<Class<..>>` it is stored into.
 
 **Implementation (#53).** `when` over patterns is lowered by `match_emit.rs` through the region walk's `RegionVisitor::match_expr`: scrutinee once, then per arm a test chain (variant tag, literals, nested payload patterns) and a `MatchArm` region. Bindings borrow from the matched slot; a `Ref` payload binds as a counted copy (typeck) and its arm pushes an arena to release it in. `Some`/`None` patterns and `when` over `Ref`/nullable values are gated.
 
-**Implementation (#54, part 1).** `Some` / `None` stop being keywords. The parser reads them as names and maps a bare `None` / a one-argument `Some(e)` to the existing nullable nodes; typeck then resolves them by the expected type: an enum that has a variant of that name makes them that variant, otherwise they keep the `T?` / `Ref<T>` meaning. `Option` and `Result` are prelude enums (`src/prelude.rs`), numbered after the user's items and kept out of the span index. The three types stay distinct and no coercion is added; the conversions are prelude functions. Making `T?` plain sugar for `Option<T>` (so this section's "distinct types" rule is lifted) is a later step.
+**Implementation (#54, part 1).** `Some` / `None` stop being keywords. The parser reads them as names and maps a bare `None` / a one-argument `Some(e)` to the existing nullable nodes; typeck then resolves them by the expected type: an enum that has a variant of that name makes them that variant, otherwise they keep the `T?` / `ArenaRef<T>` meaning. `Option` and `Result` are prelude enums (`src/prelude.rs`), numbered after the user's items and kept out of the span index. The three types stay distinct and no coercion is added; the conversions are prelude functions. Making `T?` plain sugar for `Option<T>` (so this section's "distinct types" rule is lifted) is a later step.
 
-**Implementation (#54, part 2).** `T?` is `Option<T>`: `TyData::Nullable`, `NestedNullable` and the inline `{ i1, T }` / null-pointer representation are removed. The prelude's `Option` is always added (`src/prelude.rs`); `TyCtx` remembers its `DefId` and `nullable` / `is_nullable` / `base` are defined in terms of it. `Some(e)` / `None` resolve to the enum's variants unless a `Ref<T>` is expected. Codegen builds a nullable through `build_enum_slot` (the same slot as any enum, `src/codegen/llvm/nullable.rs`), so `when` over a `T?` works with the #53 lowering. Moving a `T?` copies the slot and its payload into the sink arena.
+**Implementation (#54, part 2).** `T?` is `Option<T>`: `TyData::Nullable`, `NestedNullable` and the inline `{ i1, T }` / null-pointer representation are removed. The prelude's `Option` is always added (`src/prelude.rs`); `TyCtx` remembers its `DefId` and `nullable` / `is_nullable` / `base` are defined in terms of it. `Some(e)` / `None` resolve to the enum's variants unless a `ArenaRef<T>` is expected. Codegen builds a nullable through `build_enum_slot` (the same slot as any enum, `src/codegen/llvm/nullable.rs`), so `when` over a `T?` works with the #53 lowering. Moving a `T?` copies the slot and its payload into the sink arena.
 
-**Implementation (#145).** `lower_type` exempts a type parameter from the `Ref` target and `Vec` element rules ("checked at instantiation"), but nothing checked it then, so `Ref<i32>` and `Vec<P>` could reach LLVM through a generic call. The rules now live on `TyCtx` (`managed_ref_target_ok`, `vec_elem_message`, `ill_formed`) and `mono` applies `ill_formed` to every instantiated type, signature, body and class field, reporting at the call that requested the instance. `mono::check_instances` is the user-facing half of `monomorphize` (collection plus class instances, no planning) and `frontend::check` runs it on a copy of the type context for programs that contain generics, so `bork check` and the LSP agree with `bork build` about phantom parameters, polymorphic recursion and ill-formed instances. Codegen resolves a class by name through `Codegen::class_by_name` / `class_field_name` and reports a missing layout instead of panicking.
+**Implementation (#145).** `lower_type` exempts a type parameter from the `Ref` target and `Vec` element rules ("checked at instantiation"), but nothing checked it then, so `ArenaRef<i32>` and `Vec<P>` could reach LLVM through a generic call. The rules now live on `TyCtx` (`managed_ref_target_ok`, `vec_elem_message`, `ill_formed`) and `mono` applies `ill_formed` to every instantiated type, signature, body and class field, reporting at the call that requested the instance. `mono::check_instances` is the user-facing half of `monomorphize` (collection plus class instances, no planning) and `frontend::check` runs it on a copy of the type context for programs that contain generics, so `bork check` and the LSP agree with `bork build` about phantom parameters, polymorphic recursion and ill-formed instances. Codegen resolves a class by name through `Codegen::class_by_name` / `class_field_name` and reports a missing layout instead of panicking.
 
-**Implementation (#54, part 3).** `Expr::when` still parses `Some(x)` then `None` as `if val` (the parser has no types); `check_presence` turns it back into a plain `when` (`Expr::Match` semantics) when the value is not a `Ref` but an enum with `Some` / `None` variants, so arm order no longer matters over `Option` / `T?`. The same rewrite lets `if val x = opt { .. } else { .. }` read an `Option`; without an `else` it is still rejected. The ownership walk still reports these regions as `IfValSome` / `IfValNone`, so `RegionSite::MatchArm` accepts those labels. `Ref<T>` is unchanged; `optionFromRef` / `optionToRef` remain the only bridge.
+**Implementation (#54, part 3).** `Expr::when` still parses `Some(x)` then `None` as `if val` (the parser has no types); `check_presence` turns it back into a plain `when` (`Expr::Match` semantics) when the value is not a `Ref` but an enum with `Some` / `None` variants, so arm order no longer matters over `Option` / `T?`. The same rewrite lets `if val x = opt { .. } else { .. }` read an `Option`; without an `else` it is still rejected. The ownership walk still reports these regions as `IfValSome` / `IfValNone`, so `RegionSite::MatchArm` accepts those labels. `ArenaRef<T>` is unchanged; `optionFromRef` / `optionToRef` remain the only bridge.
 
 **Implementation (#55, #56, #57).** `trait` and `impl Trait for Type` are declarations (`Program::{traits, impls}`, `DefKind::{Trait, TraitMethod, Impl, ImplMethod}`); `typeck/traits.rs` lowers trait signatures with `Self` as `Param(0)` (then the trait's parameters, then the method's) and checks each impl against them after `subst`. Impl self types are classes and enums only, and impl bodies are not type-checked until a call can reach them (#58). `T: A + B<i32>` and `where` on functions, methods and impls become `FnSig::predicates` (`Predicate`/`TraitRef`, substituted like parameter types); class, enum and trait parameters take no bounds yet. A call registers its callee's predicates as `Obligation`s in `InferCtxt` (rolled back with snapshots); `typeck/solve.rs` decides them from the function's own bounds (type parameters) or the impl table (classes and enums), turns an impl's bounds into nested obligations (depth cap 32), waits on unbound variables and reports what is left at the end of the body. `typeck/coherence.rs` rejects an impl whose header unifies with an earlier impl of the same trait, ignoring bounds; the later impl is dropped from the table so the solver never sees an overlap.
 

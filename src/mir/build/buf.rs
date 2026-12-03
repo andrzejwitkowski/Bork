@@ -25,7 +25,7 @@ impl<'a> FnBuilder<'a> {
             // typeck allows only `arenaOf(this)`: the arena the object handle names.
             ("arenaOf", [Operand::Copy(p) | Operand::Move(p)]) if p.is_bare() => {
                 let dst = self.temp(e.ty);
-                let arena = Some(ArenaRef::ObjectArena(p.local));
+                let arena = Some(ArenaTarget::ObjectArena(p.local));
                 self.stmt(StmtKind::Intrinsic { dst: Some(Place::local(dst)), op: IntrinsicOp::ArenaOf, args: Vec::new(), arena }, span, Some(e.id));
                 return Ok(Operand::Copy(Place::local(dst)));
             }
@@ -55,7 +55,7 @@ impl<'a> FnBuilder<'a> {
                     (IntrinsicOp::SlotDrop, None)
                 } else {
                     // A `String` is copied into, and a `Ref` stored through, the arena of `this` (shortcut: same limit as `bufGrow`).
-                    let in_arena = args.get(2).is_some_and(|v| self.tcx.is_text(v.ty) || self.tcx.is_managed_ref(v.ty));
+                    let in_arena = args.get(2).is_some_and(|v| self.tcx.is_text(v.ty) || self.tcx.is_arena_ref(v.ty));
                     (IntrinsicOp::SlotStore, if in_arena { Some(self.this_arena(span)?) } else { None })
                 }
             }
@@ -117,8 +117,8 @@ impl<'a> FnBuilder<'a> {
     }
 
     // shortcut: bufGrow allocates in the arena of `this`; the buffer must be a field of `this` (not checked), tighten when Vec moves to Bork (#285 step 2); the limit is reachable from user code via the public `Stack.buf` field (see follow-up)
-    fn this_arena(&self, span: crate::span::Span) -> Res<ArenaRef> {
+    fn this_arena(&self, span: crate::span::Span) -> Res<ArenaTarget> {
         let this = self.lookup("this", span).map_err(|_| BuildError::unlowered("a `Buf` primitive outside a method", span))?;
-        Ok(ArenaRef::ObjectArena(this))
+        Ok(ArenaTarget::ObjectArena(this))
     }
 }

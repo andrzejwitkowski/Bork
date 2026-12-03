@@ -48,7 +48,7 @@ pub(super) fn reject_immutable(receiver: &Expr, env: &mut Env<'_>, span: Span) {
     };
     let direct = std::ptr::eq(root, receiver);
     let (kind, ty) = (binding.kind, binding.ty);
-    if kind == BindingKind::Val && !env.tcx.is_ref(ty) && !env.tcx.is_managed_ref(ty) {
+    if kind == BindingKind::Val && !env.tcx.is_ref(ty) && !env.tcx.is_arena_ref(ty) {
         let via = if direct { "" } else { " (through a field)" };
         env.error(format!("cannot mutate immutable `val` binding `{name}`{via}"), Some(span));
     } else if env.tcx.is_ref(ty) && !env.tcx.is_rw_ref(ty) {

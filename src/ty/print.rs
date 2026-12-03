@@ -60,7 +60,7 @@ impl fmt::Display for TyPrinter<'_> {
                 write!(f, ")->{}", show(*ret))
             }
             TyData::Ref(t, rw) => write!(f, "&{}{}", if *rw { "rw " } else { "" }, show(*t)),
-            TyData::ManagedRef(t) => write!(f, "Ref<{}>", show(*t)),
+            TyData::ArenaRef(t) => write!(f, "ArenaRef<{}>", show(*t)),
             // No source syntax yet; chosen so they cannot be mistaken for a written type.
             TyData::Param(idx) => match self.names.unwrap_or(&self.ctx.param_names).get(idx.0 as usize) {
                 Some(name) => f.write_str(name),
@@ -95,7 +95,7 @@ mod tests {
         let mut c = ctx();
         let (i32_ty, node) = (c.i32(), named(&mut c, "Node"));
         let opt_i32 = c.with_nullable(i32_ty, true);
-        let managed = c.managed_ref(node);
+        let managed = c.arena_ref(node);
         let func = c.func(vec![i32_ty], i32_ty);
         let nullable_func = {
             let f = c.func(vec![], i32_ty);
@@ -108,7 +108,7 @@ mod tests {
         let _ = Prim::I32;
         let shown = |c: &crate::ty::TyCtx, id| c.display(id).to_string();
         assert_eq!(shown(&c, opt_i32), "i32?");
-        assert_eq!(shown(&c, managed), "Ref<Node>");
+        assert_eq!(shown(&c, managed), "ArenaRef<Node>");
         assert_eq!(shown(&c, func), "(i32)->i32");
         assert_eq!(shown(&c, nullable_func), "()->i32?");
         assert_eq!(shown(&c, array), "[i32; 3]");

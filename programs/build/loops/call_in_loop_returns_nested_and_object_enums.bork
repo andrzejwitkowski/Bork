@@ -4,13 +4,13 @@
 // Enums returned from a loop and read after churn: one nested in another, one holding a class object. The nested one is
 // copied out whole on return; the class object is passed by handle, so its result keeps the result sink (#338).
 class Node { n: i32 }
-class Holder { keep: Ref<Node> }
-enum In { Has(p: Ref<Node>), No }
+class Holder { keep: ArenaRef<Node> }
+enum In { Has(p: ArenaRef<Node>), No }
 enum Out { Wrap(i: In, k: i32), Empty }
 enum WithObj { Obj(h: Holder), Nothing }
-fun mkOut(r: Ref<Node>): Out { return Out.Wrap(In.Has(r), 3) }
-fun mkObj(r: Ref<Node>): WithObj { return WithObj.Obj(Holder(r)) }
-fun loopOut(r: Ref<Node>): Out {
+fun mkOut(r: ArenaRef<Node>): Out { return Out.Wrap(In.Has(r), 3) }
+fun mkObj(r: ArenaRef<Node>): WithObj { return WithObj.Obj(Holder(r)) }
+fun loopOut(r: ArenaRef<Node>): Out {
     var i = 0
     while (true) {
         val e = mkOut(r)
@@ -19,7 +19,7 @@ fun loopOut(r: Ref<Node>): Out {
     }
     return Out.Empty
 }
-fun loopObj(r: Ref<Node>): WithObj {
+fun loopObj(r: ArenaRef<Node>): WithObj {
     var i = 0
     while (true) {
         val e = mkObj(r)
@@ -35,7 +35,7 @@ fun churn(): i32 {
 }
 fun main(): i32 {
     val node = Node(7)
-    val r: Ref<Node> = node
+    val r: ArenaRef<Node> = node
     val o = loopOut(r)
     val w = loopObj(r)
     churn()

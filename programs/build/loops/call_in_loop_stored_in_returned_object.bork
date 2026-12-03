@@ -1,7 +1,7 @@
 // exit: 0
 // stdout: 3\n7\n
 // WHAT THIS TESTS
-// A closure and an `Option<Ref<Node>>` bound in a loop, then stored in a field of the object the function returns: the
+// A closure and an `Option<ArenaRef<Node>>` bound in a loop, then stored in a field of the object the function returns: the
 // field is copied into the result sink, not left pointing into the iteration region the loop exit resets (#338, #345).
 class Node {
     n: i32
@@ -10,12 +10,12 @@ class W {
     f: () -> i32
 }
 class H {
-    o: Option<Ref<Node>>
+    o: Option<ArenaRef<Node>>
 }
 fun make(n: i32): () -> i32 {
     return move (n) { -> n + 1 }
 }
-fun pick(r: Ref<Node>): Option<Ref<Node>> {
+fun pick(r: ArenaRef<Node>): Option<ArenaRef<Node>> {
     return Some(r)
 }
 fun loopW(): W {
@@ -27,7 +27,7 @@ fun loopW(): W {
     }
     return W(make(0))
 }
-fun loopH(r: Ref<Node>): H {
+fun loopH(r: ArenaRef<Node>): H {
     var i = 0
     while (true) {
         val p = pick(r)
@@ -43,7 +43,7 @@ fun churn(): i32 {
 }
 fun main(): i32 {
     val node = Node(7)
-    val r: Ref<Node> = node
+    val r: ArenaRef<Node> = node
     val w = loopW()
     val h = loopH(r)
     churn()

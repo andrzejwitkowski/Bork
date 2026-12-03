@@ -130,7 +130,7 @@ fun main(): i32 {
 class Box { value: i32 }
 fun main(): i32 {
     val item = Box(7)
-    val reference: Ref<Box> = item
+    val reference: ArenaRef<Box> = item
     if val live = reference { return live.value }
     return item.value
 }
@@ -150,7 +150,7 @@ fun main(): i32 {
 class Box { value: i32 }
 fun main() {
     val item = Box(1)
-    val first: Ref<Box> = item
+    val first: ArenaRef<Box> = item
     val refs = [first, None]
     val _taken = move refs
 }
@@ -175,12 +175,12 @@ fun main() {
     }
 
     #[test]
-    fn managed_ref_safe_field_passes_codegen_gate() {
+    fn arena_ref_safe_field_passes_codegen_gate() {
         let source = r#"
 class Point { x: i32 }
 fun main(): i32 {
     val point = Point(1)
-    val p: Ref<Point> = point
+    val p: ArenaRef<Point> = point
     return p?.x ?: 0
 }
 "#;
@@ -189,7 +189,7 @@ fun main(): i32 {
         let diagnostics = super::gate(result.hir.as_ref().unwrap(), result.report.as_ref().unwrap(), &result.tcx);
         assert!(
             diagnostics.is_empty(),
-            "Ref<Point> `?.x` must pass codegen gate: {diagnostics:?}"
+            "ArenaRef<Point> `?.x` must pass codegen gate: {diagnostics:?}"
         );
     }
 

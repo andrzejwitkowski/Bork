@@ -1064,17 +1064,17 @@ fn Stack.get<i32> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: Stack<Ref<Node>> [Temp]
-  let _3: Stack<Ref<Node>> [Val] older
+  let _2: Stack<ArenaRef<Node>> [Temp]
+  let _3: Stack<ArenaRef<Node>> [Val] older
   let _4: unit [Hidden(DynamicArena)]
   let _5: Node [Temp]
   let _6: Node [Val] n
-  let _7: Ref<Node> [Temp]
-  let _8: Ref<Node> [Val] r
-  let _9: Ref<Node> [Temp]
+  let _7: ArenaRef<Node> [Temp]
+  let _8: ArenaRef<Node> [Val] r
+  let _9: ArenaRef<Node> [Temp]
   let _10: i32 [Temp]
   let _11: i32 [Val] s0
-  let _12: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
   let _13: i32 [Temp]
   let _14: i32 [Val] w0
   let _15: i32 [Var] code
@@ -1082,44 +1082,44 @@ fn main (parent=false, sink=false) {
   let _17: bool [Temp]
   let _18: unit [Hidden(DebugScope)]
   let _19: unit [Hidden(DebugScope)]
-  let _20: &Stack<Ref<Node>> [Temp]
-  let _21: Ref<Node> [Temp]
+  let _20: &Stack<ArenaRef<Node>> [Temp]
+  let _21: ArenaRef<Node> [Temp]
   let _22: unit [Temp]
   let _23: i32 [Temp]
-  let _24: Ref<Node> [Temp]
+  let _24: ArenaRef<Node> [Temp]
   let _25: i32 [Temp]
   let _26: i32 [Temp]
   let _27: bool [Temp]
   let _28: unit [Hidden(DebugScope)]
-  let _29: &Stack<Ref<Node>> [Temp]
-  let _30: Ref<Node> [Temp]
-  let _31: Ref<Node> [Val] g
-  let _32: Ref<Node> [Temp]
+  let _29: &Stack<ArenaRef<Node>> [Temp]
+  let _30: ArenaRef<Node> [Temp]
+  let _31: ArenaRef<Node> [Val] g
+  let _32: ArenaRef<Node> [Temp]
   let _33: i32 [Temp]
   let _34: i32 [Temp]
   let _35: bool [Temp]
   let _36: unit [Hidden(DebugScope)]
-  let _37: Ref<Node> [Temp]
+  let _37: ArenaRef<Node> [Temp]
   let _38: i32 [Temp]
   let _39: bool [Temp]
   let _40: unit [Hidden(DebugScope)]
   let _41: unit [Hidden(DebugScope)]
-  let _42: Stack<Ref<Node>> [Temp]
-  let _43: Stack<Ref<Node>> [Val] newer
+  let _42: Stack<ArenaRef<Node>> [Temp]
+  let _43: Stack<ArenaRef<Node>> [Val] newer
   let _44: i32 [Var] j
   let _45: bool [Temp]
   let _46: unit [Hidden(DebugScope)]
   let _47: unit [Hidden(DebugScope)]
-  let _48: &Stack<Ref<Node>> [Temp]
-  let _49: Ref<Node> [Temp]
+  let _48: &Stack<ArenaRef<Node>> [Temp]
+  let _49: ArenaRef<Node> [Temp]
   let _50: unit [Temp]
   let _51: i32 [Temp]
-  let _52: Ref<Node> [Temp]
+  let _52: ArenaRef<Node> [Temp]
   let _53: i32 [Temp]
   let _54: i32 [Temp]
   let _55: bool [Temp]
   let _56: unit [Hidden(DebugScope)]
-  let _57: Ref<Node> [Temp]
+  let _57: ArenaRef<Node> [Temp]
   let _58: i32 [Temp]
   let _59: bool [Temp]
   let _60: unit [Hidden(DebugScope)]
@@ -1135,16 +1135,16 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call newStack<Ref<Node>>() +current +current -> bb1
+    _2 = call newStack<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "older": Stack<Ref<Node>> decl
+    _3 = copy _2  // label "older": Stack<ArenaRef<Node>> decl
     _4 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _4
     _5 = alloc Object { class: "Node" } in fresh4  // label "Node": Node
     _5.0 = 1  // label "Node.id": i32 decl owner=fresh4
     _6 = copy _5  // label "n": Node decl
     _7 = ref_create source=current target=object_arena(_6) copy _6
-    _8 = move _7  // label "r": Ref<Node> decl
+    _8 = move _7  // label "r": ArenaRef<Node> decl
     register_drop current _8 RefSlot
     _9 = ref_clone copy _8
     _10 = ref_count move _9
@@ -1163,7 +1163,7 @@ fn main (parent=false, sink=false) {
     storage_live _19
     _20 = borrow _3
     _21 = ref_clone copy _8
-    _22 = call Stack.push<Ref<Node>>(copy _20, move _21) +current -> bb6
+    _22 = call Stack.push<ArenaRef<Node>>(copy _20, move _21) +current -> bb6
   bb4:
     goto bb2
   bb5:
@@ -1185,9 +1185,9 @@ fn main (parent=false, sink=false) {
     goto bb8
   bb8:
     _29 = borrow _3
-    _30 = call Stack.get<Ref<Node>>(copy _29, 3) +current +current -> bb9
+    _30 = call Stack.get<ArenaRef<Node>>(copy _29, 3) +current +current -> bb9
   bb9:
-    _31 = move _30  // label "g": Ref<Node> decl
+    _31 = move _30  // label "g": ArenaRef<Node> decl
     register_drop current _31 RefSlot
     _32 = ref_clone copy _8
     _33 = ref_count move _32
@@ -1212,9 +1212,9 @@ fn main (parent=false, sink=false) {
   bb13:
     region_enter r5
     storage_live _41
-    _42 = call newStack<Ref<Node>>() +current +current -> bb14
+    _42 = call newStack<ArenaRef<Node>>() +current +current -> bb14
   bb14:
-    _43 = copy _42  // label "newer": Stack<Ref<Node>> decl
+    _43 = copy _42  // label "newer": Stack<ArenaRef<Node>> decl
     _44 = 0  // label "j": i32 decl
     storage_live _46
     goto bb15
@@ -1225,7 +1225,7 @@ fn main (parent=false, sink=false) {
     storage_live _47
     _48 = borrow _43
     _49 = ref_clone copy _8
-    _50 = call Stack.push<Ref<Node>>(copy _48, move _49) +current -> bb19
+    _50 = call Stack.push<ArenaRef<Node>>(copy _48, move _49) +current -> bb19
   bb17:
     goto bb15
   bb18:
@@ -1264,33 +1264,33 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn newStack<Ref<Node>> (parent=true, sink=true) {
-  let _0: Stack<Ref<Node>> [Return]
+fn newStack<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: Stack<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: Buf<Ref<Node>> [Temp]
-  let _3: Stack<Ref<Node>> [Temp]
+  let _2: Buf<ArenaRef<Node>> [Temp]
+  let _3: Stack<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "Stack<Ref<Node>>" } in result_sink  // label "Stack<Ref<Node>>": Stack<Ref<Node>>
-    _3.0 = copy _2  // label "Stack<Ref<Node>>.buf": Buf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "Stack<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "Stack<ArenaRef<Node>>" } in result_sink  // label "Stack<ArenaRef<Node>>": Stack<ArenaRef<Node>>
+    _3.0 = copy _2  // label "Stack<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "Stack<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _0 = copy _3
     storage_dead _1
     region_exit r0
     return
 }
 
-fn Stack.push<Ref<Node>> (parent=true, sink=false) {
+fn Stack.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &Stack<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &Stack<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: Buf<Ref<Node>> [Temp]
+  let _6: Buf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
@@ -1299,14 +1299,14 @@ fn Stack.push<Ref<Node>> (parent=true, sink=false) {
   let _12: bool [Temp]
   let _13: unit [Hidden(DebugScope)]
   let _14: unit [Hidden(DebugScope)]
-  let _15: Buf<Ref<Node>> [Val] old
+  let _15: Buf<ArenaRef<Node>> [Val] old
   let _16: i32 [Temp]
   let _17: bool [Temp]
-  let _18: Buf<Ref<Node>> [Temp]
+  let _18: Buf<ArenaRef<Node>> [Temp]
   let _19: unit [Hidden(DebugScope)]
-  let _20: Buf<Ref<Node>> [Val] b
+  let _20: Buf<ArenaRef<Node>> [Val] b
   let _21: i32 [Temp]
-  let _22: Ref<Node> [Temp]
+  let _22: ArenaRef<Node> [Temp]
   let _23: i32 [Temp]
   let _24: bool [Temp]
   let _25: bool [Temp]
@@ -1337,7 +1337,7 @@ fn Stack.push<Ref<Node>> (parent=true, sink=false) {
     switch copy _12 [ 1 -> bb3, else -> bb4]
   bb2:
     storage_live _19
-    _20 = copy _1.0  // label "b": Buf<Ref<Node>> decl
+    _20 = copy _1.0  // label "b": Buf<ArenaRef<Node>> decl
     _21 = copy _1.1
     _22 = ref_clone copy _2
     _23 = intrinsic BufCap(reborrow _20)
@@ -1350,7 +1350,7 @@ fn Stack.push<Ref<Node>> (parent=true, sink=false) {
     goto bb4
   bb4:
     storage_live _14
-    _15 = copy _1.0  // label "old": Buf<Ref<Node>> decl
+    _15 = copy _1.0  // label "old": Buf<ArenaRef<Node>> decl
     _16 = intrinsic BufCap(reborrow _15)
     _17 = gt(copy _11, copy _16)
     switch copy _17 [ 1 -> bb6, else -> bb5]
@@ -1358,7 +1358,7 @@ fn Stack.push<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb6:
     _18 = intrinsic BufGrow(reborrow _15, copy _11) in object_arena(_1)
-    _1.0 = copy _18  // label "Stack<Ref<Node>>.buf": Buf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _18  // label "Stack<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _14
     storage_dead _9
     goto bb2
@@ -1371,27 +1371,27 @@ fn Stack.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _20, copy _21, move _22) in object_arena(_1)
     storage_dead _19
     _26 = add(copy _1.1, 1)
-    _1.1 = copy _26  // label "Stack<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _26  // label "Stack<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn Stack.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &Stack<Ref<Node>> [Arg] this
+fn Stack.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &Stack<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: Buf<Ref<Node>> [Val] b
+  let _8: Buf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -1412,7 +1412,7 @@ fn Stack.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": Buf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": Buf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]

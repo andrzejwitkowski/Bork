@@ -55,7 +55,7 @@ pub struct DebugLabel {
     /// Parameter position, for DWARF `arg` variables.
     pub argument: Option<u32>,
     /// Slot labels: the owning arena and, for array elements, the runtime index.
-    pub owner: Option<ArenaRef>,
+    pub owner: Option<ArenaTarget>,
     pub index: Option<Operand>,
 }
 
@@ -113,7 +113,7 @@ pub enum Operand {
 
 /// The arena an allocating op names explicitly (INV-MIR-2).
 #[derive(Debug, Clone, PartialEq)]
-pub enum ArenaRef {
+pub enum ArenaTarget {
     Current,
     Region(RegionId),
     Home(Local),
@@ -156,7 +156,7 @@ pub enum Rvalue {
     /// `by_ref`: each capture operand names a variable whose address is stored (an `FnMut` closure).
     /// `arena` holds the environment: the current region, or the result sink when the closure is returned.
     /// `owned_refs[i]`: capture `i` is a `Ref` the environment owns: stored by the Ref protocol and registered for release.
-    Closure { function: String, captures: Vec<Operand>, by_ref: bool, owned_refs: Vec<bool>, arena: ArenaRef },
+    Closure { function: String, captures: Vec<Operand>, by_ref: bool, owned_refs: Vec<bool>, arena: ArenaTarget },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,12 +200,12 @@ pub enum IntrinsicOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefOp {
-    Create { dst: Place, source: ArenaRef, target: ArenaRef, object: Operand },
+    Create { dst: Place, source: ArenaTarget, target: ArenaTarget, object: Operand },
     Clone { dst: Place, src: Operand },
     MoveOut { dst: Place, src: Place },
     /// `fresh`: the slot is uninitialized arena memory, so it is zeroed before the store.
-    Store { slot: Place, owner: ArenaRef, value: Operand, fresh: bool },
-    Rehome { dst: Place, owner: ArenaRef, value: Operand },
+    Store { slot: Place, owner: ArenaTarget, value: Operand, fresh: bool },
+    Rehome { dst: Place, owner: ArenaTarget, value: Operand },
     Drop(Operand),
     Eq { dst: Place, lhs: Operand, rhs: Operand },
     /// Consumes `value` (3.2.2 item 2).
@@ -216,23 +216,23 @@ pub enum RefOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Assign(Place, Rvalue),
-    Alloc { dst: Place, kind: AllocKind, arena: ArenaRef },
-    ArenaCreateDynamic { dst: Local, parent: ArenaRef, scoped: bool },
-    RegisterStrongRoot { owner: ArenaRef, arena: Local },
-    CopyInto { dst: Place, src: Place, arena: ArenaRef },
+    Alloc { dst: Place, kind: AllocKind, arena: ArenaTarget },
+    ArenaCreateDynamic { dst: Local, parent: ArenaTarget, scoped: bool },
+    RegisterStrongRoot { owner: ArenaTarget, arena: Local },
+    CopyInto { dst: Place, src: Place, arena: ArenaTarget },
     Borrow { dst: Place, src: Place, rw: bool },
     Move { dst: Place, src: Place },
-    Promote { dst: Place, src: Place, arena: ArenaRef },
+    Promote { dst: Place, src: Place, arena: ArenaTarget },
     Ref(RefOp),
     Observe { obs: Local, object: Local, absent: Local, value: Operand },
-    ObservationRegister { arena: ArenaRef, obs: Local },
+    ObservationRegister { arena: ArenaTarget, obs: Local },
     ObservationRelease(Local),
-    RegisterDrop { arena: ArenaRef, place: Place, glue: DropGlue },
+    RegisterDrop { arena: ArenaTarget, place: Place, glue: DropGlue },
     RegionEnter(RegionId),
     RegionExit(RegionId),
     RegionReset { region: RegionId, dst: Local },
     /// `arena` is the allocation arena of ops that return fresh bytes (`concat`, `stringFromUtf8`).
-    Intrinsic { dst: Option<Place>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaRef> },
+    Intrinsic { dst: Option<Place>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaTarget> },
     StorageLive(Local),
     StorageDead(Local),
 }
@@ -290,7 +290,7 @@ pub enum TermKind {
         callee: String,
         args: Vec<Operand>,
         /// Hidden arena arguments the callee's `CallAbi` asks for.
-        hidden: Vec<ArenaRef>,
+        hidden: Vec<ArenaTarget>,
         dest: Place,
         target: Option<BlockId>,
         /// Indexes of `args` the result borrows from (#202 forward compatibility).
@@ -302,7 +302,7 @@ pub enum TermKind {
     CallClosure {
         callee: Operand,
         args: Vec<Operand>,
-        hidden: Vec<ArenaRef>,
+        hidden: Vec<ArenaTarget>,
         dest: Place,
         target: Option<BlockId>,
     },
@@ -371,7 +371,7 @@ pub enum Use<'a> {
     /// Reads a place and takes ownership of it (`Move`, `RefMoveOut`).
     Consume(&'a Place),
     Op(&'a Operand),
-    Arena(&'a ArenaRef),
+    Arena(&'a ArenaTarget),
     /// A bare local written or read directly (dynamic arenas, observations, region tokens).
     Local(Local),
     Region(RegionId),

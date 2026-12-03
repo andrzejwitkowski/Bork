@@ -95,7 +95,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn index(&mut self, e: &HirExpr) -> Res<Operand> {
         let span = span_of(e);
         let place = self.place_of(e)?;
-        if self.tcx.is_managed_ref(e.ty) {
+        if self.tcx.is_arena_ref(e.ty) {
             let dst = self.temp(e.ty);
             self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(place) }), span, Some(e.id));
             return Ok(Operand::Copy(Place::local(dst)));
@@ -127,7 +127,7 @@ impl<'a> FnBuilder<'a> {
 
     /// Stores a `Ref` into an array element through the runtime protocol, labelled `[]` with its index for the debug
     /// registry. The runtime store does not register the slot for release: `array_lit` does that for its fresh slots.
-    fn ref_element_store(&mut self, slot: Place, value: Operand, el: &HirExpr, arena: &ArenaRef, fresh: bool, index: Operand) {
+    fn ref_element_store(&mut self, slot: Place, value: Operand, el: &HirExpr, arena: &ArenaTarget, fresh: bool, index: Operand) {
         let label = DebugLabel { name: "[]".into(), ty: el.ty, span: span_of(el), source: None, declaration: false, argument: None, owner: Some(arena.clone()), index: Some(index) };
         self.stmt_with(StmtKind::Ref(RefOp::Store { slot, owner: arena.clone(), value, fresh }), span_of(el), Some(el.id), Some(label));
     }
@@ -144,7 +144,7 @@ impl<'a> FnBuilder<'a> {
         for (i, (op, el)) in ops.into_iter().zip(elements).enumerate() {
             let index = Operand::Const(Const::Int(i as i64));
             let slot = Place { local: dst, proj: vec![Proj::Index(Box::new(index.clone()))] };
-            if self.tcx.is_managed_ref(el.ty) {
+            if self.tcx.is_arena_ref(el.ty) {
                 self.ref_element_store(slot.clone(), op, el, &arena, true, index);
                 self.stmt(StmtKind::RegisterDrop { arena: arena.clone(), place: slot, glue: DropGlue::RefSlot }, span_of(el), None);
                 continue;
@@ -158,22 +158,22 @@ impl<'a> FnBuilder<'a> {
     /// Stores into `place[idx]` / `vec[idx]`.
     pub(super) fn assign_index(&mut self, name: &str, index: &HirExpr, value: &HirExpr, span: Span) -> Res<()> {
         let local = self.lookup(name, span)?;
-        let v = self.with_sink(ArenaRef::Home(local), |b| b.expr(value))?;
+        let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
         let idx = self.bare_operand(index)?;
         let ty = self.locals[local.0 as usize].ty;
         // A text/array descriptor names no owner arena, so the store would land in this callee's (dying) region.
         let t = self.tcx;
         // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
         if t.is_rw_ref(ty)
-            && (t.is_managed_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
+            && (t.is_arena_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
         {
             return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
         }
         let base = Place::local(local);
         self.bounds_guard(&base, &idx, span, value);
         let slot = Place { local, proj: vec![Proj::Index(Box::new(idx.clone()))] };
-        if self.tcx.is_managed_ref(value.ty) {
-            self.ref_element_store(slot, v, value, &ArenaRef::Home(local), false, idx);
+        if self.tcx.is_arena_ref(value.ty) {
+            self.ref_element_store(slot, v, value, &ArenaTarget::Home(local), false, idx);
             return Ok(());
         }
         self.stmt(StmtKind::Assign(slot, Rvalue::Use(v)), span, Some(value.id));
@@ -181,9 +181,9 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// Copies arena-resident values (`String`, arrays, `Vec`, nullables) into `arena`; handles and scalars pass through.
-    pub(super) fn materialize(&mut self, op: Operand, ty: TyId, arena: &ArenaRef, span: Span) -> Res<Operand> {
+    pub(super) fn materialize(&mut self, op: Operand, ty: TyId, arena: &ArenaTarget, span: Span) -> Res<Operand> {
         let t = self.tcx;
-        if t.is_managed_ref(ty) {
+        if t.is_arena_ref(ty) {
             let dst = self.temp(ty);
             self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op }), span, None);
             return Ok(Operand::Move(Place::local(dst)));
@@ -201,8 +201,8 @@ impl<'a> FnBuilder<'a> {
     /// `materialize` for a local going into the result sink (returned, or stored in a field of a returned value) that is
     /// not already there: a handle-holding enum or a closure is copied too, as the call result it came from may live in a
     /// loop region the exit resets (#338).
-    pub(super) fn materialize_returned_local(&mut self, op: Operand, ty: TyId, arena: &ArenaRef, span: Span) -> Res<Operand> {
-        if *arena != ArenaRef::ResultSink {
+    pub(super) fn materialize_returned_local(&mut self, op: Operand, ty: TyId, arena: &ArenaTarget, span: Span) -> Res<Operand> {
+        if *arena != ArenaTarget::ResultSink {
             return Ok(op);
         }
         let local = match &op {
@@ -210,14 +210,14 @@ impl<'a> FnBuilder<'a> {
             _ => return Ok(op),
         };
         let named = matches!(self.locals[local.0 as usize].kind, LocalKind::Val | LocalKind::Var | LocalKind::Arg);
-        let in_result = matches!(self.decl_sinks.get(&local), Some(SinkKey::Other(ArenaRef::ResultSink)));
+        let in_result = matches!(self.decl_sinks.get(&local), Some(SinkKey::Other(ArenaTarget::ResultSink)));
         if !(named && !in_result && (self.tcx.is_callable(ty) || self.holds_ref_enum(ty))) {
             return Ok(op);
         }
         Ok(self.copy_into(op, ty, arena, span))
     }
 
-    pub(super) fn copy_into(&mut self, op: Operand, ty: TyId, arena: &ArenaRef, span: Span) -> Operand {
+    pub(super) fn copy_into(&mut self, op: Operand, ty: TyId, arena: &ArenaTarget, span: Span) -> Operand {
         let src = self.operand_place(op, ty, span);
         let dst = self.temp(ty);
         self.stmt(StmtKind::CopyInto { dst: Place::local(dst), src, arena: arena.clone() }, span, None);

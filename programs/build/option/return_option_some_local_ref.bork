@@ -22,7 +22,7 @@ fun show(o: A?) {
         None => { println(0 - 1) }
     }
 }
-class RA { x: Ref<P> }
+class RA { x: ArenaRef<P> }
 fun showRA(o: RA?) {
     when o {
         Some(r) => { if val v = r.x { println(v.n) } }
@@ -30,7 +30,7 @@ fun showRA(o: RA?) {
     }
 }
 fun make(): RA? {
-    val p: Ref<P> = P(15)
+    val p: ArenaRef<P> = P(15)
     val r = RA(p)
     return Some(r)
 }

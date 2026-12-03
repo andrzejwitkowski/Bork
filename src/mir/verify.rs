@@ -281,12 +281,12 @@ impl Verifier<'_> {
             Use::Region(r) if r.0 as usize >= nregions => found.push(format!("missing region r{}", r.0)),
             Use::Region(_) => {}
             Use::Arena(a) => match a {
-                ArenaRef::Region(r) if r.0 as usize >= nregions => found.push(format!("missing region r{}", r.0)),
-                ArenaRef::Home(l) | ArenaRef::ObjectArena(l) => local(*l, &mut found),
-                ArenaRef::ResultSink if !abi.result_sink => {
+                ArenaTarget::Region(r) if r.0 as usize >= nregions => found.push(format!("missing region r{}", r.0)),
+                ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => local(*l, &mut found),
+                ArenaTarget::ResultSink if !abi.result_sink => {
                     found.push("`result_sink` used but the CallAbi has no result sink".into())
                 }
-                ArenaRef::CallerParent if !abi.caller_parent => {
+                ArenaTarget::CallerParent if !abi.caller_parent => {
                     found.push("`caller_parent` used but the CallAbi has no caller parent".into())
                 }
                 _ => {}
@@ -298,7 +298,7 @@ impl Verifier<'_> {
     }
 
     fn is_ref_ty(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
+        self.body.local(l).is_some_and(|d| self.tcx.is_arena_ref(d.ty))
     }
 
     /// A bare local of a managed-Ref type whose kind is one of `kinds`.
@@ -309,7 +309,7 @@ impl Verifier<'_> {
     fn is_ref_temp(&self, l: Local) -> bool {
         self.body
             .local(l)
-            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_managed_ref(d.ty))
+            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_arena_ref(d.ty))
     }
 
     /// Depth-first over the CFG; every block must be reached with one agreed state.
@@ -444,7 +444,7 @@ impl Verifier<'_> {
             StmtKind::Intrinsic { dst, op, args, arena } => {
                 let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
                 let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));
-                let ref_elem = elem.is_some_and(|e| self.tcx.is_managed_ref(e));
+                let ref_elem = elem.is_some_and(|e| self.tcx.is_arena_ref(e));
                 problem = match op {
                     IntrinsicOp::SlotStore | IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake if elem.is_none() => {
                         Some(format!("{op:?}: buffer operand is not a bare `Buf`/`SegBuf` local, slot type unknown"))
@@ -467,13 +467,13 @@ impl Verifier<'_> {
     }
 
     /// The arena `a` exists at this point of the path.
-    fn check_arena(&mut self, a: &ArenaRef, st: &State, b: BlockId, s: Option<usize>) {
+    fn check_arena(&mut self, a: &ArenaTarget, st: &State, b: BlockId, s: Option<usize>) {
         match a {
-            ArenaRef::Region(r) if !st.regions.contains(r) => self.err(Some(b), s, format!("arena r{} is not open here", r.0)),
-            ArenaRef::Current if st.regions.is_empty() && !self.body.abi.caller_parent => {
+            ArenaTarget::Region(r) if !st.regions.contains(r) => self.err(Some(b), s, format!("arena r{} is not open here", r.0)),
+            ArenaTarget::Current if st.regions.is_empty() && !self.body.abi.caller_parent => {
                 self.err(Some(b), s, "`current` arena with no open region and no caller parent")
             }
-            ArenaRef::Fresh(n) if self.body.local(Local(*n)).is_none_or(|d| d.kind != LocalKind::Hidden(HiddenKind::DynamicArena)) => {
+            ArenaTarget::Fresh(n) if self.body.local(Local(*n)).is_none_or(|d| d.kind != LocalKind::Hidden(HiddenKind::DynamicArena)) => {
                 self.err(Some(b), s, format!("fresh arena _{n} is not a DynamicArena local"))
             }
             _ => {}

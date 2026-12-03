@@ -29,21 +29,21 @@ fun main() {
 | `f32` `f64` `bool` `unit` | float, bool, unit (`true` / `false` literals) |
 | `String` | owned text, not Copy; `s[i]` reads one byte as `u8`, `==` / `!=` compare contents |
 | `Point` | instance of a declared `class Point`, not Copy |
-| `Ref<Point>` | presence-capable managed handle to a non-nullable class |
+| `ArenaRef<Point>` | presence-capable managed handle to a non-nullable class |
 | `[T; N]` | fixed-length array with **N** elements (`N` is a non-negative integer literal) |
 | `&T` | borrow of non-Copy `T` (`String`, `[U; N]`, …) for the current region — **parameters** and **`val` locals** only; not `&i32`; not on fields or return types |
 | `T?` | `Option<T>` (see [Option and Result](#option-and-result-54)) |
 | `(A, B) -> R` | function type |
 | `((A, B) -> R)?` | nullable function type |
 
-Integer literals adopt the expected integer type. An untyped `val`/`var` initialised with a bare literal takes its type from later uses in the same function (`val x = 1; takes_u8(x)` makes `x: u8`); if nothing fixes it, it defaults to `i32`/`f64` at the end of the function. Non-null primitives are **Copy**. Classes, `T?`, `String`, and `[T; N]` are not. `Ref<T>` handles can be copied without making their class targets Copy.
+Integer literals adopt the expected integer type. An untyped `val`/`var` initialised with a bare literal takes its type from later uses in the same function (`val x = 1; takes_u8(x)` makes `x: u8`); if nothing fixes it, it defaults to `i32`/`f64` at the end of the function. Non-null primitives are **Copy**. Classes, `T?`, `String`, and `[T; N]` are not. `ArenaRef<T>` handles can be copied without making their class targets Copy.
 
-## Classes and `Ref<T>`
+## Classes and `ArenaRef<T>`
 
 ```bork
 class Node {
     name: String
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
 
 fun main() {
@@ -60,12 +60,12 @@ fun main() {
 - `class` is the only record declaration: fields in declaration order, methods, no inheritance. `Node(...)` builds one. Omitted `Ref` fields are `None`.
 - Fields use `name: Type` without `val` or `var` modifiers and are mutable. Fields cannot store borrow views (`&T`); their lifetimes are not tracked inside objects ([RFC 0003](rfcs/0003-borrows-regions-generics.md)). `val` keeps the binding fixed; fields of that class instance can still be assigned. A `Vec` is the exception: a `val` `Vec` cannot be mutated (`push`, `pop`, `set`, `clear`), either directly or through a field of a `val` object (`h.items.push(1)` is an error). `this`, borrows and `Ref` handles are exempt; a call result such as `getVec().push(1)` is a temporary and is not checked.
 - Class values are not Copy and do not have structural `==` or `!=`; `==`, `!=`, `<`, `<=`, `>`, `>=` on a class or enum call its `Eq` (`eq`) / `Ord` (`cmp`, compared with 0) impl, and are errors without one. The prelude declares `Eq`, `Ord` and `Display` (`toString`); `String` and the primitives keep the builtin operators.
-- `Ref<T>` is a managed handle to a **non-nullable class** declared with `class` (or an enum, see [Enums](#enums); the frontend accepts it, codegen does not yet). `Ref<String>`, arrays, primitives, nullable classes, and nested `Ref` targets are rejected. It is always presence-capable (`None` or a live target), and is not `&T` or `T?`.
-- `Ref<T>` copies without `move`. After `move`, the source reads as moved.
+- `ArenaRef<T>` is a managed handle to a **non-nullable class** declared with `class` (or an enum, see [Enums](#enums); the frontend accepts it, codegen does not yet). `ArenaRef<String>`, arrays, primitives, nullable classes, and nested `Ref` targets are rejected. It is always presence-capable (`None` or a live target), and is not `&T` or `T?`.
+- `ArenaRef<T>` copies without `move`. After `move`, the source reads as moved.
 - Field access on a `Ref` goes through `if val`, `when`, or `?.`. The bound name inside `if val` / `when Some` is `&T` for that guard only.
-- `?.` on a class field requires `Ref<T>`; an ordinary class value or `T?` cannot use it.
-- `when` is exhaustive `Some(name)` / `None`. `?.` yields `T?` for an ordinary field and a flat `Ref<U>` for a `Ref` field. `?:` on a `Ref` keeps the handle; it does not unwrap to `&T`.
-- `[Ref<T>; N]` stores handles. Element assignment and reads use ref glue, not a byte copy of the array. When a String or array is written into a class field, the record owns a copy of its descriptor payload; Ref elements are cloned and registered for drop in that owner arena.
+- `?.` on a class field requires `ArenaRef<T>`; an ordinary class value or `T?` cannot use it.
+- `when` is exhaustive `Some(name)` / `None`. `?.` yields `T?` for an ordinary field and a flat `ArenaRef<U>` for a `Ref` field. `?:` on a `Ref` keeps the handle; it does not unwrap to `&T`.
+- `[ArenaRef<T>; N]` stores handles. Element assignment and reads use ref glue, not a byte copy of the array. When a String or array is written into a class field, the record owns a copy of its descriptor payload; Ref elements are cloned and registered for drop in that owner arena.
 
 ### Methods and `this`
 
@@ -93,7 +93,7 @@ fun main(): i32 {
 - `this` is a borrow `&Self` of the receiver. Fields are read and assigned through it; `move this`, `this = …`, and returning `this` as an owned value are errors. `this` outside a method is an error.
 - `fun m(this: Self, ...)` (class methods, impl methods and trait declarations; `this: Self` must come first) takes the receiver by value: `x.m()` moves `x`, so it cannot be used afterwards, and `this` is owned in the body. It cannot be called through a `&T` or on a field, and an impl must match its trait's declaration.
 - A bare name resolves to a local or parameter first, then a field or method of the class, then a top-level function or class. Write `this.x` to reach a shadowed field.
-- `recv.m(args)` borrows the receiver implicitly (no `&`). The receiver is a named value, a `&T`, or a field chain such as `this.inner.m()`. `Ref<T>` receivers need `if val` / `when`; nullable receivers and temporaries (`Point(1, 2).sum()`) are errors.
+- `recv.m(args)` borrows the receiver implicitly (no `&`). The receiver is a named value, a `&T`, or a field chain such as `this.inner.m()`. `ArenaRef<T>` receivers need `if val` / `when`; nullable receivers and temporaries (`Point(1, 2).sum()`) are errors.
 - No overloading. Methods in different classes may share a name; inside a class, a method shadows a top-level function of the same name.
 - Not supported: static/companion methods, visibility, inheritance, extension functions, method references, `?.m()`. Shared behaviour is expressed with traits (below), not inheritance.
 
@@ -174,7 +174,7 @@ cleanup diagrams, see [references.md](references.md).
 
 `String` and `[T; N]` have one field: `.length` (`i32`, always **N** for arrays of that type). Unknown fields are type errors.
 
-`strongCount(r)` and `weakCount(r)` return the reference counters of the arena a `Ref<T>` points into (diagnostics, see [memory-model.md](memory-model.md#strongcount--weakcount)). `Vec<T>` is a built-in growable array: `Vec::<i32>()`, `Vec::<String>(16)`; see [memory-model.md](memory-model.md#vect). Array literals use Rust-style brackets: `[1, 2, 3]` has type `[i32; 3]`. Index from zero: `a[i]` on `[T; N]` and on **`&[T; N]`** (including reference parameters). A slice `a[lo..hi]` requires **integer literal** bounds and has type `[T; hi - lo]` (a view of the same buffer, no copy). Codegen uses that length as-is and does not re-check the slice at runtime. An out-of-range slice is a type error. An out-of-range index aborts at runtime, because the index is not part of the type. Assigning or moving whole arrays requires matching `[T; N]` (same `T` and **N**). Empty `[]` needs an annotation such as `[i32; 0]`. A `var` array binding supports element assignment `a[i] = v` when `i` is `i32` and `v` has the element type; `val` arrays cannot be mutated. A `&rw [T; N]` parameter supports `p[i] = v` in the callee; a `&[T; N]` parameter is read-only. `String` elements require `move` or `promote` on the right-hand side. There is no per-element `move` (only whole-array `move` / `promote`).
+`strongCount(r)` and `weakCount(r)` return the reference counters of the arena a `ArenaRef<T>` points into (diagnostics, see [memory-model.md](memory-model.md#strongcount--weakcount)). `Vec<T>` is a built-in growable array: `Vec::<i32>()`, `Vec::<String>(16)`; see [memory-model.md](memory-model.md#vect). Array literals use Rust-style brackets: `[1, 2, 3]` has type `[i32; 3]`. Index from zero: `a[i]` on `[T; N]` and on **`&[T; N]`** (including reference parameters). A slice `a[lo..hi]` requires **integer literal** bounds and has type `[T; hi - lo]` (a view of the same buffer, no copy). Codegen uses that length as-is and does not re-check the slice at runtime. An out-of-range slice is a type error. An out-of-range index aborts at runtime, because the index is not part of the type. Assigning or moving whole arrays requires matching `[T; N]` (same `T` and **N**). Empty `[]` needs an annotation such as `[i32; 0]`. A `var` array binding supports element assignment `a[i] = v` when `i` is `i32` and `v` has the element type; `val` arrays cannot be mutated. A `&rw [T; N]` parameter supports `p[i] = v` in the callee; a `&[T; N]` parameter is read-only. `String` elements require `move` or `promote` on the right-hand side. There is no per-element `move` (only whole-array `move` / `promote`).
 
 ## Enums
 
@@ -183,7 +183,7 @@ enum Shape { Circle(r: f64), Rect(w: f64, h: f64), Empty }
 
 enum Tree<T> {
     Leaf,
-    Node(l: Ref<Tree<T>>, v: T),
+    Node(l: ArenaRef<Tree<T>>, v: T),
 }
 
 fun main() {
@@ -197,14 +197,14 @@ fun main() {
 - A variant is built with `Enum.Variant(args)`, or `Enum.Variant` for a unit variant. Every payload field takes exactly one argument; arity and field types are checked (`variant `Shape.Rect` takes 2 argument(s), got 1`). A local binding with the enum's name shadows the path.
 - Enums may be generic. Like a generic class constructor, a variant is instantiated with fresh variables fixed by its arguments or the expected type (`Tree.Leaf` needs `val t: Tree<i32> = ...`); a parameter nothing fixes is an error, and explicit type arguments on a variant are not supported yet.
 - Enums share the type-name namespace with classes, functions and constants: `enum Foo` next to `class Foo`, `fun Foo` or `const Foo` is an error, as is a duplicate enum or variant.
-- A by-value cycle through payloads is rejected with its path, the same as for classes; `Ref<Tree<T>>` is the sanctioned recursion, so `Ref<_>` accepts a class or an enum.
-- `T?`, `Some` and `None` are unchanged for nullables and `Ref<T>`. `Some` and `None` are ordinary names, not keywords: where the expected type (or the matched value) is an enum with a variant of that name, they are that variant, so an enum may declare `Some` and `None` variants.
+- A by-value cycle through payloads is rejected with its path, the same as for classes; `ArenaRef<Tree<T>>` is the sanctioned recursion, so `ArenaRef<_>` accepts a class or an enum.
+- `T?`, `Some` and `None` are unchanged for nullables and `ArenaRef<T>`. `Some` and `None` are ordinary names, not keywords: where the expected type (or the matched value) is an enum with a variant of that name, they are that variant, so an enum may declare `Some` and `None` variants.
 
 ### Patterns in `when`
 
-`when value { pattern => { ... } ... }` picks the first arm whose pattern matches. Patterns: `_`, a name (binds the value), a literal (`1`, `true`, `"s"`), `Variant(p, ..)` or `Enum.Variant(p, ..)` (one sub-pattern per payload field, nested freely), a bare `Variant` for a payload-free variant, and `Some(p)` / `None`. A bare name that spells a payload-free variant of the matched enum is that variant. Over a `Ref<T>`, the exact pair `Some(name)` + `None` is `if val`; over a `T?` or `Option` it is an ordinary `when`, in either arm order.
+`when value { pattern => { ... } ... }` picks the first arm whose pattern matches. Patterns: `_`, a name (binds the value), a literal (`1`, `true`, `"s"`), `Variant(p, ..)` or `Enum.Variant(p, ..)` (one sub-pattern per payload field, nested freely), a bare `Variant` for a payload-free variant, and `Some(p)` / `None`. A bare name that spells a payload-free variant of the matched enum is that variant. Over a `ArenaRef<T>`, the exact pair `Some(name)` + `None` is `if val`; over a `T?` or `Option` it is an ordinary `when`, in either arm order.
 
-Binding mode: over a named value (a variable, a field, `this`) or any `&T`, a bound name is a borrow `&T`, except `Copy` scalars (numbers, `bool`), which bind by value, and `Ref<T>` payloads, which bind as a counted copy (the same as reading a `Ref` field of a class) so the name can go through `if val`. Over a temporary it binds by move. Nothing is moved out of a named value. The arms must have one type when the `when` is used as a value.
+Binding mode: over a named value (a variable, a field, `this`) or any `&T`, a bound name is a borrow `&T`, except `Copy` scalars (numbers, `bool`), which bind by value, and `ArenaRef<T>` payloads, which bind as a counted copy (the same as reading a `Ref` field of a class) so the name can go through `if val`. Over a temporary it binds by move. Nothing is moved out of a named value. The arms must have one type when the `when` is used as a value.
 
 Coverage is checked at compile time. A `when` over enums, `bool` or `Some`/`None` must cover every value, and the error lists what is missing (``non-exhaustive `when`: missing `Shape.Rect(_, _)` ``). Integers and strings are never fully covered by literals, so they need a `_` or a binding arm. An arm that earlier arms already cover is an error (`unreachable pattern`); this also catches a misspelled unit variant, which binds as a catch-all. The check is skipped when a pattern in the `when`, or its scrutinee, already has an error.
 
@@ -221,7 +221,7 @@ enum Option<T> { Some(value: T), None }
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 ```
 
-**`T?` is another spelling of `Option<T>`.** They are the same type: a `String?` can be passed where an `Option<String>` is expected and the other way round, `None` and `Some(x)` build either, and `T?` has no special representation any more: a nullable value is an enum slot in an arena, `{ tag, payload }`, like any other enum (a `Some` allocates; the old inline `{ i1, T }` form is gone). `Option<Option<T>>` is allowed, so `Some(None)` and `None` are different values. `Ref<T>` is the exception for now: it keeps its own null handle and its own `if val` / `?.` / `?:`, and it is **not** an `Option` (see the table).
+**`T?` is another spelling of `Option<T>`.** They are the same type: a `String?` can be passed where an `Option<String>` is expected and the other way round, `None` and `Some(x)` build either, and `T?` has no special representation any more: a nullable value is an enum slot in an arena, `{ tag, payload }`, like any other enum (a `Some` allocates; the old inline `{ i1, T }` form is gone). `Option<Option<T>>` is allowed, so `Some(None)` and `None` are different values. `ArenaRef<T>` is the exception for now: it keeps its own null handle and its own `if val` / `?.` / `?:`, and it is **not** an `Option` (see the table).
 
 ```bork
 fun half(n: i32): i32? {            // the same as Option<i32>
@@ -235,16 +235,16 @@ when (half(10)) {
 }
 ```
 
-`Some(x)` and `None` are plain names, not keywords: they build the `Option` variants wherever an `Option` / `T?` is expected (`Option.Some(x)` / `Option.None` always do), and they keep their old meaning only for a `Ref<T>`. A `when` over a `T?` or `Option` works like any other `when` over an enum, with the arms in any order. `if val x = opt { ... } else { ... }` reads an `Option` the same way (the `else` is required; without it `if val` still needs a `Ref<T>`). `Ref<T>` has an absence of its own (its target may be gone) and `Option` is an ordinary value, so nothing converts between them implicitly: use `optionFromRef` / `optionToRef`.
+`Some(x)` and `None` are plain names, not keywords: they build the `Option` variants wherever an `Option` / `T?` is expected (`Option.Some(x)` / `Option.None` always do), and they keep their old meaning only for a `ArenaRef<T>`. A `when` over a `T?` or `Option` works like any other `when` over an enum, with the arms in any order. `if val x = opt { ... } else { ... }` reads an `Option` the same way (the `else` is required; without it `if val` still needs a `ArenaRef<T>`). `ArenaRef<T>` has an absence of its own (its target may be gone) and `Option` is an ordinary value, so nothing converts between them implicitly: use `optionFromRef` / `optionToRef`.
 
-Nothing converts implicitly between `Ref<T>` and `Option<Ref<T>>` (an absent reference is `None` of a `Ref`, an `Option<Ref<T>>` is an enum that holds one):
+Nothing converts implicitly between `ArenaRef<T>` and `Option<ArenaRef<T>>` (an absent reference is `None` of a `Ref`, an `Option<ArenaRef<T>>` is an enum that holds one):
 
 | from | to | call |
 |---|---|---|
-| `Ref<T>` | `Option<Ref<T>>` | `optionFromRef::<T>(r)` |
-| `Option<Ref<T>>` | `Ref<T>` | `optionToRef::<T>(&o)` (a counted copy; absent gives `None`) |
+| `ArenaRef<T>` | `Option<ArenaRef<T>>` | `optionFromRef::<T>(r)` |
+| `Option<ArenaRef<T>>` | `ArenaRef<T>` | `optionToRef::<T>(&o)` (a counted copy; absent gives `None`) |
 
-Use `T?` for a value that may be absent, `Ref<T>` for an optional link to an object, and `Option<T>` / `Result<T, E>` in signatures and enum payloads where you want the enum spelled out. Rust comparison: `Option` is an ordinary enum there too (`Some` / `None` re-exported by the prelude), there is no `T?`, and its `?` operator is sugar over `match`; Bork's `expr?` is the same sugar for `Result<T, E>`: it evaluates to the `Ok` value, or returns `Result.Err(e)` from the enclosing function, which must return a `Result` with the same `E` (no `From` conversion). The operand is a call result or a local, which is moved into the check; a field cannot be moved out, so `h.r?` is an error. `?` on an `Option` is not supported. `g()?.value` reads as the safe access `?.`, so write `(g()?).value`.
+Use `T?` for a value that may be absent, `ArenaRef<T>` for an optional link to an object, and `Option<T>` / `Result<T, E>` in signatures and enum payloads where you want the enum spelled out. Rust comparison: `Option` is an ordinary enum there too (`Some` / `None` re-exported by the prelude), there is no `T?`, and its `?` operator is sugar over `match`; Bork's `expr?` is the same sugar for `Result<T, E>`: it evaluates to the `Ok` value, or returns `Result.Err(e)` from the enclosing function, which must return a `Result` with the same `E` (no `From` conversion). The operand is a call result or a local, which is moved into the check; a field cannot be moved out, so `h.r?` is an error. `?` on an `Option` is not supported. `g()?.value` reads as the safe access `?.`, so write `(g()?).value`.
 
 
 ## Constants
@@ -360,7 +360,7 @@ if val (
 }
 ```
 
-Each RHS must have type `Ref<T>`; its binding has type `&T`. Later RHS expressions
+Each RHS must have type `ArenaRef<T>`; its binding has type `&T`. Later RHS expressions
 can use earlier bindings. Each RHS runs once, and failure skips the remaining
 RHS expressions and body, then runs `else` once if present. Effects already
 performed are retained. Pins acquired by a successful prefix are released before
@@ -650,7 +650,7 @@ Intrinsics are not user functions. Redefining them is a type error.
 
 `bork build` lowers a checked program to a native executable only for a subset of the frontend. Linked objects are optimized with LLVM **`-O3`** by default. Runtime arenas use a **per-thread** slab pool (no global lock on push/pop).
 
-Supported: integer and float arithmetic and comparisons, `for` over `..`, `while`, `if`/`else`, `String` literals, `[T; N]` literals with index and slice, `.length`, `move` / `promote` of strings and whole arrays, `concat`, `print` / `println`, reference parameters with index read/write, recursive calls that re-borrow `&param` from inside control flow, calls to user functions, closures (below), nullable `T?` (`None`, `Some`, `?:`, `!!`, `?.length`, `==` / `!=` with `None`), records, `Ref<T>`, `if val`, `when`, `?.` on record fields, and `?:` on `Ref`.
+Supported: integer and float arithmetic and comparisons, `for` over `..`, `while`, `if`/`else`, `String` literals, `[T; N]` literals with index and slice, `.length`, `move` / `promote` of strings and whole arrays, `concat`, `print` / `println`, reference parameters with index read/write, recursive calls that re-borrow `&param` from inside control flow, calls to user functions, closures (below), nullable `T?` (`None`, `Some`, `?:`, `!!`, `?.length`, `==` / `!=` with `None`), records, `ArenaRef<T>`, `if val`, `when`, `?.` on record fields, and `?:` on `Ref`.
 
 A `T?` is an `Option<T>` enum slot `{ i32 tag, payload }` in the sink arena (`None` too); `!!` on `None` aborts.
 
@@ -670,4 +670,4 @@ Type parameters are scoped to their `fun`/`class` (a method sees its class's par
 
 Generic functions are checked once with their type parameters opaque: a `T` value can be passed, stored, returned and compared by type, but operators, members and `==` need a bound, which does not exist yet. A call instantiates the signature with fresh variables fixed by the arguments, the expected type or explicit arguments (`id::<i64>(1)`); a parameter nothing fixes is an error (`cannot infer type parameter`). Generic functions are compiled by monomorphization: `bork build` emits one native function per distinct argument list that `main` reaches (`id<i32>`, `id<String>`). Generic classes and methods are checked as well (see below).
 
-Generic classes are checked the same way (#45): `class Pair<A, B>` has type `Pair<A, B>`, field and method types are substituted by the receiver's arguments, and methods see the class parameters first, then their own. A constructor call instantiates the class with fresh variables fixed by its arguments or the expected type (`Pair(1, "a")` is `Pair<i32, String>`, `val p: Pair<i64, String> = Pair(1, "b")` is `Pair<i64, String>`); a parameter nothing fixes is an error, and explicit type arguments on a constructor are not supported yet. A by-value cycle through generic classes is rejected with its path (`Bad<T> -> Bad<T>`, `A -> Box<A> -> A`); `Ref<Node<T>>` is the sanctioned recursion. Generic classes are compiled the same way: each `Class<Args>` used becomes its own layout (`Pair<i32,String>`), and so does each method instance. Only what `main` reaches is emitted, so a generic function nobody calls produces no code. The types an instance produces are checked again with the rules written types obey (`Ref<T>` with `T = i32` or `Vec<T>` with a class `T` are errors, reported at the call), and `bork check` reports that, a type parameter no signature type mentions, and polymorphic recursion the same way `bork build` does. A type argument is never a borrow: `Holder<&P>`, `f::<&P>(&p)` and `Holder(&p)` are errors (RFC 0003).
+Generic classes are checked the same way (#45): `class Pair<A, B>` has type `Pair<A, B>`, field and method types are substituted by the receiver's arguments, and methods see the class parameters first, then their own. A constructor call instantiates the class with fresh variables fixed by its arguments or the expected type (`Pair(1, "a")` is `Pair<i32, String>`, `val p: Pair<i64, String> = Pair(1, "b")` is `Pair<i64, String>`); a parameter nothing fixes is an error, and explicit type arguments on a constructor are not supported yet. A by-value cycle through generic classes is rejected with its path (`Bad<T> -> Bad<T>`, `A -> Box<A> -> A`); `ArenaRef<Node<T>>` is the sanctioned recursion. Generic classes are compiled the same way: each `Class<Args>` used becomes its own layout (`Pair<i32,String>`), and so does each method instance. Only what `main` reaches is emitted, so a generic function nobody calls produces no code. The types an instance produces are checked again with the rules written types obey (`ArenaRef<T>` with `T = i32` or `Vec<T>` with a class `T` are errors, reported at the call), and `bork check` reports that, a type parameter no signature type mentions, and polymorphic recursion the same way `bork build` does. A type argument is never a borrow: `Holder<&P>`, `f::<&P>(&p)` and `Holder(&p)` are errors (RFC 0003).

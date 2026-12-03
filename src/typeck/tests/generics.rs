@@ -248,7 +248,7 @@ fn constructor_with_unfixed_parameter_cannot_infer() {
 
 #[test]
 fn recursion_through_ref_is_allowed() {
-    clean("class Node<T> {\n    v: T\n    next: Ref<Node<T>>\n}\nfun main() {}\n");
+    clean("class Node<T> {\n    v: T\n    next: ArenaRef<Node<T>>\n}\nfun main() {}\n");
 }
 
 #[test]
@@ -285,9 +285,9 @@ fn a_generic_call_as_println_argument_is_not_pinned_to_i32() {
 
 #[test]
 fn a_generic_object_is_accepted_where_a_ref_to_it_is_expected() {
-    let node = "class Node<T> {\n    value: T\n    next: Ref<Node<T>>\n}\n";
+    let node = "class Node<T> {\n    value: T\n    next: ArenaRef<Node<T>>\n}\n";
     clean(&format!("{node}fun main() {{\n    val tail = Node(1, None)\n    val head = Node(2, tail)\n}}\n"));
-    clean(&format!("{node}fun main() {{\n    val tail = Node(1, None)\n    val r: Ref<Node<i32>> = tail\n}}\n"));
+    clean(&format!("{node}fun main() {{\n    val tail = Node(1, None)\n    val r: ArenaRef<Node<i32>> = tail\n}}\n"));
     let (_, m) = run(&format!("{node}fun main() {{\n    val tail = Node(\"s\", None)\n    val head = Node(2, tail)\n}}\n"));
-    assert!(!m.is_empty(), "Node<String> must not become a Ref<Node<i32>>");
+    assert!(!m.is_empty(), "Node<String> must not become a ArenaRef<Node<i32>>");
 }

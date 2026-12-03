@@ -88,16 +88,16 @@ fn ops(v: &[Operand]) -> String {
     v.iter().map(op).collect::<Vec<_>>().join(", ")
 }
 
-fn arena(a: &ArenaRef) -> String {
+fn arena(a: &ArenaTarget) -> String {
     match a {
-        ArenaRef::Current => "current".into(),
-        ArenaRef::Region(r) => format!("r{}", r.0),
-        ArenaRef::Home(l) => format!("home(_{})", l.0),
-        ArenaRef::ResultSink => "result_sink".into(),
-        ArenaRef::CallerParent => "caller_parent".into(),
-        ArenaRef::ObjectArena(l) => format!("object_arena(_{})", l.0),
-        ArenaRef::Fresh(n) => format!("fresh{n}"),
-        ArenaRef::Root => "root".into(),
+        ArenaTarget::Current => "current".into(),
+        ArenaTarget::Region(r) => format!("r{}", r.0),
+        ArenaTarget::Home(l) => format!("home(_{})", l.0),
+        ArenaTarget::ResultSink => "result_sink".into(),
+        ArenaTarget::CallerParent => "caller_parent".into(),
+        ArenaTarget::ObjectArena(l) => format!("object_arena(_{})", l.0),
+        ArenaTarget::Fresh(n) => format!("fresh{n}"),
+        ArenaTarget::Root => "root".into(),
     }
 }
 

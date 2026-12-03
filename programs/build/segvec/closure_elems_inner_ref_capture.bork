@@ -7,7 +7,7 @@ fun main(): i32 {
     while (i < 3) {
         val k = i + 10
         val s = "ab"
-        val r: Ref<Node> = Node(i)
+        val r: ArenaRef<Node> = Node(i)
         v.push(move (k, s, r) { -> k + s.length + if val n = r { n.id } else { 0 } })
         i = i + 1
     }

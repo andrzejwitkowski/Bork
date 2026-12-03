@@ -1,6 +1,6 @@
 enum Tree<T> {
     Leaf,
-    Node(l: Ref<Tree<T>>, v: T),
+    Node(l: ArenaRef<Tree<T>>, v: T),
 }
 fun main() {
     val leaf: Tree<i32> = Tree.Leaf

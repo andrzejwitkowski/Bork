@@ -304,7 +304,7 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
             continue;
         }
         let local = Local(i as u32);
-        if tcx.is_managed_ref(l.ty) {
+        if tcx.is_arena_ref(l.ty) {
             entry.refs.insert(local, BTreeSet::from([Own::Foreign]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
@@ -402,21 +402,21 @@ impl Ctx<'_> {
     }
 
     /// The arena an operand names at a statement of `region`, mirroring `arena_ref` in lowering.
-    fn resolve(&self, a: &ArenaRef, region: RegionId, st: &S) -> Option<Own> {
+    fn resolve(&self, a: &ArenaTarget, region: RegionId, st: &S) -> Option<Own> {
         match a {
-            ArenaRef::Current => Some(self.eff(region)),
-            ArenaRef::Region(r) => Some(self.eff(*r)),
-            ArenaRef::Fresh(n) => Some(Own::Dyn(Local(*n))),
-            ArenaRef::ObjectArena(l) => st.f.get(l).copied(),
-            ArenaRef::Home(_) => None,
-            ArenaRef::ResultSink => Some(Own::Sink),
-            ArenaRef::CallerParent => Some(Own::CallerParent),
-            ArenaRef::Root => Some(Own::Root),
+            ArenaTarget::Current => Some(self.eff(region)),
+            ArenaTarget::Region(r) => Some(self.eff(*r)),
+            ArenaTarget::Fresh(n) => Some(Own::Dyn(Local(*n))),
+            ArenaTarget::ObjectArena(l) => st.f.get(l).copied(),
+            ArenaTarget::Home(_) => None,
+            ArenaTarget::ResultSink => Some(Own::Sink),
+            ArenaTarget::CallerParent => Some(Own::CallerParent),
+            ArenaTarget::Root => Some(Own::Root),
         }
     }
 
     /// The targets an arena operand stands for as a `Ref` target: unknown when it is not resolved.
-    fn target_of_arena(&self, a: &ArenaRef, region: RegionId, st: &S) -> Tg {
+    fn target_of_arena(&self, a: &ArenaTarget, region: RegionId, st: &S) -> Tg {
         self.resolve(a, region, st).map_or_else(unknown, |o| BTreeSet::from([o]))
     }
 
@@ -427,7 +427,7 @@ impl Ctx<'_> {
     }
 
     fn is_ref_local(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
+        self.body.local(l).is_some_and(|d| self.tcx.is_arena_ref(d.ty))
     }
 
     fn place_ty(&self, p: &Place) -> Option<TyId> {
@@ -435,7 +435,7 @@ impl Ctx<'_> {
         let mut variant: Option<u32> = None;
         for pr in &p.proj {
             match pr {
-                Proj::Deref if !self.tcx.is_managed_ref(ty) => {}
+                Proj::Deref if !self.tcx.is_arena_ref(ty) => {}
                 Proj::Field(i) if variant.is_some() => {
                     let name = crate::mono::enum_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
                     ty = *self.body.classes.get(&format!("{name}@{}", variant.take()?))?.get(*i as usize)?;
@@ -531,7 +531,7 @@ impl Ctx<'_> {
     }
 
     fn is_ref_temp(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_managed_ref(d.ty))
+        self.body.local(l).is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_arena_ref(d.ty))
     }
 
     // --- facts ---
@@ -565,7 +565,7 @@ impl Ctx<'_> {
         }
         // No fact is unknown, not "no obligations".
         let mut c = st.carrier.get(&p.local).cloned().unwrap_or_else(unknown);
-        if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) {
+        if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_arena_ref(d.ty)) {
             c.insert(self.eff(d.region));
         }
         c
@@ -710,7 +710,7 @@ impl Ctx<'_> {
         for c in tcons {
             st.live.remove(&c);
         }
-        let hidden: &[ArenaRef] = match &t.kind {
+        let hidden: &[ArenaTarget] = match &t.kind {
             TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
             _ => &[],
         };
@@ -768,12 +768,12 @@ impl Ctx<'_> {
         let Some(p) = op.place() else { return };
         // A projected callable (`holder.callback`, or a place whose type is unknown) leaves with every capture its holder
         // carries. Other projected places are not tracked here.
-        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t) || self.tcx.is_managed_ref(t)) {
+        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t) || self.tcx.is_arena_ref(t)) {
             return;
         }
         // A `Ref` by its targets; a closure value by the scoped targets it captured.
         // A projected `Ref` (`obj.ref_field`) has unknown targets, as `place_targets` says.
-        let projected_ref = !p.is_bare() && self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t));
+        let projected_ref = !p.is_bare() && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t));
         let tg = if projected_ref || (p.is_bare() && self.is_ref_local(p.local)) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
         if let Some(t) = self.expand(&tg).first() {
             rep(si, format!("Conf: a Ref that may point into scoped arena {t:?} is {how}"));
@@ -950,7 +950,7 @@ impl Ctx<'_> {
         let mut registered: Option<(Local, RegionId)> = None;
         let mut obs_edit: Option<(Local, ObsSt, Vec<ObsSt>)> = None;
         let mut registered_obs: Option<(Local, Own)> = None;
-        let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
+        let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_arena_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
                 fresh_obj = Some(dst.local);
@@ -1199,7 +1199,7 @@ impl Ctx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn ref_op(&self, st: &S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, pend: &mut Vec<(Local, Own)>, wrote: &mut Vec<(Local, u32)>) {
-        let owners = |a: &ArenaRef| self.resolve(a, region, st).map_or_else(unknown, |o| BTreeSet::from([o]));
+        let owners = |a: &ArenaTarget| self.resolve(a, region, st).map_or_else(unknown, |o| BTreeSet::from([o]));
         match op {
             RefOp::Create { dst, source, target, .. } => {
                 let (o, t) = (self.resolve(source, region, st), self.target_of_arena(target, region, st));
@@ -1271,7 +1271,7 @@ impl Ctx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn intrinsic(&self, st: &S, dst: Option<&Place>, op: IntrinsicOp, args: &[Operand], arena: Option<&ArenaRef>, region: RegionId, site: u32, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, dead: &mut Vec<Place>, revive: &mut Vec<BufKey>) {
+    fn intrinsic(&self, st: &S, dst: Option<&Place>, op: IntrinsicOp, args: &[Operand], arena: Option<&ArenaTarget>, region: RegionId, site: u32, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, dead: &mut Vec<Place>, revive: &mut Vec<BufKey>) {
         // A view is `(receiver, buf, i)`: the buffer is the second operand.
         let a0 = args.get(usize::from(matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw))).and_then(Operand::place);
         if matches!(op, IntrinsicOp::SlotLoad | IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow | IntrinsicOp::BufCap) {
@@ -1301,7 +1301,7 @@ impl Ctx<'_> {
                     rep(Some(si), "T1: SlotStore: the buffer is not proven to be owned by the destination arena".into());
                 }
                 if let Some(v) = args.get(2) {
-                    if v.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
+                    if v.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
                         self.conf(st, dest, &self.op_targets(st, v), "SlotStore", true, rep, Some(si));
                     }
                 }
@@ -1411,10 +1411,10 @@ mod tests {
 
     #[test]
     fn place_ty_resolves_the_payload_field_of_the_variant_a_place_names() {
-        // `Held(node: Ref<Node>, tag: i32)` is variant 1, `Other(flag: bool, n: Ref<Node>)` variant 2: the same field index
+        // `Held(node: ArenaRef<Node>, tag: i32)` is variant 1, `Other(flag: bool, n: ArenaRef<Node>)` variant 2: the same field index
         // is a different type in each, so the variant must pick the table (the flat list cannot).
-        let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: Ref<Node>, tag: i32),\n    Other(flag: bool, n: Ref<Node>),\n}\n\
-fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Slot.Held(a, 4)\n    val t = Slot.Other(true, a)\n    return 0\n}\n";
+        let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: ArenaRef<Node>, tag: i32),\n    Other(flag: bool, n: ArenaRef<Node>),\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s = Slot.Held(a, 4)\n    val t = Slot.Other(true, a)\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -1429,11 +1429,11 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Sl
         let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body) };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
-        assert!(held_node.is_some_and(|t| checked.tcx.is_managed_ref(t)), "Held.node is a Ref: {held_node:?}");
-        assert!(held_tag.is_some_and(|t| !checked.tcx.is_managed_ref(t)), "Held.tag is an i32: {held_tag:?}");
+        assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
+        assert!(held_tag.is_some_and(|t| !checked.tcx.is_arena_ref(t)), "Held.tag is an i32: {held_tag:?}");
         // Field 0 is a Ref in `Held` and a bool in `Other`: the variant disambiguates.
-        assert!(other_flag.is_some_and(|t| !checked.tcx.is_managed_ref(t)), "Other.flag is a bool: {other_flag:?}");
-        assert!(other_n.is_some_and(|t| checked.tcx.is_managed_ref(t)), "Other.n is a Ref: {other_n:?}");
+        assert!(other_flag.is_some_and(|t| !checked.tcx.is_arena_ref(t)), "Other.flag is a bool: {other_flag:?}");
+        assert!(other_n.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Other.n is a Ref: {other_n:?}");
         // A variant projection with no field names the payload as a whole: not a typed place.
         assert_eq!(cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(1)] }), None);
     }

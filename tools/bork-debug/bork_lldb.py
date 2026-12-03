@@ -89,8 +89,8 @@ def graph_command(debugger,command,exe_ctx,result,internal_dict):
 
 def __lldb_init_module(debugger,internal_dict):
     debugger.HandleCommand('type category define bork')
-    debugger.HandleCommand('type summary add -e -w bork -x "^bork::(Ref|Object)<.*>$" -F bork_lldb.ref_summary')
-    debugger.HandleCommand('type synthetic add -w bork -x "^bork::(Ref|Object)<.*>$" -l bork_lldb.RefChildren')
+    debugger.HandleCommand('type summary add -e -w bork -x "^bork::(ArenaRef|Object)<.*>$" -F bork_lldb.ref_summary')
+    debugger.HandleCommand('type synthetic add -w bork -x "^bork::(ArenaRef|Object)<.*>$" -l bork_lldb.RefChildren')
     debugger.HandleCommand('type category enable bork')
     debugger.HandleCommand('command script add -f bork_lldb.arenas_command bork-arenas')
     debugger.HandleCommand('command script add -f bork_lldb.graph_command bork-graph')

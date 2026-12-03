@@ -112,9 +112,9 @@ fn check_receiver_field(
     env: &mut Env<'_>,
 ) -> HirStmt {
     let receiver = expr::synthesize(receiver, return_ty, env);
-    if env.tcx.is_managed_ref(receiver.ty) {
+    if env.tcx.is_arena_ref(receiver.ty) {
         env.error(
-            "managed Ref must be unwrapped before assigning one of its fields",
+            "ArenaRef must be unwrapped before assigning one of its fields",
             Some(field_span),
         );
         let value = expr::synthesize(value, return_ty, env);

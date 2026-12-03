@@ -235,7 +235,7 @@ impl Pass<'_> {
         let decl = &self.body.locals[local.0 as usize];
         self.add(local, value);
         if local == self.body.ret {
-            if self.tcx.is_managed_ref(decl.ty) {
+            if self.tcx.is_arena_ref(decl.ty) {
                 self.st.mark_program(value);
             } else {
                 self.st.returned.extend(value.iter().copied());
@@ -250,7 +250,7 @@ impl Pass<'_> {
     /// A nested object stored in an object, or a `Ref` array stored in a field.
     fn assign_field(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
         let tcx = self.tcx;
-        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_managed_ref(e))) {
+        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_arena_ref(e))) {
             self.st.mark_program(value);
         } else if src_ty.is_some_and(|t| tcx.holds_object(t)) {
             let owners = self.local_origins(local);
@@ -269,14 +269,14 @@ impl Pass<'_> {
     /// An array literal carries the origins of its elements; a `Ref` element makes them program-lived.
     fn assign_index(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
         self.add(local, value);
-        if src_ty.is_some_and(|t| self.tcx.is_managed_ref(t)) {
+        if src_ty.is_some_and(|t| self.tcx.is_arena_ref(t)) {
             self.mark_local_program(local);
         }
     }
 
     fn vec_store(&mut self, args: &[Operand]) {
         // A pushed closure holds the objects its `Ref` captures reach, so they outlive the pushing scope too.
-        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t));
+        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_arena_ref(t) || self.tcx.is_callable(t));
         if pushes_ref {
             let all = args.iter().flat_map(|a| self.origins(a)).collect();
             self.st.mark_program(&all);
@@ -438,8 +438,8 @@ pub fn derive_push(body: &Body, bodies: &[Body]) -> HashSet<usize> {
 
 /// Only what lands in a region's own arena (or a fresh one made there) needs the push; a result-sink, root or
 /// caller arena does not.
-fn lands_here(a: &ArenaRef) -> bool {
-    matches!(a, ArenaRef::Current | ArenaRef::Region(_) | ArenaRef::Fresh(_) | ArenaRef::Home(_))
+fn lands_here(a: &ArenaTarget) -> bool {
+    matches!(a, ArenaTarget::Current | ArenaTarget::Region(_) | ArenaTarget::Fresh(_) | ArenaTarget::Home(_))
 }
 
 fn is_str(op: &Operand) -> bool {

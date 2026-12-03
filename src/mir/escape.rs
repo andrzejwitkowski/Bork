@@ -30,8 +30,8 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
                 StmtKind::RegionExit(r) => stack.retain(|x| x != r),
                 StmtKind::Alloc { dst, kind: AllocKind::Object { .. } | AllocKind::EnumSlot { .. }, arena } if dst.is_bare() => {
                     let depth = match arena {
-                        ArenaRef::Current => stack.len(),
-                        ArenaRef::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
+                        ArenaTarget::Current => stack.len(),
+                        ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
                         _ => 0,
                     };
                     let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));

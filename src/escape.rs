@@ -556,7 +556,7 @@ mod tests {
             "class Box { value: i32 }\n\
              fun make(): String {\n\
                  val bytes: [u8; 1] = [65]\n\
-                 val reference: Ref<Box> = Box(1)\n\
+                 val reference: ArenaRef<Box> = Box(1)\n\
                  return when reference {\n\
                      Some(value) => { stringFromUtf8(&bytes, 0, 1) ?: \"x\" }\n\
                      None => { \"x\" }\n\
@@ -651,7 +651,7 @@ fun main() {
                 format!("{guard} {{ val child = a.child\n val owned = move child }}"),
                 format!("val out = Wrap(fallback)\n return {guard} {{ out.child = a.child\n 1 }} else {{ 0 }}"),
             ] {
-                let source = format!("class Leaf {{ value: i32 }}\nclass Node {{ child: Leaf }}\nclass Wrap {{ child: Leaf }}\nfun consume(node: Leaf) {{}}\nfun use(r: Ref<Node>, fallback: Leaf): i32 {{\n {body}\n return 0\n}}");
+                let source = format!("class Leaf {{ value: i32 }}\nclass Node {{ child: Leaf }}\nclass Wrap {{ child: Leaf }}\nfun consume(node: Leaf) {{}}\nfun use(r: ArenaRef<Node>, fallback: Leaf): i32 {{\n {body}\n return 0\n}}");
                 let checked = crate::frontend::check(&source);
                 assert!(
                     checked.diagnostics.iter().any(|d| {
@@ -669,7 +669,7 @@ fun main() {
 
     #[test]
     fn allows_class_fields_within_guard_and_fresh_owned_results() {
-        let checked = crate::frontend::check("class Leaf { value: i32 }\nclass Node { child: Leaf }\nfun use(r: Ref<Node>) {\n val out = if val (a = r, b = r) {\n val child: &Leaf = a.child\n println(child.value)\n Leaf(child.value)\n } else { Leaf(0) }\n println(out.value)\n}");
+        let checked = crate::frontend::check("class Leaf { value: i32 }\nclass Node { child: Leaf }\nfun use(r: ArenaRef<Node>) {\n val out = if val (a = r, b = r) {\n val child: &Leaf = a.child\n println(child.value)\n Leaf(child.value)\n } else { Leaf(0) }\n println(out.value)\n}");
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
     }
 }

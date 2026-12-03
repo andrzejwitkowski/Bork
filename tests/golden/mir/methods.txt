@@ -231,7 +231,7 @@ fn main (parent=false, sink=false) {
   let _3: Node [Temp]
   let _4: Node [Val] a
   let _5: unit [Hidden(DynamicArena)]
-  let _6: Ref<Node> [Temp]
+  let _6: ArenaRef<Node> [Temp]
   let _7: Node [Temp]
   let _8: Node [Val] b
   let _9: &Node [Temp]
@@ -247,7 +247,7 @@ fn main (parent=false, sink=false) {
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
     _3.0 = 1  // label "Node.v": i32 decl owner=fresh2
-    ref_store_fresh _3.1 owner=fresh2 none  // label "Node.next": Ref<Node> decl owner=fresh2
+    ref_store_fresh _3.1 owner=fresh2 none  // label "Node.next": ArenaRef<Node> decl owner=fresh2
     register_drop fresh2 _3.1 RefSlot
     _4 = copy _3  // label "a": Node decl
     _5 = arena_create_dynamic parent=root scoped=false
@@ -255,7 +255,7 @@ fn main (parent=false, sink=false) {
     _6 = ref_create source=fresh5 target=object_arena(_4) copy _4
     _7 = alloc Object { class: "Node" } in fresh5  // label "Node": Node
     _7.0 = 3  // label "Node.v": i32 decl owner=fresh5
-    ref_store_fresh _7.1 owner=fresh5 move _6  // label "Node.next": Ref<Node> decl owner=fresh5
+    ref_store_fresh _7.1 owner=fresh5 move _6  // label "Node.next": ArenaRef<Node> decl owner=fresh5
     register_drop fresh5 _7.1 RefSlot
     _8 = copy _7  // label "b": Node decl
     _9 = borrow _8
@@ -275,7 +275,7 @@ fn Node.next_value (parent=true, sink=false) {
   let _0: i32 [Return]
   let _1: &Node [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: Ref<Node> [Temp]
+  let _3: ArenaRef<Node> [Temp]
   let _4: unit [Temp]
   let _5: &Node [Val]
   let _6: bool [Temp]

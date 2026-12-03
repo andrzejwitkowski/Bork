@@ -311,8 +311,8 @@ fn walk_typed(
         for element in elements {
             walk_typed(az, element, node, transfer, record_borrow, Some(elem));
         }
-    } else if matches!(expected, Some(Type::ManagedRef { .. })) {
-        walk(az, expr, node, Some(&TransferSink::ManagedRef), record_borrow);
+    } else if matches!(expected, Some(Type::ArenaRef { .. })) {
+        walk(az, expr, node, Some(&TransferSink::ArenaRef), record_borrow);
     } else {
         walk(az, expr, node, transfer, record_borrow);
     }
@@ -393,7 +393,7 @@ fn walk_ident(az: &mut Analyzer, name: &String, span: &Span, id: &AstId, node: &
         note_use(az, "this", Some(*span), node);
         return;
     }
-    if matches!(transfer, Some(TransferSink::ManagedRef)) {
+    if matches!(transfer, Some(TransferSink::ArenaRef)) {
         if az
             .env
             .get(name)
@@ -880,7 +880,7 @@ fn id_to_ast(tcx: &crate::ty::TyCtx, id: crate::ty::TyId) -> Option<Type> {
             rw: *rw,
             nullable: false,
         },
-        TyData::ManagedRef(inner) => Type::ManagedRef {
+        TyData::ArenaRef(inner) => Type::ArenaRef {
             inner: Box::new(id_to_ast(tcx, *inner)?),
         },
         TyData::Func { .. }

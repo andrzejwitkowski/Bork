@@ -51,7 +51,7 @@ pub enum TyData {
     Closure { id: u32, params: Vec<TyId>, ret: TyId, captures: Vec<TyId> },
     /// `&T`, or `&rw T` (the editable borrow, RFC 0003) when the flag is set.
     Ref(TyId, bool),
-    ManagedRef(TyId),
+    ArenaRef(TyId),
     /// A generic parameter, opaque inside its own item; reaches HIR only in generic items.
     Param(ParamIdx),
     /// `T::Item`: the associated type `name` of `self_ty`, declared by the trait `trait_name`.
@@ -186,7 +186,7 @@ impl TyCtx {
 
     /// `T?` or a managed reference.
     pub fn is_presence_capable(&self, id: TyId) -> bool {
-        self.is_nullable(id) || matches!(self.data(id), TyData::ManagedRef(_))
+        self.is_nullable(id) || matches!(self.data(id), TyData::ArenaRef(_))
     }
 
     /// The type data of `id`, which must come from this context: a foreign id
@@ -227,7 +227,7 @@ mod tests {
             let shapes = [
                 c.array(leaf, 3),
                 c.ref_to(leaf),
-                c.managed_ref(leaf),
+                c.arena_ref(leaf),
                 c.vec_of(leaf),
                 c.range(leaf),
                 c.func(vec![], leaf),
@@ -267,7 +267,7 @@ mod tests {
             c.array(i32_ty, 2),
             c.array(i32_ty, 3),
             c.ref_to(i32_ty),
-            c.managed_ref(i32_ty),
+            c.arena_ref(i32_ty),
             c.vec_of(i32_ty),
             c.range(i32_ty),
             point,
@@ -296,11 +296,11 @@ mod tests {
     }
 
     #[test]
-    fn nullable_ref_and_managed_ref_are_distinct_types() {
+    fn nullable_ref_and_arena_ref_are_distinct_types() {
         let mut ctx = ctx();
         let i = ctx.i32();
         let opt = ctx.nullable(i).unwrap();
-        let (r, m) = (ctx.ref_to(i), ctx.managed_ref(i));
+        let (r, m) = (ctx.ref_to(i), ctx.arena_ref(i));
         let ids = [i, opt, r, m];
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 4);
         assert_eq!(ctx.nullable(i).unwrap(), opt);
@@ -311,7 +311,7 @@ mod tests {
         let mut ctx = ctx();
         let i = ctx.i32();
         let opt = ctx.nullable(i).unwrap();
-        let (managed, string, point) = (ctx.managed_ref(i), ctx.string(false), named(&mut ctx, "Point"));
+        let (managed, string, point) = (ctx.arena_ref(i), ctx.string(false), named(&mut ctx, "Point"));
         assert!(ctx.is_trivially_copy(i) && !ctx.is_trivially_copy(opt) && !ctx.is_trivially_copy(string) && !ctx.is_trivially_copy(point));
         assert!(ctx.is_presence_capable(opt) && ctx.is_presence_capable(managed));
         assert!(!ctx.is_presence_capable(i) && !ctx.is_presence_capable(string));

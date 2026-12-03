@@ -16,11 +16,11 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// The arena a value must survive in when it is produced inside a region that is about to close.
-    pub(super) fn outer_sink(&self) -> ArenaRef {
-        if self.sink != ArenaRef::Current {
+    pub(super) fn outer_sink(&self) -> ArenaTarget {
+        if self.sink != ArenaTarget::Current {
             return self.sink.clone();
         }
-        self.innermost_pushed().map_or(ArenaRef::Current, ArenaRef::Region)
+        self.innermost_pushed().map_or(ArenaTarget::Current, ArenaTarget::Region)
     }
 
     /// Local holding the value of `op`, for ops that name an arena through a local.
@@ -39,7 +39,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn moves_handle(&self, ty: TyId) -> bool {
         let t = self.tcx;
         let payload = if t.is_nullable(ty) { t.enum_args(ty).and_then(|(_, a)| a.first().copied()).unwrap_or(ty) } else { ty };
-        t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_managed_ref(ty))
+        t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_arena_ref(ty))
     }
 
     /// Whether the arena `decl` is not freed before the arena `dest` names: the same region, an enclosing one, or one
@@ -48,11 +48,11 @@ impl<'a> FnBuilder<'a> {
         let region_of = |key: &SinkKey| match key {
             SinkKey::Region(r) => Some(*r),
             // An object's arena is the one its owner was declared in.
-            SinkKey::Other(ArenaRef::Home(h)) => Some(self.locals[h.0 as usize].region),
+            SinkKey::Other(ArenaTarget::Home(h)) => Some(self.locals[h.0 as usize].region),
             SinkKey::Other(_) => None,
         };
         match (decl, region_of(decl), region_of(dest)) {
-            (SinkKey::Other(ArenaRef::ResultSink | ArenaRef::CallerParent | ArenaRef::Root), ..) => true,
+            (SinkKey::Other(ArenaTarget::ResultSink | ArenaTarget::CallerParent | ArenaTarget::Root), ..) => true,
             (_, Some(d), Some(r)) => std::iter::successors(Some(r), |r| self.regions[r.0 as usize].parent).any(|r| r == d),
             _ => decl == dest,
         }
@@ -62,13 +62,13 @@ impl<'a> FnBuilder<'a> {
     /// outlives its new owner. `mir::build::sinks` allocates the initialiser there for `outer = move inner` (next statement) and
     /// `return move a`; anywhere else the object would die with its region, so the move is reported instead.
     /// Whether the handle in `place` may be passed on as is: it was allocated in an arena that outlives the sink's.
-    pub(super) fn handle_move_ok(&self, place: &Place, arena: &ArenaRef) -> bool {
+    pub(super) fn handle_move_ok(&self, place: &Place, arena: &ArenaTarget) -> bool {
         let dest = self.sink_key(arena);
         match self.decl_sinks.get(&place.local) {
             Some(decl) => self.outlives(decl, &dest),
             // A parameter lives in the caller's arena, which outlives this call and every region in it. Any other
             // local without a recorded declaration (a temporary, a binding) has no known arena: reject it.
-            None => self.locals[place.local.0 as usize].kind == LocalKind::Arg && !matches!(&dest, SinkKey::Other(ArenaRef::Home(h)) if self.locals[h.0 as usize].kind == LocalKind::Arg),
+            None => self.locals[place.local.0 as usize].kind == LocalKind::Arg && !matches!(&dest, SinkKey::Other(ArenaTarget::Home(h)) if self.locals[h.0 as usize].kind == LocalKind::Arg),
         }
     }
 
@@ -122,7 +122,7 @@ impl<'a> FnBuilder<'a> {
             StmtKind::Ref(RefOp::Create {
                 dst: Place::local(dst),
                 source,
-                target: ArenaRef::ObjectArena(object),
+                target: ArenaTarget::ObjectArena(object),
                 object: Operand::Copy(Place::local(object)),
             }),
             span,
@@ -140,8 +140,8 @@ impl<'a> FnBuilder<'a> {
 
     /// Registers the release of a `Ref` local with its home arena.
     pub(super) fn register_ref_local(&mut self, local: Local, ty: TyId, span: Span) {
-        if self.tcx.is_managed_ref(ty) {
-            self.stmt(StmtKind::RegisterDrop { arena: ArenaRef::Current, place: Place::local(local), glue: DropGlue::RefSlot }, span, None);
+        if self.tcx.is_arena_ref(ty) {
+            self.stmt(StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: Place::local(local), glue: DropGlue::RefSlot }, span, None);
         }
     }
 
@@ -164,7 +164,7 @@ impl<'a> FnBuilder<'a> {
         self.terminate(TermKind::Switch { value: Operand::Copy(Place::local(absent)), cases: vec![(1, none_b)], otherwise: some_b }, span, Some(e.id));
         self.cur = some_b;
         let (peeled, _, _) = self.enter_region(RegionSite::PresenceSome, some_block, false, None, span)?;
-        self.stmt(StmtKind::ObservationRegister { arena: ArenaRef::Current, obs: obj.0 }, span, None);
+        self.stmt(StmtKind::ObservationRegister { arena: ArenaTarget::Current, obs: obj.0 }, span, None);
         self.declare(&head.name.name, obj.1);
         let cleanup = (!bindings.tail.is_empty()).then(|| self.new_block());
         for tail in &bindings.tail {
@@ -173,7 +173,7 @@ impl<'a> FnBuilder<'a> {
             let on_absent = cleanup.expect("created for a non-empty tail");
             self.terminate(TermKind::Switch { value: Operand::Copy(Place::local(a)), cases: vec![(1, on_absent)], otherwise: next }, span, Some(e.id));
             self.cur = next;
-            self.stmt(StmtKind::ObservationRegister { arena: ArenaRef::Current, obs: o.0 }, span, None);
+            self.stmt(StmtKind::ObservationRegister { arena: ArenaTarget::Current, obs: o.0 }, span, None);
             self.declare(&tail.name.name, o.1);
         }
         if let Some(cleanup) = cleanup {
@@ -202,7 +202,7 @@ impl<'a> FnBuilder<'a> {
         Ok(result.map_or(Operand::Const(Const::Unit), |r| Operand::Copy(Place::local(r))))
     }
 
-    fn presence_none(&mut self, block: &HirBlock, result: Option<Local>, span: Span, rehome: Option<&ArenaRef>) -> Res<()> {
+    fn presence_none(&mut self, block: &HirBlock, result: Option<Local>, span: Span, rehome: Option<&ArenaTarget>) -> Res<()> {
         let (peeled, _, _) = self.enter_region(RegionSite::PresenceNone, block, false, None, span)?;
         self.block_value_in(peeled, result, rehome)?;
         self.exit_region(span)

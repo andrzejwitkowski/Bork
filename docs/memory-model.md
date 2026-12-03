@@ -40,7 +40,7 @@ Released arenas go on a free list (`ArenaPool`). Nested live regions keep distin
 | **Shared** | Parent **`val`** of a non-Copy type. Child observes the value in place (stack nesting: parent outlives child). Parent binding stays live. |
 | **Move** | Parent **`var`** of a non-Copy type (required), or explicit `move` / future escape into a longer-lived arena. Ownership transfers; parent binding is **Moved** (unusable). |
 
-`class` is the only record declaration: `class Point { x: i32 }` is constructed with `Point(1)`. Class values are not Copy and have no structural equality. Fields are mutable even through a `val` binding; `val` fixes the binding, not the instance's fields. `Ref<T>` handles can be copied without copying their class targets.
+`class` is the only record declaration: `class Point { x: i32 }` is constructed with `Point(1)`. Class values are not Copy and have no structural equality. Fields are mutable even through a `val` binding; `val` fixes the binding, not the instance's fields. `ArenaRef<T>` handles can be copied without copying their class targets.
 
 ```text
 Parent A (val s)                   Child A'
@@ -378,7 +378,7 @@ var outer = "a"
 
 - **Rule:** for `sink = rhs`, `return expr`, or `concat(…)` used as that value, owned **String** bytes for the result are allocated in **`arena(sink)`** while lowering runs, even inside a nested `{ … }`.
 - **Not:** every sub-expression in `rhs` uses the sink (that would bloat the parent with temporaries). Only the **stored/returned** owned value uses the sink; callee bodies keep their own regions.
-- **MIR:** the sink is an explicit arena operand on the allocating op (`ArenaRef`, RFC 0006 §3.1): the destination's home arena on assign, the caller's result arena on return. Operand and call-argument lowering leaves temporaries in the current region.
+- **MIR:** the sink is an explicit arena operand on the allocating op (`ArenaTarget`, RFC 0006 §3.1): the destination's home arena on assign, the caller's result arena on return. Operand and call-argument lowering leaves temporaries in the current region.
 
 Examples:
 
@@ -429,8 +429,8 @@ Examples:
 
 ### `Vec<T>`
 
-- Growable array, an `opaque class Vec<T>` written in Bork in the prelude (`src/prelude/vec.bork`) on `Buf<T>` and the unsafe primitives (#285). Create with `Vec::<T>()` or `Vec::<T>(capacity)`; methods `push`, `pop` (`T?`, or the `Ref` itself), `get`, `set`, `len`, `capacity`, `clear`, plus `v[i]` and `v[i] = x`. Elements are Copy types, non-null `String`, `Ref<T>` and function or closure types; a class object is stored as `Ref<T>`, never inline.
-- A value is an object handle to `{ buf: Buf<T>, n: i32 }` allocated in the owner arena. Only `buf` moves on growth: the new buffer is allocated in the object's own arena and the old storage is freed back to it (the old `Buf` is dead afterwards); for `Vec<Ref<T>>` the old slots are zeroed and stay until the arena dies (#362). `Vec::<T>()` starts with capacity 0 and the first push allocates 4 elements, then capacity doubles. `Vec::<T>(n)` allocates `n` elements up front (growth then doubles from `n`); `n` is an `i32` and a negative value aborts, like an out-of-range index. `capacity()` reports the current capacity.
+- Growable array, an `opaque class Vec<T>` written in Bork in the prelude (`src/prelude/vec.bork`) on `Buf<T>` and the unsafe primitives (#285). Create with `Vec::<T>()` or `Vec::<T>(capacity)`; methods `push`, `pop` (`T?`, or the `Ref` itself), `get`, `set`, `len`, `capacity`, `clear`, plus `v[i]` and `v[i] = x`. Elements are Copy types, non-null `String`, `ArenaRef<T>` and function or closure types; a class object is stored as `ArenaRef<T>`, never inline.
+- A value is an object handle to `{ buf: Buf<T>, n: i32 }` allocated in the owner arena. Only `buf` moves on growth: the new buffer is allocated in the object's own arena and the old storage is freed back to it (the old `Buf` is dead afterwards); for `Vec<ArenaRef<T>>` the old slots are zeroed and stay until the arena dies (#362). `Vec::<T>()` starts with capacity 0 and the first push allocates 4 elements, then capacity doubles. `Vec::<T>(n)` allocates `n` elements up front (growth then doubles from `n`); `n` is an `i32` and a negative value aborts, like an out-of-range index. `capacity()` reports the current capacity.
 - Mutating methods need a `var` (or a `&Vec` parameter). Index reads and methods borrow the vector like an `&T` argument, so they work inside loops without `move`.
 - `move` / `promote` copies the vector into the sink arena: `String` bytes are copied and each `Ref` is cloned and rehomed, so its edge kind is recomputed for the new owner. The source binding is moved and cannot be read afterwards, but its allocation remains until its arena dies, like `copy_array_into_arena`.
 - A buffer of `Ref`s is zeroed when allocated and registers one drop (`bork_buf_drop_refs`) that releases every non-`None` slot; growth moves the handles and zeroes the old slots, so nothing is released twice. A per-slot drop would dangle because the buffer moves on growth.
@@ -455,27 +455,27 @@ A generic function is checked for ownership once, before it is specialised, with
 
 - An opaque value is **move-only**: never Copy, so `val y = move x` followed by another use of `x` is rejected like any other use after move. `&T` borrows are allowed within a region.
 - Facts that need a concrete type (layout, drop, handle clone, whether the bytes sit in an arena) are **deferred to monomorphization**. Until then `escape` assumes the most restrictive instance, `String`: `return move x` and an inner-region value returned or assigned outward are rejected for `T` exactly as they are for `String`.
-- Consequence: a body accepted pre-mono is accepted for every instantiation. This is conservative, so some bodies that would be fine for `i32` are rejected. `tests/generic_ownership.rs` checks it for `i32`, `String`, a class and `Ref<Class>`; generic code still does not compile (`codegen_gate`).
+- Consequence: a body accepted pre-mono is accepted for every instantiation. This is conservative, so some bodies that would be fine for `i32` are rejected. `tests/generic_ownership.rs` checks it for `i32`, `String`, a class and `ArenaRef<Class>`; generic code still does not compile (`codegen_gate`).
 
-## Managed `Ref<T>` and dynamic arenas
+## Managed `ArenaRef<T>` and dynamic arenas
 
 The full reference guide, including all `RefKind` cases and Mermaid diagrams,
 is [references.md](references.md).
 
-Lexical arenas still bulk-free on scope exit. A `Ref<T>` that must outlive that scope is planned **before** the object is allocated:
+Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive that scope is planned **before** the object is allocated:
 
 - The target arena is dynamic. Its control block is stable; the payload slab can return to the pool.
 - Arena ids are monotonic. A persistent strong edge points from an older arena to a newer one. A back-edge is weak, unless the target is the same arena (`Arena`) or an ancestor (`Borrow`).
 - A dynamic arena under a lexical parent is allowed only when every owner stays inside that parent. Otherwise the arena is a sibling under the process root. The child payload ends before the parent slab is recycled.
 - `Ref` values are tagged handles, not raw pointers. `None` and an expired weak observe as absent. `if val`, `when`, and `?.` pin the target for the guard and copy owned `String` / array results out before the pin drops.
-- Safe navigation of a class field requires `Ref<T>`; ordinary or nullable class handles cannot use `?.` for field access. Nullable strings and arrays retain their separate nullable `.length` rules.
+- Safe navigation of a class field requires `ArenaRef<T>`; ordinary or nullable class handles cannot use `?.` for field access. Nullable strings and arrays retain their separate nullable `.length` rules.
 - A callee's lexical arena is a child of the caller's current arena. An owned `String`, array, or `Ref` return is rebased into the caller-supplied sink, so it survives the callee `pop`.
-- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[Ref<T>; N]` elements, runs before the owner arena recycles its payload. There is no cycle collector.
+- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. There is no cycle collector.
 
 ### `strongCount` / `weakCount`
 
-- Diagnostic builtins: `strongCount(r): i32` and `weakCount(r): i32` for a `Ref<T>` `r`. They read the strong and weak counters of the arena `r` points into; `None` reads as 0. The argument is released before the read, so the temporary copy of `r` is not counted.
-- The counters belong to the arena, not to the `Ref`: every `Ref` to objects in that arena shares them, and `weakCount` also counts child arenas created under it. Compare differences against a baseline taken in the same program rather than absolute values. `programs/build/vec/ref_counts_across_arenas.bork` does this for a growing `Vec<Ref<T>>` moved between older and newer arenas.
+- Diagnostic builtins: `strongCount(r): i32` and `weakCount(r): i32` for a `ArenaRef<T>` `r`. They read the strong and weak counters of the arena `r` points into; `None` reads as 0. The argument is released before the read, so the temporary copy of `r` is not counted.
+- The counters belong to the arena, not to the `Ref`: every `Ref` to objects in that arena shares them, and `weakCount` also counts child arenas created under it. Compare differences against a baseline taken in the same program rather than absolute values. `programs/build/vec/ref_counts_across_arenas.bork` does this for a growing `Vec<ArenaRef<T>>` moved between older and newer arenas.
 
 ## Not planned (and not on the roadmap here)
 
@@ -512,13 +512,13 @@ checked conservatively across executed prefixes.
 
 ## Type capability queries
 
-Copy, handle-clone, move-only, needs-drop and contains-borrow are answered in one place, `src/ty/caps.rs` (`TyCtx::is_trivially_copy`, `is_handle_clone`, `is_move_only`, `contains_borrow`, `TyCaps::needs_drop`). A `Ref<T>` is never trivially copy: copying it is a refcount operation. `is_managed_ref` answers the shape question (is this a `Ref<T>`), `is_handle_clone` the ownership one. `is_move_only`, `contains_borrow` and `needs_drop` are defined for #62 and #61 and have no callers yet. Drop glue is chosen in one place, `src/codegen/llvm/glue.rs`: `enum_drop_glue` (tag-switched, one function per enum instance with `Ref` payloads) and `vec_drop_glue` (one `bork_vec_drop_refs` per `Vec<Ref<T>>` header). A type with no inline `Ref` gets no glue at all (IR-tested). Nested class and `Vec` fields need no recursion: each is its own arena object that registers its own drop. A generic `T` is move-only, maybe-droppable and not handle-clone.
+Copy, handle-clone, move-only, needs-drop and contains-borrow are answered in one place, `src/ty/caps.rs` (`TyCtx::is_trivially_copy`, `is_handle_clone`, `is_move_only`, `contains_borrow`, `TyCaps::needs_drop`). A `ArenaRef<T>` is never trivially copy: copying it is a refcount operation. `is_managed_ref` answers the shape question (is this a `ArenaRef<T>`), `is_handle_clone` the ownership one. `is_move_only`, `contains_borrow` and `needs_drop` are defined for #62 and #61 and have no callers yet. Drop glue is chosen in one place, `src/codegen/llvm/glue.rs`: `enum_drop_glue` (tag-switched, one function per enum instance with `Ref` payloads) and `vec_drop_glue` (one `bork_vec_drop_refs` per `Vec<ArenaRef<T>>` header). A type with no inline `Ref` gets no glue at all (IR-tested). Nested class and `Vec` fields need no recursion: each is its own arena object that registers its own drop. A generic `T` is move-only, maybe-droppable and not handle-clone.
 
 ## Generic code and regions
 
-Escape and memory planning run on the generic program, with a type parameter judged as its strictest instance (`String`). `bork check` then runs the same planning on every instance (`mono::check_instance_regions`), exactly as `bork build` does, so the two agree. A diagnostic found in an instance, or an instantiation that makes an ill-formed type (`Ref<i32>`, `Vec<P>`), carries a **note** (`Diagnostic::notes`) pointing at the generic definition. The CLI prints it as `file:line:col: note: ...`, the LSP appends it to the message.
+Escape and memory planning run on the generic program, with a type parameter judged as its strictest instance (`String`). `bork check` then runs the same planning on every instance (`mono::check_instance_regions`), exactly as `bork build` does, so the two agree. A diagnostic found in an instance, or an instantiation that makes an ill-formed type (`ArenaRef<i32>`, `Vec<P>`), carries a **note** (`Diagnostic::notes`) pointing at the generic definition. The CLI prints it as `file:line:col: note: ...`, the LSP appends it to the message.
 
-A `Vec<Ref<T>>` inside a generic structure (`Node<T>` with `kids: Vec<Ref<Node<T>>>`) is classified like any other: a slot is strong when its vector lives in an arena older than its target, weak otherwise, and `promote` into an outer arena rehomes each slot (`programs/build/generics/tree_regions.bork`). `move` of a class object, generic or not, passes the handle under the rules in **`move` of an object** above.
+A `Vec<ArenaRef<T>>` inside a generic structure (`Node<T>` with `kids: Vec<ArenaRef<Node<T>>>`) is classified like any other: a slot is strong when its vector lives in an arena older than its target, weak otherwise, and `promote` into an outer arena rehomes each slot (`programs/build/generics/tree_regions.bork`). `move` of a class object, generic or not, passes the handle under the rules in **`move` of an object** above.
 
 ### Negative suite for generic memory misuse
 

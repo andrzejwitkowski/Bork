@@ -81,9 +81,9 @@ fn structural_cases_unify_inner_types() {
         assert_eq!(f.show(v), "i32", "{shape}");
         assert!(matches!(f.unify(with_var, with_bool), Err(TypeError::Mismatch { .. })), "{shape}");
     }
-    let m = f.t.managed_ref(point);
+    let m = f.t.arena_ref(point);
     let v = f.var();
-    let mv = f.t.managed_ref(v);
+    let mv = f.t.arena_ref(v);
     f.unify(mv, m).unwrap();
     assert_eq!(f.show(v), "Point");
     let r = f.t.ref_to(point);

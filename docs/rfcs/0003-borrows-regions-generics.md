@@ -29,13 +29,13 @@ This RFC decides where a borrow `&T` may appear. It changes no code. Where it sa
 
 ## 3. Borrows in fields, containers and returns
 
-**Decision.** Rejected in v1: class fields, enum payloads, `Vec<&T>`, `Ref<&T>`, `[&T; N]`, `&T?`, return types and returned values, `var` bindings.
+**Decision.** Rejected in v1: class fields, enum payloads, `Vec<&T>`, `ArenaRef<&T>`, `[&T; N]`, `&T?`, return types and returned values, `var` bindings.
 
 **Rationale.** A borrow lives until the end of its region. A value that holds one has to carry that region (a region parameter on its type), and nothing in `TyData` can.
 
 **Rejected.**
 - Full Rust lifetimes (`'a`, outlives bounds, variance): too much surface for the language.
-- Making `&T` a counted handle like `Ref<T>`: defeats region arenas.
+- Making `&T` a counted handle like `ArenaRef<T>`: defeats region arenas.
 - Region parameters inferred per call without annotations: not decidable for fields.
 
 **Consequences.** The existing messages stay the contract (section 6). Future work: borrow-carrying class types are designed in [RFC 0004](0004-borrow-carrying-types.md) (no region parameters); region-annotated signatures are not designed yet (#202).
@@ -82,7 +82,7 @@ Rules for v1:
 | enum payload | rejected | `borrowed references cannot be stored in enum payloads` | `typeck/mod.rs` | same |
 | return type or returned value | rejected | `returning a reference is not supported` | `escape.rs` | region-annotated signatures |
 | `var` binding | rejected | `cannot bind var ... to a reference type; use val` | `typeck/stmt/mod.rs` (sema duplicates removed, #196) | done |
-| `Vec<&T>`, `Ref<&T>`, `[&T; N]` | rejected | `vec_elem_message`, `managed_ref_target_message`, `array_elem_message` | `typeck/lower.rs`, `ill_formed` | with fields |
+| `Vec<&T>`, `ArenaRef<&T>`, `[&T; N]` | rejected | `vec_elem_message`, `managed_ref_target_message`, `array_elem_message` | `typeck/lower.rs`, `ill_formed` | with fields |
 | `&T?` | rejected | `nullable reference types ... are not supported` | `typeck/lower.rs` | none |
 | type argument `T = &U` / `&rw U` | rejected | `` `&P` cannot be a type argument of `X` `` (written, explicit, inferred and after instantiation) | `first_borrow_arg` sites, #195 | done |
 | element write through `&[T; N]` / `&Vec` | rejected (changed) | today allowed on explicit `&` | `typeck/stmt/assign.rs` | D |

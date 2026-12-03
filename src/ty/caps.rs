@@ -7,14 +7,14 @@
 use super::{TyCtx, TyData, TyId};
 
 impl TyCtx {
-    /// Bitwise copy: a non-nullable primitive. Never a `Ref<T>`, a `T?` or a borrow.
+    /// Bitwise copy: a non-nullable primitive. Never a `ArenaRef<T>`, a `T?` or a borrow.
     pub fn is_trivially_copy(&self, id: TyId) -> bool {
         matches!(self.data(id), TyData::Prim(_))
     }
 
-    /// Copying the value is a refcount operation on a managed `Ref<T>` (also through `T?`).
+    /// Copying the value is a refcount operation on a managed `ArenaRef<T>` (also through `T?`).
     pub fn is_handle_clone(&self, id: TyId) -> bool {
-        self.is_managed_ref(id)
+        self.is_arena_ref(id)
     }
 
     /// Using the value consumes it: neither a bitwise copy, a handle clone nor a `&T` borrow.
@@ -63,7 +63,7 @@ impl<'a> TyCaps<'a> {
             return self.drop_rec(tcx.base(id), path);
         }
         match tcx.data(id) {
-            TyData::ManagedRef(_) => true,
+            TyData::ArenaRef(_) => true,
             // Unresolved: assume the worst (RFC 0002 section 4).
             TyData::Param(_) | TyData::Projection(..) | TyData::Infer(_) => true,
             TyData::Array { elem: e, .. } => self.drop_rec(*e, path),
@@ -100,7 +100,7 @@ mod tests {
         let s = c.string(false);
         let point = named(&mut c, "Point");
         let node = named(&mut c, "Node");
-        let r = c.managed_ref(node);
+        let r = c.arena_ref(node);
         let opt = c.with_nullable(i, true);
         let b = c.ref_to(point);
         let v = c.vec_of(i);
@@ -135,11 +135,11 @@ mod tests {
         let i = c.i32();
         let point = named(&mut c, "Point");
         let node = named(&mut c, "Node");
-        let r = c.managed_ref(node);
+        let r = c.arena_ref(node);
         let (v_ref, v_int) = (c.vec_of(r), c.vec_of(i));
         let opt_ref = c.with_nullable(r, true);
         let opt_int = c.with_nullable(i, true);
-        // `Point` holds an i32; `Node` holds a `Ref<Node>` and itself (a cycle).
+        // `Point` holds an i32; `Node` holds a `ArenaRef<Node>` and itself (a cycle).
         let fields = |t: TyId| if t == point { vec![i] } else { vec![r, t] };
         let caps = TyCaps::new(&c, &fields);
         assert!(caps.needs_drop(r) && caps.needs_drop(v_ref) && caps.needs_drop(node) && caps.needs_drop(opt_ref));
@@ -150,7 +150,7 @@ mod tests {
     fn needs_drop_is_independent_of_visit_order_in_mutual_recursion() {
         let mut c = ctx();
         let (a, b) = (named(&mut c, "Point"), named(&mut c, "Node"));
-        let r = c.managed_ref(b);
+        let r = c.arena_ref(b);
         // a -> b -> a, and only b holds the `Ref`: both must need drop, whichever is asked first.
         let fields = |t: TyId| if t == a { vec![b] } else { vec![a, r] };
         let caps = TyCaps::new(&c, &fields);

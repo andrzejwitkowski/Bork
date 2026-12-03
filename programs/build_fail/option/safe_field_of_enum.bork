@@ -11,6 +11,6 @@ class Box {
 
 fun main() {
     val b = Box(Shape.Empty)
-    val r: Ref<Box> = b
+    val r: ArenaRef<Box> = b
     val s = r?.shape
 }

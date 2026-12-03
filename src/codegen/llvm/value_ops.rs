@@ -96,7 +96,7 @@ impl<'ctx> Codegen<'ctx> {
     /// `arena`, text bytes are copied into `arena`.
     fn copy_owned_element(&self, llvm_fn: FunctionValue<'ctx>, arena: PointerValue<'ctx>, elem_ty: TyId, llvm_elem: inkwell::types::BasicTypeEnum<'ctx>, src: PointerValue<'ctx>, dst: PointerValue<'ctx>, register: bool) -> Result<(), Diagnostic> {
         let loaded = self.builder.build_load(llvm_elem, src, "elem.copy")?;
-        if self.tcx.is_managed_ref(elem_ty) {
+        if self.tcx.is_arena_ref(elem_ty) {
             let cloned = self.ref_clone(llvm_fn, loaded)?;
             self.builder.build_store(dst, self.ref_handle_type().const_zero())?;
             self.ref_store(llvm_fn, dst, arena, cloned)?;
@@ -210,7 +210,7 @@ impl<'ctx> Codegen<'ctx> {
                 let moved = self.copy_closure_into(llvm_fn, arena, env)?;
                 self.builder.build_store(dst, moved)?;
                 Ok(())
-            } else if self.tcx.is_managed_ref(elem_ty) || self.tcx.is_text(elem_ty) {
+            } else if self.tcx.is_arena_ref(elem_ty) || self.tcx.is_text(elem_ty) {
                 self.copy_owned_element(llvm_fn, arena, elem_ty, llvm_elem, src, dst, false)
             } else {
                 let plain = self.builder.build_load(llvm_elem, src, "vec.elem")?;
@@ -501,7 +501,7 @@ impl<'ctx> Codegen<'ctx> {
             return Ok(self.copy_string_into(arena, value.into_struct_value())?.into());
         }
         if self.tcx.is_array(ty) {
-            if self.tcx.array_elem(ty).is_some_and(|e| self.tcx.is_text(e) || self.tcx.is_managed_ref(e)) {
+            if self.tcx.array_elem(ty).is_some_and(|e| self.tcx.is_text(e) || self.tcx.is_arena_ref(e)) {
                 return Ok(self.copy_owning_array_into(llvm_fn, arena, value.into_struct_value(), ty)?.into());
             }
             return Ok(self.copy_plain_array_into(arena, value.into_struct_value(), ty)?.into());

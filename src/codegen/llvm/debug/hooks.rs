@@ -105,7 +105,7 @@ impl<'ctx> Codegen<'ctx> {
         name: &str,
         declaration: bool,
     ) -> Result<(), Diagnostic> {
-        if self.debug.is_none() || self.tcx.is_managed_ref(ty) {
+        if self.debug.is_none() || self.tcx.is_arena_ref(ty) {
             return Ok(());
         }
         let pointer = if self.tcx.class_def(ty).is_some()

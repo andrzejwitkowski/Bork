@@ -27,14 +27,14 @@ impl<'a> FnBuilder<'a> {
                         // A returned closure's environment must outlive the call too.
                     let to_result = self.abi.result_sink
                         && (self.tcx.is_callable(v.ty) || (self.moves_handle(v.ty) && (self.lifetimes() || matches!(v.kind, HirExprKind::Ident { .. } | HirExprKind::Call { .. }))));
-                        Some(if to_result { self.with_sink(ArenaRef::ResultSink, |b| b.expr(v))? } else { self.expr(v)? })
+                        Some(if to_result { self.with_sink(ArenaTarget::ResultSink, |b| b.expr(v))? } else { self.expr(v)? })
                     }
                     None => None,
                 };
                 if let Some(mut v) = v.filter(|_| !self.is_unit(self.function.return_ty)) {
                     if self.abi.result_sink {
-                        v = self.materialize(v, self.function.return_ty, &ArenaRef::ResultSink, span)?;
-                        v = self.materialize_returned_local(v, self.function.return_ty, &ArenaRef::ResultSink, span)?;
+                        v = self.materialize(v, self.function.return_ty, &ArenaTarget::ResultSink, span)?;
+                        v = self.materialize_returned_local(v, self.function.return_ty, &ArenaTarget::ResultSink, span)?;
                     }
                     // At the value's own span, where the escape diagnostics of a returned local point.
                     let at = value.as_ref().map_or(span, span_of);
@@ -54,10 +54,10 @@ impl<'a> FnBuilder<'a> {
                     None if matches!(value.kind, HirExprKind::Call { .. }) => (self.call_result_sink(value.id, value.ty), self.expr(value)?),
                     None => (self.sink.clone(), self.expr(value)?),
                     Some(Sink::Local) => (self.sink.clone(), self.expr(value)?),
-                    Some(Sink::Result) => (ArenaRef::ResultSink, self.with_sink(ArenaRef::ResultSink, |b| b.expr(value))?),
+                    Some(Sink::Result) => (ArenaTarget::ResultSink, self.with_sink(ArenaTarget::ResultSink, |b| b.expr(value))?),
                     Some(Sink::Outer(target)) => {
                         let home = self.lookup(&target, span)?;
-                        (ArenaRef::Home(home), self.with_sink(ArenaRef::Home(home), |b| b.expr(value))?)
+                        (ArenaTarget::Home(home), self.with_sink(ArenaTarget::Home(home), |b| b.expr(value))?)
                     }
                 };
                 let key = (self.moves_handle(*ty) || self.tcx.is_callable(*ty)).then(|| self.sink_key(&sink));
@@ -84,9 +84,9 @@ impl<'a> FnBuilder<'a> {
             HirStmt::Assign { target, value } => match target {
                 HirAssignTarget::Name { name } => {
                     let local = self.lookup(name, span)?;
-                    let v = self.with_sink(ArenaRef::Home(local), |b| b.expr(value))?;
-                    if self.tcx.is_managed_ref(self.locals[local.0 as usize].ty) {
-                        let store = RefOp::Store { slot: Place::local(local), owner: ArenaRef::Home(local), value: v, fresh: false };
+                    let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
+                    if self.tcx.is_arena_ref(self.locals[local.0 as usize].ty) {
+                        let store = RefOp::Store { slot: Place::local(local), owner: ArenaTarget::Home(local), value: v, fresh: false };
                         self.stmt(StmtKind::Ref(store), span, Some(value.id));
                         return Ok(());
                     }
@@ -99,7 +99,7 @@ impl<'a> FnBuilder<'a> {
             HirStmt::Expr(e) => {
                 // A discarded owned `Ref` is released.
                 if let Operand::Move(p) = self.expr(e)? {
-                    if p.is_bare() && self.tcx.is_managed_ref(e.ty) {
+                    if p.is_bare() && self.tcx.is_arena_ref(e.ty) {
                         self.stmt(StmtKind::Ref(RefOp::Drop(Operand::Move(p))), span, Some(e.id));
                     }
                 }
@@ -115,19 +115,19 @@ impl<'a> FnBuilder<'a> {
     fn assign_field(&mut self, receiver: &HirExpr, field_index: usize, value: &HirExpr, span: Span) -> Res<()> {
         let recv = self.expr(receiver)?;
         let object = self.operand_local(recv, receiver.ty, span);
-        let arena = ArenaRef::ObjectArena(object);
+        let arena = ArenaTarget::ObjectArena(object);
         let v = self.with_sink(arena.clone(), |b| b.expr(value))?;
         let class = crate::mono::class_instance_name(self.tcx, receiver.ty)
             .and_then(|n| self.mono.hir.classes.iter().find(|c| c.name == n))
             .ok_or_else(|| BuildError::Internal("field assignment on a non-class".into()))?;
         let ty = class.fields[field_index].ty;
         let mut slot = Place::local(object);
-        if self.tcx.is_managed_ref(self.tcx.deref_ty(receiver.ty)) {
+        if self.tcx.is_arena_ref(self.tcx.deref_ty(receiver.ty)) {
             slot.proj.push(Proj::Deref);
         }
         slot.proj.push(Proj::Field(field_index as u32));
         // A plain field being overwritten is labelled, a `Ref` slot is not.
-        let named = (!self.tcx.is_managed_ref(ty)).then(|| (format!("{}.{}", class.name, class.fields[field_index].name), &class.fields[field_index]));
+        let named = (!self.tcx.is_arena_ref(ty)).then(|| (format!("{}.{}", class.name, class.fields[field_index].name), &class.fields[field_index]));
         self.store_owned(slot, v, ty, &arena, false, span, named)
     }
 

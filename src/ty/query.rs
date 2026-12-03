@@ -22,16 +22,16 @@ impl TyCtx {
     }
 
     /// `T?`, which is the prelude's `Option<T>` with a payload `T?` can be written for. An
-    /// `Option<Ref<U>>` is only an enum: the kind queries and `?:` / `!!` do not apply to it.
+    /// `Option<ArenaRef<U>>` is only an enum: the kind queries and `?:` / `!!` do not apply to it.
     pub fn is_nullable(&self, id: TyId) -> bool {
         matches!(self.data(id), TyData::Enum(def, args)
             if Some(*def) == self.option_def && args.len() == 1 && self.supports_nullable_payload(args[0]))
     }
 
-    /// Whether `payload` could have been written `payload?`. An `Option<Ref<T>>` is only an enum:
+    /// Whether `payload` could have been written `payload?`. An `Option<ArenaRef<T>>` is only an enum:
     /// the kind queries do not look through it.
     fn supports_nullable_payload(&self, payload: TyId) -> bool {
-        !self.is_intrinsic_class(payload) && !self.is_vec(payload) && !matches!(self.data(payload), TyData::Ref(..) | TyData::ManagedRef(_) | TyData::Error)
+        !self.is_intrinsic_class(payload) && !self.is_vec(payload) && !matches!(self.data(payload), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::Error)
     }
 
     /// a type that cannot be nullable (`Error`) is unchanged.
@@ -46,10 +46,10 @@ impl TyCtx {
 
     pub fn supports_nullable(&self, id: TyId) -> bool {
         let base = self.base(id);
-        !self.is_intrinsic_class(base) && !self.is_vec(base) && !matches!(self.data(base), TyData::Ref(..) | TyData::ManagedRef(_) | TyData::Error)
+        !self.is_intrinsic_class(base) && !self.is_vec(base) && !matches!(self.data(base), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::Error)
     }
 
-    /// Whether `id` mentions an opaque type parameter anywhere (`Ref<T>`, `Vec<T>`, `T?`, ...).
+    /// Whether `id` mentions an opaque type parameter anywhere (`ArenaRef<T>`, `Vec<T>`, `T?`, ...).
     pub fn has_param(&self, id: TyId) -> bool {
         struct Find(bool);
         impl crate::ty::TypeVisitor for Find {
@@ -79,9 +79,9 @@ impl TyCtx {
         matches!(self.data(self.base(id)), TyData::Param(_))
     }
 
-    /// Type shape: `Ref<T>`, also through `T?`. Ownership questions ask `is_handle_clone`.
-    pub fn is_managed_ref(&self, id: TyId) -> bool {
-        matches!(self.data(self.base(id)), TyData::ManagedRef(_))
+    /// Type shape: `ArenaRef<T>`, also through `T?`. Ownership questions ask `is_handle_clone`.
+    pub fn is_arena_ref(&self, id: TyId) -> bool {
+        matches!(self.data(self.base(id)), TyData::ArenaRef(_))
     }
 
     pub fn is_unknown(&self, id: TyId) -> bool {
@@ -99,9 +99,9 @@ impl TyCtx {
         }
     }
 
-    pub fn managed_ref_inner(&self, id: TyId) -> Option<TyId> {
+    pub fn arena_ref_inner(&self, id: TyId) -> Option<TyId> {
         match self.data(self.base(id)) {
-            TyData::ManagedRef(inner) => Some(*inner),
+            TyData::ArenaRef(inner) => Some(*inner),
             _ => None,
         }
     }
@@ -138,13 +138,13 @@ impl TyCtx {
             _ => (false, None),
         };
         match self.data(self.base(id)) {
-            // `&Ref<T>` (a `Vec` element view) reads like the `Ref` itself.
-            TyData::Ref(inner, _) if self.is_managed_ref(*inner) => self.field_receiver(*inner),
+            // `&ArenaRef<T>` (a `Vec` element view) reads like the `Ref` itself.
+            TyData::Ref(inner, _) if self.is_arena_ref(*inner) => self.field_receiver(*inner),
             TyData::Ref(inner, _) => {
                 let (named, class) = named(*inner);
                 (named, class, false)
             }
-            TyData::ManagedRef(inner) => {
+            TyData::ArenaRef(inner) => {
                 let (named, class) = named(*inner);
                 (named, class, true)
             }
@@ -320,7 +320,7 @@ impl TyCtx {
 
     /// a value allocated into its consumer's sink arena.
     pub fn owns_result(&self, id: TyId) -> bool {
-        self.is_managed_ref(id) || self.record_def(id).is_some() || self.enum_args(id).is_some()
+        self.is_arena_ref(id) || self.record_def(id).is_some() || self.enum_args(id).is_some()
     }
 
     /// payload bytes live in an arena (`String`, objects, `[T]`, `Vec`).
@@ -338,7 +338,7 @@ impl TyCtx {
     }
 
     pub fn is_array_elem_supported(&self, id: TyId) -> bool {
-        self.is_trivially_copy(id) || self.is_managed_ref(id) || matches!(self.data(id), TyData::String)
+        self.is_trivially_copy(id) || self.is_arena_ref(id) || matches!(self.data(id), TyData::String)
     }
 
     /// `Vec` elements: array elements, plus function values that can be called repeatedly (not `FnOnce`).
@@ -346,14 +346,14 @@ impl TyCtx {
         self.is_array_elem_supported(id) || matches!(self.data(id), TyData::Func { kind, .. } if *kind != ClosureKind::FnOnce)
     }
 
-    /// Whether `Ref<inner>` is a valid type (the parameter case is the caller's to exempt).
-    pub fn managed_ref_target_ok(&self, inner: TyId) -> bool {
+    /// Whether `ArenaRef<inner>` is a valid type (the parameter case is the caller's to exempt).
+    pub fn arena_ref_target_ok(&self, inner: TyId) -> bool {
         !self.is_nullable(inner) && matches!(self.data(inner), TyData::Class(..) | TyData::Enum(..))
     }
 
-    /// The message for an invalid `Ref<inner>` target.
-    pub fn managed_ref_target_message(&self, inner: TyId) -> String {
-        format!("managed Ref target must be a non-nullable class or enum, got `{}`", self.display(inner))
+    /// The message for an invalid `ArenaRef<inner>` target.
+    pub fn arena_ref_target_message(&self, inner: TyId) -> String {
+        format!("ArenaRef target must be a non-nullable class or enum, got `{}`", self.display(inner))
     }
 
     /// The message for an invalid `Vec<elem>` element.
@@ -368,14 +368,14 @@ impl TyCtx {
 
     pub fn buf_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Buf` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `{}`",
+            "`Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `{}`",
             self.display(elem)
         )
     }
 
     pub fn vec_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `{}`",
+            "`Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `{}`",
             self.display(elem)
         )
     }
@@ -428,8 +428,8 @@ impl TyCtx {
     /// instantiated type has to be checked again once the parameter is known.
     pub fn ill_formed(&self, id: TyId) -> Option<String> {
         match self.data(id) {
-            TyData::ManagedRef(inner) if !self.is_unknown(*inner) && !self.managed_ref_target_ok(*inner) => {
-                Some(self.managed_ref_target_message(*inner))
+            TyData::ArenaRef(inner) if !self.is_unknown(*inner) && !self.arena_ref_target_ok(*inner) => {
+                Some(self.arena_ref_target_message(*inner))
             }
             TyData::Class(..) if self.vec_elem_unsupported(id) => self.vec_elem(id).map(|elem| self.vec_elem_message(elem)),
             TyData::Class(..) if self.buf_elem_unsupported(id).is_some() => self.buf_elem_unsupported(id).map(|elem| self.buf_elem_message(elem)),
@@ -484,7 +484,7 @@ impl TyCtx {
     pub fn class_args(&self, id: TyId) -> Option<(DefId, &[TyId])> {
         match self.data(self.base(id)) {
             TyData::Class(def, args) => Some((*def, args)),
-            TyData::Ref(inner, _) | TyData::ManagedRef(inner) => self.class_args(*inner),
+            TyData::Ref(inner, _) | TyData::ArenaRef(inner) => self.class_args(*inner),
             _ => None,
         }
     }
@@ -506,8 +506,8 @@ impl TyCtx {
         matches!(self.data(self.base(id)), TyData::Ref(_, true))
     }
 
-    pub fn managed_ref(&mut self, inner: TyId) -> TyId {
-        self.add(TyData::ManagedRef(inner))
+    pub fn arena_ref(&mut self, inner: TyId) -> TyId {
+        self.add(TyData::ArenaRef(inner))
     }
 
     pub fn vec_of(&mut self, elem: TyId) -> TyId {
@@ -610,7 +610,7 @@ mod tests {
         let (arr, vec_ty) = (c.array(i, 4), c.vec_of(i));
         let (ref_arr, ref_vec) = (c.ref_to(arr), c.ref_to(vec_ty));
         let (ref_point, ref_string) = (c.ref_to(point), c.ref_to(string));
-        let managed = c.managed_ref(point);
+        let managed = c.arena_ref(point);
         assert!(c.is_string(opt_string) && !c.is_text(opt_string) && c.is_text(ref_string));
         assert!(c.is_trivially_copy(i) && !c.is_trivially_copy(opt_i) && c.is_numeric(i) && !c.is_numeric(opt_i));
         assert!(c.is_integer(i) && !c.is_integer(c.prim_id(Prim::F64)));
@@ -652,10 +652,10 @@ mod tests {
     }
 
     #[test]
-    fn field_receiver_sees_through_borrows_managed_refs_and_string() {
+    fn field_receiver_sees_through_borrows_arena_refs_and_string() {
         let mut c = ctx();
         let point = named(&mut c, "Point");
-        let (reference, managed, string) = (c.ref_to(point), c.managed_ref(point), c.string(false));
+        let (reference, managed, string) = (c.ref_to(point), c.arena_ref(point), c.string(false));
         let def = c.class_def(point);
         assert_eq!(c.field_receiver(point), (true, def, false));
         assert_eq!(c.field_receiver(reference), (true, def, false));
@@ -669,7 +669,7 @@ mod tests {
     fn with_nullable_toggles_and_leaves_error_alone() {
         let mut c = ctx();
         for id in samples(&mut c) {
-            // `Ref<T>` and the like cannot be written `T?`; the rest round-trips.
+            // `ArenaRef<T>` and the like cannot be written `T?`; the rest round-trips.
             if !c.supports_nullable(id) {
                 continue;
             }

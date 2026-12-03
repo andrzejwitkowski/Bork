@@ -1,5 +1,5 @@
 // diag: payload `r` of `E<i32>`
-enum E<T> { A(r: Ref<T>) }
+enum E<T> { A(r: ArenaRef<T>) }
 
 fun main(): i32 {
     val e: E<i32> = E.A(None)

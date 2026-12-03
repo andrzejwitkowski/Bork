@@ -10,25 +10,25 @@ class Node {
 
 enum Link {
     Nothing,
-    One(a: Ref<Node>),
-    Two(tag: i8, a: Ref<Node>, b: Ref<Node>),
+    One(a: ArenaRef<Node>),
+    Two(tag: i8, a: ArenaRef<Node>, b: ArenaRef<Node>),
 }
 
-fun one(n: Ref<Node>) {
+fun one(n: ArenaRef<Node>) {
     val link = Link.One(n)
 }
 
-fun two(n: Ref<Node>) {
+fun two(n: ArenaRef<Node>) {
     val link = Link.Two(1, n, n)
 }
 
-fun nothing(n: Ref<Node>) {
+fun nothing(n: ArenaRef<Node>) {
     val link = Link.Nothing
 }
 
 fun main(): i32 {
     val n = Node(1)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     println(strongCount(r))
     val first = Link.One(r)
     println(strongCount(r))

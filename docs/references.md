@@ -3,7 +3,7 @@
 Ten dokument opisuje dwa różne mechanizmy, które w kodzie Borka wyglądają
 podobnie, ale rozwiązują inne problemy:
 
-- `Ref<T>` — zarządzany uchwyt do obiektu `class`, którego życie jest
+- `ArenaRef<T>` — zarządzany uchwyt do obiektu `class`, którego życie jest
   kontrolowane przez areny dynamiczne;
 - `&T` — krótkotrwały borrow/view do wartości z zewnętrznej areny.
 
@@ -18,7 +18,7 @@ adnotacjami dokumentacyjnymi. Nie są dyrektywami kompilatora.
 
 ```mermaid
 flowchart TD
-    A[Tworzysz lub zapisujesz Ref<T>] --> B{Jaka jest relacja aren?}
+    A[Tworzysz lub zapisujesz ArenaRef<T>] --> B{Jaka jest relacja aren?}
     B -->|ta sama arena| C[Arena\nbez dodatkowego RC]
     B -->|target jest przodkiem source| D[Borrow\nbez dodatkowego RC]
     B -->|source_id < target_id| E[Strong\n+1 strong lease]
@@ -34,15 +34,15 @@ W praktyce:
 
 | Co chcesz osiągnąć | Użyj |
 |---|---|
-| Obiekt może żyć dłużej niż lokalny blok | `Ref<T>` i arena dynamiczna |
+| Obiekt może żyć dłużej niż lokalny blok | `ArenaRef<T>` i arena dynamiczna |
 | Rodzic trzyma dziecko | zwykle krawędź `Strong` |
 | Dziecko wskazuje rodzica bez cyklu | zwykle krawędź `Weak` |
-| Krótki odczyt wartości z rodzica | `&T` albo `if val` dla `Ref<T>` |
-| Brak obiektu | `None` w `Ref<T>` |
+| Krótki odczyt wartości z rodzica | `&T` albo `if val` dla `ArenaRef<T>` |
+| Brak obiektu | `None` w `ArenaRef<T>` |
 
-## `Ref<T>` a `&T`
+## `ArenaRef<T>` a `&T`
 
-| Właściwość | `Ref<T>` | `&T` |
+| Właściwość | `ArenaRef<T>` | `&T` |
 |---|---|---|
 | Cel | obiekt `class` | dowolna dozwolona wartość non-Copy |
 | Czy może być `None` | tak | nie jako `&T?` — nullable borrow jest odrzucony |
@@ -52,32 +52,32 @@ W praktyce:
 | `move` | przenosi uchwyt, źródło staje się `None` | borrow nie można przenieść jako własności |
 | `strong/weak` | tak, runtime klasyfikuje areny | nie — to inny mechanizm |
 
-`Ref<T>` jest dozwolone tylko dla nie-nullowalnej klasy:
+`ArenaRef<T>` jest dozwolone tylko dla nie-nullowalnej klasy:
 
 ```bork
 class Node { value: i32 }
 
 fun main() {
     val node = Node(7)
-    val live: Ref<Node> = node
-    val empty: Ref<Node> = None
+    val live: ArenaRef<Node> = node
+    val empty: ArenaRef<Node> = None
 }
 ```
 
-Następujące typy są odrzucane jako cel `Ref<T>`:
+Następujące typy są odrzucane jako cel `ArenaRef<T>`:
 
 ```bork
 fun bad() {
-    val text: Ref<String> = None       // błąd: String nie jest class
-    val number: Ref<i32> = None        // błąd: typ prymitywny
-    val values: Ref<[i32; 2]> = None  // błąd: tablica
+    val text: ArenaRef<String> = None       // błąd: String nie jest class
+    val number: ArenaRef<i32> = None        // błąd: typ prymitywny
+    val values: ArenaRef<[i32; 2]> = None  // błąd: tablica
 }
 
 class MaybeNode { value: i32 }
 
 fun also_bad() {
-    val nullable: Ref<MaybeNode?> = None // błąd: cel musi być non-nullable
-    val nested: Ref<Ref<MaybeNode>> = None // błąd: Ref<Ref<T>> nie jest wspierane
+    val nullable: ArenaRef<MaybeNode?> = None // błąd: cel musi być non-nullable
+    val nested: ArenaRef<ArenaRef<MaybeNode>> = None // błąd: ArenaRef<ArenaRef<T>> nie jest wspierane
 }
 ```
 
@@ -141,7 +141,7 @@ flowchart LR
 class Node { value: i32 }
 
 fun main(): i32 {
-    val missing: Ref<Node> = None
+    val missing: ArenaRef<Node> = None
     if val node = missing {
         return node.value
     }
@@ -162,7 +162,7 @@ areny.
 Najczęściej powstaje przy self-reference w obiekcie dynamicznym:
 
 ```bork
-class Node { next: Ref<Node> }
+class Node { next: ArenaRef<Node> }
 
 fun main() {
     val node = Node(None)
@@ -203,11 +203,11 @@ areny docelowej. Dopóki istnieje strong lease, target nie może przejść do
 ```bork
 class Node {
     id: i32
-    child: Ref<Node>
+    child: ArenaRef<Node>
 }
 
 class CacheManager {
-    root: Ref<Node>
+    root: ArenaRef<Node>
 }
 
 fun main() {
@@ -215,7 +215,7 @@ fun main() {
     val cache = CacheManager(None)
     val root = Node(1, None)
     cache.root = root
-    val cache_ref: Ref<CacheManager> = cache
+    val cache_ref: ArenaRef<CacheManager> = cache
 
     if val manager = cache_ref {
         if val node = manager.root {
@@ -238,8 +238,8 @@ Payload targetu może zostać zniszczony.
 ```bork
 class Node {
     id: i32
-    parent: Ref<Node> // WEAK, gdy Node jest back-edge do starszego parenta
-    child: Ref<Node>
+    parent: ArenaRef<Node> // WEAK, gdy Node jest back-edge do starszego parenta
+    child: ArenaRef<Node>
 }
 
 fun main() {
@@ -300,11 +300,11 @@ Najważniejsze źródła takiej promocji:
 
 | Sytuacja | Skutek planera |
 |---|---|
-| `val r: Ref<Node> = node` | target `node` staje się dynamiczny |
-| zapis do pola `Ref<T>` | target wartości staje się dynamiczny i powstaje edge |
-| `[Ref<T>; N]` | źródła elementów są konserwatywnie promowane |
-| `return Ref<T>` | target trafia do domeny programu |
-| przekazanie `Ref<T>` do wywołania | obecnie konserwatywnie domena programu |
+| `val r: ArenaRef<Node> = node` | target `node` staje się dynamiczny |
+| zapis do pola `ArenaRef<T>` | target wartości staje się dynamiczny i powstaje edge |
+| `[ArenaRef<T>; N]` | źródła elementów są konserwatywnie promowane |
+| `return ArenaRef<T>` | target trafia do domeny programu |
+| przekazanie `ArenaRef<T>` do wywołania | obecnie konserwatywnie domena programu |
 | zwykły lokal bez escape | arena leksykalna |
 
 Planner robi to **przed** wygenerowaniem alokacji. Runtime nie próbuje
@@ -316,8 +316,8 @@ ratować wskaźnika do zwykłej areny po jej `pop`.
 flowchart TD
     ROOT[domain root\nżyje przez program] --> P[dynamic program\nparent = root]
     F[function/block lexical] --> S[dynamic scoped\nparent = lexical owner]
-    P --> O[obiekt Ref<T>]
-    S --> Q[obiekt Ref<T>]
+    P --> O[obiekt ArenaRef<T>]
+    S --> Q[obiekt ArenaRef<T>]
     F -->|pop/reset| S
     S -->|strong root drop| Q
 ```
@@ -337,8 +337,8 @@ ich zakończeniu — nadal wskazuje ten sam żywy obiekt:
 // exit: 42
 class Box { value: i32 }
 
-fun make_shared(): Ref<Box> {
-    // Zwracany Ref<T> powoduje, że Box trafia do dynamic program,
+fun make_shared(): ArenaRef<Box> {
+    // Zwracany ArenaRef<T> powoduje, że Box trafia do dynamic program,
     // podpiętej do domain root, zamiast do areny tego wywołania.
     return Box(40)
 }
@@ -375,7 +375,7 @@ fun main(): i32 {
 }
 ```
 
-## Odczyt managed `Ref<T>`
+## Odczyt managed `ArenaRef<T>`
 
 ### Gdy weak rzeczywiście wygasa
 
@@ -386,11 +386,11 @@ weak refa, którego target właśnie przeszedł do `Dead`. W obu przypadkach
 ```bork
 class Node {
     id: i32
-    parent: Ref<Node>
-    child: Ref<Node>
+    parent: ArenaRef<Node>
+    child: ArenaRef<Node>
 }
 
-fun read_parent(child: Ref<Node>): i32 {
+fun read_parent(child: ArenaRef<Node>): i32 {
     if val live_child = child {
         if val parent = live_child.parent {
             // WEAK back-edge -> target jeszcze żyje; parent ma typ &Node.
@@ -409,7 +409,7 @@ fun main(): i32 {
     // parent -> child: STRONG (starsza arena wskazuje nowszą).
     // child -> parent: WEAK (młodsza arena wskazuje starszą; to back-edge).
 
-    val child_ref: Ref<Node> = child
+    val child_ref: ArenaRef<Node> = child
     // Parametr read_parent dostaje ten sam managed handle.
     // Samo przekazanie jako parametr nie zmienia go w Strong ani Weak.
     return read_parent(child_ref) // parent jest jeszcze żywy, więc wynik to 1.
@@ -420,7 +420,7 @@ To jest świadoma reguła języka, a nie brakująca funkcja: Bork nie udostępni
 nie planuje udostępniać jawnego typu `Weak<T>` ani kwalifikatorów `strong` /
 `weak`. Weak back-edge powstaje automatycznie z kolejności niezależnych aren,
 a compiler dobiera lease na podstawie regionów i escape. Użytkownik widzi tylko
-`Ref<T>` oraz bezpieczną obserwację; przykład poniżej pokazuje wynik tej reguły.
+`ArenaRef<T>` oraz bezpieczną obserwację; przykład poniżej pokazuje wynik tej reguły.
 
 ### Wygasły weak z obecnej składni
 
@@ -430,11 +430,11 @@ strong ownera poza tym blokiem:
 ```bork
 class Node {
     id: i32
-    parent: Ref<Node>
+    parent: ArenaRef<Node>
 }
 
 fun main(): i32 {
-    var saved: Ref<Node> = None
+    var saved: ArenaRef<Node> = None
 
     {
         val parent = Node(1, None)
@@ -479,9 +479,9 @@ odrzucić. Nie wolno natomiast dereferencjonować `object` po nieudanej obserwac
 ### Model powierzchniowy: bez jawnego `Weak<T>`
 
 `Strong`, `Weak`, `Arena` i `Borrow` są szczegółami planera oraz runtime, a nie
-typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `Ref<T>`:
+typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `ArenaRef<T>`:
 
-- `Ref<T>` może zawierać żywy obiekt, `None` albo wygasły target;
+- `ArenaRef<T>` może zawierać żywy obiekt, `None` albo wygasły target;
 - `if val`, `when` i `?.` wykonują bezpieczną obserwację i udostępniają
   krótkotrwałe `&T` tylko wtedy, gdy obiekt faktycznie żyje;
 - compiler sam dobiera arenę, lease i kierunek krawędzi na podstawie escape oraz
@@ -499,7 +499,7 @@ Bezpośrednie pole na managed refie jest błędem:
 ```bork
 class Box { value: i32 }
 
-fun bad(reference: Ref<Box>): i32 {
+fun bad(reference: ArenaRef<Box>): i32 {
     return reference.value // błąd: najpierw trzeba sprawdzić obecność
 }
 ```
@@ -507,7 +507,7 @@ fun bad(reference: Ref<Box>): i32 {
 Dozwolone są trzy formy:
 
 ```bork
-fun read_all(reference: Ref<Box>): i32 {
+fun read_all(reference: ArenaRef<Box>): i32 {
     if val box = reference {
         return box.value
     }
@@ -518,7 +518,7 @@ fun read_all(reference: Ref<Box>): i32 {
     }
 }
 
-fun read_safe(reference: Ref<Box>): i32 {
+fun read_safe(reference: ArenaRef<Box>): i32 {
     val value: i32? = reference?.value
     return value ?: 0
 }
@@ -531,30 +531,30 @@ zwalniana. Dla `Weak`, którego target już umarł, gałąź `Some` się nie wyk
 `?.` ma dwie różne reguły:
 
 ```bork
-class Parent { child: Ref<Box> }
+class Parent { child: ArenaRef<Box> }
 
-fun navigate(parent: Ref<Parent>): i32 {
-    val nested: Ref<Box> = parent?.child
+fun navigate(parent: ArenaRef<Parent>): i32 {
+    val nested: ArenaRef<Box> = parent?.child
     return nested?.value ?: 0
 }
 ```
 
 - zwykłe pole `i32`, `String` lub tablica daje nullable wynik;
-- pole `Ref<U>` daje płaski `Ref<U>`, a nie `Ref<Ref<U>>`;
-- `?:` na `Ref<U>` wybiera uchwyt, nie rozpakowuje go do obiektu.
+- pole `ArenaRef<U>` daje płaski `ArenaRef<U>`, a nie `ArenaRef<ArenaRef<U>>`;
+- `?:` na `ArenaRef<U>` wybiera uchwyt, nie rozpakowuje go do obiektu.
 
 ## Kopiowanie, move, field store i rehome
 
 ### Kopia uchwytu
 
-`Ref<T>` nie kopiuje obiektu. Kopiuje handle:
+`ArenaRef<T>` nie kopiuje obiektu. Kopiuje handle:
 
 ```bork
 class Box { value: i32 }
 
 fun main(): i32 {
     val object = Box(7)
-    val first: Ref<Box> = object
+    val first: ArenaRef<Box> = object
     val second = first
     // kopia strong/weak aktualizuje odpowiedni lease;
     // oba uchwyty wskazują ten sam obiekt.
@@ -568,9 +568,9 @@ fun main(): i32 {
 ### `move`
 
 ```bork
-fun move_ref(): Ref<Box> {
+fun move_ref(): ArenaRef<Box> {
     val object = Box(7)
-    var slot: Ref<Box> = object
+    var slot: ArenaRef<Box> = object
     val moved = move slot
     // slot jest teraz None/moved; licznik nie jest zwiększany drugi raz.
     return moved
@@ -582,7 +582,7 @@ deep-copy payloadu.
 
 ### Zapis do pola
 
-Pola `Ref<T>` są własnością areny obiektu. Przy zapisie runtime:
+Pola `ArenaRef<T>` są własnością areny obiektu. Przy zapisie runtime:
 
 1. tworzy/rehome'uje nowy handle względem areny właściciela pola;
 2. zastępuje stary handle;
@@ -590,7 +590,7 @@ Pola `Ref<T>` są własnością areny obiektu. Przy zapisie runtime:
 4. rejestruje drop pola, aby wykonać go przed recyklingiem payloadu.
 
 ```bork
-class Holder { target: Ref<Box> }
+class Holder { target: ArenaRef<Box> }
 
 fun main() {
     val holder = Holder(None)
@@ -603,7 +603,7 @@ fun main() {
 Nie można przypisywać pola przez sam managed handle:
 
 ```bork
-fun bad(holder: Ref<Holder>, box: Ref<Box>) {
+fun bad(holder: ArenaRef<Holder>, box: ArenaRef<Box>) {
     holder.target = box // błąd: Ref musi być najpierw unwrapped
 }
 ```
@@ -612,7 +612,7 @@ Trzeba ustawić pola na wartości klasy przed zamianą jej w `Ref`, albo użyć
 dozwolonego bound/reference API:
 
 ```bork
-fun build_cache(): Ref<Holder> {
+fun build_cache(): ArenaRef<Holder> {
     val holder = Holder(None)
     val box = Box(7)
     holder.target = box
@@ -649,11 +649,11 @@ jest utrzymywana zanim stara zostanie zwolniona.
 
 ## Tablice referencji
 
-`[Ref<T>; N]` przechowuje N handle’i, nie surową kopię bajtów obiektów:
+`[ArenaRef<T>; N]` przechowuje N handle’i, nie surową kopię bajtów obiektów:
 
 ```bork
 class Node { value: i32 }
-class Index { entries: [Ref<Node>; 2] }
+class Index { entries: [ArenaRef<Node>; 2] }
 
 fun main(): i32 {
     val first = Node(10)
@@ -682,13 +682,13 @@ To jest kompletny wzorzec używany w corpusie Borka:
 class Node {
     id: i32
     value: i32
-    parent: Ref<Node>
-    child: Ref<Node>
+    parent: ArenaRef<Node>
+    child: ArenaRef<Node>
 }
 
 class CacheManager {
-    root: Ref<Node>
-    hot: Ref<Node>
+    root: ArenaRef<Node>
+    hot: ArenaRef<Node>
 }
 
 fun main(): i32 {
@@ -701,7 +701,7 @@ fun main(): i32 {
         root.child = child
         cache.root = root
         cache.hot = child
-        val cache_ref: Ref<CacheManager> = cache
+        val cache_ref: ArenaRef<CacheManager> = cache
 
         if val manager = cache_ref {
             if val root_live = manager.root {
@@ -768,7 +768,7 @@ to cache pamięci, nie wyciek obiektów.
 
 ## Co sprawdzać podczas review
 
-Przy każdej nowej krawędzi `Ref<T>` zadaj te pytania:
+Przy każdej nowej krawędzi `ArenaRef<T>` zadaj te pytania:
 
 1. W jakiej arenie powstaje source?
 2. W jakiej arenie alokowany jest target?
@@ -793,7 +793,7 @@ młodsze dziecko --Weak----> starszy owner
 ### Próba użycia `Ref` jak zwykłego obiektu
 
 ```bork
-fun bad(r: Ref<Box>): i32 {
+fun bad(r: ArenaRef<Box>): i32 {
     return r.value // błąd
 }
 ```
@@ -801,7 +801,7 @@ fun bad(r: Ref<Box>): i32 {
 Poprawnie:
 
 ```bork
-fun good(r: Ref<Box>): i32 {
+fun good(r: ArenaRef<Box>): i32 {
     return r?.value ?: 0
 }
 ```
@@ -809,7 +809,7 @@ fun good(r: Ref<Box>): i32 {
 ### Próba przechowania obiektu z lexical arena po jej końcu
 
 ```bork
-fun bad(): Ref<Box> {
+fun bad(): ArenaRef<Box> {
     {
         val box = Box(7)
         // Planner musi wykryć escape i zrobić target dynamiczny.
@@ -818,13 +818,13 @@ fun bad(): Ref<Box> {
 }
 ```
 
-W aktualnym codegen return `Ref<T>` promuje target do domeny programu. Nie
+W aktualnym codegen return `ArenaRef<T>` promuje target do domeny programu. Nie
 wolno ręcznie omijać planera przez surowy wskaźnik.
 
 ### Strong back-edge
 
 ```bork
-class Node { parent: Ref<Node> child: Ref<Node> }
+class Node { parent: ArenaRef<Node> child: ArenaRef<Node> }
 
 // Zła intuicja: oba pola „na wszelki wypadek” jako strong.
 // W Borku nie wybierasz tego keywordem; kolejność aren wymusza weak back-edge.
@@ -836,19 +836,19 @@ została niepotrzebnie wypromowana przez return, call albo tablicę.
 ### Weak ref używany bez sprawdzenia obecności
 
 ```bork
-fun bad(r: Ref<Box>): i32 {
+fun bad(r: ArenaRef<Box>): i32 {
     // r może być wygasłym weak refem.
-    return r.value // błąd: Ref<T> wymaga if val, when albo ?.
+    return r.value // błąd: ArenaRef<T> wymaga if val, when albo ?.
 }
 ```
 
-`!!` służy do nullable `T?`; nie jest skrótem do rozpakowania `Ref<T>`. Dla
+`!!` służy do nullable `T?`; nie jest skrótem do rozpakowania `ArenaRef<T>`. Dla
 ścieżki, na której target może umrzeć, użyj `if val`, `when` lub `?.`.
 
 ## Ograniczenia obecnej implementacji
 
-- `Ref<T>` działa tylko dla nie-nullowalnych klas.
-- `Ref<Ref<T>>` nie jest wspierane.
+- `ArenaRef<T>` działa tylko dla nie-nullowalnych klas.
+- `ArenaRef<ArenaRef<T>>` nie jest wspierane.
 - Bork świadomie nie ma osobnego typu `Weak<T>` — weak back-edges wybiera
   compiler automatycznie.
 - Nie ma cycle collectora — bezpieczeństwo opiera się na kolejności aren i
@@ -862,7 +862,7 @@ fun bad(r: Ref<Box>): i32 {
 Powiązane opisy:
 
 - [model pamięci i areny](memory-model.md),
-- [składnia języka i `Ref<T>`](language.md),
+- [składnia języka i `ArenaRef<T>`](language.md),
 - [przykład CacheManagera](../programs/build/managed_refs/cache_manager_graph.bork).
 
 ## Łańcuch `if val`
@@ -878,7 +878,7 @@ if val (manager = cache_ref, root = manager.root, child = root.child,) {
 ```
 
 RHS są obliczane od lewej do prawej, dokładnie raz, tylko do pierwszego
-niepowodzenia. Każdy binding wymaga `Ref<T>` i udostępnia `&T` kolejnym RHS
+niepowodzenia. Każdy binding wymaga `ArenaRef<T>` i udostępnia `&T` kolejnym RHS
 oraz body. Lista może być wieloliniowa i kończyć się przecinkiem. Bindingi
 mają jeden scope sukcesu; powtórzona nazwa w nagłówku jest błędem. Shadowing
 nazwy zewnętrznej jest dozwolony, a RHS deklaracji widzi jej poprzednie znaczenie.
@@ -895,7 +895,7 @@ i dotychczasowy przykład zagnieżdżony zwracają 42.
 Pole typu klasy odczytane przez borrow `&Parent` daje kolejny borrow `&Child`,
 nie owned `Child`. Taki widok pozostaje w scope guarda: nie można go wynieść,
 umieścić w owned obiekcie ani przekazać jako własności do funkcji. Można odczytać
-jego pola i zbudować świeżą klasę albo utrwalić relację jako `Ref<T>`.
+jego pola i zbudować świeżą klasę albo utrwalić relację jako `ArenaRef<T>`.
 `move` i `promote` zwykłych klas nie są jeszcze obsługiwane przez codegen;
 kompilator zgłasza diagnostykę. Wyniki String, array i managed `Ref` zachowują
 obecne reguły materializacji.
