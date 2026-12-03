@@ -222,21 +222,42 @@ mod tests {
         let copy = body.find("call void @llvm.memcpy").expect("the bitwise copy");
         let zero = copy + body[copy..].find("call void @llvm.memset").expect("the source is zeroed after the copy");
         assert!(!body[copy + 1..zero].contains("call "), "a call between the copy and the zeroing:\n{}", &body[copy..zero]);
-        // The destination is the arena of the vector itself (`this`'s arena), the one the new buffer is allocated in.
-        assert!(body.contains("%home.arena"), "{body}");
+        // The destination is the arena of the vector itself (`this`'s arena): the allocation that produces the buffer the
+        // bytes are copied into takes it as its arena operand, not just any instruction that mentions the value.
+        // `%buf.new` is derived from the arena allocation of the new storage: walk the definitions it is built from back to
+        // the allocator calls and check the arena operand of every one reached (there must be at least one).
+        let defs: std::collections::HashMap<&str, &str> = body.lines().filter_map(|l| l.trim().split_once(" = ")).filter(|(n, _)| n.starts_with('%')).collect();
+        let (mut todo, mut seen, mut allocs) = (vec!["%buf.new"], std::collections::HashSet::new(), Vec::new());
+        while let Some(n) = todo.pop() {
+            let Some(rhs) = defs.get(n) else { continue };
+            if !seen.insert(n) {
+                continue;
+            }
+            if rhs.contains("@bork_arena_alloc(") {
+                allocs.push(*rhs);
+            } else {
+                todo.extend(rhs.split(|c: char| !(c.is_alphanumeric() || matches!(c, '%' | '.' | '_'))).filter(|t| t.starts_with('%') && defs.contains_key(t)));
+            }
+        }
+        assert!(!allocs.is_empty(), "`%buf.new` is not derived from an arena allocation:\n{body}");
+        assert!(allocs.iter().all(|a| a.contains("@bork_arena_alloc(ptr %home.arena,")), "the new buffer storage is not allocated in the home arena: {allocs:?}");
     }
 
     /// `SegGrow` adds a segment and copies no slot, so no handle is relocated.
     #[test]
     fn seg_grow_copies_no_slots() {
         let ir = ir_of("class C { id: i32 }\nfun main() { var v = SegVec::<Ref<C>>()\n v.push(C(1))\n v.push(C(2)) }\n");
+        let mut inspected = 0;
         for name in ir.match_indices("define internal").map(|(i, _)| i) {
             let body = &ir[name..];
             let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
             if body.lines().next().is_some_and(|l| l.contains("SegVec") && l.contains("grow")) {
+                inspected += 1;
                 assert!(!body.contains("@llvm.memcpy"), "{body}");
             }
         }
+        // A renamed growth function must fail here, not leave the loop with nothing to check.
+        assert!(inspected > 0, "no SegVec growth function in the IR:\n{ir}");
         assert!(!ir.contains("@llvm.memmove"), "{ir}");
     }
 
@@ -250,7 +271,20 @@ mod tests {
         let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains("bork.closure.copy."))).expect("copy glue");
         let glue = &ir[start..];
         let glue = &glue[..glue.find("\n}\n").expect("end of glue")];
-        assert!(glue.contains("@bork_ref_clone_same_owner_out") && glue.contains("@bork_ref_store_take_ptr") && glue.contains("@bork_arena_register_ref_drop"), "{glue}");
+        let call = |name: &str| glue.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("missing `{name}`: {glue}")).trim().to_string();
+        let args = |l: &str| -> Vec<String> { l.split_once('(').and_then(|(_, r)| r.rsplit_once(')')).map_or(String::new(), |(a, _)| a.to_string()).split(',').map(|a| a.trim().trim_start_matches("ptr ").to_string()).collect() };
+        let (clone_call, store_call, register_call) = (call("@bork_ref_clone_same_owner_out"), call("@bork_ref_store_take_ptr"), call("@bork_arena_register_ref_drop"));
+        let (clone_args, store_args, register_args) = (args(&clone_call), args(&store_call), args(&register_call));
+        let at = |name: &str| glue.find(name).unwrap_or_else(|| panic!("missing `{name}`: {glue}"));
+        // Clone, then store the clone into the slot, then register that same slot: in this order.
+        assert!(at("@bork_ref_clone_same_owner_out") < at("@bork_ref_store_take_ptr") && at("@bork_ref_store_take_ptr") < at("@bork_arena_register_ref_drop"), "{glue}");
+        // The store writes the slot the registration names, in the same arena (`store(slot, arena, in)`, `register(arena, slot)`).
+        assert_eq!((store_args[0].as_str(), store_args[1].as_str()), (register_args[1].as_str(), register_args[0].as_str()), "store {store_call} / register {register_call}");
+        // The clone is what the store takes: the value written into the store's input buffer was loaded from the clone's output.
+        let stored = glue.lines().map(str::trim).find(|l| l.starts_with("store ") && l.ends_with(&format!(", ptr {}, align 8", store_args[2]))).unwrap_or_else(|| panic!("nothing is written to the store input {}: {glue}", store_args[2]));
+        let value = stored.split(", ptr ").next().and_then(|h| h.rsplit(' ').next()).unwrap_or("").to_string();
+        let value_def = glue.lines().map(str::trim).find(|l| l.starts_with(&format!("{value} = "))).unwrap_or("");
+        assert!(value_def.contains(&format!("ptr {}", clone_args[0])), "the store input {} does not come from the clone output {}: {glue}", store_args[2], clone_args[0]);
     }
 
     #[test]

@@ -133,6 +133,9 @@ struct S {
     /// Scoped targets a closure value captured (a missing entry captures none).
     caps: BTreeMap<Local, Tg>,
     buf_id: BTreeMap<Local, BufKey>,
+    /// Storage a local may name when its identity differs between paths (a join drops `buf_id` then): a relocation of
+    /// any of these keys still reaches the local.
+    may_buf: BTreeSet<(Local, BufKey)>,
     /// Storage consumed by a relocation.
     dead: BTreeSet<BufKey>,
     /// Locals whose buffer may be consumed: survives a join that loses the identity, and a copy.
@@ -221,10 +224,19 @@ fn join(a: &S, b: &S) -> S {
     }
     let mut registered = a.registered.clone();
     registered.extend(b.registered.iter().map(|(l, r)| (*l, *r)));
+    let mut may_buf: BTreeSet<(Local, BufKey)> = a.may_buf.union(&b.may_buf).copied().collect();
+    for (side, other) in [(a, b), (b, a)] {
+        for (l, k) in &side.buf_id {
+            if other.buf_id.get(l) != Some(k) {
+                may_buf.insert((*l, *k));
+            }
+        }
+    }
     // A buffer relocated on either path stays relocated, even when its identity is lost at the join.
     let mut deadl: BTreeSet<Local> = a.deadl.union(&b.deadl).copied().collect();
     for side in [a, b] {
         deadl.extend(side.buf_id.iter().filter(|(_, k)| side.dead.contains(k)).map(|(l, _)| *l));
+        deadl.extend(side.may_buf.iter().filter(|(_, k)| Ctx::key_dead(side, k)).map(|(l, _)| *l));
     }
     S {
         f,
@@ -232,6 +244,7 @@ fn join(a: &S, b: &S) -> S {
         carrier: union_known(&a.carrier, &b.carrier),
         caps: union_all(&a.caps, &b.caps),
         buf_id: agree(&a.buf_id, &b.buf_id),
+        may_buf,
         dead: a.dead.union(&b.dead).copied().collect(),
         deadl,
         live,
@@ -257,6 +270,14 @@ struct Ctx<'a> {
     pushed: BTreeSet<RegionId>,
     /// `DynamicScoped` arenas by their local, with the lexical region of their parent (`None`: not lexical).
     scoped: BTreeMap<Local, Option<RegionId>>,
+    /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
+    /// long block could overflow).
+    site_base: Vec<u32>,
+}
+
+/// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
+pub(super) fn site_bases(body: &Body) -> Vec<u32> {
+    body.blocks.iter().scan(0u32, |n, b| Some(std::mem::replace(n, *n + b.stmts.len() as u32))).collect()
 }
 
 pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
@@ -266,7 +287,8 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
             pushed.insert(r);
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new() };
+    let site_base = site_bases(body);
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -655,7 +677,7 @@ impl Ctx<'_> {
     fn block(&self, bi: usize, st: &mut S, rep: &mut Report) {
         let block = &self.body.blocks[bi];
         for (si, s) in block.stmts.iter().enumerate() {
-            self.stmt(st, s, ((bi as u32) << 12) | si as u32, si, rep);
+            self.stmt(st, s, self.site_base[bi] + si as u32, si, rep);
         }
         let Some(t) = &block.term else { return };
         let mut defs = Vec::new();
@@ -709,6 +731,10 @@ impl Ctx<'_> {
             if self.is_ref_local(*d) {
                 st.refs.insert(*d, unknown());
                 st.carrier.insert(*d, c);
+            } else if self.body.local(*d).is_some_and(|l| self.tcx.is_callable(l.ty)) {
+                // No interprocedural proof that a returned closure holds no scoped `Ref` (an object argument may hold one in a
+                // field), so it is treated as possibly capturing any scoped arena of this body.
+                st.caps.insert(*d, unknown());
             } else if let (1, Some(only), true) = (c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
@@ -734,18 +760,21 @@ impl Ctx<'_> {
         }
     }
 
-    /// A `Ref` whose target may be a `DynamicScoped` arena may not leave the body by a call, a return or a capture: the
-    /// callee or the caller could store it under an owner outside `Scope(parent)`. The planner keeps such groups out of
-    /// those flows (P3); this checks it. An unknown target counts as possibly scoped.
+    /// A `Ref` whose target may be a `DynamicScoped` arena may not leave the body by a call or a return, and neither may a
+    /// closure value that captured one: the callee or the caller could store it under an owner outside `Scope(parent)`.
+    /// Capturing it inside the body is allowed (see the Conf rule for owned captures). The planner keeps such groups out
+    /// of those flows (P3); this checks it. An unknown target, and a projected `Ref` place, count as possibly scoped.
     fn leaves_body(&self, st: &S, op: &Operand, how: &str, rep: &mut Report, si: Option<usize>) {
         let Some(p) = op.place() else { return };
         // A projected callable (`holder.callback`, or a place whose type is unknown) leaves with every capture its holder
         // carries. Other projected places are not tracked here.
-        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t)) {
+        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t) || self.tcx.is_managed_ref(t)) {
             return;
         }
         // A `Ref` by its targets; a closure value by the scoped targets it captured.
-        let tg = if p.is_bare() && self.is_ref_local(p.local) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
+        // A projected `Ref` (`obj.ref_field`) has unknown targets, as `place_targets` says.
+        let projected_ref = !p.is_bare() && self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t));
+        let tg = if projected_ref || (p.is_bare() && self.is_ref_local(p.local)) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
         if let Some(t) = self.expand(&tg).first() {
             rep(si, format!("Conf: a Ref that may point into scoped arena {t:?} is {how}"));
         }
@@ -758,6 +787,7 @@ impl Ctx<'_> {
         st.carrier.remove(&l);
         st.caps.remove(&l);
         st.buf_id.remove(&l);
+        st.may_buf.retain(|(x, _)| *x != l);
         st.flag.remove(&l);
         st.deadl.remove(&l);
         // Marks on `l.f` stay: another local may name the same object, so the old storage can still be reachable.
@@ -767,7 +797,7 @@ impl Ctx<'_> {
     /// Whether the buffer a place names may have been consumed by a relocation.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
         if p.is_bare() {
-            st.deadl.contains(&p.local) || st.buf_id.get(&p.local).is_some_and(|k| Self::key_dead(st, k))
+            st.deadl.contains(&p.local) || st.buf_id.get(&p.local).is_some_and(|k| Self::key_dead(st, k)) || st.may_buf.iter().any(|(l, k)| *l == p.local && Self::key_dead(st, k))
         } else {
             Self::field_key(p).is_some_and(|k| Self::key_dead(st, &k))
         }
@@ -1062,6 +1092,7 @@ impl Ctx<'_> {
                     for v in st.buf_id.values_mut().filter(|v| **v == k) {
                         *v = b;
                     }
+                    st.may_buf = st.may_buf.iter().map(|(l, x)| (*l, if *x == k { b } else { *x })).collect();
                 }
                 st.buf_id.insert(g.local, b);
                 if g.fresh {
@@ -1084,7 +1115,8 @@ impl Ctx<'_> {
                     (BufKey::Field(_, i), BufKey::Field(_, j)) => i == j,
                     _ => *x == k,
                 };
-                let aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a).collect();
+                let mut aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a).collect();
+                aliases.extend(st.may_buf.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a));
                 st.deadl.extend(aliases);
             }
             if p.is_bare() {
@@ -1354,5 +1386,34 @@ mod tests {
         let mut a = s();
         a.published.insert(BufKey::Site(1));
         assert!(join(&a, &s()).published.contains(&BufKey::Site(1)));
+    }
+
+    #[test]
+    fn place_ty_resolves_the_payload_field_of_the_variant_a_place_names() {
+        // `Held(node: Ref<Node>, tag: i32)` is variant 1, `Other(flag: bool, n: Ref<Node>)` variant 2: the same field index
+        // is a different type in each, so the variant must pick the table (the flat list cannot).
+        let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: Ref<Node>, tag: i32),\n    Other(flag: bool, n: Ref<Node>),\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Slot.Held(a, 4)\n    val t = Slot.Other(true, a)\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let slot = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.kind {
+            StmtKind::Ref(RefOp::Store { slot, .. }) if slot.proj.iter().any(|p| matches!(p, Proj::Variant(_))) => Some(slot.clone()),
+            _ => None,
+        });
+        let slot = slot.expect("a Ref payload store into a variant");
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body) };
+        let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
+        let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
+        assert!(held_node.is_some_and(|t| checked.tcx.is_managed_ref(t)), "Held.node is a Ref: {held_node:?}");
+        assert!(held_tag.is_some_and(|t| !checked.tcx.is_managed_ref(t)), "Held.tag is an i32: {held_tag:?}");
+        // Field 0 is a Ref in `Held` and a bool in `Other`: the variant disambiguates.
+        assert!(other_flag.is_some_and(|t| !checked.tcx.is_managed_ref(t)), "Other.flag is a bool: {other_flag:?}");
+        assert!(other_n.is_some_and(|t| checked.tcx.is_managed_ref(t)), "Other.n is a Ref: {other_n:?}");
+        // A variant projection with no field names the payload as a whole: not a typed place.
+        assert_eq!(cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(1)] }), None);
     }
 }

@@ -104,14 +104,26 @@ impl Verifier<'_> {
             }
         }
         // Structure first: the path walk below assumes every id resolves.
+        let nregions = body.regions.len();
+        for (i, l) in body.locals.iter().enumerate() {
+            if l.region.0 as usize >= nregions {
+                self.err(None, None, format!("local _{i} is declared in missing region r{}", l.region.0));
+            }
+        }
         for (bi, block) in body.blocks.iter().enumerate() {
             let b = BlockId(bi as u32);
             for (si, s) in block.stmts.iter().enumerate() {
+                if s.region.0 as usize >= nregions {
+                    self.err(Some(b), Some(si), format!("statement is in missing region r{}", s.region.0));
+                }
                 self.check_uses(b, Some(si), |f| s.kind.walk(f));
             }
             match &block.term {
                 None => self.err(Some(b), None, "block has no terminator"),
                 Some(t) => {
+                    if t.region.0 as usize >= nregions {
+                        self.err(Some(b), None, format!("terminator is in missing region r{}", t.region.0));
+                    }
                     self.check_uses(b, None, |f| t.kind.walk(f));
                     for target in t.kind.successors() {
                         if target.0 as usize >= body.blocks.len() {

@@ -1132,3 +1132,94 @@ fn a_closure_read_back_out_of_a_holder_still_carries_its_captures() {
     let projected = Place { local: Local(5), proj: vec![Proj::Field(0)] };
     has(&lmsgs(&held_closure(call_of(Operand::Copy(projected)), false)), "passed to a call");
 }
+
+// --- #414 final cleanup ---
+
+#[test]
+fn allocation_sites_stay_unique_in_a_block_longer_than_4096_statements() {
+    // `(block << 12) | index` named statement 4096 of block 0 and statement 0 of block 1 the same site.
+    let filler = vec![(R0, StmtKind::StorageLive(Local(1))); 4097];
+    let b = lbody(&env(), vec![filler, vec![(R0, StmtKind::StorageLive(Local(1)))]], vec![TermKind::Goto(BlockId(1)), TermKind::Return]);
+    let base = super::lease::site_bases(&b);
+    assert!(b.blocks[0].stmts.len() > 4096, "the first block is long enough to overflow the old packing");
+    let all: Vec<u32> = b.blocks.iter().enumerate().flat_map(|(bi, blk)| (0..blk.stmts.len()).map(move |si| (bi, si))).map(|(bi, si)| base[bi] + si as u32).collect();
+    let unique: std::collections::BTreeSet<u32> = all.iter().copied().collect();
+    assert_eq!(unique.len(), all.len(), "two statements share a site id");
+    // The old key did collide here: statement 4096 of block 0 and statement 0 of block 1.
+    assert_eq!((0u32 << 12) | 4096, (1u32 << 12) | 0);
+}
+
+#[test]
+fn a_region_that_does_not_exist_is_a_verify_error_not_a_panic() {
+    let valid = || one(vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionExit(R0))]);
+    assert_clean(&valid());
+    // Out-of-range metadata on a statement, a terminator and a local declaration: reported before the lease analysis
+    // indexes `body.regions` with it.
+    let mut stmt = valid();
+    stmt.blocks[0].stmts[0].region = RegionId(99);
+    has(&lmsgs(&stmt), "missing region r99");
+    let mut term = valid();
+    term.blocks[0].term.as_mut().unwrap().region = RegionId(99);
+    has(&lmsgs(&term), "missing region r99");
+    let mut local = valid();
+    local.locals[1].region = RegionId(99);
+    has(&lmsgs(&local), "missing region r99");
+    // The case from the review: an `Observe` with valid operands but an out-of-range statement region.
+    let mut observe = observed(vec![register(ArenaRef::Current)], false);
+    let at = observe.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap();
+    observe.blocks[0].stmts[at].region = RegionId(99);
+    has(&lmsgs(&observe), "missing region r99");
+}
+
+/// `_6: closure` is the result of a call, then passed to a second call; `scoped` makes the body own a scoped arena.
+fn closure_result(scoped: bool) -> (Env, Body) {
+    let mut e = env();
+    let ty = e.tcx.closure(vec![], e.int, crate::ty::ClosureKind::Fn, false, vec![]);
+    let mut head = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))];
+    if scoped {
+        head.push((R1, create_scoped(ArenaRef::Current)));
+    }
+    let call = |callee: &str, args: Vec<Operand>, dest: u32, next: u32| TermKind::Call { callee: callee.into(), args, hidden: vec![], dest: p(dest), target: Some(BlockId(next)), ret_borrows: vec![], vec_method: None };
+    let mut b = lbody(
+        &e,
+        vec![head, vec![], vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]],
+        vec![call("make", vec![], 6, 1), call("use_it", vec![Operand::Copy(p(6))], 7, 2), TermKind::Return],
+    );
+    b.locals[6].ty = ty;
+    (e, b)
+}
+
+#[test]
+fn a_closure_returned_by_a_call_is_possibly_capturing_a_scoped_arena() {
+    // No interprocedural proof that the callee captured nothing from this body's scoped arena: passing the result on is
+    // rejected while the body owns one, and an ordinary body is not affected.
+    let (e, b) = closure_result(true);
+    has(&messages(&e, &b), "passed to a call");
+    let (e, b) = closure_result(false);
+    assert_eq!(messages(&e, &b), Vec::<String>::new());
+}
+
+#[test]
+fn an_age_proof_does_not_survive_the_arena_instance_it_was_made_for() {
+    // #414 review: scoped target T made under r1, then a free owner F; r1 ends and is entered again and T is made anew.
+    // The new T is younger than F, so F's counted lease into it is not the "older target" case and must be checked
+    // against `Scope(r1)` (F is outside it). `multi` marks the re-created arena, which withdraws the age proof.
+    let target = |_| (R1, create_scoped(ArenaRef::Current));
+    let free = (R0, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaRef::Root, scoped: false });
+    let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Fresh(8), target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) }));
+    let drop = (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))));
+    let steps = |again: bool| {
+        let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), target(0), free.clone()];
+        if again {
+            v.extend([(R1, exit_r1()), (R0, StmtKind::RegionEnter(R1)), target(1)]);
+        }
+        v.extend([lease.clone(), drop.clone(), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+        one(v)
+    };
+    // Control: with the one target that really is older than nothing, F (made after T) still holds a lease into T from
+    // outside `Scope(r1)`, so the plain order is already judged by the weak-lease rule (T older than F is exempt).
+    let once = lmsgs(&steps(false));
+    assert!(!once.iter().any(|m| m.contains("Conf: Create")), "an older target is the exempt case: {once:?}");
+    // After the target is made again the exemption is withdrawn.
+    has(&lmsgs(&steps(true)), "Conf: Create");
+}

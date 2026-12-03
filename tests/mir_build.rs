@@ -493,20 +493,22 @@ fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>)>
     let mut found = Vec::new();
     for f in files {
         let mut result = bork::frontend::check(&std::fs::read_to_string(&f).unwrap());
-        if !result.is_ok() {
-            continue;
-        }
+        // `programs/build` holds programs that build: a fixture that no longer checks or monomorphizes is a failure here,
+        // not a program to skip. Only the documented "not lowered / unsupported yet" build outcomes are skipped.
+        assert!(result.is_ok(), "{}: {:?}", f.display(), result.diagnostics);
         let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
-        let Ok(mono) = monomorphize(&hir, &mut result.tcx, &report) else { continue };
-        let Ok(bodies) = build_program(&mono, &result.tcx) else { continue };
+        let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap_or_else(|e| panic!("{}: {e:?}", f.display()));
+        let bodies = match build_program(&mono, &result.tcx) {
+            Ok(b) => b,
+            Err(BuildError::Unlowered { .. } | BuildError::Unsupported(_)) => continue,
+            Err(BuildError::Internal(m)) => panic!("{}: internal: {m}", f.display()),
+        };
         let tcx = std::rc::Rc::new(result.tcx);
+        // Every fixture is scanned: a later one may hold the scoped shape an earlier one lacks.
         for b in bodies {
             if b.blocks.iter().flat_map(|x| &x.stmts).any(|s| matches!(s.kind, bork::mir::body::StmtKind::ArenaCreateDynamic { scoped: true, .. })) {
                 found.push((b, tcx.clone()));
             }
-        }
-        if !found.is_empty() {
-            break;
         }
     }
     found
@@ -828,10 +830,13 @@ fn none_into_a_ref_field_initialises_an_empty_slot_but_never_overwrites_a_lease(
         }
         verify(&main, &tcx).into_iter().map(|e| e.message).collect::<Vec<_>>()
     };
-    // A `None` written into the slot just before the constructor's `ref_store_fresh _7.0 none` initialises an empty slot.
-    assert!(!replace(0).iter().any(|m| m.contains("written without `Store`")), "{:?}", replace(0));
+    // A `None` written into the slot just before the constructor's `ref_store_fresh _7.0 none` initialises an empty slot:
+    // the complete verifier accepts it (any other error would stop the lease analysis and hide the rule under test).
+    let init = replace(0);
+    assert!(init.is_empty(), "{init:?}");
     // The later `h.r = move a` replaces a lease that exists: a bare `None` would leak it.
-    assert!(replace(1).iter().any(|m| m.contains("written without `Store`")), "{:?}", replace(1));
+    let leak = replace(1);
+    assert!(leak.iter().any(|m| m.contains("written without `Store`")), "{leak:?}");
 }
 
 
@@ -1092,4 +1097,66 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Sl
     // Excluded by the structural verifier (`verify.rs`) even before the lease analysis: the existing invariant is that a
     // `Ref` payload slot is written by `Store` only. The lease check (`place_ty` now types variant payloads) agrees.
     assert!(m.iter().any(|m| m.contains("without `Store`")), "{m:?}");
+}
+
+// --- #414 final cleanup ---
+
+#[test]
+fn bufalloc_takes_its_owner_from_a_separately_bound_arenaof() {
+    // OCR claimed `buf_owner` reads the arena operand as a buffer and is always `None`. `ArenaOf` records the owner of the
+    // local it defines, so `val a = arenaOf(this); bufAlloc(a, ..)` is proven exactly like the inline form.
+    let split = publish_msgs("        val a = arenaOf(this)\n        val x = bufAlloc::<i32>(a, 2)\n        this.a = move x", |_| {});
+    assert!(split.is_empty(), "{split:?}");
+}
+
+#[test]
+fn a_copy_published_on_one_path_only_is_relocated_after_the_join() {
+    // `y` is a copy of the allocation; only one path publishes it as `this.a`. After the join `y` has no single identity,
+    // but it may name the field's storage, so growing that field must still consume it.
+    let body = "        val x = bufAlloc::<i32>(arenaOf(this), 2)\n        val y = x\n        if (c > 0) {\n            this.a = move x\n        }\n        val o = this.a\n        this.a = bufGrow(&o, c)\n        return slotLoad(&y, 0)";
+    let m = publish_msgs(body, |_| {});
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+}
+
+/// Every (body, tcx, call block, local, field) of the corpus where the body has a scoped arena and a call, and the local is of
+/// a class with a `Ref` field.
+fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>, usize, bork::mir::body::Local, u32)> {
+    use bork::mir::body::TermKind;
+    let mut out = Vec::new();
+    for (body, tcx) in scoped_bodies() {
+        for (bi, blk) in body.blocks.iter().enumerate() {
+            if !matches!(blk.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { .. })) {
+                continue;
+            }
+            for (i, l) in body.locals.iter().enumerate() {
+                let Some(fields) = tcx.record_name(tcx.deref_ty(l.ty)).and_then(|n| body.classes.get(n)) else { continue };
+                if let Some(f) = fields.iter().position(|t| tcx.is_managed_ref(*t)) {
+                    out.push((body.clone(), tcx.clone(), bi, bork::mir::body::Local(i as u32), f as u32));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
+    use bork::mir::body::{Operand, Place, Proj, TermKind};
+    let (mut rejected, mut blocked_by_structure) = (0, 0);
+    let candidates = scoped_calls_with_ref_fields();
+    assert!(!candidates.is_empty(), "no corpus body with a scoped arena, a call and a local of a class with a `Ref` field");
+    for (mut b, tcx, bi, obj, field) in candidates {
+        if let Some(TermKind::Call { args, .. }) = b.blocks[bi].term.as_mut().map(|t| &mut t.kind) {
+            args.push(Operand::Copy(Place { local: obj, proj: vec![Proj::Field(field)] }));
+        }
+        let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
+        if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
+            rejected += 1;
+        } else {
+            // The extra operand is read where the object may not be assigned yet: the structural pass stops first.
+            assert!(m.iter().any(|m| m.contains("before it was assigned") || m.contains("moved")), "neither the lease rule nor a structural error: {m:?}");
+            blocked_by_structure += 1;
+        }
+    }
+    assert!(rejected > 0, "the lease rule never fired ({blocked_by_structure} candidates stopped by the structural pass)");
 }
