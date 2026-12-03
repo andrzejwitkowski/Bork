@@ -446,9 +446,10 @@ impl Pass<'_> {
         for p in proj {
             if matches!(p, Proj::Field(_)) {
                 let next: Origins = self.st.nested.iter().filter(|(o, _)| cur.contains(o)).map(|(_, i)| *i).collect();
-                if next.is_empty() {
-                    complete = false;
-                } else {
+                // Completeness is per owner: one owner with a known nested object must not hide another with none.
+                let all_known = !cur.is_empty() && cur.iter().all(|o| self.st.nested.iter().any(|(n, _)| n == o));
+                complete &= all_known;
+                if !next.is_empty() {
                     cur = next;
                 }
             }
@@ -459,6 +460,11 @@ impl Pass<'_> {
     /// What a place read may reach, and whether that is complete.
     fn resolve_place(&self, p: &Place) -> (Origins, bool) {
         self.walk(self.local_origins(p.local), &p.proj)
+    }
+
+    /// Every possible owner has a known, non-empty target set stored in field `i`.
+    fn field_known(&self, owners: &Origins, i: u32) -> bool {
+        !owners.is_empty() && owners.iter().all(|o| self.st.field.get(&(*o, i)).is_some_and(|t| !t.is_empty()))
     }
 
     /// A `Ref` read out of a field holds what was stored into that field, along the whole path (`h.inner.r`); any other
@@ -543,7 +549,12 @@ fn adaptive_targets(tcx: &TyCtx, ty: TyId, out: &mut Vec<Option<String>>) {
 
 /// Whether a value of `ty` can carry a reference or an object, i.e. whether its provenance matters.
 fn carries(tcx: &TyCtx, ty: TyId) -> bool {
-    tcx.is_managed_ref(ty) || tcx.holds_object(ty) || tcx.is_callable(ty) || tcx.array_elem(ty).is_some() || tcx.vec_elem(ty).is_some()
+    tcx.is_managed_ref(ty)
+        || tcx.holds_object(ty)
+        || tcx.is_callable(ty)
+        || tcx.array_elem(ty).is_some()
+        || tcx.vec_elem(ty).is_some()
+        || tcx.data(ty).children().into_iter().any(|c| carries(tcx, c))
 }
 
 /// Provenance is complete (RFC 0008 P1', "unknown never safe"). On the settled state, a local is *unresolved* when
@@ -557,6 +568,12 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     let before = st.program.len();
     let mut dummy = HashMap::new();
     let mut hits = Origins::new();
+    // Memory locations (owner allocation, field index) that may hold a value of unresolved provenance: a store of an
+    // unresolved value taints the field for every alias of the owner. `bad_all`: the owner was unknown, so any owner.
+    let mut bad: HashSet<(NodeId, u32)> = HashSet::new();
+    let mut bad_all: HashSet<u32> = HashSet::new();
+    loop {
+    let bad_before = bad.len() + bad_all.len();
     for (id, body) in bodies.iter().enumerate() {
         let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
         let mut seeds: HashSet<Local> = HashSet::new();
@@ -569,14 +586,18 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                     seeds.insert(Local(i as u32));
                 }
             }
-            let mut scan = |uses: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
+            let collect = |walk: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
                 let (mut srcs, mut defs) = (Vec::new(), Vec::new());
-                uses(&mut |u| match u {
+                walk(&mut |u| match u {
                     Use::Op(op) => srcs.extend(op.place().map(|p| p.local)),
                     Use::Read(p) | Use::Consume(p) => srcs.push(p.local),
                     Use::Def(p) => defs.push(p.local),
                     _ => {}
                 });
+                (srcs, defs)
+            };
+            let scan = |flows: &mut Vec<(Local, Local)>, defined: &mut HashSet<Local>, walk: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
+                let (srcs, defs) = collect(walk);
                 for d in &defs {
                     defined.insert(*d);
                     for s in &srcs {
@@ -587,13 +608,32 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             };
             for block in &body.blocks {
                 for s in &block.stmts {
-                    let defs = scan(&mut |f| s.kind.walk(f));
+                    let defs = scan(&mut flows, &mut defined, &mut |f| s.kind.walk(f));
+                    // Operations that define through `Use::Local` or write memory are modelled one by one (`Use::Local` is
+                    // not a definition in general).
+                    match &s.kind {
+                        // The observed object is what the observed reference points to.
+                        StmtKind::Observe { object, value, .. } => flows.extend(value.place().map(|p| (p.local, *object))),
+                        // A buffer slot holds what was stored in it; reads out of buffers are not tracked per slot.
+                        StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => {
+                            if let (Some(buf), Some(v)) = (args.first().and_then(Operand::place), args.get(2).and_then(Operand::place)) {
+                                flows.push((v.local, buf.local));
+                            }
+                        }
+                        StmtKind::Intrinsic { op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, dst: Some(d), .. } => {
+                            seeds.insert(d.local);
+                        }
+                        _ => {}
+                    }
                     // A place read the analysis cannot follow leaves its destination unresolved.
                     let read = match &s.kind {
                         StmtKind::Assign(_, Rvalue::Use(op)) => op.place().filter(|p| !pass.resolve_place(p).1),
                         // The last field is looked up in `field` (what was stored), only the prefix is walked.
                         StmtKind::Ref(RefOp::Clone { src, .. }) => src.place().filter(|p| match p.proj.last() {
-                            Some(Proj::Field(_)) => !pass.walk(pass.local_origins(p.local), &p.proj[..p.proj.len() - 1]).1 || pass.clone_origins(src).is_empty(),
+                            Some(Proj::Field(i)) => {
+                                let (owners, complete) = pass.walk(pass.local_origins(p.local), &p.proj[..p.proj.len() - 1]);
+                                !complete || !pass.field_known(&owners, *i) || bad_all.contains(i) || owners.iter().any(|o| bad.contains(&(*o, *i)))
+                            }
                             _ => !pass.resolve_place(p).1,
                         }),
                         _ => None,
@@ -603,7 +643,16 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                     }
                 }
                 if let Some(t) = &block.term {
-                    let defs = scan(&mut |f| t.kind.walk(f));
+                    if let TermKind::Match { scrutinee, arms } = &t.kind {
+                        // A pattern binding takes what the scrutinee holds.
+                        for arm in arms {
+                            for (bound, place) in &arm.bindings {
+                                flows.push((place.local, *bound));
+                                flows.push((scrutinee.local, *bound));
+                            }
+                        }
+                    }
+                    let defs = scan(&mut flows, &mut defined, &mut |f| t.kind.walk(f));
                     if matches!(t.kind, TermKind::Call { .. } | TermKind::CallClosure { .. }) {
                         seeds.extend(defs);
                     }
@@ -634,6 +683,25 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             }
             unresolved.extend(grown);
         }
+        // A store of an unresolved value taints the field it writes.
+        {
+            let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
+            for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+                let StmtKind::Ref(RefOp::Store { slot, value, .. }) = &s.kind else { continue };
+                let Some(v) = value.place() else { continue };
+                let Some(k) = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_))) else { continue };
+                let Proj::Field(i) = slot.proj[k] else { continue };
+                if !(unresolved.contains(&v.local) && carrying(v.local)) {
+                    continue;
+                }
+                let (owners, complete) = pass.walk(pass.local_origins(slot.local), &slot.proj[..k]);
+                if complete && !owners.is_empty() && !unresolved.contains(&slot.local) {
+                    bad.extend(owners.into_iter().map(|o| (o, i)));
+                } else {
+                    bad_all.insert(i);
+                }
+            }
+        }
         for l in unresolved {
             let mut targets = Vec::new();
             adaptive_targets(tcx, body.locals[l.0 as usize].ty, &mut targets);
@@ -641,6 +709,10 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                 hits.extend(st.class_of.iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n));
             }
         }
+    }
+    if bad.len() + bad_all.len() == bad_before {
+        break;
+    }
     }
     st.mark_program(&hits);
     st.program.len() != before

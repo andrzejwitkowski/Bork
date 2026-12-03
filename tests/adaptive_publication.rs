@@ -287,3 +287,100 @@ fn p3_a_to_b_to_c_cascade_when_only_a_is_published() {
     assert_eq!(by_class("C"), LifetimeDomain::Program, "{published:?}");
     assert!(is_scoped(by_class("D")), "{published:?}");
 }
+
+#[test]
+fn p1_one_owner_known_and_one_unresolved_field_is_unresolved() {
+    // `h` is one of two holders: `h1.r` was stored with `a`, `h2.r` came from a call. A read through the joined
+    // local must not be taken as complete just because `h1` is known.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val h1 = H(a)\n val h2 = H(other())\n var h = move h1\n if (n.id > 0) {{ h = move h2 }}\n val r: Ref<Node> = h.r }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_store_through_one_alias_read_through_another() {
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val b: ArenaRef<Node> = m\n val h = H(a)\n val alias = h\n val back: ArenaRef<Node> = alias.r\n val r: Ref<Node> = back }}"
+    ));
+    // Exactly the stored `Node` is published; the unrelated one keeps its scope.
+    let nodes: Vec<_> = plan
+        .iter()
+        .filter(|(c, ..)| c == "Node")
+        .map(|(.., d)| is_scoped(*d))
+        .collect();
+    assert_eq!(nodes, [false, true], "{plan:?}");
+}
+
+#[test]
+fn p1_observation_then_adaptive_publication_follows_the_observed_ref() {
+    let decl = format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<H> {{ return H(Node(9)) }}\n"
+    );
+    // `x` is a call result: observing it and publishing what the observed object holds must publish every Node.
+    let unresolved = plan_of(&format!(
+        "{decl}fun main() {{ val n = Node(1)\n val x = other()\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    assert!(
+        unresolved
+            .iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{unresolved:?}"
+    );
+    // Known source: exactly the stored target is published.
+    let known = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val h = H(n)\n val x: ArenaRef<H> = h\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    let nodes: Vec<_> = known
+        .iter()
+        .filter(|(c, ..)| c == "Node")
+        .map(|(.., d)| is_scoped(*d))
+        .collect();
+    assert_eq!(nodes, [false, true], "{known:?}");
+}
+
+#[test]
+fn p1_observation_of_a_joined_ref_keeps_the_unresolved_alternative() {
+    // `x` is `h` on one path and a call result on the other, so it has a known origin AND an unresolved one.
+    // The observed object `o` must inherit both: with only the known `H`, `m` would stay scoped.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<H> {{ return H(Node(9)) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val h = H(n)\n var x: ArenaRef<H> = h\n if (n.id > 0) {{ x = other() }}\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_field_stored_through_an_alias_is_unresolved_for_the_other_owner() {
+    // Two owners reach `r`: `h1` (known) and `h2` (its field was overwritten through the alias `al` with a call result).
+    // The read is through the joined local, whose origins are both holders: the union of targets is not complete.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val h1 = H(a)\n val h2 = H(a)\n val al = h2\n al.r = other()\n var h = move h1\n if (n.id > 0) {{ h = move h2 }}\n val r: Ref<Node> = h.r }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_nested_path_with_one_known_and_one_unresolved_outer_owner() {
+    // `o` is `o1` (nested `Inner` known) or a call result (no nested object known): the walk through `o.inner` must
+    // stay incomplete, so the unrelated `m` is published too.
+    let plan = plan_of(&format!(
+        "{NODE}class Inner {{ r: ArenaRef<Node> }}\nclass Outer {{ inner: Inner }}\nfun other(): Outer {{ return Outer(Inner(Node(9))) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val o1 = Outer(Inner(a))\n var o = move o1\n if (n.id > 0) {{ o = other() }}\n val back: ArenaRef<Node> = o.inner.r\n val r: Ref<Node> = back }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
