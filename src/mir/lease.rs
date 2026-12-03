@@ -926,7 +926,6 @@ impl Ctx<'_> {
         let mut pend: Vec<(Local, Own)> = Vec::new();
         let mut fresh_obj: Option<Local> = None;
         let mut wrote: Vec<(Local, u32)> = Vec::new();
-        let mut init_field: Option<(Local, u32)> = None;
         let mut after: Option<(Local, Obs)> = None;
         let mut flag: Option<(Local, Local)> = None;
         let mut registered: Option<(Local, RegionId)> = None;
@@ -954,7 +953,7 @@ impl Ctx<'_> {
                 // Initialising an empty slot is not an overwrite: a constant into a field of an object allocated here that
                 // nothing has written yet. Anything else drops a lease unreleased.
                 match Self::slot_key(dst) {
-                    Some((b, i)) if op.place().is_none() && st.fresh.contains(&b) && !st.inited.contains(&(b, i)) => init_field = Some((b, i)),
+                    Some((b, i)) if op.place().is_none() && st.fresh.contains(&b) && !st.inited.contains(&(b, i)) => {} // `None` holds no lease: the slot stays empty, so a later `fresh` Store is still proven.
                     _ => rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease may not be released")),
                 }
             }
@@ -1164,7 +1163,6 @@ impl Ctx<'_> {
             st.fresh.insert(l);
             st.inited.retain(|(b, _)| *b != l);
         }
-        st.inited.extend(init_field);
         st.inited.extend(wrote);
         if let Some((l, add, remove)) = obs_edit {
             if let Some(o) = st.obs.get_mut(&l) {
