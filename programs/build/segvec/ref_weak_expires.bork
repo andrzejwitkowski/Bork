@@ -8,7 +8,7 @@ class Node {
 }
 
 fun main(): i32 {
-    var holder = SegVec::<Ref<Node>>()
+    var holder = SegVec::<ArenaRef<Node>>()
     {
         val n1 = Node(1)
         val n2 = Node(2)
@@ -25,7 +25,7 @@ fun main(): i32 {
     }
     var alive = 0
     {
-        var late = SegVec::<Ref<Node>>()
+        var late = SegVec::<ArenaRef<Node>>()
         var i = 0
         while (i < holder.len()) {
             late.push(holder.get(i))

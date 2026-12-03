@@ -1,7 +1,7 @@
 // exit: 0
 // WHAT THIS TESTS
-// Generic and nested containers that hold a `Ref` release it when their arena ends: `Pair<Ref<Node>, String>`,
-// a class holding a `Vec<Ref<Node>>`, a class nested in a class, an enum holding a class, and a recursive
+// Generic and nested containers that hold a `Ref` release it when their arena ends: `Pair<ArenaRef<Node>, String>`,
+// a class holding a `Vec<ArenaRef<Node>>`, a class nested in a class, an enum holding a class, and a recursive
 // `Link<T>`. Everything is built in an inner block (a NEWER arena than `n`), so the slots are weak; after the
 // block the weak count must be back at the baseline taken before it (a leak would leave it higher).
 // The exit code is the number of the LAST failed check; 0 means all passed.
@@ -10,12 +10,12 @@ class Node {
 }
 
 class Holder {
-    items: Vec<Ref<Node>>
+    items: Vec<ArenaRef<Node>>
 }
 
 class Outer {
     holder: Holder
-    node: Ref<Node>
+    node: ArenaRef<Node>
 }
 
 class Pair<A, B> {
@@ -30,12 +30,12 @@ enum Wrapped {
 
 class Link<T> {
     value: T
-    next: Ref<Link<T>>
+    next: ArenaRef<Link<T>>
 }
 
 fun main(): i32 {
     val n = Node(1)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val w0 = weakCount(r)
     val s0 = strongCount(r)
     var code = 0
@@ -49,7 +49,7 @@ fun main(): i32 {
     if (weakCount(r) != w0) { code = 2 }
 
     {
-        var items = Vec::<Ref<Node>>()
+        var items = Vec::<ArenaRef<Node>>()
         items.push(r)
         val outer = Outer(Holder(move items), r)
         // Check 3: something is held weakly inside the block.
@@ -59,7 +59,7 @@ fun main(): i32 {
     if (weakCount(r) != w0) { code = 4 }
 
     {
-        var items = Vec::<Ref<Node>>()
+        var items = Vec::<ArenaRef<Node>>()
         items.push(r)
         val w = Wrapped.Full(Holder(move items))
         val e = Wrapped.Empty

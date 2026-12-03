@@ -63,11 +63,11 @@ fn parses_val_var_function_params() {
 }
 
 #[test]
-fn parses_class_with_managed_ref_fields_and_field_assignment() {
+fn parses_class_with_arena_ref_fields_and_field_assignment() {
     let prog = parse(
         r#"class Node {
     name: String
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
 
 fun link(a: Node, b: Node) {
@@ -80,7 +80,7 @@ fun link(a: Node, b: Node) {
     assert_eq!(prog.classes[0].name, "Node");
     assert!(matches!(
         &prog.classes[0].fields[1].ty,
-        Type::ManagedRef { inner }
+        Type::ArenaRef { inner }
             if matches!(inner.as_ref(), Type::Named { name, nullable: false, .. } if name == "Node")
     ));
     assert!(matches!(
@@ -95,7 +95,7 @@ fun link(a: Node, b: Node) {
 #[test]
 fn parses_if_val_and_exhaustive_when() {
     let prog = parse(
-        r#"fun use(ref: Ref<String>) {
+        r#"fun use(ref: ArenaRef<String>) {
     if val value = ref { value } else { None }
     when ref {
         Some(value) => { value }
@@ -822,7 +822,7 @@ fn parses_global_constants_among_items() {
 /// Keep in sync with "Reserved words" in docs/language.md.
 const RESERVED: [&str; 20] = [
     "break", "class", "const", "continue", "else", "false", "for", "fun", "if", "in", "move",
-    "promote", "Ref", "return", "this", "true", "val", "var", "when", "while",
+    "promote", "ArenaRef", "return", "this", "true", "val", "var", "when", "while",
 ];
 
 #[test]
@@ -912,7 +912,7 @@ fn malformed_generic_lists_are_rejected() {
 #[test]
 fn vec_and_ref_types_parse_as_before() {
     assert_eq!(ret_ty("fun f(): Vec<Vec<i32>> {}").to_string(), "Vec<Vec<i32>>");
-    assert!(matches!(ret_ty("fun f(): Ref<Node> {}"), Type::ManagedRef { .. }));
+    assert!(matches!(ret_ty("fun f(): ArenaRef<Node> {}"), Type::ArenaRef { .. }));
 }
 
 #[test]
@@ -928,7 +928,7 @@ fn parses_enum_with_unit_and_payload_variants() {
 
 #[test]
 fn parses_generic_enum_over_newlines_with_trailing_comma() {
-    let src = "enum Tree<T> {\n    Leaf,\n    Node(l: Ref<Tree<T>>, v: T),\n}\nfun main() {}";
+    let src = "enum Tree<T> {\n    Leaf,\n    Node(l: ArenaRef<Tree<T>>, v: T),\n}\nfun main() {}";
     let prog = parse(src).expect("parse");
     assert_eq!(prog.enums[0].generics.len(), 1);
     assert_eq!(prog.enums[0].variants.len(), 2);

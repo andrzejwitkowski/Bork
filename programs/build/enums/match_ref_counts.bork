@@ -9,7 +9,7 @@ class Node {
 
 enum Slot {
     Empty,
-    Held(node: Ref<Node>, tag: i32),
+    Held(node: ArenaRef<Node>, tag: i32),
 }
 
 fun peek(s: &Slot): i32 {
@@ -31,11 +31,11 @@ fun early(s: &Slot): i32 {
     return 2
 }
 
-fun make(n: Ref<Node>): Slot {
+fun make(n: ArenaRef<Node>): Slot {
     return Slot.Held(n, 4)
 }
 
-fun probe(r: Ref<Node>): i32 {
+fun probe(r: ArenaRef<Node>): i32 {
     var total = 0
     when (make(r)) {
         Held(n, t) => {
@@ -48,7 +48,7 @@ fun probe(r: Ref<Node>): i32 {
 
 fun main(): i32 {
     val node = Node(5)
-    val r: Ref<Node> = node
+    val r: ArenaRef<Node> = node
     val slot = Slot.Held(r, 7)
     val empty = Slot.Empty
     println(strongCount(r))
@@ -61,7 +61,7 @@ fun main(): i32 {
     println(total)
     println(strongCount(r))
     val other = Node(5)
-    val r2: Ref<Node> = other
+    val r2: ArenaRef<Node> = other
     println(strongCount(r2))
     println(probe(r2))
     println(probe(r2))

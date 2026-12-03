@@ -13,7 +13,7 @@ use crate::ast::PatLit;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Sig {
     Enum { name: String, variants: Vec<(String, usize)> },
-    /// `Some(_)` / `None`, for `Ref<T>` and `T?`.
+    /// `Some(_)` / `None`, for `ArenaRef<T>` and `T?`.
     Option,
     Bool,
     /// Integer and string literals: never complete.

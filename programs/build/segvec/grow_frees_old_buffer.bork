@@ -75,11 +75,11 @@ fun main(): i32 {
     if (total != 300) { return 2 }
 
     val n = Node(7)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     val s0 = strongCount(r)
     val w0 = weakCount(r)
     {
-        var w = SegVec::<Ref<Node>>()
+        var w = SegVec::<ArenaRef<Node>>()
         var q = 0
         while (q < 40) {
             w.push(r)

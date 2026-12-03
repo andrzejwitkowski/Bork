@@ -789,7 +789,7 @@ fn validate_owned_layouts(classes: &ClassTable, enums: &EnumTable, tcx: &mut TyC
             let shown: Vec<String> = path.iter().take(MAX_DEPTH).map(|&ty| tcx.display(ty).to_string()).collect();
             diagnostics.push(type_error(
                 format!(
-                    "{kind} `{}` has a recursive by-value layout ({}); use `Ref<..>` for the recursive field",
+                    "{kind} `{}` has a recursive by-value layout ({}); use `ArenaRef<..>` for the recursive field",
                     tcx.display(origin),
                     shown.join(" -> ")
                 ),

@@ -190,7 +190,7 @@ mod tests {
         module.print_to_string().to_string()
     }
 
-    /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<Ref<T>>`, whose
+    /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<ArenaRef<T>>`, whose
     /// registered drop still reads them.
     #[test]
     fn buf_grow_frees_old_storage_except_for_ref_elements() {
@@ -206,7 +206,7 @@ mod tests {
             "call void @llvm.memcpy.p0.p0.i64(ptr align 4 %buf.new, ptr align 4 %buf.old, i64 %buf.bytes.old, i1 false)"] {
             assert!(scalar.contains(line), "missing `{line}`: {scalar}");
         }
-        let managed = reserve_exact("Ref<C>", "C(1)");
+        let managed = reserve_exact("ArenaRef<C>", "C(1)");
         assert!(!managed.contains("@bork_arena_free"), "{managed}");
         assert!(managed.contains("@llvm.memset"), "old Ref slots are zeroed instead: {managed}");
     }
@@ -215,8 +215,8 @@ mod tests {
     /// zeroed right after the copy, with no call between them that could be a safepoint (#412).
     #[test]
     fn ref_buf_grow_zeroes_the_source_right_after_the_bitwise_copy() {
-        let ir = ir_of("class C { id: i32 }\nfun main() { var v = Vec::<Ref<C>>()\n v.push(C(1)) }\n");
-        let start = ir.find("define internal void @\"bork.Vec.reserveExact<Ref<C>>\"(").expect("reserveExact instance");
+        let ir = ir_of("class C { id: i32 }\nfun main() { var v = Vec::<ArenaRef<C>>()\n v.push(C(1)) }\n");
+        let start = ir.find("define internal void @\"bork.Vec.reserveExact<ArenaRef<C>>\"(").expect("reserveExact instance");
         let body = &ir[start..];
         let body = &body[..body.find("\n}\n").expect("end of function")];
         let copy = body.find("call void @llvm.memcpy").expect("the bitwise copy");
@@ -249,7 +249,7 @@ mod tests {
     /// `SegGrow` adds a segment and copies no slot, so no handle is relocated.
     #[test]
     fn seg_grow_copies_no_slots() {
-        let ir = ir_of("class C { id: i32 }\nfun main() { var v = SegVec::<Ref<C>>()\n v.push(C(1))\n v.push(C(2)) }\n");
+        let ir = ir_of("class C { id: i32 }\nfun main() { var v = SegVec::<ArenaRef<C>>()\n v.push(C(1))\n v.push(C(2)) }\n");
         let mut inspected = 0;
         for name in ir.match_indices("define internal").map(|(i, _)| i) {
             let body = &ir[name..];
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn closure_env_copy_rehomes_owned_refs() {
         let ir = ir_of(
-            "class Node { id: i32 }\nfun main(): i32 {\n val n = Node(3)\n val r: Ref<Node> = n\n var v = Vec::<() -> i32>()\n v.push(move (r) { -> if val x = r { x.id } else { 0 } })\n return v.len()\n}\n",
+            "class Node { id: i32 }\nfun main(): i32 {\n val n = Node(3)\n val r: ArenaRef<Node> = n\n var v = Vec::<() -> i32>()\n v.push(move (r) { -> if val x = r { x.id } else { 0 } })\n return v.len()\n}\n",
         );
         let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains("bork.closure.copy."))).expect("copy glue");
         let glue = &ir[start..];
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn debug_metadata_and_persistent_ref_labels() {
-        let source = "class Node { next: Ref<Node> }\nfun helper(n: i32) {\n val r: Ref<Node> = Node(None)\n { val inner: Ref<Node> = r }\n}\nfun main() { helper(1) }\n";
+        let source = "class Node { next: ArenaRef<Node> }\nfun helper(n: i32) {\n val r: ArenaRef<Node> = Node(None)\n { val inner: ArenaRef<Node> = r }\n}\nfun main() { helper(1) }\n";
         let checked = check(source);
         let (mono, tcx) = monomorphized(&checked);
         let context = Context::create();
@@ -343,7 +343,7 @@ mod tests {
             ir.contains("!DILexicalBlock"),
             "missing lexical scopes: {ir}"
         );
-        assert!(ir.contains("bork::Ref<Node>"), "missing Ref type: {ir}");
+        assert!(ir.contains("bork::ArenaRef<Node>"), "missing ArenaRef type: {ir}");
         assert!(
             ir.contains("bork::Payload<Node>"),
             "missing payload type: {ir}"
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn debug_nullable_buffers_are_option_enum_handles() {
-        let source = "class Holder { values: [i32; 2] }\nfun inspect(reference: Ref<Holder>) {\n val a = reference?.values\n val text: String? = None\n}\nfun main() {}\n";
+        let source = "class Holder { values: [i32; 2] }\nfun inspect(reference: ArenaRef<Holder>) {\n val a = reference?.values\n val text: String? = None\n}\nfun main() {}\n";
         let checked = check(source);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (mono, tcx) = monomorphized(&checked);
@@ -399,7 +399,7 @@ mod tests {
 
     #[test]
     fn debug_ref_arrays_use_binding_and_field_names() {
-        let source = "class Node { next: Ref<Node> }\nclass Holder { refs: [Ref<Node>; 2] }\nfun main() {\n val r: Ref<Node> = Node(None)\n val refs = [r, None]\n val holder = Holder(refs)\n}\n";
+        let source = "class Node { next: ArenaRef<Node> }\nclass Holder { refs: [ArenaRef<Node>; 2] }\nfun main() {\n val r: ArenaRef<Node> = Node(None)\n val refs = [r, None]\n val holder = Holder(refs)\n}\n";
         let checked = check(source);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (mono, tcx) = monomorphized(&checked);
@@ -533,12 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn record_field_and_managed_ref_lower_to_arena_handles() {
+    fn record_field_and_arena_ref_lower_to_arena_handles() {
         let ir = ir_of(
             "class Box { value: i32 }\n\
              fun main(): i32 {\n\
                  val item = Box(7)\n\
-                 val reference: Ref<Box> = item\n\
+                 val reference: ArenaRef<Box> = item\n\
                  return item.value\n\
              }\n",
         );
@@ -560,7 +560,7 @@ mod tests {
     #[test]
     fn ref_field_assignment_stores_through_the_handle_helper() {
         let ir = ir_of(
-            "class Node { next: Ref<Node> }\n\
+            "class Node { next: ArenaRef<Node> }\n\
              fun main() {\n\
                  val a = Node(None)\n\
                  val b = Node(None)\n\
@@ -608,7 +608,7 @@ mod tests {
             "class Box { value: i32 }\n\
              fun main(): i32 {\n\
                  val item = Box(7)\n\
-                 val reference: Ref<Box> = item\n\
+                 val reference: ArenaRef<Box> = item\n\
                  val n = reference?.value\n\
                  return n ?: 0\n\
              }\n",
@@ -630,7 +630,7 @@ mod tests {
         let ir = ir_of(
             "class Node { value: i32 }\n\
              fun main() {\n\
-                 val refs: [Ref<Node>; 2] = [Node(1), Node(2)]\n\
+                 val refs: [ArenaRef<Node>; 2] = [Node(1), Node(2)]\n\
                  for (i in 0..2) { val candidate = refs[i] }\n\
              }\n",
         );
@@ -657,12 +657,12 @@ mod tests {
     fn ref_payload_enum_and_ref_vec_get_exactly_one_glue_each() {
         let ir = ir_of(
             "class Node { id: i32 }\n\
-             enum Slot { Empty, Held(node: Ref<Node>) }\n\
+             enum Slot { Empty, Held(node: ArenaRef<Node>) }\n\
              fun main() {\n\
                  val n = Node(1)\n\
-                 val r: Ref<Node> = n\n\
+                 val r: ArenaRef<Node> = n\n\
                  val s = Slot.Held(r)\n\
-                 var v = Vec::<Ref<Node>>()\n\
+                 var v = Vec::<ArenaRef<Node>>()\n\
                  v.push(r)\n\
              }\n",
         );
@@ -676,7 +676,7 @@ mod tests {
             "class Box { value: i32 }\n\
              fun main() {\n\
                  val item = Box(7)\n\
-                 val first: Ref<Box> = item\n\
+                 val first: ArenaRef<Box> = item\n\
                  val refs = [first, None]\n\
                  val taken = refs[0]\n\
              }\n",
@@ -693,10 +693,10 @@ mod tests {
     fn record_ref_array_field_copies_elements_into_the_owner_arena() {
         let ir = ir_of(
             "class Node { value: i32 }\n\
-             class Holder { refs: [Ref<Node>; 2] }\n\
+             class Holder { refs: [ArenaRef<Node>; 2] }\n\
              fun main() {\n\
                  val item = Node(7)\n\
-                 val reference: Ref<Node> = item\n\
+                 val reference: ArenaRef<Node> = item\n\
                  val refs = [reference, None]\n\
                  val holder = Holder(refs)\n\
              }\n",

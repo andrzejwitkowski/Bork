@@ -36,7 +36,7 @@ fun main(): i32 {
 }
 ```
 
-Class values are not Copy and have no structural equality. `val` fixes the binding while fields stay mutable. See [the language guide](docs/language.md) for classes and managed `Ref<T>` handles.
+Class values are not Copy and have no structural equality. `val` fixes the binding while fields stay mutable. See [the language guide](docs/language.md) for classes and managed `ArenaRef<T>` handles.
 
 ```kotlin
 // A function taking types and a closure (lambda) as its last parameter

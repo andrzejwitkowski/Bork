@@ -65,11 +65,11 @@ pub(super) fn check_presence(
     let head_value = synthesize(&bindings.head.value, return_ty, env);
     let head_errors = env.diagnostics.len() - head_start;
     // `when x { Some(v) => a  None => b }` parses as `if val`; over an `Option` it is a plain `when`.
-    // shortcut: no rewrite without `else` (the region walk wants an arm region per arm), so that still needs a `Ref<T>`.
+    // shortcut: no rewrite without `else` (the region walk wants an arm region per arm), so that still needs a `ArenaRef<T>`.
     if let (true, Some(none_block), None, true) = (
         bindings.tail.is_empty(),
         none_block,
-        env.tcx.managed_ref_inner(head_value.ty),
+        env.tcx.arena_ref_inner(head_value.ty),
         super::pat::has_variants(env.tcx.deref_ty(head_value.ty), &["Some", "None"], env),
     ) {
         let head = &bindings.head;
@@ -255,7 +255,7 @@ fn check_conditional_binding(
             Some(binding.name.span),
         );
     }
-    let binding_ty = match env.tcx.managed_ref_inner(value.ty) {
+    let binding_ty = match env.tcx.arena_ref_inner(value.ty) {
         Some(target) => env.tcx.ref_to(target),
         None => {
             if !env.tcx.is_unknown(value.ty) {
@@ -265,7 +265,7 @@ fn check_conditional_binding(
                     ""
                 };
                 env.error(
-                    format!("presence matching requires Ref<T>{hint}, got {}", env.show(value.ty)),
+                    format!("presence matching requires ArenaRef<T>{hint}, got {}", env.show(value.ty)),
                     Some(binding.value_span),
                 );
             }

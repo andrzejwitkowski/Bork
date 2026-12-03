@@ -159,7 +159,7 @@ fn builds_nullable_ref_navigation_and_return() {
         "class Holder {\n text: String?\n count: i32?\n }\n\
          fun missing(): String? { return None }\n\
          fun main(): i32 {\n\
-             val reference: Ref<Holder> = Holder(None, None)\n\
+             val reference: ArenaRef<Holder> = Holder(None, None)\n\
              if (missing() == None && reference?.text == None && reference?.count == None) { return 7 }\n\
              return 0\n\
          }\n",
@@ -174,8 +174,8 @@ fn builds_nullable_array_navigation_length() {
         r#"
 class Holder { values: [i32; 2] }
 fun main(): i32 {
-    val present: Ref<Holder> = Holder([11, 22])
-    val missing: Ref<Holder> = None
+    val present: ArenaRef<Holder> = Holder([11, 22])
+    val missing: ArenaRef<Holder> = None
     if (missing?.values?.length == None) { return present?.values?.length ?: 0 }
     return 0
 }
@@ -190,9 +190,9 @@ fn builds_ref_equality() {
         "builds_ref_equality",
         "class Box { value: i32 }\n\
          fun main(): i32 {\n\
-             val first: Ref<Box> = Box(1)\n\
+             val first: ArenaRef<Box> = Box(1)\n\
              val same = first\n\
-             val other: Ref<Box> = Box(1)\n\
+             val other: ArenaRef<Box> = Box(1)\n\
              if (first == same && first != other && first != None) { return 7 }\n\
              return 0\n\
          }\n",
@@ -206,7 +206,7 @@ fn builds_presence_result_buffers() {
         "builds_presence_result_buffers",
         r#"
 class Holder { values: [i32; 2] }
-fun make(): Ref<Holder> { return Holder([11, 22]) }
+fun make(): ArenaRef<Holder> { return Holder([11, 22]) }
 fun main() {
     val reference = make()
     val fallback = [0, 0]
@@ -237,11 +237,11 @@ fn builds_ref_returned_from_if() {
     let run = build_and_run(
         "builds_ref_returned_from_if",
         "class Box { value: i32 }\n\
-         fun make(flag: bool): Ref<Box> {\n\
+         fun make(flag: bool): ArenaRef<Box> {\n\
              return if (flag) { Box(7) } else { Box(9) }\n\
          }\n\
          fun main(): i32 {\n\
-             val local: Ref<Box> = if (true) { Box(5) } else { Box(6) }\n\
+             val local: ArenaRef<Box> = if (true) { Box(5) } else { Box(6) }\n\
              val reference = make(true)\n\
              if val first = local {\n\
                  if val live = reference { return first.value + live.value }\n\
@@ -258,8 +258,8 @@ fn builds_ref_returned_after_conditional_assignment() {
         "builds_ref_returned_after_conditional_assignment",
         r#"
 class Box { value: i32 }
-fun make(flag: bool): Ref<Box> {
-    var reference: Ref<Box> = Box(7)
+fun make(flag: bool): ArenaRef<Box> {
+    var reference: ArenaRef<Box> = Box(7)
     if (flag) { reference = Box(9) }
     return reference
 }
@@ -274,14 +274,14 @@ fun main(): i32 {
 }
 
 #[test]
-fn builds_managed_ref_copies_to_var_and_child_scope() {
+fn builds_arena_ref_copies_to_var_and_child_scope() {
     let run = build_and_run(
-        "builds_managed_ref_copies_to_var_and_child_scope",
+        "builds_arena_ref_copies_to_var_and_child_scope",
         r#"
 class Box { value: i32 }
 fun main(): i32 {
-    val reference: Ref<Box> = Box(7)
-    var copy: Ref<Box> = reference
+    val reference: ArenaRef<Box> = Box(7)
+    var copy: ArenaRef<Box> = reference
     if (true) {
         val child = copy
         if val live = child { return live.value }
@@ -307,10 +307,10 @@ fn builds_ref_assigned_out_of_loop() {
     let run = build_and_run(
         "builds_ref_assigned_out_of_loop",
         "class Box { value: i32 }\n\
-         class Holder { target: Ref<Box> }\n\
-         fun make(value: i32): Ref<Box> { return Box(value) }\n\
+         class Holder { target: ArenaRef<Box> }\n\
+         fun make(value: i32): ArenaRef<Box> { return Box(value) }\n\
          fun main(): i32 {\n\
-             var saved: Ref<Holder> = None\n\
+             var saved: ArenaRef<Holder> = None\n\
              for (i in 0..3) {\n\
                  val reference = make(i)\n\
                  saved = Holder(reference)\n\
@@ -331,7 +331,7 @@ fn builds_confined_ref_cleanup() {
         "class Box { value: i32 }\n\
          fun main(): i32 {\n\
              val item = Box(7)\n\
-             val reference: Ref<Box> = item\n\
+             val reference: ArenaRef<Box> = item\n\
              if val live = reference { return live.value }\n\
              return 0\n\
          }\n",
@@ -348,7 +348,7 @@ fn builds_scoped_ref_cleanup_across_loop_reset() {
              var total = 0\n\
              for (i in 0..2) {\n\
                  val item = Box(7)\n\
-                 val reference: Ref<Box> = item\n\
+                 val reference: ArenaRef<Box> = item\n\
                  if val live = reference { total = total + live.value }\n\
              }\n\
              return total\n\
@@ -362,7 +362,7 @@ fn builds_returned_ref_to_record_argument() {
     let run = build_and_run(
         "builds_returned_ref_to_record_argument",
         "class Node { value: i32 }\n\
-         fun keep(node: Node): Ref<Node> { return node }\n\
+         fun keep(node: Node): ArenaRef<Node> { return node }\n\
          fun main(): i32 {\n\
              val node = Node(7)\n\
              val reference = keep(node)\n\
@@ -379,7 +379,7 @@ fn builds_record_owned_field_payloads() {
         "builds_record_owned_field_payloads",
         "class Holder { text: String\n\
          values: [i32; 2] }\n\
-         fun make(): Ref<Holder> {\n\
+         fun make(): ArenaRef<Holder> {\n\
              val text = concat(\"a\", \"b\")\n\
              val values = [11, 22]\n\
              val holder = Holder(text, values)\n\
@@ -422,10 +422,10 @@ fn builds_record_ref_array_owned_payload() {
     let run = build_and_run(
         "builds_record_ref_array_owned_payload",
         "class Node { value: i32 }\n\
-         class Holder { refs: [Ref<Node>; 2] }\n\
-         fun make(): Ref<Holder> {\n\
+         class Holder { refs: [ArenaRef<Node>; 2] }\n\
+         fun make(): ArenaRef<Holder> {\n\
              val node = Node(7)\n\
-             val reference: Ref<Node> = node\n\
+             val reference: ArenaRef<Node> = node\n\
              val refs = [reference, None]\n\
              val holder = Holder(refs)\n\
              return holder\n\
@@ -443,16 +443,16 @@ fn builds_record_ref_array_owned_payload() {
 }
 
 #[test]
-fn build_rejects_invalid_managed_ref_targets() {
+fn build_rejects_invalid_arena_ref_targets() {
     for (name, source) in [
-        ("rejects_ref_string", "fun main() { val x: Ref<String> = None }\n"),
+        ("rejects_ref_string", "fun main() { val x: ArenaRef<String> = None }\n"),
         (
             "rejects_ref_array",
-            "fun main() { val x: Ref<[i32; 2]> = None }\n",
+            "fun main() { val x: ArenaRef<[i32; 2]> = None }\n",
         ),
         (
             "rejects_ref_nullable_class",
-            "class Box { value: i32 }\nfun main() { val x: Ref<Box?> = None }\n",
+            "class Box { value: i32 }\nfun main() { val x: ArenaRef<Box?> = None }\n",
         ),
     ] {
         let dir = scratch_dir(name);
@@ -483,7 +483,7 @@ fn build_rejects_invalid_safe_class_field() {
         let (build, binary) = bork_build(&dir, source);
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert_eq!(build.status.code(), Some(1), "stderr: {stderr}");
-        assert!(stderr.contains("?. on a class field requires Ref<T>"), "stderr: {stderr}");
+        assert!(stderr.contains("?. on a class field requires ArenaRef<T>"), "stderr: {stderr}");
         assert!(!binary.exists());
     }
 }
@@ -495,7 +495,7 @@ fn builds_safe_ref_navigation_cleanup() {
         "class Box { value: i32 }\n\
          fun main(): i32 {\n\
              val item = Box(7)\n\
-             val reference: Ref<Box> = item\n\
+             val reference: ArenaRef<Box> = item\n\
              val value = reference?.value\n\
              return value ?: 0\n\
          }\n",
@@ -722,7 +722,7 @@ fn builds_chained_presence_short_circuit_and_single_evaluation() {
         let source = format!(
             r#"
 class Node {{ value: i32 }}
-fun source(step: i32, fail: i32): Ref<Node> {{
+fun source(step: i32, fail: i32): ArenaRef<Node> {{
     println(step)
     if (step == fail) {{ return None }}
     return Node(step)
@@ -753,10 +753,10 @@ fn builds_chained_presence_loops_and_owned_results() {
         r#"
 class Node {
     name: String
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
 fun main(): i32 {
-    val r: Ref<Node> = Node("live")
+    val r: ArenaRef<Node> = Node("live")
     if val start = r { start.next = r }
     var n = 0
     while (n < 20) {
@@ -768,8 +768,8 @@ fun main(): i32 {
     }
     val text: String = if val (a = r, b = a.next) { b.name } else { "missing" }
     println(text)
-    val missing: Ref<Node> = None
-    val refs: Ref<Node> = if val (a = r, b = a.next) { b.next } else { missing }
+    val missing: ArenaRef<Node> = None
+    val refs: ArenaRef<Node> = if val (a = r, b = a.next) { b.next } else { missing }
     if val (a = refs, b = a.next) { return n + 23 }
     return 0
 }
@@ -786,7 +786,7 @@ fn builds_chained_presence_nested_rhs_and_early_returns() {
             r#"
 class Node {{ value: i32 }}
 fun main(): i32 {{
-    val r: Ref<Node> = Node(42)
+    val r: ArenaRef<Node> = Node(42)
     if val (a = r, b = if ({early}) {{ return 7
  r }} else {{ r }}) {{ return b.value }} else {{ return 0 }}
     return 0
@@ -803,16 +803,16 @@ fn builds_chained_presence_releases_partial_pins_before_else() {
     let run = build_and_run(
         "chained_partial_cleanup",
         r#"
-class Node { parent: Ref<Node> }
-class Holder { saved: Ref<Node> }
-fun clear(holder: &Holder): Ref<Node> {
+class Node { parent: ArenaRef<Node> }
+class Holder { saved: ArenaRef<Node> }
+fun clear(holder: &Holder): ArenaRef<Node> {
     holder.saved = None
-    val missing: Ref<Node> = None
+    val missing: ArenaRef<Node> = None
     return missing
 }
 fun main(): i32 {
     val holder = Holder()
-    var child_ref: Ref<Node> = None
+    var child_ref: ArenaRef<Node> = None
     {
         val target = Node()
         holder.saved = target
@@ -835,9 +835,9 @@ fn builds_chained_presence_pin_survives_source_replacement() {
         "chained_pin_replacement",
         r#"
 class Node { value: i32 }
-class Holder { saved: Ref<Node> }
-fun make(n: i32): Ref<Node> { return Node(n) }
-fun replace(holder: &Holder): Ref<Node> {
+class Holder { saved: ArenaRef<Node> }
+fun make(n: i32): ArenaRef<Node> { return Node(n) }
+fun replace(holder: &Holder): ArenaRef<Node> {
     holder.saved = make(2)
     return holder.saved
 }
@@ -865,7 +865,7 @@ fn builds_chained_presence_unwinds_loop_exits_from_each_rhs() {
                 r#"
 class Node {{ value: i32 }}
 fun main(): i32 {{
-    val r: Ref<Node> = Node(40)
+    val r: ArenaRef<Node> = Node(40)
     var n = 0
     while (n < 2) {{
         n = n + 1
@@ -894,10 +894,10 @@ fn builds_chained_presence_array_result_survives_guard_cleanup() {
     let run = build_and_run("chained_array_result", r#"
 class Node {
     values: [i32; 2]
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
 fun main(): i32 {
-    val r: Ref<Node> = Node([20, 22])
+    val r: ArenaRef<Node> = Node([20, 22])
     if val a = r { a.next = r }
     val values: [i32; 2] = if val (a = r, b = a.next) { b.values } else { [0, 0] }
     return values[0] + values[1]
@@ -919,7 +919,7 @@ fn builds_presence_values_preserve_surrounding_operands() {
                 ("call", format!("add(10, {guard})"), want),
                 ("array", format!("[10, {guard}][0]"), 10),
             ] {
-                let source = format!("class Node {{}}\nfun add(a: i32, b: i32): i32 {{ return a + b }}\nfun main(): i32 {{\n val r: Ref<Node> = {initializer}\n return {expression}\n}}");
+                let source = format!("class Node {{}}\nfun add(a: i32, b: i32): i32 {{ return a + b }}\nfun main(): i32 {{\n val r: ArenaRef<Node> = {initializer}\n return {expression}\n}}");
                 let run = build_and_run(
                     &format!("presence_operands_{form}_{present}_{context}"),
                     &source,
@@ -938,7 +938,7 @@ fn builds_fresh_class_result_from_guarded_fields() {
 class Leaf { value: i32 }
 class Node { child: Leaf }
 fun main(): i32 {
-    val r: Ref<Node> = Node(Leaf(42))
+    val r: ArenaRef<Node> = Node(Leaf(42))
     val out = if val (a = r, b = r) {
         val child: &Leaf = a.child
         Leaf(child.value)
@@ -951,16 +951,16 @@ fun main(): i32 {
 }
 
 #[test]
-fn builds_nested_managed_ref_field_store_without_moving_owner() {
+fn builds_nested_arena_ref_field_store_without_moving_owner() {
     let run = build_and_run(
         "nested_ref_field_store",
         r#"
 class Node { value: i32 }
-class Child { next: Ref<Node> }
+class Child { next: ArenaRef<Node> }
 class Parent { child: Child }
 fun main(): i32 {
     var node = Node(42)
-    val parent: Ref<Parent> = Parent(Child())
+    val parent: ArenaRef<Parent> = Parent(Child())
     if val (a = parent, b = parent) {
         a.child.next = node
         if val live = a.child.next { println(live.value) }
@@ -1029,7 +1029,7 @@ fn a_generic_program_without_main_is_rejected() {
 fn build_rejects_an_instance_that_makes_an_ill_formed_type() {
     let (output, binary) = bork_build(
         &scratch_dir("ill_formed_instance"),
-        "fun g<T>(x: T): Ref<T> {\n    return None\n}\nfun main() {\n    val r = g(1)\n}\n",
+        "fun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun main() {\n    val r = g(1)\n}\n",
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(!binary.exists());
@@ -1077,7 +1077,7 @@ fn moving_an_enum_value_passes_its_handle() {
 fn when_over_a_ref_with_some_none_patterns_is_rejected_with_a_hint() {
     let (output, binary) = bork_build(
         &scratch_dir("when_some_none"),
-        "class N {\n    v: i32\n    next: Ref<N>\n}\nfun main() {\n    val a = N(1)\n    val r: Ref<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n",
+        "class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n",
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(!binary.exists());

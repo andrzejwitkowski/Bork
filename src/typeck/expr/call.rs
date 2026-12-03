@@ -590,7 +590,7 @@ fn arg_matches_param(tcx: &TyCtx, got: TyId, expected: TyId) -> bool {
     false
 }
 
-/// Shared checking for builtins whose parameters are not a fixed `FunSig` (any `Ref<T>`, any
+/// Shared checking for builtins whose parameters are not a fixed `FunSig` (any `ArenaRef<T>`, any
 /// `&[u8; N]`). The callee gets the instantiated function type, as `print` does in `finish_call`.
 fn check_builtin_call(
     name: &str,
@@ -622,15 +622,15 @@ fn check_builtin_call(
     build_call(env, name.to_string(), span, callee_ty, args, result)
 }
 
-/// `strongCount(ref): i32` / `weakCount(ref): i32`: the argument is any `Ref<T>`.
+/// `strongCount(ref): i32` / `weakCount(ref): i32`: the argument is any `ArenaRef<T>`.
 fn check_ref_count(name: &str, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
     let span = site.span;
     let i32_ty = env.tcx.i32();
     check_builtin_call(name, site, env, 1, |_| None, i32_ty, |checked, env| {
         let reference = &checked[0];
-        if !env.tcx.is_managed_ref(reference.ty) && !env.tcx.is_unknown(reference.ty) {
+        if !env.tcx.is_arena_ref(reference.ty) && !env.tcx.is_unknown(reference.ty) {
             env.error(
-                format!("`{name}` expects a `Ref<T>`, got {}", env.show(reference.ty)),
+                format!("`{name}` expects a `ArenaRef<T>`, got {}", env.show(reference.ty)),
                 reference.span.or(Some(span)),
             );
         }

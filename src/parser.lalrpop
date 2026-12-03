@@ -410,7 +410,7 @@ Param: Param = {
 };
 
 Type: Type = {
-    "Ref" "<" <inner:Type> ">" => Type::ManagedRef {
+    "ArenaRef" "<" <inner:Type> ">" => Type::ArenaRef {
         inner: Box::new(inner),
     },
     "&" <inner:Type> => Type::Ref {
@@ -478,7 +478,7 @@ ParenType: Type = {
                 | Type::Primitive { .. }
                 | Type::Array { .. }
                 | Type::Ref { .. }
-                | Type::ManagedRef { .. }
+                | Type::ArenaRef { .. }
                 | Type::Assoc { .. } => Err(ParseError::User {
                     error: "only function types may be parenthesized for nullability",
                 }),

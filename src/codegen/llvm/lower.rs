@@ -46,7 +46,7 @@ fn is_float(cx: &Codegen<'_>, ty: TyId) -> bool {
 /// Element type of an array (or `&array`) of non-unit scalars, text or `Ref`s.
 fn plain_array(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
     let elem = cx.tcx.array_elem(ty)?;
-    ((prim(cx, elem).is_some() && !is_unit(cx, elem)) || cx.tcx.is_text(elem) || cx.tcx.is_managed_ref(elem)).then_some(elem)
+    ((prim(cx, elem).is_some() && !is_unit(cx, elem)) || cx.tcx.is_text(elem) || cx.tcx.is_arena_ref(elem)).then_some(elem)
 }
 
 /// Element type of an indexable buffer: a plain array, or `u8` for text.
@@ -64,7 +64,7 @@ fn callable(cx: &Codegen<'_>, ty: TyId) -> bool {
 fn plain_value(cx: &Codegen<'_>, ty: TyId) -> bool {
     callable(cx, ty)
         || prim(cx, ty).is_some()
-        || cx.tcx.is_managed_ref(cx.tcx.deref_ty(ty))
+        || cx.tcx.is_arena_ref(cx.tcx.deref_ty(ty))
         || cx.tcx.is_text(ty)
         || plain_array(cx, ty).is_some()
         || plain_buf(cx, ty).is_some()
@@ -86,7 +86,7 @@ fn plain_buf(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
     let ty = cx.tcx.ref_inner(ty).unwrap_or(ty);
     (!cx.tcx.is_nullable(ty)).then_some(())?;
     // Scalars, text, `Ref`s and closures: the elements `Buf` has glue for.
-    cx.tcx.any_buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_managed_ref(e) || cx.tcx.is_callable(e))
+    cx.tcx.any_buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_arena_ref(e) || cx.tcx.is_callable(e))
 }
 
 /// Answers depend only on the type, so they are memoised on `cx` (keyed with the reference
@@ -176,7 +176,7 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
                 ty = buffer_elem(cx, ty)?;
             }
             (Proj::Some, None) => ty = nullable_payload(cx, ty)?,
-            (Proj::Deref, None) if !cx.tcx.is_managed_ref(ty) => {}
+            (Proj::Deref, None) if !cx.tcx.is_arena_ref(ty) => {}
             _ => return None,
         }
     }
@@ -188,7 +188,7 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
 
 /// A `Ref`, text or array value: it carries no arena of its own.
 fn is_homed(cx: &Codegen<'_>, ty: TyId) -> bool {
-    cx.tcx.is_managed_ref(ty) || cx.tcx.is_text(ty) || plain_array(cx, ty).is_some()
+    cx.tcx.is_arena_ref(ty) || cx.tcx.is_text(ty) || plain_array(cx, ty).is_some()
 }
 
 /// Region each `Ref`, text or array local was declared in; its home arena is that region's (as `declare_local`).
@@ -299,16 +299,16 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
     let own_abi = CallAbi::of(cx, function);
     // Arenas lowering can name: the enclosing pushed region, the root, or a dynamic arena local.
     let homes = ref_homes(cx, body);
-    let arena_ok = |a: &ArenaRef| match a {
-        ArenaRef::Current | ArenaRef::Root => true,
-        ArenaRef::Fresh(n) => body.local(Local(*n)).is_some_and(|l| l.kind == LocalKind::Hidden(HiddenKind::DynamicArena)),
-        ArenaRef::Region(r) => pushed.contains(r),
-        ArenaRef::ResultSink => own_abi.has_result_sink(),
-        ArenaRef::CallerParent => own_abi.hidden_len() > 0,
+    let arena_ok = |a: &ArenaTarget| match a {
+        ArenaTarget::Current | ArenaTarget::Root => true,
+        ArenaTarget::Fresh(n) => body.local(Local(*n)).is_some_and(|l| l.kind == LocalKind::Hidden(HiddenKind::DynamicArena)),
+        ArenaTarget::Region(r) => pushed.contains(r),
+        ArenaTarget::ResultSink => own_abi.has_result_sink(),
+        ArenaTarget::CallerParent => own_abi.hidden_len() > 0,
         // The arena a binding lives in is readable from its handle (objects, enums, `Vec` headers);
         // text and arrays carry no arena of their own.
-        ArenaRef::Home(l) if homes.contains_key(l) => true,
-        ArenaRef::Home(l) | ArenaRef::ObjectArena(l) => body.local(*l).is_some_and(|d| {
+        ArenaTarget::Home(l) if homes.contains_key(l) => true,
+        ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => body.local(*l).is_some_and(|d| {
             // A view of a class or enum (`&T`, observed `Ref`) is still the `{arena, object}` handle.
             plain_class(cx, d.ty).is_some() || plain_enum(cx, d.ty).is_some()
         }),
@@ -320,7 +320,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 StmtKind::Assign(dst, rv) => {
                     let dty = place_ty(cx, body, dst)?;
                     match rv {
-                        Rvalue::Use(Operand::Const(Const::None)) if cx.tcx.is_managed_ref(dty) => {}
+                        Rvalue::Use(Operand::Const(Const::None)) if cx.tcx.is_arena_ref(dty) => {}
                         Rvalue::Use(a) => {
                             general(a)?;
                             if a.place().is_none() && plain_class(cx, dty).is_some() {
@@ -383,12 +383,12 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                     if !plain_value(cx, st) || !plain_value(cx, dt) || is_unit(cx, st) || is_unit(cx, dt) {
                         return None;
                     }
-                    if cx.tcx.is_managed_ref(st) && matches!(s.kind, StmtKind::Move { .. }) && body.local(src.local)?.kind != LocalKind::Temp {
+                    if cx.tcx.is_arena_ref(st) && matches!(s.kind, StmtKind::Move { .. }) && body.local(src.local)?.kind != LocalKind::Temp {
                         return None;
                     }
                 }
                 StmtKind::Ref(op) => {
-                    let managed = |p: &Place| place_ty(cx, body, p).filter(|t| cx.tcx.is_managed_ref(*t)).map(|_| ());
+                    let managed = |p: &Place| place_ty(cx, body, p).filter(|t| cx.tcx.is_arena_ref(*t)).map(|_| ());
                     let refv = |o: &Operand| match o {
                         Operand::Const(Const::None) => Some(()),
                         _ => general(o).and(managed(o.place()?)),
@@ -438,7 +438,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 }
                 StmtKind::Observe { object, absent, value, .. } => {
                     let vty = place_ty(cx, body, value.place()?)?;
-                    cx.tcx.is_managed_ref(cx.tcx.deref_ty(vty)).then_some(())?;
+                    cx.tcx.is_arena_ref(cx.tcx.deref_ty(vty)).then_some(())?;
                     general(value)?;
                     let oty = body.local(*object)?.ty;
                     (plain_class(cx, oty).is_some() || plain_enum(cx, oty).is_some()).then_some(())?;
@@ -449,7 +449,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 StmtKind::RegisterDrop { arena, place, glue } if arena_ok(arena) => {
                     let t = place_ty(cx, body, place)?;
                     match glue {
-                        DropGlue::RefSlot => cx.tcx.is_managed_ref(t).then_some(())?,
+                        DropGlue::RefSlot => cx.tcx.is_arena_ref(t).then_some(())?,
                         DropGlue::Enum(n) => (plain_enum(cx, t)? == *n).then_some(())?,
                     }
                 }
@@ -530,7 +530,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                         (IntrinsicOp::SlotStore, [b, i, v], a) if dst.is_none() && a.as_ref().is_none_or(|a| arena_ok(a)) => {
                             let elem = buf(b)?;
                             // A `String` is copied and a `Ref` stored through the buffer's arena: it has to be named.
-                            (a.is_some() || !(cx.tcx.is_text(elem) || cx.tcx.is_managed_ref(elem))).then_some(())?;
+                            (a.is_some() || !(cx.tcx.is_text(elem) || cx.tcx.is_arena_ref(elem))).then_some(())?;
                             op_place_ty(cx, body, v).is_none_or(|t| t == elem).then_some(())?;
                             operand(i)?;
                             general(v)?;
@@ -589,7 +589,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 }
                 for (a, p) in args.iter().zip(&target.params) {
                     // `None` for a `Ref` parameter is the absent handle.
-                    if !(matches!(a, Operand::Const(Const::None)) && cx.tcx.is_managed_ref(p.ty)) {
+                    if !(matches!(a, Operand::Const(Const::None)) && cx.tcx.is_arena_ref(p.ty)) {
                         general(a)?;
                     }
                     value(p.ty)?;
@@ -770,14 +770,14 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
     /// Runtime scope token and home arena `debug_label_slot` needs for a managed `Ref` local declared in `region`
     /// (the HIR emitter's innermost debug scope and current arena); `None`s for every other type.
     fn slot_context(&self, ty: TyId, region: RegionId) -> Result<(Option<inkwell::values::IntValue<'ctx>>, Option<PointerValue<'ctx>>), Diagnostic> {
-        if self.cx.debug.is_none() || !self.cx.tcx.is_managed_ref(ty) {
+        if self.cx.debug.is_none() || !self.cx.tcx.is_arena_ref(ty) {
             return Ok((None, None));
         }
         let token = match self.region_scope.get(&region) {
             Some(l) => Some(self.cx.builder.build_load(self.cx.context.i64_type(), self.scope_slots[l], "")?.into_int_value()),
             None => None,
         };
-        Ok((token, Some(self.arena_ref(&ArenaRef::Current, region)?)))
+        Ok((token, Some(self.arena_target_ptr(&ArenaTarget::Current, region)?)))
     }
 
     /// `declare_local` for a name bound by a `when` arm or a presence guard (no `DebugLabel`: the local carries the name).
@@ -840,7 +840,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             }
             StmtKind::Ref(RefOp::Store { slot, owner, .. }) => {
                 let (ptr, _) = self.place_ptr(slot)?;
-                let owner = self.arena_ref(owner, stmt.region)?;
+                let owner = self.arena_target_ptr(owner, stmt.region)?;
                 let word = cx.context.i64_type();
                 // Array elements carry their runtime index; fields and locals use the all-ones "no index".
                 let index = match &label.index {
@@ -984,7 +984,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 None => cx.basic_type(expect).expect("float constant type").into_float_type().const_float(*v as f64).into(),
             },
             Operand::Const(Const::Float(v)) => cx.basic_type(expect).expect("float type").into_float_type().const_float(*v).into(),
-            Operand::Const(Const::None) if cx.tcx.is_managed_ref(expect) => cx.ref_handle_type().const_zero().into(),
+            Operand::Const(Const::None) if cx.tcx.is_arena_ref(expect) => cx.ref_handle_type().const_zero().into(),
             Operand::Const(Const::Str(text)) => cx.str_literal(text).into(),
             Operand::Const(Const::Bool(b)) => cx.context.bool_type().const_int(*b as u64, false).into(),
             _ => return Err(not_yet_supported("operand", None)),
@@ -1001,22 +1001,22 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
     }
 
     /// The arena an op names (`supported` only lets `Current`, `Root` and `Fresh` through).
-    fn arena_ref(&self, a: &ArenaRef, region: RegionId) -> Result<PointerValue<'ctx>, Diagnostic> {
+    fn arena_target_ptr(&self, a: &ArenaTarget, region: RegionId) -> Result<PointerValue<'ctx>, Diagnostic> {
         let cx = self.cx;
         match a {
-            ArenaRef::Current => self.arena_of(region),
-            ArenaRef::Region(r) => self.arena_of(*r),
-            ArenaRef::ResultSink => Ok(self.result_sink.expect("checked result sink")),
-            ArenaRef::CallerParent => Ok(self.caller_parent.expect("checked caller parent")),
+            ArenaTarget::Current => self.arena_of(region),
+            ArenaTarget::Region(r) => self.arena_of(*r),
+            ArenaTarget::ResultSink => Ok(self.result_sink.expect("checked result sink")),
+            ArenaTarget::CallerParent => Ok(self.caller_parent.expect("checked caller parent")),
             // The arena inside the handle (`{arena, object}`) or the `Vec` header the binding holds.
-            ArenaRef::Home(l) if self.capture_homes.contains_key(l) => Ok(self.capture_homes[l]),
-            ArenaRef::Home(l) if self.ref_homes.contains_key(l) => self.arena_of(self.ref_homes[l]),
-            ArenaRef::Home(l) | ArenaRef::ObjectArena(l) => {
+            ArenaTarget::Home(l) if self.capture_homes.contains_key(l) => Ok(self.capture_homes[l]),
+            ArenaTarget::Home(l) if self.ref_homes.contains_key(l) => self.arena_of(self.ref_homes[l]),
+            ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => {
                 let handle = cx.builder.build_load(cx.object_handle_type(), self.slots[l], "home")?.into_struct_value();
                 Ok(cx.builder.build_extract_value(handle, 0, "home.arena")?.into_pointer_value())
             }
-            ArenaRef::Fresh(n) => self.load_ptr(self.slots[&Local(*n)]),
-            ArenaRef::Root => Ok(cx
+            ArenaTarget::Fresh(n) => self.load_ptr(self.slots[&Local(*n)]),
+            ArenaTarget::Root => Ok(cx
                 .builder
                 .build_call(cx.arena_root_fn(), &[], "arena.root")?
                 .try_as_basic_value()
@@ -1141,7 +1141,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         let cx = self.cx;
         match &stmt.kind {
             StmtKind::ArenaCreateDynamic { dst, parent, scoped } => {
-                let parent = self.arena_ref(parent, stmt.region)?;
+                let parent = self.arena_target_ptr(parent, stmt.region)?;
                 let arena = cx
                     .builder
                     .build_call(cx.arena_create_dynamic_fn(), &[parent.into(), cx.context.i8_type().const_int(*scoped as u64, false).into()], "arena.dynamic")?
@@ -1151,7 +1151,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 cx.builder.build_store(self.slots[dst], arena)?;
             }
             StmtKind::RegisterStrongRoot { owner, arena } => {
-                let owner = self.arena_ref(owner, stmt.region)?;
+                let owner = self.arena_target_ptr(owner, stmt.region)?;
                 let arena = self.load_ptr(self.slots[arena])?;
                 cx.builder.build_call(cx.arena_register_strong_root_fn(), &[owner.into(), arena.into()], "")?;
             }
@@ -1185,14 +1185,14 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
             }
             StmtKind::ObservationRegister { arena, obs } => {
-                let owner = self.arena_ref(arena, stmt.region)?;
+                let owner = self.arena_target_ptr(arena, stmt.region)?;
                 cx.builder.build_call(cx.arena_register_observation_drop_fn(), &[owner.into(), self.slots[obs].into()], "")?;
             }
             StmtKind::ObservationRelease(obs) => {
                 cx.builder.build_call(cx.ref_release_observation_fn(), &[self.slots[obs].into()], "")?;
             }
             StmtKind::RegisterDrop { arena, place, glue } => {
-                let owner = self.arena_ref(arena, stmt.region)?;
+                let owner = self.arena_target_ptr(arena, stmt.region)?;
                 let (ptr, _) = self.place_ptr(place)?;
                 match glue {
                     DropGlue::RefSlot => cx.ref_register_drop(owner, ptr)?,
@@ -1205,7 +1205,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
             }
             StmtKind::Alloc { dst, kind: AllocKind::EnumSlot { enum_name, variant }, arena } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 if stmt.debug.is_some() {
                     cx.debug_label_arena(arena)?;
                 }
@@ -1215,7 +1215,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 self.alloc_handle(dst, arena, size, align, Some((layout.variants[*variant as usize], *variant)), enum_name)?;
             }
             StmtKind::Alloc { dst, kind: AllocKind::Object { class }, arena } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 let record = cx.record_type(class).expect("checked record");
                 let size = record.size_of().ok_or_else(|| not_yet_supported("unsized record", None))?;
                 // The construction arena is labelled once per source-level construct (`begin_object_construct`).
@@ -1238,7 +1238,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                         fields.push(address.get_type().into());
                         values.push(address.into());
                         if is_homed(cx, ty) {
-                            homes.push(self.arena_ref(&ArenaRef::Home(c.place().expect("checked capture place").local), stmt.region)?);
+                            homes.push(self.arena_target_ptr(&ArenaTarget::Home(c.place().expect("checked capture place").local), stmt.region)?);
                         }
                     } else {
                         fields.push(cx.basic_type(ty).expect("checked capture type"));
@@ -1263,7 +1263,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                     global.set_initializer(&init);
                     global.as_pointer_value()
                 } else {
-                    let arena = self.arena_ref(arena, stmt.region)?;
+                    let arena = self.arena_target_ptr(arena, stmt.region)?;
                     let size = env_ty.size_of().ok_or_else(|| not_yet_supported("unsized closure environment", None))?;
                     let align = cx.context.i64_type().const_int(8, false);
                     let raw = cx.builder.build_call(cx.arena_alloc_fn(), &[arena.into(), size.into(), align.into()], "closure.env")?;
@@ -1360,7 +1360,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
             }
             StmtKind::Alloc { dst, kind: AllocKind::Array, arena } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 let ty = self.body.local(dst.local).expect("checked").ty;
                 let elem = plain_array(cx, ty).expect("checked array");
                 let (_, stride, align) = cx.elem_storage(elem)?;
@@ -1370,7 +1370,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 self.store(dst, cx.descriptor(base, cx.word(len)).into())?;
             }
             StmtKind::CopyInto { dst, src, arena } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 let (ptr, ty) = self.place_ptr(src)?;
                 let value = cx.builder.build_load(cx.basic_type(ty).expect("checked value type"), ptr, "copy.src")?;
                 let copied = cx.copy_value_into(self.llvm_fn, arena, ty, value)?;
@@ -1388,13 +1388,13 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 self.store(d, equal.into())?;
             }
             StmtKind::Intrinsic { dst: Some(d), op: IntrinsicOp::Concat, args, arena: Some(arena) } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 let (l, r) = (self.operand(&args[0], cx.i32_ty())?.into_struct_value(), self.operand(&args[1], cx.i32_ty())?.into_struct_value());
                 let out = cx.concat_into(arena, l, r)?;
                 self.store(d, out.into())?;
             }
             StmtKind::Intrinsic { dst: Some(d), op: IntrinsicOp::StringFromUtf8, args, arena: Some(arena) } => {
-                let arena = self.arena_ref(arena, stmt.region)?;
+                let arena = self.arena_target_ptr(arena, stmt.region)?;
                 let bty = self.op_ty(&args[0]).expect("checked buffer");
                 let buffer = self.operand(&args[0], bty)?.into_struct_value();
                 let i32_ty = cx.i32_ty();
@@ -1424,7 +1424,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
     }
 
     /// A `Buf<T>` primitive (#285); `supported` checked the operand types and MIR the bounds.
-    fn buf_intrinsic(&self, op: IntrinsicOp, dst: Option<&Place>, args: &[Operand], arena: Option<&ArenaRef>, region: RegionId) -> Result<(), Diagnostic> {
+    fn buf_intrinsic(&self, op: IntrinsicOp, dst: Option<&Place>, args: &[Operand], arena: Option<&ArenaTarget>, region: RegionId) -> Result<(), Diagnostic> {
         let cx = self.cx;
         let i32_ty = cx.i32_ty();
         let int = |op: &Operand| -> Result<inkwell::values::IntValue<'ctx>, Diagnostic> { self.int_as(self.operand(op, i32_ty)?, i32_ty) };
@@ -1433,7 +1433,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             Ok((self.operand(op, ty)?.into_struct_value(), plain_buf(cx, ty).expect("checked element"), is_seg(cx, ty)))
         };
         let value: Option<BasicValueEnum<'ctx>> = match (op, args) {
-            (IntrinsicOp::ArenaOf, []) => Some(self.arena_ref(arena.expect("checked arena"), region)?.into()),
+            (IntrinsicOp::ArenaOf, []) => Some(self.arena_target_ptr(arena.expect("checked arena"), region)?.into()),
             (IntrinsicOp::BufAlloc, [a, cap]) => {
                 let arena = self.operand(a, self.op_ty(a).expect("checked arena"))?.into_pointer_value();
                 let elem = plain_buf(cx, self.body.local(dst.expect("checked").local).expect("checked").ty).expect("checked element");
@@ -1445,7 +1445,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 Some(if seg { cx.segbuf_cap(b)? } else { cx.buf_cap(b)? }.into())
             }
             (IntrinsicOp::SegGrow, [b]) => {
-                let arena = self.arena_ref(arena.expect("checked arena"), region)?;
+                let arena = self.arena_target_ptr(arena.expect("checked arena"), region)?;
                 let (b, elem, _) = buf(b)?;
                 Some(cx.segbuf_grow(arena, b, elem)?.into())
             }
@@ -1453,7 +1453,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let (b, elem, seg) = buf(b)?;
                 let index = int(i)?;
                 let taken = cx.buf_load(b, index, elem, seg)?;
-                if cx.tcx.is_managed_ref(elem) {
+                if cx.tcx.is_arena_ref(elem) {
                     // The handle moved out: the slot reads `None` now, so the buffer's drop releases nothing for it.
                     let (slot, _) = cx.buf_slot(b, index, elem, seg)?;
                     cx.builder.build_store(slot, cx.ref_handle_type().const_zero())?;
@@ -1464,14 +1464,14 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let (b, elem, seg) = buf(b)?;
                 let loaded = cx.buf_load(b, int(i)?, elem, seg)?;
                 // The slot keeps its own reference; the loaded value is a new one.
-                Some(if cx.tcx.is_managed_ref(elem) { cx.ref_clone(self.llvm_fn, loaded)? } else { loaded })
+                Some(if cx.tcx.is_arena_ref(elem) { cx.ref_clone(self.llvm_fn, loaded)? } else { loaded })
             }
             (IntrinsicOp::SlotStore, [b, i, v]) => {
                 let (b, elem, seg) = buf(b)?;
                 let (index, value) = (int(i)?, self.operand(v, elem)?);
-                if cx.tcx.is_managed_ref(elem) || cx.tcx.is_text(elem) {
+                if cx.tcx.is_arena_ref(elem) || cx.tcx.is_text(elem) {
                     // Both live in the arena of the buffer's owner: a `Ref` is stored through it, a `String` is copied into it.
-                    let arena = self.arena_ref(arena.expect("checked arena"), region)?;
+                    let arena = self.arena_target_ptr(arena.expect("checked arena"), region)?;
                     cx.buf_store_in(self.llvm_fn, arena, b, index, elem, seg, value)?;
                 } else {
                     cx.buf_store(b, index, elem, seg, value)?;
@@ -1485,14 +1485,14 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             }
             (IntrinsicOp::SlotDrop, [b, i]) => {
                 let (b, elem, seg) = buf(b)?;
-                if cx.tcx.is_managed_ref(elem) {
+                if cx.tcx.is_arena_ref(elem) {
                     let (slot, _) = cx.buf_slot(b, int(i)?, elem, seg)?;
                     cx.builder.build_call(cx.ref_drop_slot_fn(), &[slot.into()], "")?;
                 }
                 None
             }
             (IntrinsicOp::BufGrow, [b, c]) => {
-                let arena = self.arena_ref(arena.expect("checked arena"), region)?;
+                let arena = self.arena_target_ptr(arena.expect("checked arena"), region)?;
                 let (b, elem, _) = buf(b)?;
                 Some(cx.buf_grow(arena, b, int(c)?, elem)?.into())
             }
@@ -1517,7 +1517,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         let (cx, f) = (self.cx, self.llvm_fn);
         match op {
             RefOp::Create { dst, source, target, object } => {
-                let (source, target) = (self.arena_ref(source, region)?, self.arena_ref(target, region)?);
+                let (source, target) = (self.arena_target_ptr(source, region)?, self.arena_target_ptr(target, region)?);
                 let handle = self.ref_operand(object)?;
                 let ptr = cx.builder.build_extract_value(handle.into_struct_value(), 1, "object.ptr")?.into_pointer_value();
                 if cx.debug.is_some() {
@@ -1537,7 +1537,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 self.store(dst, r)?;
             }
             RefOp::Store { slot, owner, value, fresh } => {
-                let owner = self.arena_ref(owner, region)?;
+                let owner = self.arena_target_ptr(owner, region)?;
                 let value = self.ref_operand(value)?;
                 let (ptr, _) = self.place_ptr(slot)?;
                 if *fresh {
@@ -1546,7 +1546,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 cx.ref_store(f, ptr, owner, value)?;
             }
             RefOp::Rehome { dst, owner, value } => {
-                let owner = self.arena_ref(owner, region)?;
+                let owner = self.arena_target_ptr(owner, region)?;
                 let r = cx.ref_rehome(f, owner, self.ref_operand(value)?)?;
                 self.store(dst, r)?;
             }
@@ -1696,7 +1696,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let (callee_fn, function) = self.callees[callee.as_str()];
                 let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
                 for h in hidden {
-                    call_args.push(self.arena_ref(h, term.region)?.into());
+                    call_args.push(self.arena_target_ptr(h, term.region)?.into());
                 }
                 for (a, p) in args.iter().zip(&function.params) {
                     let v = self.operand(a, p.ty)?;
@@ -1719,7 +1719,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let code = builder.build_load(ptr, env, "closure.code")?.into_pointer_value();
                 let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = Vec::new();
                 for h in hidden {
-                    call_args.push(self.arena_ref(h, term.region)?.into());
+                    call_args.push(self.arena_target_ptr(h, term.region)?.into());
                 }
                 call_args.push(env.into());
                 for (a, &p) in args.iter().zip(&params) {

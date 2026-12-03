@@ -78,7 +78,7 @@ class GraphCommand(gdb.Command):
 
 
 printers=gdb.printing.RegexpCollectionPrettyPrinter('bork')
-printers.add_printer('Ref',r'^bork::Ref<.*>$',RefPrinter)
+printers.add_printer('ArenaRef',r'^bork::ArenaRef<.*>$',RefPrinter)
 printers.add_printer('Object',r'^bork::Object<.*>$',RefPrinter)
 gdb.printing.register_pretty_printer(None,printers,replace=True)
 ArenasCommand()

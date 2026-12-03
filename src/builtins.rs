@@ -80,7 +80,7 @@ pub(crate) fn is_buf_primitive(name: &str) -> bool {
     )
 }
 
-/// `strongCount(ref)` / `weakCount(ref)`: diagnostic counters on the arena a `Ref<T>` points into.
+/// `strongCount(ref)` / `weakCount(ref)`: diagnostic counters on the arena a `ArenaRef<T>` points into.
 pub(crate) fn is_ref_count(name: &str) -> bool {
     matches!(resolve(name), Some(Builtin::StrongCount | Builtin::WeakCount))
 }
@@ -95,10 +95,10 @@ pub(crate) fn hover_doc(name: &str) -> Option<&'static str> {
             "`stringFromUtf8(&bytes: &[u8; N], start: i32, count: i32): String?`\nCopies a byte range; `None` if it is not valid UTF-8."
         }
         Builtin::StrongCount => {
-            "`strongCount(r: Ref<T>): i32`\nStrong count of the arena `r` points into (shared by all its Refs). `None` reads as 0."
+            "`strongCount(r: ArenaRef<T>): i32`\nStrong count of the arena `r` points into (shared by all its Refs). `None` reads as 0."
         }
         Builtin::WeakCount => {
-            "`weakCount(r: Ref<T>): i32`\nWeak count of the arena `r` points into, including its child arenas. `None` reads as 0."
+            "`weakCount(r: ArenaRef<T>): i32`\nWeak count of the arena `r` points into, including its child arenas. `None` reads as 0."
         }
         Builtin::BufAlloc => "`bufAlloc<T>(a: Arena, cap: i32): Buf<T>`\nA buffer of `cap` slots in arena `a`. `unsafe` only.",
         Builtin::BufEmpty => "`bufEmpty<T>(): Buf<T>`\nA zero-slot buffer that owns no memory: no arena, no allocation; `bufGrow` makes the first real one. `unsafe` only.",
@@ -106,7 +106,7 @@ pub(crate) fn hover_doc(name: &str) -> Option<&'static str> {
         Builtin::SlotStore => "`slotStore<T>(b: &Buf<T>, i: i32, v: T)`\nWrites slot `i`; aborts outside `0..cap`. `unsafe` only.",
         Builtin::SlotCopy => "`slotCopy<T>(b: &Buf<T>, i: i32, v: T)`\nLike `slotStore`, but a closure `v` first has its environment copied into the arena of `this` (a closure built at the call site is already there and uses `slotStore`). `unsafe` only.",
         Builtin::SlotTake => "`slotTake<T>(b: &Buf<T>, i: i32): T`\nMoves the value out of slot `i`: a `Ref` leaves `None` behind. Aborts outside `0..cap`. `unsafe` only.",
-        Builtin::RefNone => "`refNone<T>(): T`\nThe `None` handle of a `Ref<C>` type `T`. `unsafe` only.",
+        Builtin::RefNone => "`refNone<T>(): T`\nThe `None` handle of a `ArenaRef<C>` type `T`. `unsafe` only.",
         Builtin::SlotDrop => "`slotDrop<T>(b: &Buf<T>, i: i32)`\nReleases the `Ref` in slot `i` and leaves it `None`; does nothing for other slot types. Aborts outside `0..cap`. `unsafe` only.",
         Builtin::BufGrow => {
             "`bufGrow<T>(b: &Buf<T>, newCap: i32): Buf<T>`\nA bigger copy in the arena of `this` (`b` must have been allocated in `this`'s arena); aborts unless `newCap > cap`. Consumes `b`: the old storage is freed (kept until the arena dies for `Ref` elements), so `b` must not be used afterwards. `unsafe` only."
@@ -174,7 +174,7 @@ impl Builtin {
             Builtin::Print | Builtin::Println => (name, vec![tcx.i32()], tcx.unit()),
             // Typeck checks `stringFromUtf8` itself: its buffer parameter is any `&[u8; N]`.
             Builtin::StringFromUtf8 => (name, Vec::new(), tcx.string(true)),
-            // Typeck checks the counters itself: the argument is any `Ref<T>`.
+            // Typeck checks the counters itself: the argument is any `ArenaRef<T>`.
             Builtin::StrongCount | Builtin::WeakCount => (name, Vec::new(), tcx.i32()),
             // Typeck checks the buffer primitives itself: they are generic over the slot type.
             Builtin::BufAlloc | Builtin::BufEmpty | Builtin::SlotLoad | Builtin::SlotStore | Builtin::SlotDrop | Builtin::SlotCopy | Builtin::SlotTake | Builtin::RefNone | Builtin::BufGrow | Builtin::SegEmpty | Builtin::SegGrow | Builtin::Abort | Builtin::ArenaOf => {

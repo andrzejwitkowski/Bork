@@ -1,11 +1,11 @@
-fun optionFromRef<T>(r: Ref<T>): Option<Ref<T>> {
+fun optionFromRef<T>(r: ArenaRef<T>): Option<ArenaRef<T>> {
     if (r == None) {
         return Option.None
     }
     return Option.Some(r)
 }
 
-fun optionToRef<T>(o: &Option<Ref<T>>): Ref<T> {
+fun optionToRef<T>(o: &Option<ArenaRef<T>>): ArenaRef<T> {
     when o {
         None => { }
         Some(r) => { return r }

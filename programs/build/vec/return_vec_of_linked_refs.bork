@@ -2,19 +2,19 @@
 // stdout: 60\n
 // A Vec of Refs filled in a loop and returned inside an object: the Refs keep their targets alive.
 class A { n: i32 }
-class B { a: Ref<A> }
-class Bag { items: Vec<Ref<B>> }
+class B { a: ArenaRef<A> }
+class Bag { items: Vec<ArenaRef<B>> }
 fun churn(k: i32): i32 {
     val x = B(A(k))
     val y = B(A(k + 1))
     return k
 }
 fun make(): Bag {
-    var v = Vec::<Ref<B>>()
+    var v = Vec::<ArenaRef<B>>()
     var i = 0
     while (i < 5) {
-        val a: Ref<A> = A(i + 10)
-        val b: Ref<B> = B(a)
+        val a: ArenaRef<A> = A(i + 10)
+        val b: ArenaRef<B> = B(a)
         v.push(b)
         i = i + 1
     }

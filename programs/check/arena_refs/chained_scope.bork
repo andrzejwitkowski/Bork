@@ -1,0 +1,5 @@
+class Node { next: ArenaRef<Node> }
+fun use(a: ArenaRef<Node>) {
+    if val (a = a, b = a.next,) { b.next } else { a }
+    a
+}

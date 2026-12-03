@@ -6,9 +6,9 @@ class Node {
 }
 
 fun main(): i32 {
-    var outer = SegVec::<Ref<Node>>()
+    var outer = SegVec::<ArenaRef<Node>>()
     {
-        var inner = SegVec::<Ref<Node>>()
+        var inner = SegVec::<ArenaRef<Node>>()
         var i = 0
         while (i < 6) {
             inner.push(Node(i + 1))

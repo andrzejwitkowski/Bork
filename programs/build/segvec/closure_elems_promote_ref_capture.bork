@@ -6,7 +6,7 @@ fun main(): i32 {
     var rounds = 0
     while (rounds < 2) {
         var inner = SegVec::<() -> i32>()
-        val r: Ref<Node> = Node(rounds + 5)
+        val r: ArenaRef<Node> = Node(rounds + 5)
         inner.push(move (r) { -> if val n = r { n.id } else { 0 } })
         outer = promote inner
         rounds = rounds + 1

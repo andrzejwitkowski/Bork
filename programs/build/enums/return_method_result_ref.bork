@@ -3,10 +3,10 @@
 // A `Ref` returned by a method of a local object and stored in the result keeps its target alive.
 class N { n: i32 }
 class Box {
-    n: Ref<N>
-    fun get(): Ref<N> { return n }
+    n: ArenaRef<N>
+    fun get(): ArenaRef<N> { return n }
 }
-class Outer { n: Ref<N> }
+class Outer { n: ArenaRef<N> }
 fun churn(k: i32): i32 {
     val x = Box(N(k))
     val y = Box(N(k + 1))

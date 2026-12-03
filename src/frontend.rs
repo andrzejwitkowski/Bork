@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn filtered_intrinsic_declarations_do_not_shift_prelude_sources() {
-        let source = "fun print(value: i32) {}\nclass Node { v: i32 }\nfun main() {\n val node = Node(1)\n val reference: Ref<Node> = node\n val option = optionFromRef::<Node>(reference)\n}\n";
+        let source = "fun print(value: i32) {}\nclass Node { v: i32 }\nfun main() {\n val node = Node(1)\n val reference: ArenaRef<Node> = node\n val option = optionFromRef::<Node>(reference)\n}\n";
         let (mut program, index) = crate::parse_indexed(source).unwrap();
         let user_functions = program.functions.len();
         crate::prelude::add_prelude(&mut program, source, index.len() as u32);
@@ -256,7 +256,7 @@ fun main() {
 
     #[test]
     fn instantiation_error_notes_the_generic_definition() {
-        let result = check("fun g<T>(x: T): Ref<T> {\n    return None\n}\nfun main(): i32 {\n    val r = g(1)\n    return 0\n}\n");
+        let result = check("fun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun main(): i32 {\n    val r = g(1)\n    return 0\n}\n");
         let error = result.diagnostics.iter().find(|d| d.message.contains("managed Ref target")).expect("instance error");
         assert_eq!(error.notes.len(), 1, "{error:?}");
         assert!(error.notes[0].span.is_some() && error.notes[0].message.contains("generic definition"));
@@ -324,11 +324,11 @@ fun add(val a: Int, var b: Int): Int {
     fn warns_when_a_ref_stored_in_an_outer_object_dies_with_its_block() {
         let held = |inner: &str| {
             let src = format!(
-                "class Node {{ id: i32 }}\nclass P {{ r: Ref<Node> }}\nfun main(): i32 {{\n val r0: Ref<Node> = Node(1)\n var p = P(r0)\n {{\n {inner}\n }}\n return 0\n}}\n"
+                "class Node {{ id: i32 }}\nclass P {{ r: ArenaRef<Node> }}\nfun main(): i32 {{\n val r0: ArenaRef<Node> = Node(1)\n var p = P(r0)\n {{\n {inner}\n }}\n return 0\n}}\n"
             );
             check(&src)
         };
-        let result = held("val r: Ref<Node> = Node(5)\n p = P(r)");
+        let result = held("val r: ArenaRef<Node> = Node(5)\n p = P(r)");
         assert!(result.is_ok(), "{:?}", result.diagnostics);
         let messages: Vec<_> = result.warnings.iter().map(|d| d.message.as_str()).collect();
         assert_eq!(messages.len(), 1, "{messages:?}");
@@ -338,20 +338,20 @@ fun add(val a: Int, var b: Int): Int {
         assert!(held("val q = P(r0)\n p = q").warnings.is_empty());
         assert!(held("p = P(r0)").warnings.is_empty());
         // Through a named local the Ref still expires.
-        assert_eq!(held("val r: Ref<Node> = Node(5)\n val q = P(r)\n p = move q").warnings.len(), 1);
+        assert_eq!(held("val r: ArenaRef<Node> = Node(5)\n val q = P(r)\n p = move q").warnings.len(), 1);
     }
 
     #[test]
     fn warns_when_a_closure_capturing_a_ref_is_stored_in_an_outer_object() {
         let held = |inner: &str| {
             let src = format!(
-                "class Node {{ id: i32 }}\nclass H {{ f: () -> i32 }}\nfun main(): i32 {{\n val r0: Ref<Node> = Node(1)\n val r1: Ref<Node> = Node(2)\n var h = H(move (r0) {{ -> if val n = r0 {{ n.id }} else {{ 0 }} }})\n {{\n {inner}\n }}\n return 0\n}}\n"
+                "class Node {{ id: i32 }}\nclass H {{ f: () -> i32 }}\nfun main(): i32 {{\n val r0: ArenaRef<Node> = Node(1)\n val r1: ArenaRef<Node> = Node(2)\n var h = H(move (r0) {{ -> if val n = r0 {{ n.id }} else {{ 0 }} }})\n {{\n {inner}\n }}\n return 0\n}}\n"
             );
             check(&src)
         };
         let closure = "move (r) { -> if val n = r { n.id } else { 0 } }";
         for assign in [format!("h = H({closure})"), format!("h.f = {closure}")] {
-            let result = held(&format!("val r: Ref<Node> = Node(5)\n {assign}"));
+            let result = held(&format!("val r: ArenaRef<Node> = Node(5)\n {assign}"));
             assert!(result.is_ok(), "{assign}: {:?}", result.diagnostics);
             let messages: Vec<_> = result.warnings.iter().map(|d| d.message.as_str()).collect();
             assert_eq!(messages.len(), 1, "{assign}: {messages:?}");

@@ -29,7 +29,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn expr(&mut self, e: &HirExpr) -> Res<Operand> {
         let op = self.expr_inner(e)?;
         match op {
-            Operand::Copy(p) if p.is_bare() && self.tcx.is_managed_ref(e.ty) && self.locals[p.local.0 as usize].kind == LocalKind::Temp => {
+            Operand::Copy(p) if p.is_bare() && self.tcx.is_arena_ref(e.ty) && self.locals[p.local.0 as usize].kind == LocalKind::Temp => {
                 Ok(Operand::Move(p))
             }
             other => Ok(other),
@@ -92,7 +92,7 @@ impl<'a> FnBuilder<'a> {
             BinOp::RangeTo => return Err(BuildError::unlowered("a range outside `for`", span)),
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Gt | BinOp::Lt | BinOp::Ge | BinOp::Le | BinOp::Eq | BinOp::Ne => {}
         }
-        let special = |t| self.tcx.is_managed_ref(t) || self.tcx.is_text(t) || self.tcx.is_nullable(t);
+        let special = |t| self.tcx.is_arena_ref(t) || self.tcx.is_text(t) || self.tcx.is_nullable(t);
         if matches!(op, BinOp::Eq | BinOp::Ne)
             && (special(lhs.ty) || special(rhs.ty) || matches!(lhs.kind, HirExprKind::None) || matches!(rhs.kind, HirExprKind::None))
         {
@@ -192,8 +192,8 @@ impl<'a> FnBuilder<'a> {
             if self.tcx.func_sig(self.tcx.base(callee.ty)).is_none() {
                 return Err(BuildError::unsupported(Capability::IndirectCall, span));
             }
-            let ops = self.with_sink(ArenaRef::Current, |b| b.exprs(args))?;
-            let callee_op = self.with_sink(ArenaRef::Current, |b| b.expr(callee))?;
+            let ops = self.with_sink(ArenaTarget::Current, |b| b.exprs(args))?;
+            let callee_op = self.with_sink(ArenaTarget::Current, |b| b.expr(callee))?;
             return Ok(self.call_closure(e, callee_op, ops));
         };
         let through_value = *use_kind == UseKind::Copy;
@@ -204,14 +204,14 @@ impl<'a> FnBuilder<'a> {
         }
         // Arguments are gathered without the assignment's sink (only `print` keeps it), so nested
         // temporaries do not land in the destination's arena (`call_gathers_without_sink`).
-        let arg_sink = if builtins::is_print(name) { self.sink.clone() } else { ArenaRef::Current };
+        let arg_sink = if builtins::is_print(name) { self.sink.clone() } else { ArenaTarget::Current };
         // A closure passed to a method of the Bork `Vec` has its environment allocated in the vector's arena, so it outlives
         // the pushing scope (as `vec_op_expr` does for the compiler `Vec`).
         let vec_home = match args.first().map(|r| match &r.kind {
             HirExprKind::Unary { expr, .. } => &**expr,
             _ => r,
         }) {
-            Some(HirExpr { kind: HirExprKind::Ident { name: recv, .. }, .. }) if self.prelude_vec_method(name, args).is_some() => Some(ArenaRef::Home(self.lookup(recv, span)?)),
+            Some(HirExpr { kind: HirExprKind::Ident { name: recv, .. }, .. }) if self.prelude_vec_method(name, args).is_some() => Some(ArenaTarget::Home(self.lookup(recv, span)?)),
             _ => None,
         };
         let ops = match vec_home {
@@ -228,7 +228,7 @@ impl<'a> FnBuilder<'a> {
         if let Some(abi) = self.abi_of(name).filter(|_| !through_value) {
             let mut hidden = Vec::new();
             if abi.caller_parent {
-                hidden.push(ArenaRef::Current);
+                hidden.push(ArenaTarget::Current);
             }
             if abi.result_sink {
                 hidden.push(if is_vec_factory_call_of(self.tcx, name, e.ty) { self.sink.clone() } else { self.call_result_sink(e.id, e.ty) });
@@ -279,13 +279,13 @@ impl<'a> FnBuilder<'a> {
     /// `return`, which copies it into the result sink (`materialize`), so inside a loop it stays in the loop's own
     /// arena whatever the callee does with it, provided it is a type `return` copies whole (`copies_on_escape`) (#338);
     /// any other handle result stays in the result sink unless `local_loop_calls` showed it never leaves the iteration (#327).
-    pub(super) fn call_result_sink(&self, id: crate::hir::NodeId, ty: crate::ty::TyId) -> ArenaRef {
+    pub(super) fn call_result_sink(&self, id: crate::hir::NodeId, ty: crate::ty::TyId) -> ArenaTarget {
         // Planned `Local` by `sinks::local_loop_calls`: only called or matched, so it never leaves the iteration (#327).
         let local = self.planned_sinks.get(&id) == Some(&super::sinks::Sink::Local);
         // Outside any loop nothing resets the region before the caller sees the result; inside one a result `return`
         // cannot copy out whole (a class object, a plain enum) may be handed out as is, so it keeps the result sink.
         let may_be_returned = (self.moves_handle(ty) || self.tcx.is_callable(ty)) && !self.copies_on_escape(ty, 0) && !local;
-        if self.abi.result_sink && (self.loops.is_empty() || may_be_returned) { ArenaRef::ResultSink } else { self.sink.clone() }
+        if self.abi.result_sink && (self.loops.is_empty() || may_be_returned) { ArenaTarget::ResultSink } else { self.sink.clone() }
     }
 
     /// A call through the closure value `callee`; the result goes where the surrounding expression allocates.
@@ -293,7 +293,7 @@ impl<'a> FnBuilder<'a> {
         let abi = super::abi_for_return(self.tcx, e.ty);
         let mut hidden = Vec::new();
         if abi.caller_parent {
-            hidden.push(ArenaRef::Current);
+            hidden.push(ArenaTarget::Current);
         }
         if abi.result_sink {
             hidden.push(self.call_result_sink(e.id, e.ty));
@@ -319,12 +319,12 @@ impl<'a> FnBuilder<'a> {
                 // A closure value does not name its variable's arena (as an object handle does): use the region the variable was declared in.
                 // A `Vec` header names its arena at run time (it may be a `&rw` parameter).
                                 // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
-                ArenaRef::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaRef::ObjectArena(*h),
-                ArenaRef::Home(h) => ArenaRef::Region(self.locals[h.0 as usize].region),
+                ArenaTarget::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaTarget::ObjectArena(*h),
+                ArenaTarget::Home(h) => ArenaTarget::Region(self.locals[h.0 as usize].region),
                 other => other.clone(),
             }
         } else {
-            ArenaRef::Current
+            ArenaTarget::Current
         };
         let mut operands = if by_ref {
             // The environment keeps each variable's address, so the closure updates the variable itself.
@@ -341,7 +341,7 @@ impl<'a> FnBuilder<'a> {
             self.with_sink(arena.clone(), |b| b.exprs(captures))?
         };
         let owns = (is_move || kind == ClosureKind::FnOnce) && !by_ref;
-        let owned_refs: Vec<bool> = captures.iter().map(|c| owns && self.tcx.is_managed_ref(c.ty)).collect();
+        let owned_refs: Vec<bool> = captures.iter().map(|c| owns && self.tcx.is_arena_ref(c.ty)).collect();
         // The environment stores its own handle: the captured variable keeps (and later releases) the original.
         for ((op, owned), hir) in operands.iter_mut().zip(&owned_refs).zip(captures) {
             if *owned {
@@ -391,7 +391,7 @@ impl<'a> FnBuilder<'a> {
 
     /// As [`Self::block_value`]; with `rehome` a `Ref` result is moved into that arena first (a presence arm's
     /// value must outlive the arm's region, as `emit_presence_arm` does).
-    pub(super) fn block_value_in(&mut self, block: &HirBlock, result: Option<Local>, rehome: Option<&ArenaRef>) -> Res<()> {
+    pub(super) fn block_value_in(&mut self, block: &HirBlock, result: Option<Local>, rehome: Option<&ArenaTarget>) -> Res<()> {
         let Some(result) = result else { return self.stmts(block) };
         let Some((last, prefix)) = block.stmts.split_last() else { return Ok(()) };
         for (i, s) in prefix.iter().enumerate() {
@@ -400,7 +400,7 @@ impl<'a> FnBuilder<'a> {
         match last {
             HirStmt::Expr(value) => {
                 let mut v = self.expr(value)?;
-                if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty)) {
+                if let Some(arena) = rehome.filter(|_| self.tcx.is_arena_ref(value.ty)) {
                     v = self.materialize(v, value.ty, arena, span_of(value))?;
                 }
                 self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(v)), span_of(value), Some(value.id));

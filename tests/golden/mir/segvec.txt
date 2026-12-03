@@ -817,12 +817,12 @@ fn main (parent=false, sink=false) {
   let _11: String [Val] s
   let _12: unit [Hidden(DynamicArena)]
   let _13: Node [Temp]
-  let _14: Ref<Node> [Temp]
-  let _15: Ref<Node> [Val] r
+  let _14: ArenaRef<Node> [Temp]
+  let _15: ArenaRef<Node> [Val] r
   let _16: &SegVec<()->i32> [Temp]
   let _17: String [Temp]
   let _18: String [Temp]
-  let _19: Ref<Node> [Temp]
+  let _19: ArenaRef<Node> [Temp]
   let _20: closure#0()->i32 [Temp]
   let _21: unit [Temp]
   let _22: i32 [Temp]
@@ -860,7 +860,7 @@ fn main (parent=false, sink=false) {
     _13 = alloc Object { class: "Node" } in fresh12  // label "Node": Node
     _13.0 = copy _4  // label "Node.id": i32 decl owner=fresh12
     _14 = ref_create source=current target=object_arena(_13) copy _13
-    _15 = move _14  // label "r": Ref<Node> decl
+    _15 = move _14  // label "r": ArenaRef<Node> decl
     register_drop current _15 RefSlot
     _16 = borrow _3
     _17 = move _11
@@ -1063,13 +1063,13 @@ fn SegVec.grow<()->i32> (parent=true, sink=false) {
 fn main$closure0 (parent=true, sink=false) {
   let _0: i32 [Return]
   let _1: i32 [Arg] k
-  let _2: Ref<Node> [Arg] r
+  let _2: ArenaRef<Node> [Arg] r
   let _3: String [Arg] s
   let _4: unit [Hidden(DebugScope)]
   let _5: i32 [Temp]
   let _6: i32 [Temp]
   let _7: i32 [Temp]
-  let _8: Ref<Node> [Temp]
+  let _8: ArenaRef<Node> [Temp]
   let _9: unit [Temp]
   let _10: &Node [Val]
   let _11: bool [Temp]
@@ -3818,7 +3818,7 @@ fn main (parent=false, sink=false) {
   let _8: Inner [Temp]
   let _9: unit [Hidden(DynamicArena)]
   let _10: Inner [Temp]
-  let _11: Ref<Inner> [Temp]
+  let _11: ArenaRef<Inner> [Temp]
   let _12: Outer [Temp]
   let _13: String [Temp]
   let _14: String [Temp]
@@ -3860,7 +3860,7 @@ fn main (parent=false, sink=false) {
     _14 = copy_into _13 in fresh7
     _12.0 = copy _14  // label "Outer.name": String decl owner=fresh7
     _12.1 = copy _8  // label "Outer.inner": Inner decl owner=fresh7
-    ref_store_fresh _12.2 owner=fresh7 move _11  // label "Outer.r": Ref<Inner> decl owner=fresh7
+    ref_store_fresh _12.2 owner=fresh7 move _11  // label "Outer.r": ArenaRef<Inner> decl owner=fresh7
     register_drop fresh7 _12.2 RefSlot
     _15 = copy _12  // label "o": Outer decl
     _16 = borrow _6
@@ -4273,7 +4273,7 @@ fn main$closure0 (parent=true, sink=false) {
   let _3: i32 [Temp]
   let _4: i32 [Temp]
   let _5: i32 [Temp]
-  let _6: Ref<Inner> [Temp]
+  let _6: ArenaRef<Inner> [Temp]
   let _7: unit [Temp]
   let _8: &Inner [Val]
   let _9: bool [Temp]
@@ -4808,10 +4808,10 @@ fn main (parent=false, sink=false) {
   let _11: unit [Hidden(DynamicArena)]
   let _12: i32 [Temp]
   let _13: Node [Temp]
-  let _14: Ref<Node> [Temp]
-  let _15: Ref<Node> [Val] r
+  let _14: ArenaRef<Node> [Temp]
+  let _15: ArenaRef<Node> [Val] r
   let _16: &SegVec<()->i32> [Temp]
-  let _17: Ref<Node> [Temp]
+  let _17: ArenaRef<Node> [Temp]
   let _18: closure#0()->i32 [Temp]
   let _19: unit [Temp]
   let _20: &SegVec<()->i32> [Temp]
@@ -4859,7 +4859,7 @@ fn main (parent=false, sink=false) {
     _13 = alloc Object { class: "Node" } in fresh11  // label "Node": Node
     _13.0 = copy _12  // label "Node.id": i32 decl owner=fresh11
     _14 = ref_create source=current target=object_arena(_13) copy _13
-    _15 = move _14  // label "r": Ref<Node> decl
+    _15 = move _14  // label "r": ArenaRef<Node> decl
     register_drop current _15 RefSlot
     _16 = borrow _10
     _17 = ref_clone copy _15
@@ -5271,10 +5271,10 @@ fn SegVec.reserveAtLeast<()->i32> (parent=true, sink=false) {
 
 fn main$closure0 (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: Ref<Node> [Arg] r
+  let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
-  let _4: Ref<Node> [Temp]
+  let _4: ArenaRef<Node> [Temp]
   let _5: unit [Temp]
   let _6: &Node [Val]
   let _7: bool [Temp]
@@ -5852,11 +5852,11 @@ fn main (parent=false, sink=false) {
   let _3: SegVec<()->i32> [Var] v
   let _4: unit [Hidden(DynamicArena)]
   let _5: Node [Temp]
-  let _6: Ref<Node> [Temp]
-  let _7: Ref<Node> [Val] r
+  let _6: ArenaRef<Node> [Temp]
+  let _7: ArenaRef<Node> [Val] r
   let _8: unit [Hidden(DebugScope)]
   let _9: &SegVec<()->i32> [Temp]
-  let _10: Ref<Node> [Temp]
+  let _10: ArenaRef<Node> [Temp]
   let _11: closure#0()->i32 [Temp]
   let _12: unit [Temp]
   let _13: &SegVec<()->i32> [Temp]
@@ -5876,7 +5876,7 @@ fn main (parent=false, sink=false) {
     _5 = alloc Object { class: "Node" } in fresh4  // label "Node": Node
     _5.0 = 4  // label "Node.id": i32 decl owner=fresh4
     _6 = ref_create source=current target=object_arena(_5) copy _5
-    _7 = move _6  // label "r": Ref<Node> decl
+    _7 = move _6  // label "r": ArenaRef<Node> decl
     register_drop current _7 RefSlot
     switch true [ 1 -> bb2, else -> bb3]
   bb2:
@@ -6067,10 +6067,10 @@ fn SegVec.grow<()->i32> (parent=true, sink=false) {
 
 fn main$closure0 (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: Ref<Node> [Arg] r
+  let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
-  let _4: Ref<Node> [Temp]
+  let _4: ArenaRef<Node> [Temp]
   let _5: unit [Temp]
   let _6: &Node [Val]
   let _7: bool [Temp]
@@ -6114,18 +6114,18 @@ fn main (parent=false, sink=false) {
   let _3: SegVec<()->i32> [Var] v
   let _4: unit [Hidden(DynamicArena)]
   let _5: Node [Temp]
-  let _6: Ref<Node> [Temp]
-  let _7: Ref<Node> [Val] a
+  let _6: ArenaRef<Node> [Temp]
+  let _7: ArenaRef<Node> [Val] a
   let _8: unit [Hidden(DynamicArena)]
   let _9: Node [Temp]
-  let _10: Ref<Node> [Temp]
-  let _11: Ref<Node> [Val] b
+  let _10: ArenaRef<Node> [Temp]
+  let _11: ArenaRef<Node> [Val] b
   let _12: &SegVec<()->i32> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   let _14: closure#0()->i32 [Temp]
   let _15: unit [Temp]
   let _16: &SegVec<()->i32> [Temp]
-  let _17: Ref<Node> [Temp]
+  let _17: ArenaRef<Node> [Temp]
   let _18: closure#1()->i32 [Temp]
   let _19: unit [Temp]
   let _20: &SegVec<()->i32> [Temp]
@@ -6147,14 +6147,14 @@ fn main (parent=false, sink=false) {
     _5 = alloc Object { class: "Node" } in fresh4  // label "Node": Node
     _5.0 = 4  // label "Node.id": i32 decl owner=fresh4
     _6 = ref_create source=current target=object_arena(_5) copy _5
-    _7 = move _6  // label "a": Ref<Node> decl
+    _7 = move _6  // label "a": ArenaRef<Node> decl
     register_drop current _7 RefSlot
     _8 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _8
     _9 = alloc Object { class: "Node" } in fresh8  // label "Node": Node
     _9.0 = 9  // label "Node.id": i32 decl owner=fresh8
     _10 = ref_create source=current target=object_arena(_9) copy _9
-    _11 = move _10  // label "b": Ref<Node> decl
+    _11 = move _10  // label "b": ArenaRef<Node> decl
     register_drop current _11 RefSlot
     _12 = borrow _3
     _13 = ref_clone copy _7
@@ -6451,10 +6451,10 @@ fn SegVec.grow<()->i32> (parent=true, sink=false) {
 
 fn main$closure0 (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: Ref<Node> [Arg] a
+  let _1: ArenaRef<Node> [Arg] a
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
-  let _4: Ref<Node> [Temp]
+  let _4: ArenaRef<Node> [Temp]
   let _5: unit [Temp]
   let _6: &Node [Val]
   let _7: bool [Temp]
@@ -6492,10 +6492,10 @@ fn main$closure0 (parent=true, sink=false) {
 
 fn main$closure1 (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: Ref<Node> [Arg] b
+  let _1: ArenaRef<Node> [Arg] b
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
-  let _4: Ref<Node> [Temp]
+  let _4: ArenaRef<Node> [Temp]
   let _5: unit [Temp]
   let _6: &Node [Val]
   let _7: bool [Temp]
@@ -6539,14 +6539,14 @@ fn main (parent=false, sink=false) {
   let _3: SegVec<()->i32> [Var] v
   let _4: unit [Hidden(DynamicArena)]
   let _5: Node [Temp]
-  let _6: Ref<Node> [Temp]
-  let _7: Ref<Node> [Val] r
+  let _6: ArenaRef<Node> [Temp]
+  let _7: ArenaRef<Node> [Val] r
   let _8: i32 [Val] k
   let _9: &SegVec<()->i32> [Temp]
   let _10: closure#0()->i32 [Temp]
   let _11: unit [Temp]
   let _12: &SegVec<()->i32> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   let _14: closure#1()->i32 [Temp]
   let _15: unit [Temp]
   let _16: &SegVec<()->i32> [Temp]
@@ -6592,7 +6592,7 @@ fn main (parent=false, sink=false) {
     _5 = alloc Object { class: "Node" } in fresh4  // label "Node": Node
     _5.0 = 5  // label "Node.id": i32 decl owner=fresh4
     _6 = ref_create source=current target=object_arena(_5) copy _5
-    _7 = move _6  // label "r": Ref<Node> decl
+    _7 = move _6  // label "r": ArenaRef<Node> decl
     register_drop current _7 RefSlot
     _8 = 7  // label "k": i32 decl
     _9 = borrow _3
@@ -7015,10 +7015,10 @@ fn main$closure0 (parent=true, sink=false) {
 
 fn main$closure1 (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: Ref<Node> [Arg] r
+  let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
-  let _4: Ref<Node> [Temp]
+  let _4: ArenaRef<Node> [Temp]
   let _5: unit [Temp]
   let _6: &Node [Val]
   let _7: bool [Temp]
@@ -7913,25 +7913,25 @@ fn SegVec.grow<String> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] nodes
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] nodes
   let _4: unit [Hidden(DynamicArena)]
   let _5: Node [Temp]
   let _6: Node [Val] n
-  let _7: Ref<Node> [Temp]
-  let _8: Ref<Node> [Val] r
-  let _9: &SegVec<Ref<Node>> [Temp]
-  let _10: Ref<Node> [Temp]
+  let _7: ArenaRef<Node> [Temp]
+  let _8: ArenaRef<Node> [Val] r
+  let _9: &SegVec<ArenaRef<Node>> [Temp]
+  let _10: ArenaRef<Node> [Temp]
   let _11: unit [Temp]
-  let _12: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
   let _13: i32 [Temp]
   let _14: i32 [Val] before
   let _15: i32 [Temp]
-  let _16: SegBuf<Ref<Node>> [Temp]
+  let _16: SegBuf<ArenaRef<Node>> [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
-  let _19: &Ref<Node> [Temp]
-  let _20: &Ref<Node> [Val] e
+  let _19: &ArenaRef<Node> [Temp]
+  let _20: &ArenaRef<Node> [Val] e
   let _21: i32 [Temp]
   let _22: unit [Temp]
   let _23: Node [Val]
@@ -7940,9 +7940,9 @@ fn main (parent=false, sink=false) {
   let _26: i32? [Temp]
   let _27: i32? [Temp]
   let _28: i32 [Temp]
-  let _29: &Ref<Node> [Temp]
+  let _29: &ArenaRef<Node> [Temp]
   let _30: i32 [Temp]
-  let _31: Ref<Node> [Temp]
+  let _31: ArenaRef<Node> [Temp]
   let _32: i32 [Temp]
   let _33: bool [Temp]
   let _34: unit [Hidden(DebugScope)]
@@ -7951,20 +7951,20 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "nodes": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "nodes": SegVec<ArenaRef<Node>> decl
     _4 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _4
     _5 = alloc Object { class: "Node" } in fresh4  // label "Node": Node
     _5.0 = 7  // label "Node.id": i32 decl owner=fresh4
     _6 = copy _5  // label "n": Node decl
     _7 = ref_create source=current target=object_arena(_6) copy _6
-    _8 = move _7  // label "r": Ref<Node> decl
+    _8 = move _7  // label "r": ArenaRef<Node> decl
     register_drop current _8 RefSlot
     _9 = borrow _3
     _10 = ref_clone copy _8
-    _11 = call SegVec.push<Ref<Node>>(copy _9, move _10) +current -> bb2
+    _11 = call SegVec.push<ArenaRef<Node>>(copy _9, move _10) +current -> bb2
   bb2:
     _12 = ref_clone copy _8
     _13 = ref_count move _12
@@ -7980,7 +7980,7 @@ fn main (parent=false, sink=false) {
     switch copy _18 [ 1 -> bb5, else -> bb3]
   bb5:
     _19 = intrinsic SlotView(copy _3, copy _16, 0)
-    _20 = copy _19  // label "e": &Ref<Node> decl
+    _20 = copy _19  // label "e": &ArenaRef<Node> decl
     (_22, _23, _24) = observe copy _20
     switch copy _24 [ 1 -> bb10, else -> bb9]
   bb6:
@@ -8028,20 +8028,20 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -8049,23 +8049,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -8089,10 +8089,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -8110,7 +8110,7 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
@@ -8118,7 +8118,7 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
 
 fn look (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &Ref<Node> [Arg] r
+  let _1: &ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Temp]
   let _4: unit [Temp]
@@ -8162,19 +8162,19 @@ fn look (parent=true, sink=false) {
     }
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -8182,7 +8182,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -9216,28 +9216,28 @@ fn main (parent=false, sink=false) {
   let _78: unit [Hidden(DynamicArena)]
   let _79: Node [Temp]
   let _80: Node [Val] n
-  let _81: Ref<Node> [Temp]
-  let _82: Ref<Node> [Val] r
-  let _83: Ref<Node> [Temp]
+  let _81: ArenaRef<Node> [Temp]
+  let _82: ArenaRef<Node> [Val] r
+  let _83: ArenaRef<Node> [Temp]
   let _84: i32 [Temp]
   let _85: i32 [Val] s0
-  let _86: Ref<Node> [Temp]
+  let _86: ArenaRef<Node> [Temp]
   let _87: i32 [Temp]
   let _88: i32 [Val] w0
   let _89: unit [Hidden(DebugScope)]
-  let _90: SegVec<Ref<Node>> [Temp]
-  let _91: SegVec<Ref<Node>> [Var] w
+  let _90: SegVec<ArenaRef<Node>> [Temp]
+  let _91: SegVec<ArenaRef<Node>> [Var] w
   let _92: i32 [Var] q
   let _93: bool [Temp]
   let _94: unit [Hidden(DebugScope)]
   let _95: unit [Hidden(DebugScope)]
-  let _96: &SegVec<Ref<Node>> [Temp]
-  let _97: Ref<Node> [Temp]
+  let _96: &SegVec<ArenaRef<Node>> [Temp]
+  let _97: ArenaRef<Node> [Temp]
   let _98: unit [Temp]
   let _99: i32 [Temp]
-  let _100: Ref<Node> [Temp]
+  let _100: ArenaRef<Node> [Temp]
   let _101: i32 [Temp]
-  let _102: Ref<Node> [Temp]
+  let _102: ArenaRef<Node> [Temp]
   let _103: i32 [Temp]
   let _104: i32 [Temp]
   let _105: i32 [Temp]
@@ -9245,10 +9245,10 @@ fn main (parent=false, sink=false) {
   let _107: bool [Temp]
   let _108: unit [Hidden(DebugScope)]
   let _109: bool [Temp]
-  let _110: Ref<Node> [Temp]
+  let _110: ArenaRef<Node> [Temp]
   let _111: i32 [Temp]
   let _112: bool [Temp]
-  let _113: Ref<Node> [Temp]
+  let _113: ArenaRef<Node> [Temp]
   let _114: i32 [Temp]
   let _115: bool [Temp]
   let _116: unit [Hidden(DebugScope)]
@@ -9473,7 +9473,7 @@ fn main (parent=false, sink=false) {
     _79.0 = 7  // label "Node.id": i32 decl owner=fresh78
     _80 = copy _79  // label "n": Node decl
     _81 = ref_create source=current target=object_arena(_80) copy _80
-    _82 = move _81  // label "r": Ref<Node> decl
+    _82 = move _81  // label "r": ArenaRef<Node> decl
     register_drop current _82 RefSlot
     _83 = ref_clone copy _82
     _84 = ref_count move _83
@@ -9483,9 +9483,9 @@ fn main (parent=false, sink=false) {
     _88 = copy _87  // label "w0": i32 decl
     region_enter r11
     storage_live _89
-    _90 = call segVecNew<Ref<Node>>() +current +current -> bb49
+    _90 = call segVecNew<ArenaRef<Node>>() +current +current -> bb49
   bb49:
-    _91 = copy _90  // label "w": SegVec<Ref<Node>> decl
+    _91 = copy _90  // label "w": SegVec<ArenaRef<Node>> decl
     _92 = 0  // label "q": i32 decl
     storage_live _94
     goto bb50
@@ -9496,7 +9496,7 @@ fn main (parent=false, sink=false) {
     storage_live _95
     _96 = borrow _91
     _97 = ref_clone copy _82
-    _98 = call SegVec.push<Ref<Node>>(copy _96, move _97) +current -> bb54
+    _98 = call SegVec.push<ArenaRef<Node>>(copy _96, move _97) +current -> bb54
   bb52:
     goto bb50
   bb53:
@@ -9926,20 +9926,20 @@ fn SegVec.len<String> (parent=true, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -9947,23 +9947,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -9987,10 +9987,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -10008,7 +10008,7 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
@@ -10066,19 +10066,19 @@ fn SegVec.grow<String> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -10086,7 +10086,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -15395,90 +15395,90 @@ fn main (parent=false, sink=false) {
   let _2: unit [Hidden(DynamicArena)]
   let _3: Node [Temp]
   let _4: Node [Val] n
-  let _5: Ref<Node> [Temp]
-  let _6: Ref<Node> [Val] r
-  let _7: Ref<Node> [Temp]
+  let _5: ArenaRef<Node> [Temp]
+  let _6: ArenaRef<Node> [Val] r
+  let _7: ArenaRef<Node> [Temp]
   let _8: i32 [Temp]
   let _9: i32 [Val] s0
-  let _10: Ref<Node> [Temp]
+  let _10: ArenaRef<Node> [Temp]
   let _11: i32 [Temp]
   let _12: i32 [Val] w0
   let _13: i32 [Var] code
-  let _14: SegVec<Ref<Node>> [Temp]
-  let _15: SegVec<Ref<Node>> [Var] older
+  let _14: SegVec<ArenaRef<Node>> [Temp]
+  let _15: SegVec<ArenaRef<Node>> [Var] older
   let _16: i32 [Var] i
   let _17: bool [Temp]
   let _18: unit [Hidden(DebugScope)]
   let _19: unit [Hidden(DebugScope)]
-  let _20: &SegVec<Ref<Node>> [Temp]
-  let _21: Ref<Node> [Temp]
+  let _20: &SegVec<ArenaRef<Node>> [Temp]
+  let _21: ArenaRef<Node> [Temp]
   let _22: unit [Temp]
   let _23: i32 [Temp]
-  let _24: Ref<Node> [Temp]
+  let _24: ArenaRef<Node> [Temp]
   let _25: i32 [Temp]
   let _26: i32 [Temp]
   let _27: bool [Temp]
   let _28: unit [Hidden(DebugScope)]
-  let _29: Ref<Node> [Temp]
+  let _29: ArenaRef<Node> [Temp]
   let _30: i32 [Temp]
   let _31: bool [Temp]
   let _32: unit [Hidden(DebugScope)]
   let _33: unit [Hidden(DebugScope)]
-  let _34: SegVec<Ref<Node>> [Temp]
-  let _35: SegVec<Ref<Node>> [Var] newer
+  let _34: SegVec<ArenaRef<Node>> [Temp]
+  let _35: SegVec<ArenaRef<Node>> [Var] newer
   let _36: i32 [Var] j
   let _37: bool [Temp]
   let _38: unit [Hidden(DebugScope)]
   let _39: unit [Hidden(DebugScope)]
-  let _40: &SegVec<Ref<Node>> [Temp]
-  let _41: Ref<Node> [Temp]
+  let _40: &SegVec<ArenaRef<Node>> [Temp]
+  let _41: ArenaRef<Node> [Temp]
   let _42: unit [Temp]
   let _43: i32 [Temp]
-  let _44: Ref<Node> [Temp]
+  let _44: ArenaRef<Node> [Temp]
   let _45: i32 [Temp]
   let _46: i32 [Temp]
   let _47: bool [Temp]
   let _48: unit [Hidden(DebugScope)]
-  let _49: Ref<Node> [Temp]
+  let _49: ArenaRef<Node> [Temp]
   let _50: i32 [Temp]
   let _51: i32 [Temp]
   let _52: bool [Temp]
   let _53: unit [Hidden(DebugScope)]
-  let _54: &SegVec<Ref<Node>> [Temp]
+  let _54: &SegVec<ArenaRef<Node>> [Temp]
   let _55: unit [Temp]
-  let _56: Ref<Node> [Temp]
+  let _56: ArenaRef<Node> [Temp]
   let _57: i32 [Temp]
   let _58: bool [Temp]
   let _59: unit [Hidden(DebugScope)]
-  let _60: &SegVec<Ref<Node>> [Temp]
-  let _61: &SegVec<Ref<Node>> [Temp]
+  let _60: &SegVec<ArenaRef<Node>> [Temp]
+  let _61: &SegVec<ArenaRef<Node>> [Temp]
   let _62: unit [Temp]
-  let _63: Ref<Node> [Temp]
+  let _63: ArenaRef<Node> [Temp]
   let _64: i32 [Temp]
   let _65: i32 [Temp]
   let _66: bool [Temp]
   let _67: unit [Hidden(DebugScope)]
-  let _68: Ref<Node> [Temp]
+  let _68: ArenaRef<Node> [Temp]
   let _69: i32 [Temp]
   let _70: i32 [Temp]
   let _71: bool [Temp]
   let _72: unit [Hidden(DebugScope)]
-  let _73: Ref<Node> [Temp]
+  let _73: ArenaRef<Node> [Temp]
   let _74: i32 [Temp]
   let _75: i32 [Temp]
   let _76: bool [Temp]
   let _77: unit [Hidden(DebugScope)]
-  let _78: Ref<Node> [Temp]
+  let _78: ArenaRef<Node> [Temp]
   let _79: i32 [Temp]
   let _80: bool [Temp]
   let _81: unit [Hidden(DebugScope)]
-  let _82: &SegVec<Ref<Node>> [Temp]
+  let _82: &SegVec<ArenaRef<Node>> [Temp]
   let _83: unit [Temp]
-  let _84: Ref<Node> [Temp]
+  let _84: ArenaRef<Node> [Temp]
   let _85: i32 [Temp]
   let _86: bool [Temp]
   let _87: unit [Hidden(DebugScope)]
-  let _88: Ref<Node> [Temp]
+  let _88: ArenaRef<Node> [Temp]
   let _89: i32 [Temp]
   let _90: bool [Temp]
   let _91: unit [Hidden(DebugScope)]
@@ -15506,7 +15506,7 @@ fn main (parent=false, sink=false) {
     _3.0 = 1  // label "Node.id": i32 decl owner=fresh2
     _4 = copy _3  // label "n": Node decl
     _5 = ref_create source=current target=object_arena(_4) copy _4
-    _6 = move _5  // label "r": Ref<Node> decl
+    _6 = move _5  // label "r": ArenaRef<Node> decl
     register_drop current _6 RefSlot
     _7 = ref_clone copy _6
     _8 = ref_count move _7
@@ -15515,9 +15515,9 @@ fn main (parent=false, sink=false) {
     _11 = ref_count_weak move _10
     _12 = copy _11  // label "w0": i32 decl
     _13 = 0  // label "code": i32 decl
-    _14 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _14 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _15 = copy _14  // label "older": SegVec<Ref<Node>> decl
+    _15 = copy _14  // label "older": SegVec<ArenaRef<Node>> decl
     _16 = 0  // label "i": i32 decl
     storage_live _18
     goto bb2
@@ -15528,7 +15528,7 @@ fn main (parent=false, sink=false) {
     storage_live _19
     _20 = borrow _15
     _21 = ref_clone copy _6
-    _22 = call SegVec.push<Ref<Node>>(copy _20, move _21) +current -> bb6
+    _22 = call SegVec.push<ArenaRef<Node>>(copy _20, move _21) +current -> bb6
   bb4:
     goto bb2
   bb5:
@@ -15561,9 +15561,9 @@ fn main (parent=false, sink=false) {
   bb10:
     region_enter r4
     storage_live _33
-    _34 = call segVecNew<Ref<Node>>() +current +current -> bb11
+    _34 = call segVecNew<ArenaRef<Node>>() +current +current -> bb11
   bb11:
-    _35 = copy _34  // label "newer": SegVec<Ref<Node>> decl
+    _35 = copy _34  // label "newer": SegVec<ArenaRef<Node>> decl
     _36 = 0  // label "j": i32 decl
     storage_live _38
     goto bb12
@@ -15574,7 +15574,7 @@ fn main (parent=false, sink=false) {
     storage_live _39
     _40 = borrow _35
     _41 = ref_clone copy _6
-    _42 = call SegVec.push<Ref<Node>>(copy _40, move _41) +current -> bb16
+    _42 = call SegVec.push<ArenaRef<Node>>(copy _40, move _41) +current -> bb16
   bb14:
     goto bb12
   bb15:
@@ -15607,7 +15607,7 @@ fn main (parent=false, sink=false) {
     goto bb20
   bb20:
     _54 = borrow _15
-    _55 = call SegVec.clear<Ref<Node>>(copy _54) +current -> bb21
+    _55 = call SegVec.clear<ArenaRef<Node>>(copy _54) +current -> bb21
   bb21:
     _56 = ref_clone copy _6
     _57 = ref_count move _56
@@ -15621,7 +15621,7 @@ fn main (parent=false, sink=false) {
   bb23:
     _60 = borrow _15
     _61 = borrow _35
-    _62 = call SegVec.assignFrom<Ref<Node>>(copy _60, copy _61) +current -> bb24
+    _62 = call SegVec.assignFrom<ArenaRef<Node>>(copy _60, copy _61) +current -> bb24
   bb24:
     _63 = ref_clone copy _6
     _64 = ref_count move _63
@@ -15669,7 +15669,7 @@ fn main (parent=false, sink=false) {
     goto bb32
   bb32:
     _82 = borrow _15
-    _83 = call SegVec.clear<Ref<Node>>(copy _82) +current -> bb33
+    _83 = call SegVec.clear<ArenaRef<Node>>(copy _82) +current -> bb33
   bb33:
     _84 = ref_clone copy _6
     _85 = ref_count move _84
@@ -15697,20 +15697,20 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -15718,23 +15718,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -15758,10 +15758,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -15779,22 +15779,22 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.clear<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Var] i
   let _4: bool [Temp]
   let _5: unit [Hidden(DebugScope)]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
@@ -15814,7 +15814,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _6
     storage_live _7
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
@@ -15822,7 +15822,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb1
   bb4:
     storage_dead _5
-    _1.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -15840,33 +15840,33 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.assignFrom<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: &SegVec<Ref<Node>> [Arg] src
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: &SegVec<ArenaRef<Node>> [Arg] src
   let _3: unit [Hidden(DebugScope)]
-  let _4: &SegVec<Ref<Node>> [Temp]
+  let _4: &SegVec<ArenaRef<Node>> [Temp]
   let _5: unit [Temp]
-  let _6: &SegVec<Ref<Node>> [Temp]
-  let _7: &SegVec<Ref<Node>> [Temp]
+  let _6: &SegVec<ArenaRef<Node>> [Temp]
+  let _7: &SegVec<ArenaRef<Node>> [Temp]
   let _8: i32 [Temp]
   let _9: unit [Temp]
   let _10: i32 [Var] i
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: i32 [Temp]
   let _13: bool [Temp]
   let _14: unit [Hidden(DebugScope)]
   let _15: unit [Hidden(RegionArena)]
   let _16: unit [Hidden(DebugScope)]
   let _17: unit [Hidden(DebugScope)]
-  let _18: SegBuf<Ref<Node>> [Val] b
-  let _19: &SegVec<Ref<Node>> [Temp]
-  let _20: Ref<Node> [Temp]
+  let _18: SegBuf<ArenaRef<Node>> [Val] b
+  let _19: &SegVec<ArenaRef<Node>> [Temp]
+  let _20: ArenaRef<Node> [Temp]
   let _21: i32 [Temp]
   let _22: bool [Temp]
   let _23: bool [Temp]
   let _24: i32 [Temp]
-  let _25: &SegVec<Ref<Node>> [Temp]
+  let _25: &SegVec<ArenaRef<Node>> [Temp]
   let _26: i32 [Temp]
   region r0 Block
   region r1 While in r0
@@ -15875,13 +15875,13 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _3
     region_enter r0
     _4 = borrow _1
-    _5 = call SegVec.clear<Ref<Node>>(copy _4) +current -> bb1
+    _5 = call SegVec.clear<ArenaRef<Node>>(copy _4) +current -> bb1
   bb1:
     _6 = borrow _1
     _7 = borrow _2
-    _8 = call SegVec.len<Ref<Node>>(copy _7) +current -> bb2
+    _8 = call SegVec.len<ArenaRef<Node>>(copy _7) +current -> bb2
   bb2:
-    _9 = call SegVec.reserveAtLeast<Ref<Node>>(copy _6, copy _8) +current -> bb3
+    _9 = call SegVec.reserveAtLeast<ArenaRef<Node>>(copy _6, copy _8) +current -> bb3
   bb3:
     _10 = 0  // label "i": i32 decl
     region_enter r1
@@ -15889,7 +15889,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     goto bb4
   bb4:
     _11 = borrow _2
-    _12 = call SegVec.len<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.len<ArenaRef<Node>>(copy _11) +current -> bb5
   bb5:
     _13 = lt(copy _10, copy _12)
     switch copy _13 [ 1 -> bb6, else -> bb8]
@@ -15897,9 +15897,9 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _16
     region_enter r2
     storage_live _17
-    _18 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _18 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _19 = borrow _2
-    _20 = call SegVec.get<Ref<Node>>(copy _19, copy _10) +current +current -> bb9
+    _20 = call SegVec.get<ArenaRef<Node>>(copy _19, copy _10) +current +current -> bb9
   bb7:
     _15 = region_reset r1
     goto bb4
@@ -15907,7 +15907,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _14
     region_exit r1
     _25 = borrow _2
-    _26 = call SegVec.len<Ref<Node>>(copy _25) +current -> bb13
+    _26 = call SegVec.len<ArenaRef<Node>>(copy _25) +current -> bb13
   bb9:
     _21 = intrinsic BufCap(reborrow _18)
     _22 = ge(copy _10, 0)
@@ -15926,25 +15926,25 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _16
     goto bb7
   bb13:
-    _1.1 = copy _26  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _26  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -15952,15 +15952,15 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -15972,22 +15972,22 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.reserveAtLeast<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] have
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DebugScope)]
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: unit [Temp]
   let _13: unit [Hidden(DebugScope)]
-  let _14: SegBuf<Ref<Node>> [Temp]
+  let _14: SegBuf<ArenaRef<Node>> [Temp]
   let _15: i32 [Temp]
   region r0 Block
   region r1 Block in r0
@@ -16010,7 +16010,7 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _10
     _11 = borrow _1
-    _12 = call SegVec.grow<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.grow<ArenaRef<Node>>(copy _11) +current -> bb5
   bb3:
     goto bb1
   bb4:
@@ -16028,21 +16028,21 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -16063,7 +16063,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -16085,39 +16085,39 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] v
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] v
   let _4: i32 [Var] i
   let _5: bool [Temp]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(RegionArena)]
   let _8: unit [Hidden(DebugScope)]
-  let _9: &SegVec<Ref<Node>> [Temp]
+  let _9: &SegVec<ArenaRef<Node>> [Temp]
   let _10: unit [Hidden(DynamicArena)]
   let _11: i32 [Temp]
   let _12: Node [Temp]
-  let _13: Ref<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   let _14: unit [Temp]
   let _15: i32 [Temp]
   let _16: i32 [Var] out
-  let _17: &SegVec<Ref<Node>> [Temp]
-  let _18: Ref<Node> [Temp]
-  let _19: Ref<Node> [Val] last
-  let _20: &SegVec<Ref<Node>> [Temp]
-  let _21: Ref<Node> [Temp]
-  let _22: Ref<Node> [Val] first
-  let _23: Ref<Node> [Temp]
+  let _17: &SegVec<ArenaRef<Node>> [Temp]
+  let _18: ArenaRef<Node> [Temp]
+  let _19: ArenaRef<Node> [Val] last
+  let _20: &SegVec<ArenaRef<Node>> [Temp]
+  let _21: ArenaRef<Node> [Temp]
+  let _22: ArenaRef<Node> [Val] first
+  let _23: ArenaRef<Node> [Temp]
   let _24: unit [Temp]
   let _25: &Node [Val]
   let _26: bool [Temp]
   let _27: unit [Hidden(DebugScope)]
-  let _28: Ref<Node> [Temp]
+  let _28: ArenaRef<Node> [Temp]
   let _29: unit [Temp]
   let _30: &Node [Val]
   let _31: bool [Temp]
   let _32: unit [Hidden(DebugScope)]
   let _33: i32 [Temp]
-  let _34: &SegVec<Ref<Node>> [Temp]
+  let _34: &SegVec<ArenaRef<Node>> [Temp]
   let _35: i32 [Temp]
   let _36: i32 [Temp]
   let _37: i32 [Temp]
@@ -16128,9 +16128,9 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "v": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "v": SegVec<ArenaRef<Node>> decl
     _4 = 0  // label "i": i32 decl
     region_enter r1
     storage_live _6
@@ -16147,7 +16147,7 @@ fn main (parent=false, sink=false) {
     _12 = alloc Object { class: "Node" } in fresh10  // label "Node": Node
     _12.0 = copy _11  // label "Node.id": i32 decl owner=fresh10
     _13 = ref_create source=current target=object_arena(_12) copy _12
-    _14 = call SegVec.push<Ref<Node>>(copy _9, move _13) +current -> bb6
+    _14 = call SegVec.push<ArenaRef<Node>>(copy _9, move _13) +current -> bb6
   bb4:
     _7 = region_reset r1
     goto bb2
@@ -16156,19 +16156,19 @@ fn main (parent=false, sink=false) {
     region_exit r1
     _16 = 0  // label "out": i32 decl
     _17 = borrow _3
-    _18 = call SegVec.get<Ref<Node>>(copy _17, 5) +current +current -> bb7
+    _18 = call SegVec.get<ArenaRef<Node>>(copy _17, 5) +current +current -> bb7
   bb6:
     _15 = add(copy _4, 1)
     _4 = copy _15
     storage_dead _8
     goto bb4
   bb7:
-    _19 = move _18  // label "last": Ref<Node> decl
+    _19 = move _18  // label "last": ArenaRef<Node> decl
     register_drop current _19 RefSlot
     _20 = borrow _3
-    _21 = call SegVec.get<Ref<Node>>(copy _20, 0) +current +current -> bb8
+    _21 = call SegVec.get<ArenaRef<Node>>(copy _20, 0) +current +current -> bb8
   bb8:
-    _22 = move _21  // label "first": Ref<Node> decl
+    _22 = move _21  // label "first": ArenaRef<Node> decl
     register_drop current _22 RefSlot
     _23 = ref_clone copy _19
     (_24, _25, _26) = observe copy _23
@@ -16191,7 +16191,7 @@ fn main (parent=false, sink=false) {
     goto bb9
   bb12:
     _34 = borrow _3
-    _35 = call SegVec.len<Ref<Node>>(copy _34) +current -> bb15
+    _35 = call SegVec.len<ArenaRef<Node>>(copy _34) +current -> bb15
   bb13:
     goto bb12
   bb14:
@@ -16212,20 +16212,20 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -16233,23 +16233,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -16273,10 +16273,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -16294,27 +16294,27 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -16335,7 +16335,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -16353,9 +16353,9 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -16367,19 +16367,19 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -16387,7 +16387,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -16397,13 +16397,13 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] v
-  let _4: &SegVec<Ref<Node>> [Temp]
-  let _5: Ref<Node> [Temp]
-  let _6: Ref<Node> [Val] p
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] v
+  let _4: &SegVec<ArenaRef<Node>> [Temp]
+  let _5: ArenaRef<Node> [Temp]
+  let _6: ArenaRef<Node> [Val] p
   let _7: i32 [Var] seen
-  let _8: Ref<Node> [Temp]
+  let _8: ArenaRef<Node> [Temp]
   let _9: unit [Temp]
   let _10: &Node [Val]
   let _11: bool [Temp]
@@ -16414,13 +16414,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "v": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "v": SegVec<ArenaRef<Node>> decl
     _4 = borrow _3
-    _5 = call SegVec.popRef<Ref<Node>>(copy _4) +current +current -> bb2
+    _5 = call SegVec.popRef<ArenaRef<Node>>(copy _4) +current +current -> bb2
   bb2:
-    _6 = move _5  // label "p": Ref<Node> decl
+    _6 = move _5  // label "p": ArenaRef<Node> decl
     register_drop current _6 RefSlot
     _7 = 0  // label "seen": i32 decl
     _8 = ref_clone copy _6
@@ -16445,20 +16445,20 @@ fn main (parent=false, sink=false) {
     goto bb3
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -16466,21 +16466,21 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.popRef<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.popRef<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: bool [Temp]
   let _4: unit [Hidden(DebugScope)]
-  let _5: Ref<Node> [Temp]
+  let _5: ArenaRef<Node> [Temp]
   let _6: i32 [Temp]
-  let _7: SegBuf<Ref<Node>> [Val] b
+  let _7: SegBuf<ArenaRef<Node>> [Val] b
   let _8: i32 [Temp]
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -16498,8 +16498,8 @@ fn SegVec.popRef<Ref<Node>> (parent=true, sink=true) {
     return
   bb2:
     _6 = sub(copy _1.1, 1)
-    _1.1 = copy _6  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
-    _7 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _1.1 = copy _6  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
+    _7 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _8 = copy _1.1
     _9 = intrinsic BufCap(reborrow _7)
     _10 = ge(copy _8, 0)
@@ -16525,27 +16525,27 @@ fn main (parent=false, sink=false) {
   let _2: unit [Hidden(DynamicArena)]
   let _3: Node [Temp]
   let _4: Node [Val] n
-  let _5: Ref<Node> [Temp]
-  let _6: Ref<Node> [Val] r
-  let _7: SegVec<Ref<Node>> [Temp]
-  let _8: SegVec<Ref<Node>> [Var] v
-  let _9: &SegVec<Ref<Node>> [Temp]
-  let _10: Ref<Node> [Temp]
+  let _5: ArenaRef<Node> [Temp]
+  let _6: ArenaRef<Node> [Val] r
+  let _7: SegVec<ArenaRef<Node>> [Temp]
+  let _8: SegVec<ArenaRef<Node>> [Var] v
+  let _9: &SegVec<ArenaRef<Node>> [Temp]
+  let _10: ArenaRef<Node> [Temp]
   let _11: unit [Temp]
-  let _12: &SegVec<Ref<Node>> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: &SegVec<ArenaRef<Node>> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   let _14: unit [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: i32 [Val] s0
-  let _18: &SegVec<Ref<Node>> [Temp]
-  let _19: Ref<Node> [Temp]
-  let _20: Ref<Node> [Val] p
-  let _21: Ref<Node> [Temp]
+  let _18: &SegVec<ArenaRef<Node>> [Temp]
+  let _19: ArenaRef<Node> [Temp]
+  let _20: ArenaRef<Node> [Val] p
+  let _21: ArenaRef<Node> [Temp]
   let _22: i32 [Temp]
   let _23: i32 [Val] s1
   let _24: i32 [Var] id
-  let _25: Ref<Node> [Temp]
+  let _25: ArenaRef<Node> [Temp]
   let _26: unit [Temp]
   let _27: &Node [Val]
   let _28: bool [Temp]
@@ -16554,7 +16554,7 @@ fn main (parent=false, sink=false) {
   let _31: i32 [Temp]
   let _32: i32 [Temp]
   let _33: i32 [Temp]
-  let _34: &SegVec<Ref<Node>> [Temp]
+  let _34: &SegVec<ArenaRef<Node>> [Temp]
   let _35: i32 [Temp]
   let _36: i32 [Temp]
   region r0 Block
@@ -16568,26 +16568,26 @@ fn main (parent=false, sink=false) {
     _3.0 = 7  // label "Node.id": i32 decl owner=fresh2
     _4 = copy _3  // label "n": Node decl
     _5 = ref_create source=current target=object_arena(_4) copy _4
-    _6 = move _5  // label "r": Ref<Node> decl
+    _6 = move _5  // label "r": ArenaRef<Node> decl
     register_drop current _6 RefSlot
-    _7 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _7 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _8 = copy _7  // label "v": SegVec<Ref<Node>> decl
+    _8 = copy _7  // label "v": SegVec<ArenaRef<Node>> decl
     _9 = borrow _8
     _10 = ref_clone copy _6
-    _11 = call SegVec.push<Ref<Node>>(copy _9, move _10) +current -> bb2
+    _11 = call SegVec.push<ArenaRef<Node>>(copy _9, move _10) +current -> bb2
   bb2:
     _12 = borrow _8
     _13 = ref_clone copy _6
-    _14 = call SegVec.push<Ref<Node>>(copy _12, move _13) +current -> bb3
+    _14 = call SegVec.push<ArenaRef<Node>>(copy _12, move _13) +current -> bb3
   bb3:
     _15 = ref_clone copy _6
     _16 = ref_count move _15
     _17 = copy _16  // label "s0": i32 decl
     _18 = borrow _8
-    _19 = call SegVec.popRef<Ref<Node>>(copy _18) +current +current -> bb4
+    _19 = call SegVec.popRef<ArenaRef<Node>>(copy _18) +current +current -> bb4
   bb4:
-    _20 = move _19  // label "p": Ref<Node> decl
+    _20 = move _19  // label "p": ArenaRef<Node> decl
     register_drop current _20 RefSlot
     _21 = ref_clone copy _6
     _22 = ref_count move _21
@@ -16603,7 +16603,7 @@ fn main (parent=false, sink=false) {
     _32 = mul(copy _31, 10)
     _33 = add(copy _30, copy _32)
     _34 = borrow _8
-    _35 = call SegVec.len<Ref<Node>>(copy _34) +current -> bb8
+    _35 = call SegVec.len<ArenaRef<Node>>(copy _34) +current -> bb8
   bb6:
     goto bb5
   bb7:
@@ -16622,20 +16622,20 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -16643,23 +16643,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -16683,10 +16683,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -16704,27 +16704,27 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.popRef<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.popRef<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: bool [Temp]
   let _4: unit [Hidden(DebugScope)]
-  let _5: Ref<Node> [Temp]
+  let _5: ArenaRef<Node> [Temp]
   let _6: i32 [Temp]
-  let _7: SegBuf<Ref<Node>> [Val] b
+  let _7: SegBuf<ArenaRef<Node>> [Val] b
   let _8: i32 [Temp]
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -16742,8 +16742,8 @@ fn SegVec.popRef<Ref<Node>> (parent=true, sink=true) {
     return
   bb2:
     _6 = sub(copy _1.1, 1)
-    _1.1 = copy _6  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
-    _7 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _1.1 = copy _6  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
+    _7 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _8 = copy _1.1
     _9 = intrinsic BufCap(reborrow _7)
     _10 = ge(copy _8, 0)
@@ -16762,9 +16762,9 @@ fn SegVec.popRef<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -16776,19 +16776,19 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -16796,7 +16796,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -16806,38 +16806,38 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] outer
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] outer
   let _4: unit [Hidden(DebugScope)]
-  let _5: SegVec<Ref<Node>> [Temp]
-  let _6: SegVec<Ref<Node>> [Var] inner
+  let _5: SegVec<ArenaRef<Node>> [Temp]
+  let _6: SegVec<ArenaRef<Node>> [Var] inner
   let _7: i32 [Var] i
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(RegionArena)]
   let _11: unit [Hidden(DebugScope)]
-  let _12: &SegVec<Ref<Node>> [Temp]
+  let _12: &SegVec<ArenaRef<Node>> [Temp]
   let _13: unit [Hidden(DynamicArena)]
   let _14: i32 [Temp]
   let _15: Node [Temp]
-  let _16: Ref<Node> [Temp]
+  let _16: ArenaRef<Node> [Temp]
   let _17: unit [Temp]
   let _18: i32 [Temp]
-  let _19: &SegVec<Ref<Node>> [Temp]
-  let _20: &SegVec<Ref<Node>> [Temp]
+  let _19: &SegVec<ArenaRef<Node>> [Temp]
+  let _20: &SegVec<ArenaRef<Node>> [Temp]
   let _21: unit [Temp]
   let _22: i32 [Var] total
   let _23: i32 [Var] j
-  let _24: &SegVec<Ref<Node>> [Temp]
+  let _24: &SegVec<ArenaRef<Node>> [Temp]
   let _25: i32 [Temp]
   let _26: bool [Temp]
   let _27: unit [Hidden(DebugScope)]
   let _28: unit [Hidden(RegionArena)]
   let _29: unit [Hidden(DebugScope)]
-  let _30: &SegVec<Ref<Node>> [Temp]
-  let _31: Ref<Node> [Temp]
-  let _32: Ref<Node> [Val] item
-  let _33: Ref<Node> [Temp]
+  let _30: &SegVec<ArenaRef<Node>> [Temp]
+  let _31: ArenaRef<Node> [Temp]
+  let _32: ArenaRef<Node> [Val] item
+  let _33: ArenaRef<Node> [Temp]
   let _34: unit [Temp]
   let _35: &Node [Val]
   let _36: bool [Temp]
@@ -16852,14 +16852,14 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "outer": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "outer": SegVec<ArenaRef<Node>> decl
     region_enter r1
     storage_live _4
-    _5 = call segVecNew<Ref<Node>>() +current +current -> bb2
+    _5 = call segVecNew<ArenaRef<Node>>() +current +current -> bb2
   bb2:
-    _6 = copy _5  // label "inner": SegVec<Ref<Node>> decl
+    _6 = copy _5  // label "inner": SegVec<ArenaRef<Node>> decl
     _7 = 0  // label "i": i32 decl
     region_enter r2
     storage_live _9
@@ -16876,7 +16876,7 @@ fn main (parent=false, sink=false) {
     _15 = alloc Object { class: "Node" } in fresh13  // label "Node": Node
     _15.0 = copy _14  // label "Node.id": i32 decl owner=fresh13
     _16 = ref_create source=current target=object_arena(_15) copy _15
-    _17 = call SegVec.push<Ref<Node>>(copy _12, move _16) +current -> bb7
+    _17 = call SegVec.push<ArenaRef<Node>>(copy _12, move _16) +current -> bb7
   bb5:
     _10 = region_reset r2
     goto bb3
@@ -16885,7 +16885,7 @@ fn main (parent=false, sink=false) {
     region_exit r2
     _19 = borrow _3
     _20 = borrow _6
-    _21 = call SegVec.assignFrom<Ref<Node>>(copy _19, copy _20) +current -> bb8
+    _21 = call SegVec.assignFrom<ArenaRef<Node>>(copy _19, copy _20) +current -> bb8
   bb7:
     _18 = add(copy _7, 1)
     _7 = copy _18
@@ -16901,14 +16901,14 @@ fn main (parent=false, sink=false) {
     goto bb9
   bb9:
     _24 = borrow _3
-    _25 = call SegVec.len<Ref<Node>>(copy _24) +current -> bb10
+    _25 = call SegVec.len<ArenaRef<Node>>(copy _24) +current -> bb10
   bb10:
     _26 = lt(copy _23, copy _25)
     switch copy _26 [ 1 -> bb11, else -> bb13]
   bb11:
     storage_live _29
     _30 = borrow _3
-    _31 = call SegVec.get<Ref<Node>>(copy _30, copy _23) +current +current -> bb14
+    _31 = call SegVec.get<ArenaRef<Node>>(copy _30, copy _23) +current +current -> bb14
   bb12:
     _28 = region_reset r3
     goto bb9
@@ -16920,7 +16920,7 @@ fn main (parent=false, sink=false) {
     region_exit r0
     return
   bb14:
-    _32 = move _31  // label "item": Ref<Node> decl
+    _32 = move _31  // label "item": ArenaRef<Node> decl
     register_drop current _32 RefSlot
     _33 = ref_clone copy _32
     (_34, _35, _36) = observe copy _33
@@ -16944,20 +16944,20 @@ fn main (parent=false, sink=false) {
     goto bb15
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -16965,23 +16965,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -17005,10 +17005,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -17026,39 +17026,39 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.assignFrom<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: &SegVec<Ref<Node>> [Arg] src
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: &SegVec<ArenaRef<Node>> [Arg] src
   let _3: unit [Hidden(DebugScope)]
-  let _4: &SegVec<Ref<Node>> [Temp]
+  let _4: &SegVec<ArenaRef<Node>> [Temp]
   let _5: unit [Temp]
-  let _6: &SegVec<Ref<Node>> [Temp]
-  let _7: &SegVec<Ref<Node>> [Temp]
+  let _6: &SegVec<ArenaRef<Node>> [Temp]
+  let _7: &SegVec<ArenaRef<Node>> [Temp]
   let _8: i32 [Temp]
   let _9: unit [Temp]
   let _10: i32 [Var] i
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: i32 [Temp]
   let _13: bool [Temp]
   let _14: unit [Hidden(DebugScope)]
   let _15: unit [Hidden(RegionArena)]
   let _16: unit [Hidden(DebugScope)]
   let _17: unit [Hidden(DebugScope)]
-  let _18: SegBuf<Ref<Node>> [Val] b
-  let _19: &SegVec<Ref<Node>> [Temp]
-  let _20: Ref<Node> [Temp]
+  let _18: SegBuf<ArenaRef<Node>> [Val] b
+  let _19: &SegVec<ArenaRef<Node>> [Temp]
+  let _20: ArenaRef<Node> [Temp]
   let _21: i32 [Temp]
   let _22: bool [Temp]
   let _23: bool [Temp]
   let _24: i32 [Temp]
-  let _25: &SegVec<Ref<Node>> [Temp]
+  let _25: &SegVec<ArenaRef<Node>> [Temp]
   let _26: i32 [Temp]
   region r0 Block
   region r1 While in r0
@@ -17067,13 +17067,13 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _3
     region_enter r0
     _4 = borrow _1
-    _5 = call SegVec.clear<Ref<Node>>(copy _4) +current -> bb1
+    _5 = call SegVec.clear<ArenaRef<Node>>(copy _4) +current -> bb1
   bb1:
     _6 = borrow _1
     _7 = borrow _2
-    _8 = call SegVec.len<Ref<Node>>(copy _7) +current -> bb2
+    _8 = call SegVec.len<ArenaRef<Node>>(copy _7) +current -> bb2
   bb2:
-    _9 = call SegVec.reserveAtLeast<Ref<Node>>(copy _6, copy _8) +current -> bb3
+    _9 = call SegVec.reserveAtLeast<ArenaRef<Node>>(copy _6, copy _8) +current -> bb3
   bb3:
     _10 = 0  // label "i": i32 decl
     region_enter r1
@@ -17081,7 +17081,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     goto bb4
   bb4:
     _11 = borrow _2
-    _12 = call SegVec.len<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.len<ArenaRef<Node>>(copy _11) +current -> bb5
   bb5:
     _13 = lt(copy _10, copy _12)
     switch copy _13 [ 1 -> bb6, else -> bb8]
@@ -17089,9 +17089,9 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _16
     region_enter r2
     storage_live _17
-    _18 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _18 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _19 = borrow _2
-    _20 = call SegVec.get<Ref<Node>>(copy _19, copy _10) +current +current -> bb9
+    _20 = call SegVec.get<ArenaRef<Node>>(copy _19, copy _10) +current +current -> bb9
   bb7:
     _15 = region_reset r1
     goto bb4
@@ -17099,7 +17099,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _14
     region_exit r1
     _25 = borrow _2
-    _26 = call SegVec.len<Ref<Node>>(copy _25) +current -> bb13
+    _26 = call SegVec.len<ArenaRef<Node>>(copy _25) +current -> bb13
   bb9:
     _21 = intrinsic BufCap(reborrow _18)
     _22 = ge(copy _10, 0)
@@ -17118,15 +17118,15 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _16
     goto bb7
   bb13:
-    _1.1 = copy _26  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _26  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -17138,21 +17138,21 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -17173,7 +17173,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -17191,19 +17191,19 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -17211,22 +17211,22 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
 }
 
-fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.clear<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Var] i
   let _4: bool [Temp]
   let _5: unit [Hidden(DebugScope)]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
@@ -17246,7 +17246,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _6
     storage_live _7
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
@@ -17254,7 +17254,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb1
   bb4:
     storage_dead _5
-    _1.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -17272,22 +17272,22 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.reserveAtLeast<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] have
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DebugScope)]
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: unit [Temp]
   let _13: unit [Hidden(DebugScope)]
-  let _14: SegBuf<Ref<Node>> [Temp]
+  let _14: SegBuf<ArenaRef<Node>> [Temp]
   let _15: i32 [Temp]
   region r0 Block
   region r1 Block in r0
@@ -17310,7 +17310,7 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _10
     _11 = borrow _1
-    _12 = call SegVec.grow<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.grow<ArenaRef<Node>>(copy _11) +current -> bb5
   bb3:
     goto bb1
   bb4:
@@ -17335,44 +17335,44 @@ fn main (parent=false, sink=false) {
   let _2: unit [Hidden(DynamicArena)]
   let _3: Node [Temp]
   let _4: Node [Val] n
-  let _5: Ref<Node> [Temp]
-  let _6: Ref<Node> [Val] r
-  let _7: Ref<Node> [Temp]
+  let _5: ArenaRef<Node> [Temp]
+  let _6: ArenaRef<Node> [Val] r
+  let _7: ArenaRef<Node> [Temp]
   let _8: i32 [Temp]
   let _9: i32 [Val] s0
-  let _10: SegVec<Ref<Node>> [Temp]
-  let _11: SegVec<Ref<Node>> [Var] outer
-  let _12: &SegVec<Ref<Node>> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _10: SegVec<ArenaRef<Node>> [Temp]
+  let _11: SegVec<ArenaRef<Node>> [Var] outer
+  let _12: &SegVec<ArenaRef<Node>> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   let _14: unit [Temp]
-  let _15: &SegVec<Ref<Node>> [Temp]
-  let _16: Ref<Node> [Temp]
+  let _15: &SegVec<ArenaRef<Node>> [Temp]
+  let _16: ArenaRef<Node> [Temp]
   let _17: unit [Temp]
-  let _18: &SegVec<Ref<Node>> [Temp]
-  let _19: Ref<Node> [Temp]
+  let _18: &SegVec<ArenaRef<Node>> [Temp]
+  let _19: ArenaRef<Node> [Temp]
   let _20: unit [Temp]
-  let _21: &SegVec<Ref<Node>> [Temp]
-  let _22: Ref<Node> [Temp]
+  let _21: &SegVec<ArenaRef<Node>> [Temp]
+  let _22: ArenaRef<Node> [Temp]
   let _23: unit [Temp]
   let _24: i32 [Var] code
   let _25: unit [Hidden(DebugScope)]
-  let _26: SegVec<Ref<Node>> [Temp]
-  let _27: SegVec<Ref<Node>> [Var] inner
-  let _28: &SegVec<Ref<Node>> [Temp]
-  let _29: Ref<Node> [Temp]
+  let _26: SegVec<ArenaRef<Node>> [Temp]
+  let _27: SegVec<ArenaRef<Node>> [Var] inner
+  let _28: &SegVec<ArenaRef<Node>> [Temp]
+  let _29: ArenaRef<Node> [Temp]
   let _30: unit [Temp]
-  let _31: &SegVec<Ref<Node>> [Temp]
-  let _32: Ref<Node> [Temp]
+  let _31: &SegVec<ArenaRef<Node>> [Temp]
+  let _32: ArenaRef<Node> [Temp]
   let _33: unit [Temp]
-  let _34: &SegVec<Ref<Node>> [Temp]
-  let _35: &SegVec<Ref<Node>> [Temp]
+  let _34: &SegVec<ArenaRef<Node>> [Temp]
+  let _35: &SegVec<ArenaRef<Node>> [Temp]
   let _36: unit [Temp]
-  let _37: Ref<Node> [Temp]
+  let _37: ArenaRef<Node> [Temp]
   let _38: i32 [Temp]
   let _39: i32 [Temp]
   let _40: bool [Temp]
   let _41: unit [Hidden(DebugScope)]
-  let _42: Ref<Node> [Temp]
+  let _42: ArenaRef<Node> [Temp]
   let _43: i32 [Temp]
   let _44: i32 [Temp]
   let _45: bool [Temp]
@@ -17390,47 +17390,47 @@ fn main (parent=false, sink=false) {
     _3.0 = 1  // label "Node.id": i32 decl owner=fresh2
     _4 = copy _3  // label "n": Node decl
     _5 = ref_create source=current target=object_arena(_4) copy _4
-    _6 = move _5  // label "r": Ref<Node> decl
+    _6 = move _5  // label "r": ArenaRef<Node> decl
     register_drop current _6 RefSlot
     _7 = ref_clone copy _6
     _8 = ref_count move _7
     _9 = copy _8  // label "s0": i32 decl
-    _10 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _10 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _11 = copy _10  // label "outer": SegVec<Ref<Node>> decl
+    _11 = copy _10  // label "outer": SegVec<ArenaRef<Node>> decl
     _12 = borrow _11
     _13 = ref_clone copy _6
-    _14 = call SegVec.push<Ref<Node>>(copy _12, move _13) +current -> bb2
+    _14 = call SegVec.push<ArenaRef<Node>>(copy _12, move _13) +current -> bb2
   bb2:
     _15 = borrow _11
     _16 = ref_clone copy _6
-    _17 = call SegVec.push<Ref<Node>>(copy _15, move _16) +current -> bb3
+    _17 = call SegVec.push<ArenaRef<Node>>(copy _15, move _16) +current -> bb3
   bb3:
     _18 = borrow _11
     _19 = ref_clone copy _6
-    _20 = call SegVec.push<Ref<Node>>(copy _18, move _19) +current -> bb4
+    _20 = call SegVec.push<ArenaRef<Node>>(copy _18, move _19) +current -> bb4
   bb4:
     _21 = borrow _11
     _22 = ref_clone copy _6
-    _23 = call SegVec.push<Ref<Node>>(copy _21, move _22) +current -> bb5
+    _23 = call SegVec.push<ArenaRef<Node>>(copy _21, move _22) +current -> bb5
   bb5:
     _24 = 0  // label "code": i32 decl
     region_enter r1
     storage_live _25
-    _26 = call segVecNew<Ref<Node>>() +current +current -> bb6
+    _26 = call segVecNew<ArenaRef<Node>>() +current +current -> bb6
   bb6:
-    _27 = copy _26  // label "inner": SegVec<Ref<Node>> decl
+    _27 = copy _26  // label "inner": SegVec<ArenaRef<Node>> decl
     _28 = borrow _27
     _29 = ref_clone copy _6
-    _30 = call SegVec.push<Ref<Node>>(copy _28, move _29) +current -> bb7
+    _30 = call SegVec.push<ArenaRef<Node>>(copy _28, move _29) +current -> bb7
   bb7:
     _31 = borrow _27
     _32 = ref_clone copy _6
-    _33 = call SegVec.push<Ref<Node>>(copy _31, move _32) +current -> bb8
+    _33 = call SegVec.push<ArenaRef<Node>>(copy _31, move _32) +current -> bb8
   bb8:
     _34 = borrow _11
     _35 = borrow _27
-    _36 = call SegVec.assignFrom<Ref<Node>>(copy _34, copy _35) +current -> bb9
+    _36 = call SegVec.assignFrom<ArenaRef<Node>>(copy _34, copy _35) +current -> bb9
   bb9:
     _37 = ref_clone copy _6
     _38 = ref_count move _37
@@ -17462,20 +17462,20 @@ fn main (parent=false, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -17483,23 +17483,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -17523,10 +17523,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -17544,39 +17544,39 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.assignFrom<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: &SegVec<Ref<Node>> [Arg] src
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: &SegVec<ArenaRef<Node>> [Arg] src
   let _3: unit [Hidden(DebugScope)]
-  let _4: &SegVec<Ref<Node>> [Temp]
+  let _4: &SegVec<ArenaRef<Node>> [Temp]
   let _5: unit [Temp]
-  let _6: &SegVec<Ref<Node>> [Temp]
-  let _7: &SegVec<Ref<Node>> [Temp]
+  let _6: &SegVec<ArenaRef<Node>> [Temp]
+  let _7: &SegVec<ArenaRef<Node>> [Temp]
   let _8: i32 [Temp]
   let _9: unit [Temp]
   let _10: i32 [Var] i
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: i32 [Temp]
   let _13: bool [Temp]
   let _14: unit [Hidden(DebugScope)]
   let _15: unit [Hidden(RegionArena)]
   let _16: unit [Hidden(DebugScope)]
   let _17: unit [Hidden(DebugScope)]
-  let _18: SegBuf<Ref<Node>> [Val] b
-  let _19: &SegVec<Ref<Node>> [Temp]
-  let _20: Ref<Node> [Temp]
+  let _18: SegBuf<ArenaRef<Node>> [Val] b
+  let _19: &SegVec<ArenaRef<Node>> [Temp]
+  let _20: ArenaRef<Node> [Temp]
   let _21: i32 [Temp]
   let _22: bool [Temp]
   let _23: bool [Temp]
   let _24: i32 [Temp]
-  let _25: &SegVec<Ref<Node>> [Temp]
+  let _25: &SegVec<ArenaRef<Node>> [Temp]
   let _26: i32 [Temp]
   region r0 Block
   region r1 While in r0
@@ -17585,13 +17585,13 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _3
     region_enter r0
     _4 = borrow _1
-    _5 = call SegVec.clear<Ref<Node>>(copy _4) +current -> bb1
+    _5 = call SegVec.clear<ArenaRef<Node>>(copy _4) +current -> bb1
   bb1:
     _6 = borrow _1
     _7 = borrow _2
-    _8 = call SegVec.len<Ref<Node>>(copy _7) +current -> bb2
+    _8 = call SegVec.len<ArenaRef<Node>>(copy _7) +current -> bb2
   bb2:
-    _9 = call SegVec.reserveAtLeast<Ref<Node>>(copy _6, copy _8) +current -> bb3
+    _9 = call SegVec.reserveAtLeast<ArenaRef<Node>>(copy _6, copy _8) +current -> bb3
   bb3:
     _10 = 0  // label "i": i32 decl
     region_enter r1
@@ -17599,7 +17599,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     goto bb4
   bb4:
     _11 = borrow _2
-    _12 = call SegVec.len<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.len<ArenaRef<Node>>(copy _11) +current -> bb5
   bb5:
     _13 = lt(copy _10, copy _12)
     switch copy _13 [ 1 -> bb6, else -> bb8]
@@ -17607,9 +17607,9 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _16
     region_enter r2
     storage_live _17
-    _18 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _18 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _19 = borrow _2
-    _20 = call SegVec.get<Ref<Node>>(copy _19, copy _10) +current +current -> bb9
+    _20 = call SegVec.get<ArenaRef<Node>>(copy _19, copy _10) +current +current -> bb9
   bb7:
     _15 = region_reset r1
     goto bb4
@@ -17617,7 +17617,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _14
     region_exit r1
     _25 = borrow _2
-    _26 = call SegVec.len<Ref<Node>>(copy _25) +current -> bb13
+    _26 = call SegVec.len<ArenaRef<Node>>(copy _25) +current -> bb13
   bb9:
     _21 = intrinsic BufCap(reborrow _18)
     _22 = ge(copy _10, 0)
@@ -17636,25 +17636,25 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _16
     goto bb7
   bb13:
-    _1.1 = copy _26  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _26  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -17662,22 +17662,22 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
 }
 
-fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.clear<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Var] i
   let _4: bool [Temp]
   let _5: unit [Hidden(DebugScope)]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
@@ -17697,7 +17697,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _6
     storage_live _7
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
@@ -17705,7 +17705,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb1
   bb4:
     storage_dead _5
-    _1.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -17723,9 +17723,9 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -17737,22 +17737,22 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.reserveAtLeast<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] have
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DebugScope)]
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: unit [Temp]
   let _13: unit [Hidden(DebugScope)]
-  let _14: SegBuf<Ref<Node>> [Temp]
+  let _14: SegBuf<ArenaRef<Node>> [Temp]
   let _15: i32 [Temp]
   region r0 Block
   region r1 Block in r0
@@ -17775,7 +17775,7 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _10
     _11 = borrow _1
-    _12 = call SegVec.grow<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.grow<ArenaRef<Node>>(copy _11) +current -> bb5
   bb3:
     goto bb1
   bb4:
@@ -17793,21 +17793,21 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -17828,7 +17828,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -17850,8 +17850,8 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] saved
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] saved
   let _4: unit [Hidden(DebugScope)]
   let _5: unit [Hidden(DynamicArena)]
   let _6: Node [Temp]
@@ -17872,41 +17872,41 @@ fn main (parent=false, sink=false) {
   let _21: Node [Temp]
   let _22: Node [Val] n6
   let _23: unit [Hidden(DebugScope)]
-  let _24: SegVec<Ref<Node>> [Temp]
-  let _25: SegVec<Ref<Node>> [Var] tmp
-  let _26: &SegVec<Ref<Node>> [Temp]
-  let _27: Ref<Node> [Temp]
+  let _24: SegVec<ArenaRef<Node>> [Temp]
+  let _25: SegVec<ArenaRef<Node>> [Var] tmp
+  let _26: &SegVec<ArenaRef<Node>> [Temp]
+  let _27: ArenaRef<Node> [Temp]
   let _28: unit [Temp]
-  let _29: &SegVec<Ref<Node>> [Temp]
-  let _30: Ref<Node> [Temp]
+  let _29: &SegVec<ArenaRef<Node>> [Temp]
+  let _30: ArenaRef<Node> [Temp]
   let _31: unit [Temp]
-  let _32: &SegVec<Ref<Node>> [Temp]
-  let _33: Ref<Node> [Temp]
+  let _32: &SegVec<ArenaRef<Node>> [Temp]
+  let _33: ArenaRef<Node> [Temp]
   let _34: unit [Temp]
-  let _35: &SegVec<Ref<Node>> [Temp]
-  let _36: Ref<Node> [Temp]
+  let _35: &SegVec<ArenaRef<Node>> [Temp]
+  let _36: ArenaRef<Node> [Temp]
   let _37: unit [Temp]
-  let _38: &SegVec<Ref<Node>> [Temp]
-  let _39: Ref<Node> [Temp]
+  let _38: &SegVec<ArenaRef<Node>> [Temp]
+  let _39: ArenaRef<Node> [Temp]
   let _40: unit [Temp]
-  let _41: &SegVec<Ref<Node>> [Temp]
-  let _42: Ref<Node> [Temp]
+  let _41: &SegVec<ArenaRef<Node>> [Temp]
+  let _42: ArenaRef<Node> [Temp]
   let _43: unit [Temp]
-  let _44: &SegVec<Ref<Node>> [Temp]
-  let _45: &SegVec<Ref<Node>> [Temp]
+  let _44: &SegVec<ArenaRef<Node>> [Temp]
+  let _45: &SegVec<ArenaRef<Node>> [Temp]
   let _46: unit [Temp]
   let _47: i32 [Var] total
   let _48: i32 [Var] i
-  let _49: &SegVec<Ref<Node>> [Temp]
+  let _49: &SegVec<ArenaRef<Node>> [Temp]
   let _50: i32 [Temp]
   let _51: bool [Temp]
   let _52: unit [Hidden(DebugScope)]
   let _53: unit [Hidden(RegionArena)]
   let _54: unit [Hidden(DebugScope)]
-  let _55: &SegVec<Ref<Node>> [Temp]
-  let _56: Ref<Node> [Temp]
-  let _57: Ref<Node> [Val] item
-  let _58: Ref<Node> [Temp]
+  let _55: &SegVec<ArenaRef<Node>> [Temp]
+  let _56: ArenaRef<Node> [Temp]
+  let _57: ArenaRef<Node> [Val] item
+  let _58: ArenaRef<Node> [Temp]
   let _59: unit [Temp]
   let _60: &Node [Val]
   let _61: bool [Temp]
@@ -17921,9 +17921,9 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "saved": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "saved": SegVec<ArenaRef<Node>> decl
     region_enter r1
     storage_live _4
     _5 = arena_create_dynamic parent=root scoped=false
@@ -17958,36 +17958,36 @@ fn main (parent=false, sink=false) {
     _22 = copy _21  // label "n6": Node decl
     region_enter r2
     storage_live _23
-    _24 = call segVecNew<Ref<Node>>() +current +current -> bb2
+    _24 = call segVecNew<ArenaRef<Node>>() +current +current -> bb2
   bb2:
-    _25 = copy _24  // label "tmp": SegVec<Ref<Node>> decl
+    _25 = copy _24  // label "tmp": SegVec<ArenaRef<Node>> decl
     _26 = borrow _25
     _27 = ref_create source=current target=object_arena(_7) copy _7
-    _28 = call SegVec.push<Ref<Node>>(copy _26, move _27) +current -> bb3
+    _28 = call SegVec.push<ArenaRef<Node>>(copy _26, move _27) +current -> bb3
   bb3:
     _29 = borrow _25
     _30 = ref_create source=current target=object_arena(_10) copy _10
-    _31 = call SegVec.push<Ref<Node>>(copy _29, move _30) +current -> bb4
+    _31 = call SegVec.push<ArenaRef<Node>>(copy _29, move _30) +current -> bb4
   bb4:
     _32 = borrow _25
     _33 = ref_create source=current target=object_arena(_13) copy _13
-    _34 = call SegVec.push<Ref<Node>>(copy _32, move _33) +current -> bb5
+    _34 = call SegVec.push<ArenaRef<Node>>(copy _32, move _33) +current -> bb5
   bb5:
     _35 = borrow _25
     _36 = ref_create source=current target=object_arena(_16) copy _16
-    _37 = call SegVec.push<Ref<Node>>(copy _35, move _36) +current -> bb6
+    _37 = call SegVec.push<ArenaRef<Node>>(copy _35, move _36) +current -> bb6
   bb6:
     _38 = borrow _25
     _39 = ref_create source=current target=object_arena(_19) copy _19
-    _40 = call SegVec.push<Ref<Node>>(copy _38, move _39) +current -> bb7
+    _40 = call SegVec.push<ArenaRef<Node>>(copy _38, move _39) +current -> bb7
   bb7:
     _41 = borrow _25
     _42 = ref_create source=current target=object_arena(_22) copy _22
-    _43 = call SegVec.push<Ref<Node>>(copy _41, move _42) +current -> bb8
+    _43 = call SegVec.push<ArenaRef<Node>>(copy _41, move _42) +current -> bb8
   bb8:
     _44 = borrow _3
     _45 = borrow _25
-    _46 = call SegVec.assignFrom<Ref<Node>>(copy _44, copy _45) +current -> bb9
+    _46 = call SegVec.assignFrom<ArenaRef<Node>>(copy _44, copy _45) +current -> bb9
   bb9:
     storage_dead _23
     region_exit r2
@@ -18000,14 +18000,14 @@ fn main (parent=false, sink=false) {
     goto bb10
   bb10:
     _49 = borrow _3
-    _50 = call SegVec.len<Ref<Node>>(copy _49) +current -> bb11
+    _50 = call SegVec.len<ArenaRef<Node>>(copy _49) +current -> bb11
   bb11:
     _51 = lt(copy _48, copy _50)
     switch copy _51 [ 1 -> bb12, else -> bb14]
   bb12:
     storage_live _54
     _55 = borrow _3
-    _56 = call SegVec.get<Ref<Node>>(copy _55, copy _48) +current +current -> bb15
+    _56 = call SegVec.get<ArenaRef<Node>>(copy _55, copy _48) +current +current -> bb15
   bb13:
     _53 = region_reset r3
     goto bb10
@@ -18019,7 +18019,7 @@ fn main (parent=false, sink=false) {
     region_exit r0
     return
   bb15:
-    _57 = move _56  // label "item": Ref<Node> decl
+    _57 = move _56  // label "item": ArenaRef<Node> decl
     register_drop current _57 RefSlot
     _58 = ref_clone copy _57
     (_59, _60, _61) = observe copy _58
@@ -18043,20 +18043,20 @@ fn main (parent=false, sink=false) {
     goto bb16
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -18064,23 +18064,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -18104,10 +18104,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -18125,39 +18125,39 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.assignFrom<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: &SegVec<Ref<Node>> [Arg] src
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: &SegVec<ArenaRef<Node>> [Arg] src
   let _3: unit [Hidden(DebugScope)]
-  let _4: &SegVec<Ref<Node>> [Temp]
+  let _4: &SegVec<ArenaRef<Node>> [Temp]
   let _5: unit [Temp]
-  let _6: &SegVec<Ref<Node>> [Temp]
-  let _7: &SegVec<Ref<Node>> [Temp]
+  let _6: &SegVec<ArenaRef<Node>> [Temp]
+  let _7: &SegVec<ArenaRef<Node>> [Temp]
   let _8: i32 [Temp]
   let _9: unit [Temp]
   let _10: i32 [Var] i
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: i32 [Temp]
   let _13: bool [Temp]
   let _14: unit [Hidden(DebugScope)]
   let _15: unit [Hidden(RegionArena)]
   let _16: unit [Hidden(DebugScope)]
   let _17: unit [Hidden(DebugScope)]
-  let _18: SegBuf<Ref<Node>> [Val] b
-  let _19: &SegVec<Ref<Node>> [Temp]
-  let _20: Ref<Node> [Temp]
+  let _18: SegBuf<ArenaRef<Node>> [Val] b
+  let _19: &SegVec<ArenaRef<Node>> [Temp]
+  let _20: ArenaRef<Node> [Temp]
   let _21: i32 [Temp]
   let _22: bool [Temp]
   let _23: bool [Temp]
   let _24: i32 [Temp]
-  let _25: &SegVec<Ref<Node>> [Temp]
+  let _25: &SegVec<ArenaRef<Node>> [Temp]
   let _26: i32 [Temp]
   region r0 Block
   region r1 While in r0
@@ -18166,13 +18166,13 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _3
     region_enter r0
     _4 = borrow _1
-    _5 = call SegVec.clear<Ref<Node>>(copy _4) +current -> bb1
+    _5 = call SegVec.clear<ArenaRef<Node>>(copy _4) +current -> bb1
   bb1:
     _6 = borrow _1
     _7 = borrow _2
-    _8 = call SegVec.len<Ref<Node>>(copy _7) +current -> bb2
+    _8 = call SegVec.len<ArenaRef<Node>>(copy _7) +current -> bb2
   bb2:
-    _9 = call SegVec.reserveAtLeast<Ref<Node>>(copy _6, copy _8) +current -> bb3
+    _9 = call SegVec.reserveAtLeast<ArenaRef<Node>>(copy _6, copy _8) +current -> bb3
   bb3:
     _10 = 0  // label "i": i32 decl
     region_enter r1
@@ -18180,7 +18180,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     goto bb4
   bb4:
     _11 = borrow _2
-    _12 = call SegVec.len<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.len<ArenaRef<Node>>(copy _11) +current -> bb5
   bb5:
     _13 = lt(copy _10, copy _12)
     switch copy _13 [ 1 -> bb6, else -> bb8]
@@ -18188,9 +18188,9 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_live _16
     region_enter r2
     storage_live _17
-    _18 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _18 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _19 = borrow _2
-    _20 = call SegVec.get<Ref<Node>>(copy _19, copy _10) +current +current -> bb9
+    _20 = call SegVec.get<ArenaRef<Node>>(copy _19, copy _10) +current +current -> bb9
   bb7:
     _15 = region_reset r1
     goto bb4
@@ -18198,7 +18198,7 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _14
     region_exit r1
     _25 = borrow _2
-    _26 = call SegVec.len<Ref<Node>>(copy _25) +current -> bb13
+    _26 = call SegVec.len<ArenaRef<Node>>(copy _25) +current -> bb13
   bb9:
     _21 = intrinsic BufCap(reborrow _18)
     _22 = ge(copy _10, 0)
@@ -18217,15 +18217,15 @@ fn SegVec.assignFrom<Ref<Node>> (parent=true, sink=false) {
     storage_dead _16
     goto bb7
   bb13:
-    _1.1 = copy _26  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _26  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -18237,21 +18237,21 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -18272,7 +18272,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -18290,19 +18290,19 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -18310,22 +18310,22 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
 }
 
-fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.clear<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Var] i
   let _4: bool [Temp]
   let _5: unit [Hidden(DebugScope)]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
@@ -18345,7 +18345,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _6
     storage_live _7
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
@@ -18353,7 +18353,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb1
   bb4:
     storage_dead _5
-    _1.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -18371,22 +18371,22 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.reserveAtLeast<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] have
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DebugScope)]
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: unit [Temp]
   let _13: unit [Hidden(DebugScope)]
-  let _14: SegBuf<Ref<Node>> [Temp]
+  let _14: SegBuf<ArenaRef<Node>> [Temp]
   let _15: i32 [Temp]
   region r0 Block
   region r1 Block in r0
@@ -18409,7 +18409,7 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _10
     _11 = borrow _1
-    _12 = call SegVec.grow<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.grow<ArenaRef<Node>>(copy _11) +current -> bb5
   bb3:
     goto bb1
   bb4:
@@ -18431,8 +18431,8 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Var] holder
+  let _2: SegVec<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Var] holder
   let _4: unit [Hidden(DebugScope)]
   let _5: unit [Hidden(DynamicArena)]
   let _6: Node [Temp]
@@ -18452,68 +18452,68 @@ fn main (parent=false, sink=false) {
   let _20: unit [Hidden(DynamicArena)]
   let _21: Node [Temp]
   let _22: Node [Val] n6
-  let _23: &SegVec<Ref<Node>> [Temp]
-  let _24: Ref<Node> [Temp]
+  let _23: &SegVec<ArenaRef<Node>> [Temp]
+  let _24: ArenaRef<Node> [Temp]
   let _25: unit [Temp]
-  let _26: &SegVec<Ref<Node>> [Temp]
-  let _27: Ref<Node> [Temp]
+  let _26: &SegVec<ArenaRef<Node>> [Temp]
+  let _27: ArenaRef<Node> [Temp]
   let _28: unit [Temp]
-  let _29: &SegVec<Ref<Node>> [Temp]
-  let _30: Ref<Node> [Temp]
+  let _29: &SegVec<ArenaRef<Node>> [Temp]
+  let _30: ArenaRef<Node> [Temp]
   let _31: unit [Temp]
-  let _32: &SegVec<Ref<Node>> [Temp]
-  let _33: Ref<Node> [Temp]
+  let _32: &SegVec<ArenaRef<Node>> [Temp]
+  let _33: ArenaRef<Node> [Temp]
   let _34: unit [Temp]
-  let _35: &SegVec<Ref<Node>> [Temp]
-  let _36: Ref<Node> [Temp]
+  let _35: &SegVec<ArenaRef<Node>> [Temp]
+  let _36: ArenaRef<Node> [Temp]
   let _37: unit [Temp]
-  let _38: &SegVec<Ref<Node>> [Temp]
-  let _39: Ref<Node> [Temp]
+  let _38: &SegVec<ArenaRef<Node>> [Temp]
+  let _39: ArenaRef<Node> [Temp]
   let _40: unit [Temp]
   let _41: i32 [Var] alive
   let _42: unit [Hidden(DebugScope)]
-  let _43: SegVec<Ref<Node>> [Temp]
-  let _44: SegVec<Ref<Node>> [Var] late
+  let _43: SegVec<ArenaRef<Node>> [Temp]
+  let _44: SegVec<ArenaRef<Node>> [Var] late
   let _45: i32 [Var] i
-  let _46: &SegVec<Ref<Node>> [Temp]
+  let _46: &SegVec<ArenaRef<Node>> [Temp]
   let _47: i32 [Temp]
   let _48: bool [Temp]
   let _49: unit [Hidden(DebugScope)]
   let _50: unit [Hidden(RegionArena)]
   let _51: unit [Hidden(DebugScope)]
-  let _52: &SegVec<Ref<Node>> [Temp]
-  let _53: &SegVec<Ref<Node>> [Temp]
-  let _54: Ref<Node> [Temp]
+  let _52: &SegVec<ArenaRef<Node>> [Temp]
+  let _53: &SegVec<ArenaRef<Node>> [Temp]
+  let _54: ArenaRef<Node> [Temp]
   let _55: unit [Temp]
   let _56: i32 [Temp]
-  let _57: &SegVec<Ref<Node>> [Temp]
+  let _57: &SegVec<ArenaRef<Node>> [Temp]
   let _58: i32 [Temp]
   let _59: bool [Temp]
   let _60: unit [Hidden(DebugScope)]
   let _61: unit [Hidden(RegionArena)]
   let _62: unit [Hidden(DebugScope)]
-  let _63: &SegVec<Ref<Node>> [Temp]
-  let _64: Ref<Node> [Temp]
-  let _65: Ref<Node> [Val] item
-  let _66: Ref<Node> [Temp]
+  let _63: &SegVec<ArenaRef<Node>> [Temp]
+  let _64: ArenaRef<Node> [Temp]
+  let _65: ArenaRef<Node> [Val] item
+  let _66: ArenaRef<Node> [Temp]
   let _67: unit [Temp]
   let _68: &Node [Val]
   let _69: bool [Temp]
   let _70: unit [Hidden(DebugScope)]
   let _71: i32 [Temp]
   let _72: i32 [Temp]
-  let _73: &SegVec<Ref<Node>> [Temp]
+  let _73: &SegVec<ArenaRef<Node>> [Temp]
   let _74: unit [Temp]
-  let _75: &SegVec<Ref<Node>> [Temp]
+  let _75: &SegVec<ArenaRef<Node>> [Temp]
   let _76: i32 [Temp]
   let _77: bool [Temp]
   let _78: unit [Hidden(DebugScope)]
   let _79: unit [Hidden(RegionArena)]
   let _80: unit [Hidden(DebugScope)]
-  let _81: &SegVec<Ref<Node>> [Temp]
-  let _82: Ref<Node> [Temp]
-  let _83: Ref<Node> [Val] item
-  let _84: Ref<Node> [Temp]
+  let _81: &SegVec<ArenaRef<Node>> [Temp]
+  let _82: ArenaRef<Node> [Temp]
+  let _83: ArenaRef<Node> [Val] item
+  let _84: ArenaRef<Node> [Temp]
   let _85: unit [Temp]
   let _86: &Node [Val]
   let _87: bool [Temp]
@@ -18531,9 +18531,9 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<Node>>() +current +current -> bb1
+    _2 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "holder": SegVec<Ref<Node>> decl
+    _3 = copy _2  // label "holder": SegVec<ArenaRef<Node>> decl
     region_enter r1
     storage_live _4
     _5 = arena_create_dynamic parent=root scoped=false
@@ -18568,43 +18568,43 @@ fn main (parent=false, sink=false) {
     _22 = copy _21  // label "n6": Node decl
     _23 = borrow _3
     _24 = ref_create source=current target=object_arena(_7) copy _7
-    _25 = call SegVec.push<Ref<Node>>(copy _23, move _24) +current -> bb2
+    _25 = call SegVec.push<ArenaRef<Node>>(copy _23, move _24) +current -> bb2
   bb2:
     _26 = borrow _3
     _27 = ref_create source=current target=object_arena(_10) copy _10
-    _28 = call SegVec.push<Ref<Node>>(copy _26, move _27) +current -> bb3
+    _28 = call SegVec.push<ArenaRef<Node>>(copy _26, move _27) +current -> bb3
   bb3:
     _29 = borrow _3
     _30 = ref_create source=current target=object_arena(_13) copy _13
-    _31 = call SegVec.push<Ref<Node>>(copy _29, move _30) +current -> bb4
+    _31 = call SegVec.push<ArenaRef<Node>>(copy _29, move _30) +current -> bb4
   bb4:
     _32 = borrow _3
     _33 = ref_create source=current target=object_arena(_16) copy _16
-    _34 = call SegVec.push<Ref<Node>>(copy _32, move _33) +current -> bb5
+    _34 = call SegVec.push<ArenaRef<Node>>(copy _32, move _33) +current -> bb5
   bb5:
     _35 = borrow _3
     _36 = ref_create source=current target=object_arena(_19) copy _19
-    _37 = call SegVec.push<Ref<Node>>(copy _35, move _36) +current -> bb6
+    _37 = call SegVec.push<ArenaRef<Node>>(copy _35, move _36) +current -> bb6
   bb6:
     _38 = borrow _3
     _39 = ref_create source=current target=object_arena(_22) copy _22
-    _40 = call SegVec.push<Ref<Node>>(copy _38, move _39) +current -> bb7
+    _40 = call SegVec.push<ArenaRef<Node>>(copy _38, move _39) +current -> bb7
   bb7:
     storage_dead _4
     region_exit r1
     _41 = 0  // label "alive": i32 decl
     region_enter r2
     storage_live _42
-    _43 = call segVecNew<Ref<Node>>() +current +current -> bb8
+    _43 = call segVecNew<ArenaRef<Node>>() +current +current -> bb8
   bb8:
-    _44 = copy _43  // label "late": SegVec<Ref<Node>> decl
+    _44 = copy _43  // label "late": SegVec<ArenaRef<Node>> decl
     _45 = 0  // label "i": i32 decl
     region_enter r3
     storage_live _49
     goto bb9
   bb9:
     _46 = borrow _3
-    _47 = call SegVec.len<Ref<Node>>(copy _46) +current -> bb10
+    _47 = call SegVec.len<ArenaRef<Node>>(copy _46) +current -> bb10
   bb10:
     _48 = lt(copy _45, copy _47)
     switch copy _48 [ 1 -> bb11, else -> bb13]
@@ -18612,7 +18612,7 @@ fn main (parent=false, sink=false) {
     storage_live _51
     _52 = borrow _44
     _53 = borrow _3
-    _54 = call SegVec.get<Ref<Node>>(copy _53, copy _45) +current +current -> bb14
+    _54 = call SegVec.get<ArenaRef<Node>>(copy _53, copy _45) +current +current -> bb14
   bb12:
     _50 = region_reset r3
     goto bb9
@@ -18624,7 +18624,7 @@ fn main (parent=false, sink=false) {
     storage_live _60
     goto bb16
   bb14:
-    _55 = call SegVec.push<Ref<Node>>(copy _52, move _54) +current -> bb15
+    _55 = call SegVec.push<ArenaRef<Node>>(copy _52, move _54) +current -> bb15
   bb15:
     _56 = add(copy _45, 1)
     _45 = copy _56
@@ -18632,14 +18632,14 @@ fn main (parent=false, sink=false) {
     goto bb12
   bb16:
     _57 = borrow _44
-    _58 = call SegVec.len<Ref<Node>>(copy _57) +current -> bb17
+    _58 = call SegVec.len<ArenaRef<Node>>(copy _57) +current -> bb17
   bb17:
     _59 = lt(copy _45, copy _58)
     switch copy _59 [ 1 -> bb18, else -> bb20]
   bb18:
     storage_live _62
     _63 = borrow _44
-    _64 = call SegVec.get<Ref<Node>>(copy _63, copy _45) +current +current -> bb21
+    _64 = call SegVec.get<ArenaRef<Node>>(copy _63, copy _45) +current +current -> bb21
   bb19:
     _61 = region_reset r4
     goto bb16
@@ -18647,9 +18647,9 @@ fn main (parent=false, sink=false) {
     storage_dead _60
     region_exit r4
     _73 = borrow _3
-    _74 = call SegVec.clear<Ref<Node>>(copy _73) +current -> bb25
+    _74 = call SegVec.clear<ArenaRef<Node>>(copy _73) +current -> bb25
   bb21:
-    _65 = move _64  // label "item": Ref<Node> decl
+    _65 = move _64  // label "item": ArenaRef<Node> decl
     register_drop current _65 RefSlot
     _66 = ref_clone copy _65
     (_67, _68, _69) = observe copy _66
@@ -18678,14 +18678,14 @@ fn main (parent=false, sink=false) {
     goto bb26
   bb26:
     _75 = borrow _44
-    _76 = call SegVec.len<Ref<Node>>(copy _75) +current -> bb27
+    _76 = call SegVec.len<ArenaRef<Node>>(copy _75) +current -> bb27
   bb27:
     _77 = lt(copy _45, copy _76)
     switch copy _77 [ 1 -> bb28, else -> bb30]
   bb28:
     storage_live _80
     _81 = borrow _44
-    _82 = call SegVec.get<Ref<Node>>(copy _81, copy _45) +current +current -> bb31
+    _82 = call SegVec.get<ArenaRef<Node>>(copy _81, copy _45) +current +current -> bb31
   bb29:
     _79 = region_reset r6
     goto bb26
@@ -18699,7 +18699,7 @@ fn main (parent=false, sink=false) {
     region_exit r0
     return
   bb31:
-    _83 = move _82  // label "item": Ref<Node> decl
+    _83 = move _82  // label "item": ArenaRef<Node> decl
     register_drop current _83 RefSlot
     _84 = ref_clone copy _83
     (_85, _86, _87) = observe copy _84
@@ -18723,20 +18723,20 @@ fn main (parent=false, sink=false) {
     goto bb32
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -18744,23 +18744,23 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -18784,10 +18784,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -18805,15 +18805,15 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.len<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   region r0 Block
   bb0:
@@ -18825,21 +18825,21 @@ fn SegVec.len<Ref<Node>> (parent=true, sink=false) {
     return
 }
 
-fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
-  let _0: Ref<Node> [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+fn SegVec.get<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: ArenaRef<Node> [Return]
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -18860,7 +18860,7 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -18878,16 +18878,16 @@ fn SegVec.get<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.clear<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
   let _3: i32 [Var] i
   let _4: bool [Temp]
   let _5: unit [Hidden(DebugScope)]
   let _6: unit [Hidden(DebugScope)]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<Node>> [Val] b
+  let _8: SegBuf<ArenaRef<Node>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
@@ -18907,7 +18907,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _6
     storage_live _7
-    _8 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
@@ -18915,7 +18915,7 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb1
   bb4:
     storage_dead _5
-    _1.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -18933,19 +18933,19 @@ fn SegVec.clear<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -18953,7 +18953,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -19525,15 +19525,15 @@ fn main (parent=false, sink=false) {
   let _13: unit [Hidden(DebugScope)]
   let _14: unit [Hidden(RegionArena)]
   let _15: unit [Hidden(DebugScope)]
-  let _16: &SegVec<Ref<B>> [Temp]
-  let _17: Ref<B> [Temp]
-  let _18: Ref<B> [Val] got
-  let _19: Ref<B> [Temp]
+  let _16: &SegVec<ArenaRef<B>> [Temp]
+  let _17: ArenaRef<B> [Temp]
+  let _18: ArenaRef<B> [Val] got
+  let _19: ArenaRef<B> [Temp]
   let _20: unit [Temp]
   let _21: &B [Val]
   let _22: bool [Temp]
   let _23: unit [Hidden(DebugScope)]
-  let _24: Ref<A> [Temp]
+  let _24: ArenaRef<A> [Temp]
   let _25: unit [Temp]
   let _26: &A [Val]
   let _27: bool [Temp]
@@ -19580,7 +19580,7 @@ fn main (parent=false, sink=false) {
   bb8:
     storage_live _15
     _16 = borrow _3.0
-    _17 = call SegVec.get<Ref<B>>(copy _16, copy _11) +current +current -> bb11
+    _17 = call SegVec.get<ArenaRef<B>>(copy _16, copy _11) +current +current -> bb11
   bb9:
     _14 = region_reset r2
     goto bb7
@@ -19593,7 +19593,7 @@ fn main (parent=false, sink=false) {
     region_exit r0
     return
   bb11:
-    _18 = move _17  // label "got": Ref<B> decl
+    _18 = move _17  // label "got": ArenaRef<B> decl
     register_drop current _18 RefSlot
     _19 = ref_clone copy _18
     (_20, _21, _22) = observe copy _19
@@ -19634,8 +19634,8 @@ fn main (parent=false, sink=false) {
 fn make (parent=true, sink=true) {
   let _0: Bag [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegVec<Ref<B>> [Temp]
-  let _3: SegVec<Ref<B>> [Var] v
+  let _2: SegVec<ArenaRef<B>> [Temp]
+  let _3: SegVec<ArenaRef<B>> [Var] v
   let _4: i32 [Var] i
   let _5: bool [Temp]
   let _6: unit [Hidden(DebugScope)]
@@ -19644,15 +19644,15 @@ fn make (parent=true, sink=true) {
   let _9: unit [Hidden(DynamicArena)]
   let _10: i32 [Temp]
   let _11: A [Temp]
-  let _12: Ref<A> [Temp]
-  let _13: Ref<A> [Val] a
+  let _12: ArenaRef<A> [Temp]
+  let _13: ArenaRef<A> [Val] a
   let _14: unit [Hidden(DynamicArena)]
-  let _15: Ref<A> [Temp]
+  let _15: ArenaRef<A> [Temp]
   let _16: B [Temp]
-  let _17: Ref<B> [Temp]
-  let _18: Ref<B> [Val] b
-  let _19: &SegVec<Ref<B>> [Temp]
-  let _20: Ref<B> [Temp]
+  let _17: ArenaRef<B> [Temp]
+  let _18: ArenaRef<B> [Val] b
+  let _19: &SegVec<ArenaRef<B>> [Temp]
+  let _20: ArenaRef<B> [Temp]
   let _21: unit [Temp]
   let _22: i32 [Temp]
   let _23: Bag [Temp]
@@ -19661,9 +19661,9 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = call segVecNew<Ref<B>>() +current +result_sink -> bb1
+    _2 = call segVecNew<ArenaRef<B>>() +current +result_sink -> bb1
   bb1:
-    _3 = copy _2  // label "v": SegVec<Ref<B>> decl
+    _3 = copy _2  // label "v": SegVec<ArenaRef<B>> decl
     _4 = 0  // label "i": i32 decl
     region_enter r1
     storage_live _6
@@ -19679,20 +19679,20 @@ fn make (parent=true, sink=true) {
     _11 = alloc Object { class: "A" } in fresh9  // label "A": A
     _11.0 = copy _10  // label "A.n": i32 decl owner=fresh9
     _12 = ref_create source=current target=object_arena(_11) copy _11
-    _13 = move _12  // label "a": Ref<A> decl
+    _13 = move _12  // label "a": ArenaRef<A> decl
     register_drop current _13 RefSlot
     _14 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _14
     _15 = ref_clone copy _13
     _16 = alloc Object { class: "B" } in fresh14  // label "B": B
-    ref_store_fresh _16.0 owner=fresh14 move _15  // label "B.a": Ref<A> decl owner=fresh14
+    ref_store_fresh _16.0 owner=fresh14 move _15  // label "B.a": ArenaRef<A> decl owner=fresh14
     register_drop fresh14 _16.0 RefSlot
     _17 = ref_create source=current target=object_arena(_16) copy _16
-    _18 = move _17  // label "b": Ref<B> decl
+    _18 = move _17  // label "b": ArenaRef<B> decl
     register_drop current _18 RefSlot
     _19 = borrow _3
     _20 = ref_clone copy _18
-    _21 = call SegVec.push<Ref<B>>(copy _19, move _20) +current -> bb6
+    _21 = call SegVec.push<ArenaRef<B>>(copy _19, move _20) +current -> bb6
   bb4:
     _7 = region_reset r1
     goto bb2
@@ -19700,7 +19700,7 @@ fn make (parent=true, sink=true) {
     storage_dead _6
     region_exit r1
     _23 = alloc Object { class: "Bag" } in result_sink  // label "Bag": Bag
-    _23.0 = copy _3  // label "Bag.items": SegVec<Ref<B>> decl owner=result_sink
+    _23.0 = copy _3  // label "Bag.items": SegVec<ArenaRef<B>> decl owner=result_sink
     _0 = copy _23
     storage_dead _1
     region_exit r0
@@ -19718,13 +19718,13 @@ fn churn (parent=true, sink=false) {
   let _2: unit [Hidden(DebugScope)]
   let _3: unit [Hidden(DynamicArena)]
   let _4: A [Temp]
-  let _5: Ref<A> [Temp]
+  let _5: ArenaRef<A> [Temp]
   let _6: B [Temp]
   let _7: B [Val] x
   let _8: unit [Hidden(DynamicArena)]
   let _9: i32 [Temp]
   let _10: A [Temp]
-  let _11: Ref<A> [Temp]
+  let _11: ArenaRef<A> [Temp]
   let _12: B [Temp]
   let _13: B [Val] y
   region r0 Block
@@ -19737,7 +19737,7 @@ fn churn (parent=true, sink=false) {
     _4.0 = copy _1  // label "A.n": i32 decl owner=fresh3
     _5 = ref_create source=current target=object_arena(_4) copy _4
     _6 = alloc Object { class: "B" } in current  // label "B": B
-    ref_store_fresh _6.0 owner=current move _5  // label "B.a": Ref<A> decl owner=current
+    ref_store_fresh _6.0 owner=current move _5  // label "B.a": ArenaRef<A> decl owner=current
     register_drop current _6.0 RefSlot
     _7 = copy _6  // label "x": B decl
     _8 = arena_create_dynamic parent=current scoped=true
@@ -19747,7 +19747,7 @@ fn churn (parent=true, sink=false) {
     _10.0 = copy _9  // label "A.n": i32 decl owner=fresh8
     _11 = ref_create source=current target=object_arena(_10) copy _10
     _12 = alloc Object { class: "B" } in current  // label "B": B
-    ref_store_fresh _12.0 owner=current move _11  // label "B.a": Ref<A> decl owner=current
+    ref_store_fresh _12.0 owner=current move _11  // label "B.a": ArenaRef<A> decl owner=current
     register_drop current _12.0 RefSlot
     _13 = copy _12  // label "y": B decl
     _0 = copy _1
@@ -19756,21 +19756,21 @@ fn churn (parent=true, sink=false) {
     return
 }
 
-fn SegVec.get<Ref<B>> (parent=true, sink=true) {
-  let _0: Ref<B> [Return]
-  let _1: &SegVec<Ref<B>> [Arg] this
+fn SegVec.get<ArenaRef<B>> (parent=true, sink=true) {
+  let _0: ArenaRef<B> [Return]
+  let _1: &SegVec<ArenaRef<B>> [Arg] this
   let _2: i32 [Arg] i
   let _3: unit [Hidden(DebugScope)]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: SegBuf<Ref<B>> [Val] b
+  let _8: SegBuf<ArenaRef<B>> [Val] b
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: Ref<B> [Temp]
-  let _13: Ref<B> [Temp]
+  let _12: ArenaRef<B> [Temp]
+  let _13: ArenaRef<B> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -19791,7 +19791,7 @@ fn SegVec.get<Ref<B>> (parent=true, sink=true) {
     storage_live _7
     abort Explicit
   bb5:
-    _8 = copy _1.0  // label "b": SegBuf<Ref<B>> decl
+    _8 = copy _1.0  // label "b": SegBuf<ArenaRef<B>> decl
     _9 = intrinsic BufCap(reborrow _8)
     _10 = ge(copy _2, 0)
     switch copy _10 [ 1 -> bb7, else -> bb6]
@@ -19809,20 +19809,20 @@ fn SegVec.get<Ref<B>> (parent=true, sink=true) {
     return
 }
 
-fn segVecNew<Ref<B>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<B>> [Return]
+fn segVecNew<ArenaRef<B>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<B>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<B>> [Temp]
-  let _3: SegVec<Ref<B>> [Temp]
-  let _4: SegVec<Ref<B>> [Temp]
+  let _2: SegBuf<ArenaRef<B>> [Temp]
+  let _3: SegVec<ArenaRef<B>> [Temp]
+  let _4: SegVec<ArenaRef<B>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<B>>" } in result_sink  // label "SegVec<Ref<B>>": SegVec<Ref<B>>
-    _3.0 = copy _2  // label "SegVec<Ref<B>>.segs": SegBuf<Ref<B>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<B>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<B>>" } in result_sink  // label "SegVec<ArenaRef<B>>": SegVec<ArenaRef<B>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<B>>.segs": SegBuf<ArenaRef<B>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<B>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -19830,23 +19830,23 @@ fn segVecNew<Ref<B>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<B>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<B>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<B>> [Arg] this
-  let _2: Ref<B> [Arg] v
+  let _1: &SegVec<ArenaRef<B>> [Arg] this
+  let _2: ArenaRef<B> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<B>> [Temp]
+  let _6: SegBuf<ArenaRef<B>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<B>> [Temp]
+  let _10: &SegVec<ArenaRef<B>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<B>> [Val] b
+  let _13: SegBuf<ArenaRef<B>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<B> [Temp]
+  let _15: ArenaRef<B> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -19870,10 +19870,10 @@ fn SegVec.push<Ref<B>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<B>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<B>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<B>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<B>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -19891,25 +19891,25 @@ fn SegVec.push<Ref<B>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<B>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<B>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.grow<Ref<B>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<B>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<B>> [Arg] this
+  let _1: &SegVec<ArenaRef<B>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<B>> [Val] old
+  let _3: SegBuf<ArenaRef<B>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<B>> [Temp]
+  let _6: SegBuf<ArenaRef<B>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<B>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<B>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -19917,7 +19917,7 @@ fn SegVec.grow<Ref<B>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<B>>.segs": SegBuf<Ref<B>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<B>>.segs": SegBuf<ArenaRef<B>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return
@@ -21226,34 +21226,34 @@ fn main (parent=false, sink=false) {
   let _77: i32 [Temp]
   let _78: bool [Temp]
   let _79: unit [Hidden(DebugScope)]
-  let _80: SegVec<Ref<Node>> [Temp]
-  let _81: SegVec<Ref<Node>> [Var] nodes
-  let _82: &SegVec<Ref<Node>> [Temp]
+  let _80: SegVec<ArenaRef<Node>> [Temp]
+  let _81: SegVec<ArenaRef<Node>> [Var] nodes
+  let _82: &SegVec<ArenaRef<Node>> [Temp]
   let _83: unit [Hidden(DynamicArena)]
   let _84: Node [Temp]
-  let _85: Ref<Node> [Temp]
+  let _85: ArenaRef<Node> [Temp]
   let _86: unit [Temp]
-  let _87: &SegVec<Ref<Node>> [Temp]
+  let _87: &SegVec<ArenaRef<Node>> [Temp]
   let _88: unit [Hidden(DynamicArena)]
   let _89: Node [Temp]
-  let _90: Ref<Node> [Temp]
+  let _90: ArenaRef<Node> [Temp]
   let _91: unit [Temp]
-  let _92: &SegVec<Ref<Node>> [Temp]
+  let _92: &SegVec<ArenaRef<Node>> [Temp]
   let _93: unit [Hidden(DynamicArena)]
   let _94: Node [Temp]
-  let _95: Ref<Node> [Temp]
+  let _95: ArenaRef<Node> [Temp]
   let _96: unit [Temp]
-  let _97: &SegVec<Ref<Node>> [Temp]
+  let _97: &SegVec<ArenaRef<Node>> [Temp]
   let _98: unit [Hidden(DynamicArena)]
   let _99: Node [Temp]
-  let _100: Ref<Node> [Temp]
+  let _100: ArenaRef<Node> [Temp]
   let _101: unit [Temp]
-  let _102: &SegVec<Ref<Node>> [Temp]
+  let _102: &SegVec<ArenaRef<Node>> [Temp]
   let _103: unit [Hidden(DynamicArena)]
   let _104: Node [Temp]
-  let _105: Ref<Node> [Temp]
+  let _105: ArenaRef<Node> [Temp]
   let _106: unit [Temp]
-  let _107: &SegVec<Ref<Node>> [Temp]
+  let _107: &SegVec<ArenaRef<Node>> [Temp]
   let _108: i32 [Temp]
   let _109: bool [Temp]
   let _110: unit [Hidden(DebugScope)]
@@ -21465,16 +21465,16 @@ fn main (parent=false, sink=false) {
     storage_dead _79
     goto bb53
   bb53:
-    _80 = call segVecWithCapacity<Ref<Node>>(2) +current +current -> bb54
+    _80 = call segVecWithCapacity<ArenaRef<Node>>(2) +current +current -> bb54
   bb54:
-    _81 = copy _80  // label "nodes": SegVec<Ref<Node>> decl
+    _81 = copy _80  // label "nodes": SegVec<ArenaRef<Node>> decl
     _82 = borrow _81
     _83 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _83
     _84 = alloc Object { class: "Node" } in fresh83  // label "Node": Node
     _84.0 = 1  // label "Node.id": i32 decl owner=fresh83
     _85 = ref_create source=current target=object_arena(_84) copy _84
-    _86 = call SegVec.push<Ref<Node>>(copy _82, move _85) +current -> bb55
+    _86 = call SegVec.push<ArenaRef<Node>>(copy _82, move _85) +current -> bb55
   bb55:
     _87 = borrow _81
     _88 = arena_create_dynamic parent=root scoped=false
@@ -21482,7 +21482,7 @@ fn main (parent=false, sink=false) {
     _89 = alloc Object { class: "Node" } in fresh88  // label "Node": Node
     _89.0 = 2  // label "Node.id": i32 decl owner=fresh88
     _90 = ref_create source=current target=object_arena(_89) copy _89
-    _91 = call SegVec.push<Ref<Node>>(copy _87, move _90) +current -> bb56
+    _91 = call SegVec.push<ArenaRef<Node>>(copy _87, move _90) +current -> bb56
   bb56:
     _92 = borrow _81
     _93 = arena_create_dynamic parent=root scoped=false
@@ -21490,7 +21490,7 @@ fn main (parent=false, sink=false) {
     _94 = alloc Object { class: "Node" } in fresh93  // label "Node": Node
     _94.0 = 3  // label "Node.id": i32 decl owner=fresh93
     _95 = ref_create source=current target=object_arena(_94) copy _94
-    _96 = call SegVec.push<Ref<Node>>(copy _92, move _95) +current -> bb57
+    _96 = call SegVec.push<ArenaRef<Node>>(copy _92, move _95) +current -> bb57
   bb57:
     _97 = borrow _81
     _98 = arena_create_dynamic parent=root scoped=false
@@ -21498,7 +21498,7 @@ fn main (parent=false, sink=false) {
     _99 = alloc Object { class: "Node" } in fresh98  // label "Node": Node
     _99.0 = 4  // label "Node.id": i32 decl owner=fresh98
     _100 = ref_create source=current target=object_arena(_99) copy _99
-    _101 = call SegVec.push<Ref<Node>>(copy _97, move _100) +current -> bb58
+    _101 = call SegVec.push<ArenaRef<Node>>(copy _97, move _100) +current -> bb58
   bb58:
     _102 = borrow _81
     _103 = arena_create_dynamic parent=root scoped=false
@@ -21506,10 +21506,10 @@ fn main (parent=false, sink=false) {
     _104 = alloc Object { class: "Node" } in fresh103  // label "Node": Node
     _104.0 = 5  // label "Node.id": i32 decl owner=fresh103
     _105 = ref_create source=current target=object_arena(_104) copy _104
-    _106 = call SegVec.push<Ref<Node>>(copy _102, move _105) +current -> bb59
+    _106 = call SegVec.push<ArenaRef<Node>>(copy _102, move _105) +current -> bb59
   bb59:
     _107 = borrow _81
-    _108 = call SegVec.capacity<Ref<Node>>(copy _107) +current -> bb60
+    _108 = call SegVec.capacity<ArenaRef<Node>>(copy _107) +current -> bb60
   bb60:
     _109 = ne(copy _108, 12)
     switch copy _109 [ 1 -> bb61, else -> bb62]
@@ -21812,17 +21812,17 @@ fn SegVec.capacity<String> (parent=true, sink=false) {
     return
 }
 
-fn segVecWithCapacity<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecWithCapacity<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: i32 [Arg] n
   let _2: unit [Hidden(DebugScope)]
   let _3: bool [Temp]
   let _4: bool [Temp]
   let _5: bool [Temp]
   let _6: unit [Hidden(DebugScope)]
-  let _7: SegVec<Ref<Node>> [Temp]
-  let _8: SegVec<Ref<Node>> [Val] v
-  let _9: &SegVec<Ref<Node>> [Temp]
+  let _7: SegVec<ArenaRef<Node>> [Temp]
+  let _8: SegVec<ArenaRef<Node>> [Val] v
+  let _9: &SegVec<ArenaRef<Node>> [Temp]
   let _10: unit [Temp]
   region r0 Block
   region r1 IfThen in r0
@@ -21844,11 +21844,11 @@ fn segVecWithCapacity<Ref<Node>> (parent=true, sink=true) {
     storage_live _6
     abort Explicit
   bb5:
-    _7 = call segVecNew<Ref<Node>>() +current +result_sink -> bb6
+    _7 = call segVecNew<ArenaRef<Node>>() +current +result_sink -> bb6
   bb6:
-    _8 = copy _7  // label "v": SegVec<Ref<Node>> decl
+    _8 = copy _7  // label "v": SegVec<ArenaRef<Node>> decl
     _9 = borrow _8
-    _10 = call SegVec.reserveAtLeast<Ref<Node>>(copy _9, copy _1) +current -> bb7
+    _10 = call SegVec.reserveAtLeast<ArenaRef<Node>>(copy _9, copy _1) +current -> bb7
   bb7:
     _0 = copy _8
     storage_dead _2
@@ -21856,23 +21856,23 @@ fn segVecWithCapacity<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.push<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
-  let _2: Ref<Node> [Arg] v
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
+  let _2: ArenaRef<Node> [Arg] v
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] cap
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: &SegVec<Ref<Node>> [Temp]
+  let _10: &SegVec<ArenaRef<Node>> [Temp]
   let _11: unit [Temp]
   let _12: unit [Hidden(DebugScope)]
-  let _13: SegBuf<Ref<Node>> [Val] b
+  let _13: SegBuf<ArenaRef<Node>> [Val] b
   let _14: i32 [Temp]
-  let _15: Ref<Node> [Temp]
+  let _15: ArenaRef<Node> [Temp]
   let _16: i32 [Temp]
   let _17: bool [Temp]
   let _18: bool [Temp]
@@ -21896,10 +21896,10 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
   bb1:
     storage_live _9
     _10 = borrow _1
-    _11 = call SegVec.grow<Ref<Node>>(copy _10) +current -> bb3
+    _11 = call SegVec.grow<ArenaRef<Node>>(copy _10) +current -> bb3
   bb2:
     storage_live _12
-    _13 = copy _1.0  // label "b": SegBuf<Ref<Node>> decl
+    _13 = copy _1.0  // label "b": SegBuf<ArenaRef<Node>> decl
     _14 = copy _1.1
     _15 = ref_clone copy _2
     _16 = intrinsic BufCap(reborrow _13)
@@ -21917,17 +21917,17 @@ fn SegVec.push<Ref<Node>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _13, copy _14, move _15) in object_arena(_1)
     storage_dead _12
     _19 = add(copy _1.1, 1)
-    _1.1 = copy _19  // label "SegVec<Ref<Node>>.n": i32 decl owner=object_arena(_1)
+    _1.1 = copy _19  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
     return
 }
 
-fn SegVec.capacity<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.capacity<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: i32 [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Temp]
+  let _3: SegBuf<ArenaRef<Node>> [Temp]
   let _4: i32 [Temp]
   region r0 Block
   bb0:
@@ -22126,20 +22126,20 @@ fn SegVec.grow<String> (parent=true, sink=false) {
     return
 }
 
-fn segVecNew<Ref<Node>> (parent=true, sink=true) {
-  let _0: SegVec<Ref<Node>> [Return]
+fn segVecNew<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: SegVec<ArenaRef<Node>> [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: SegBuf<Ref<Node>> [Temp]
-  let _3: SegVec<Ref<Node>> [Temp]
-  let _4: SegVec<Ref<Node>> [Temp]
+  let _2: SegBuf<ArenaRef<Node>> [Temp]
+  let _3: SegVec<ArenaRef<Node>> [Temp]
+  let _4: SegVec<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = intrinsic BufEmpty()
-    _3 = alloc Object { class: "SegVec<Ref<Node>>" } in result_sink  // label "SegVec<Ref<Node>>": SegVec<Ref<Node>>
-    _3.0 = copy _2  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=result_sink
-    _3.1 = 0  // label "SegVec<Ref<Node>>.n": i32 decl owner=result_sink
+    _3 = alloc Object { class: "SegVec<ArenaRef<Node>>" } in result_sink  // label "SegVec<ArenaRef<Node>>": SegVec<ArenaRef<Node>>
+    _3.0 = copy _2  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=result_sink
+    _3.1 = 0  // label "SegVec<ArenaRef<Node>>.n": i32 decl owner=result_sink
     _4 = copy_into _3 in result_sink
     _0 = copy _4
     storage_dead _1
@@ -22147,22 +22147,22 @@ fn segVecNew<Ref<Node>> (parent=true, sink=true) {
     return
 }
 
-fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.reserveAtLeast<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: i32 [Arg] cap
   let _3: unit [Hidden(DebugScope)]
   let _4: i32 [Var] have
   let _5: unit [Hidden(DebugScope)]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   let _7: i32 [Temp]
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DebugScope)]
-  let _11: &SegVec<Ref<Node>> [Temp]
+  let _11: &SegVec<ArenaRef<Node>> [Temp]
   let _12: unit [Temp]
   let _13: unit [Hidden(DebugScope)]
-  let _14: SegBuf<Ref<Node>> [Temp]
+  let _14: SegBuf<ArenaRef<Node>> [Temp]
   let _15: i32 [Temp]
   region r0 Block
   region r1 Block in r0
@@ -22185,7 +22185,7 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
   bb2:
     storage_live _10
     _11 = borrow _1
-    _12 = call SegVec.grow<Ref<Node>>(copy _11) +current -> bb5
+    _12 = call SegVec.grow<ArenaRef<Node>>(copy _11) +current -> bb5
   bb3:
     goto bb1
   bb4:
@@ -22203,19 +22203,19 @@ fn SegVec.reserveAtLeast<Ref<Node>> (parent=true, sink=false) {
     goto bb3
 }
 
-fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
+fn SegVec.grow<ArenaRef<Node>> (parent=true, sink=false) {
   let _0: unit [Return]
-  let _1: &SegVec<Ref<Node>> [Arg] this
+  let _1: &SegVec<ArenaRef<Node>> [Arg] this
   let _2: unit [Hidden(DebugScope)]
-  let _3: SegBuf<Ref<Node>> [Val] old
+  let _3: SegBuf<ArenaRef<Node>> [Val] old
   let _4: i32 [Temp]
   let _5: bool [Temp]
-  let _6: SegBuf<Ref<Node>> [Temp]
+  let _6: SegBuf<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
-    _3 = copy _1.0  // label "old": SegBuf<Ref<Node>> decl
+    _3 = copy _1.0  // label "old": SegBuf<ArenaRef<Node>> decl
     _4 = intrinsic BufCap(reborrow _3)
     _5 = lt(copy _4, 1073741820)
     switch copy _5 [ 1 -> bb2, else -> bb1]
@@ -22223,7 +22223,7 @@ fn SegVec.grow<Ref<Node>> (parent=true, sink=false) {
     abort BufGrow
   bb2:
     _6 = intrinsic SegGrow(reborrow _3) in object_arena(_1)
-    _1.0 = copy _6  // label "SegVec<Ref<Node>>.segs": SegBuf<Ref<Node>> decl owner=object_arena(_1)
+    _1.0 = copy _6  // label "SegVec<ArenaRef<Node>>.segs": SegBuf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
     return

@@ -34,7 +34,7 @@ fn mutual_by_value_recursion_through_a_class_is_rejected() {
 
 #[test]
 fn ref_to_an_enum_breaks_the_cycle() {
-    hir_of("enum List { Nil, Cons(head: i32, tail: Ref<List>) }\nfun main() {}\n");
+    hir_of("enum List { Nil, Cons(head: i32, tail: ArenaRef<List>) }\nfun main() {}\n");
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn the_codegen_gate_accepts_enums() {
     for src in [
         "enum E { A }\nfun main() {\n    val e = E.A\n}\n",
         "enum E { A }\nfun f(e: E) {}\nfun main() {}\n",
-        "enum E { A }\nclass C { e: Ref<E> }\nfun main() {}\n",
+        "enum E { A }\nclass C { e: ArenaRef<E> }\nfun main() {}\n",
     ] {
         let result = crate::frontend::check(src);
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
@@ -72,7 +72,7 @@ fn the_codegen_gate_accepts_when_over_enums_and_rejects_when_over_ref() {
     let ok = gate("enum E { A(n: i32), B }\nfun f(e: &E): i32 {\n    return when e {\n        A(n) => { n }\n        B => { 0 }\n    }\n}\nfun main() {}\n");
     assert!(ok.is_empty(), "{ok:?}");
     // MIR reports the first unsupported construct of a function (`match-ref`; its `Some`/`None` arms are not reported too).
-    let over_ref = "class N {\n    v: i32\n    next: Ref<N>\n}\nfun main() {\n    val a = N(1)\n    val r: Ref<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n";
+    let over_ref = "class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n";
     let rejected = gate(over_ref);
     assert!(rejected.iter().any(|d| d.message.contains("`when` over a `Ref`")), "{rejected:?}");
 }

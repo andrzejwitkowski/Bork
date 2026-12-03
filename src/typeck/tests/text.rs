@@ -114,7 +114,7 @@ fn string_from_utf8_rejects_trailing_closure() {
 fn ref_count_builtins_check_arity_and_trailing_closures() {
     let d = diags_of("fun main() {\n val n = strongCount()\n}");
     assert!(d.iter().any(|d| d.message.contains("`strongCount` expects 1 argument, got 0")), "{d:?}");
-    let d = diags_of("class N {\n x: i32\n}\nfun main() {\n val r: Ref<N> = N(1)\n val n = weakCount(r) { x -> x }\n}");
+    let d = diags_of("class N {\n x: i32\n}\nfun main() {\n val r: ArenaRef<N> = N(1)\n val n = weakCount(r) { x -> x }\n}");
     assert!(d.iter().any(|d| d.message.contains("`weakCount` expects 1 argument, got 2")), "{d:?}");
 }
 
@@ -124,7 +124,7 @@ fn special_builtin_callees_have_function_types() {
     use crate::hir::{HirExprKind, HirStmt};
     let (hir, tcx) = super::checked_of(
         "class N {\n x: i32\n}\nfun main() {\n\
-         val r: Ref<N> = N(1)\n val c = strongCount(r)\n\
+         val r: ArenaRef<N> = N(1)\n val c = strongCount(r)\n\
          var b: [u8; 1] = [65]\n val s = stringFromUtf8(&b, 0, 1)\n}",
     );
     let mut seen = 0;

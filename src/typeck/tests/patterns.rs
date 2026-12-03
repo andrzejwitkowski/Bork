@@ -60,13 +60,13 @@ fn place_scrutinee_binds_non_copy_payloads_by_borrow() {
 
 #[test]
 fn a_ref_payload_binds_as_a_counted_copy_so_it_can_be_matched() {
-    let (hir, tcx) = super::checked_of("enum E { A(next: Ref<E>), B }\nfun f(e: &E) {\n    when e {\n        A(next) => {\n            if val n = next { }\n        }\n        B => { }\n    }\n}\nfun main() {}\n");
+    let (hir, tcx) = super::checked_of("enum E { A(next: ArenaRef<E>), B }\nfun f(e: &E) {\n    when e {\n        A(next) => {\n            if val n = next { }\n        }\n        B => { }\n    }\n}\nfun main() {}\n");
     let f = hir.functions.iter().find(|f| f.name == "f").unwrap();
     let crate::hir::HirStmt::Expr(m) = f.body.stmts.last().unwrap() else { panic!("{:?}", f.body) };
     let crate::hir::HirExprKind::Match { arms, .. } = &m.kind else { panic!("{m:?}") };
     let crate::hir::HirPatKind::Variant { fields, .. } = &arms[0].pat.kind else { panic!() };
     let crate::hir::HirPatKind::Bind { binding_ty, .. } = &fields[0].kind else { panic!() };
-    assert_eq!(tcx.display(*binding_ty).to_string(), "Ref<E>");
+    assert_eq!(tcx.display(*binding_ty).to_string(), "ArenaRef<E>");
 }
 
 #[test]
@@ -76,14 +76,14 @@ fn a_field_through_this_is_a_place() {
 
 #[test]
 fn existing_some_none_when_is_unchanged() {
-    let hir = hir_of("class N {\n    v: i32\n    next: Ref<N>\n}\nfun main() {\n    val a = N(1)\n    val r: Ref<N> = a.next\n    when r {\n        Some(n) => { }\n        None => { }\n    }\n}\n");
+    let hir = hir_of("class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        Some(n) => { }\n        None => { }\n    }\n}\n");
     let text = format!("{:?}", hir.functions.iter().find(|f| f.name == "main").unwrap().body);
     assert!(text.contains("PresenceMatch") && !text.contains("Match { scrutinee"), "{text}");
 }
 
 #[test]
 fn some_and_none_patterns_over_a_ref() {
-    clean("class N {\n    v: i32\n    next: Ref<N>\n}\nfun main() {\n    val a = N(1)\n    val r: Ref<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n");
+    clean("class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        None => { }\n        Some(n) => { }\n    }\n}\n");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn integers_and_bools_are_checked() {
 
 #[test]
 fn a_lone_some_arm_is_non_exhaustive() {
-    has("class N {\n    v: i32\n    next: Ref<N>\n}\nfun main() {\n    val a = N(1)\n    val r: Ref<N> = a.next\n    when r {\n        Some(n) => { }\n    }\n}\n", "missing `None`");
+    has("class N {\n    v: i32\n    next: ArenaRef<N>\n}\nfun main() {\n    val a = N(1)\n    val r: ArenaRef<N> = a.next\n    when r {\n        Some(n) => { }\n    }\n}\n", "missing `None`");
 }
 
 #[test]

@@ -276,7 +276,7 @@ pub enum Type {
         rw: bool,
         nullable: bool,
     },
-    ManagedRef {
+    ArenaRef {
         inner: Box<Type>,
     },
     /// `T::Item` / `Self::Item`.
@@ -306,7 +306,7 @@ impl Type {
                 Type::Func { kind: *kind, params: params.iter().map(|p| p.with_self(self_ty)).collect(), ret: sub(ret), nullable: *nullable }
             }
             Type::Ref { inner, rw, nullable } => Type::Ref { inner: sub(inner), rw: *rw, nullable: *nullable },
-            Type::ManagedRef { inner } => Type::ManagedRef { inner: sub(inner) },
+            Type::ArenaRef { inner } => Type::ArenaRef { inner: sub(inner) },
             Type::Assoc { base, name } => Type::Assoc { base: sub(base), name: name.clone() },
         }
     }
@@ -367,7 +367,7 @@ impl Type {
                 nullable,
             },
             Type::Ref { inner, rw, .. } => Type::Ref { inner, rw, nullable },
-            Type::ManagedRef { inner } => Type::ManagedRef { inner },
+            Type::ArenaRef { inner } => Type::ArenaRef { inner },
             assoc @ Type::Assoc { .. } => assoc,
         }
     }
@@ -383,9 +383,9 @@ impl Type {
         }
     }
 
-    pub fn managed_ref_inner(&self) -> Option<&Type> {
+    pub fn arena_ref_inner(&self) -> Option<&Type> {
         match self {
-            Type::ManagedRef { inner } => Some(inner),
+            Type::ArenaRef { inner } => Some(inner),
             _ => None,
         }
     }
@@ -397,7 +397,7 @@ impl Type {
             | Type::Array { nullable, .. }
             | Type::Func { nullable, .. }
             | Type::Ref { nullable, .. } => *nullable,
-            Type::ManagedRef { .. } | Type::Assoc { .. } => false,
+            Type::ArenaRef { .. } | Type::Assoc { .. } => false,
         }
     }
 }
@@ -435,7 +435,7 @@ impl fmt::Display for Type {
                 write!(f, ")->{ret}")?;
             }
             Type::Ref { inner, rw, .. } => write!(f, "&{}{inner}", if *rw { "rw " } else { "" })?,
-            Type::ManagedRef { inner } => write!(f, "Ref<{inner}>")?,
+            Type::ArenaRef { inner } => write!(f, "ArenaRef<{inner}>")?,
         }
         if self.is_nullable() {
             f.write_str("?")?;
@@ -630,7 +630,7 @@ pub enum Expr {
 }
 
 impl Expr {
-    /// A name. `None` is not a keyword: it reads as the absent value of `T?` / `Ref<T>`, and
+    /// A name. `None` is not a keyword: it reads as the absent value of `T?` / `ArenaRef<T>`, and
     /// typeck decides from the expected type whether it is that or the `Option` enum's variant.
     pub fn ident(id: crate::span::SpannedName) -> Expr {
         if id.name == "None" {

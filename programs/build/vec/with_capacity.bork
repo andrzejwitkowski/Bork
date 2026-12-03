@@ -52,7 +52,7 @@ fun main(): i32 {
     words.push("a")
     words.push("b")
     if (words.capacity() != 2) { code = 10 }
-    var nodes = Vec::<Ref<Node>>(2)
+    var nodes = Vec::<ArenaRef<Node>>(2)
     nodes.push(Node(1))
     nodes.push(Node(2))
     nodes.push(Node(3))

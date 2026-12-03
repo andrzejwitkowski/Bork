@@ -14,19 +14,19 @@ fn move_consumes_class_owner() {
 }
 
 #[test]
-fn creating_managed_refs_keeps_class_owner_live() {
+fn creating_arena_refs_keeps_class_owner_live() {
     let result = crate::frontend::check(
         r#"
 class Node {
     value: i32
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
-fun take(var reference: Ref<Node>) {}
+fun take(var reference: ArenaRef<Node>) {}
 fun main() {
     var node = Node(1)
-    var reference: Ref<Node> = node
+    var reference: ArenaRef<Node> = node
     reference = node
-    var refs: [Ref<Node>; 2] = [node, None]
+    var refs: [ArenaRef<Node>; 2] = [node, None]
     refs[0] = node
     val holder = Node(2, node)
     holder.next = node
@@ -39,9 +39,9 @@ fun main() {
 }
 
 #[test]
-fn copying_managed_ref_to_child_is_shared() {
+fn copying_arena_ref_to_child_is_shared() {
     let result = crate::frontend::check(
-        "class Node { value: i32 }\nfun main() {\n var reference: Ref<Node> = Node(1)\n { var copy: Ref<Node> = reference }\n}",
+        "class Node { value: i32 }\nfun main() {\n var reference: ArenaRef<Node> = Node(1)\n { var copy: ArenaRef<Node> = reference }\n}",
     );
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     let report = result.report.unwrap();
@@ -57,7 +57,7 @@ fn class_ref_fields_can_be_assigned_through_presence_bindings() {
         "when root {\n Some(live) => { live.next = target }\n None => {}\n}",
     ] {
         let result = crate::frontend::check(&format!(
-            "class Node {{ next: Ref<Node> }}\nfun main() {{\n val target = Node()\n val root: Ref<Node> = Node()\n {body}\n target.next\n}}",
+            "class Node {{ next: ArenaRef<Node> }}\nfun main() {{\n val target = Node()\n val root: ArenaRef<Node> = Node()\n {body}\n target.next\n}}",
         ));
         assert!(result.is_ok(), "{body}: {:?}", result.diagnostics);
         let report = result.report.unwrap();
@@ -73,7 +73,7 @@ fn class_ref_fields_can_be_assigned_through_presence_bindings() {
 #[test]
 fn creating_ref_from_if_result_keeps_owners_live() {
     let result = crate::frontend::check(
-        "class Node { value: i32 }\nfun main() {\n var a = Node(1)\n var b = Node(2)\n val reference: Ref<Node> = if (true) { a } else { b }\n a.value\n b.value\n}",
+        "class Node { value: i32 }\nfun main() {\n var a = Node(1)\n var b = Node(2)\n val reference: ArenaRef<Node> = if (true) { a } else { b }\n a.value\n b.value\n}",
     );
     assert!(result.is_ok(), "{:?}", result.diagnostics);
 }
@@ -571,7 +571,7 @@ fun main() {
 
 #[test]
 fn chained_presence_has_one_success_region_and_all_borrows() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun use(r: Ref<Node>) { if val (a = r, b = a.next, c = b.next) { c.next } }");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun use(r: ArenaRef<Node>) { if val (a = r, b = a.next, c = b.next) { c.next } }");
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
     let report = checked.report.unwrap();
     let some = &report.roots[0].children[0];
@@ -593,7 +593,7 @@ fn chained_presence_has_one_success_region_and_all_borrows() {
 #[test]
 fn chained_presence_rejects_conditional_owner_consumption() {
     for after in ["else { owner.next }", "\n owner.next"] {
-        let source = format!("class Node {{ next: Ref<Node> }}\nfun take(var n: Node): Ref<Node> {{ return n.next }}\nfun use(r: Ref<Node>) {{\n var owner = Node()\n if val (a = r, b = take(move owner)) {{}} {after}\n}}");
+        let source = format!("class Node {{ next: ArenaRef<Node> }}\nfun take(var n: Node): ArenaRef<Node> {{ return n.next }}\nfun use(r: ArenaRef<Node>) {{\n var owner = Node()\n if val (a = r, b = take(move owner)) {{}} {after}\n}}");
         let checked = crate::frontend::check(&source);
         assert!(
             checked
@@ -608,7 +608,7 @@ fn chained_presence_rejects_conditional_owner_consumption() {
 
 #[test]
 fn chained_presence_borrow_cannot_move_or_escape() {
-    let moved = crate::frontend::check("class Node { next: Ref<Node> }\nfun use(r: Ref<Node>) { if val (a = r, b = a.next) { val owned = move b } }");
+    let moved = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun use(r: ArenaRef<Node>) { if val (a = r, b = a.next) { val owned = move b } }");
     assert!(
         moved
             .diagnostics
@@ -617,7 +617,7 @@ fn chained_presence_borrow_cannot_move_or_escape() {
         "{:?}",
         moved.diagnostics
     );
-    let returned = crate::frontend::check("class Node { next: Ref<Node> }\nfun use(r: Ref<Node>): &Node {\n if val (a = r, b = a.next) { return b }\n val fallback = Node()\n return &fallback\n}");
+    let returned = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun use(r: ArenaRef<Node>): &Node {\n if val (a = r, b = a.next) { return b }\n val fallback = Node()\n return &fallback\n}");
     assert!(
         returned
             .diagnostics
@@ -626,7 +626,7 @@ fn chained_presence_borrow_cannot_move_or_escape() {
         "{:?}",
         returned.diagnostics
     );
-    let escaped = crate::frontend::check("class Node { next: Ref<Node> }\nfun use(r: Ref<Node>) {\n val outer = Node()\n val view = if val (a = r, b = a.next) { b } else { &outer }\n}");
+    let escaped = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun use(r: ArenaRef<Node>) {\n val outer = Node()\n val view = if val (a = r, b = a.next) { b } else { &outer }\n}");
     assert!(
         escaped
             .diagnostics
@@ -639,7 +639,7 @@ fn chained_presence_borrow_cannot_move_or_escape() {
 
 #[test]
 fn chained_presence_rejects_moves_on_a_nested_rhs_path() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun use(r: Ref<Node>, flag: bool) {\n var owner = Node()\n if val (a = r, b = if (flag) { take(move owner) } else { r }) {}\n owner.next\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun use(r: ArenaRef<Node>, flag: bool) {\n var owner = Node()\n if val (a = r, b = if (flag) { take(move owner) } else { r }) {}\n owner.next\n}");
     assert!(
         checked
             .diagnostics
@@ -652,7 +652,7 @@ fn chained_presence_rejects_moves_on_a_nested_rhs_path() {
 
 #[test]
 fn chained_presence_free_vars_only_capture_external_names() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun use(r: Ref<Node>) { move { if val (a = r, b = a.next) { b.next } } }");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun use(r: ArenaRef<Node>) { move { if val (a = r, b = a.next) { b.next } } }");
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
     let report = checked.report.unwrap();
     let moved = &report.roots[0].children[0];
@@ -668,7 +668,7 @@ fn chained_presence_free_vars_only_capture_external_names() {
 
 #[test]
 fn chained_presence_keeps_moves_when_header_shadows_consumed_owner() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun use(r: Ref<Node>) {\n var owner = Node()\n if val (a = r, b = take(move owner), owner = r) { owner.next }\n owner.next\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun use(r: ArenaRef<Node>) {\n var owner = Node()\n if val (a = r, b = take(move owner), owner = r) { owner.next }\n owner.next\n}");
     assert!(
         checked
             .diagnostics
@@ -680,9 +680,9 @@ fn chained_presence_keeps_moves_when_header_shadows_consumed_owner() {
 }
 
 #[test]
-fn managed_ref_field_stores_keep_owners_with_complex_receivers() {
+fn arena_ref_field_stores_keep_owners_with_complex_receivers() {
     for receiver in ["a", "a.child", "make().child"] {
-        let source = format!("class Node {{ value: i32 }}\nclass Child {{ next: Ref<Node> }}\nclass Parent {{ child: Child\n next: Ref<Node> }}\nfun make(): Parent {{ return Parent(Child()) }}\nfun use(r: Ref<Parent>) {{\n var owner = Node(42)\n if val (a = r, b = r) {{ {receiver}.next = owner }}\n owner.value\n}}");
+        let source = format!("class Node {{ value: i32 }}\nclass Child {{ next: ArenaRef<Node> }}\nclass Parent {{ child: Child\n next: ArenaRef<Node> }}\nfun make(): Parent {{ return Parent(Child()) }}\nfun use(r: ArenaRef<Parent>) {{\n var owner = Node(42)\n if val (a = r, b = r) {{ {receiver}.next = owner }}\n owner.value\n}}");
         let checked = crate::frontend::check(&source);
         assert!(checked.is_ok(), "{source}\n{:?}", checked.diagnostics);
     }
@@ -690,7 +690,7 @@ fn managed_ref_field_stores_keep_owners_with_complex_receivers() {
 
 #[test]
 fn if_move_on_one_path_stays_maybe_moved() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun use(flag: bool) {\n var owner = Node()\n if (flag) { take(move owner) }\n owner.next\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun use(flag: bool) {\n var owner = Node()\n if (flag) { take(move owner) }\n owner.next\n}");
     assert!(
         checked
             .diagnostics
@@ -703,25 +703,25 @@ fn if_move_on_one_path_stays_maybe_moved() {
 
 #[test]
 fn if_branch_that_returns_does_not_move_after_if() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun run(flag: bool): i32 {\n var owner = Node()\n if (flag) {\n take(move owner)\n return 0\n }\n owner.next\n return 1\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun run(flag: bool): i32 {\n var owner = Node()\n if (flag) {\n take(move owner)\n return 0\n }\n owner.next\n return 1\n}");
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
 }
 
 #[test]
 fn if_val_else_sees_only_header_moves() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun use(r: Ref<Node>) {\n var owner = Node()\n if val a = r { take(move owner) } else { move { owner.next } }\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun use(r: ArenaRef<Node>) {\n var owner = Node()\n if val a = r { take(move owner) } else { move { owner.next } }\n}");
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
 }
 
 #[test]
 fn if_val_branches_that_both_return_do_not_move_after() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun run(r: Ref<Node>): i32 {\n var owner = Node()\n if val a = r {\n take(move owner)\n return 0\n } else {\n return 1\n }\n return 2\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun run(r: ArenaRef<Node>): i32 {\n var owner = Node()\n if val a = r {\n take(move owner)\n return 0\n } else {\n return 1\n }\n return 2\n}");
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
 }
 
 #[test]
 fn if_val_body_redeclaring_header_shadow_keeps_outer_move() {
-    let checked = crate::frontend::check("class Node { next: Ref<Node> }\nfun take(var n: Node): Ref<Node> { return n.next }\nfun run(r: Ref<Node>) {\n var owner = Node()\n if val (a = r, b = take(move owner), owner = r) {\n val owner = r\n } else {\n return\n }\n owner.next\n}");
+    let checked = crate::frontend::check("class Node { next: ArenaRef<Node> }\nfun take(var n: Node): ArenaRef<Node> { return n.next }\nfun run(r: ArenaRef<Node>) {\n var owner = Node()\n if val (a = r, b = take(move owner), owner = r) {\n val owner = r\n } else {\n return\n }\n owner.next\n}");
     assert!(
         checked
             .diagnostics

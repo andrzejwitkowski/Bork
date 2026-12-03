@@ -1,4 +1,4 @@
-// diag: `strongCount` expects a `Ref<T>`
+// diag: `strongCount` expects a `ArenaRef<T>`
 fun main(): i32 {
     val n = 5
     return strongCount(n)

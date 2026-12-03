@@ -3,6 +3,6 @@ class P {
     fun f() {}
 }
 fun main() {
-    val r: Ref<P> = None
+    val r: ArenaRef<P> = None
     r.f()
 }

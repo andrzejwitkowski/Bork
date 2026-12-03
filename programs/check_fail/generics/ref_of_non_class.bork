@@ -2,7 +2,7 @@
 // diag: instantiated from this generic definition
 // at: 9:13
 // note-at: 5:5
-fun g<T>(x: T): Ref<T> {
+fun g<T>(x: T): ArenaRef<T> {
     return None
 }
 fun main() {

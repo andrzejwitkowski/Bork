@@ -179,7 +179,7 @@ impl<'ctx> Codegen<'ctx> {
         if let Some(inner) = self.tcx.ref_inner(ty) {
             return self.basic_type(inner);
         }
-        if self.tcx.is_managed_ref(ty) {
+        if self.tcx.is_arena_ref(ty) {
             return Some(self.ref_handle_type().into());
         }
         if self.tcx.is_string(ty) {
@@ -432,7 +432,7 @@ impl<'ctx> Codegen<'ctx> {
         })
     }
 
-    /// `void bork_buf_drop_refs(ptr header)`: drop for a `Buf<Ref<T>>`, header `{ptr, cap}`.
+    /// `void bork_buf_drop_refs(ptr header)`: drop for a `Buf<ArenaRef<T>>`, header `{ptr, cap}`.
     pub fn buf_drop_refs_fn(&self) -> FunctionValue<'ctx> {
         self.arena_handle_fn("bork_buf_drop_refs")
     }

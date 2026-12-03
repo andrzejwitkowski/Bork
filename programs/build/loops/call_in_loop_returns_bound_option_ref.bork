@@ -5,11 +5,11 @@
 class Node {
     n: i32
 }
-fun pick(v: &Vec<Ref<Node>>, i: i32): Option<Ref<Node>> {
+fun pick(v: &Vec<ArenaRef<Node>>, i: i32): Option<ArenaRef<Node>> {
     if (i >= v.len()) { return None }
     return Some(v.get(i))
 }
-fun find(v: &Vec<Ref<Node>>): Option<Ref<Node>> {
+fun find(v: &Vec<ArenaRef<Node>>): Option<ArenaRef<Node>> {
     var i = 0
     while (true) {
         val p = pick(&v, i)
@@ -22,7 +22,7 @@ fun find(v: &Vec<Ref<Node>>): Option<Ref<Node>> {
     return None
 }
 fun main(): i32 {
-    var v = Vec::<Ref<Node>>()
+    var v = Vec::<ArenaRef<Node>>()
     v.push(Node(1))
     v.push(Node(5))
     val found = find(&v)

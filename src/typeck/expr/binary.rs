@@ -246,7 +246,7 @@ pub(super) fn check_elvis(
         .filter(|&ty| env.tcx.supports_nullable(ty))
         .map(|ty| env.tcx.with_nullable(ty, true));
     let lhs = dispatch(lhs, expected_lhs, return_ty, env);
-    if env.tcx.is_managed_ref(lhs.ty) {
+    if env.tcx.is_arena_ref(lhs.ty) {
         let result_ty = lhs.ty;
         let rhs = check(rhs, result_ty, return_ty, env);
         env.mismatch("right operand of `?:`", rhs.ty, result_ty, Some(expr_span));

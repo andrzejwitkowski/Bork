@@ -35,7 +35,7 @@ Each dimension is a separate question with one owner. Code must not answer one b
 | identity | Which type is this, which definition? |
 | ownership | How is this value used here: move, copy, promote, borrow, share, ref-move, ref-copy (`UseKind`)? |
 | copyability | Can a value of this type be duplicated bitwise? |
-| handle clone | Can a `Ref<T>` handle be duplicated, with what refcount effect? |
+| handle clone | Can a `ArenaRef<T>` handle be duplicated, with what refcount effect? |
 | borrow permission | May a `&T` be created, stored, returned, or moved? |
 | needs-drop | Does destroying a value run code (drop glue)? |
 | layout | Size, alignment, field offsets, nullable representation. |
@@ -94,13 +94,13 @@ A body accepted this way cannot fail ownership for any instantiation (INV-10).
 
 **Post-mono passes produce no user diagnostics** (INV-2b). A failure there is an internal compiler error. The one exception is the gate, which reports at the instantiation site.
 
-**Refinement never rejects.** A `T`-typed use is stored pre-mono as `Move`. At mono it may refine to `Copy` (for `i32`) or `RefMove` (for `Ref<Node>`). Refinement can only change how the use is lowered, never turn an accepted body into a rejected one.
+**Refinement never rejects.** A `T`-typed use is stored pre-mono as `Move`. At mono it may refine to `Copy` (for `i32`) or `RefMove` (for `ArenaRef<Node>`). Refinement can only change how the use is lowered, never turn an accepted body into a rejected one.
 
 **Examples (illustrative syntax):**
 
-1. `fun id<T>(x: T): T { return x }` passes pre-mono (one move). Instantiating with `i32` or `Ref<Node>` needs no further check.
+1. `fun id<T>(x: T): T { return x }` passes pre-mono (one move). Instantiating with `i32` or `ArenaRef<Node>` needs no further check.
 2. `fun dup<T>(x: T): Pair<T> { return Pair(x, x) }` is rejected at the definition: `x` is moved twice and `T` has no `Copy` bound. It is rejected even if every call site uses `i32`.
-3. `Vec<T>.push` instantiated with `T = i32` vs `T = Ref<Node>`: ownership is identical pre-mono. Drop glue differs only post-mono (nothing vs a registered ref drop).
+3. `Vec<T>.push` instantiated with `T = i32` vs `T = ArenaRef<Node>`: ownership is identical pre-mono. Drop glue differs only post-mono (nothing vs a registered ref drop).
 4. `fun first<T>(v: Vec<T>): T?` instantiated with a class `T` that the gate cannot yet lower as nullable: reported at the instantiation site, under the gate exception, with a note pointing at `T`. It is not a language error.
 
 **Rejected.**
@@ -143,7 +143,7 @@ Each invariant has a number and, where it can be checked, a check site. Tests an
 | INV-7 | Every record allocation has an allocation site in the memory plan. | memory -> codegen | Planner error (`memory.rs:133`), `managed_ref.rs:93`. |
 | INV-8 | HIR given to codegen has passed `codegen_gate::gate`. | gate -> codegen | Enforced by call order in `codegen/mod.rs`. |
 | INV-9 | The LLVM `Ref` handle struct has the layout of the runtime `RefHandle`. | codegen / runtime | Two hand-written definitions (`llvm/context.rs:151`, `crates/bork_runtime/src/refs.rs:12`); `ref_handle_layout_matches_runtime` asserts size, alignment and offsets (#76). |
-| INV-10 | A generic body accepted pre-mono passes ownership for every instance. Checkable: debug builds re-run the ownership check per instance and assert acceptance. | mono | Pre-mono side checked since #46 by `tests/generic_ownership.rs`, which substitutes `i32`, `String`, a class and `Ref<Class>` textually; `mono::monomorphize` (#47) now runs escape and the memory plan on every instance, so a body accepted pre-mono that failed for some instance would surface there as an error. Type-level constraints (`Ref<T>` target, `Vec<T>` element, class fields) are not checked pre-mono: `mono::check_instances` enforces them per reachable instance (#138, #145); bounds on type parameters would move that earlier. |
+| INV-10 | A generic body accepted pre-mono passes ownership for every instance. Checkable: debug builds re-run the ownership check per instance and assert acceptance. | mono | Pre-mono side checked since #46 by `tests/generic_ownership.rs`, which substitutes `i32`, `String`, a class and `ArenaRef<Class>` textually; `mono::monomorphize` (#47) now runs escape and the memory plan on every instance, so a body accepted pre-mono that failed for some instance would surface there as an error. Type-level constraints (`ArenaRef<T>` target, `Vec<T>` element, class fields) are not checked pre-mono: `mono::check_instances` enforces them per reachable instance (#138, #145); bounds on type parameters would move that earlier. |
 | INV-11 | Arena and sink are open inside emitted function bodies. | codegen | Asserted ad hoc (`emit_fn.rs:107,114,186,236`, `llvm/arena.rs:68`). |
 
 ### Principles

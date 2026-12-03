@@ -1,8 +1,8 @@
 // diag: after move
 class Node {
-    next: Ref<Node>
+    next: ArenaRef<Node>
 }
-fun take(var n: Node): Ref<Node> {
+fun take(var n: Node): ArenaRef<Node> {
     return n.next
 }
 fun run(flag: bool) {

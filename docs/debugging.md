@@ -7,7 +7,7 @@ source breakpoint before inspecting arenas; the tools never call target function
 With `-g`, DebugDiag also checks arena memory before generated loads, stores and
 memory intrinsics, including enum cleanup functions. Copies check both the source
 and destination. Runtime Ref slots, observations, string operations, printing and
-`Vec<Ref<T>>` cleanup are checked before they dereference payload memory. Empty
+`Vec<ArenaRef<T>>` cleanup are checked before they dereference payload memory. Empty
 accesses do not read payload bytes; stack memory and program constants pass through.
 
 An invalid access prints a report to stderr and aborts. It includes the operation,

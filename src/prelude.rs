@@ -1,5 +1,5 @@
 //! The prelude (#54): `Option` and `Result` are ordinary generic enums written in Bork, and the
-//! explicit conversions between them and `T?` / `Ref<T>` are ordinary generic functions. Nothing
+//! explicit conversions between them and `T?` / `ArenaRef<T>` are ordinary generic functions. Nothing
 //! converts implicitly.
 //!
 //! A chunk may also declare traits and impls (#273).
@@ -189,7 +189,7 @@ mod tests {
     fn each_chunk_checks_clean_on_its_own() {
         assert_eq!(enum_names("fun f(o: Option<i32>) {}\nfun main() {}\n"), ["Option"]);
         assert_eq!(enum_names("fun f(r: Result<i32, String>) {}\nfun main() {}\n"), ["Option", "Result"]);
-        let conv = "class Node {\n    v: i32\n}\nfun main() {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    val o = optionFromRef::<Node>(r)\n}\n";
+        let conv = "class Node {\n    v: i32\n}\nfun main() {\n    val n = Node(1)\n    val r: ArenaRef<Node> = n\n    val o = optionFromRef::<Node>(r)\n}\n";
         assert_eq!(enum_names(conv), ["Option"]);
         let iter = "class C {\n    n: i32\n}\nimpl Iterator for C {\n    type Item = i32\n    fun next(): i32? { return None }\n}\nfun main() {}\n";
         assert_eq!(enum_names(iter), ["Option"]);
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_conversion_pulls_in_the_enum_it_returns() {
-        let names = enum_names("class N {\n    v: i32\n}\nfun main() {\n    val n = N(1)\n    val r: Ref<N> = n\n    val o = optionFromRef::<N>(r)\n}\n");
+        let names = enum_names("class N {\n    v: i32\n}\nfun main() {\n    val n = N(1)\n    val r: ArenaRef<N> = n\n    val o = optionFromRef::<N>(r)\n}\n");
         assert_eq!(names, ["Option"]);
     }
 
@@ -221,7 +221,7 @@ mod tests {
     fn a_user_option_also_blocks_the_conversions_built_on_the_prelude_one() {
         let source = "enum Option {\n    A,\n}\n// optionFromRef is only a word in this comment\nfun main() {\n    val o = Option.A\n}\n";
         assert_eq!(enum_names(source), ["Option"]);
-        let code = "enum Option {\n    A,\n}\nclass Node {\n    v: i32\n}\nfun main() {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    val o = optionFromRef::<Node>(r)\n}\n";
+        let code = "enum Option {\n    A,\n}\nclass Node {\n    v: i32\n}\nfun main() {\n    val n = Node(1)\n    val r: ArenaRef<Node> = n\n    val o = optionFromRef::<Node>(r)\n}\n";
         let result = check(code);
         assert!(!result.is_ok(), "the prelude conversion must not be spliced onto a user `Option`");
     }

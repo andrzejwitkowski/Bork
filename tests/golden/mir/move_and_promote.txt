@@ -897,23 +897,23 @@ fn main (parent=false, sink=false) {
   let _1: unit [Hidden(DebugScope)]
   let _2: unit [Hidden(DynamicArena)]
   let _3: P [Temp]
-  let _4: Ref<P> [Temp]
+  let _4: ArenaRef<P> [Temp]
   let _5: unit [Hidden(DynamicArena)]
   let _6: P [Temp]
-  let _7: Ref<P> [Temp]
-  let _8: [Ref<P>; 2] [Temp]
-  let _9: [Ref<P>; 2] [Var] outer
+  let _7: ArenaRef<P> [Temp]
+  let _8: [ArenaRef<P>; 2] [Temp]
+  let _9: [ArenaRef<P>; 2] [Var] outer
   let _10: unit [Hidden(DebugScope)]
   let _11: unit [Hidden(DynamicArena)]
   let _12: P [Temp]
-  let _13: Ref<P> [Temp]
+  let _13: ArenaRef<P> [Temp]
   let _14: unit [Hidden(DynamicArena)]
   let _15: P [Temp]
-  let _16: Ref<P> [Temp]
-  let _17: [Ref<P>; 2] [Temp]
-  let _18: [Ref<P>; 2] [Var] inner
-  let _19: [Ref<P>; 2] [Temp]
-  let _20: [Ref<P>; 2] [Temp]
+  let _16: ArenaRef<P> [Temp]
+  let _17: [ArenaRef<P>; 2] [Temp]
+  let _18: [ArenaRef<P>; 2] [Var] inner
+  let _19: [ArenaRef<P>; 2] [Temp]
+  let _20: [ArenaRef<P>; 2] [Temp]
   let _21: i32 [Var] i
   let _22: bool [Temp]
   let _23: unit [Hidden(DebugScope)]
@@ -923,9 +923,9 @@ fn main (parent=false, sink=false) {
   let _27: i32 [Temp]
   let _28: bool [Temp]
   let _29: bool [Temp]
-  let _30: Ref<P> [Temp]
-  let _31: Ref<P> [Val] r
-  let _32: Ref<P> [Temp]
+  let _30: ArenaRef<P> [Temp]
+  let _31: ArenaRef<P> [Val] r
+  let _32: ArenaRef<P> [Temp]
   let _33: unit [Temp]
   let _34: &P [Val]
   let _35: bool [Temp]
@@ -948,11 +948,11 @@ fn main (parent=false, sink=false) {
     _6.0 = 2  // label "P.n": i32 decl owner=fresh5
     _7 = ref_create source=current target=object_arena(_6) copy _6
     _8 = alloc Array in current
-    ref_store_fresh _8[0] owner=current move _4  // label "[]": Ref<P> owner=current index=0
+    ref_store_fresh _8[0] owner=current move _4  // label "[]": ArenaRef<P> owner=current index=0
     register_drop current _8[0] RefSlot
-    ref_store_fresh _8[1] owner=current move _7  // label "[]": Ref<P> owner=current index=1
+    ref_store_fresh _8[1] owner=current move _7  // label "[]": ArenaRef<P> owner=current index=1
     register_drop current _8[1] RefSlot
-    _9 = copy _8  // label "outer": [Ref<P>; 2] decl
+    _9 = copy _8  // label "outer": [ArenaRef<P>; 2] decl
     region_enter r1
     storage_live _10
     _11 = arena_create_dynamic parent=root scoped=false
@@ -966,11 +966,11 @@ fn main (parent=false, sink=false) {
     _15.0 = 8  // label "P.n": i32 decl owner=fresh14
     _16 = ref_create source=current target=object_arena(_15) copy _15
     _17 = alloc Array in current
-    ref_store_fresh _17[0] owner=current move _13  // label "[]": Ref<P> owner=current index=0
+    ref_store_fresh _17[0] owner=current move _13  // label "[]": ArenaRef<P> owner=current index=0
     register_drop current _17[0] RefSlot
-    ref_store_fresh _17[1] owner=current move _16  // label "[]": Ref<P> owner=current index=1
+    ref_store_fresh _17[1] owner=current move _16  // label "[]": ArenaRef<P> owner=current index=1
     register_drop current _17[1] RefSlot
-    _18 = copy _17  // label "inner": [Ref<P>; 2] decl
+    _18 = copy _17  // label "inner": [ArenaRef<P>; 2] decl
     _19 = move _18
     _20 = copy_into _19 in home(_9)
     _9 = copy _20
@@ -1004,7 +1004,7 @@ fn main (parent=false, sink=false) {
     switch copy _29 [ 1 -> bb8, else -> bb6]
   bb8:
     _30 = ref_clone copy _9[1]
-    _31 = move _30  // label "r": Ref<P> decl
+    _31 = move _30  // label "r": ArenaRef<P> decl
     register_drop current _31 RefSlot
     _32 = ref_clone copy _31
     (_33, _34, _35) = observe copy _32

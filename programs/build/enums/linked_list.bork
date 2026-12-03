@@ -1,10 +1,10 @@
 // exit: 0
 // stdout: 3\n6\n6\n0\n
-// A singly linked list as `enum List { Nil, Cons(v, next: Ref<List>) }`, summed and counted
+// A singly linked list as `enum List { Nil, Cons(v, next: ArenaRef<List>) }`, summed and counted
 // recursively with `when`; walking the list leaves the head's reference count unchanged.
 enum List {
     Nil,
-    Cons(v: i32, next: Ref<List>),
+    Cons(v: i32, next: ArenaRef<List>),
 }
 
 fun length(l: &List): i32 {
@@ -31,11 +31,11 @@ fun sum(l: &List): i32 {
 
 fun main(): i32 {
     val nil = List.Nil
-    val r0: Ref<List> = nil
+    val r0: ArenaRef<List> = nil
     val l1 = List.Cons(3, r0)
-    val r1: Ref<List> = l1
+    val r1: ArenaRef<List> = l1
     val l2 = List.Cons(2, r1)
-    val r2: Ref<List> = l2
+    val r2: ArenaRef<List> = l2
     val l3 = List.Cons(1, r2)
     val before = strongCount(r2)
     println(length(&l3))

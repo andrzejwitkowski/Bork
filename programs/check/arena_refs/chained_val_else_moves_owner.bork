@@ -1,0 +1,14 @@
+class Node {
+    next: ArenaRef<Node>
+}
+fun take(var n: Node): ArenaRef<Node> {
+    return n.next
+}
+fun run(r: ArenaRef<Node>) {
+    var owner = Node()
+    if val a = r {
+        take(move owner)
+    } else {
+        move { owner.next }
+    }
+}

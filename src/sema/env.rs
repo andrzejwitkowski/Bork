@@ -31,7 +31,7 @@ impl Ty {
     }
 
     pub(super) fn is_handle_clone(&self) -> bool {
-        matches!(self, Ty::Known(Type::ManagedRef { .. }))
+        matches!(self, Ty::Known(Type::ArenaRef { .. }))
     }
 }
 

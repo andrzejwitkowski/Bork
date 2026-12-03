@@ -65,7 +65,7 @@ impl InferCtxt {
                 Ok(())
             }
             (TyData::Ref(x, rx), TyData::Ref(y, ry)) if rx == ry => self.unify_inner(tcx, x, y),
-            (TyData::ManagedRef(x), TyData::ManagedRef(y)) => self.unify_inner(tcx, x, y),
+            (TyData::ArenaRef(x), TyData::ArenaRef(y)) => self.unify_inner(tcx, x, y),
             _ => Err(mismatch),
         }
     }

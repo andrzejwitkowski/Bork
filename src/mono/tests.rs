@@ -142,7 +142,7 @@ fn doubling_polymorphic_recursion_is_rejected_with_a_bounded_message() {
 
 #[test]
 fn class_instance_name_reaches_as_far_as_record_name() {
-    let src = format!("{PAIR}fun main() {{\n    val p = Pair(1, \"a\")\n    val r: Ref<Pair<i32, String>> = p\n}}\n");
+    let src = format!("{PAIR}fun main() {{\n    val p = Pair(1, \"a\")\n    val r: ArenaRef<Pair<i32, String>> = p\n}}\n");
     let mut checked = check(&src);
     let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
     let main = hir.functions.iter().find(|f| f.name == "main").unwrap();
@@ -160,7 +160,7 @@ fn class_instance_name_reaches_as_far_as_record_name() {
 
 #[test]
 fn an_instance_that_makes_ref_of_a_non_class_is_rejected() {
-    let src = "fun g<T>(x: T): Ref<T> {\n    return None\n}\nfun main() {\n    val r = g(1)\n}\n";
+    let src = "fun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun main() {\n    val r = g(1)\n}\n";
     let diagnostics = rejected(src);
     assert!(
         diagnostics.iter().any(|d| d.message.contains("g<i32>") && d.message.contains("managed Ref target")),
@@ -178,21 +178,21 @@ fn an_instance_that_makes_vec_of_a_class_is_rejected() {
 
 #[test]
 fn a_class_instance_with_an_ill_formed_field_is_rejected() {
-    let src = "class Cell<T> {\n    next: Ref<T>\n}\nfun main() {\n    val c: Cell<i32> = Cell(None)\n}\n";
+    let src = "class Cell<T> {\n    next: ArenaRef<T>\n}\nfun main() {\n    val c: Cell<i32> = Cell(None)\n}\n";
     let diagnostics = rejected(src);
     assert!(diagnostics.iter().any(|d| d.message.contains("managed Ref target")), "{diagnostics:?}");
 }
 
 #[test]
 fn well_formed_ref_and_vec_instances_are_still_accepted() {
-    let src = "class P {\n    n: i32\n}\nfun g<T>(x: T): Ref<T> {\n    return None\n}\nfun f<T>(x: T) {\n    var v = Vec::<T>()\n}\nfun main() {\n    val r = g(P(1))\n    f(1)\n    f(\"s\")\n}\n";
+    let src = "class P {\n    n: i32\n}\nfun g<T>(x: T): ArenaRef<T> {\n    return None\n}\nfun f<T>(x: T) {\n    var v = Vec::<T>()\n}\nfun main() {\n    val r = g(P(1))\n    f(1)\n    f(\"s\")\n}\n";
     let m = mono(src);
     assert!(names(&m).contains(&"g<P>") && names(&m).contains(&"f<i32>") && names(&m).contains(&"f<String>"));
 }
 
 #[test]
 fn every_ill_formed_type_of_one_instance_is_reported() {
-    let src = "class P {\n    n: i32\n}\nfun f<A, B>(a: A, b: B): Ref<A> {\n    var v = Vec::<B>()\n    return None\n}\nfun main() {\n    val r = f(1, P(1))\n}\n";
+    let src = "class P {\n    n: i32\n}\nfun f<A, B>(a: A, b: B): ArenaRef<A> {\n    var v = Vec::<B>()\n    return None\n}\nfun main() {\n    val r = f(1, P(1))\n}\n";
     let diagnostics = rejected(src);
     let in_instance = |needle: &str| diagnostics.iter().filter(|d| d.message.contains("f<i32,P>") && d.message.contains(needle)).count();
     assert_eq!((in_instance("managed Ref target"), in_instance("`Vec` element")), (1, 1), "{diagnostics:?}");

@@ -53,7 +53,7 @@ opaque class Vec<T> {
             return Some(slotLoad(&b, this.n))
         }
     }
-    // `pop` of a `Ref` element (typeck rewrites `v.pop()` to this for `Vec<Ref<C>>`): the `Ref` itself, `None` when empty.
+    // `pop` of a `Ref` element (typeck rewrites `v.pop()` to this for `Vec<ArenaRef<C>>`): the `Ref` itself, `None` when empty.
     unsafe fun popRef(): T {
         unsafe {
             if (this.n == 0) {

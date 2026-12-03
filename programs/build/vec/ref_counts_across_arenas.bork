@@ -1,7 +1,7 @@
 // exit: 0
 //
 // WHAT THIS TESTS
-// A Vec<Ref<Node>> that grows (4 -> 8 -> 16 slots over ten pushes) and is then promoted
+// A Vec<ArenaRef<Node>> that grows (4 -> 8 -> 16 slots over ten pushes) and is then promoted
 // into another arena must keep the reference counts of the node's arena exact, and each slot
 // must become strong or weak depending on where the vector lives:
 //   - vector in an arena OLDER than the node's arena -> slots are STRONG (they keep the node alive)
@@ -29,14 +29,14 @@ class Node {
 
 fun main(): i32 {
     val n = Node(1)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     // Baseline. Every later check is "baseline + the number of slots we know we created".
     val s0 = strongCount(r)
     val w0 = weakCount(r)
     var code = 0
 
     // Step 1: ten pushes into `older` (grows 4 -> 8 -> 16). Ten strong slots, no weak ones.
-    var older = Vec::<Ref<Node>>()
+    var older = Vec::<ArenaRef<Node>>()
     var i = 0
     while (i < 10) {
         older.push(r)
@@ -50,7 +50,7 @@ fun main(): i32 {
     {
         // Step 2: ten pushes into `newer`, which lives in a NEWER arena than the node, so these
         // ten slots are weak back-edges. The strong count must not move.
-        var newer = Vec::<Ref<Node>>()
+        var newer = Vec::<ArenaRef<Node>>()
         var j = 0
         while (j < 10) {
             newer.push(r)

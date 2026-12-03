@@ -5,7 +5,7 @@
 use bork::frontend::check;
 
 const PRELUDE: &str = "class P {\n    n: i32\n}\n";
-const INSTANCES: [&str; 4] = ["i32", "String", "P", "Ref<P>"];
+const INSTANCES: [&str; 4] = ["i32", "String", "P", "ArenaRef<P>"];
 
 /// Replaces the identifier `T` with `ty` outside string literals, and drops the `<T>` of each
 /// `fun` declaration (top-level or method).
@@ -65,12 +65,12 @@ const CASES: &[Case] = &[
     case("branches", "fun f<T>(x: T, c: bool): T {\n    if (c) {\n        return x\n    }\n    return x\n}", true),
     case("local_copy_of_val", "fun f<T>(x: T) {\n    val y = x\n}", true),
     case("move_into_local", "fun f<T>(var x: T) {\n    var y = move x\n}", true),
-    // `Ref<T>` is only valid for a class `T`.
+    // `ArenaRef<T>` is only valid for a class `T`.
     Case {
         name: "nested_ref",
-        body: "fun f<T>(var x: Ref<T>) {\n    val y = move x\n}",
+        body: "fun f<T>(var x: ArenaRef<T>) {\n    val y = move x\n}",
         accepted: true,
-        skip: &["i32", "String", "Ref<P>"],
+        skip: &["i32", "String", "ArenaRef<P>"],
     },
     case("method", "class W {\n    n: i32\n    fun m<T>(x: T): T {\n        return x\n    }\n}", true),
     case("literal_t_is_not_a_type", "fun f<T>(x: T) {\n    val s = \"T\"\n}", true),

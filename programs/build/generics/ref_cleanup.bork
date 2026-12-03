@@ -7,10 +7,10 @@ class Box<T> {
 }
 
 fun main(): i32 {
-    var r: Ref<Box<i32>> = None
+    var r: ArenaRef<Box<i32>> = None
     {
         val n = Box(1)
-        val keep: Ref<Box<i32>> = n
+        val keep: ArenaRef<Box<i32>> = n
         r = keep
     }
     return weakCount(move r)

@@ -2,13 +2,13 @@
 // stdout: 7\n7\n
 // A view of a `Ref` slot reads through the slot, directly and via a `&Ref` parameter, without taking a reference of its own.
 class Node { id: i32 }
-fun look(r: &Ref<Node>): i32 {
+fun look(r: &ArenaRef<Node>): i32 {
     return r?.id ?: 0
 }
 fun main(): i32 {
-    var nodes = SegVec::<Ref<Node>>()
+    var nodes = SegVec::<ArenaRef<Node>>()
     val n = Node(7)
-    val r: Ref<Node> = n
+    val r: ArenaRef<Node> = n
     nodes.push(r)
     val before = strongCount(r)
     val e = &nodes[0]

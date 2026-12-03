@@ -44,7 +44,7 @@ fun main(): i32 {
     words.push("a")
     words.push("b")
     if (words.capacity() != 4) { code = 11 }
-    var nodes = SegVec::<Ref<Node>>(2)
+    var nodes = SegVec::<ArenaRef<Node>>(2)
     nodes.push(Node(1))
     nodes.push(Node(2))
     nodes.push(Node(3))

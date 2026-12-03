@@ -44,7 +44,7 @@ pub(super) fn classify_use(
 
 #[derive(Clone)]
 pub(super) enum TransferSink {
-    ManagedRef,
+    ArenaRef,
     Binding {
         dest: BindingKind,
         arena_id: usize,
@@ -61,7 +61,7 @@ pub(super) fn bare_ident_move_message(
     if binding.ty.is_copy()
         || binding.ty.is_handle_clone()
         || binding.moved
-        || matches!(sink, TransferSink::ManagedRef)
+        || matches!(sink, TransferSink::ArenaRef)
     {
         return None;
     }
@@ -79,7 +79,7 @@ pub(super) fn bare_ident_move_message(
     let counterpart_var = match sink {
         TransferSink::Binding { dest, .. } => matches!(dest, BindingKind::Var),
         TransferSink::CallArg { formal } => matches!(formal, BindingKind::Var),
-        TransferSink::ManagedRef => false,
+        TransferSink::ArenaRef => false,
     };
     let src_var = matches!(binding.kind, BindingKind::Var);
     if !(src_var || counterpart_var) {

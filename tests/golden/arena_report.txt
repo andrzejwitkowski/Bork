@@ -1,3 +1,1824 @@
+== programs/build/arena_refs/cache_manager_graph.bork
+Arenas
+└── fun main
+    ├── answer [Local]
+    └── Block
+        ├── cache [Local]
+        ├── root [Local]
+        ├── child [Local]
+        ├── cache_ref [Local]
+        └── IfValSome
+            ├── manager [Borrow ← presence guard]
+            └── IfValSome
+                ├── root_live [Borrow ← presence guard]
+                └── IfValSome
+                    ├── child_live [Borrow ← presence guard]
+                    └── IfValSome
+                        ├── parent [Borrow ← presence guard]
+                        ├── manager [Shared ← IfValSome]
+                        └── IfValSome
+                            ├── hot [Borrow ← presence guard]
+                            ├── root_live [Shared ← IfValSome]
+                            ├── child_live [Shared ← IfValSome]
+                            └── parent [Shared ← IfValSome]
+== programs/build/arena_refs/chained_cache_manager_graph.bork
+Arenas
+└── fun main
+    ├── answer [Local]
+    └── Block
+        ├── cache [Local]
+        ├── root [Local]
+        ├── child [Local]
+        ├── cache_ref [Local]
+        └── IfValSome
+            ├── manager [Borrow ← presence guard]
+            ├── root_live [Borrow ← presence guard]
+            ├── child_live [Borrow ← presence guard]
+            ├── parent [Borrow ← presence guard]
+            └── hot [Borrow ← presence guard]
+== programs/build/arena_refs/chained_expired_weak.bork
+Arenas
+└── fun main
+    ├── saved [Local]
+    ├── Block
+    │   ├── parent [Local]
+    │   └── child [Local]
+    └── IfValSome
+        ├── live_child [Borrow ← presence guard]
+        └── live_parent [Borrow ← presence guard]
+== programs/build/arena_refs/chained_loop_cleanup.bork
+Arenas
+└── fun main
+    ├── r [Local]
+    ├── n [Local]
+    ├── text [Local]
+    ├── missing [Local]
+    ├── refs [Local]
+    ├── IfValSome
+    │   ├── start [Borrow ← presence guard]
+    │   └── r [Shared ← fun main]
+    ├── WhileLoop
+    │   ├── n [Copy]
+    │   ├── r [Shared ← fun main]
+    │   └── IfValSome
+    │       ├── a [Borrow ← presence guard]
+    │       ├── b [Borrow ← presence guard]
+    │       ├── n [Copy]
+    │       └── IfThen
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   └── b [Borrow ← presence guard]
+    ├── IfValNone
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   └── b [Borrow ← presence guard]
+    ├── IfValNone
+    │   └── missing [Shared ← fun main]
+    └── IfValSome
+        ├── a [Borrow ← presence guard]
+        ├── b [Borrow ← presence guard]
+        └── n [Copy]
+== programs/build/arena_refs/chained_partial_cleanup.bork
+Arenas
+├── fun clear
+│   ├── holder [Borrow ← call site]
+│   └── missing [Local]
+└── fun main
+    ├── holder [Local]
+    ├── child_ref [Local]
+    ├── Block
+    │   ├── target [Local]
+    │   └── holder [Shared ← fun main]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   ├── b [Borrow ← presence guard]
+    │   └── holder [Shared ← fun main]
+    └── IfValNone
+        ├── child_ref [Shared ← fun main]
+        └── IfValSome
+            ├── child [Borrow ← presence guard]
+            └── parent [Borrow ← presence guard]
+== programs/build/arena_refs/chained_three_bindings_value.bork
+Arenas
+└── fun main
+    ├── c [Local]
+    ├── b [Local]
+    ├── a [Local]
+    ├── found [Local]
+    └── IfValSome
+        ├── x [Borrow ← presence guard]
+        ├── y [Borrow ← presence guard]
+        └── z [Borrow ← presence guard]
+== programs/build/arena_refs/count_of_last_reference.bork
+Arenas
+└── fun main
+    ├── r [Moved ← fun main]
+    └── Block
+        ├── n [Local]
+        └── keep [Local]
+== programs/build/arena_refs/expired_weak_back_edge.bork
+Arenas
+└── fun main
+    ├── saved [Local]
+    ├── Block
+    │   ├── parent [Local]
+    │   └── child [Local]
+    └── IfValSome
+        ├── live_child [Borrow ← presence guard]
+        └── IfValSome
+            └── live_parent [Borrow ← presence guard]
+== programs/build/arena_refs/none_arg_to_ref_param.bork
+Arenas
+├── fun take
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
+└── fun main
+== programs/build/arena_refs/presence_int_result.bork
+Arenas
+├── fun pick
+│   ├── r [Local]
+│   ├── code [Local]
+│   ├── IfValSome
+│   │   ├── a [Borrow ← presence guard]
+│   │   └── b [Borrow ← presence guard]
+│   └── IfValNone
+└── fun main
+    ├── tail [Local]
+    ├── head [Local]
+    └── alone [Local]
+== programs/build/arena_refs/program_dynamic_across_blocks.bork
+Arenas
+├── fun make_shared
+└── fun main
+    ├── shared [Local]
+    ├── total [Local]
+    ├── Block
+    │   ├── local [Local]
+    │   ├── shared [Shared ← fun main]
+    │   └── IfValSome
+    │       ├── live [Borrow ← presence guard]
+    │       ├── total [Copy]
+    │       └── local [Shared ← Block]
+    ├── Block
+    │   ├── local [Local]
+    │   ├── shared [Shared ← fun main]
+    │   └── IfValSome
+    │       ├── live [Borrow ← presence guard]
+    │       ├── total [Copy]
+    │       └── local [Shared ← Block]
+    └── IfValSome
+        ├── live [Borrow ← presence guard]
+        └── total [Copy]
+== programs/build/arena_refs/ref_field_assigned_from_inner_scope.bork
+Arenas
+└── fun main
+    ├── r0 [Local]
+    ├── p [Local]
+    ├── x [Local]
+    ├── Block
+    │   └── r [Local]
+    └── IfValSome
+        └── n [Borrow ← presence guard]
+== programs/build/arena_refs/ref_move_into_field_and_vec.bork
+Arenas
+├── fun main
+│   ├── n [Local]
+│   ├── probe [Local]
+│   ├── a [Moved ← fun main]
+│   ├── h [Local]
+│   ├── b [Moved ← fun main]
+│   └── v [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_chain_local_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+│   ├── p [Local]
+│   ├── r [Local]
+│   └── o [Local]
+├── fun main
+│   ├── o [Local]
+│   └── r [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_enum_payload_obj.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+├── fun main
+│   ├── e [Local]
+│   ├── MatchArm
+│   │   └── r [Borrow ← pattern binding]
+│   └── MatchArm
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_generic_box.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+├── fun main
+│   ├── b [Local]
+│   └── r [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_ifval_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+│   ├── o [Local]
+│   ├── extra [Local]
+│   └── IfValSome
+│       ├── p [Borrow ← presence guard]
+│       └── extra [Shared ← fun make]
+├── fun main
+│   ├── src [Local]
+│   └── a [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_loop_before_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun find
+│   ├── limit [Local]
+│   ├── keep [Local]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── IfThen
+│           └── keep [Shared ← fun find]
+├── fun main
+│   └── a [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_loop_decl_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun find
+│   ├── limit [Local]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── p [Local]
+│       ├── i [Copy]
+│       └── IfThen
+│           └── p [Shared ← WhileLoop]
+├── fun main
+│   └── a [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_nested_loops_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun find
+│   ├── keep [Local]
+│   └── ForLoop (i)
+│       ├── i [Local]
+│       └── ForLoop (j)
+│           ├── j [Local]
+│           ├── i [Copy]
+│           └── IfThen
+│               ├── j [Copy]
+│               └── IfThen
+│                   └── keep [Shared ← fun find]
+├── fun main
+│   └── a [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_nested_object_with_ref.bork
+Arenas
+├── fun mkO
+│   └── r [Local]
+└── fun main
+    ├── o [Local]
+    ├── r [Local]
+    └── IfValSome
+        └── v [Borrow ← presence guard]
+== programs/build/arena_refs/return_object_with_ref_field.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun mk
+├── fun mkOuter
+├── fun mkEnum
+├── fun main
+│   ├── h [Local]
+│   ├── a [Local]
+│   ├── o [Local]
+│   ├── e [Local]
+│   ├── m1 [Local]
+│   ├── m2 [Local]
+│   ├── orr [Local]
+│   ├── IfValSome
+│   │   └── v [Borrow ← presence guard]
+│   ├── IfValSome
+│   │   └── v [Borrow ← presence guard]
+│   ├── MatchArm
+│   │   ├── p [Local]
+│   │   └── IfValSome
+│   │       └── q [Borrow ← presence guard]
+│   ├── MatchArm
+│   ├── IfValSome
+│   │   └── v [Borrow ← presence guard]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+└── fun Holder.mixed
+    ├── this [Borrow ← call site]
+    ├── flag [Local]
+    ├── local [Local]
+    └── IfThen
+        └── local [Shared ← fun Holder.mixed]
+== programs/build/arena_refs/return_ref_from_call.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun mkRef
+│   └── k [Local]
+├── fun wrap
+│   └── k [Local]
+├── fun main
+│   └── a [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_scalar_this.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun main
+│   ├── c [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   └── r [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Counter.pick
+│   ├── this [Borrow ← call site]
+│   ├── flag [Local]
+│   ├── p [Local]
+│   └── IfThen
+│       └── p [Shared ← fun Counter.pick]
+├── fun Counter.mkRef
+│   └── this [Borrow ← call site]
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_this_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun main
+│   ├── h [Local]
+│   ├── a [Local]
+│   └── b [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Holder.get
+│   └── this [Borrow ← call site]
+├── fun Holder.fresh
+│   └── this [Borrow ← call site]
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_two_paths_ref.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+│   ├── flag [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   └── IfThen
+│       └── a [Shared ← fun make]
+├── fun main
+│   ├── x [Local]
+│   └── y [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_vec_of_refs.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+│   ├── v [Local]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── v [Borrow ← fun make]
+│       └── i [Copy]
+├── fun main
+│   ├── b [Local]
+│   ├── t [Local]
+│   ├── j [Local]
+│   └── WhileLoop
+│       ├── got [Local]
+│       ├── b [Shared ← fun main]
+│       ├── j [Copy]
+│       └── IfValSome
+│           ├── p [Borrow ← presence guard]
+│           └── t [Copy]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/return_when_arms.bork
+Arenas
+├── fun churn
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── r [Local]
+│   └── c [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun show
+│   ├── r [Borrow ← call site]
+│   └── IfValSome
+│       └── v [Borrow ← presence guard]
+├── fun make
+│   ├── k [Local]
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── MatchArm
+│   │   └── a [Shared ← fun make]
+│   └── MatchArm
+│       └── b [Shared ← fun make]
+├── fun main
+│   ├── x [Local]
+│   └── y [Local]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/arena_refs/val_both_return_string_move.bork
+Arenas
+├── fun run
+│   ├── r [Local]
+│   ├── s [Local]
+│   ├── IfValSome
+│   │   ├── a [Borrow ← presence guard]
+│   │   └── MoveBlock (move)
+│   │       ├── s [Moved ← fun run]
+│   │       └── a [Shared ← IfValSome]
+│   └── IfValNone
+└── fun main
+    └── r [Local]
+== programs/build/arena_refs/val_else_move_string.bork
+Arenas
+├── fun run
+│   ├── r [Local]
+│   ├── s [Local]
+│   ├── IfValSome
+│   │   └── a [Borrow ← presence guard]
+│   └── IfValNone
+│       └── MoveBlock (move)
+│           └── s [Moved ← fun run]
+└── fun main
+    └── r [Local]
+== programs/build/arena_refs/val_then_return_move.bork
+Arenas
+├── fun run
+│   ├── r [Local]
+│   ├── s [Local]
+│   └── IfValSome
+│       ├── a [Borrow ← presence guard]
+│       └── MoveBlock (move)
+│           ├── s [Moved ← fun run]
+│           └── a [Shared ← IfValSome]
+└── fun main
+    └── dead [Local]
+== programs/build/arena_refs/weak_back_edge_usage.bork
+Arenas
+├── fun read_parent
+│   ├── child [Local]
+│   └── IfValSome
+│       ├── live_child [Borrow ← presence guard]
+│       └── IfValSome
+│           └── parent [Borrow ← presence guard]
+└── fun main
+    ├── parent [Local]
+    ├── child [Local]
+    └── child_ref [Local]
+== programs/build/arena_refs/when_arms_print.bork
+Arenas
+├── fun label
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── n [Borrow ← presence guard]
+│   └── IfValNone
+└── fun main
+    ├── live [Local]
+    └── dead [Local]
 == programs/build/basics/array_index_assign.bork
 Arenas
 └── fun main
@@ -4578,1827 +6399,6 @@ Arenas
     └── WhileLoop
         ├── i [Copy]
         └── IfThen
-== programs/build/managed_refs/cache_manager_graph.bork
-Arenas
-└── fun main
-    ├── answer [Local]
-    └── Block
-        ├── cache [Local]
-        ├── root [Local]
-        ├── child [Local]
-        ├── cache_ref [Local]
-        └── IfValSome
-            ├── manager [Borrow ← presence guard]
-            └── IfValSome
-                ├── root_live [Borrow ← presence guard]
-                └── IfValSome
-                    ├── child_live [Borrow ← presence guard]
-                    └── IfValSome
-                        ├── parent [Borrow ← presence guard]
-                        ├── manager [Shared ← IfValSome]
-                        └── IfValSome
-                            ├── hot [Borrow ← presence guard]
-                            ├── root_live [Shared ← IfValSome]
-                            ├── child_live [Shared ← IfValSome]
-                            └── parent [Shared ← IfValSome]
-== programs/build/managed_refs/chained_cache_manager_graph.bork
-Arenas
-└── fun main
-    ├── answer [Local]
-    └── Block
-        ├── cache [Local]
-        ├── root [Local]
-        ├── child [Local]
-        ├── cache_ref [Local]
-        └── IfValSome
-            ├── manager [Borrow ← presence guard]
-            ├── root_live [Borrow ← presence guard]
-            ├── child_live [Borrow ← presence guard]
-            ├── parent [Borrow ← presence guard]
-            └── hot [Borrow ← presence guard]
-== programs/build/managed_refs/chained_expired_weak.bork
-Arenas
-└── fun main
-    ├── saved [Local]
-    ├── Block
-    │   ├── parent [Local]
-    │   └── child [Local]
-    └── IfValSome
-        ├── live_child [Borrow ← presence guard]
-        └── live_parent [Borrow ← presence guard]
-== programs/build/managed_refs/chained_loop_cleanup.bork
-Arenas
-└── fun main
-    ├── r [Local]
-    ├── n [Local]
-    ├── text [Local]
-    ├── missing [Local]
-    ├── refs [Local]
-    ├── IfValSome
-    │   ├── start [Borrow ← presence guard]
-    │   └── r [Shared ← fun main]
-    ├── WhileLoop
-    │   ├── n [Copy]
-    │   ├── r [Shared ← fun main]
-    │   └── IfValSome
-    │       ├── a [Borrow ← presence guard]
-    │       ├── b [Borrow ← presence guard]
-    │       ├── n [Copy]
-    │       └── IfThen
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   └── b [Borrow ← presence guard]
-    ├── IfValNone
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   └── b [Borrow ← presence guard]
-    ├── IfValNone
-    │   └── missing [Shared ← fun main]
-    └── IfValSome
-        ├── a [Borrow ← presence guard]
-        ├── b [Borrow ← presence guard]
-        └── n [Copy]
-== programs/build/managed_refs/chained_partial_cleanup.bork
-Arenas
-├── fun clear
-│   ├── holder [Borrow ← call site]
-│   └── missing [Local]
-└── fun main
-    ├── holder [Local]
-    ├── child_ref [Local]
-    ├── Block
-    │   ├── target [Local]
-    │   └── holder [Shared ← fun main]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   ├── b [Borrow ← presence guard]
-    │   └── holder [Shared ← fun main]
-    └── IfValNone
-        ├── child_ref [Shared ← fun main]
-        └── IfValSome
-            ├── child [Borrow ← presence guard]
-            └── parent [Borrow ← presence guard]
-== programs/build/managed_refs/chained_three_bindings_value.bork
-Arenas
-└── fun main
-    ├── c [Local]
-    ├── b [Local]
-    ├── a [Local]
-    ├── found [Local]
-    └── IfValSome
-        ├── x [Borrow ← presence guard]
-        ├── y [Borrow ← presence guard]
-        └── z [Borrow ← presence guard]
-== programs/build/managed_refs/count_of_last_reference.bork
-Arenas
-└── fun main
-    ├── r [Moved ← fun main]
-    └── Block
-        ├── n [Local]
-        └── keep [Local]
-== programs/build/managed_refs/expired_weak_back_edge.bork
-Arenas
-└── fun main
-    ├── saved [Local]
-    ├── Block
-    │   ├── parent [Local]
-    │   └── child [Local]
-    └── IfValSome
-        ├── live_child [Borrow ← presence guard]
-        └── IfValSome
-            └── live_parent [Borrow ← presence guard]
-== programs/build/managed_refs/none_arg_to_ref_param.bork
-Arenas
-├── fun take
-│   ├── r [Local]
-│   └── IfValSome
-│       └── n [Borrow ← presence guard]
-└── fun main
-== programs/build/managed_refs/presence_int_result.bork
-Arenas
-├── fun pick
-│   ├── r [Local]
-│   ├── code [Local]
-│   ├── IfValSome
-│   │   ├── a [Borrow ← presence guard]
-│   │   └── b [Borrow ← presence guard]
-│   └── IfValNone
-└── fun main
-    ├── tail [Local]
-    ├── head [Local]
-    └── alone [Local]
-== programs/build/managed_refs/program_dynamic_across_blocks.bork
-Arenas
-├── fun make_shared
-└── fun main
-    ├── shared [Local]
-    ├── total [Local]
-    ├── Block
-    │   ├── local [Local]
-    │   ├── shared [Shared ← fun main]
-    │   └── IfValSome
-    │       ├── live [Borrow ← presence guard]
-    │       ├── total [Copy]
-    │       └── local [Shared ← Block]
-    ├── Block
-    │   ├── local [Local]
-    │   ├── shared [Shared ← fun main]
-    │   └── IfValSome
-    │       ├── live [Borrow ← presence guard]
-    │       ├── total [Copy]
-    │       └── local [Shared ← Block]
-    └── IfValSome
-        ├── live [Borrow ← presence guard]
-        └── total [Copy]
-== programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork
-Arenas
-└── fun main
-    ├── r0 [Local]
-    ├── p [Local]
-    ├── x [Local]
-    ├── Block
-    │   └── r [Local]
-    └── IfValSome
-        └── n [Borrow ← presence guard]
-== programs/build/managed_refs/ref_move_into_field_and_vec.bork
-Arenas
-├── fun main
-│   ├── n [Local]
-│   ├── probe [Local]
-│   ├── a [Moved ← fun main]
-│   ├── h [Local]
-│   ├── b [Moved ← fun main]
-│   └── v [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_chain_local_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-│   ├── p [Local]
-│   ├── r [Local]
-│   └── o [Local]
-├── fun main
-│   ├── o [Local]
-│   └── r [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_enum_payload_obj.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-├── fun main
-│   ├── e [Local]
-│   ├── MatchArm
-│   │   └── r [Borrow ← pattern binding]
-│   └── MatchArm
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_generic_box.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-├── fun main
-│   ├── b [Local]
-│   └── r [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_ifval_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-│   ├── o [Local]
-│   ├── extra [Local]
-│   └── IfValSome
-│       ├── p [Borrow ← presence guard]
-│       └── extra [Shared ← fun make]
-├── fun main
-│   ├── src [Local]
-│   └── a [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_loop_before_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun find
-│   ├── limit [Local]
-│   ├── keep [Local]
-│   ├── i [Local]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── IfThen
-│           └── keep [Shared ← fun find]
-├── fun main
-│   └── a [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_loop_decl_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun find
-│   ├── limit [Local]
-│   ├── i [Local]
-│   └── WhileLoop
-│       ├── p [Local]
-│       ├── i [Copy]
-│       └── IfThen
-│           └── p [Shared ← WhileLoop]
-├── fun main
-│   └── a [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_nested_loops_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun find
-│   ├── keep [Local]
-│   └── ForLoop (i)
-│       ├── i [Local]
-│       └── ForLoop (j)
-│           ├── j [Local]
-│           ├── i [Copy]
-│           └── IfThen
-│               ├── j [Copy]
-│               └── IfThen
-│                   └── keep [Shared ← fun find]
-├── fun main
-│   └── a [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_nested_object_with_ref.bork
-Arenas
-├── fun mkO
-│   └── r [Local]
-└── fun main
-    ├── o [Local]
-    ├── r [Local]
-    └── IfValSome
-        └── v [Borrow ← presence guard]
-== programs/build/managed_refs/return_object_with_ref_field.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun mk
-├── fun mkOuter
-├── fun mkEnum
-├── fun main
-│   ├── h [Local]
-│   ├── a [Local]
-│   ├── o [Local]
-│   ├── e [Local]
-│   ├── m1 [Local]
-│   ├── m2 [Local]
-│   ├── orr [Local]
-│   ├── IfValSome
-│   │   └── v [Borrow ← presence guard]
-│   ├── IfValSome
-│   │   └── v [Borrow ← presence guard]
-│   ├── MatchArm
-│   │   ├── p [Local]
-│   │   └── IfValSome
-│   │       └── q [Borrow ← presence guard]
-│   ├── MatchArm
-│   ├── IfValSome
-│   │   └── v [Borrow ← presence guard]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-└── fun Holder.mixed
-    ├── this [Borrow ← call site]
-    ├── flag [Local]
-    ├── local [Local]
-    └── IfThen
-        └── local [Shared ← fun Holder.mixed]
-== programs/build/managed_refs/return_ref_from_call.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun mkRef
-│   └── k [Local]
-├── fun wrap
-│   └── k [Local]
-├── fun main
-│   └── a [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_scalar_this.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun main
-│   ├── c [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   └── r [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Counter.pick
-│   ├── this [Borrow ← call site]
-│   ├── flag [Local]
-│   ├── p [Local]
-│   └── IfThen
-│       └── p [Shared ← fun Counter.pick]
-├── fun Counter.mkRef
-│   └── this [Borrow ← call site]
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_this_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun main
-│   ├── h [Local]
-│   ├── a [Local]
-│   └── b [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Holder.get
-│   └── this [Borrow ← call site]
-├── fun Holder.fresh
-│   └── this [Borrow ← call site]
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_two_paths_ref.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-│   ├── flag [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   └── IfThen
-│       └── a [Shared ← fun make]
-├── fun main
-│   ├── x [Local]
-│   └── y [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_vec_of_refs.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-│   ├── v [Local]
-│   ├── i [Local]
-│   └── WhileLoop
-│       ├── v [Borrow ← fun make]
-│       └── i [Copy]
-├── fun main
-│   ├── b [Local]
-│   ├── t [Local]
-│   ├── j [Local]
-│   └── WhileLoop
-│       ├── got [Local]
-│       ├── b [Shared ← fun main]
-│       ├── j [Copy]
-│       └── IfValSome
-│           ├── p [Borrow ← presence guard]
-│           └── t [Copy]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/return_when_arms.bork
-Arenas
-├── fun churn
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── r [Local]
-│   └── c [Local]
-├── fun spin
-│   ├── i [Local]
-│   └── WhileLoop
-│       └── i [Copy]
-├── fun show
-│   ├── r [Borrow ← call site]
-│   └── IfValSome
-│       └── v [Borrow ← presence guard]
-├── fun make
-│   ├── k [Local]
-│   ├── a [Local]
-│   ├── b [Local]
-│   ├── MatchArm
-│   │   └── a [Shared ← fun make]
-│   └── MatchArm
-│       └── b [Shared ← fun make]
-├── fun main
-│   ├── x [Local]
-│   └── y [Local]
-├── fun vecNew (compacted 1 brace)
-├── fun vecWithCapacity
-│   ├── n [Local]
-│   ├── v [Local]
-│   └── IfThen (compacted 1 brace)
-├── fun Vec.reserveExact (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   └── old [Local]
-├── fun Vec.reserveAtLeast
-│   ├── this [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── have [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
-│   └── IfThen
-│       ├── this [Borrow ← fun Vec.reserveAtLeast]
-│       └── cap [Copy]
-├── fun Vec.push
-│   ├── this [Borrow ← call site]
-│   ├── v [Local]
-│   ├── cap [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.push]
-│   ├── IfThen
-│   │   ├── next [Local]
-│   │   ├── cap [Copy]
-│   │   ├── this [Borrow ← fun Vec.push]
-│   │   ├── IfThen
-│   │   └── IfThen
-│   └── Block
-│       ├── b [Local]
-│       ├── this [Shared ← fun Vec.push]
-│       └── v [Shared ← fun Vec.push]
-├── fun Vec.pop
-│   ├── this [Borrow ← call site]
-│   ├── IfThen
-│   └── Block
-│       ├── b [Local]
-│       └── this [Shared ← fun Vec.pop]
-├── fun Vec.popRef (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.get (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.set (compacted 1 brace)
-│   ├── this [Borrow ← call site]
-│   ├── i [Local]
-│   ├── v [Local]
-│   ├── b [Local]
-│   └── IfThen
-├── fun Vec.assignFrom
-│   ├── this [Borrow ← call site]
-│   ├── src [Borrow ← call site]
-│   ├── cap [Local]
-│   ├── i [Local]
-│   ├── Block
-│   │   └── this [Borrow ← fun Vec.assignFrom]
-│   ├── IfThen
-│   │   ├── this [Borrow ← fun Vec.assignFrom]
-│   │   └── src [Borrow ← fun Vec.assignFrom]
-│   └── WhileLoop
-│       ├── i [Copy]
-│       └── Block
-│           ├── b [Local]
-│           ├── this [Shared ← fun Vec.assignFrom]
-│           ├── i [Copy]
-│           └── src [Borrow ← fun Vec.assignFrom]
-├── fun Vec.len
-│   └── this [Borrow ← call site]
-├── fun Vec.capacity (compacted 1 brace)
-│   └── this [Borrow ← call site]
-└── fun Vec.clear
-    ├── this [Borrow ← call site]
-    ├── i [Local]
-    └── WhileLoop
-        ├── i [Copy]
-        └── Block
-            ├── b [Local]
-            ├── this [Shared ← fun Vec.clear]
-            └── i [Copy]
-== programs/build/managed_refs/val_both_return_string_move.bork
-Arenas
-├── fun run
-│   ├── r [Local]
-│   ├── s [Local]
-│   ├── IfValSome
-│   │   ├── a [Borrow ← presence guard]
-│   │   └── MoveBlock (move)
-│   │       ├── s [Moved ← fun run]
-│   │       └── a [Shared ← IfValSome]
-│   └── IfValNone
-└── fun main
-    └── r [Local]
-== programs/build/managed_refs/val_else_move_string.bork
-Arenas
-├── fun run
-│   ├── r [Local]
-│   ├── s [Local]
-│   ├── IfValSome
-│   │   └── a [Borrow ← presence guard]
-│   └── IfValNone
-│       └── MoveBlock (move)
-│           └── s [Moved ← fun run]
-└── fun main
-    └── r [Local]
-== programs/build/managed_refs/val_then_return_move.bork
-Arenas
-├── fun run
-│   ├── r [Local]
-│   ├── s [Local]
-│   └── IfValSome
-│       ├── a [Borrow ← presence guard]
-│       └── MoveBlock (move)
-│           ├── s [Moved ← fun run]
-│           └── a [Shared ← IfValSome]
-└── fun main
-    └── dead [Local]
-== programs/build/managed_refs/weak_back_edge_usage.bork
-Arenas
-├── fun read_parent
-│   ├── child [Local]
-│   └── IfValSome
-│       ├── live_child [Borrow ← presence guard]
-│       └── IfValSome
-│           └── parent [Borrow ← presence guard]
-└── fun main
-    ├── parent [Local]
-    ├── child [Local]
-    └── child_ref [Local]
-== programs/build/managed_refs/when_arms_print.bork
-Arenas
-├── fun label
-│   ├── r [Local]
-│   ├── IfValSome
-│   │   └── n [Borrow ← presence guard]
-│   └── IfValNone
-└── fun main
-    ├── live [Local]
-    └── dead [Local]
 == programs/build/methods/basic.bork
 Arenas
 ├── fun main
@@ -19168,7 +19168,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/build_fail/borrow/store_ref_into_borrowed_array.bork
-Ownership Error [121..134] storing a `String`, array or `Ref` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
+Ownership Error [126..139] storing a `String`, array or `Ref` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
 Arenas
 ├── fun set
 │   └── buf [Borrow ← call site]
@@ -19357,6 +19357,39 @@ Arenas
     ├── a [Local]
     ├── b [Local]
     └── IfThen
+== programs/check/arena_refs/chained_scope.bork
+Arenas
+└── fun use
+    ├── a [Local]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   └── b [Borrow ← presence guard]
+    └── IfValNone
+        └── a [Shared ← fun use]
+== programs/check/arena_refs/chained_val_both_return_move.bork
+Arenas
+├── fun take
+│   └── n [Local]
+└── fun run
+    ├── r [Local]
+    ├── owner [Local]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   └── owner [Moved ← fun run]
+    └── IfValNone
+== programs/check/arena_refs/chained_val_else_moves_owner.bork
+Arenas
+├── fun take
+│   └── n [Local]
+└── fun run
+    ├── r [Local]
+    ├── owner [Local]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   └── owner [Moved ← fun run]
+    └── IfValNone
+        └── MoveBlock (move)
+            └── owner [Moved ← fun run]
 == programs/check/borrow/array_slice_length.bork
 Arenas
 └── fun main
@@ -19743,39 +19776,6 @@ Arenas
     └── WhileLoop
         ├── i [Copy]
         └── IfThen
-== programs/check/managed_refs/chained_scope.bork
-Arenas
-└── fun use
-    ├── a [Local]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   └── b [Borrow ← presence guard]
-    └── IfValNone
-        └── a [Shared ← fun use]
-== programs/check/managed_refs/chained_val_both_return_move.bork
-Arenas
-├── fun take
-│   └── n [Local]
-└── fun run
-    ├── r [Local]
-    ├── owner [Local]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   └── owner [Moved ← fun run]
-    └── IfValNone
-== programs/check/managed_refs/chained_val_else_moves_owner.bork
-Arenas
-├── fun take
-│   └── n [Local]
-└── fun run
-    ├── r [Local]
-    ├── owner [Local]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   └── owner [Moved ← fun run]
-    └── IfValNone
-        └── MoveBlock (move)
-            └── owner [Moved ← fun run]
 == programs/check/move_and_promote/move_block.bork
 Arenas
 └── fun main
@@ -20034,6 +20034,124 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
+== programs/check_fail/arena_refs/chained_borrow_escape.bork
+Ownership Error [143..144] returning a reference is not supported
+Ownership Error [184..193] returning a reference is not supported
+Arenas
+└── fun use
+    ├── r [Local]
+    ├── fallback [Local]
+    └── IfValSome
+        ├── a [Borrow ← presence guard]
+        └── b [Borrow ← presence guard]
+== programs/check_fail/arena_refs/chained_duplicate.bork
+Type Error [123..124] duplicate conditional binding 'a'
+Arenas
+└── fun use
+    ├── r [Local]
+    └── IfValSome
+        ├── a [Borrow ← presence guard]
+        ├── a [Borrow ← presence guard]
+        └── r [Shared ← fun use]
+== programs/check_fail/arena_refs/chained_forward_reference.bork
+Type Error [106..107] unknown binding `b`
+Arenas
+└── fun use
+    ├── r [Local]
+    └── IfValSome
+        ├── a [Local]
+        ├── b [Borrow ← presence guard]
+        └── r [Shared ← fun use]
+== programs/check_fail/arena_refs/chained_owned_field_escape.bork
+Type Error [395..398] initializer for `box` has type &Leaf, expected Leaf
+Type Error [415..416] None branch has type Leaf, expected &Leaf
+Arenas
+├── fun replace
+│   └── owner [Borrow ← call site]
+└── fun main
+    ├── fallback [Local]
+    ├── owner [Local]
+    ├── box [Local]
+    ├── overwrite [Local]
+    ├── overwrite2 [Local]
+    ├── overwrite3 [Local]
+    ├── Block
+    │   ├── old [Local]
+    │   └── owner [Shared ← fun main]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   ├── b [Borrow ← presence guard]
+    │   └── owner [Shared ← fun main]
+    └── IfValNone
+        └── fallback [Shared ← fun main]
+== programs/check_fail/arena_refs/chained_val_header_move_then_else_read.bork
+Ownership Error [236..241] use of `owner` after move from fun run
+Arenas
+├── fun take
+│   └── n [Local]
+└── fun run
+    ├── r [Local]
+    ├── owner [Local]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   ├── b [Borrow ← presence guard]
+    │   └── owner [Moved ← fun run]
+    └── IfValNone
+== programs/check_fail/arena_refs/chained_val_move_then_use.bork
+Ownership Error [226..231] use of `owner` after move from fun run
+Arenas
+├── fun take
+│   └── n [Local]
+└── fun run
+    ├── r [Local]
+    ├── owner [Local]
+    └── IfValSome
+        ├── a [Borrow ← presence guard]
+        └── owner [Moved ← fun run]
+== programs/check_fail/arena_refs/chained_val_shadowed_move_then_use.bork
+Ownership Error [286..291] use of `owner` after move from fun run
+Arenas
+├── fun take
+│   └── n [Local]
+└── fun run
+    ├── r [Local]
+    ├── owner [Local]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   ├── b [Borrow ← presence guard]
+    │   ├── owner [Borrow ← presence guard]
+    │   ├── owner [Local]
+    │   ├── owner [Moved ← fun run]
+    │   └── r [Shared ← fun run]
+    └── IfValNone
+== programs/check_fail/arena_refs/chained_wrong_type.bork
+Type Error [132..133] presence matching requires ArenaRef<T>, got i32
+Arenas
+└── fun use
+    ├── r [Local]
+    └── IfValSome
+        ├── a [Borrow ← presence guard]
+        └── b [Local]
+== programs/check_fail/arena_refs/guard_borrow_field.bork
+Type Error [139..143] borrowed references cannot be stored in class fields
+Arenas
+├── fun replace
+│   └── owner [Borrow ← call site]
+└── fun main
+    ├── fallback [Local]
+    ├── owner [Local]
+    ├── box [Local]
+    ├── overwrite [Local]
+    ├── overwrite2 [Local]
+    ├── Block
+    │   ├── old [Local]
+    │   └── owner [Shared ← fun main]
+    ├── IfValSome
+    │   ├── a [Borrow ← presence guard]
+    │   ├── b [Borrow ← presence guard]
+    │   └── owner [Shared ← fun main]
+    └── IfValNone
+        └── fallback [Shared ← fun main]
 == programs/check_fail/borrow/assign_view_to_var.bork
 Type Error [155..156] assignment to `d` has type &[i32; 2], expected [i32; 2]
 Arenas
@@ -20191,7 +20309,7 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
-== programs/check_fail/borrow/rw_as_managed_ref_target.bork
+== programs/check_fail/borrow/rw_as_arena_ref_target.bork
 Type Error [65..66] managed Ref target must be a non-nullable class or enum, got `&rw P`
 Arenas
 ├── fun f
@@ -20549,12 +20667,12 @@ Arenas
     ├── a [Local]
     └── b [Local]
 == programs/check_fail/classes/owned_layout_cycle.bork
-Type Error [45..46] class `A` has a recursive by-value layout (A -> B -> A); use `Ref<..>` for the recursive field
-Type Error [62..63] class `B` has a recursive by-value layout (B -> A -> B); use `Ref<..>` for the recursive field
+Type Error [45..46] class `A` has a recursive by-value layout (A -> B -> A); use `ArenaRef<..>` for the recursive field
+Type Error [62..63] class `B` has a recursive by-value layout (B -> A -> B); use `ArenaRef<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/classes/ref_dot.bork
-Type Error [126..129] field access on managed Ref `Ref<Point>` requires `if val`, `when`, or `?.`
+Type Error [131..134] field access on managed Ref `ArenaRef<Point>` requires `if val`, `when`, or `?.`
 Arenas
 └── fun main
     └── p [Local]
@@ -20740,7 +20858,7 @@ Arenas
         └── MoveBlock (move)
             └── s [Moved ← fun main]
 == programs/check_fail/conditionals/if_one_path_move_then_use.bork
-Ownership Error [206..211] use of `owner` after move from fun run
+Ownership Error [216..221] use of `owner` after move from fun run
 Arenas
 ├── fun take
 │   └── n [Local]
@@ -20778,7 +20896,7 @@ Arenas
     ├── b [Local]
     └── MatchArm
 == programs/check_fail/enums/cannot_infer.bork
-Type Error [127..136] cannot infer type parameter `T` of `Tree`; annotate the binding with its type to fix it
+Type Error [132..141] cannot infer type parameter `T` of `Tree`; annotate the binding with its type to fix it
 Arenas
 └── fun main
     └── t [Local]
@@ -20798,7 +20916,7 @@ Arenas
 └── fun main
     └── e [Local]
 == programs/check_fail/enums/generic_mismatch.bork
-Type Error [115..116] field `v` of variant `Tree.Node` has type i32, expected String
+Type Error [120..121] field `v` of variant `Tree.Node` has type i32, expected String
 Arenas
 └── fun main
     └── t [Local]
@@ -20865,7 +20983,7 @@ Arenas
     │   └── w [Local]
     └── MatchArm
 == programs/check_fail/enums/recursive_by_value.bork
-Type Error [75..79] enum `List` has a recursive by-value layout (List -> List); use `Ref<..>` for the recursive field
+Type Error [75..79] enum `List` has a recursive by-value layout (List -> List); use `ArenaRef<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/enums/return_alias_hoisted.bork
@@ -21110,16 +21228,16 @@ Arenas
 │   └── x [Local]
 └── fun main
 == programs/check_fail/generics/generic_cycle.bork
-Type Error [94..95] class `Bad<T>` has a recursive by-value layout (Bad<T> -> Bad<T>); use `Ref<..>` for the recursive field
+Type Error [94..95] class `Bad<T>` has a recursive by-value layout (Bad<T> -> Bad<T>); use `ArenaRef<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/generic_mutual_cycle.bork
-Type Error [47..48] class `A<T>` has a recursive by-value layout (A<T> -> B<T> -> A<T>); use `Ref<..>` for the recursive field
-Type Error [74..75] class `B<T>` has a recursive by-value layout (B<T> -> A<T> -> B<T>); use `Ref<..>` for the recursive field
+Type Error [47..48] class `A<T>` has a recursive by-value layout (A<T> -> B<T> -> A<T>); use `ArenaRef<..>` for the recursive field
+Type Error [74..75] class `B<T>` has a recursive by-value layout (B<T> -> A<T> -> B<T>); use `ArenaRef<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/instantiation_cycle.bork
-Type Error [110..111] class `A` has a recursive by-value layout (A -> Box<A> -> A); use `Ref<..>` for the recursive field
+Type Error [110..111] class `A` has a recursive by-value layout (A -> Box<A> -> A); use `ArenaRef<..>` for the recursive field
 Arenas
 └── fun main
 == programs/check_fail/generics/move_twice_string_instance.bork
@@ -21161,14 +21279,14 @@ Arenas
     ├── h [Local]
     └── n [Local]
 == programs/check_fail/generics/ref_of_non_class.bork
-Type Error [214..215] `g<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [219..220] `g<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
 Arenas
 ├── fun g
 │   └── x [Local]
 └── fun main
     └── r [Local]
 == programs/check_fail/generics/ref_of_non_class_param.bork
-Type Error [251..255] `take<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
+Type Error [261..265] `take<i32>`: managed Ref target must be a non-nullable class or enum, got `i32`
 Arenas
 ├── fun take
 │   └── r [Local]
@@ -21227,10 +21345,10 @@ Arenas
 │   └── z [Local]
 └── fun main
 == programs/check_fail/generics/vec_of_class.bork
-Type Error [182..185] `vecNew<P>`: `Buf` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
-Type Error [182..185] `vecNew<P>`: `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
-Type Error [212..213] `f<P>`: `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
-Type Error [] field `buf` of `Vec<P>`: `Buf` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `P`
+Type Error [182..185] `vecNew<P>`: `Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
+Type Error [182..185] `vecNew<P>`: `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
+Type Error [212..213] `f<P>`: `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
+Type Error [] field `buf` of `Vec<P>`: `Buf` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `P`
 Arenas
 ├── fun f
 │   ├── x [Local]
@@ -21858,124 +21976,6 @@ Arenas
             ├── IfValSome
             │   └── x [Local]
             └── IfValNone
-== programs/check_fail/managed_refs/chained_borrow_escape.bork
-Ownership Error [133..134] returning a reference is not supported
-Ownership Error [174..183] returning a reference is not supported
-Arenas
-└── fun use
-    ├── r [Local]
-    ├── fallback [Local]
-    └── IfValSome
-        ├── a [Borrow ← presence guard]
-        └── b [Borrow ← presence guard]
-== programs/check_fail/managed_refs/chained_duplicate.bork
-Type Error [113..114] duplicate conditional binding 'a'
-Arenas
-└── fun use
-    ├── r [Local]
-    └── IfValSome
-        ├── a [Borrow ← presence guard]
-        ├── a [Borrow ← presence guard]
-        └── r [Shared ← fun use]
-== programs/check_fail/managed_refs/chained_forward_reference.bork
-Type Error [96..97] unknown binding `b`
-Arenas
-└── fun use
-    ├── r [Local]
-    └── IfValSome
-        ├── a [Local]
-        ├── b [Borrow ← presence guard]
-        └── r [Shared ← fun use]
-== programs/check_fail/managed_refs/chained_owned_field_escape.bork
-Type Error [385..388] initializer for `box` has type &Leaf, expected Leaf
-Type Error [405..406] None branch has type Leaf, expected &Leaf
-Arenas
-├── fun replace
-│   └── owner [Borrow ← call site]
-└── fun main
-    ├── fallback [Local]
-    ├── owner [Local]
-    ├── box [Local]
-    ├── overwrite [Local]
-    ├── overwrite2 [Local]
-    ├── overwrite3 [Local]
-    ├── Block
-    │   ├── old [Local]
-    │   └── owner [Shared ← fun main]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   ├── b [Borrow ← presence guard]
-    │   └── owner [Shared ← fun main]
-    └── IfValNone
-        └── fallback [Shared ← fun main]
-== programs/check_fail/managed_refs/chained_val_header_move_then_else_read.bork
-Ownership Error [221..226] use of `owner` after move from fun run
-Arenas
-├── fun take
-│   └── n [Local]
-└── fun run
-    ├── r [Local]
-    ├── owner [Local]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   ├── b [Borrow ← presence guard]
-    │   └── owner [Moved ← fun run]
-    └── IfValNone
-== programs/check_fail/managed_refs/chained_val_move_then_use.bork
-Ownership Error [211..216] use of `owner` after move from fun run
-Arenas
-├── fun take
-│   └── n [Local]
-└── fun run
-    ├── r [Local]
-    ├── owner [Local]
-    └── IfValSome
-        ├── a [Borrow ← presence guard]
-        └── owner [Moved ← fun run]
-== programs/check_fail/managed_refs/chained_val_shadowed_move_then_use.bork
-Ownership Error [271..276] use of `owner` after move from fun run
-Arenas
-├── fun take
-│   └── n [Local]
-└── fun run
-    ├── r [Local]
-    ├── owner [Local]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   ├── b [Borrow ← presence guard]
-    │   ├── owner [Borrow ← presence guard]
-    │   ├── owner [Local]
-    │   ├── owner [Moved ← fun run]
-    │   └── r [Shared ← fun run]
-    └── IfValNone
-== programs/check_fail/managed_refs/chained_wrong_type.bork
-Type Error [117..118] presence matching requires Ref<T>, got i32
-Arenas
-└── fun use
-    ├── r [Local]
-    └── IfValSome
-        ├── a [Borrow ← presence guard]
-        └── b [Local]
-== programs/check_fail/managed_refs/guard_borrow_field.bork
-Type Error [134..138] borrowed references cannot be stored in class fields
-Arenas
-├── fun replace
-│   └── owner [Borrow ← call site]
-└── fun main
-    ├── fallback [Local]
-    ├── owner [Local]
-    ├── box [Local]
-    ├── overwrite [Local]
-    ├── overwrite2 [Local]
-    ├── Block
-    │   ├── old [Local]
-    │   └── owner [Shared ← fun main]
-    ├── IfValSome
-    │   ├── a [Borrow ← presence guard]
-    │   ├── b [Borrow ← presence guard]
-    │   └── owner [Shared ← fun main]
-    └── IfValNone
-        └── fallback [Shared ← fun main]
 == programs/check_fail/methods/assign_this.bork
 Type Error [85..89] cannot assign to `this`
 Arenas
@@ -22032,7 +22032,7 @@ Arenas
 └── fun P.f
     └── this [Borrow ← call site]
 == programs/check_fail/methods/ref_receiver.bork
-Type Error [133..136] method call on managed Ref requires `if val` or `when`
+Type Error [138..141] method call on managed Ref requires `if val` or `when`
 Arenas
 ├── fun main
 │   └── r [Local]
@@ -22149,7 +22149,7 @@ Arenas
     │   └── a [Borrow ← pattern binding]
     └── MatchArm
 == programs/check_fail/option/if_val_option_needs_else.bork
-Type Error [237..238] presence matching requires Ref<T> or add an `else` branch explicitly, got i32?
+Type Error [247..248] presence matching requires ArenaRef<T> or add an `else` branch explicitly, got i32?
 Arenas
 └── fun main
     ├── o [Local]
@@ -22161,7 +22161,7 @@ Arenas
 └── fun main
     └── o [Local]
 == programs/check_fail/option/option_to_ref.bork
-Type Error [241..245] initializer for `back` has type Option<Ref<Node>>, expected Ref<Node>
+Type Error [266..270] initializer for `back` has type Option<ArenaRef<Node>>, expected ArenaRef<Node>
 Arenas
 └── fun main
     ├── n [Local]
@@ -22169,14 +22169,14 @@ Arenas
     ├── o [Local]
     └── back [Local]
 == programs/check_fail/option/ref_to_option.bork
-Type Error [205..206] initializer for `o` has type Ref<Node>, expected Option<Ref<Node>>
+Type Error [225..226] initializer for `o` has type ArenaRef<Node>, expected Option<ArenaRef<Node>>
 Arenas
 └── fun main
     ├── n [Local]
     ├── r [Local]
     └── o [Local]
 == programs/check_fail/option/return_some_loop_local.bork
-Ownership Error [659..666] `n` is declared inside a loop, so it is freed on every iteration; declare it before the loop and return it from inside, or build the returned value outside the loop
+Ownership Error [664..671] `n` is declared inside a loop, so it is freed on every iteration; declare it before the loop and return it from inside, or build the returned value outside the loop
 Arenas
 ├── fun churn
 │   ├── k [Local]
@@ -23133,7 +23133,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/class_element.bork
-Type Error [89..92] `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `Node`
+Type Error [89..92] `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `Node`
 Arenas
 ├── fun main
 │   └── v [Local]
@@ -23414,7 +23414,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/closure_fnonce_element.bork
-Type Error [56..59] `Vec` element must be a Copy type, a non-null `String`, a `Ref<T>` or a function type, got `FnOnce()->i32`
+Type Error [56..59] `Vec` element must be a Copy type, a non-null `String`, a `ArenaRef<T>` or a function type, got `FnOnce()->i32`
 Arenas
 ├── fun main
 │   └── v [Local]
@@ -23783,7 +23783,7 @@ Arenas
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
 == programs/check_fail/vec/count_of_non_ref.bork
-Type Error [97..98] `strongCount` expects a `Ref<T>`, got i32
+Type Error [102..103] `strongCount` expects a `ArenaRef<T>`, got i32
 Arenas
 └── fun main
     └── n [Local]

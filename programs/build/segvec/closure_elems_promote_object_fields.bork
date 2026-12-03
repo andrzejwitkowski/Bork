@@ -4,7 +4,7 @@ class Inner { v: i32 }
 class Outer {
     name: String
     inner: Inner
-    r: Ref<Inner>
+    r: ArenaRef<Inner>
 }
 fun main(): i32 {
     var outer = SegVec::<() -> i32>()

@@ -8,7 +8,7 @@ fn debug_build_emits_source_info_and_registry_without_changing_program_result() 
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.bork");
     let binary = dir.path().join("main");
-    fs::write(&source, "class Box { value: i32 }\nfun main(): i32 {\n    val item = Box(7)\n    val reference: Ref<Box> = item\n    return reference?.value ?: 0\n}\n").unwrap();
+    fs::write(&source, "class Box { value: i32 }\nfun main(): i32 {\n    val item = Box(7)\n    val reference: ArenaRef<Box> = item\n    return reference?.value ?: 0\n}\n").unwrap();
     let build = Command::new(env!("CARGO_BIN_EXE_bork"))
         .args(["build", "-g", "-o"])
         .arg(&binary)
@@ -102,8 +102,8 @@ fn debug_build_names_enums() {
     let binary = dir.path().join("main");
     fs::write(
         &source,
-        "class Box { value: i32 }\nenum Slot { Empty, Held(node: Ref<Box>, tag: i8) }\n\
-         fun main(): i32 {\n    val item = Box(7)\n    val reference: Ref<Box> = item\n    \
+        "class Box { value: i32 }\nenum Slot { Empty, Held(node: ArenaRef<Box>, tag: i8) }\n\
+         fun main(): i32 {\n    val item = Box(7)\n    val reference: ArenaRef<Box> = item\n    \
          val slot = Slot.Held(reference, 1)\n    return 0\n}\n",
     )
     .unwrap();
@@ -199,12 +199,12 @@ fn arena_bytes_after_loop(dir: &std::path::Path, target: u32) -> usize {
         // line number would also break inside `Vec.push` before the loop runs.
         format!(
             "{}class Node {{ n: i32 }}\n\
-fun pick(v: &Vec<Ref<Node>>, i: i32): Option<Ref<Node>> {{\n    if (i >= v.len()) {{ return None }}\n    return Some(v.get(i))\n}}\n\
-fun isNone(o: Option<Ref<Node>>): bool {{\n    when (o) {{\n        Some(r) => {{ return false }}\n        None => {{ return true }}\n    }}\n    return true\n}}\n\
+fun pick(v: &Vec<ArenaRef<Node>>, i: i32): Option<ArenaRef<Node>> {{\n    if (i >= v.len()) {{ return None }}\n    return Some(v.get(i))\n}}\n\
+fun isNone(o: Option<ArenaRef<Node>>): bool {{\n    when (o) {{\n        Some(r) => {{ return false }}\n        None => {{ return true }}\n    }}\n    return true\n}}\n\
 fun make(n: i32): (i32) -> i32 {{\n    return move (n) {{ x -> x + n }}\n}}\n\
 fun apply(f: (i32) -> i32, x: i32): i32 {{\n    return f(x)\n}}\n\
-fun find(v: &Vec<Ref<Node>>, target: i32): Option<Ref<Node>> {{\n    var i = 0\n    var sum = 0\n    while (true) {{\n        val p = pick(&v, i)\n        val f = make(i)\n        sum = sum + apply(f, 0)\n        if (isNone(p)) {{ return None }}\n        if (i == target) {{ return p }}\n        i = i + 1\n    }}\n    return None\n}}\n\
-fun main(): i32 {{\n    var v = Vec::<Ref<Node>>()\n    var k = 0\n    while (k < 400) {{\n        v.push(Node(k))\n        k = k + 1\n    }}\n    val found = find(&v, {target})\n    println(1)\n    return 0\n}}\n",
+fun find(v: &Vec<ArenaRef<Node>>, target: i32): Option<ArenaRef<Node>> {{\n    var i = 0\n    var sum = 0\n    while (true) {{\n        val p = pick(&v, i)\n        val f = make(i)\n        sum = sum + apply(f, 0)\n        if (isNone(p)) {{ return None }}\n        if (i == target) {{ return p }}\n        i = i + 1\n    }}\n    return None\n}}\n\
+fun main(): i32 {{\n    var v = Vec::<ArenaRef<Node>>()\n    var k = 0\n    while (k < 400) {{\n        v.push(Node(k))\n        k = k + 1\n    }}\n    val found = find(&v, {target})\n    println(1)\n    return 0\n}}\n",
             "\n".repeat(400)
         ),
     )
@@ -274,7 +274,7 @@ fn node_arena_weak_counts(dir: &std::path::Path, name: &str, source: &str, lines
     counts
 }
 
-/// A returned `Option<Ref<Node>>` or closure owning a `Ref` adds exactly one weak handle to the `Node` arena while it
+/// A returned `Option<ArenaRef<Node>>` or closure owning a `Ref` adds exactly one weak handle to the `Node` arena while it
 /// lives, however many iterations the loop ran, and releases it with its arena (#338).
 #[test]
 fn returned_loop_results_own_exactly_one_handle() {
@@ -282,8 +282,8 @@ fn returned_loop_results_own_exactly_one_handle() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let option = "class Node { n: i32 }\nfun direct(r: Ref<Node>): Option<Ref<Node>> {\n    return Some(r)\n}\nfun looped(r: Ref<Node>): Option<Ref<Node>> {\n    var i = 0\n    while (true) {\n        val p = direct(r)\n        if (i == 2) { return p }\n        i = i + 1\n    }\n    return None\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: Ref<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
-    let closure = "class Node { n: i32 }\nfun make(r: Ref<Node>): () -> i32 {\n    return move (r) { -> if val n = r { n.n } else { 0 } }\n}\nfun looped(r: Ref<Node>): () -> i32 {\n    var i = 0\n    while (true) {\n        val f = make(r)\n        if (i == 2) { return f }\n        i = i + 1\n    }\n    return make(r)\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: Ref<Node> = node\n    println(0)\n    {\n        val g = looped(r)\n        println(g())\n    }\n    println(2)\n    return 0\n}\n";
+    let option = "class Node { n: i32 }\nfun direct(r: ArenaRef<Node>): Option<ArenaRef<Node>> {\n    return Some(r)\n}\nfun looped(r: ArenaRef<Node>): Option<ArenaRef<Node>> {\n    var i = 0\n    while (true) {\n        val p = direct(r)\n        if (i == 2) { return p }\n        i = i + 1\n    }\n    return None\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: ArenaRef<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
+    let closure = "class Node { n: i32 }\nfun make(r: ArenaRef<Node>): () -> i32 {\n    return move (r) { -> if val n = r { n.n } else { 0 } }\n}\nfun looped(r: ArenaRef<Node>): () -> i32 {\n    var i = 0\n    while (true) {\n        val f = make(r)\n        if (i == 2) { return f }\n        i = i + 1\n    }\n    return make(r)\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: ArenaRef<Node> = node\n    println(0)\n    {\n        val g = looped(r)\n        println(g())\n    }\n    println(2)\n    return 0\n}\n";
     // Before the block, inside it, after it.
     assert_eq!(node_arena_weak_counts(dir.path(), "option", option, &[17, 20, 22]), [0, 1, 0]);
     assert_eq!(node_arena_weak_counts(dir.path(), "closure", closure, &[17, 20, 22]), [0, 1, 0]);
@@ -307,7 +307,7 @@ fn returned_loop_user_enum_owns_exactly_one_handle() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let source = "class Node { n: i32 }\nenum E { Has(p: Ref<Node>, k: i32), Empty }\nfun build(r: Ref<Node>, k: i32): E {\n    return E.Has(r, k)\n}\nfun looped(r: Ref<Node>): E {\n    var i = 0\n    while (true) {\n        val e = build(r, i)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return E.Empty\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: Ref<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
+    let source = "class Node { n: i32 }\nenum E { Has(p: ArenaRef<Node>, k: i32), Empty }\nfun build(r: ArenaRef<Node>, k: i32): E {\n    return E.Has(r, k)\n}\nfun looped(r: ArenaRef<Node>): E {\n    var i = 0\n    while (true) {\n        val e = build(r, i)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return E.Empty\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: ArenaRef<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
     assert_eq!(node_arena_weak_counts(dir.path(), "user_enum", source, &[18, 21, 23]), [0, 1, 0]);
 }
 
@@ -319,7 +319,7 @@ fn returned_loop_enum_variants_each_own_one_handle() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let source = "class Node { n: i32 }\nenum E { A(p: Ref<Node>), B(q: Ref<Node>, k: i32), C }\nfun mk(r: Ref<Node>, which: i32): E {\n    if (which == 0) { return E.A(r) }\n    if (which == 1) { return E.B(r, 5) }\n    return E.C\n}\nfun looped(r: Ref<Node>, which: i32): E {\n    var i = 0\n    while (true) {\n        val e = mk(r, which)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return E.C\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: Ref<Node> = node\n    println(0)\n    {\n        val a = looped(r, 0)\n        val b = looped(r, 1)\n        val c = looped(r, 2)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
+    let source = "class Node { n: i32 }\nenum E { A(p: ArenaRef<Node>), B(q: ArenaRef<Node>, k: i32), C }\nfun mk(r: ArenaRef<Node>, which: i32): E {\n    if (which == 0) { return E.A(r) }\n    if (which == 1) { return E.B(r, 5) }\n    return E.C\n}\nfun looped(r: ArenaRef<Node>, which: i32): E {\n    var i = 0\n    while (true) {\n        val e = mk(r, which)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return E.C\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: ArenaRef<Node> = node\n    println(0)\n    {\n        val a = looped(r, 0)\n        val b = looped(r, 1)\n        val c = looped(r, 2)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
     assert_eq!(node_arena_weak_counts(dir.path(), "variants", source, &[20, 25, 27]), [0, 2, 0]);
 }
 
@@ -331,7 +331,7 @@ fn returned_loop_nested_enum_owns_exactly_one_handle() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let source = "class Node { n: i32 }\nenum In { Has(p: Ref<Node>), No }\nenum Out { Wrap(i: In, k: i32), Empty }\nfun mk(r: Ref<Node>): Out {\n    return Out.Wrap(In.Has(r), 3)\n}\nfun looped(r: Ref<Node>): Out {\n    var i = 0\n    while (true) {\n        val e = mk(r)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return Out.Empty\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: Ref<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
+    let source = "class Node { n: i32 }\nenum In { Has(p: ArenaRef<Node>), No }\nenum Out { Wrap(i: In, k: i32), Empty }\nfun mk(r: ArenaRef<Node>): Out {\n    return Out.Wrap(In.Has(r), 3)\n}\nfun looped(r: ArenaRef<Node>): Out {\n    var i = 0\n    while (true) {\n        val e = mk(r)\n        if (i == 2) { return e }\n        i = i + 1\n    }\n    return Out.Empty\n}\nfun main(): i32 {\n    val node = Node(7)\n    val r: ArenaRef<Node> = node\n    println(0)\n    {\n        val a = looped(r)\n        println(1)\n    }\n    println(2)\n    return 0\n}\n";
     assert_eq!(node_arena_weak_counts(dir.path(), "nested", source, &[19, 22, 24]), [0, 1, 0]);
 }
 
@@ -425,11 +425,11 @@ fn debug_build_runs_the_bork_vec_and_registers_its_buffers() {
     let source = dir.path().join("main.bork");
     let binary = dir.path().join("main");
     // Six pushes grow the buffer 4 -> 8; a `Ref` element exercises the registered buffer drop.
-    fs::write(&source, "class Node { id: i32 }\nfun main(): i32 {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    var refs = Vec::<Ref<Node>>()\n    var nums = Vec::<i32>()\n    var i = 0\n    while (i < 6) {\n        refs.push(r)\n        nums.push(i)\n        i = i + 1\n    }\n    return nums.get(5) + refs.len()\n}\n").unwrap();
+    fs::write(&source, "class Node { id: i32 }\nfun main(): i32 {\n    val n = Node(1)\n    val r: ArenaRef<Node> = n\n    var refs = Vec::<ArenaRef<Node>>()\n    var nums = Vec::<i32>()\n    var i = 0\n    while (i < 6) {\n        refs.push(r)\n        nums.push(i)\n        i = i + 1\n    }\n    return nums.get(5) + refs.len()\n}\n").unwrap();
     let build = Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-g", "-o"]).arg(&binary).arg(&source).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     assert_eq!(Command::new(&binary).status().unwrap().code(), Some(11));
     let strings = Command::new("strings").arg(&binary).output().unwrap();
     let strings = String::from_utf8_lossy(&strings.stdout);
-    assert!(strings.contains("Buf<i32>") && strings.contains("Buf<Ref<Node>>"), "buffers are labelled in the debug registry");
+    assert!(strings.contains("Buf<i32>") && strings.contains("Buf<ArenaRef<Node>>"), "buffers are labelled in the debug registry");
 }

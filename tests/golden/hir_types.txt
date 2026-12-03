@@ -1,3 +1,289 @@
+programs/build/arena_refs/cache_manager_graph.bork::main() -> i32
+programs/build/arena_refs/chained_cache_manager_graph.bork::main() -> i32
+programs/build/arena_refs/chained_expired_weak.bork::main() -> i32
+programs/build/arena_refs/chained_loop_cleanup.bork::main() -> i32
+programs/build/arena_refs/chained_partial_cleanup.bork::clear(holder: &Holder) -> ArenaRef<Node>
+programs/build/arena_refs/chained_partial_cleanup.bork::main() -> i32
+programs/build/arena_refs/chained_three_bindings_value.bork::main() -> i32
+programs/build/arena_refs/count_of_last_reference.bork::main() -> i32
+programs/build/arena_refs/expired_weak_back_edge.bork::main() -> i32
+programs/build/arena_refs/none_arg_to_ref_param.bork::take(r: ArenaRef<Node>) -> i32
+programs/build/arena_refs/none_arg_to_ref_param.bork::main() -> i32
+programs/build/arena_refs/presence_int_result.bork::pick(r: ArenaRef<Node>) -> i32
+programs/build/arena_refs/presence_int_result.bork::main() -> i32
+programs/build/arena_refs/program_dynamic_across_blocks.bork::make_shared() -> ArenaRef<Box>
+programs/build/arena_refs/program_dynamic_across_blocks.bork::main() -> i32
+programs/build/arena_refs/ref_field_assigned_from_inner_scope.bork::main() -> i32
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::main() -> i32
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/ref_move_into_field_and_vec.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_chain_local_ref.bork::spin() -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::make() -> Outer
+programs/build/arena_refs/return_chain_local_ref.bork::main() -> i32
+programs/build/arena_refs/return_chain_local_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_chain_local_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_chain_local_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_enum_payload_obj.bork::spin() -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::make() -> E
+programs/build/arena_refs/return_enum_payload_obj.bork::main() -> i32
+programs/build/arena_refs/return_enum_payload_obj.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_enum_payload_obj.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_enum_payload_obj.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_generic_box.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_generic_box.bork::spin() -> unit
+programs/build/arena_refs/return_generic_box.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_generic_box.bork::make() -> Box<RA>
+programs/build/arena_refs/return_generic_box.bork::main() -> i32
+programs/build/arena_refs/return_generic_box.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_generic_box.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_generic_box.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_generic_box.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_generic_box.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_generic_box.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_generic_box.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_generic_box.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_generic_box.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_generic_box.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_generic_box.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_generic_box.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_generic_box.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_ifval_ref.bork::spin() -> unit
+programs/build/arena_refs/return_ifval_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::make(o: ArenaRef<P>) -> RA
+programs/build/arena_refs/return_ifval_ref.bork::main() -> i32
+programs/build/arena_refs/return_ifval_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_ifval_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_ifval_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_ifval_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_ifval_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_ifval_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_ifval_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_ifval_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_ifval_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_loop_before_ref.bork::spin() -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::find(limit: i32) -> RA
+programs/build/arena_refs/return_loop_before_ref.bork::main() -> i32
+programs/build/arena_refs/return_loop_before_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_loop_before_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_loop_before_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_loop_decl_ref.bork::spin() -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::find(limit: i32) -> RA
+programs/build/arena_refs/return_loop_decl_ref.bork::main() -> i32
+programs/build/arena_refs/return_loop_decl_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_loop_decl_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_loop_decl_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_nested_loops_ref.bork::spin() -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::find() -> RA
+programs/build/arena_refs/return_nested_loops_ref.bork::main() -> i32
+programs/build/arena_refs/return_nested_loops_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_nested_loops_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_nested_loops_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_nested_object_with_ref.bork::mkO() -> Outer
+programs/build/arena_refs/return_nested_object_with_ref.bork::main() -> i32
+programs/build/arena_refs/return_object_with_ref_field.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_object_with_ref_field.bork::spin() -> unit
+programs/build/arena_refs/return_object_with_ref_field.bork::mk() -> RA
+programs/build/arena_refs/return_object_with_ref_field.bork::mkOuter() -> Outer
+programs/build/arena_refs/return_object_with_ref_field.bork::mkEnum() -> E
+programs/build/arena_refs/return_object_with_ref_field.bork::main() -> i32
+programs/build/arena_refs/return_object_with_ref_field.bork::Holder.mixed(this: &Holder, flag: bool) -> RA
+programs/build/arena_refs/return_ref_from_call.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_ref_from_call.bork::spin() -> unit
+programs/build/arena_refs/return_ref_from_call.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::mkRef(k: i32) -> ArenaRef<P>
+programs/build/arena_refs/return_ref_from_call.bork::wrap(k: i32) -> RA
+programs/build/arena_refs/return_ref_from_call.bork::main() -> i32
+programs/build/arena_refs/return_ref_from_call.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_ref_from_call.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_ref_from_call.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_ref_from_call.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_ref_from_call.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_ref_from_call.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_ref_from_call.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_ref_from_call.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_ref_from_call.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_scalar_this.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_scalar_this.bork::spin() -> unit
+programs/build/arena_refs/return_scalar_this.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_scalar_this.bork::main() -> i32
+programs/build/arena_refs/return_scalar_this.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_scalar_this.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_scalar_this.bork::Counter.pick(this: &Counter, flag: bool) -> A
+programs/build/arena_refs/return_scalar_this.bork::Counter.mkRef(this: &Counter) -> RA
+programs/build/arena_refs/return_scalar_this.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_scalar_this.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_scalar_this.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_scalar_this.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_scalar_this.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_scalar_this.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_scalar_this.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_scalar_this.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_scalar_this.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_scalar_this.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_scalar_this.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_this_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_this_ref.bork::spin() -> unit
+programs/build/arena_refs/return_this_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_this_ref.bork::main() -> i32
+programs/build/arena_refs/return_this_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_this_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_this_ref.bork::Holder.get(this: &Holder) -> RA
+programs/build/arena_refs/return_this_ref.bork::Holder.fresh(this: &Holder) -> RA
+programs/build/arena_refs/return_this_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_this_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_this_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_this_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_this_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_this_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_this_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_this_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_this_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_this_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_this_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_two_paths_ref.bork::spin() -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::make(flag: bool) -> RA
+programs/build/arena_refs/return_two_paths_ref.bork::main() -> i32
+programs/build/arena_refs/return_two_paths_ref.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_two_paths_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_two_paths_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_vec_of_refs.bork::spin() -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::make() -> Bag
+programs/build/arena_refs/return_vec_of_refs.bork::main() -> i32
+programs/build/arena_refs/return_vec_of_refs.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_vec_of_refs.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_vec_of_refs.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/return_when_arms.bork::churn(k: i32) -> i32
+programs/build/arena_refs/return_when_arms.bork::spin() -> unit
+programs/build/arena_refs/return_when_arms.bork::show(r: &RA) -> unit
+programs/build/arena_refs/return_when_arms.bork::make(k: K) -> RA
+programs/build/arena_refs/return_when_arms.bork::main() -> i32
+programs/build/arena_refs/return_when_arms.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/return_when_arms.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/return_when_arms.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_when_arms.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/return_when_arms.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/return_when_arms.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/return_when_arms.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/return_when_arms.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/return_when_arms.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/return_when_arms.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/return_when_arms.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_when_arms.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/return_when_arms.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/arena_refs/val_both_return_string_move.bork::run(r: ArenaRef<Node>) -> i32
+programs/build/arena_refs/val_both_return_string_move.bork::main() -> i32
+programs/build/arena_refs/val_else_move_string.bork::run(r: ArenaRef<Node>) -> unit
+programs/build/arena_refs/val_else_move_string.bork::main() -> unit
+programs/build/arena_refs/val_then_return_move.bork::run(r: ArenaRef<Node>) -> i32
+programs/build/arena_refs/val_then_return_move.bork::main() -> i32
+programs/build/arena_refs/weak_back_edge_usage.bork::read_parent(child: ArenaRef<Node>) -> i32
+programs/build/arena_refs/weak_back_edge_usage.bork::main() -> i32
+programs/build/arena_refs/when_arms_print.bork::label(r: ArenaRef<Node>) -> unit
+programs/build/arena_refs/when_arms_print.bork::main() -> unit
 programs/build/basics/array_index_assign.bork::main() -> i32
 programs/build/basics/div_by_minus_one.bork::main() -> i32
 programs/build/basics/div_by_zero_aborts.bork::main() -> i32
@@ -128,7 +414,7 @@ programs/build/closures/fnmut_counter.bork::main() -> i32
 programs/build/closures/fnonce_moves_object.bork::take(n: Node) -> i32
 programs/build/closures/fnonce_moves_object.bork::once(f: T0) -> i32
 programs/build/closures/fnonce_moves_object.bork::main() -> i32
-programs/build/closures/fnonce_ref_released_once.bork::eat(r: Ref<Node>) -> i32
+programs/build/closures/fnonce_ref_released_once.bork::eat(r: ArenaRef<Node>) -> i32
 programs/build/closures/fnonce_ref_released_once.bork::once(f: T0) -> i32
 programs/build/closures/fnonce_ref_released_once.bork::never(f: T0) -> i32
 programs/build/closures/fnonce_ref_released_once.bork::main() -> i32
@@ -200,7 +486,7 @@ programs/build/closures/non_move_ref_capture.bork::main() -> i32
 programs/build/closures/outer_name_before_shadowing_decl.bork::main() -> i32
 programs/build/closures/owned_values_with_refs.bork::apply(f: ()->i32) -> i32
 programs/build/closures/owned_values_with_refs.bork::once(f: T0) -> i32
-programs/build/closures/owned_values_with_refs.bork::eatv(v: Vec<Ref<Node>>) -> i32
+programs/build/closures/owned_values_with_refs.bork::eatv(v: Vec<ArenaRef<Node>>) -> i32
 programs/build/closures/owned_values_with_refs.bork::eath(h: Holder) -> i32
 programs/build/closures/owned_values_with_refs.bork::eatl(l: Link) -> i32
 programs/build/closures/owned_values_with_refs.bork::main() -> i32
@@ -256,17 +542,17 @@ programs/build/enums/match_generic_loop.bork::inner(w: &Wrap) -> i32
 programs/build/enums/match_generic_loop.bork::main() -> i32
 programs/build/enums/match_ref_counts.bork::peek(s: &Slot) -> i32
 programs/build/enums/match_ref_counts.bork::early(s: &Slot) -> i32
-programs/build/enums/match_ref_counts.bork::make(n: Ref<Node>) -> Slot
-programs/build/enums/match_ref_counts.bork::probe(r: Ref<Node>) -> i32
+programs/build/enums/match_ref_counts.bork::make(n: ArenaRef<Node>) -> Slot
+programs/build/enums/match_ref_counts.bork::probe(r: ArenaRef<Node>) -> i32
 programs/build/enums/match_ref_counts.bork::main() -> i32
 programs/build/enums/match_shapes.bork::area(s: &Shape) -> i32
 programs/build/enums/match_shapes.bork::describe(s: &Shape) -> unit
 programs/build/enums/match_shapes.bork::code(n: i32) -> i32
 programs/build/enums/match_shapes.bork::both(p: &Pair) -> i32
 programs/build/enums/match_shapes.bork::main() -> i32
-programs/build/enums/ref_payload.bork::hold(node: Ref<Node>) -> unit
+programs/build/enums/ref_payload.bork::hold(node: ArenaRef<Node>) -> unit
 programs/build/enums/ref_payload.bork::main() -> i32
-programs/build/enums/ref_to_enum.bork::link(leaf: Ref<Tree>) -> unit
+programs/build/enums/ref_to_enum.bork::link(leaf: ArenaRef<Tree>) -> unit
 programs/build/enums/ref_to_enum.bork::main() -> i32
 programs/build/enums/return_construct_in_branch.bork::churn(k: i32) -> i32
 programs/build/enums/return_construct_in_branch.bork::make(flag: bool) -> A
@@ -312,7 +598,7 @@ programs/build/enums/return_in_when_arm_stores_local.bork::main() -> i32
 programs/build/enums/return_method_result_ref.bork::churn(k: i32) -> i32
 programs/build/enums/return_method_result_ref.bork::make() -> Outer
 programs/build/enums/return_method_result_ref.bork::main() -> i32
-programs/build/enums/return_method_result_ref.bork::Box.get(this: &Box) -> Ref<N>
+programs/build/enums/return_method_result_ref.bork::Box.get(this: &Box) -> ArenaRef<N>
 programs/build/enums/return_move_object.bork::churn(k: i32) -> i32
 programs/build/enums/return_move_object.bork::make(flag: bool) -> A
 programs/build/enums/return_move_object.bork::main() -> i32
@@ -344,9 +630,9 @@ programs/build/enums/return_when_arms.bork::make(flag: bool) -> A
 programs/build/enums/return_when_arms.bork::main() -> i32
 programs/build/enums/scalar_payload_arms.bork::area(s: &Shape) -> i32
 programs/build/enums/scalar_payload_arms.bork::main() -> i32
-programs/build/enums/two_ref_variants.bork::one(n: Ref<Node>) -> unit
-programs/build/enums/two_ref_variants.bork::two(n: Ref<Node>) -> unit
-programs/build/enums/two_ref_variants.bork::nothing(n: Ref<Node>) -> unit
+programs/build/enums/two_ref_variants.bork::one(n: ArenaRef<Node>) -> unit
+programs/build/enums/two_ref_variants.bork::two(n: ArenaRef<Node>) -> unit
+programs/build/enums/two_ref_variants.bork::nothing(n: ArenaRef<Node>) -> unit
 programs/build/enums/two_ref_variants.bork::main() -> i32
 programs/build/enums/unit_payload.bork::nothing() -> unit
 programs/build/enums/unit_payload.bork::code(s: &Step) -> i32
@@ -523,10 +809,10 @@ programs/build/iter/vec_string_elems.bork::Iterator@0.next(this: &VecIter<T0>) -
 programs/build/iter/vec_string_elems.bork::IntoIter@1.intoIter(this: Vec<T0>) -> VecIter<T0>
 programs/build/iter/vec_string_elems.bork::Iterator@2.next(this: &Map<T0, T1>) -> T2?
 programs/build/iter/vec_string_elems.bork::Iterator@3.next(this: &Filter<T0, T1>) -> T0::Item?
-programs/build/loops/call_in_loop_alias_returned.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_alias_returned.bork::isNone(o: Option<Ref<Node>>) -> bool
-programs/build/loops/call_in_loop_alias_returned.bork::id(o: Option<Ref<Node>>) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_alias_returned.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_alias_returned.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_alias_returned.bork::isNone(o: Option<ArenaRef<Node>>) -> bool
+programs/build/loops/call_in_loop_alias_returned.bork::id(o: Option<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_alias_returned.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_alias_returned.bork::main() -> i32
 programs/build/loops/call_in_loop_alias_returned.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_alias_returned.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -545,10 +831,10 @@ programs/build/loops/call_in_loop_apply_closure.bork::make(n: i32) -> (i32)->i32
 programs/build/loops/call_in_loop_apply_closure.bork::apply(f: (i32)->i32, x: i32) -> i32
 programs/build/loops/call_in_loop_apply_closure.bork::total() -> i32
 programs/build/loops/call_in_loop_apply_closure.bork::main() -> i32
-programs/build/loops/call_in_loop_arg_to_reader.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_arg_to_reader.bork::isNone(o: Option<Ref<Node>>) -> bool
-programs/build/loops/call_in_loop_arg_to_reader.bork::id(o: Option<Ref<Node>>) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_arg_to_reader.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_arg_to_reader.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_arg_to_reader.bork::isNone(o: Option<ArenaRef<Node>>) -> bool
+programs/build/loops/call_in_loop_arg_to_reader.bork::id(o: Option<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_arg_to_reader.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_arg_to_reader.bork::main() -> i32
 programs/build/loops/call_in_loop_arg_to_reader.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_arg_to_reader.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -563,8 +849,8 @@ programs/build/loops/call_in_loop_arg_to_reader.bork::Vec.assignFrom(this: &Vec<
 programs/build/loops/call_in_loop_arg_to_reader.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_arg_to_reader.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_arg_to_reader.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/loops/call_in_loop_arm_binding_returned.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_arm_binding_returned.bork::find(v: &Vec<Ref<Node>>) -> Ref<Node>
+programs/build/loops/call_in_loop_arm_binding_returned.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_arm_binding_returned.bork::find(v: &Vec<ArenaRef<Node>>) -> ArenaRef<Node>
 programs/build/loops/call_in_loop_arm_binding_returned.bork::main() -> i32
 programs/build/loops/call_in_loop_arm_binding_returned.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_arm_binding_returned.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -591,9 +877,9 @@ programs/build/loops/call_in_loop_closure_only_called.bork::make(n: i32) -> (i32
 programs/build/loops/call_in_loop_closure_only_called.bork::total() -> i32
 programs/build/loops/call_in_loop_closure_only_called.bork::run() -> (i32)->i32
 programs/build/loops/call_in_loop_closure_only_called.bork::main() -> i32
-programs/build/loops/call_in_loop_isnone_reader.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_isnone_reader.bork::isNone(o: Option<Ref<Node>>) -> bool
-programs/build/loops/call_in_loop_isnone_reader.bork::count(v: &Vec<Ref<Node>>) -> i32
+programs/build/loops/call_in_loop_isnone_reader.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_isnone_reader.bork::isNone(o: Option<ArenaRef<Node>>) -> bool
+programs/build/loops/call_in_loop_isnone_reader.bork::count(v: &Vec<ArenaRef<Node>>) -> i32
 programs/build/loops/call_in_loop_isnone_reader.bork::main() -> i32
 programs/build/loops/call_in_loop_isnone_reader.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_isnone_reader.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -608,10 +894,10 @@ programs/build/loops/call_in_loop_isnone_reader.bork::Vec.assignFrom(this: &Vec<
 programs/build/loops/call_in_loop_isnone_reader.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_isnone_reader.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_isnone_reader.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/loops/call_in_loop_return_id_of_arg.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_return_id_of_arg.bork::isNone(o: Option<Ref<Node>>) -> bool
-programs/build/loops/call_in_loop_return_id_of_arg.bork::id(o: Option<Ref<Node>>) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_return_id_of_arg.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_return_id_of_arg.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_return_id_of_arg.bork::isNone(o: Option<ArenaRef<Node>>) -> bool
+programs/build/loops/call_in_loop_return_id_of_arg.bork::id(o: Option<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_return_id_of_arg.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_return_id_of_arg.bork::main() -> i32
 programs/build/loops/call_in_loop_return_id_of_arg.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_return_id_of_arg.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -626,8 +912,8 @@ programs/build/loops/call_in_loop_return_id_of_arg.bork::Vec.assignFrom(this: &V
 programs/build/loops/call_in_loop_return_id_of_arg.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_return_id_of_arg.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_return_id_of_arg.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/loops/call_in_loop_returns_bound_option_ref.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_returns_bound_option_ref.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_returns_bound_option_ref.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_returns_bound_option_ref.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::main() -> i32
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -642,8 +928,8 @@ programs/build/loops/call_in_loop_returns_bound_option_ref.bork::Vec.assignFrom(
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_returns_bound_option_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/loops/call_in_loop_returns_call_directly.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_returns_call_directly.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_returns_call_directly.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_returns_call_directly.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_returns_call_directly.bork::main() -> i32
 programs/build/loops/call_in_loop_returns_call_directly.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_returns_call_directly.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -658,9 +944,9 @@ programs/build/loops/call_in_loop_returns_call_directly.bork::Vec.assignFrom(thi
 programs/build/loops/call_in_loop_returns_call_directly.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_returns_call_directly.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_returns_call_directly.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::mkHolder(r: Ref<Node>) -> Holder
+programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::mkHolder(r: ArenaRef<Node>) -> Holder
 programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::mkFnE(n: i32) -> FnE
-programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::loopHolder(r: Ref<Node>) -> Holder
+programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::loopHolder(r: ArenaRef<Node>) -> Holder
 programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::loopFnE() -> FnE
 programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::churn() -> i32
 programs/build/loops/call_in_loop_returns_class_and_closure_enum.bork::main() -> i32
@@ -668,14 +954,14 @@ programs/build/loops/call_in_loop_returns_closure.bork::make(n: i32) -> ()->Stri
 programs/build/loops/call_in_loop_returns_closure.bork::churn() -> i32
 programs/build/loops/call_in_loop_returns_closure.bork::find() -> ()->String
 programs/build/loops/call_in_loop_returns_closure.bork::main() -> i32
-programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::mkOut(r: Ref<Node>) -> Out
-programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::mkObj(r: Ref<Node>) -> WithObj
-programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::loopOut(r: Ref<Node>) -> Out
-programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::loopObj(r: Ref<Node>) -> WithObj
+programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::mkOut(r: ArenaRef<Node>) -> Out
+programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::mkObj(r: ArenaRef<Node>) -> WithObj
+programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::loopOut(r: ArenaRef<Node>) -> Out
+programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::loopObj(r: ArenaRef<Node>) -> WithObj
 programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::churn() -> i32
 programs/build/loops/call_in_loop_returns_nested_and_object_enums.bork::main() -> i32
-programs/build/loops/call_in_loop_returns_option_ref.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_returns_option_ref.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_returns_option_ref.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_returns_option_ref.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_returns_option_ref.bork::main() -> i32
 programs/build/loops/call_in_loop_returns_option_ref.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_returns_option_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -694,9 +980,9 @@ programs/build/loops/call_in_loop_returns_plain_enum.bork::make(i: i32) -> E
 programs/build/loops/call_in_loop_returns_plain_enum.bork::find() -> E
 programs/build/loops/call_in_loop_returns_plain_enum.bork::churn() -> i32
 programs/build/loops/call_in_loop_returns_plain_enum.bork::main() -> i32
-programs/build/loops/call_in_loop_shadowed_name_returned.bork::pick(v: &Vec<Ref<Node>>, i: i32) -> Option<Ref<Node>>
-programs/build/loops/call_in_loop_shadowed_name_returned.bork::isNone(o: Option<Ref<Node>>) -> bool
-programs/build/loops/call_in_loop_shadowed_name_returned.bork::find(v: &Vec<Ref<Node>>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_shadowed_name_returned.bork::pick(v: &Vec<ArenaRef<Node>>, i: i32) -> Option<ArenaRef<Node>>
+programs/build/loops/call_in_loop_shadowed_name_returned.bork::isNone(o: Option<ArenaRef<Node>>) -> bool
+programs/build/loops/call_in_loop_shadowed_name_returned.bork::find(v: &Vec<ArenaRef<Node>>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_shadowed_name_returned.bork::main() -> i32
 programs/build/loops/call_in_loop_shadowed_name_returned.bork::vecNew() -> Vec<T0>
 programs/build/loops/call_in_loop_shadowed_name_returned.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -712,301 +998,15 @@ programs/build/loops/call_in_loop_shadowed_name_returned.bork::Vec.len(this: &Ve
 programs/build/loops/call_in_loop_shadowed_name_returned.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/loops/call_in_loop_shadowed_name_returned.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/loops/call_in_loop_stored_in_returned_object.bork::make(n: i32) -> ()->i32
-programs/build/loops/call_in_loop_stored_in_returned_object.bork::pick(r: Ref<Node>) -> Option<Ref<Node>>
+programs/build/loops/call_in_loop_stored_in_returned_object.bork::pick(r: ArenaRef<Node>) -> Option<ArenaRef<Node>>
 programs/build/loops/call_in_loop_stored_in_returned_object.bork::loopW() -> W
-programs/build/loops/call_in_loop_stored_in_returned_object.bork::loopH(r: Ref<Node>) -> H
+programs/build/loops/call_in_loop_stored_in_returned_object.bork::loopH(r: ArenaRef<Node>) -> H
 programs/build/loops/call_in_loop_stored_in_returned_object.bork::churn() -> i32
 programs/build/loops/call_in_loop_stored_in_returned_object.bork::main() -> i32
 programs/build/loops/for_nested.bork::main() -> i32
 programs/build/loops/for_sum.bork::main() -> i32
 programs/build/loops/while_accumulate.bork::main() -> i32
 programs/build/loops/while_break.bork::main() -> i32
-programs/build/managed_refs/cache_manager_graph.bork::main() -> i32
-programs/build/managed_refs/chained_cache_manager_graph.bork::main() -> i32
-programs/build/managed_refs/chained_expired_weak.bork::main() -> i32
-programs/build/managed_refs/chained_loop_cleanup.bork::main() -> i32
-programs/build/managed_refs/chained_partial_cleanup.bork::clear(holder: &Holder) -> Ref<Node>
-programs/build/managed_refs/chained_partial_cleanup.bork::main() -> i32
-programs/build/managed_refs/chained_three_bindings_value.bork::main() -> i32
-programs/build/managed_refs/count_of_last_reference.bork::main() -> i32
-programs/build/managed_refs/expired_weak_back_edge.bork::main() -> i32
-programs/build/managed_refs/none_arg_to_ref_param.bork::take(r: Ref<Node>) -> i32
-programs/build/managed_refs/none_arg_to_ref_param.bork::main() -> i32
-programs/build/managed_refs/presence_int_result.bork::pick(r: Ref<Node>) -> i32
-programs/build/managed_refs/presence_int_result.bork::main() -> i32
-programs/build/managed_refs/program_dynamic_across_blocks.bork::make_shared() -> Ref<Box>
-programs/build/managed_refs/program_dynamic_across_blocks.bork::main() -> i32
-programs/build/managed_refs/ref_field_assigned_from_inner_scope.bork::main() -> i32
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::main() -> i32
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/ref_move_into_field_and_vec.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_chain_local_ref.bork::spin() -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::make() -> Outer
-programs/build/managed_refs/return_chain_local_ref.bork::main() -> i32
-programs/build/managed_refs/return_chain_local_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_chain_local_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_chain_local_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_enum_payload_obj.bork::spin() -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::make() -> E
-programs/build/managed_refs/return_enum_payload_obj.bork::main() -> i32
-programs/build/managed_refs/return_enum_payload_obj.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_enum_payload_obj.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_enum_payload_obj.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_generic_box.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_generic_box.bork::spin() -> unit
-programs/build/managed_refs/return_generic_box.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_generic_box.bork::make() -> Box<RA>
-programs/build/managed_refs/return_generic_box.bork::main() -> i32
-programs/build/managed_refs/return_generic_box.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_generic_box.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_generic_box.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_generic_box.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_generic_box.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_generic_box.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_generic_box.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_generic_box.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_generic_box.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_generic_box.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_generic_box.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_generic_box.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_generic_box.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_ifval_ref.bork::spin() -> unit
-programs/build/managed_refs/return_ifval_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::make(o: Ref<P>) -> RA
-programs/build/managed_refs/return_ifval_ref.bork::main() -> i32
-programs/build/managed_refs/return_ifval_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_ifval_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_ifval_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_ifval_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_ifval_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_ifval_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_ifval_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_ifval_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_ifval_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_loop_before_ref.bork::spin() -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::find(limit: i32) -> RA
-programs/build/managed_refs/return_loop_before_ref.bork::main() -> i32
-programs/build/managed_refs/return_loop_before_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_loop_before_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_loop_before_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_loop_decl_ref.bork::spin() -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::find(limit: i32) -> RA
-programs/build/managed_refs/return_loop_decl_ref.bork::main() -> i32
-programs/build/managed_refs/return_loop_decl_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_loop_decl_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_loop_decl_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_nested_loops_ref.bork::spin() -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::find() -> RA
-programs/build/managed_refs/return_nested_loops_ref.bork::main() -> i32
-programs/build/managed_refs/return_nested_loops_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_nested_loops_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_nested_loops_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_nested_object_with_ref.bork::mkO() -> Outer
-programs/build/managed_refs/return_nested_object_with_ref.bork::main() -> i32
-programs/build/managed_refs/return_object_with_ref_field.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_object_with_ref_field.bork::spin() -> unit
-programs/build/managed_refs/return_object_with_ref_field.bork::mk() -> RA
-programs/build/managed_refs/return_object_with_ref_field.bork::mkOuter() -> Outer
-programs/build/managed_refs/return_object_with_ref_field.bork::mkEnum() -> E
-programs/build/managed_refs/return_object_with_ref_field.bork::main() -> i32
-programs/build/managed_refs/return_object_with_ref_field.bork::Holder.mixed(this: &Holder, flag: bool) -> RA
-programs/build/managed_refs/return_ref_from_call.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_ref_from_call.bork::spin() -> unit
-programs/build/managed_refs/return_ref_from_call.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::mkRef(k: i32) -> Ref<P>
-programs/build/managed_refs/return_ref_from_call.bork::wrap(k: i32) -> RA
-programs/build/managed_refs/return_ref_from_call.bork::main() -> i32
-programs/build/managed_refs/return_ref_from_call.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_ref_from_call.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_ref_from_call.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_ref_from_call.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_ref_from_call.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_ref_from_call.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_ref_from_call.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_ref_from_call.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_ref_from_call.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_scalar_this.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_scalar_this.bork::spin() -> unit
-programs/build/managed_refs/return_scalar_this.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_scalar_this.bork::main() -> i32
-programs/build/managed_refs/return_scalar_this.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_scalar_this.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_scalar_this.bork::Counter.pick(this: &Counter, flag: bool) -> A
-programs/build/managed_refs/return_scalar_this.bork::Counter.mkRef(this: &Counter) -> RA
-programs/build/managed_refs/return_scalar_this.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_scalar_this.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_scalar_this.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_scalar_this.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_scalar_this.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_scalar_this.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_scalar_this.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_scalar_this.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_scalar_this.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_scalar_this.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_scalar_this.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_this_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_this_ref.bork::spin() -> unit
-programs/build/managed_refs/return_this_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_this_ref.bork::main() -> i32
-programs/build/managed_refs/return_this_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_this_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_this_ref.bork::Holder.get(this: &Holder) -> RA
-programs/build/managed_refs/return_this_ref.bork::Holder.fresh(this: &Holder) -> RA
-programs/build/managed_refs/return_this_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_this_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_this_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_this_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_this_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_this_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_this_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_this_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_this_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_this_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_this_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_two_paths_ref.bork::spin() -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::make(flag: bool) -> RA
-programs/build/managed_refs/return_two_paths_ref.bork::main() -> i32
-programs/build/managed_refs/return_two_paths_ref.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_two_paths_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_two_paths_ref.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_vec_of_refs.bork::spin() -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::make() -> Bag
-programs/build/managed_refs/return_vec_of_refs.bork::main() -> i32
-programs/build/managed_refs/return_vec_of_refs.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_vec_of_refs.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_vec_of_refs.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/return_when_arms.bork::churn(k: i32) -> i32
-programs/build/managed_refs/return_when_arms.bork::spin() -> unit
-programs/build/managed_refs/return_when_arms.bork::show(r: &RA) -> unit
-programs/build/managed_refs/return_when_arms.bork::make(k: K) -> RA
-programs/build/managed_refs/return_when_arms.bork::main() -> i32
-programs/build/managed_refs/return_when_arms.bork::vecNew() -> Vec<T0>
-programs/build/managed_refs/return_when_arms.bork::vecWithCapacity(n: i32) -> Vec<T0>
-programs/build/managed_refs/return_when_arms.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_when_arms.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
-programs/build/managed_refs/return_when_arms.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
-programs/build/managed_refs/return_when_arms.bork::Vec.pop(this: &Vec<T0>) -> T0?
-programs/build/managed_refs/return_when_arms.bork::Vec.popRef(this: &Vec<T0>) -> T0
-programs/build/managed_refs/return_when_arms.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
-programs/build/managed_refs/return_when_arms.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
-programs/build/managed_refs/return_when_arms.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
-programs/build/managed_refs/return_when_arms.bork::Vec.len(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_when_arms.bork::Vec.capacity(this: &Vec<T0>) -> i32
-programs/build/managed_refs/return_when_arms.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/managed_refs/val_both_return_string_move.bork::run(r: Ref<Node>) -> i32
-programs/build/managed_refs/val_both_return_string_move.bork::main() -> i32
-programs/build/managed_refs/val_else_move_string.bork::run(r: Ref<Node>) -> unit
-programs/build/managed_refs/val_else_move_string.bork::main() -> unit
-programs/build/managed_refs/val_then_return_move.bork::run(r: Ref<Node>) -> i32
-programs/build/managed_refs/val_then_return_move.bork::main() -> i32
-programs/build/managed_refs/weak_back_edge_usage.bork::read_parent(child: Ref<Node>) -> i32
-programs/build/managed_refs/weak_back_edge_usage.bork::main() -> i32
-programs/build/managed_refs/when_arms_print.bork::label(r: Ref<Node>) -> unit
-programs/build/managed_refs/when_arms_print.bork::main() -> unit
 programs/build/methods/basic.bork::main() -> i32
 programs/build/methods/basic.bork::Point.sum(this: &Point) -> i32
 programs/build/methods/borrowed_receiver.bork::read(p: &Point) -> i32
@@ -1099,8 +1099,8 @@ programs/build/option/nullable_string_eq.bork::main() -> i32
 programs/build/option/nullable_when.bork::show(x: i32?) -> i32
 programs/build/option/nullable_when.bork::main() -> i32
 programs/build/option/option_conversions.bork::main() -> i32
-programs/build/option/option_conversions.bork::optionFromRef(r: Ref<T0>) -> Option<Ref<T0>>
-programs/build/option/option_conversions.bork::optionToRef(o: &Option<Ref<T0>>) -> Ref<T0>
+programs/build/option/option_conversions.bork::optionFromRef(r: ArenaRef<T0>) -> Option<ArenaRef<T0>>
+programs/build/option/option_conversions.bork::optionToRef(o: &Option<ArenaRef<T0>>) -> ArenaRef<T0>
 programs/build/option/option_result.bork::half(n: i32) -> i32?
 programs/build/option/option_result.bork::show(o: &i32?) -> i32
 programs/build/option/option_result.bork::parse(n: i32) -> Result<i32, String>
@@ -1509,7 +1509,7 @@ programs/build/segvec/element_view_in_loop.bork::SegVec.assignFrom(this: &SegVec
 programs/build/segvec/element_view_in_loop.bork::SegVec.len(this: &SegVec<T0>) -> i32
 programs/build/segvec/element_view_in_loop.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
 programs/build/segvec/element_view_in_loop.bork::SegVec.clear(this: &SegVec<T0>) -> unit
-programs/build/segvec/element_view_of_ref.bork::look(r: &Ref<Node>) -> i32
+programs/build/segvec/element_view_of_ref.bork::look(r: &ArenaRef<Node>) -> i32
 programs/build/segvec/element_view_of_ref.bork::main() -> i32
 programs/build/segvec/element_view_of_ref.bork::segVecNew() -> SegVec<T0>
 programs/build/segvec/element_view_of_ref.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
@@ -2465,7 +2465,7 @@ programs/build/vec/element_view_in_loop.bork::Vec.assignFrom(this: &Vec<T0>, src
 programs/build/vec/element_view_in_loop.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/vec/element_view_in_loop.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/vec/element_view_in_loop.bork::Vec.clear(this: &Vec<T0>) -> unit
-programs/build/vec/element_view_of_ref.bork::look(r: &Ref<Node>) -> i32
+programs/build/vec/element_view_of_ref.bork::look(r: &ArenaRef<Node>) -> i32
 programs/build/vec/element_view_of_ref.bork::main() -> i32
 programs/build/vec/element_view_of_ref.bork::vecNew() -> Vec<T0>
 programs/build/vec/element_view_of_ref.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -2984,6 +2984,11 @@ programs/build/vec/with_capacity.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<
 programs/build/vec/with_capacity.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/vec/with_capacity.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/vec/with_capacity.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/check/arena_refs/chained_scope.bork::use(a: ArenaRef<Node>) -> unit
+programs/check/arena_refs/chained_val_both_return_move.bork::take(var n: Node) -> ArenaRef<Node>
+programs/check/arena_refs/chained_val_both_return_move.bork::run(r: ArenaRef<Node>) -> i32
+programs/check/arena_refs/chained_val_else_moves_owner.bork::take(var n: Node) -> ArenaRef<Node>
+programs/check/arena_refs/chained_val_else_moves_owner.bork::run(r: ArenaRef<Node>) -> unit
 programs/check/borrow/array_slice_length.bork::main() -> i32
 programs/check/borrow/reborrow_in_for.bork::inner(a: &rw [i32; 2]) -> unit
 programs/check/borrow/reborrow_in_for.bork::outer(a: &rw [i32; 2]) -> unit
@@ -2996,7 +3001,7 @@ programs/check/borrow/reference_nested_call.bork::outer(p: &rw [i32; 2]) -> unit
 programs/check/borrow/reference_nested_call.bork::main() -> unit
 programs/check/conditionals/if_mismatch.bork::pick(flag: i32) -> i32
 programs/check/conditionals/if_mismatch.bork::main() -> i32
-programs/check/conditionals/if_return_move_then_use.bork::take(var n: Node) -> Ref<Node>
+programs/check/conditionals/if_return_move_then_use.bork::take(var n: Node) -> ArenaRef<Node>
 programs/check/conditionals/if_return_move_then_use.bork::run(flag: bool) -> i32
 programs/check/conditionals/nullable_eq.bork::main() -> i32
 programs/check/enums/exhaustive.bork::main() -> unit
@@ -3078,11 +3083,6 @@ programs/check/loops/for_iterator.bork::Iterator@0.next(this: &Counter) -> i32?
 programs/check/loops/for_iterator.bork::Iterator@1.next(this: &Words) -> String?
 programs/check/loops/for_sum.bork::main() -> i32
 programs/check/loops/while_break_continue.bork::main() -> i32
-programs/check/managed_refs/chained_scope.bork::use(a: Ref<Node>) -> unit
-programs/check/managed_refs/chained_val_both_return_move.bork::take(var n: Node) -> Ref<Node>
-programs/check/managed_refs/chained_val_both_return_move.bork::run(r: Ref<Node>) -> i32
-programs/check/managed_refs/chained_val_else_moves_owner.bork::take(var n: Node) -> Ref<Node>
-programs/check/managed_refs/chained_val_else_moves_owner.bork::run(r: Ref<Node>) -> unit
 programs/check/move_and_promote/move_block.bork::main() -> i32
 programs/check/option/nullable_is_option.bork::f(x: i32?) -> i32?
 programs/check/option/nullable_is_option.bork::g(o: String?) -> String?
