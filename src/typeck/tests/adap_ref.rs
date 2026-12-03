@@ -424,3 +424,65 @@ fn equality_of_one_kind_and_none_still_checks() {
         "{NODE}fun f(c: bool, a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    val x = r == None\n    val y = None != r\n    val z = a == None\n    return if (c) {{ r == r }} else {{ a == a }}\n}}\nfun main() {{}}\n"
     ));
 }
+
+fn main_stmts(source: &str, name: &str) -> (crate::hir::HirProgram, crate::ty::TyCtx, String) {
+    let (hir, tcx) = checked_of(source);
+    (hir, tcx, name.to_string())
+}
+
+#[test]
+fn a_shadowed_none_is_a_value_in_mixed_kind_equality_both_orders_and_kinds() {
+    // The local `None` is an ordinary operand: neither the peer hint nor the slot may convert it.
+    for (peer_kind, none_kind) in [("ArenaRef", "Ref"), ("Ref", "ArenaRef")] {
+        for op in ["==", "!="] {
+            for (lhs, rhs) in [("a", "None"), ("None", "a")] {
+                let source = format!(
+                    "{NODE}fun f(): bool {{\n    val a: {peer_kind}<Node> = Node(1)\n    val None: {none_kind}<Node> = Node(2)\n    return {lhs} {op} {rhs}\n}}\nfun main() {{}}\n"
+                );
+                let d = diags_of(&source);
+                assert!(has(&d, "equality operands must have the same type"), "{peer_kind} vs shadowed {none_kind}: {lhs} {op} {rhs}: {d:?}");
+            }
+        }
+    }
+    // Same kind on both sides is fine, shadowed or not.
+    hir_of(&format!(
+        "{NODE}fun f(): bool {{\n    val a: Ref<Node> = Node(1)\n    val None: Ref<Node> = Node(2)\n    return a == None\n}}\nfun main() {{}}\n"
+    ));
+}
+
+#[test]
+fn unshadowed_none_and_some_keep_working_in_slots_and_equality() {
+    let (hir, _) = checked_of(&format!(
+        "{NODE}fun f(a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    val x: Ref<Node> = None\n    val y: ArenaRef<Node> = Some(Node(1))\n    val z: Ref<Node> = Some(a)\n    return r == None && None != r && a == None && Some(a) != None\n}}\nfun main() {{}}\n"
+    ));
+    let f = hir.functions.iter().find(|f| f.name == "f").unwrap();
+    let HirStmt::VarDecl { value, .. } = &f.body.stmts[0] else { panic!("expected val x") };
+    assert!(matches!(value.kind, HirExprKind::None), "{:?}", value.kind);
+    let HirStmt::VarDecl { value, .. } = &f.body.stmts[2] else { panic!("expected val z") };
+    assert!(matches!(value.kind, HirExprKind::ArenaToRef(_)), "Some(a) into a Ref slot converts a: {:?}", value.kind);
+}
+
+#[test]
+fn a_user_defined_some_is_a_call_in_reference_slots_and_equality() {
+    // `Some` is a user function here: the call node must survive, with the slot's conversion on top.
+    let to_ref = "fun Some(n: ArenaRef<Node>): ArenaRef<Node> { return n }\n";
+    let (hir, _, _) = main_stmts(
+        &format!("{NODE}{to_ref}fun f(a: ArenaRef<Node>): i32 {{\n    val r: Ref<Node> = Some(a)\n    return 0\n}}\nfun main() {{}}\n"),
+        "f",
+    );
+    let f = hir.functions.iter().find(|f| f.name == "f").unwrap();
+    let HirStmt::VarDecl { value, .. } = &f.body.stmts[0] else { panic!("expected val r") };
+    let HirExprKind::ArenaToRef(inner) = &value.kind else { panic!("expected ArenaToRef, got {:?}", value.kind) };
+    assert!(matches!(inner.kind, HirExprKind::Call { .. }), "the user's `Some` stays a Call: {:?}", inner.kind);
+
+    // A `Some` returning the other kind than the peer: no conversion in equality, in either order and for `!=`.
+    let to_arena = "fun Some(n: Ref<Node>): Ref<Node> { return n }\n";
+    for op in ["==", "!="] {
+        for (lhs, rhs) in [("a", "Some(r)"), ("Some(r)", "a")] {
+            let d = diags_of(&format!(
+                "{NODE}{to_arena}fun f(a: ArenaRef<Node>, r: Ref<Node>): bool {{\n    return {lhs} {op} {rhs}\n}}\nfun main() {{}}\n"
+            ));
+            assert!(has(&d, "equality operands must have the same type"), "{lhs} {op} {rhs}: {d:?}");
+        }
+    }
+}

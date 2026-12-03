@@ -135,12 +135,12 @@ fn check_operands(
 }
 
 /// Checks an operand against its peer's type. For `==` / `!=` over a reference the peer type is an inference hint for the
-/// literals `None` / `Some(..)` only: any other operand is checked on its own, so no expression below it (an `if`, `if val`
+/// literals `None` / `Some(..)` only (not a local or function that shadows those names): any other operand is checked on its own, so no expression below it (an `if`, `if val`
 /// or `when` branch included) is ever a destination that inserts an `ArenaRef<T>` <-> `Ref<T>` conversion. Comparing the
 /// two kinds must name the conversion (RFC 0008 section 3.3).
 fn peer_hint(op: &BinOp, operand: &Expr, peer: Option<TyId>, return_ty: TyId, env: &mut Env<'_>) -> Checked {
     let reference_peer = peer.is_some_and(|ty| env.tcx.is_managed_ref(ty));
-    let literal = matches!(operand, Expr::None { .. } | Expr::Some { .. });
+    let literal = super::is_reference_literal(operand, env);
     if matches!(op, BinOp::Eq | BinOp::Ne) && reference_peer && !literal {
         return synthesize(operand, return_ty, env);
     }

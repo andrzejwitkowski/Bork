@@ -99,10 +99,10 @@ pub(super) fn dispatch(
         Expr::Move { name, span, id } => check_ident(name, *span, *id, UseKind::Move, env),
         Expr::Promote { name, span, id } => check_ident(name, *span, *id, UseKind::Promote, env),
         // A local, constant or function of the same name wins over the prelude's `None` / `Some`.
-        Expr::None { span, id } if env.binding("None").is_some() || env.constants.contains_key("None") => {
+        Expr::None { span, id } if none_is_shadowed(env) => {
             check_ident("None", *span, *id, UseKind::Local, env)
         }
-        Expr::Some { expr: inner, span, id } if env.fun_sig("Some").is_some() || env.binding("Some").is_some() => {
+        Expr::Some { expr: inner, span, id } if some_is_shadowed(env) => {
             let callee = Expr::Ident { name: "Some".into(), span: *span, id: *id };
             check_call(&callee, &[], std::slice::from_ref(inner), expected, return_ty, env)
         }
@@ -169,6 +169,26 @@ pub(super) fn dispatch(
             return_ty,
             env,
         ),
+    }
+}
+
+/// A local or constant named `None` wins over the prelude's `None`.
+pub(super) fn none_is_shadowed(env: &Env<'_>) -> bool {
+    env.binding("None").is_some() || env.constants.contains_key("None")
+}
+
+/// A local or a function named `Some` wins over the prelude's `Some(..)`.
+pub(super) fn some_is_shadowed(env: &Env<'_>) -> bool {
+    env.fun_sig("Some").is_some() || env.binding("Some").is_some()
+}
+
+/// Whether `expr` is the reference literal `None` / `Some(..)` and not a user's value or call of that name. The one
+/// predicate for every place that treats the two names as literals (`dispatch`, `check_managed_ref`, `==` peer hints).
+pub(super) fn is_reference_literal(expr: &Expr, env: &Env<'_>) -> bool {
+    match expr {
+        Expr::None { .. } => !none_is_shadowed(env),
+        Expr::Some { .. } => !some_is_shadowed(env),
+        _ => false,
     }
 }
 
@@ -398,18 +418,14 @@ fn check_managed_ref(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    // A local or constant named `None` / `Some` wins over the literal (same rule as in `dispatch`), so it is read as a
-    // value here and converted like any other reference operand.
-    let shadowed = |env: &Env<'_>, name: &str| env.binding(name).is_some() || env.constants.contains_key(name) || env.fun_sig(name).is_some();
-    if let Expr::None { span, .. } = expr {
-        if !shadowed(env, "None") {
-            return env.expr_at(HirExprKind::None, expected, *span);
-        }
+    // A shadowed `None` / `Some` is an ordinary value (see `is_reference_literal`), converted like any other operand.
+    if let (Expr::None { span, .. }, false) = (expr, none_is_shadowed(env)) {
+        return env.expr_at(HirExprKind::None, expected, *span);
     }
 
     let expected_inner = env.tcx.managed_ref_inner(expected);
     let source = match expr {
-        Expr::Some { expr, .. } if !shadowed(env, "Some") => dispatch(expr, expected_inner, return_ty, env),
+        Expr::Some { expr, .. } if !some_is_shadowed(env) => dispatch(expr, expected_inner, return_ty, env),
         other => synthesize(other, return_ty, env),
     };
     if source.ty == expected {
