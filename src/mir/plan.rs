@@ -60,8 +60,6 @@ struct State {
     scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
     /// Mono class name of every allocation: the sound fallback target set of a publication whose provenance is unknown.
     class_of: HashMap<NodeId, String>,
-    /// Locals proven to hold no reference (assigned the literal `None`): the only "empty" that is not "unknown".
-    proven_empty: HashSet<(usize, Local)>,
 }
 
 impl State {
@@ -75,7 +73,7 @@ impl State {
             + self.returned.len()
             + self.scopes.values().map(HashSet::len).sum::<usize>()
             + self.class_of.len()
-            + self.proven_empty.len()
+
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
@@ -161,7 +159,7 @@ impl Pass<'_> {
     }
 
     fn origins(&self, op: &Operand) -> Origins {
-        op.place().map(|p| self.local_origins(p.local)).unwrap_or_default()
+        op.place().map(|p| self.resolve_place(p).0).unwrap_or_default()
     }
 
     /// P1' (`AdaptivePublication`): a value that flows into something typed through an adaptive `Ref<T>` may be reached
@@ -324,9 +322,6 @@ impl Pass<'_> {
             }
             _ => Origins::new(),
         };
-        if matches!(rv, Rvalue::Use(Operand::Const(Const::None))) && dst.is_bare() {
-            self.st.proven_empty.insert((self.id, dst.local));
-        }
         let src_ty = match rv {
             Rvalue::Use(op) => self.operand_ty(op),
             _ => None,
@@ -443,20 +438,27 @@ impl Pass<'_> {
         }
     }
 
-    /// The allocations `base` reaches after the leading projections: a field step goes to what is nested in the owner
-    /// (the index is not tracked, so every nested object: sound), other steps keep the set.
-    fn walk(&self, base: Origins, proj: &[Proj]) -> Origins {
-        let mut cur = base;
+    /// The allocations `base` reaches after `proj`: a field step goes to what is nested in the owner (the index is not
+    /// tracked, so every nested object: sound), other steps keep the set. The flag is false when a field step found
+    /// nothing nested: the result then is the owner's set (legacy fallback) and the read is *unresolved*.
+    fn walk(&self, base: Origins, proj: &[Proj]) -> (Origins, bool) {
+        let (mut cur, mut complete) = (base, true);
         for p in proj {
             if matches!(p, Proj::Field(_)) {
                 let next: Origins = self.st.nested.iter().filter(|(o, _)| cur.contains(o)).map(|(_, i)| *i).collect();
-                // A node-less slot (the `Some(..)` wrapper) passes its payload on: nothing to step into.
-                if !next.is_empty() {
+                if next.is_empty() {
+                    complete = false;
+                } else {
                     cur = next;
                 }
             }
         }
-        cur
+        (cur, complete)
+    }
+
+    /// What a place read may reach, and whether that is complete.
+    fn resolve_place(&self, p: &Place) -> (Origins, bool) {
+        self.walk(self.local_origins(p.local), &p.proj)
     }
 
     /// A `Ref` read out of a field holds what was stored into that field, along the whole path (`h.inner.r`); any other
@@ -464,7 +466,7 @@ impl Pass<'_> {
     fn clone_origins(&self, src: &Operand) -> Origins {
         let Some(p) = src.place() else { return Origins::new() };
         let Some(Proj::Field(i)) = p.proj.last() else { return self.local_origins(p.local) };
-        let owners = self.walk(self.local_origins(p.local), &p.proj[..p.proj.len() - 1]);
+        let owners = self.walk(self.local_origins(p.local), &p.proj[..p.proj.len() - 1]).0;
         let mut out = Origins::new();
         for source in owners {
             if let Some(stored) = self.st.field.get(&(source, *i)) {
@@ -486,7 +488,7 @@ impl Pass<'_> {
         }
         let last_field = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_)));
         let prefix = &slot.proj[..last_field.unwrap_or(0)];
-        let sources = self.walk(self.local_origins(slot.local), prefix);
+        let sources = self.walk(self.local_origins(slot.local), prefix).0;
         self.st.add_ref_edges(&sources, &targets);
         let field = last_field.and_then(|k| if let Proj::Field(i) = slot.proj[k] { Some(i) } else { None });
         if let Some(i) = field {
@@ -539,25 +541,108 @@ fn adaptive_targets(tcx: &TyCtx, ty: TyId, out: &mut Vec<Option<String>>) {
     }
 }
 
-/// A local of adaptive type that holds no origin on the settled state is unresolved (a parameter, a call result, a read
-/// the analysis cannot follow), not proven empty: any allocation of its target class may be published through it.
-/// Returns whether that promoted something new.
+/// Whether a value of `ty` can carry a reference or an object, i.e. whether its provenance matters.
+fn carries(tcx: &TyCtx, ty: TyId) -> bool {
+    tcx.is_managed_ref(ty) || tcx.holds_object(ty) || tcx.is_callable(ty) || tcx.array_elem(ty).is_some() || tcx.vec_elem(ty).is_some()
+}
+
+/// Provenance is complete (RFC 0008 P1', "unknown never safe"). On the settled state, a local is *unresolved* when
+/// - it is an argument or a call result, or a place read the origins cannot follow (seeds);
+/// - it holds no origin and is not provably empty (all of its definitions are the literal `None` or copies of
+///   provably empty locals); or
+/// - any value that flows into one of its definitions is unresolved (a join of a known and an unknown alternative).
+/// Every allocation of the target class of an unresolved adaptive `Ref<T>` is published. Returns whether that promoted
+/// something new.
 fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     let before = st.program.len();
+    let mut dummy = HashMap::new();
+    let mut hits = Origins::new();
     for (id, body) in bodies.iter().enumerate() {
-        for (i, decl) in body.locals.iter().enumerate() {
-            let local = Local(i as u32);
-            if st.org.get(&(id, local)).is_some_and(|o| !o.is_empty()) || st.proven_empty.contains(&(id, local)) {
-                continue;
+        let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
+        let mut seeds: HashSet<Local> = HashSet::new();
+        let mut flows: Vec<(Local, Local)> = Vec::new();
+        let mut defined: HashSet<Local> = HashSet::new();
+        {
+            let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
+            for (i, decl) in body.locals.iter().enumerate() {
+                if decl.kind == LocalKind::Arg {
+                    seeds.insert(Local(i as u32));
+                }
             }
+            let mut scan = |uses: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
+                let (mut srcs, mut defs) = (Vec::new(), Vec::new());
+                uses(&mut |u| match u {
+                    Use::Op(op) => srcs.extend(op.place().map(|p| p.local)),
+                    Use::Read(p) | Use::Consume(p) => srcs.push(p.local),
+                    Use::Def(p) => defs.push(p.local),
+                    _ => {}
+                });
+                for d in &defs {
+                    defined.insert(*d);
+                    for s in &srcs {
+                        flows.push((*s, *d));
+                    }
+                }
+                defs
+            };
+            for block in &body.blocks {
+                for s in &block.stmts {
+                    let defs = scan(&mut |f| s.kind.walk(f));
+                    // A place read the analysis cannot follow leaves its destination unresolved.
+                    let read = match &s.kind {
+                        StmtKind::Assign(_, Rvalue::Use(op)) => op.place().filter(|p| !pass.resolve_place(p).1),
+                        // The last field is looked up in `field` (what was stored), only the prefix is walked.
+                        StmtKind::Ref(RefOp::Clone { src, .. }) => src.place().filter(|p| match p.proj.last() {
+                            Some(Proj::Field(_)) => !pass.walk(pass.local_origins(p.local), &p.proj[..p.proj.len() - 1]).1 || pass.clone_origins(src).is_empty(),
+                            _ => !pass.resolve_place(p).1,
+                        }),
+                        _ => None,
+                    };
+                    if read.is_some() {
+                        seeds.extend(defs);
+                    }
+                }
+                if let Some(t) = &block.term {
+                    let defs = scan(&mut |f| t.kind.walk(f));
+                    if matches!(t.kind, TermKind::Call { .. } | TermKind::CallClosure { .. }) {
+                        seeds.extend(defs);
+                    }
+                }
+            }
+        }
+        let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
+        // Provably empty: greatest fixpoint over copies, starting from the carrying locals that hold nothing.
+        let mut empty: HashSet<Local> = (0..body.locals.len() as u32)
+            .map(Local)
+            .filter(|l| carrying(*l) && !has_origin(*l) && !seeds.contains(l) && defined.contains(l))
+            .collect();
+        loop {
+            let drop: Vec<Local> = flows.iter().filter(|(s, d)| empty.contains(d) && carrying(*s) && !empty.contains(s)).map(|(_, d)| *d).collect();
+            if drop.is_empty() {
+                break;
+            }
+            for d in drop {
+                empty.remove(&d);
+            }
+        }
+        let mut unresolved: HashSet<Local> = seeds.clone();
+        unresolved.extend((0..body.locals.len() as u32).map(Local).filter(|l| carrying(*l) && !has_origin(*l) && !empty.contains(l)));
+        loop {
+            let grown: Vec<Local> = flows.iter().filter(|(s, d)| unresolved.contains(s) && carrying(*s) && !unresolved.contains(d)).map(|(_, d)| *d).collect();
+            if grown.is_empty() {
+                break;
+            }
+            unresolved.extend(grown);
+        }
+        for l in unresolved {
             let mut targets = Vec::new();
-            adaptive_targets(tcx, decl.ty, &mut targets);
+            adaptive_targets(tcx, body.locals[l.0 as usize].ty, &mut targets);
             for target in targets {
-                let hit: Origins = st.class_of.iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n).collect();
-                st.mark_program(&hit);
+                hits.extend(st.class_of.iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n));
             }
         }
     }
+    st.mark_program(&hits);
     st.program.len() != before
 }
 

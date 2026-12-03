@@ -204,3 +204,86 @@ fn p3_nested_scopes_and_loop_iterations() {
     assert!(is_scoped(domain_of(&confined, "Node")), "{confined:?}");
     let _ = class_of(&confined, "Node");
 }
+
+type Plan = Vec<(String, ArenaClass, LifetimeDomain)>;
+
+/// The whole plan as `class:Domain` strings in source order, so a test names every allocation, not "at least one".
+fn shape(plan: &Plan) -> Vec<String> {
+    plan.iter()
+        .map(|(c, class, d)| {
+            let class = if *class == ArenaClass::Dynamic { "dyn" } else { "lex" };
+            let d = if is_scoped(*d) { "scoped" } else { "program" };
+            format!("{c}:{class}:{d}")
+        })
+        .collect()
+}
+
+#[test]
+fn p1_projected_object_read_publishes_the_field_object_not_its_holder() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ node: Node }}\nfun main() {{ val h = Holder(Node(1))\n val r: Ref<Node> = h.node }}"
+    ));
+    // Only the `Node` is published; `Holder` keeps its scope.
+    assert_eq!(shape(&plan), ["Holder:lex:scoped", "Node:dyn:program"], "{plan:?}");
+}
+
+#[test]
+fn p1_known_alternative_joined_with_unknown_stays_unresolved() {
+    // `r` is `a` on one path and a call result on the other: the known origin must not hide the unknown one.
+    let plan = plan_of(&format!(
+        "{NODE}fun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n var x: ArenaRef<Node> = a\n if (n.id > 0) {{ x = other() }}\n val r: Ref<Node> = x }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_none_plus_unresolved_definition_is_not_proven_empty() {
+    let plan = plan_of(&format!(
+        "{NODE}fun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n var x: ArenaRef<Node> = None\n if (n.id > 0) {{ x = other() }}\n val r: Ref<Node> = x }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_reads_the_enum_payload_before_publishing() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val e = E.A(a)\n val z: i32 = when e {{ A(x) => {{ val r: Ref<Node> = x\n 1 }}\n B => {{ 0 }} }} }}"
+    ));
+    // The payload read reaches `n` exactly; `m` is not published.
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| *d).collect();
+    assert_eq!(nodes.iter().map(|d| is_scoped(*d)).collect::<Vec<_>>(), [false, true], "{plan:?}");
+}
+
+#[test]
+fn p1_publication_inside_the_closure_through_the_captured_value() {
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val f = {{ -> val r: Ref<Node> = a\n 0 }} }}"
+    ));
+    assert_published(&plan);
+}
+
+#[test]
+fn p1_vec_element_published_without_any_call_argument_escape() {
+    // Nothing is pushed into a call: the only publication is the adaptive conversion of the element read.
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val b: ArenaRef<Node> = m\n val xs = [a]\n val r: Ref<Node> = xs[0] }}"
+    ));
+    assert_eq!(shape(&plan), ["Node:dyn:program", "Node:dyn:scoped"], "{plan:?}");
+}
+
+#[test]
+fn p3_a_to_b_to_c_cascade_when_only_a_is_published() {
+    let src = |publish: &str| {
+        format!(
+            "class C {{ id: i32 }}\nclass B {{ c: ArenaRef<C> }}\nclass A {{ b: ArenaRef<B> }}\nclass D {{ id: i32 }}\nfun main() {{ val c = C(1)\n val b = B(c)\n val a = A(b)\n val d = D(4)\n {publish} }}"
+        )
+    };
+    let control = plan_of(&src(""));
+    assert!(control.iter().all(|(.., d)| is_scoped(*d)), "no publication: nothing is promoted: {control:?}");
+    let published = plan_of(&src("val ra: ArenaRef<A> = a\n val r: Ref<A> = ra"));
+    let by_class = |c: &str| domain_of(&published, c);
+    assert_eq!(by_class("A"), LifetimeDomain::Program, "{published:?}");
+    assert_eq!(by_class("B"), LifetimeDomain::Program, "{published:?}");
+    assert_eq!(by_class("C"), LifetimeDomain::Program, "{published:?}");
+    assert!(is_scoped(by_class("D")), "{published:?}");
+}
