@@ -1054,3 +1054,42 @@ fn a_fresh_object_handed_to_a_call_is_no_longer_provably_fresh() {
     });
     assert!(m.iter().any(|m| m.contains("fresh Store") && m.contains("empty slot")), "{m:?}");
 }
+
+#[test]
+fn a_copy_made_before_publication_is_relocated_with_the_field() {
+    // x = alloc; y = x; this.a = x; grow(this.a); use(y): `y` named the storage before it became `this.a`'s.
+    let body = format!("{ALLOC}        val y = x\n        this.a = move x\n        val o = this.a\n        this.a = bufGrow(&o, c)\n        return slotLoad(&y, 0)");
+    let m = publish_msgs(&body, |_| {});
+    assert!(m.iter().any(|m| m.contains("relocated by a grow")), "{m:?}");
+    // Control: the same without the use of the old name.
+    let ok = publish_msgs(&format!("{ALLOC}        val y = x\n        this.a = move x\n        val o = this.a\n        this.a = bufGrow(&o, c)"), |_| {});
+    assert!(ok.is_empty(), "{ok:?}");
+}
+
+#[test]
+fn a_ref_payload_slot_of_an_enum_variant_is_written_only_by_store() {
+    use bork::mir::body::{Proj, RefOp, Rvalue, StmtKind};
+    let src = "class Node {\n    id: i32\n}\nenum Slot {\n    Empty,\n    Held(node: Ref<Node>, tag: i32),\n}\n\
+fun main(): i32 {\n    val n = Node(7)\n    val a: Ref<Node> = n\n    val s = Slot.Held(a, 4)\n    return 0\n}\n";
+    let mut result = bork::frontend::check_allowing_unsafe(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut main = build_program(&mono, &result.tcx).unwrap().into_iter().find(|b| b.name == "main").unwrap();
+    assert!(verify(&main, &result.tcx).is_empty());
+    // The builder's `Store` into `s@1.0` becomes a plain copy: it would drop the slot's lease without a release.
+    let mut done = false;
+    for s in main.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::Ref(RefOp::Store { slot, value, .. }) = &s.kind {
+            if slot.proj.iter().any(|p| matches!(p, Proj::Variant(_))) && !done {
+                s.kind = StmtKind::Assign(slot.clone(), Rvalue::Use(value.clone()));
+                done = true;
+            }
+        }
+    }
+    assert!(done, "a variant payload Store");
+    let m: Vec<String> = verify(&main, &result.tcx).into_iter().map(|e| e.message).collect();
+    // Excluded by the structural verifier (`verify.rs`) even before the lease analysis: the existing invariant is that a
+    // `Ref` payload slot is written by `Store` only. The lease check (`place_ty` now types variant payloads) agrees.
+    assert!(m.iter().any(|m| m.contains("without `Store`")), "{m:?}");
+}

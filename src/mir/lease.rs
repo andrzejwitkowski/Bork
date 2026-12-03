@@ -143,6 +143,9 @@ struct S {
     flag: BTreeMap<Local, Local>,
     /// Ref slots registered for drop in a lexical arena, until that region ends.
     registered: BTreeMap<Local, RegionId>,
+    /// Observation slots an arena callback may still read, until that arena dies. Independent of the pin: a consuming
+    /// `ObservationRelease` clears the pin but does not unregister the callback.
+    cleanup: BTreeSet<(Local, Own)>,
     /// Variables a `Clone` wrote that are not yet registered for release in their own region's arena.
     pending: BTreeSet<(Local, Own)>,
     /// Objects allocated here whose fields may still be uninitialised, and the `Ref` fields written since.
@@ -235,6 +238,7 @@ fn join(a: &S, b: &S) -> S {
         obs,
         flag: agree(&a.flag, &b.flag),
         registered,
+        cleanup: a.cleanup.union(&b.cleanup).copied().collect(),
         pending: a.pending.union(&b.pending).copied().collect(),
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
         published: a.published.union(&b.published).copied().collect(),
@@ -406,15 +410,30 @@ impl Ctx<'_> {
 
     fn place_ty(&self, p: &Place) -> Option<TyId> {
         let mut ty = self.body.local(p.local)?.ty;
+        let mut variant: Option<u32> = None;
         for pr in &p.proj {
             match pr {
                 Proj::Deref if !self.tcx.is_managed_ref(ty) => {}
+                Proj::Field(i) if variant.is_some() => {
+                    let name = crate::mono::enum_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
+                    ty = *self.body.classes.get(&format!("{name}@{}", variant.take()?))?.get(*i as usize)?;
+                }
                 Proj::Field(i) => {
                     let name = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
                     ty = *self.body.classes.get(&name)?.get(*i as usize)?;
                 }
+                // An enum payload: the variant's own field types (`Enum@index`), or a nullable's `T`.
+                Proj::Variant(v) => variant = Some(*v),
+                Proj::Some => {
+                    let (_, args) = self.tcx.enum_args(self.tcx.deref_ty(ty))?;
+                    ty = *args.first()?;
+                }
                 _ => return None,
             }
+        }
+        // A variant projection not followed by a field names the payload as a whole: not a typed place.
+        if variant.is_some() {
+            return None;
         }
         Some(ty)
     }
@@ -616,6 +635,7 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
         for (l, _) in &st.pending {
             if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
                 rep(Some(si), format!("T1: Clone into `_{}` was never registered for release before its region ends", l.0));
@@ -719,11 +739,13 @@ impl Ctx<'_> {
     /// those flows (P3); this checks it. An unknown target counts as possibly scoped.
     fn leaves_body(&self, st: &S, op: &Operand, how: &str, rep: &mut Report, si: Option<usize>) {
         let Some(p) = op.place() else { return };
-        if !p.is_bare() {
+        // A projected callable (`holder.callback`, or a place whose type is unknown) leaves with every capture its holder
+        // carries. Other projected places are not tracked here.
+        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t)) {
             return;
         }
         // A `Ref` by its targets; a closure value by the scoped targets it captured.
-        let tg = if self.is_ref_local(p.local) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
+        let tg = if p.is_bare() && self.is_ref_local(p.local) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
         if let Some(t) = self.expand(&tg).first() {
             rep(si, format!("Conf: a Ref that may point into scoped arena {t:?} is {how}"));
         }
@@ -828,7 +850,10 @@ impl Ctx<'_> {
         } else if dst.is_bare() {
             let mut g = Gen::new(dst.local);
             g.own = src_place.and_then(|p| self.read(st, p).filter(|_| p.is_bare()));
-            if let Some(c) = src_place.filter(|p| p.is_bare()).and_then(|p| st.caps.get(&p.local)) {
+            // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
+            // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
+            let callable = |p: &Place| p.is_bare() || self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t));
+            if let Some(c) = src_place.filter(|p| callable(p)).and_then(|p| st.caps.get(&p.local)) {
                 g.caps = Some(c.clone());
             }
             if self.is_ref_local(dst.local) {
@@ -876,6 +901,7 @@ impl Ctx<'_> {
         let mut flag: Option<(Local, Local)> = None;
         let mut registered: Option<(Local, RegionId)> = None;
         let mut obs_edit: Option<(Local, ObsSt, Vec<ObsSt>)> = None;
+        let mut registered_obs: Option<(Local, Own)> = None;
         let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
@@ -955,6 +981,9 @@ impl Ctx<'_> {
             }
             StmtKind::Observe { obs, object, absent, value } => {
                 let target = self.op_targets(st, value);
+                for (_, a) in st.cleanup.iter().filter(|(l, _)| l == obs) {
+                    rep(Some(si), format!("observation _{} is reused while its earlier registration in {a:?} can still consume the slot", obs.0));
+                }
                 if st.obs.get(obs).is_some_and(|o| o.st.iter().any(|x| matches!(x, ObsSt::Pinned | ObsSt::Registered(_)))) {
                     rep(Some(si), format!("observation _{} is taken again while its pin is still held", obs.0));
                 }
@@ -983,6 +1012,7 @@ impl Ctx<'_> {
                                 rep(Some(si), format!("Conf: observation _{} is registered in {a:?}, outside Scope(parent r{}) of its target", obs.0, q.0));
                             }
                         }
+                        registered_obs = Some((*obs, a));
                         obs_edit = Some((*obs, ObsSt::Registered(a), vec![ObsSt::Pinned]));
                     }
                 },
@@ -1025,6 +1055,14 @@ impl Ctx<'_> {
                 st.caps.entry(g.local).or_default().extend(c);
             }
             if let Some(b) = g.buf {
+                // Publishing renames the storage from its allocation to the field: every earlier copy of it (`y = x`
+                // before `this.f = x`) names the same storage, so it moves to the field key too, or a later grow of the
+                // field would miss it.
+                if let Some(k) = g.publish {
+                    for v in st.buf_id.values_mut().filter(|v| **v == k) {
+                        *v = b;
+                    }
+                }
                 st.buf_id.insert(g.local, b);
                 if g.fresh {
                     st.dead.remove(&b);
@@ -1086,6 +1124,7 @@ impl Ctx<'_> {
             st.pending.retain(|(x, _)| *x != l);
         }
         st.pending.extend(pend);
+        st.cleanup.extend(registered_obs);
         for l in aliased {
             st.fresh.remove(&l);
         }

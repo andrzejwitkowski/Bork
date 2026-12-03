@@ -1070,3 +1070,65 @@ fn a_closure_stored_in_a_field_makes_its_holder_carry_the_captures() {
     let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(5))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
     has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
 }
+
+// --- #414 review 2: observation cleanup authority ---
+
+/// Observe `_5`; on the present path register it in r1's arena (or not) and release it; join; observe `_5` again.
+fn observed_twice(register_first: bool) -> Body {
+    let observe = (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) });
+    let mut present = Vec::new();
+    if register_first {
+        present.push(register(ArenaRef::Current));
+    }
+    present.push((R1, StmtKind::ObservationRelease(Local(5))));
+    lbody(
+        &env(),
+        vec![
+            vec![
+                (R0, StmtKind::RegionEnter(R0)),
+                (R0, StmtKind::RegionEnter(R1)),
+                (R1, create_scoped(ArenaRef::Current)),
+                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaRef::Current, target: ArenaRef::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+                observe.clone(),
+            ],
+            present,
+            vec![observe, (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(2)), TermKind::Return],
+    )
+}
+
+#[test]
+fn a_released_observation_slot_is_not_reused_while_its_registration_can_still_consume_it() {
+    // The release cleared the pin, but the arena's callback is still registered and reads `_5` when r1 dies.
+    has(&lmsgs(&observed_twice(true)), "reused while its earlier registration");
+    // Without the registration nothing can consume the slot later: no such report (the second take is unrelated).
+    assert!(!lmsgs(&observed_twice(false)).iter().any(|m| m.contains("reused while")), "{:?}", lmsgs(&observed_twice(false)));
+}
+
+// --- #414 review 2: closure provenance through projected reads ---
+
+/// `_6` captures the scoped `Ref`, is written into `_5.0`, read back into `_3`, and `_3` is then `tail`ed.
+fn held_closure(tail: TermKind, read_back: bool) -> Body {
+    let holder = Place { local: Local(5), proj: vec![Proj::Field(0)] };
+    let mut head = closure_head();
+    head.push((R1, StmtKind::Assign(p(5), Rvalue::Use(Operand::Const(Const::Int(0))))));
+    head.push((R1, StmtKind::Assign(holder.clone(), Rvalue::Use(Operand::Copy(p(6))))));
+    if read_back {
+        head.push((R1, StmtKind::Assign(p(3), Rvalue::Use(Operand::Copy(holder)))));
+    }
+    lbody(&env(), vec![head, vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]], vec![tail, TermKind::Return])
+}
+
+fn call_of(arg: Operand) -> TermKind {
+    TermKind::Call { callee: "g".into(), args: vec![arg], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }
+}
+
+#[test]
+fn a_closure_read_back_out_of_a_holder_still_carries_its_captures() {
+    // `holder.callback = c; d = holder.callback; g(d)`: `d` has no captures of its own unless the read propagates them.
+    has(&lmsgs(&held_closure(call_of(Operand::Copy(p(3))), true)), "passed to a call");
+    // `g(holder.callback)`: a projected argument is no way around the check either.
+    let projected = Place { local: Local(5), proj: vec![Proj::Field(0)] };
+    has(&lmsgs(&held_closure(call_of(Operand::Copy(projected)), false)), "passed to a call");
+}

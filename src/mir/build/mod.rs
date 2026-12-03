@@ -312,7 +312,10 @@ impl<'a> FnBuilder<'a> {
             abi: self.abi,
             ret: self.ret,
             classes: std::rc::Rc::new(
-                self.mono.hir.classes.iter().map(|c| (c.name.clone(), c.fields.iter().map(|f| f.ty).collect())).chain(self.mono.hir.enums.iter().map(|e| (e.name.clone(), e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)).collect()))).collect(),
+                self.mono.hir.classes.iter().map(|c| (c.name.clone(), c.fields.iter().map(|f| f.ty).collect())).chain(self.mono.hir.enums.iter().map(|e| (e.name.clone(), e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty)).collect())))
+                    // One entry per variant (`Enum@index`), so a `Variant(i).Field(j)` projection can be typed.
+                    .chain(self.mono.hir.enums.iter().flat_map(|e| e.variants.iter().enumerate().map(|(i, v)| (format!("{}@{i}", e.name), v.fields.iter().map(|f| f.ty).collect()))))
+                    .collect(),
             ),
         })
     }
