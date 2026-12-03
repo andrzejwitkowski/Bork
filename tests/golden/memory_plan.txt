@@ -220,7 +220,7 @@ programs/build/closures/capture_unit_option.bork: 149..153 Option<unit> Lexical 
 programs/build/closures/closure_field_bounded_param_in_impl.bork: 454..460 Holder<closure#0(i32)->i32> Dynamic Program
 programs/build/closures/closure_field_ref_outer_block.bork: 314..318 Node Dynamic LexicalScope(0)
 programs/build/closures/closure_field_ref_outer_block.bork: 334..335 H Dynamic Program
-programs/build/closures/closure_field_ref_outer_block.bork: 426..430 Node Dynamic LexicalScope(4)
+programs/build/closures/closure_field_ref_outer_block.bork: 426..430 Node Dynamic Program
 programs/build/closures/closure_field_ref_outer_block.bork: 446..447 H Dynamic Program
 programs/build/closures/closure_in_class_field.bork: 442..445 Btn Dynamic Program
 programs/build/closures/closure_in_class_field.bork: 510..517 Counter Lexical LexicalScope(1)
@@ -1284,6 +1284,7 @@ programs/build/vec/with_capacity.bork: 1712..1716 Node Dynamic Program
 programs/build/vec/with_capacity.bork: 3685..3688 Vec<ArenaRef<Node>> Lexical LexicalScope(14)
 programs/build/vec/with_capacity.bork: 3685..3688 Vec<String> Lexical LexicalScope(14)
 programs/build/vec/with_capacity.bork: 3685..3688 Vec<i32> Lexical LexicalScope(14)
+programs/check/adaptive_refs/conversions.bork: 503..507 Node Dynamic Program
 programs/check/arena_refs/chained_val_both_return_move.bork: 150..154 Node Dynamic Program
 programs/check/arena_refs/chained_val_else_moves_owner.bork: 145..149 Node Dynamic Program
 programs/check/conditionals/if_return_move_then_use.bork: 143..147 Node Dynamic Program

@@ -165,7 +165,7 @@ fn main (parent=false, sink=false) {
     _10 = copy _9  // label "h": H decl
     region_enter r1
     storage_live _11
-    _12 = arena_create_dynamic parent=current scoped=true
+    _12 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _12
     _13 = alloc Object { class: "Node" } in fresh12  // label "Node": Node
     _13.0 = 5  // label "Node.id": i32 decl owner=fresh12

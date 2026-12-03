@@ -85,7 +85,7 @@ impl<'a> FnBuilder<'a> {
                 HirAssignTarget::Name { name } => {
                     let local = self.lookup(name, span)?;
                     let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
-                    if self.tcx.is_arena_ref(self.locals[local.0 as usize].ty) {
+                    if self.tcx.is_managed_ref(self.locals[local.0 as usize].ty) {
                         let store = RefOp::Store { slot: Place::local(local), owner: ArenaTarget::Home(local), value: v, fresh: false };
                         self.stmt(StmtKind::Ref(store), span, Some(value.id));
                         return Ok(());
@@ -99,7 +99,7 @@ impl<'a> FnBuilder<'a> {
             HirStmt::Expr(e) => {
                 // A discarded owned `Ref` is released.
                 if let Operand::Move(p) = self.expr(e)? {
-                    if p.is_bare() && self.tcx.is_arena_ref(e.ty) {
+                    if p.is_bare() && self.tcx.is_managed_ref(e.ty) {
                         self.stmt(StmtKind::Ref(RefOp::Drop(Operand::Move(p))), span, Some(e.id));
                     }
                 }
@@ -122,12 +122,12 @@ impl<'a> FnBuilder<'a> {
             .ok_or_else(|| BuildError::Internal("field assignment on a non-class".into()))?;
         let ty = class.fields[field_index].ty;
         let mut slot = Place::local(object);
-        if self.tcx.is_arena_ref(self.tcx.deref_ty(receiver.ty)) {
+        if self.tcx.is_managed_ref(self.tcx.deref_ty(receiver.ty)) {
             slot.proj.push(Proj::Deref);
         }
         slot.proj.push(Proj::Field(field_index as u32));
         // A plain field being overwritten is labelled, a `Ref` slot is not.
-        let named = (!self.tcx.is_arena_ref(ty)).then(|| (format!("{}.{}", class.name, class.fields[field_index].name), &class.fields[field_index]));
+        let named = (!self.tcx.is_managed_ref(ty)).then(|| (format!("{}.{}", class.name, class.fields[field_index].name), &class.fields[field_index]));
         self.store_owned(slot, v, ty, &arena, false, span, named)
     }
 

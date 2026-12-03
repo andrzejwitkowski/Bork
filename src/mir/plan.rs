@@ -55,7 +55,16 @@ struct State {
     program: HashSet<NodeId>,
     edges: HashSet<(NodeId, NodeId)>,
     nested: HashSet<(NodeId, NodeId)>,
+    /// `nested` by field: the objects stored in field `i` of `owner`. A read of field `i` is complete only from here.
+    nested_at: HashMap<(NodeId, u32), Origins>,
+    /// Fields that may hold a value of unresolved provenance (owner allocation, field index), and fields of any owner.
+    bad: HashSet<(NodeId, u32)>,
+    bad_all: HashSet<u32>,
     returned: HashSet<NodeId>,
+    /// Where each allocation lives: `(body, region)` of every site that allocates it (one node per generic instance).
+    scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
+    /// Mono class name of every allocation: the sound fallback target set of a publication whose provenance is unknown.
+    class_of: HashMap<NodeId, String>,
 }
 
 impl State {
@@ -66,7 +75,11 @@ impl State {
             + self.program.len()
             + self.edges.len()
             + self.nested.len()
+            + self.nested_at.values().map(HashSet::len).sum::<usize>()
             + self.returned.len()
+            + self.scopes.values().map(HashSet::len).sum::<usize>()
+            + self.class_of.len()
+
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
@@ -90,6 +103,22 @@ impl State {
             }
         }
     }
+}
+
+/// `inner` is `outer` or nested in it.
+fn within(body: &Body, outer: RegionId, inner: RegionId) -> bool {
+    outer == inner || encloses(body, outer, inner)
+}
+
+/// The owner of a counted lease (RFC 0008 5.4 `Scope(L)`): a region's arena, the arenas of some objects, or something
+/// the planner cannot place (result sink, caller, root, fresh arena, an object it knows nothing about).
+enum Owner {
+    Region(RegionId),
+    Nodes(Origins),
+    External,
+    /// The caller's result sink or parent arena. Not proven here: returned values are placed by the `returned` rule,
+    /// and promoting them as unknown owners moved ~220 corpus allocations to `Program` (#387 A2). Open obligation.
+    Returned,
 }
 
 fn encloses(body: &Body, ancestor: RegionId, region: RegionId) -> bool {
@@ -136,10 +165,66 @@ impl Pass<'_> {
     }
 
     fn origins(&self, op: &Operand) -> Origins {
-        op.place().map(|p| self.local_origins(p.local)).unwrap_or_default()
+        op.place().map(|p| self.resolve_place(p).0).unwrap_or_default()
+    }
+
+    /// P1' (`AdaptivePublication`): a value that flows into something typed through an adaptive `Ref<T>` may be reached
+    /// by a `Back` lease, so its target loses every confinement proof. Even when the `Ref` never leaves its scope.
+    fn adaptive(&self, ty: TyId) -> bool {
+        self.tcx.is_adap_ref(ty) || self.tcx.data(ty).children().into_iter().any(|c| self.adaptive(c))
+    }
+
+    fn publish_if_adaptive(&mut self, ty: TyId, value: &Origins) {
+        if self.adaptive(ty) {
+            self.st.mark_program(value);
+        }
+    }
+
+    fn resolve(&self, target: &ArenaTarget, here: RegionId) -> Owner {
+        match target {
+            ArenaTarget::Current => Owner::Region(here),
+            ArenaTarget::Region(r) => Owner::Region(*r),
+            ArenaTarget::Home(l) => Owner::Region(self.body.locals[l.0 as usize].region),
+            ArenaTarget::ObjectArena(l) => Owner::Nodes(self.local_origins(*l)),
+            ArenaTarget::Root | ArenaTarget::Fresh(_) => Owner::External,
+            ArenaTarget::ResultSink | ArenaTarget::CallerParent => Owner::Returned,
+        }
+    }
+
+    /// The regions of this body in which `node` is allocated (sites of other bodies are checked in their own pass).
+    fn sites_of(&self, node: NodeId) -> Vec<RegionId> {
+        self.st.scopes.get(&node).into_iter().flatten().filter(|(b, _)| *b == self.id).map(|(_, r)| *r).collect()
+    }
+
+    /// P3: a counted lease from `owner` to each of `targets` needs the owner to live inside the target's scope.
+    /// Whatever cannot be shown to (unknown owner, no site in this body) leaves the target program-lived.
+    fn confine(&mut self, owner: Owner, targets: &Origins) {
+        for t in targets {
+            let scopes = self.sites_of(*t);
+            let ok = !scopes.is_empty()
+                && match &owner {
+                    Owner::External => false,
+                    Owner::Returned => true,
+                    Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
+                    Owner::Nodes(ns) => {
+                        !ns.is_empty() && ns.iter().all(|n| {
+                            let owner_sites = self.sites_of(*n);
+                            // A program-lived owner outlives every scope; it is re-read each round, so a later promotion of the
+                            // owner (through any lease category) reconsiders this constraint.
+                            !self.st.program.contains(n)
+                                && !owner_sites.is_empty() && owner_sites.iter().all(|o| scopes.iter().all(|s| within(self.body, *s, *o)))
+                        })
+                    }
+                };
+            if !ok {
+                self.st.mark_program(&Origins::from([*t]));
+            }
+        }
     }
 
     fn add(&mut self, l: Local, more: &Origins) {
+        let ty = self.ty_of(l);
+        self.publish_if_adaptive(ty, more);
         if !more.is_empty() {
             self.st.org.entry((self.id, l)).or_default().extend(more.iter().copied());
         }
@@ -176,14 +261,27 @@ impl Pass<'_> {
                 self.alloc(s, dst, name)
             }
             StmtKind::Assign(dst, rv) => self.assign(s, dst, rv),
-            StmtKind::Ref(op) => self.ref_op(op),
+            StmtKind::Ref(op) => self.ref_op(op, s.region),
             // Builtins that are calls in HIR (`strongCount`, `weakCount`, intrinsics): arguments become program-lived.
             StmtKind::Intrinsic { args, .. } => self.escape_args(args),
-            StmtKind::Observe { object, value, .. } => {
+            StmtKind::Observe { obs, object, value, .. } => {
                 let v = self.origins(value);
+                if let Some(t) = self.operand_ty(value) {
+                    self.publish_if_adaptive(t, &v);
+                }
+                // The observation pin is a lease owned by its guard's region.
+                self.confine(Owner::Region(self.body.locals[obs.0 as usize].region), &v);
                 self.add(*object, &v);
             }
-            StmtKind::Promote { dst, src, .. } | StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } | StmtKind::CopyInto { dst, src, .. } => {
+            StmtKind::Promote { dst, src, arena } | StmtKind::CopyInto { dst, src, arena } => {
+                let v = self.local_origins(src.local);
+                // A copy holding an object roots its arena in the destination (`root_object_arena`): neutral MIR does not
+                // show that lease, so it is modelled here with the owner the copy lands in.
+                let owner = self.resolve(arena, s.region);
+                self.confine(owner, &v);
+                self.add(dst.local, &v);
+            }
+            StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => {
                 let v = self.local_origins(src.local);
                 self.add(dst.local, &v);
             }
@@ -194,6 +292,8 @@ impl Pass<'_> {
     fn alloc(&mut self, s: &Statement, dst: &Place, name: &str) {
         let (Some(node), true) = (s.node, dst.is_bare()) else { return };
         let scope = self.body.regions[s.region.0 as usize].arena;
+        self.st.scopes.entry(node).or_default().insert((self.id, s.region));
+        self.st.class_of.entry(node).or_insert_with(|| name.to_owned());
         self.sites.entry(node).or_insert_with(|| ArenaPlan {
             node,
             allocation_site: s.span,
@@ -214,7 +314,18 @@ impl Pass<'_> {
             }
             Rvalue::Unary(_, a) | Rvalue::Cast(a, _) | Rvalue::Slice { base: a, .. } => self.origins(a),
             // The environment holds what it captures, so it carries their origins.
-            Rvalue::Closure { captures, .. } => captures.iter().flat_map(|c| self.origins(c)).collect(),
+            Rvalue::Closure { captures, arena, .. } => {
+                let v: Origins = captures.iter().flat_map(|c| self.origins(c)).collect();
+                for c in captures {
+                    if let (Some(t), o) = (self.operand_ty(c), self.origins(c)) {
+                        self.publish_if_adaptive(t, &o);
+                    }
+                }
+                // The environment holds its captures (hidden roots), owned by the arena it is allocated in.
+                let owner = self.resolve(arena, s.region);
+                self.confine(owner, &v);
+                v
+            }
             _ => Origins::new(),
         };
         let src_ty = match rv {
@@ -223,7 +334,7 @@ impl Pass<'_> {
         };
         match dst.proj.last() {
             None => self.assign_local(s, dst.local, &value),
-            Some(Proj::Field(_)) => self.assign_field(dst.local, &value, src_ty),
+            Some(Proj::Field(i)) => self.assign_field(dst.local, *i, &value, src_ty),
             Some(Proj::Index(_)) => self.assign_index(dst.local, &value, src_ty),
             Some(Proj::Some) => self.add(dst.local, &value),
             _ => {}
@@ -234,8 +345,12 @@ impl Pass<'_> {
     fn assign_local(&mut self, s: &Statement, local: Local, value: &Origins) {
         let decl = &self.body.locals[local.0 as usize];
         self.add(local, value);
+        if self.tcx.is_managed_ref(decl.ty) {
+            let region = decl.region;
+            self.confine(Owner::Region(region), value);
+        }
         if local == self.body.ret {
-            if self.tcx.is_arena_ref(decl.ty) {
+            if self.tcx.is_managed_ref(decl.ty) {
                 self.st.mark_program(value);
             } else {
                 self.st.returned.extend(value.iter().copied());
@@ -248,9 +363,9 @@ impl Pass<'_> {
     }
 
     /// A nested object stored in an object, or a `Ref` array stored in a field.
-    fn assign_field(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
+    fn assign_field(&mut self, local: Local, field: u32, value: &Origins, src_ty: Option<TyId>) {
         let tcx = self.tcx;
-        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_arena_ref(e))) {
+        if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_managed_ref(e))) {
             self.st.mark_program(value);
         } else if src_ty.is_some_and(|t| tcx.holds_object(t)) {
             let owners = self.local_origins(local);
@@ -261,6 +376,7 @@ impl Pass<'_> {
             for owner in owners {
                 for inner in value {
                     self.st.nested.insert((owner, *inner));
+                    self.st.nested_at.entry((owner, field)).or_default().insert(*inner);
                 }
             }
         }
@@ -269,40 +385,58 @@ impl Pass<'_> {
     /// An array literal carries the origins of its elements; a `Ref` element makes them program-lived.
     fn assign_index(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
         self.add(local, value);
-        if src_ty.is_some_and(|t| self.tcx.is_arena_ref(t)) {
+        if src_ty.is_some_and(|t| self.tcx.is_managed_ref(t)) {
             self.mark_local_program(local);
         }
     }
 
     fn vec_store(&mut self, args: &[Operand]) {
         // A pushed closure holds the objects its `Ref` captures reach, so they outlive the pushing scope too.
-        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_arena_ref(t) || self.tcx.is_callable(t));
+        let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t));
         if pushes_ref {
             let all = args.iter().flat_map(|a| self.origins(a)).collect();
             self.st.mark_program(&all);
         }
     }
 
-    fn ref_op(&mut self, op: &RefOp) {
+    /// The counted lease a `Ref` held in the local `dst` makes: its owner is the region the local was declared in.
+    fn local_lease(&mut self, dst: &Place, v: &Origins) {
+        let region = self.body.locals[dst.local.0 as usize].region;
+        self.confine(Owner::Region(region), v);
+    }
+
+    fn ref_op(&mut self, op: &RefOp, here: RegionId) {
         match op {
-            RefOp::Create { dst, object, .. } => {
+            RefOp::Create { dst, source, object, .. } => {
                 let v = self.origins(object);
                 self.st.mark_dynamic(&v);
+                // The counted handle is owned by `source`, not necessarily by the region the temp was declared in.
+                let owner = self.resolve(source, here);
+                self.confine(owner, &v);
                 self.add(dst.local, &v);
             }
             RefOp::Clone { dst, src } => {
                 let v = self.clone_origins(src);
+                self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
             RefOp::MoveOut { dst, src } => {
                 let v = self.local_origins(src.local);
+                self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
-            RefOp::Rehome { dst, value, .. } => {
+            RefOp::Rehome { dst, value, owner } => {
                 let v = self.origins(value);
+                let owner = self.resolve(owner, here);
+                self.confine(owner, &v);
                 self.add(dst.local, &v);
             }
-            RefOp::Store { slot, value, .. } => self.ref_store(slot, value),
+            RefOp::Store { slot, value, owner, .. } => {
+                self.ref_store(slot, value);
+                let v = self.origins(value);
+                let owner = self.resolve(owner, here);
+                self.confine(owner, &v);
+            }
             RefOp::Count { value, .. } => {
                 let v = self.origins(value);
                 self.st.mark_program(&v);
@@ -311,12 +445,49 @@ impl Pass<'_> {
         }
     }
 
-    /// A `Ref` read out of a field holds what was stored into that field; any other copy keeps its source's origins.
+    /// The allocations `base` reaches after `proj`: a field step goes to the objects stored in *that* field of every
+    /// possible owner; other steps keep the set. The flag is false unless every owner has a known, non-empty
+    /// content for the requested field that was never overwritten with an unresolved value. Otherwise the result is the
+    /// owner's own set (legacy fallback) and the read is *unresolved*.
+    fn walk(&self, base: Origins, proj: &[Proj]) -> (Origins, bool) {
+        let (mut cur, mut complete) = (base, true);
+        for p in proj {
+            let Proj::Field(i) = p else { continue };
+            let mut next = Origins::new();
+            let mut known = !cur.is_empty() && !self.st.bad_all.contains(i);
+            for o in &cur {
+                let stored = self.st.nested_at.get(&(*o, *i));
+                known &= stored.is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, *i));
+                next.extend(stored.into_iter().flatten().copied());
+            }
+            complete &= known;
+            if !next.is_empty() {
+                cur = next;
+            }
+        }
+        (cur, complete)
+    }
+
+    /// What a place read may reach, and whether that is complete.
+    fn resolve_place(&self, p: &Place) -> (Origins, bool) {
+        self.walk(self.local_origins(p.local), &p.proj)
+    }
+
+    /// Every possible owner has a known, non-empty target set stored in field `i`.
+    fn field_known(&self, owners: &Origins, i: u32) -> bool {
+        !owners.is_empty()
+            && !self.st.bad_all.contains(&i)
+            && owners.iter().all(|o| self.st.field.get(&(*o, i)).is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, i)))
+    }
+
+    /// A `Ref` read out of a field holds what was stored into that field, along the whole path (`h.inner.r`); any other
+    /// copy keeps its source's origins. An empty result is "unknown" unless the source local is proven empty.
     fn clone_origins(&self, src: &Operand) -> Origins {
         let Some(p) = src.place() else { return Origins::new() };
         let Some(Proj::Field(i)) = p.proj.last() else { return self.local_origins(p.local) };
+        let owners = self.walk(self.local_origins(p.local), &p.proj[..p.proj.len() - 1]).0;
         let mut out = Origins::new();
-        for source in self.local_origins(p.local) {
+        for source in owners {
             if let Some(stored) = self.st.field.get(&(source, *i)) {
                 out.extend(stored.iter().copied());
             }
@@ -326,14 +497,19 @@ impl Pass<'_> {
 
     fn ref_store(&mut self, slot: &Place, value: &Operand) {
         let targets = self.origins(value);
+        if let Some(t) = self.operand_ty(value) {
+            self.publish_if_adaptive(t, &targets);
+        }
         if let Some(Proj::Index(_)) = slot.proj.last() {
             self.add(slot.local, &targets);
             self.mark_local_program(slot.local);
             return;
         }
-        let sources = self.local_origins(slot.local);
+        let last_field = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_)));
+        let prefix = &slot.proj[..last_field.unwrap_or(0)];
+        let sources = self.walk(self.local_origins(slot.local), prefix).0;
         self.st.add_ref_edges(&sources, &targets);
-        let field = slot.proj.iter().rev().find_map(|p| if let Proj::Field(i) = p { Some(*i) } else { None });
+        let field = last_field.and_then(|k| if let Proj::Field(i) = slot.proj[k] { Some(i) } else { None });
         if let Some(i) = field {
             for source in sources {
                 self.st.field.entry((source, i)).or_default().extend(targets.iter().copied());
@@ -342,14 +518,11 @@ impl Pass<'_> {
     }
 }
 
-/// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
-pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
-    let mut st = State::default();
-    let mut sites = HashMap::new();
+fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>) {
     loop {
         let before = st.size();
         for (id, body) in bodies.iter().enumerate() {
-            analyse(body, id, tcx, &mut st, &mut sites);
+            analyse(body, id, tcx, st, sites);
         }
         // Lifetimes spread along edges and nesting until nothing changes.
         loop {
@@ -372,6 +545,213 @@ pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
             }
         }
         if st.size() == before {
+            break;
+        }
+    }
+}
+
+/// The class names of the targets of every adaptive `Ref<T>` inside `ty`; `None` when a target is not a class.
+fn adaptive_targets(tcx: &TyCtx, ty: TyId, out: &mut Vec<Option<String>>) {
+    if let crate::ty::TyData::AdapRef(inner) = tcx.data(ty) {
+        out.push(crate::mono::class_instance_name(tcx, *inner));
+    }
+    for c in tcx.data(ty).children() {
+        adaptive_targets(tcx, c, out);
+    }
+}
+
+/// Whether a value of `ty` can carry a reference or an object, i.e. whether its provenance matters.
+fn carries(tcx: &TyCtx, ty: TyId) -> bool {
+    tcx.is_managed_ref(ty)
+        || tcx.holds_object(ty)
+        || tcx.is_callable(ty)
+        || tcx.array_elem(ty).is_some()
+        || tcx.vec_elem(ty).is_some()
+        || tcx.data(ty).children().into_iter().any(|c| carries(tcx, c))
+}
+
+/// Provenance is complete (RFC 0008 P1', "unknown never safe"). On the settled state, a local is *unresolved* when
+/// - it is an argument or a call result, or a place read the origins cannot follow (seeds);
+/// - it holds no origin and is not provably empty (all of its definitions are the literal `None` or copies of
+///   provably empty locals); or
+/// - any value that flows into one of its definitions is unresolved (a join of a known and an unknown alternative).
+/// Every allocation of the target class of an unresolved adaptive `Ref<T>` is published. Returns whether that promoted
+/// something new.
+fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
+    let before = st.program.len();
+    let mut dummy = HashMap::new();
+    let mut hits = Origins::new();
+    // Memory locations (owner allocation, field index) that may hold a value of unresolved provenance: a store of an
+    // unresolved value taints the field for every alias of the owner. `bad_all`: the owner was unknown, so any owner.
+    loop {
+    let bad_before = st.bad.len() + st.bad_all.len();
+    for (id, body) in bodies.iter().enumerate() {
+        let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
+        let mut seeds: HashSet<Local> = HashSet::new();
+        let mut flows: Vec<(Local, Local)> = Vec::new();
+        let mut defined: HashSet<Local> = HashSet::new();
+        {
+            let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
+            for (i, decl) in body.locals.iter().enumerate() {
+                if decl.kind == LocalKind::Arg {
+                    seeds.insert(Local(i as u32));
+                }
+            }
+            let collect = |walk: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
+                let (mut srcs, mut defs) = (Vec::new(), Vec::new());
+                walk(&mut |u| match u {
+                    Use::Op(op) => srcs.extend(op.place().map(|p| p.local)),
+                    Use::Read(p) | Use::Consume(p) => srcs.push(p.local),
+                    Use::Def(p) => defs.push(p.local),
+                    _ => {}
+                });
+                (srcs, defs)
+            };
+            let scan = |flows: &mut Vec<(Local, Local)>, defined: &mut HashSet<Local>, walk: &mut dyn FnMut(&mut dyn FnMut(Use<'_>))| {
+                let (srcs, defs) = collect(walk);
+                for d in &defs {
+                    defined.insert(*d);
+                    for s in &srcs {
+                        flows.push((*s, *d));
+                    }
+                }
+                defs
+            };
+            for block in &body.blocks {
+                for s in &block.stmts {
+                    let defs = scan(&mut flows, &mut defined, &mut |f| s.kind.walk(f));
+                    // Operations that define through `Use::Local` or write memory are modelled one by one (`Use::Local` is
+                    // not a definition in general).
+                    match &s.kind {
+                        // The observed object is what the observed reference points to.
+                        StmtKind::Observe { object, value, .. } => flows.extend(value.place().map(|p| (p.local, *object))),
+                        // A buffer slot holds what was stored in it; reads out of buffers are not tracked per slot.
+                        StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => {
+                            if let (Some(buf), Some(v)) = (args.first().and_then(Operand::place), args.get(2).and_then(Operand::place)) {
+                                flows.push((v.local, buf.local));
+                            }
+                        }
+                        StmtKind::Intrinsic { op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, dst: Some(d), .. } => {
+                            seeds.insert(d.local);
+                        }
+                        _ => {}
+                    }
+                    // A place read the analysis cannot follow leaves its destination unresolved.
+                    let read = match &s.kind {
+                        StmtKind::Assign(_, Rvalue::Use(op)) => op.place().filter(|p| !pass.resolve_place(p).1),
+                        // The last field is looked up in `field` (what was stored), only the prefix is walked.
+                        StmtKind::Ref(RefOp::Clone { src, .. }) => src.place().filter(|p| match p.proj.last() {
+                            Some(Proj::Field(i)) => {
+                                let (owners, complete) = pass.walk(pass.local_origins(p.local), &p.proj[..p.proj.len() - 1]);
+                                !complete || !pass.field_known(&owners, *i)
+                            }
+                            _ => !pass.resolve_place(p).1,
+                        }),
+                        _ => None,
+                    };
+                    if read.is_some() {
+                        seeds.extend(defs);
+                    }
+                }
+                if let Some(t) = &block.term {
+                    if let TermKind::Match { scrutinee, arms } = &t.kind {
+                        // A pattern binding takes what the scrutinee holds.
+                        for arm in arms {
+                            for (bound, place) in &arm.bindings {
+                                flows.push((place.local, *bound));
+                                flows.push((scrutinee.local, *bound));
+                            }
+                        }
+                    }
+                    let defs = scan(&mut flows, &mut defined, &mut |f| t.kind.walk(f));
+                    if matches!(t.kind, TermKind::Call { .. } | TermKind::CallClosure { .. }) {
+                        seeds.extend(defs);
+                    }
+                }
+            }
+        }
+        let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
+        // Provably empty: greatest fixpoint over copies, starting from the carrying locals that hold nothing.
+        let mut empty: HashSet<Local> = (0..body.locals.len() as u32)
+            .map(Local)
+            .filter(|l| carrying(*l) && !has_origin(*l) && !seeds.contains(l) && defined.contains(l))
+            .collect();
+        loop {
+            let drop: Vec<Local> = flows.iter().filter(|(s, d)| empty.contains(d) && carrying(*s) && !empty.contains(s)).map(|(_, d)| *d).collect();
+            if drop.is_empty() {
+                break;
+            }
+            for d in drop {
+                empty.remove(&d);
+            }
+        }
+        let mut unresolved: HashSet<Local> = seeds.clone();
+        unresolved.extend((0..body.locals.len() as u32).map(Local).filter(|l| carrying(*l) && !has_origin(*l) && !empty.contains(l)));
+        loop {
+            let grown: Vec<Local> = flows.iter().filter(|(s, d)| unresolved.contains(s) && carrying(*s) && !unresolved.contains(d)).map(|(_, d)| *d).collect();
+            if grown.is_empty() {
+                break;
+            }
+            unresolved.extend(grown);
+        }
+        // A write of an unresolved value taints the field it writes, for every alias of the owner: `RefOp::Store` for
+        // `Ref` fields, a plain `Assign` through a field projection for object fields (`store_owned`).
+        let mut tainted: Vec<(Option<Vec<NodeId>>, u32)> = Vec::new();
+        {
+            let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
+            for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+                let (slot, v) = match &s.kind {
+                    StmtKind::Ref(RefOp::Store { slot, value, .. }) => (slot, value.place()),
+                    StmtKind::Assign(slot, Rvalue::Use(value)) => (slot, value.place()),
+                    _ => continue,
+                };
+                let Some(v) = v else { continue };
+                let Some(k) = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_))) else { continue };
+                let Proj::Field(i) = slot.proj[k] else { continue };
+                if !(unresolved.contains(&v.local) && carrying(v.local)) {
+                    continue;
+                }
+                let (owners, complete) = pass.walk(pass.local_origins(slot.local), &slot.proj[..k]);
+                if complete && !owners.is_empty() && !unresolved.contains(&slot.local) {
+                    tainted.push((Some(owners.into_iter().collect()), i));
+                } else {
+                    tainted.push((None, i));
+                }
+            }
+        }
+        for (owners, i) in tainted {
+            match owners {
+                Some(owners) => st.bad.extend(owners.into_iter().map(|o| (o, i))),
+                None => {
+                    st.bad_all.insert(i);
+                }
+            }
+        }
+        for l in unresolved {
+            let mut targets = Vec::new();
+            adaptive_targets(tcx, body.locals[l.0 as usize].ty, &mut targets);
+            for target in targets {
+                hits.extend(st.class_of.iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n));
+            }
+        }
+    }
+    if st.bad.len() + st.bad_all.len() == bad_before {
+        break;
+    }
+    }
+    st.mark_program(&hits);
+    st.program.len() != before
+}
+
+/// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
+pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
+    let mut st = State::default();
+    let mut sites = HashMap::new();
+    // Provenance facts only grow and promotion is irreversible, so this reaches one fixed point whatever the body order.
+    // "No origins" is judged on a settled state only (`promote_unknown`), then the analysis runs again.
+    loop {
+        converge(bodies, tcx, &mut st, &mut sites);
+        if !promote_unknown(bodies, tcx, &mut st) {
             break;
         }
     }

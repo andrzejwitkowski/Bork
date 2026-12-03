@@ -1,0 +1,414 @@
+//! RFC 0008 planner rules P1' (`AdaptivePublication`) and P3 (scoped escape), #387. Source -> frontend -> planner.
+//! The executable path stays gated: `Ref<T>` never reaches `Mode::Plan` (last test).
+
+use bork::frontend::check;
+use bork::mir::plan::{derive_memory_plan, ArenaClass, LifetimeDomain, MemoryPlan};
+
+/// `(class, class kind, domain)` of every allocation, in source order.
+fn plan_of(source: &str) -> Vec<(String, ArenaClass, LifetimeDomain)> {
+    let (mono, _tcx) = mono_of(source);
+    summarize(&mono.memory_plan)
+}
+
+fn summarize(plan: &MemoryPlan) -> Vec<(String, ArenaClass, LifetimeDomain)> {
+    plan.allocations.iter().map(|a| (a.class_name.clone(), a.class, a.lifetime_domain)).collect()
+}
+
+fn mono_of(source: &str) -> (bork::mono::Mono, bork::ty::TyCtx) {
+    let mut result = check(source);
+    assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = bork::mono::monomorphize_unchecked(&hir, &mut result.tcx, &report).unwrap();
+    (mono, result.tcx)
+}
+
+fn domain_of(plan: &[(String, ArenaClass, LifetimeDomain)], class: &str) -> LifetimeDomain {
+    plan.iter().find(|(c, ..)| c == class).unwrap_or_else(|| panic!("no allocation of {class}: {plan:?}")).2
+}
+
+fn class_of(plan: &[(String, ArenaClass, LifetimeDomain)], class: &str) -> ArenaClass {
+    plan.iter().find(|(c, ..)| c == class).unwrap().1
+}
+
+/// Every `Node` is promoted: program-lived and dynamic (a `Back` lease needs a dynamic arena).
+fn assert_published(plan: &[(String, ArenaClass, LifetimeDomain)]) {
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").collect();
+    assert!(!nodes.is_empty(), "{plan:?}");
+    for (_, class, domain) in nodes {
+        assert_eq!((*class, *domain), (ArenaClass::Dynamic, LifetimeDomain::Program), "{plan:?}");
+    }
+}
+
+fn is_scoped(d: LifetimeDomain) -> bool {
+    matches!(d, LifetimeDomain::LexicalScope(_))
+}
+
+const NODE: &str = "class Node { id: i32 }\n";
+
+#[test]
+fn p1_adaptive_publication_promotes_even_when_ref_stays_local() {
+    let plan = plan_of(&format!("{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a }}"));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn p1_converting_back_to_arena_ref_does_not_demote() {
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a\n val back: ArenaRef<Node> = r }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn plain_arena_ref_with_proven_confinement_stays_scoped() {
+    let plan = plan_of(&format!("{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn p1_publication_through_field_and_closure_capture() {
+    let field = plan_of(&format!(
+        "{NODE}class H {{ r: Ref<Node> }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val h = H(a) }}"
+    ));
+    assert_eq!(domain_of(&field, "Node"), LifetimeDomain::Program, "{field:?}");
+    let closure = plan_of(&format!(
+        "{NODE}fun main() {{ val m = Node(2)\n val b: ArenaRef<Node> = m\n val r: Ref<Node> = b\n val f = move (r) {{ -> if val n = r {{ n.id }} else {{ 0 }} }} }}"
+    ));
+    assert_eq!(domain_of(&closure, "Node"), LifetimeDomain::Program, "{closure:?}");
+}
+
+#[test]
+fn p3_ref_into_inner_scope_object_held_by_outer_owner_is_program() {
+    let src = format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun main() {{ val n0 = Node(0)\n var h = Holder(n0)\n {{ val inner = Node(1)\n h = Holder(inner) }} }}"
+    );
+    let plan = plan_of(&src);
+    let inner = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| *d).collect::<Vec<_>>();
+    assert!(inner.contains(&LifetimeDomain::Program), "inner Node must leave its scope: {plan:?}");
+}
+
+#[test]
+fn p3_sibling_scopes_do_not_promote_each_other() {
+    let src = format!("{NODE}fun main() {{ {{ val a = Node(1)\n val x: ArenaRef<Node> = a }}\n {{ val b = Node(2)\n val y: ArenaRef<Node> = b }} }}");
+    let plan = plan_of(&src);
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| is_scoped(*d)), "{plan:?}");
+}
+
+#[test]
+fn plan_does_not_depend_on_body_order() {
+    let src = format!(
+        "{NODE}fun a(): i32 {{ val n = Node(1)\n val x: ArenaRef<Node> = n\n val r: Ref<Node> = x\n return 0 }}\nfun b(): i32 {{ val m = Node(2)\n val y: ArenaRef<Node> = m\n return 0 }}\nfun main() {{ a()\n b() }}"
+    );
+    let (mono, tcx) = mono_of(&src);
+    let mut bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    let forward = derive_memory_plan(&bodies, &tcx);
+    bodies.reverse();
+    let reversed = derive_memory_plan(&bodies, &tcx);
+    assert_eq!(forward, reversed);
+}
+
+#[test]
+fn executable_path_still_rejects_adaptive_ref() {
+    let (mono, tcx) = mono_of(&format!("{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a }}"));
+    let err = bork::mir::build::build_program(&mono, &tcx).unwrap_err();
+    assert!(format!("{err:?}").contains("AdaptiveRef"), "{err:?}");
+}
+
+#[test]
+fn p1_nested_field_projection_keeps_provenance() {
+    let plan = plan_of(&format!(
+        "{NODE}class Inner {{ r: ArenaRef<Node> }}\nclass Outer {{ inner: Inner }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val h = Outer(Inner(a))\n val other = Node(2)\n val back: ArenaRef<Node> = h.inner.r\n val r: Ref<Node> = back }}"
+    ));
+    // Exactly the projected `Node` is published; the unrelated one keeps its scope (no unknown-provenance fallback fired).
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| *d).collect();
+    assert_eq!(nodes.iter().filter(|d| **d == LifetimeDomain::Program).count(), 1, "{plan:?}");
+    assert_eq!(nodes.iter().filter(|d| is_scoped(**d)).count(), 1, "{plan:?}");
+}
+
+#[test]
+fn p1_enum_payload_vec_and_generic_instance() {
+    let en = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val e = E.A(a)\n val r: Ref<Node> = a }}"
+    ));
+    assert_published(&en);
+    let vec = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n var v = Vec::<ArenaRef<Node>>()\n v.push(a)\n val r: Ref<Node> = v[0] }}"
+    ));
+    assert_published(&vec);
+    let generic = plan_of(&format!(
+        "{NODE}fun id<T>(x: T): T {{ return x }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = id(a) }}"
+    ));
+    assert_published(&generic);
+}
+
+#[test]
+fn p1_segvec_element_keeps_provenance() {
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n var v = SegVec::<ArenaRef<Node>>()\n v.push(a)\n val r: Ref<Node> = v[0] }}"
+    ));
+    assert_published(&plan);
+}
+
+#[test]
+fn p1_unknown_provenance_promotes_the_target_class() {
+    // The `Ref` comes from a parameter: nothing in `main` shows which `Node` it reaches, so every `Node` is published.
+    let plan = plan_of(&format!(
+        "{NODE}fun keep(r: Ref<Node>): i32 {{ return 0 }}\nfun main() {{ val n = Node(1)\n keep(None) }}"
+    ));
+    assert_published(&plan);
+}
+
+#[test]
+fn proven_empty_ref_does_not_promote() {
+    let plan = plan_of(&format!("{NODE}fun main() {{ val n = Node(1)\n val r: Ref<Node> = None }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn p1_direct_adaptive_creation() {
+    let plan = plan_of(&format!("{NODE}fun main() {{ val r: Ref<Node> = Node(1) }}"));
+    assert_published(&plan);
+}
+
+#[test]
+fn p1_closure_capture_propagates_a_later_publication() {
+    // The closure captures `a` while `n` is still scoped; the publication comes after the capture.
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val f = {{ -> if val x = a {{ x.id }} else {{ 0 }} }}\n val r: Ref<Node> = a }}"
+    ));
+    assert_published(&plan);
+}
+
+#[test]
+fn p3_cascades_through_an_owner_promoted_later() {
+    // `inner` is held by `h1`, which is stored in `h2`; publishing `h2`'s object promotes the chain.
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun main() {{ val n0 = Node(0)\n var h = Holder(n0)\n {{ val inner = Node(1)\n h = Holder(inner) }}\n val keep: Ref<Node> = h.r }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p3_nested_scopes_and_loop_iterations() {
+    let nested = plan_of(&format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun main() {{ val n0 = Node(0)\n var h = Holder(n0)\n {{ {{ val inner = Node(1)\n h = Holder(inner) }} }} }}"
+    ));
+    assert!(nested.iter().any(|(c, _, d)| c == "Node" && *d == LifetimeDomain::Program), "{nested:?}");
+    let looped = plan_of(&format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun main() {{ val n0 = Node(0)\n var h = Holder(n0)\n var i = 0\n while (i < 3) {{ val inner = Node(i)\n h = Holder(inner)\n i = i + 1 }} }}"
+    ));
+    assert!(looped.iter().any(|(c, _, d)| c == "Node" && *d == LifetimeDomain::Program), "{looped:?}");
+    let confined = plan_of(&format!(
+        "{NODE}fun main() {{ var i = 0\n while (i < 3) {{ val inner = Node(i)\n val a: ArenaRef<Node> = inner\n i = i + 1 }} }}"
+    ));
+    assert!(is_scoped(domain_of(&confined, "Node")), "{confined:?}");
+    let _ = class_of(&confined, "Node");
+}
+
+type Plan = Vec<(String, ArenaClass, LifetimeDomain)>;
+
+/// The whole plan as `class:Domain` strings in source order, so a test names every allocation, not "at least one".
+fn shape(plan: &Plan) -> Vec<String> {
+    plan.iter()
+        .map(|(c, class, d)| {
+            let class = if *class == ArenaClass::Dynamic { "dyn" } else { "lex" };
+            let d = if is_scoped(*d) { "scoped" } else { "program" };
+            format!("{c}:{class}:{d}")
+        })
+        .collect()
+}
+
+#[test]
+fn p1_projected_object_read_publishes_the_field_object_not_its_holder() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ node: Node }}\nfun main() {{ val h = Holder(Node(1))\n val r: Ref<Node> = h.node }}"
+    ));
+    // Only the `Node` is published; `Holder` keeps its scope.
+    assert_eq!(shape(&plan), ["Holder:lex:scoped", "Node:dyn:program"], "{plan:?}");
+}
+
+#[test]
+fn p1_known_alternative_joined_with_unknown_stays_unresolved() {
+    // `r` is `a` on one path and a call result on the other: the known origin must not hide the unknown one.
+    let plan = plan_of(&format!(
+        "{NODE}fun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n var x: ArenaRef<Node> = a\n if (n.id > 0) {{ x = other() }}\n val r: Ref<Node> = x }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_none_plus_unresolved_definition_is_not_proven_empty() {
+    let plan = plan_of(&format!(
+        "{NODE}fun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n var x: ArenaRef<Node> = None\n if (n.id > 0) {{ x = other() }}\n val r: Ref<Node> = x }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_reads_the_enum_payload_before_publishing() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val e = E.A(a)\n val z: i32 = when e {{ A(x) => {{ val r: Ref<Node> = x\n 1 }}\n B => {{ 0 }} }} }}"
+    ));
+    // The payload read reaches `n` exactly; `m` is not published.
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| *d).collect();
+    assert_eq!(nodes.iter().map(|d| is_scoped(*d)).collect::<Vec<_>>(), [false, true], "{plan:?}");
+}
+
+#[test]
+fn p1_publication_inside_the_closure_through_the_captured_value() {
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val f = {{ -> val r: Ref<Node> = a\n 0 }} }}"
+    ));
+    assert_published(&plan);
+}
+
+#[test]
+fn p1_vec_element_published_without_any_call_argument_escape() {
+    // Nothing is pushed into a call: the only publication is the adaptive conversion of the element read.
+    let plan = plan_of(&format!(
+        "{NODE}fun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val b: ArenaRef<Node> = m\n val xs = [a]\n val r: Ref<Node> = xs[0] }}"
+    ));
+    assert_eq!(shape(&plan), ["Node:dyn:program", "Node:dyn:scoped"], "{plan:?}");
+}
+
+#[test]
+fn p3_a_to_b_to_c_cascade_when_only_a_is_published() {
+    let src = |publish: &str| {
+        format!(
+            "class C {{ id: i32 }}\nclass B {{ c: ArenaRef<C> }}\nclass A {{ b: ArenaRef<B> }}\nclass D {{ id: i32 }}\nfun main() {{ val c = C(1)\n val b = B(c)\n val a = A(b)\n val d = D(4)\n {publish} }}"
+        )
+    };
+    let control = plan_of(&src(""));
+    assert!(control.iter().all(|(.., d)| is_scoped(*d)), "no publication: nothing is promoted: {control:?}");
+    let published = plan_of(&src("val ra: ArenaRef<A> = a\n val r: Ref<A> = ra"));
+    let by_class = |c: &str| domain_of(&published, c);
+    assert_eq!(by_class("A"), LifetimeDomain::Program, "{published:?}");
+    assert_eq!(by_class("B"), LifetimeDomain::Program, "{published:?}");
+    assert_eq!(by_class("C"), LifetimeDomain::Program, "{published:?}");
+    assert!(is_scoped(by_class("D")), "{published:?}");
+}
+
+#[test]
+fn p1_one_owner_known_and_one_unresolved_field_is_unresolved() {
+    // `h` is one of two holders: `h1.r` was stored with `a`, `h2.r` came from a call. A read through the joined
+    // local must not be taken as complete just because `h1` is known.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val h1 = H(a)\n val h2 = H(other())\n var h = move h1\n if (n.id > 0) {{ h = move h2 }}\n val r: Ref<Node> = h.r }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_store_through_one_alias_read_through_another() {
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val b: ArenaRef<Node> = m\n val h = H(a)\n val alias = h\n val back: ArenaRef<Node> = alias.r\n val r: Ref<Node> = back }}"
+    ));
+    // Exactly the stored `Node` is published; the unrelated one keeps its scope.
+    let nodes: Vec<_> = plan
+        .iter()
+        .filter(|(c, ..)| c == "Node")
+        .map(|(.., d)| is_scoped(*d))
+        .collect();
+    assert_eq!(nodes, [false, true], "{plan:?}");
+}
+
+#[test]
+fn p1_observation_then_adaptive_publication_follows_the_observed_ref() {
+    let decl = format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<H> {{ return H(Node(9)) }}\n"
+    );
+    // `x` is a call result: observing it and publishing what the observed object holds must publish every Node.
+    let unresolved = plan_of(&format!(
+        "{decl}fun main() {{ val n = Node(1)\n val x = other()\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    assert!(
+        unresolved
+            .iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{unresolved:?}"
+    );
+    // Known source: exactly the stored target is published.
+    let known = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val h = H(n)\n val x: ArenaRef<H> = h\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    let nodes: Vec<_> = known
+        .iter()
+        .filter(|(c, ..)| c == "Node")
+        .map(|(.., d)| is_scoped(*d))
+        .collect();
+    assert_eq!(nodes, [false, true], "{known:?}");
+}
+
+#[test]
+fn p1_observation_of_a_joined_ref_keeps_the_unresolved_alternative() {
+    // `x` is `h` on one path and a call result on the other, so it has a known origin AND an unresolved one.
+    // The observed object `o` must inherit both: with only the known `H`, `m` would stay scoped.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<H> {{ return H(Node(9)) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val h = H(n)\n var x: ArenaRef<H> = h\n if (n.id > 0) {{ x = other() }}\n if val o = x {{ val r: Ref<Node> = o.r }} }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_field_stored_through_an_alias_is_unresolved_for_the_other_owner() {
+    // Two owners reach `r`: `h1` (known) and `h2` (its field was overwritten through the alias `al` with a call result).
+    // The read is through the joined local, whose origins are both holders: the union of targets is not complete.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun other(): ArenaRef<Node> {{ return Node(9) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val h1 = H(a)\n val h2 = H(a)\n val al = h2\n al.r = other()\n var h = move h1\n if (n.id > 0) {{ h = move h2 }}\n val r: Ref<Node> = h.r }}"
+    ));
+    assert!(
+        plan.iter()
+            .filter(|(c, ..)| c == "Node")
+            .all(|(.., d)| *d == LifetimeDomain::Program),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn p1_nested_path_with_one_known_and_one_unresolved_outer_owner() {
+    // `o` is `o1` (nested `Inner` known) or a call result (no nested object known): the walk through `o.inner` must
+    // stay incomplete, so the unrelated `m` is published too.
+    let plan = plan_of(&format!(
+        "{NODE}class Inner {{ r: ArenaRef<Node> }}\nclass Outer {{ inner: Inner }}\nfun other(): Outer {{ return Outer(Inner(Node(9))) }}\nfun main() {{ val n = Node(1)\n val m = Node(2)\n val a: ArenaRef<Node> = n\n val o1 = Outer(Inner(a))\n var o = move o1\n if (n.id > 0) {{ o = other() }}\n val back: ArenaRef<Node> = o.inner.r\n val r: Ref<Node> = back }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_object_field_overwritten_through_an_alias_then_published_through_another() {
+    // An ordinary object field (written by `Assign`, not `RefOp::Store`): `al.node` gets a call result, `h.node` is read
+    // through the other alias. The read is unresolved, so the unrelated `m` is published as well.
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ node: Node }}\nfun other(): Node {{ return Node(9) }}\nfun main() {{ val m = Node(2)\n val h = Holder(Node(1))\n val al = h\n al.node = other()\n val r: Ref<Node> = h.node }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_known_nested_object_in_another_field_is_not_evidence_for_this_field() {
+    // `a` is known, `b` was never given a known nested object (call result): reading `h.b` must stay unresolved.
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ a: Node\n b: Node }}\nfun other(): Node {{ return Node(9) }}\nfun main() {{ val m = Node(2)\n val h = Holder(Node(1), other())\n val r: Ref<Node> = h.b }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_projection_reads_only_the_requested_field() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ a: Node\n b: Node }}\nfun main() {{ val h = Holder(Node(1), Node(2))\n val r: Ref<Node> = h.b }}"
+    ));
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| is_scoped(*d)).collect();
+    assert_eq!(nodes, [true, false], "{plan:?}");
+}

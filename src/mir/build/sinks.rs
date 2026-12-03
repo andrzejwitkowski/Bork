@@ -64,7 +64,7 @@ fn local_loop_calls(block: &HirBlock, tcx: &TyCtx, safe: &HashSet<NodeId>, in_lo
 /// Mirrors `Builder::moves_handle`.
 fn moves_handle(t: &TyCtx, ty: crate::ty::TyId) -> bool {
     let payload = if t.is_nullable(ty) { t.enum_args(ty).and_then(|(_, a)| a.first().copied()).unwrap_or(ty) } else { ty };
-    t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_arena_ref(ty))
+    t.enum_args(payload).is_some() || (t.record_def(ty).is_some() && !t.is_managed_ref(ty))
 }
 
 /// Initialiser ids of the declarations in `block` whose every use is a callee, a match scrutinee, or a `val` alias that is

@@ -55,7 +55,7 @@ impl<'a> FnBuilder<'a> {
                     (IntrinsicOp::SlotDrop, None)
                 } else {
                     // A `String` is copied into, and a `Ref` stored through, the arena of `this` (shortcut: same limit as `bufGrow`).
-                    let in_arena = args.get(2).is_some_and(|v| self.tcx.is_text(v.ty) || self.tcx.is_arena_ref(v.ty));
+                    let in_arena = args.get(2).is_some_and(|v| self.tcx.is_text(v.ty) || self.tcx.is_managed_ref(v.ty));
                     (IntrinsicOp::SlotStore, if in_arena { Some(self.this_arena(span)?) } else { None })
                 }
             }
