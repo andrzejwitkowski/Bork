@@ -854,3 +854,63 @@ Changing the issues happens only after the owner accepts the RFC.
 | A6 | Metadata sizes | `size_of` tests, benchmark `ref_graph_1m` | **Result:** DEFERRED to #393/#394 (`size_of`, `ref_graph_1m`) |
 | A7 | Change of destruction order by the worklist | corpus + drop-order tests | **Result:** DEFERRED to #382 (worklist) |
 | A8 | Hidden backward leases and scoped escapes | `BORK_LEASE_AUDIT` on the corpus | **Result:** DEFERRED to #385 (`BORK_LEASE_AUDIT`) |
+
+### 17.1 MIR verifier for §5.4, §5.5 and §5.6 (#412)
+
+`src/mir/lease.rs` runs one forward fixpoint per body (`verify` calls it after the structural checks). It keeps three
+kinds of fact and joins each the way its use needs:
+
+- **Must-owner** (object handles, `arenaOf` values, buffers): a join keeps a fact only when both paths agree. Used where
+  equality must be proven.
+- **May-target** (what a `Ref` can point into, what a live temporary or an observation can target, whose kind a copy
+  carries, what a closure captured): a join is the union, with two rules for a local that has a fact on one side only.
+  For targets (`refs`) and carried kinds (`carrier`) the fact is dropped, and no fact is *unknown*: the other path may
+  have set anything. For closure captures (`caps`) the fact is kept, because no entry there means "captured nothing"
+  and the union with it is the entry itself. A local with no target or carrier fact, or a fact holding `AnyScoped`, is
+  *unknown and possibly any `DynamicScoped` arena of the body*. Every consumer expands it to all of them. Unknown is
+  never treated as safe; it can only produce a rejection. A buffer local whose storage identity differs between two
+  paths keeps both identities as may-aliases (`may_buf`), so a later relocation of either reaches it.
+- **Arena order** (`created`, `older`, `maybe`, `multi`): an order fact is used only for a site that has run at most once
+  on every path. A site that may run again (loop back edge, region entered again) loses it, and a region that ends or is
+  reset drops the order facts of the arenas that die with it.
+
+Facts name stable arena identities (`Lex(region)`, `Dyn(creating local)`, `Root`, `Sink`, `CallerParent`, `Param`,
+`Foreign`), never another local, and every definition of a local drops its facts first. `ArenaRef` is resolved as
+lowering does (`arena_of`: nearest pushed region).
+
+**Proven** (each rule has a named regression test in `src/mir/tests.rs`, `tests/mir_build.rs` or `src/mir/lease.rs`):
+
+| Rule | What is checked |
+|---|---|
+| Conf (§5.4) | A counted lease into a `DynamicScoped` arena `B` has an owner in `Scope(parent(B))`: a region nested in the parent, or a scoped arena whose own parent is. `DynamicFree`, `root`, the sink, an outer or unrelated region and an unproven owner are rejected. Applies to `RegisterStrongRoot`, `Create`, `Rehome`, `Store`, `SlotStore`, an owned closure capture and the registration arena of an observation. |
+| Counted vs classified | `RegisterStrongRoot` is counted whatever the creation order, so it gets no `Weak` exemption; L0 (not to itself) and I1 (older to newer) are checked for every target, free or scoped, separately from Conf. An ordinary `Create` with owner == target is an uncounted `RefKind::Arena` and is not an L0 violation. Only a lease made by an ordinary `Ref` operation (`Create`, `Rehome`, `Store`, `SlotStore`, closure capture) is `Weak`, hence uncounted, when its owner is the newer arena (§5.2), and only for a site that runs once. |
+| Branch joins | A `Ref` merged from branches that point into different scoped arenas keeps both; a call, a return, a capture, a pending observation or a region exit then sees both. |
+| Store | `Store` gives the destination slot the stored value's targets and the new owner; a later clone, rehome, observation or call still sees the scoped target. |
+| Temporaries | A live temporary is rejected at `RegionExit` or `RegionReset` of `r` if one of its possible targets is a scoped arena whose parent is inside `r`, a lexical arena inside `r`, or if it carries the kind of an arena inside `r`. |
+| Clone | **Protected local lease** (defined here, not yet traced by a ledger): a clone into a `Var` or `Val` is a counted lease whose logical owner is `LexicalOwner(arena current at the clone)`. Conf is checked with that owner against every scoped target. The lease is released only by a `RegisterDrop` of the slot in exactly that arena: registration in an inner arena releases it too early, in an outer one after the variable's region, twice would release it twice, none leaves it pending; each is rejected, as is a return with it pending. The arenas whose uncounted kind the copy carries must outlive the variable's region. A missing or failed carrier fact is unknown, also across joins (a fact known on one path only is unknown after the join), never an empty obligation. This proves lifetime and a single release, not that the new lease equals the source's logical owner; the ledger (#385) is where that trace belongs. A clone into a temporary is checked by the live-temporary rule. |
+| Observations | A reused observation local drops the flags of its previous observation. A pin is released, or registered in an arena that dies with the observation's region and is in `Scope(parent(target))`. Registration is cleanup only when that arena closes. A return with a `Pinned` or still `Registered` state is rejected. A path that never took the observation is `Unborn`. A switch on the `absent` flag splits the states only while the flag is not redefined. A second explicit release is rejected. A registration is tracked as a cleanup authority independent of the pin (a consuming `ObservationRelease` clears the pin, not the arena's callback): the slot is not observed again while an earlier registration in an arena that is still alive can consume it. |
+| Buffers | `BufGrow`, `SegGrow` and `SlotStore` need the buffer's proven owner to equal their destination arena. `x.f = buf` needs `x`'s arena. `x.f = y.f`, a second class field in the path, a call result and `CopyInto`/`Promote` of a value that holds a raw `Buf` (found by a visited-set walk of the field types) are rejected. After a grow the storage, every local that names it, and every copy are consumed; a join that loses the identity keeps the mark; a store into the field revives only the field. Two locals may name one object and no alias analysis is used, so a consumed field is consumed under every base local (`x.f` and `y.f`), and rebinding a base local does not revive it. `SlotView`/`SlotViewRw` check their second operand. Growing a buffer reached through one field (`this.buf`) consumes that field and its aliases; any other projection is rejected. A value is "holding a raw `Buf`" through class fields, enum payloads and nullables (the walk covers mono enums). |
+| Event lemma | A `Ref` slot registered for drop, and a `Ref` field, are written only by `Store` (acquire, then release); a call result may not overwrite a registered slot. A constant (`None`) written into a field, and a `Store` with `fresh` (which zeroes the slot first, so would discard a lease without Release), are allowed only into a slot of an object allocated in this body that nothing has written and that has not been copied or passed on (a use of the handle ends its freshness; class fields, enum payloads and constant array indices are the slots covered). Variable and temporary writes (`x = None`) are owned by the value checker (`check_values`) and the borrow checker, which this pass does not repeat. The other owner changes are the `check_t1` shapes. `Store` needs no candidate-buffer notification here. |
+| Leaving the body | A scoped `Ref` may be captured by a closure inside the body (an owned capture needs the Conf rule above, a non-owned one is a borrow of the body's own `Ref`). The closure value then may not leave it: neither it nor a `Ref` that may point into a scoped arena is a call argument or a return value. The captured targets travel with the closure, its copies, a field it is stored into (the holder carries them, and a read of a callable from the holder inherits them) and a closure captured by another closure. A projected `Ref` place (`obj.ref_field`) has unknown targets and is checked as possibly scoped. A closure returned by a call is treated as possibly capturing any scoped arena of the body: no interprocedural analysis proves that a callee given an object whose field holds a scoped `Ref` cannot capture it. |
+| Codegen | `bufGrow` of `Ref` elements is `memcpy` then `memset` of the source, no call between; `segGrow` copies nothing; closure environments are re-homed by clone, store and register. |
+
+**Conservative** (rejects programs it cannot prove; none is silently accepted):
+
+- Facts do not cross a call. A `Buf` argument or call result has no owner and is rejected where an owner is needed. A
+  `Ref` read through a field or a buffer slot, or returned by a call, is unknown and so possibly scoped.
+- A path through a second class field (`x.a.b`) has no known arena.
+- A `Ref` into a scoped arena may not leave the body at all (P3 is expected to keep such groups out of those flows).
+- Order facts are dropped for any site in a loop, even where the order would hold.
+
+**Not here, by design**: planner rule P3 and `AdaptivePublication` (#387) choose placement; this verifier checks the result.
+`RefKind::Back` (#388) changes which leases are counted; the `Weak` exemption above assumes today's classification. The
+debug lease ledger and `BORK_LEASE_AUDIT` (#385) and the safepoint verifier (#390) are separate milestones: the
+relocation exception's "cleared before the nearest safepoint" holds today because the grow emits no call between the copy
+and the zeroing and no safepoint exists.
+
+**Still required before the cycle collector may be enabled** (each is a separate milestone, none is claimed here):
+planner rule P3 and `AdaptivePublication` (#387) so that placement is chosen rather than rejected; `RefKind::Back` and the
+adaptive ABI (#388), which changes which leases are counted (the `Weak` exemption here assumes today's classification);
+the debug lease ledger and `BORK_LEASE_AUDIT` (#385) as the runtime cross-check of this static proof; and the explicit
+safepoint verifier (#390), which must re-check the relocation exception's "cleared before the nearest safepoint". Facts
+across calls and per-field targets are deliberately conservative here and are the first precision improvements.

@@ -6,11 +6,11 @@ use crate::region_walk::RegionSite;
 use crate::span::Span;
 use crate::ty::TyId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Local(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u32);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RegionId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +352,8 @@ pub struct Body {
     pub abi: CallAbi,
     /// The `Return` local.
     pub ret: Local,
+    /// Field types of every class instance by mono name, so the verifier can type a projected place (#412).
+    pub classes: std::rc::Rc<std::collections::HashMap<String, Vec<TyId>>>,
 }
 
 impl Body {

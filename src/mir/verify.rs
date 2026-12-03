@@ -9,6 +9,9 @@
 //! - **Value facts**, joined as a fixpoint over the CFG: a bare local is not read after it was moved (maybe-moved,
 //!   union at joins) or before it was initialised (definitely-initialised, intersection at joins).
 //!
+//! - **Lease ownership** (RFC 0008 5.4, 5.5, #412): `Buf` owner provenance for grow and slot stores, observation pin
+//!   confinement, and Conf for leases into `DynamicScoped` arenas.
+//!
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
@@ -101,14 +104,26 @@ impl Verifier<'_> {
             }
         }
         // Structure first: the path walk below assumes every id resolves.
+        let nregions = body.regions.len();
+        for (i, l) in body.locals.iter().enumerate() {
+            if l.region.0 as usize >= nregions {
+                self.err(None, None, format!("local _{i} is declared in missing region r{}", l.region.0));
+            }
+        }
         for (bi, block) in body.blocks.iter().enumerate() {
             let b = BlockId(bi as u32);
             for (si, s) in block.stmts.iter().enumerate() {
+                if s.region.0 as usize >= nregions {
+                    self.err(Some(b), Some(si), format!("statement is in missing region r{}", s.region.0));
+                }
                 self.check_uses(b, Some(si), |f| s.kind.walk(f));
             }
             match &block.term {
                 None => self.err(Some(b), None, "block has no terminator"),
                 Some(t) => {
+                    if t.region.0 as usize >= nregions {
+                        self.err(Some(b), None, format!("terminator is in missing region r{}", t.region.0));
+                    }
                     self.check_uses(b, None, |f| t.kind.walk(f));
                     for target in t.kind.successors() {
                         if target.0 as usize >= body.blocks.len() {
@@ -123,6 +138,11 @@ impl Verifier<'_> {
         }
         if self.errors.is_empty() {
             self.check_values();
+        }
+        if self.errors.is_empty() {
+            for (b, si, m) in super::lease::check(self.body, self.tcx) {
+                self.err(Some(b), si, m);
+            }
         }
     }
 
@@ -406,8 +426,7 @@ impl Verifier<'_> {
     /// RFC 0008 5.5 T1, as far as MIR can see it. A counted lease is written only as: a same-owner clone or a move
     /// into a bare Ref temporary (`Clone`, `MoveOut`, `SlotLoad`, `SlotTake`), through an owner-naming store
     /// (`Store`, `Rehome`, `SlotStore`: acquire, then release), or as the one bitwise relocation, `BufGrow`.
-    /// shortcut: a bare Ref temporary is not proven to be a `ScopedTemporary` and `Buf` carries no arena, so the
-    /// `BufGrow` source/target owner equality is not checked, tighten in #412.
+    /// The `BufGrow`/`SlotStore` owner equality and the temporary and observation lifetimes are `lease::check`.
     fn check_t1(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
         let mut problem = None;
         match kind {
