@@ -500,6 +500,45 @@ mod tests {
         attribute_lease(child, child, StrongRoot);
     }
 
+    #[cfg(feature = "debug-runtime")]
+    mod ledger {
+        use super::*;
+        use crate::arena::debug::ledger::{check_enum, counters, transfer};
+
+        #[test]
+        fn leases_are_classified_counted_and_released() {
+            fresh_runtime(|| {
+                let null = std::ptr::null_mut();
+                let older = unsafe { bork_arena_create_dynamic(null, 0) };
+                let free = unsafe { bork_arena_create_dynamic(null, 0) };
+                let newer = unsafe { bork_arena_create_dynamic(null, 0) };
+                let lexical = bork_arena_push();
+                unsafe {
+                    bork_arena_root_strong_if_dynamic(older, free); // ordered
+                    bork_arena_root_strong_if_dynamic(newer, free); // hidden backward
+                    bork_arena_root_strong_if_dynamic(lexical, free); // owner is not dynamic: external
+                }
+                let c = counters();
+                assert_eq!((c.ordered, c.hidden_backward, c.external), (1, 1, 1));
+                unsafe {
+                    bork_arena_pop(lexical);
+                    bork_arena_release_strong(older); // drains older's drops: Enum == ledger, entries removed
+                    bork_arena_release_strong(newer);
+                }
+                assert_eq!(counters().ledger_mismatch, 0);
+            });
+        }
+
+        #[test]
+        #[should_panic(expected = "TE+")]
+        fn enum_ledger_mismatch_is_detected() {
+            let (a, b) = (bork_arena_push(), bork_arena_push());
+            unsafe { bork_arena_register_strong_root(a, b) };
+            transfer(a.addr(), b.addr()); // ledger now says b owns the lease, Enum(a) still lists it
+            check_enum(a.addr(), vec![b.addr()]);
+        }
+    }
+
     #[test]
     fn newer_lexical_owner_of_an_older_free_arena_is_external_not_backward() {
         fresh_runtime(|| {

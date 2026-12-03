@@ -191,6 +191,44 @@ mod codegen {
         run_build_corpus(true);
     }
 
+    /// RFC 0008 audit A8 / D3: runs the build corpus on the debug runtime with `BORK_LEASE_AUDIT=1`.
+    /// Prints the totals and the programs with hidden backward leases (input for decision D3, not a failure).
+    #[test]
+    fn programs_corpus_lease_audit() {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-programs-audit");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        let mut files = Vec::new();
+        collect_bork_files(&programs_root(), &mut files);
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut totals = std::collections::BTreeMap::<String, u64>::new();
+        for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+            let bin = scratch.join(path.file_stem().unwrap());
+            let build = build_command(true).arg(&bin).arg(path).output().expect("spawn bork build");
+            assert!(build.status.success(), "{}: build failed", path.display());
+            let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().expect("run binary");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            // Programs that never touch the arena runtime print no line.
+            let Some(line) = stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases")) else { continue };
+            for kv in line.split_whitespace().skip(1) {
+                let (k, v) = kv.split_once('=').unwrap();
+                let v: u64 = v.parse().unwrap();
+                *totals.entry(k.to_string()).or_default() += v;
+                if k == "hidden_backward_leases" && v > 0 {
+                    println!("hidden backward: {} = {v}", path.display());
+                }
+            }
+        }
+        println!("BORK_LEASE_AUDIT corpus totals: {totals:?}");
+        // Guards against a silently dead audit: the corpus does create leases and observation pins.
+        for key in ["ordered_leases", "external_leases", "observation_pins"] {
+            assert!(totals.get(key).copied().unwrap_or(0) > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");
+        }
+        for key in ["ledger_mismatch", "self_lease_attempts", "scoped_escape_attempts"] {
+            assert_eq!(totals.get(key).copied().unwrap_or(0), 0, "{key} must be 0 on the corpus: {totals:?}");
+        }
+    }
+
     fn run_build_corpus(debug: bool) {
         let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug {
             "bork-programs-debug"

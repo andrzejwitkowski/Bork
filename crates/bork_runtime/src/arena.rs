@@ -773,7 +773,21 @@ fn drain() {
         match task {
             Task::RunDrops(id, _site) => {
                 let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
+                // Enum(id) is the set of StrongRoot entries; it must equal the ledger (RFC 0008 §11.1, TE+).
+                #[cfg(feature = "debug-runtime")]
+                debug::ledger::check_enum(
+                    id.as_usize(),
+                    drops
+                        .iter()
+                        .filter(|e| e.drop_fn as usize == drop_strong_root as DropFn as usize)
+                        .map(|e| e.value.addr())
+                        .collect(),
+                );
                 while let Some(entry) = drops.pop() {
+                    #[cfg(feature = "debug-runtime")]
+                    if entry.drop_fn as usize == drop_strong_root as DropFn as usize {
+                        debug::ledger::remove(id.as_usize(), entry.value.addr());
+                    }
                     // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
                     unsafe { (entry.drop_fn)(entry.value) };
                 }
@@ -904,13 +918,31 @@ fn owner_is_confined_to(runtime: &RuntimeState, owner: LeaseOwner, scope: ArenaI
 pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) {
     let target = id_from_token(target);
     let owner = id_from_token(owner);
+    // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
+    #[cfg(feature = "debug-runtime")]
+    let audit = debug::ledger::audit_enabled();
+    #[cfg(feature = "debug-runtime")]
+    let mut class = debug::ledger::LeaseClass::External;
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let owner = lease_owner(&runtime, owner);
         let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
         let (mode, parent) = (control.mode, control.parent);
         if let LeaseOwner::Dynamic(o) = owner {
-            assert!(o != target, "L0: a counted lease must not target its own owner arena");
+            #[cfg(feature = "debug-runtime")]
+            {
+                class = debug::ledger::LeaseClass::Ordered;
+            }
+            if o == target {
+                #[cfg(feature = "debug-runtime")]
+                if audit {
+                    debug::ledger::bump(|c| c.self_lease += 1);
+                }
+                #[cfg(feature = "debug-runtime")]
+                assert!(audit, "L0: a counted lease must not target its own owner arena");
+                #[cfg(not(feature = "debug-runtime"))]
+                panic!("L0: a counted lease must not target its own owner arena");
+            }
             if o.as_u64() > target.as_u64() {
                 assert!(
                     origin == LeaseOrigin::HiddenRoot,
@@ -918,16 +950,33 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                 );
                 assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
                 runtime.backward_seen = true;
+                #[cfg(feature = "debug-runtime")]
+                {
+                    class = debug::ledger::LeaseClass::HiddenBackward;
+                }
             }
         }
         if mode == ArenaMode::DynamicScoped {
             let scope = parent.expect("scoped arena has a parent");
-            assert!(
-                owner_is_confined_to(&runtime, owner, scope),
-                "Conf: counted lease escapes scoped arena (planner bug)"
-            );
+            if !owner_is_confined_to(&runtime, owner, scope) {
+                #[cfg(feature = "debug-runtime")]
+                if audit {
+                    debug::ledger::bump(|c| c.scoped_escape += 1);
+                } else {
+                    panic!("Conf: counted lease escapes scoped arena (planner bug)");
+                }
+                #[cfg(not(feature = "debug-runtime"))]
+                panic!("Conf: counted lease escapes scoped arena (planner bug)");
+            }
         }
     });
+    // Enum(owner) lists only StrongRoot drop entries until trace glue exists (M4), so only those enter the ledger.
+    #[cfg(feature = "debug-runtime")]
+    if origin == LeaseOrigin::Strong {
+        debug::ledger::count(class);
+    } else {
+        debug::ledger::record(owner.as_usize(), target.as_usize(), class);
+    }
 }
 
 #[cfg(test)]

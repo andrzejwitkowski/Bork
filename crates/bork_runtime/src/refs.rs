@@ -334,7 +334,12 @@ fn observe(reference: RefHandle) -> RefObservation {
 pub unsafe extern "C" fn bork_ref_observe(reference: RefHandle) -> RefObservation {
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    observe(reference)
+    let observation = observe(reference);
+    #[cfg(feature = "debug-runtime")]
+    if !observation.guard.is_null() {
+        super::arena::debug::ledger::bump(|c| c.pins += 1);
+    }
+    observation
 }
 
 #[no_mangle]
@@ -351,7 +356,12 @@ pub unsafe extern "C" fn bork_ref_observe_out(
     assert!(!output.is_null(), "Observation output must not be null");
     assert!(!reference.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides readable input and writable output slots.
-    unsafe { ptr::write(output, observe(*reference)) };
+    let observation = unsafe { observe(*reference) };
+    #[cfg(feature = "debug-runtime")]
+    if !observation.guard.is_null() {
+        super::arena::debug::ledger::bump(|c| c.pins += 1);
+    }
+    unsafe { ptr::write(output, observation) };
 }
 
 fn release_observation(observation: RefObservation) {
