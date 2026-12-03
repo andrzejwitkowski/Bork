@@ -384,3 +384,31 @@ fn p1_nested_path_with_one_known_and_one_unresolved_outer_owner() {
     ));
     assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
 }
+
+#[test]
+fn p1_object_field_overwritten_through_an_alias_then_published_through_another() {
+    // An ordinary object field (written by `Assign`, not `RefOp::Store`): `al.node` gets a call result, `h.node` is read
+    // through the other alias. The read is unresolved, so the unrelated `m` is published as well.
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ node: Node }}\nfun other(): Node {{ return Node(9) }}\nfun main() {{ val m = Node(2)\n val h = Holder(Node(1))\n val al = h\n al.node = other()\n val r: Ref<Node> = h.node }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_known_nested_object_in_another_field_is_not_evidence_for_this_field() {
+    // `a` is known, `b` was never given a known nested object (call result): reading `h.b` must stay unresolved.
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ a: Node\n b: Node }}\nfun other(): Node {{ return Node(9) }}\nfun main() {{ val m = Node(2)\n val h = Holder(Node(1), other())\n val r: Ref<Node> = h.b }}"
+    ));
+    assert!(plan.iter().filter(|(c, ..)| c == "Node").all(|(.., d)| *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn p1_projection_reads_only_the_requested_field() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ a: Node\n b: Node }}\nfun main() {{ val h = Holder(Node(1), Node(2))\n val r: Ref<Node> = h.b }}"
+    ));
+    let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| is_scoped(*d)).collect();
+    assert_eq!(nodes, [true, false], "{plan:?}");
+}

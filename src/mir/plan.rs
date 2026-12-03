@@ -55,6 +55,11 @@ struct State {
     program: HashSet<NodeId>,
     edges: HashSet<(NodeId, NodeId)>,
     nested: HashSet<(NodeId, NodeId)>,
+    /// `nested` by field: the objects stored in field `i` of `owner`. A read of field `i` is complete only from here.
+    nested_at: HashMap<(NodeId, u32), Origins>,
+    /// Fields that may hold a value of unresolved provenance (owner allocation, field index), and fields of any owner.
+    bad: HashSet<(NodeId, u32)>,
+    bad_all: HashSet<u32>,
     returned: HashSet<NodeId>,
     /// Where each allocation lives: `(body, region)` of every site that allocates it (one node per generic instance).
     scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
@@ -70,6 +75,7 @@ impl State {
             + self.program.len()
             + self.edges.len()
             + self.nested.len()
+            + self.nested_at.values().map(HashSet::len).sum::<usize>()
             + self.returned.len()
             + self.scopes.values().map(HashSet::len).sum::<usize>()
             + self.class_of.len()
@@ -328,7 +334,7 @@ impl Pass<'_> {
         };
         match dst.proj.last() {
             None => self.assign_local(s, dst.local, &value),
-            Some(Proj::Field(_)) => self.assign_field(dst.local, &value, src_ty),
+            Some(Proj::Field(i)) => self.assign_field(dst.local, *i, &value, src_ty),
             Some(Proj::Index(_)) => self.assign_index(dst.local, &value, src_ty),
             Some(Proj::Some) => self.add(dst.local, &value),
             _ => {}
@@ -357,7 +363,7 @@ impl Pass<'_> {
     }
 
     /// A nested object stored in an object, or a `Ref` array stored in a field.
-    fn assign_field(&mut self, local: Local, value: &Origins, src_ty: Option<TyId>) {
+    fn assign_field(&mut self, local: Local, field: u32, value: &Origins, src_ty: Option<TyId>) {
         let tcx = self.tcx;
         if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_managed_ref(e))) {
             self.st.mark_program(value);
@@ -370,6 +376,7 @@ impl Pass<'_> {
             for owner in owners {
                 for inner in value {
                     self.st.nested.insert((owner, *inner));
+                    self.st.nested_at.entry((owner, field)).or_default().insert(*inner);
                 }
             }
         }
@@ -438,20 +445,24 @@ impl Pass<'_> {
         }
     }
 
-    /// The allocations `base` reaches after `proj`: a field step goes to what is nested in the owner (the index is not
-    /// tracked, so every nested object: sound), other steps keep the set. The flag is false when a field step found
-    /// nothing nested: the result then is the owner's set (legacy fallback) and the read is *unresolved*.
+    /// The allocations `base` reaches after `proj`: a field step goes to the objects stored in *that* field of every
+    /// possible owner; other steps keep the set. The flag is false unless every owner has a known, non-empty
+    /// content for the requested field that was never overwritten with an unresolved value. Otherwise the result is the
+    /// owner's own set (legacy fallback) and the read is *unresolved*.
     fn walk(&self, base: Origins, proj: &[Proj]) -> (Origins, bool) {
         let (mut cur, mut complete) = (base, true);
         for p in proj {
-            if matches!(p, Proj::Field(_)) {
-                let next: Origins = self.st.nested.iter().filter(|(o, _)| cur.contains(o)).map(|(_, i)| *i).collect();
-                // Completeness is per owner: one owner with a known nested object must not hide another with none.
-                let all_known = !cur.is_empty() && cur.iter().all(|o| self.st.nested.iter().any(|(n, _)| n == o));
-                complete &= all_known;
-                if !next.is_empty() {
-                    cur = next;
-                }
+            let Proj::Field(i) = p else { continue };
+            let mut next = Origins::new();
+            let mut known = !cur.is_empty() && !self.st.bad_all.contains(i);
+            for o in &cur {
+                let stored = self.st.nested_at.get(&(*o, *i));
+                known &= stored.is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, *i));
+                next.extend(stored.into_iter().flatten().copied());
+            }
+            complete &= known;
+            if !next.is_empty() {
+                cur = next;
             }
         }
         (cur, complete)
@@ -464,7 +475,9 @@ impl Pass<'_> {
 
     /// Every possible owner has a known, non-empty target set stored in field `i`.
     fn field_known(&self, owners: &Origins, i: u32) -> bool {
-        !owners.is_empty() && owners.iter().all(|o| self.st.field.get(&(*o, i)).is_some_and(|t| !t.is_empty()))
+        !owners.is_empty()
+            && !self.st.bad_all.contains(&i)
+            && owners.iter().all(|o| self.st.field.get(&(*o, i)).is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, i)))
     }
 
     /// A `Ref` read out of a field holds what was stored into that field, along the whole path (`h.inner.r`); any other
@@ -570,10 +583,8 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     let mut hits = Origins::new();
     // Memory locations (owner allocation, field index) that may hold a value of unresolved provenance: a store of an
     // unresolved value taints the field for every alias of the owner. `bad_all`: the owner was unknown, so any owner.
-    let mut bad: HashSet<(NodeId, u32)> = HashSet::new();
-    let mut bad_all: HashSet<u32> = HashSet::new();
     loop {
-    let bad_before = bad.len() + bad_all.len();
+    let bad_before = st.bad.len() + st.bad_all.len();
     for (id, body) in bodies.iter().enumerate() {
         let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
         let mut seeds: HashSet<Local> = HashSet::new();
@@ -632,7 +643,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                         StmtKind::Ref(RefOp::Clone { src, .. }) => src.place().filter(|p| match p.proj.last() {
                             Some(Proj::Field(i)) => {
                                 let (owners, complete) = pass.walk(pass.local_origins(p.local), &p.proj[..p.proj.len() - 1]);
-                                !complete || !pass.field_known(&owners, *i) || bad_all.contains(i) || owners.iter().any(|o| bad.contains(&(*o, *i)))
+                                !complete || !pass.field_known(&owners, *i)
                             }
                             _ => !pass.resolve_place(p).1,
                         }),
@@ -683,12 +694,18 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             }
             unresolved.extend(grown);
         }
-        // A store of an unresolved value taints the field it writes.
+        // A write of an unresolved value taints the field it writes, for every alias of the owner: `RefOp::Store` for
+        // `Ref` fields, a plain `Assign` through a field projection for object fields (`store_owned`).
+        let mut tainted: Vec<(Option<Vec<NodeId>>, u32)> = Vec::new();
         {
             let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
-                let StmtKind::Ref(RefOp::Store { slot, value, .. }) = &s.kind else { continue };
-                let Some(v) = value.place() else { continue };
+                let (slot, v) = match &s.kind {
+                    StmtKind::Ref(RefOp::Store { slot, value, .. }) => (slot, value.place()),
+                    StmtKind::Assign(slot, Rvalue::Use(value)) => (slot, value.place()),
+                    _ => continue,
+                };
+                let Some(v) = v else { continue };
                 let Some(k) = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_))) else { continue };
                 let Proj::Field(i) = slot.proj[k] else { continue };
                 if !(unresolved.contains(&v.local) && carrying(v.local)) {
@@ -696,9 +713,17 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                 }
                 let (owners, complete) = pass.walk(pass.local_origins(slot.local), &slot.proj[..k]);
                 if complete && !owners.is_empty() && !unresolved.contains(&slot.local) {
-                    bad.extend(owners.into_iter().map(|o| (o, i)));
+                    tainted.push((Some(owners.into_iter().collect()), i));
                 } else {
-                    bad_all.insert(i);
+                    tainted.push((None, i));
+                }
+            }
+        }
+        for (owners, i) in tainted {
+            match owners {
+                Some(owners) => st.bad.extend(owners.into_iter().map(|o| (o, i))),
+                None => {
+                    st.bad_all.insert(i);
                 }
             }
         }
@@ -710,7 +735,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             }
         }
     }
-    if bad.len() + bad_all.len() == bad_before {
+    if st.bad.len() + st.bad_all.len() == bad_before {
         break;
     }
     }
