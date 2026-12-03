@@ -1,5 +1,5 @@
 use crate::ast::{BinOp, Expr, UnaryOp};
-use crate::hir::HirExprKind;
+use crate::hir::{HirExpr, HirExprKind};
 use crate::span::Span;
 use crate::ty::{Predicate, TraitRef, TyId};
 
@@ -120,7 +120,7 @@ fn check_operands(
     if guide_from_rhs {
         let rhs = synthesize(rhs, return_ty, env);
         let peer = (!env.tcx.is_unknown(rhs.ty)).then_some(rhs.ty);
-        let lhs = dispatch(lhs, peer, return_ty, env);
+        let lhs = unconverted(dispatch(lhs, peer, return_ty, env), op);
         (lhs, rhs)
     } else {
         let lhs = dispatch(lhs, outer_numeric, return_ty, env);
@@ -130,7 +130,19 @@ fn check_operands(
         let peer = (!env.tcx.is_unknown(lhs.ty) && !hintless).then_some(lhs.ty);
         let rhs_expected = outer_numeric.or(peer);
         let rhs = dispatch(rhs, rhs_expected, return_ty, env);
-        (lhs, rhs)
+        (lhs, unconverted(rhs, op))
+    }
+}
+
+/// An operand is only a *hint* for its peer, never a slot that requires a conversion: `==` between an `ArenaRef<T>` and a
+/// `Ref<T>` must name the conversion, so the one the peer hint produced is undone (RFC 0008 section 3.3).
+fn unconverted(operand: Checked, op: &BinOp) -> Checked {
+    if !matches!(op, BinOp::Eq | BinOp::Ne) {
+        return operand;
+    }
+    match operand.hir.kind {
+        HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) => Checked { ty: inner.ty, hir: *inner },
+        kind => Checked { hir: HirExpr { kind, ..operand.hir }, ty: operand.ty },
     }
 }
 
@@ -246,7 +258,7 @@ pub(super) fn check_elvis(
         .filter(|&ty| env.tcx.supports_nullable(ty))
         .map(|ty| env.tcx.with_nullable(ty, true));
     let lhs = dispatch(lhs, expected_lhs, return_ty, env);
-    if env.tcx.is_arena_ref(lhs.ty) {
+    if env.tcx.is_managed_ref(lhs.ty) {
         let result_ty = lhs.ty;
         let rhs = check(rhs, result_ty, return_ty, env);
         env.mismatch("right operand of `?:`", rhs.ty, result_ty, Some(expr_span));

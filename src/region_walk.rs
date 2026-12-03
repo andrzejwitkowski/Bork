@@ -38,7 +38,7 @@ impl RegionSite {
 /// needs an arena of its own to release it in.
 pub(crate) fn pat_binds_owned_ref(tcx: &TyCtx, pat: &HirPat) -> bool {
     match &pat.kind {
-        HirPatKind::Bind { binding_ty, .. } => tcx.is_arena_ref(*binding_ty),
+        HirPatKind::Bind { binding_ty, .. } => tcx.is_managed_ref(*binding_ty),
         HirPatKind::Variant { fields, .. } => fields.iter().any(|f| pat_binds_owned_ref(tcx, f)),
         HirPatKind::Some(inner) => pat_binds_owned_ref(tcx, inner),
         HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => false,

@@ -406,6 +406,7 @@ programs/build/vec/set_past_len_aborts.bork: hits=10 hash=0d9862d7aae70ae3
 programs/build/vec/strings.bork: hits=32 hash=8cdc3203adb07d2c
 programs/build/vec/vec_field_repeated.bork: hits=18 hash=d2febccdc4aa6cd1
 programs/build/vec/with_capacity.bork: hits=279 hash=b6209f63d5ac75f7
+programs/build_fail/adaptive_refs/not_lowered.bork: hits=1 hash=f5142dee19ee3c4e
 programs/build_fail/borrow/store_ref_into_borrowed_array.bork: hits=8 hash=284a657200de06d0
 programs/build_fail/borrow/store_string_into_borrowed_array.bork: hits=15 hash=0f15038276ad85bb
 programs/build_fail/borrow/store_string_through_borrow_alias.bork: hits=25 hash=9b20aad1cbdf24ba
@@ -423,6 +424,7 @@ programs/build_fail/unit_field.bork: hits=1 hash=33a9e498806fea19
 programs/build_fail/unit_param.bork: hits=1 hash=9b6538f32aac8e2f
 programs/build_fail/unit_vec_element.bork: hits=5 hash=66d9d9a80acad351
 programs/build_fail/user_eq_without_eq_method.bork: hits=4 hash=61de472bcc54131d
+programs/check/adaptive_refs/conversions.bork: hits=31 hash=866fb9817e3f0d0b
 programs/check/arena_refs/chained_scope.bork: hits=8 hash=995aac6ff4623ba8
 programs/check/arena_refs/chained_val_both_return_move.bork: hits=15 hash=6810386e9fedcffa
 programs/check/arena_refs/chained_val_else_moves_owner.bork: hits=20 hash=6c8d547ca7cd0329
@@ -478,6 +480,9 @@ programs/check/traits/dispatch_all.bork: hits=27 hash=2cf71ec12fa5cd9b
 programs/check/traits/generic_impl.bork: hits=3 hash=37568ab25063e631
 programs/check/traits/shadow_display_keeps_eq.bork: hits=18 hash=5dfdf61ee1c91934
 programs/check/vec/push_via_this_field.bork: hits=25 hash=c62d3d4398084f9c
+programs/check_fail/adaptive_refs/nested.bork: hits=1 hash=fa3fc605ee35b21d
+programs/check_fail/adaptive_refs/unobserved_field.bork: hits=2 hash=4de0cce856f814f9
+programs/check_fail/adaptive_refs/vec_does_not_convert.bork: hits=2 hash=adae57c318c9946c
 programs/check_fail/arena_refs/chained_borrow_escape.bork: hits=22 hash=3ae6cdc7151e6271
 programs/check_fail/arena_refs/chained_duplicate.bork: hits=5 hash=8165134057696e1e
 programs/check_fail/arena_refs/chained_forward_reference.bork: hits=4 hash=42ca446447fb7935

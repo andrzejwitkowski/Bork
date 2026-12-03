@@ -66,6 +66,8 @@ impl InferCtxt {
             }
             (TyData::Ref(x, rx), TyData::Ref(y, ry)) if rx == ry => self.unify_inner(tcx, x, y),
             (TyData::ArenaRef(x), TyData::ArenaRef(y)) => self.unify_inner(tcx, x, y),
+            // Never `ArenaRef` against `Ref`: the conversions are contextual (RFC 0008 section 3.3), not unification.
+            (TyData::AdapRef(x), TyData::AdapRef(y)) => self.unify_inner(tcx, x, y),
             _ => Err(mismatch),
         }
     }

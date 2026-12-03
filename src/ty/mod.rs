@@ -51,7 +51,10 @@ pub enum TyData {
     Closure { id: u32, params: Vec<TyId>, ret: TyId, captures: Vec<TyId> },
     /// `&T`, or `&rw T` (the editable borrow, RFC 0003) when the flag is set.
     Ref(TyId, bool),
+    /// `ArenaRef<T>`: the plain arena handle (RFC 0008 section 3).
     ArenaRef(TyId),
+    /// `Ref<T>`: the adaptive reference (RFC 0008 section 3.1). A distinct constructor, never unified with `ArenaRef`.
+    AdapRef(TyId),
     /// A generic parameter, opaque inside its own item; reaches HIR only in generic items.
     Param(ParamIdx),
     /// `T::Item`: the associated type `name` of `self_ty`, declared by the trait `trait_name`.
@@ -186,7 +189,7 @@ impl TyCtx {
 
     /// `T?` or a managed reference.
     pub fn is_presence_capable(&self, id: TyId) -> bool {
-        self.is_nullable(id) || matches!(self.data(id), TyData::ArenaRef(_))
+        self.is_nullable(id) || matches!(self.data(id), TyData::ArenaRef(_) | TyData::AdapRef(_))
     }
 
     /// The type data of `id`, which must come from this context: a foreign id

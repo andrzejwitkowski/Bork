@@ -190,7 +190,7 @@ impl Scan<'_> {
                 self.expr(inner);
                 self.write_root(inner);
             }
-            K::Some(inner) | K::RefCreate(inner) | K::Unary { expr: inner, .. } => self.expr(inner),
+            K::Some(inner) | K::RefCreate(inner) | K::ArenaToRef(inner) | K::RefToArena(inner) | K::Unary { expr: inner, .. } => self.expr(inner),
             K::ObjectConstruct { fields, .. } | K::EnumConstruct { fields, .. } => fields.iter().for_each(|x| self.expr(x)),
             K::ObjectField { receiver, .. } | K::Field { receiver, .. } => self.expr(receiver),
             K::PresenceMatch { bindings, some_block, none_block } => {

@@ -261,13 +261,3 @@ fn class_fields_cannot_keep_guard_borrows_after_cleanup() {
         "{diagnostics:?}"
     );
 }
-
-// RFC 0008 D10: no compatibility alias. Replace this test when the adaptive `Ref<T>` lands (#386).
-#[test]
-fn old_ref_spelling_is_not_an_alias_for_arena_ref() {
-    let diagnostics = diags_of("class Box { value: i32 }\nfun main() { val x: Ref<Box> = None }");
-    assert!(
-        diagnostics.iter().any(|d| d.message.contains("unknown named type `Ref`")),
-        "{diagnostics:?}"
-    );
-}

@@ -64,6 +64,8 @@ impl<'a> FnBuilder<'a> {
             }
             HirExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms),
             HirExprKind::RefCreate(inner) => self.ref_create(e, inner),
+            // Unreachable through the gate (`check_no_adaptive_ref`); stay a clean error if a caller skips it.
+            HirExprKind::ArenaToRef(_) | HirExprKind::RefToArena(_) => Err(BuildError::unsupported(Capability::AdaptiveRef, span)),
             HirExprKind::PresenceMatch { bindings, some_block, none_block } => self.presence(e, bindings, some_block, none_block.as_ref()),
         }
     }

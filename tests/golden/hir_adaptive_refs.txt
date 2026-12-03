@@ -1,0 +1,3 @@
+programs/check/adaptive_refs/conversions.bork::widen: ArenaToRef(ArenaRef<Node>) -> Ref<Node>
+programs/check/adaptive_refs/conversions.bork::narrow: RefToArena(Ref<Node>) -> ArenaRef<Node>
+programs/check/adaptive_refs/conversions.bork::main: RefCreate(Node) -> ArenaRef<Node>

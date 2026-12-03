@@ -50,7 +50,7 @@ pub(super) fn check_method_call_on(
     if env.tcx.is_unknown(checked.ty) {
         return poisoned(args, span, return_ty, env);
     }
-    if env.tcx.is_arena_ref(checked.ty) {
+    if env.tcx.is_managed_ref(checked.ty) {
         env.error("method call on ArenaRef requires `if val` or `when`", Some(span));
         return poisoned(args, span, return_ty, env);
     }
@@ -87,7 +87,7 @@ pub(super) fn check_method_call_on(
     };
     // `pop` of a `Ref` element is the `Ref` itself, as for the compiler `Vec` (a `Ref` already has its own `None`).
     let written = method;
-    let method = if method == "pop" && env.defs.is_vec_def(class) && env.tcx.vec_elem(checked.ty).is_some_and(|e| env.tcx.is_arena_ref(e)) { "popRef" } else { method };
+    let method = if method == "pop" && env.defs.is_vec_def(class) && env.tcx.vec_elem(checked.ty).is_some_and(|e| env.tcx.is_managed_ref(e)) { "popRef" } else { method };
     let class_name = env.tcx.class_name(class).to_string();
     let method_def = env.defs.lookup_method(class, method);
     // Only a call the user wrote: `assignFrom` comes from `outer = promote inner` (no source node), `popRef` from a `pop` rewrite.

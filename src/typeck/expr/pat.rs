@@ -61,7 +61,7 @@ pub(super) fn check_pat(
             return check_pat(&Pattern::Binding(variant), ty, by_borrow, names, env);
         }
         Pattern::Some { inner, .. } => {
-            let (inner_ty, inner_borrow) = match env.tcx.arena_ref_inner(ty) {
+            let (inner_ty, inner_borrow) = match env.tcx.managed_ref_inner(ty) {
                 Some(target) => (target, Binds::Shared),
                 None => {
                     if !env.tcx.is_unknown(ty) {
@@ -73,7 +73,7 @@ pub(super) fn check_pat(
             HirPatKind::Some(Box::new(check_pat(inner, inner_ty, inner_borrow, names, env)))
         }
         Pattern::None { .. } => {
-            if !env.tcx.is_arena_ref(ty) && !env.tcx.is_unknown(ty) {
+            if !env.tcx.is_managed_ref(ty) && !env.tcx.is_unknown(ty) {
                 env.error(format!("`None` pattern requires `ArenaRef<T>` or an enum with a `None` variant, got {}", env.show(ty)), Some(span));
             }
             HirPatKind::None

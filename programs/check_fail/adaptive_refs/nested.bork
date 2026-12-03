@@ -1,0 +1,5 @@
+// diag: nested `Ref<ArenaRef<Node>>` is not supported
+class Node { id: i32 }
+fun main() {
+    val x: Ref<ArenaRef<Node>> = None
+}

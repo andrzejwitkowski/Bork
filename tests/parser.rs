@@ -820,9 +820,9 @@ fn parses_global_constants_among_items() {
 }
 
 /// Keep in sync with "Reserved words" in docs/language.md.
-const RESERVED: [&str; 20] = [
+const RESERVED: [&str; 21] = [
     "break", "class", "const", "continue", "else", "false", "for", "fun", "if", "in", "move",
-    "promote", "ArenaRef", "return", "this", "true", "val", "var", "when", "while",
+    "promote", "ArenaRef", "Ref", "return", "this", "true", "val", "var", "when", "while",
 ];
 
 #[test]
@@ -913,6 +913,7 @@ fn malformed_generic_lists_are_rejected() {
 fn vec_and_ref_types_parse_as_before() {
     assert_eq!(ret_ty("fun f(): Vec<Vec<i32>> {}").to_string(), "Vec<Vec<i32>>");
     assert!(matches!(ret_ty("fun f(): ArenaRef<Node> {}"), Type::ArenaRef { .. }));
+    assert!(matches!(ret_ty("fun f(): Ref<Node> {}"), Type::AdapRef { .. }));
 }
 
 #[test]
@@ -1115,4 +1116,14 @@ fn rejects_move_this_after_ordinary_param() {
 #[test]
 fn rejects_receiver_with_a_type_other_than_self() {
     assert!(parse("class B {\n    fun f(this: i32): i32 { return 1 }\n}\n").is_err());
+}
+
+#[test]
+fn adaptive_ref_is_a_distinct_type_and_cannot_be_nullable_or_parenthesized() {
+    let adaptive = ret_ty("fun f(): Ref<Node> {}");
+    assert!(matches!(&adaptive, Type::AdapRef { inner } if **inner == named("Node", vec![])));
+    assert_eq!(adaptive.to_string(), "Ref<Node>");
+    assert_ne!(adaptive, ret_ty("fun f(): ArenaRef<Node> {}"));
+    assert!(parse("fun f(): Ref<Node>? {}").is_err(), "`Ref<T>?` is not a type");
+    assert!(parse("fun f(): (Ref<Node>)? {}").is_err());
 }

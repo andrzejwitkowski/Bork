@@ -31,7 +31,7 @@ impl TyCtx {
     /// Whether `payload` could have been written `payload?`. An `Option<ArenaRef<T>>` is only an enum:
     /// the kind queries do not look through it.
     fn supports_nullable_payload(&self, payload: TyId) -> bool {
-        !self.is_intrinsic_class(payload) && !self.is_vec(payload) && !matches!(self.data(payload), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::Error)
+        !self.is_intrinsic_class(payload) && !self.is_vec(payload) && !matches!(self.data(payload), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::AdapRef(_) | TyData::Error)
     }
 
     /// a type that cannot be nullable (`Error`) is unchanged.
@@ -46,7 +46,7 @@ impl TyCtx {
 
     pub fn supports_nullable(&self, id: TyId) -> bool {
         let base = self.base(id);
-        !self.is_intrinsic_class(base) && !self.is_vec(base) && !matches!(self.data(base), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::Error)
+        !self.is_intrinsic_class(base) && !self.is_vec(base) && !matches!(self.data(base), TyData::Ref(..) | TyData::ArenaRef(_) | TyData::AdapRef(_) | TyData::Error)
     }
 
     /// Whether `id` mentions an opaque type parameter anywhere (`ArenaRef<T>`, `Vec<T>`, `T?`, ...).
@@ -84,6 +84,16 @@ impl TyCtx {
         matches!(self.data(self.base(id)), TyData::ArenaRef(_))
     }
 
+    /// Type shape: adaptive `Ref<T>`, also through `T?`.
+    pub fn is_adap_ref(&self, id: TyId) -> bool {
+        matches!(self.data(self.base(id)), TyData::AdapRef(_))
+    }
+
+    /// Either reference kind: the observation, presence and target rules are shared (RFC 0008 section 3.1).
+    pub fn is_managed_ref(&self, id: TyId) -> bool {
+        matches!(self.data(self.base(id)), TyData::ArenaRef(_) | TyData::AdapRef(_))
+    }
+
     pub fn is_unknown(&self, id: TyId) -> bool {
         self.is_error(id)
     }
@@ -95,6 +105,21 @@ impl TyCtx {
     pub fn ref_inner(&self, id: TyId) -> Option<TyId> {
         match self.data(self.base(id)) {
             TyData::Ref(inner, _) => Some(*inner),
+            _ => None,
+        }
+    }
+
+    pub fn adap_ref_inner(&self, id: TyId) -> Option<TyId> {
+        match self.data(self.base(id)) {
+            TyData::AdapRef(inner) => Some(*inner),
+            _ => None,
+        }
+    }
+
+    /// The target of either reference kind.
+    pub fn managed_ref_inner(&self, id: TyId) -> Option<TyId> {
+        match self.data(self.base(id)) {
+            TyData::ArenaRef(inner) | TyData::AdapRef(inner) => Some(*inner),
             _ => None,
         }
     }
@@ -139,12 +164,12 @@ impl TyCtx {
         };
         match self.data(self.base(id)) {
             // `&ArenaRef<T>` (a `Vec` element view) reads like the `Ref` itself.
-            TyData::Ref(inner, _) if self.is_arena_ref(*inner) => self.field_receiver(*inner),
+            TyData::Ref(inner, _) if self.is_managed_ref(*inner) => self.field_receiver(*inner),
             TyData::Ref(inner, _) => {
                 let (named, class) = named(*inner);
                 (named, class, false)
             }
-            TyData::ArenaRef(inner) => {
+            TyData::ArenaRef(inner) | TyData::AdapRef(inner) => {
                 let (named, class) = named(*inner);
                 (named, class, true)
             }
@@ -320,7 +345,7 @@ impl TyCtx {
 
     /// a value allocated into its consumer's sink arena.
     pub fn owns_result(&self, id: TyId) -> bool {
-        self.is_arena_ref(id) || self.record_def(id).is_some() || self.enum_args(id).is_some()
+        self.is_managed_ref(id) || self.record_def(id).is_some() || self.enum_args(id).is_some()
     }
 
     /// payload bytes live in an arena (`String`, objects, `[T]`, `Vec`).
@@ -338,7 +363,7 @@ impl TyCtx {
     }
 
     pub fn is_array_elem_supported(&self, id: TyId) -> bool {
-        self.is_trivially_copy(id) || self.is_arena_ref(id) || matches!(self.data(id), TyData::String)
+        self.is_trivially_copy(id) || self.is_managed_ref(id) || matches!(self.data(id), TyData::String)
     }
 
     /// `Vec` elements: array elements, plus function values that can be called repeatedly (not `FnOnce`).
@@ -347,13 +372,13 @@ impl TyCtx {
     }
 
     /// Whether `ArenaRef<inner>` is a valid type (the parameter case is the caller's to exempt).
-    pub fn arena_ref_target_ok(&self, inner: TyId) -> bool {
+    pub fn managed_ref_target_ok(&self, inner: TyId) -> bool {
         !self.is_nullable(inner) && matches!(self.data(inner), TyData::Class(..) | TyData::Enum(..))
     }
 
-    /// The message for an invalid `ArenaRef<inner>` target.
-    pub fn arena_ref_target_message(&self, inner: TyId) -> String {
-        format!("ArenaRef target must be a non-nullable class or enum, got `{}`", self.display(inner))
+    /// The message for an invalid `ArenaRef<inner>` / `Ref<inner>` target (`kind` is the written name).
+    pub fn managed_ref_target_message(&self, kind: &str, inner: TyId) -> String {
+        format!("{kind} target must be a non-nullable class or enum, got `{}`", self.display(inner))
     }
 
     /// The message for an invalid `Vec<elem>` element.
@@ -428,8 +453,11 @@ impl TyCtx {
     /// instantiated type has to be checked again once the parameter is known.
     pub fn ill_formed(&self, id: TyId) -> Option<String> {
         match self.data(id) {
-            TyData::ArenaRef(inner) if !self.is_unknown(*inner) && !self.arena_ref_target_ok(*inner) => {
-                Some(self.arena_ref_target_message(*inner))
+            TyData::ArenaRef(inner) if !self.is_unknown(*inner) && !self.managed_ref_target_ok(*inner) => {
+                Some(self.managed_ref_target_message("ArenaRef", *inner))
+            }
+            TyData::AdapRef(inner) if !self.is_unknown(*inner) && !self.managed_ref_target_ok(*inner) => {
+                Some(self.managed_ref_target_message("Ref", *inner))
             }
             TyData::Class(..) if self.vec_elem_unsupported(id) => self.vec_elem(id).map(|elem| self.vec_elem_message(elem)),
             TyData::Class(..) if self.buf_elem_unsupported(id).is_some() => self.buf_elem_unsupported(id).map(|elem| self.buf_elem_message(elem)),
@@ -484,7 +512,7 @@ impl TyCtx {
     pub fn class_args(&self, id: TyId) -> Option<(DefId, &[TyId])> {
         match self.data(self.base(id)) {
             TyData::Class(def, args) => Some((*def, args)),
-            TyData::Ref(inner, _) | TyData::ArenaRef(inner) => self.class_args(*inner),
+            TyData::Ref(inner, _) | TyData::ArenaRef(inner) | TyData::AdapRef(inner) => self.class_args(*inner),
             _ => None,
         }
     }
@@ -508,6 +536,10 @@ impl TyCtx {
 
     pub fn arena_ref(&mut self, inner: TyId) -> TyId {
         self.add(TyData::ArenaRef(inner))
+    }
+
+    pub fn adap_ref(&mut self, inner: TyId) -> TyId {
+        self.add(TyData::AdapRef(inner))
     }
 
     pub fn vec_of(&mut self, elem: TyId) -> TyId {

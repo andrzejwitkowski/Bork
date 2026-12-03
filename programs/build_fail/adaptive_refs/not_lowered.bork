@@ -1,0 +1,6 @@
+// diag: adaptive `Ref<T>` is not supported by codegen yet
+class Node { id: i32 }
+fun main(): i32 {
+    val r: Ref<Node> = None
+    return 0
+}

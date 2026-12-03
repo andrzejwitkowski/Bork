@@ -2984,6 +2984,9 @@ programs/build/vec/with_capacity.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<
 programs/build/vec/with_capacity.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/vec/with_capacity.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/vec/with_capacity.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/check/adaptive_refs/conversions.bork::widen(a: ArenaRef<Node>) -> Ref<Node>
+programs/check/adaptive_refs/conversions.bork::narrow(r: Ref<Node>) -> ArenaRef<Node>
+programs/check/adaptive_refs/conversions.bork::main() -> unit
 programs/check/arena_refs/chained_scope.bork::use(a: ArenaRef<Node>) -> unit
 programs/check/arena_refs/chained_val_both_return_move.bork::take(var n: Node) -> ArenaRef<Node>
 programs/check/arena_refs/chained_val_both_return_move.bork::run(r: ArenaRef<Node>) -> i32

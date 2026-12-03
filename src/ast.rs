@@ -279,6 +279,10 @@ pub enum Type {
     ArenaRef {
         inner: Box<Type>,
     },
+    /// `Ref<T>`: the adaptive reference (RFC 0008 section 3.1). Same target rules as `ArenaRef<T>`.
+    AdapRef {
+        inner: Box<Type>,
+    },
     /// `T::Item` / `Self::Item`.
     Assoc {
         base: Box<Type>,
@@ -307,6 +311,7 @@ impl Type {
             }
             Type::Ref { inner, rw, nullable } => Type::Ref { inner: sub(inner), rw: *rw, nullable: *nullable },
             Type::ArenaRef { inner } => Type::ArenaRef { inner: sub(inner) },
+            Type::AdapRef { inner } => Type::AdapRef { inner: sub(inner) },
             Type::Assoc { base, name } => Type::Assoc { base: sub(base), name: name.clone() },
         }
     }
@@ -368,6 +373,7 @@ impl Type {
             },
             Type::Ref { inner, rw, .. } => Type::Ref { inner, rw, nullable },
             Type::ArenaRef { inner } => Type::ArenaRef { inner },
+            Type::AdapRef { inner } => Type::AdapRef { inner },
             assoc @ Type::Assoc { .. } => assoc,
         }
     }
@@ -390,6 +396,14 @@ impl Type {
         }
     }
 
+    /// The target of either reference kind.
+    pub fn managed_ref_inner(&self) -> Option<&Type> {
+        match self {
+            Type::ArenaRef { inner } | Type::AdapRef { inner } => Some(inner),
+            _ => None,
+        }
+    }
+
     fn is_nullable(&self) -> bool {
         match self {
             Type::Primitive { nullable, .. }
@@ -397,7 +411,7 @@ impl Type {
             | Type::Array { nullable, .. }
             | Type::Func { nullable, .. }
             | Type::Ref { nullable, .. } => *nullable,
-            Type::ArenaRef { .. } | Type::Assoc { .. } => false,
+            Type::ArenaRef { .. } | Type::AdapRef { .. } | Type::Assoc { .. } => false,
         }
     }
 }
@@ -436,6 +450,7 @@ impl fmt::Display for Type {
             }
             Type::Ref { inner, rw, .. } => write!(f, "&{}{inner}", if *rw { "rw " } else { "" })?,
             Type::ArenaRef { inner } => write!(f, "ArenaRef<{inner}>")?,
+            Type::AdapRef { inner } => write!(f, "Ref<{inner}>")?,
         }
         if self.is_nullable() {
             f.write_str("?")?;

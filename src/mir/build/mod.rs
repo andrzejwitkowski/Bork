@@ -90,6 +90,7 @@ fn build_program_with(mono: &Mono, tcx: &TyCtx, neutral: bool) -> Res<Vec<Body>>
 /// `main` that is not `fun main(): i32|unit`. Reported here so the gate sees them (declaration and layout would
 /// otherwise fail after it).
 fn check_signatures(mono: &Mono, tcx: &TyCtx) -> Res<()> {
+    check_no_adaptive_ref(mono, tcx)?;
     let (unit, i32_ty) = (tcx.prim_id(Prim::Unit), tcx.prim_id(Prim::I32));
     // A bare `unit` is reported as `own`; a `Vec`/array of `unit` inside the type is always `UnitElem`.
     let shape = |ty: TyId, own: Capability, span: Span| {
@@ -112,6 +113,43 @@ fn check_signatures(mono: &Mono, tcx: &TyCtx) -> Res<()> {
         shape(if f.return_ty == unit { i32_ty } else { f.return_ty }, Capability::UnitElem, f.name_span)?;
         if f.name == "main" && (!f.params.is_empty() || (f.return_ty != i32_ty && f.return_ty != unit)) {
             return Err(BuildError::unsupported(Capability::MainSignature, f.name_span));
+        }
+    }
+    Ok(())
+}
+
+/// Adaptive `Ref<T>` is accepted by the front end only (#386). Anything that would put one into executable code is
+/// rejected here, before MIR would apply `ArenaRef` runtime semantics to it: class fields, enum payloads, signatures, and
+/// every type inside a body (locals, closure parameters and captures, instances of generics, `Vec`/`Buf` elements).
+fn check_no_adaptive_ref(mono: &Mono, tcx: &TyCtx) -> Res<()> {
+    fn mentions(tcx: &TyCtx, ty: TyId) -> bool {
+        let data = tcx.data(ty);
+        matches!(data, crate::ty::TyData::AdapRef(_)) || data.children().into_iter().any(|child| mentions(tcx, child))
+    }
+    let reject = |span: Span| Err(BuildError::unsupported(Capability::AdaptiveRef, span));
+    for class in &mono.hir.classes {
+        if let Some(field) = class.fields.iter().find(|f| mentions(tcx, f.ty)) {
+            return reject(field.span);
+        }
+    }
+    for field in mono.hir.enums.iter().flat_map(|e| &e.variants).flat_map(|v| &v.fields) {
+        if mentions(tcx, field.ty) {
+            return reject(field.span);
+        }
+    }
+    for f in &mono.hir.functions {
+        if f.params.iter().any(|p| mentions(tcx, p.ty)) || mentions(tcx, f.return_ty) {
+            return reject(f.name_span);
+        }
+        // `resolve_types` takes `&mut`; scan a copy rather than add a second traversal.
+        let mut body = f.body.clone();
+        let mut found = false;
+        crate::hir::resolve_types(&mut body, &mut |ty| {
+            found |= mentions(tcx, ty);
+            ty
+        });
+        if found {
+            return reject(f.name_span);
         }
     }
     Ok(())

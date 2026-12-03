@@ -61,6 +61,7 @@ impl fmt::Display for TyPrinter<'_> {
             }
             TyData::Ref(t, rw) => write!(f, "&{}{}", if *rw { "rw " } else { "" }, show(*t)),
             TyData::ArenaRef(t) => write!(f, "ArenaRef<{}>", show(*t)),
+            TyData::AdapRef(t) => write!(f, "Ref<{}>", show(*t)),
             // No source syntax yet; chosen so they cannot be mistaken for a written type.
             TyData::Param(idx) => match self.names.unwrap_or(&self.ctx.param_names).get(idx.0 as usize) {
                 Some(name) => f.write_str(name),

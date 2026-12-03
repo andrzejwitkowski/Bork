@@ -55,7 +55,8 @@ impl LowerCx<'_> {
                 self.tcx.array(elem, *len)
             }
             Type::Named { name, args, nullable } => self.lower_named(name, args, *nullable),
-            Type::ArenaRef { inner } => self.lower_arena_ref(inner),
+            Type::ArenaRef { inner } => self.lower_managed_ref(inner, false),
+            Type::AdapRef { inner } => self.lower_managed_ref(inner, true),
             Type::Func { kind, params, ret, nullable } => {
                 let params = params.iter().map(|param| self.lower(param)).collect();
                 let ret = self.lower(ret);
@@ -94,19 +95,26 @@ impl LowerCx<'_> {
         self.tcx.nullable(ty).unwrap_or(ty)
     }
 
-    fn lower_arena_ref(&mut self, inner: &Type) -> TyId {
+    /// `ArenaRef<T>` or, when `adaptive`, `Ref<T>`: the same target rules (RFC 0008 section 3.1).
+    fn lower_managed_ref(&mut self, inner: &Type, adaptive: bool) -> TyId {
+        let kind = if adaptive { "Ref" } else { "ArenaRef" };
         let inner_ty = self.lower(inner);
         // A parameter may turn out to be a class; checked at instantiation.
         let is_class =
-            self.tcx.arena_ref_target_ok(inner_ty) || matches!(self.tcx.data(inner_ty), TyData::Param(_));
+            self.tcx.managed_ref_target_ok(inner_ty) || matches!(self.tcx.data(inner_ty), TyData::Param(_));
         if !self.tcx.is_unknown(inner_ty) && !is_class {
-            let message = self.tcx.arena_ref_target_message(inner_ty);
+            let message = self.tcx.managed_ref_target_message(kind, inner_ty);
             self.error(message);
         }
-        if self.tcx.is_arena_ref(inner_ty) {
-            self.error("nested `ArenaRef<ArenaRef<T>>` is not supported in the first implementation");
+        if self.tcx.is_managed_ref(inner_ty) {
+            let message = format!("nested `{kind}<{}>` is not supported in the first implementation", self.tcx.display(inner_ty));
+            self.error(message);
         }
-        self.tcx.arena_ref(inner_ty)
+        if adaptive {
+            self.tcx.adap_ref(inner_ty)
+        } else {
+            self.tcx.arena_ref(inner_ty)
+        }
     }
 
     fn lower_named(&mut self, name: &str, args: &[Type], nullable: bool) -> TyId {

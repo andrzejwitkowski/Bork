@@ -56,8 +56,8 @@ pub(super) fn dispatch(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    if let Some(expected) = expected.filter(|&ty| env.tcx.is_arena_ref(ty)) {
-        return check_arena_ref(expr, expected, return_ty, env);
+    if let Some(expected) = expected.filter(|&ty| env.tcx.is_managed_ref(ty)) {
+        return check_managed_ref(expr, expected, return_ty, env);
     }
     let expected = expected.map(|ty| env.settle(ty));
     match expr {
@@ -241,7 +241,7 @@ fn check_some(inner: &Expr, span: Span, expected: Option<TyId>, return_ty: TyId,
     let wants_ref = match expected {
         Some(ty) => {
             let ty = env.settle(ty);
-            env.tcx.is_arena_ref(ty)
+            env.tcx.is_managed_ref(ty)
         }
         None => false,
     };
@@ -386,7 +386,9 @@ fn constant_use(
     env.expr_at(constant.value.clone(), ty, span)
 }
 
-fn check_arena_ref(
+/// A reference slot expects `expr`: `None`, `Some(e)`, an object of the target class (`RefCreate`), or the other
+/// reference kind (RFC 0008 section 3.3). The conversions live here, in contextual checking, and never in unification.
+fn check_managed_ref(
     expr: &Expr,
     expected: TyId,
     return_ty: TyId,
@@ -396,7 +398,7 @@ fn check_arena_ref(
         return env.expr_at(HirExprKind::None, expected, *span);
     }
 
-    let expected_inner = env.tcx.arena_ref_inner(expected);
+    let expected_inner = env.tcx.managed_ref_inner(expected);
     let source = match expr {
         Expr::Some { expr, .. } => dispatch(expr, expected_inner, return_ty, env),
         other => synthesize(other, return_ty, env),
@@ -409,6 +411,19 @@ fn check_arena_ref(
     let source_ty = env.settle(source.ty);
     let is_target_object = (env.tcx.class_def(source_ty).is_some() || env.tcx.enum_args(source_ty).is_some())
         && expected_inner.is_some_and(|inner| inner == source_ty || env.same(inner, source_ty));
+    // `ArenaRef<T>` <-> `Ref<T>` with the same target: an explicit HIR conversion, not type equality.
+    let convert = match (env.tcx.is_adap_ref(expected), env.tcx.is_adap_ref(source_ty), env.tcx.is_arena_ref(source_ty)) {
+        (true, false, true) => Some(true),
+        (false, true, false) => Some(false),
+        _ => None,
+    };
+    if let Some(to_adaptive) = convert.filter(|_| {
+        env.tcx.managed_ref_inner(source_ty).zip(expected_inner).is_some_and(|(a, b)| a == b || env.same(a, b))
+    }) {
+        let (span, value) = (source.span, Box::new(source.hir));
+        let kind = if to_adaptive { HirExprKind::ArenaToRef(value) } else { HirExprKind::RefToArena(value) };
+        return Checked { hir: HirExpr { id: crate::hir::NodeId::DUMMY, ty: expected, span, kind }, ty: expected };
+    }
     if is_target_object {
         let span = source.span;
         return Checked {

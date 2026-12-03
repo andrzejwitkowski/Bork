@@ -413,6 +413,9 @@ Type: Type = {
     "ArenaRef" "<" <inner:Type> ">" => Type::ArenaRef {
         inner: Box::new(inner),
     },
+    "Ref" "<" <inner:Type> ">" => Type::AdapRef {
+        inner: Box::new(inner),
+    },
     "&" <inner:Type> => Type::Ref {
         inner: Box::new(inner),
         rw: false,
@@ -479,6 +482,7 @@ ParenType: Type = {
                 | Type::Array { .. }
                 | Type::Ref { .. }
                 | Type::ArenaRef { .. }
+                | Type::AdapRef { .. }
                 | Type::Assoc { .. } => Err(ParseError::User {
                     error: "only function types may be parenthesized for nullability",
                 }),

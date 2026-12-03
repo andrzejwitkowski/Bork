@@ -883,6 +883,9 @@ fn id_to_ast(tcx: &crate::ty::TyCtx, id: crate::ty::TyId) -> Option<Type> {
         TyData::ArenaRef(inner) => Type::ArenaRef {
             inner: Box::new(id_to_ast(tcx, *inner)?),
         },
+        TyData::AdapRef(inner) => Type::AdapRef {
+            inner: Box::new(id_to_ast(tcx, *inner)?),
+        },
         TyData::Func { .. }
         | TyData::Closure { .. }
         | TyData::Param(_)

@@ -1,0 +1,27 @@
+// WHAT THIS TESTS
+// RFC 0008 section 3.3: the adaptive `Ref<T>` and the plain `ArenaRef<T>` convert into each other in a
+// slot that expects the other kind, observe the same way, and keep distinct types. Front end only (#386).
+class Node {
+    id: i32
+    parent: Ref<Node>
+    plain: ArenaRef<Node>
+}
+
+fun widen(a: ArenaRef<Node>): Ref<Node> {
+    val r: Ref<Node> = a
+    return r
+}
+
+fun narrow(r: Ref<Node>): ArenaRef<Node> {
+    val a: ArenaRef<Node> = r
+    return a
+}
+
+fun main() {
+    val n = Node(1, None, None)
+    val a: ArenaRef<Node> = n
+    val r = widen(a)
+    val back = narrow(r)
+    if val node = r { node.id } else { 0 }
+    back?.id
+}
