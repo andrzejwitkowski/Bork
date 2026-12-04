@@ -630,39 +630,36 @@ fn Point.add (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: Point [Temp]
+  let _2: Point [Temp]
+  let _3: String [Temp]
   let _4: String [Temp]
-  let _5: String [Temp]
-  let _6: Point [Val] p
-  let _7: &Point [Temp]
+  let _5: Point [Val] p
+  let _6: &Point [Temp]
+  let _7: String [Temp]
   let _8: String [Temp]
-  let _9: String [Temp]
-  let _10: &Point [Temp]
-  let _11: Point [Temp]
-  let _12: Point [Val] q
+  let _9: &Point [Temp]
+  let _10: Point [Temp]
+  let _11: Point [Val] q
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "Point" } in fresh2  // label "Point": Point
-    _4 = "hel"
-    _5 = copy_into _4 in fresh2
-    _3.0 = copy _5  // label "Point.name": String decl owner=fresh2
-    _3.1 = 3  // label "Point.x": i32 decl owner=fresh2
-    _6 = copy _3  // label "p": Point decl
-    _7 = borrow _6
-    _8 = call Point.label(copy _7) +current +current -> bb1
+    _2 = alloc Object { class: "Point" } in current  // label "Point": Point
+    _3 = "hel"
+    _4 = copy_into _3 in current
+    _2.0 = copy _4  // label "Point.name": String decl owner=current
+    _2.1 = 3  // label "Point.x": i32 decl owner=current
+    _5 = copy _2  // label "p": Point decl
+    _6 = borrow _5
+    _7 = call Point.label(copy _6) +current +current -> bb1
   bb1:
-    _9 = intrinsic Concat(copy _8, "lo") in current
-    intrinsic PrintlnStr(copy _9)
-    _10 = borrow _6
-    _11 = call Point.moved(copy _10, 5) +current +current -> bb2
+    _8 = intrinsic Concat(copy _7, "lo") in current
+    intrinsic PrintlnStr(copy _8)
+    _9 = borrow _5
+    _10 = call Point.moved(copy _9, 5) +current +current -> bb2
   bb2:
-    _12 = copy _11  // label "q": Point decl
-    _0 = copy _12.1
+    _11 = copy _10  // label "q": Point decl
+    _0 = copy _11.1
     storage_dead _1
     region_exit r0
     return

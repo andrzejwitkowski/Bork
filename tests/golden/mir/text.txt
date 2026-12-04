@@ -947,24 +947,23 @@ fn main (parent=false, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: String? [Temp]
-  let _4: String? [Var] out
-  let _5: unit [Hidden(DebugScope)]
-  let _6: [u8; 2] [Temp]
-  let _7: [u8; 2] [Var] bytes
-  let _8: &[u8; 2] [Temp]
-  let _9: String? [Temp]
-  let _10: bool [Temp]
-  let _11: String? [Temp]
-  let _12: String [Temp]
-  let _13: unit [Temp]
-  let _14: unit [Hidden(DebugScope)]
+  let _2: String? [Temp]
+  let _3: String? [Var] out
+  let _4: unit [Hidden(DebugScope)]
+  let _5: [u8; 2] [Temp]
+  let _6: [u8; 2] [Var] bytes
+  let _7: &[u8; 2] [Temp]
+  let _8: String? [Temp]
+  let _9: bool [Temp]
+  let _10: String? [Temp]
+  let _11: String [Temp]
+  let _12: unit [Temp]
+  let _13: unit [Hidden(DebugScope)]
+  let _14: String [Temp]
   let _15: String [Temp]
-  let _16: String [Temp]
-  let _17: String [Val] text
-  let _18: bool [Temp]
-  let _19: unit [Hidden(DebugScope)]
+  let _16: String [Val] text
+  let _17: bool [Temp]
+  let _18: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 IfThen in r0
   region r2 IfThen in r0
@@ -972,64 +971,62 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in fresh2  // label "Option<String>": String?
-    _4 = copy _3  // label "out": String? decl
+    _2 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
+    _3 = copy _2  // label "out": String? decl
     switch true [ 1 -> bb1, else -> bb2]
   bb1:
     region_enter r1
-    storage_live _5
-    _6 = alloc Array in current
-    _6[0] = 79
-    _6[1] = 75
-    _7 = copy _6  // label "bytes": [u8; 2] decl
-    _8 = borrow _7
-    _9 = intrinsic StringFromUtf8(copy _8, 0, 2) in home(_4)
-    _4 = copy _9
-    storage_dead _5
+    storage_live _4
+    _5 = alloc Array in current
+    _5[0] = 79
+    _5[1] = 75
+    _6 = copy _5  // label "bytes": [u8; 2] decl
+    _7 = borrow _6
+    _8 = intrinsic StringFromUtf8(copy _7, 0, 2) in home(_3)
+    _3 = copy _8
+    storage_dead _4
     region_exit r1
     goto bb2
   bb2:
-    _11 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
-    match _4 {
-      Some(bind) _12=_4.some -> bb4
+    _10 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
+    match _3 {
+      Some(bind) _11=_3.some -> bb4
       None -> bb5
     }
   bb3:
-    switch copy _10 [ 1 -> bb6, else -> bb7]
+    switch copy _9 [ 1 -> bb6, else -> bb7]
   bb4:
-    _10 = false
+    _9 = false
     goto bb3
   bb5:
-    _10 = true
+    _9 = true
     goto bb3
   bb6:
-    storage_live _14
+    storage_live _13
     _0 = 1
-    storage_dead _14
+    storage_dead _13
     storage_dead _1
     region_exit r0
     return
   bb7:
-    match _4 {
-      Some(bind) _16=_4.some -> bb8
+    match _3 {
+      Some(bind) _15=_3.some -> bb8
       None -> bb9
     }
   bb8:
-    _15 = copy _16
+    _14 = copy _15
     goto bb10
   bb9:
-    _15 = "absent"
+    _14 = "absent"
     goto bb10
   bb10:
-    _17 = copy _15  // label "text": String decl
-    _18 = intrinsic StringEq(copy _17, "OK")
-    switch copy _18 [ 1 -> bb11, else -> bb12]
+    _16 = copy _14  // label "text": String decl
+    _17 = intrinsic StringEq(copy _16, "OK")
+    switch copy _17 [ 1 -> bb11, else -> bb12]
   bb11:
-    storage_live _19
+    storage_live _18
     _0 = 2
-    storage_dead _19
+    storage_dead _18
     storage_dead _1
     region_exit r0
     return

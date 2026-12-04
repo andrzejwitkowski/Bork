@@ -166,6 +166,11 @@ class Stack<ArenaRef<Node>> size=24 align=8 fields=[0, 16]
 class Stack<String> size=24 align=8 fields=[0, 16]
 == programs/build/calls/arg_read_only_callee.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/calls/arg_stored_in_other_arg.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/fresh_result_two_call_sites.bork
+class Node size=4 align=4 fields=[0]
 == programs/build/classes/call_arg.bork
 class Point size=8 align=4 fields=[0, 4]
 == programs/build/classes/mutable_field.bork

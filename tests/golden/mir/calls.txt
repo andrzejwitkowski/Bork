@@ -201,3 +201,234 @@ fn pong (parent=true, sink=false) {
     return
 }
 
+== calls/arg_stored_in_other_arg.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Node [Temp]
+  let _3: Holder [Temp]
+  let _4: Holder [Var] h
+  let _5: Node [Temp]
+  let _6: Node [Val] n
+  let _7: &rw Holder [Temp]
+  let _8: unit [Temp]
+  let _9: i32 [Var] i
+  let _10: bool [Temp]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: i32 [Temp]
+  let _14: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _2.0 = 0  // label "Node.id": i32 decl owner=current
+    _3 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
+    _3.0 = copy _2  // label "Holder.n": Node decl owner=current
+    _4 = copy _3  // label "h": Holder decl
+    _5 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _5.0 = 7  // label "Node.id": i32 decl owner=current
+    _6 = copy _5  // label "n": Node decl
+    _7 = borrow_rw _4
+    _8 = call fill(copy _7, move _6) +current -> bb1
+  bb1:
+    _9 = 0  // label "i": i32 decl
+    storage_live _11
+    goto bb2
+  bb2:
+    _10 = lt(copy _9, 200)
+    switch copy _10 [ 1 -> bb3, else -> bb5]
+  bb3:
+    storage_live _12
+    _13 = call churn(copy _9) +current -> bb6
+  bb4:
+    goto bb2
+  bb5:
+    storage_dead _11
+    intrinsic PrintlnInt(copy _4.0.0)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+  bb6:
+    _14 = add(copy _9, 1)
+    _9 = copy _14
+    storage_dead _12
+    goto bb4
+}
+
+fn fill (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: &rw Holder [Arg] h
+  let _2: Node [Arg] n
+  let _3: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _1.0 = move _2  // label "Holder.n": Node decl owner=object_arena(_1)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn churn (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Node [Temp]
+  let _4: Node [Val] x
+  let _5: i32 [Temp]
+  let _6: Node [Temp]
+  let _7: Node [Val] y
+  let _8: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _3.0 = copy _1  // label "Node.id": i32 decl owner=current
+    _4 = copy _3  // label "x": Node decl
+    _5 = add(copy _1, 1)
+    _6 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _6.0 = copy _5  // label "Node.id": i32 decl owner=current
+    _7 = copy _6  // label "y": Node decl
+    _8 = add(copy _4.0, copy _7.0)
+    _0 = copy _8
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+== calls/fresh_result_two_call_sites.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Node [Temp]
+  let _3: Node [Val] a
+  let _4: i32 [Var] i
+  let _5: bool [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: i32 [Temp]
+  let _9: i32 [Temp]
+  let _10: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = call keep(42) +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "a": Node decl
+    _4 = 0  // label "i": i32 decl
+    storage_live _6
+    goto bb2
+  bb2:
+    _5 = lt(copy _4, 200)
+    switch copy _5 [ 1 -> bb3, else -> bb5]
+  bb3:
+    storage_live _7
+    _8 = call churn(copy _4) +current -> bb6
+  bb4:
+    goto bb2
+  bb5:
+    storage_dead _6
+    _10 = call peek(41) +current -> bb7
+  bb6:
+    _9 = add(copy _4, 1)
+    _4 = copy _9
+    storage_dead _7
+    goto bb4
+  bb7:
+    intrinsic PrintlnInt(copy _10)
+    intrinsic PrintlnInt(copy _3.0)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn keep (parent=true, sink=true) {
+  let _0: Node [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Node [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = call make(copy _1) +current +result_sink -> bb1
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn churn (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Node [Temp]
+  let _4: Node [Val] x
+  let _5: i32 [Temp]
+  let _6: Node [Temp]
+  let _7: Node [Val] y
+  let _8: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = call make(copy _1) +current +current -> bb1
+  bb1:
+    _4 = copy _3  // label "x": Node decl
+    _5 = add(copy _1, 1)
+    _6 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _6.0 = copy _5  // label "Node.id": i32 decl owner=current
+    _7 = copy _6  // label "y": Node decl
+    _8 = add(copy _4.0, copy _7.0)
+    _0 = copy _8
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn peek (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Node [Temp]
+  let _4: Node [Val] m
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = call make(copy _1) +current +current -> bb1
+  bb1:
+    _4 = copy _3  // label "m": Node decl
+    _0 = copy _4.0
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn make (parent=true, sink=true) {
+  let _0: Node [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Node [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc Object { class: "Node" } in result_sink  // label "Node": Node
+    _3.0 = copy _1  // label "Node.id": i32 decl owner=result_sink
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    return
+}
+

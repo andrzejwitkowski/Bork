@@ -2300,27 +2300,24 @@ fn churn (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: A? [Temp]
-  let _4: A? [Val] none
-  let _5: A? [Temp]
-  let _6: A? [Val] o
+  let _2: A? [Temp]
+  let _3: A? [Val] none
+  let _4: A? [Temp]
+  let _5: A? [Val] o
+  let _6: unit [Temp]
   let _7: unit [Temp]
-  let _8: unit [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc EnumSlot { enum_name: "Option<A>", variant: 1 } in fresh2  // label "Option<A>": A?
-    _4 = copy _3  // label "none": A? decl
-    _5 = call make(copy _4) +current +current -> bb1
+    _2 = alloc EnumSlot { enum_name: "Option<A>", variant: 1 } in current  // label "Option<A>": A?
+    _3 = copy _2  // label "none": A? decl
+    _4 = call make(copy _3) +current +current -> bb1
   bb1:
-    _6 = copy _5  // label "o": A? decl
-    _7 = call spin() +current -> bb2
+    _5 = copy _4  // label "o": A? decl
+    _6 = call spin() +current -> bb2
   bb2:
-    _8 = call show(copy _6) +current -> bb3
+    _7 = call show(copy _5) +current -> bb3
   bb3:
     _0 = 0
     storage_dead _1
@@ -3574,29 +3571,26 @@ fn churn (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: P [Temp]
-  let _4: A [Temp]
-  let _5: A? [Temp]
-  let _6: A? [Val] o
+  let _2: P [Temp]
+  let _3: A [Temp]
+  let _4: A? [Temp]
+  let _5: A? [Val] o
+  let _6: unit [Temp]
   let _7: unit [Temp]
-  let _8: unit [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "P" } in fresh2  // label "P": P
-    _3.0 = 16  // label "P.n": i32 decl owner=fresh2
-    _4 = alloc Object { class: "A" } in fresh2  // label "A": A
-    _4.0 = copy _3  // label "A.x": P decl owner=fresh2
-    _5 = call wrap(copy _4) +current +current -> bb1
+    _2 = alloc Object { class: "P" } in current  // label "P": P
+    _2.0 = 16  // label "P.n": i32 decl owner=current
+    _3 = alloc Object { class: "A" } in current  // label "A": A
+    _3.0 = copy _2  // label "A.x": P decl owner=current
+    _4 = call wrap(copy _3) +current +current -> bb1
   bb1:
-    _6 = copy _5  // label "o": A? decl
-    _7 = call spin() +current -> bb2
+    _5 = copy _4  // label "o": A? decl
+    _6 = call spin() +current -> bb2
   bb2:
-    _8 = call show(copy _6) +current -> bb3
+    _7 = call show(copy _5) +current -> bb3
   bb3:
     _0 = 0
     storage_dead _1

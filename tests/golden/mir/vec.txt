@@ -2316,19 +2316,18 @@ fn main (parent=false, sink=false) {
   let _4: unit [Hidden(DebugScope)]
   let _5: Vec<()->i32> [Temp]
   let _6: Vec<()->i32> [Var] inner
-  let _7: unit [Hidden(DynamicArena)]
-  let _8: Node? [Temp]
-  let _9: Node? [Val] n
-  let _10: &Vec<()->i32> [Temp]
-  let _11: closure#0()->i32 [Temp]
-  let _12: unit [Temp]
+  let _7: Node? [Temp]
+  let _8: Node? [Val] n
+  let _9: &Vec<()->i32> [Temp]
+  let _10: closure#0()->i32 [Temp]
+  let _11: unit [Temp]
+  let _12: &Vec<()->i32> [Temp]
   let _13: &Vec<()->i32> [Temp]
-  let _14: &Vec<()->i32> [Temp]
-  let _15: unit [Temp]
-  let _16: &Vec<()->i32> [Temp]
-  let _17: ()->i32 [Temp]
-  let _18: ()->i32 [Val] f
-  let _19: i32 [Temp]
+  let _14: unit [Temp]
+  let _15: &Vec<()->i32> [Temp]
+  let _16: ()->i32 [Temp]
+  let _17: ()->i32 [Val] f
+  let _18: i32 [Temp]
   region r0 Block
   region r1 Block in r0
   bb0:
@@ -2342,27 +2341,25 @@ fn main (parent=false, sink=false) {
     _5 = call vecNew<()->i32>() +current +current -> bb2
   bb2:
     _6 = copy _5  // label "inner": Vec<()->i32> decl
-    _7 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _7
-    _8 = alloc EnumSlot { enum_name: "Option<Node>", variant: 1 } in fresh7  // label "Option<Node>": Node?
-    _9 = copy _8  // label "n": Node? decl
-    _10 = borrow _6
-    _11 = closure main$closure0(move _9) in r1
-    _12 = call Vec.push<()->i32>(copy _10, copy _11) +current -> bb3
+    _7 = alloc EnumSlot { enum_name: "Option<Node>", variant: 1 } in current  // label "Option<Node>": Node?
+    _8 = copy _7  // label "n": Node? decl
+    _9 = borrow _6
+    _10 = closure main$closure0(move _8) in r1
+    _11 = call Vec.push<()->i32>(copy _9, copy _10) +current -> bb3
   bb3:
-    _13 = borrow _3
-    _14 = borrow _6
-    _15 = call Vec.assignFrom<()->i32>(copy _13, copy _14) +current -> bb4
+    _12 = borrow _3
+    _13 = borrow _6
+    _14 = call Vec.assignFrom<()->i32>(copy _12, copy _13) +current -> bb4
   bb4:
     storage_dead _4
     region_exit r1
-    _16 = borrow _3
-    _17 = call Vec.get<()->i32>(copy _16, 0) +current +current -> bb5
+    _15 = borrow _3
+    _16 = call Vec.get<()->i32>(copy _15, 0) +current +current -> bb5
   bb5:
-    _18 = copy _17  // label "f": ()->i32 decl
-    _19 = call_closure copy _18() +current -> bb6
+    _17 = copy _16  // label "f": ()->i32 decl
+    _18 = call_closure copy _17() +current -> bb6
   bb6:
-    _0 = copy _19
+    _0 = copy _18
     storage_dead _1
     region_exit r0
     return
@@ -2821,8 +2818,8 @@ fn main (parent=false, sink=false) {
     register_strong_root current <- _7
     _8 = alloc Object { class: "Node" } in fresh7  // label "Node": Node
     _8.0 = 7  // label "Node.id": i32 decl owner=fresh7
-    _9 = alloc EnumSlot { enum_name: "Option<Node>", variant: 0 } in fresh7  // label "Option<Node>": Node?
-    _9@0.0 = copy _8  // label "Option<Node>.Some.value": Node decl owner=fresh7
+    _9 = alloc EnumSlot { enum_name: "Option<Node>", variant: 0 } in current  // label "Option<Node>": Node?
+    _9@0.0 = copy _8  // label "Option<Node>.Some.value": Node decl owner=current
     _10 = copy _9  // label "n": Node? decl
     _11 = borrow _6
     _12 = closure main$closure0(move _10) in r1

@@ -548,9 +548,51 @@ fn s3_an_indirect_call_keeps_the_conservative_rule() {
 }
 
 #[test]
-fn s3_a_result_that_can_carry_objects_keeps_the_conservative_rule() {
-    let plan = plan_of(&format!("{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\nfun main() {{ val n = Node(1)\n val b = wrap(n) }}"));
-    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+fn s3_an_argument_returned_through_a_call_is_program_lived_only_when_the_caller_returns_it() {
+    let wrap = format!("{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\n");
+    // The caller keeps the wrapper to itself: the node it passed in stays in its scope.
+    let kept = plan_of(&format!("{wrap}fun main() {{ val n = Node(1)\n val b = wrap(n) }}"));
+    assert!(is_scoped(domain_of(&kept, "Node")), "{kept:?}");
+    // The caller returns it: the builder never hoists through a call, so the node must outlive the caller.
+    let returned = plan_of(&format!("{wrap}fun outer(): B {{ val n = Node(1)\n return wrap(n) }}\nfun main() {{ val b = outer() }}"));
+    assert_eq!(domain_of(&returned, "Node"), LifetimeDomain::Program, "{returned:?}");
+}
+
+#[test]
+fn s3_a_callee_allocation_handed_on_through_the_result_sink_stays_scoped() {
+    // `outer` returns what `make` allocated: the call passes `outer`'s own result sink down, and lowering allocates the
+    // returned construct there, so the instance lives where `outer`'s caller wants it. Other call sites are judged alone.
+    let plan = plan_of(&format!(
+        "{NODE}fun make(): Node {{ return Node(1) }}\nfun outer(): Node {{ return make() }}\nfun inner(): i32 {{ val m = make()\n return m.id }}\nfun main() {{ val a = outer()\n val b = inner() }}"
+    ));
+    assert_eq!(nodes(&plan).len(), 1, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_a_class_returned_out_of_a_loop_keeps_the_result_sink() {
+    // `call_result_sink` keeps the result sink for a class a loop may return (it cannot be copied out whole).
+    let plan = plan_of(&format!(
+        "{NODE}fun make(): Node {{ return Node(1) }}\nfun outer(): Node {{ var i = 0\n while (true) {{ val m = make()\n if (i == 2) {{ return m }}\n i = i + 1 }}\n return make() }}\nfun main() {{ val a = outer() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_a_value_copied_out_of_a_loop_is_the_copy_not_the_call_result() {
+    // `return e` of a call result bound in a loop copies a ref-holding enum into the sink (`materialize_returned_local`):
+    // the planner follows the copy (what it holds), so the slot the call made is not the returned value.
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(r: ArenaRef<Node>): E {{ return E.A(r) }}\nfun outer(r: ArenaRef<Node>): E {{ var i = 0\n while (true) {{ val e = mk(r)\n if (i == 2) {{ return e }}\n i = i + 1 }}\n return E.B }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val e = outer(r) }}"
+    ));
+    let slot = plan.iter().find(|(c, ..)| c == "E").expect("an E slot is allocated");
+    assert!(is_scoped(slot.2), "{plan:?}");
+}
+
+#[test]
+fn s3_a_callee_allocation_that_never_leaves_its_caller_stays_scoped() {
+    let plan = plan_of(&format!("{NODE}fun make(): Node {{ return Node(1) }}\nfun inner(): i32 {{ val m = make()\n return m.id }}\nfun main() {{ val b = inner() }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
 }
 
 #[test]
@@ -563,4 +605,38 @@ fn s3_plan_does_not_depend_on_function_order() {
     assert_eq!(kinds(&first), kinds(&second), "{first:?} vs {second:?}");
     escaped_then_scoped(&first);
     escaped_then_scoped(&second);
+}
+
+// --- #418 hidden roots: a by-value copy roots the payload objects of what it copies, not the copied slot ---
+
+#[test]
+fn hidden_roots_a_closure_copy_of_a_nullable_promotes_the_payload_not_the_slot() {
+    // `move (n)` copies the `Node?` into the closure environment, which roots the payload `Node`'s arena. The
+    // closure is pushed into a vector that is promoted out of the block: the `Node` outlives the block. The copied
+    // slot itself is not referenced by the copy and stays in its scope.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{ var inner = Vec::<() -> i32>()\n val n: Node? = Some(Node(7))\n inner.push(move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    let slot = plan.iter().find(|(c, ..)| c == "Option<Node>").expect("the nullable slot is allocated");
+    assert!(is_scoped(slot.2), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_a_closure_copy_that_stays_local_promotes_nothing() {
+    // Negative control: the same closure, called in the block it was made in.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ val n: Node? = Some(Node(7))\n val f = move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }}\n return f() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+// --- #418 logical lease-owner constraints: a callee that stores one argument into another ---
+
+#[test]
+fn s3_a_callee_storing_an_argument_into_another_keeps_both_in_the_shared_scope() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ n: Node }}\nfun fill(h: &rw Holder, n: Node) {{ h.n = move n }}\nfun main() {{ var h = Holder(Node(0))\n val n = Node(7)\n fill(&rw h, move n) }}"
+    ));
+    assert!(nodes(&plan).iter().all(|d| is_scoped(*d)), "{plan:?}");
 }

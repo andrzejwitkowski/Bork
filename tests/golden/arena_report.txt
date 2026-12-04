@@ -2353,6 +2353,39 @@ Arenas
     ├── i [Local]
     └── WhileLoop
         └── i [Copy]
+== programs/build/calls/arg_stored_in_other_arg.bork
+Arenas
+├── fun fill
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun fill]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── h [Local]
+    ├── n [Moved ← fun main]
+    ├── i [Local]
+    └── WhileLoop
+        └── i [Copy]
+== programs/build/calls/fresh_result_two_call_sites.bork
+Arenas
+├── fun make
+│   └── k [Local]
+├── fun keep
+│   └── k [Local]
+├── fun peek
+│   ├── k [Local]
+│   └── m [Local]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── a [Local]
+    ├── i [Local]
+    └── WhileLoop
+        └── i [Copy]
 == programs/build/classes/call_arg.bork
 Arenas
 ├── fun take

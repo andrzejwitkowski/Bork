@@ -61,12 +61,21 @@ struct State {
     bad: HashSet<(NodeId, u32)>,
     bad_all: HashSet<u32>,
     returned: HashSet<NodeId>,
+    /// `returned`, per body: what each body hands to its caller (the builder hoists only what it returns syntactically).
+    ret_in: HashSet<(usize, NodeId)>,
     /// Where each allocation lives: `(body, region)` of every site that allocates it (one node per generic instance).
     scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
     /// Mono class name of every allocation: the sound fallback target set of a publication whose provenance is unknown.
     class_of: HashMap<NodeId, String>,
     /// The caller arena every neutral-MIR site of an allocation targets; `None` when a site targets anything else.
-    placed: HashMap<NodeId, Option<Sink>>,
+    /// Per body: the caller arena every site that allocates (or, at a call, receives) the node targets, `None` otherwise.
+    placed: HashMap<(usize, NodeId), Option<Sink>>,
+    /// Hidden-argument ABI of every body, to map a callee's sinks to the arenas a call passes.
+    abis: Vec<CallAbi>,
+    /// Origins that reached a caller through a callee's result or stores: the builder never hoisted them for the caller.
+    via_call: HashSet<(usize, NodeId)>,
+    /// Lease-owner constraints of callees: parameter origin `0` is leased by `1` (replayed with the actual arguments).
+    leases: HashSet<(NodeId, LeaseOwner)>,
     /// Allocations that are enum slots: copied by value, so a copy roots the arenas of the objects they hold.
     enum_slots: HashSet<NodeId>,
     /// Callee summaries are the facts about synthetic parameter origins (`virt`), substituted at each call site.
@@ -76,9 +85,29 @@ struct State {
     args: Vec<Vec<Option<NodeId>>>,
     /// Synthetic origin -> (body, argument position).
     virt: HashMap<NodeId, (usize, usize)>,
+    /// A parameter's synthetic origin -> the origin standing for everything its object holds (its contents).
+    inner_of: HashMap<NodeId, NodeId>,
+    /// The synthetic contents origins.
+    deep: HashSet<NodeId>,
+    /// Next free synthetic origin.
+    next_syn: u32,
+    /// Call-site clone of a callee's fresh allocation -> (original, depth). Depth is capped (widening).
+    clones: HashMap<NodeId, (NodeId, u8)>,
+    /// `((body, block of the call), original)` -> its clone.
+    clone_at: HashMap<((usize, usize), NodeId), NodeId>,
+}
+
+/// Who holds a counted lease on a parameter's object, as far as a callee can say.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LeaseOwner {
+    /// The callee's result sink or caller parent arena, i.e. whatever arena the call passes for it.
+    Sink(Sink),
+    /// The arena of another parameter's object.
+    Param(NodeId),
 }
 
 /// One fact of a callee about its parameters' origins, replayed at a call with the actual arguments.
+#[derive(Clone)]
 enum Fact {
     Program(NodeId),
     Dynamic(NodeId),
@@ -88,46 +117,117 @@ enum Fact {
     Edge(NodeId, NodeId),
     Field(NodeId, u32, Origins),
     Bad(NodeId, u32),
+    Lease(NodeId, LeaseOwner),
+}
+
+impl Fact {
+    /// The nodes the fact mentions.
+    fn nodes(&self) -> Vec<NodeId> {
+        match self {
+            Fact::Program(n) | Fact::Dynamic(n) | Fact::Returned(n) | Fact::Bad(n, _) => vec![*n],
+            Fact::Nested(a, b) | Fact::Edge(a, b) => vec![*a, *b],
+            Fact::NestedAt(a, _, bs) | Fact::Field(a, _, bs) => std::iter::once(*a).chain(bs.iter().copied()).collect(),
+            Fact::Lease(t, o) => std::iter::once(*t).chain(if let LeaseOwner::Param(q) = o { Some(*q) } else { None }).collect(),
+        }
+    }
 }
 
 type Facts = HashMap<usize, Vec<Fact>>;
 
 impl State {
-    /// Every fact that mentions a synthetic origin, bucketed by the body it belongs to.
-    fn facts(&self) -> Facts {
-        let mut out = Facts::new();
-        let body = |a: &NodeId, b: Option<&NodeId>| self.virt.get(a).or_else(|| b.and_then(|b| self.virt.get(b))).map(|v| v.0);
-        let mut put = |c: Option<usize>, f: Fact| {
-            if let Some(c) = c {
-                out.entry(c).or_default().push(f);
+    /// The origin a read out of `o` yields when `o` is a parameter's object (or already its contents).
+    fn contents_of(&self, o: &NodeId) -> Option<NodeId> {
+        if self.deep.contains(o) { Some(*o) } else { self.inner_of.get(o).copied() }
+    }
+
+    /// Everything the objects in `seeds` hold, transitively (nested objects and stored references).
+    fn reach(&self, seeds: &Origins) -> Origins {
+        let mut out = Origins::new();
+        let mut work: Vec<NodeId> = seeds.iter().copied().collect();
+        while let Some(n) = work.pop() {
+            let held = self.nested.iter().filter(|(a, _)| *a == n).map(|(_, b)| *b).chain(self.field.iter().filter(|((a, _), _)| *a == n).flat_map(|(_, t)| t.iter().copied()));
+            for h in held.collect::<Vec<_>>() {
+                if out.insert(h) {
+                    work.push(h);
+                }
             }
-        };
-        for n in &self.program {
-            put(body(n, None), Fact::Program(*n));
-        }
-        for n in &self.dynamic {
-            put(body(n, None), Fact::Dynamic(*n));
-        }
-        for n in &self.returned {
-            put(body(n, None), Fact::Returned(*n));
-        }
-        for (a, b) in &self.nested {
-            put(body(a, Some(b)), Fact::Nested(*a, *b));
-        }
-        for ((a, f), bs) in &self.nested_at {
-            put(self.virt.get(a).map(|v| v.0), Fact::NestedAt(*a, *f, bs.clone()));
-        }
-        for (a, b) in &self.edges {
-            put(body(a, Some(b)), Fact::Edge(*a, *b));
-        }
-        for ((a, f), bs) in &self.field {
-            put(self.virt.get(a).map(|v| v.0), Fact::Field(*a, *f, bs.clone()));
-        }
-        for (a, f) in &self.bad {
-            put(self.virt.get(a).map(|v| v.0), Fact::Bad(*a, *f));
         }
         out
     }
+
+    /// The bodies a node belongs to: a parameter's body, or every body that allocates (or received a clone of) it.
+    fn owners_of(&self, n: &NodeId) -> Vec<usize> {
+        match self.virt.get(n) {
+            Some((b, _)) => vec![*b],
+            None => self.scopes.get(n).into_iter().flatten().map(|(b, _)| *b).collect::<HashSet<_>>().into_iter().collect(),
+        }
+    }
+
+    /// Every fact about a body's parameters or fresh allocations, bucketed by the body it belongs to.
+    fn facts(&self) -> Facts {
+        let mut out = Facts::new();
+        let mut put = |bodies: Vec<usize>, f: Fact| {
+            let bodies: HashSet<usize> = bodies.into_iter().collect();
+            for b in bodies {
+                out.entry(b).or_default().push(f.clone());
+            }
+        };
+        let virt_body = |n: &NodeId| self.virt.get(n).map(|v| vec![v.0]).unwrap_or_default();
+        for n in self.program.iter().filter(|n| self.virt.contains_key(n)) {
+            put(virt_body(n), Fact::Program(*n));
+        }
+        for n in self.dynamic.iter().filter(|n| self.virt.contains_key(n)) {
+            put(virt_body(n), Fact::Dynamic(*n));
+        }
+        for n in &self.returned {
+            put(self.owners_of(n), Fact::Returned(*n));
+        }
+        for (t, o) in &self.leases {
+            put(virt_body(t), Fact::Lease(*t, *o));
+        }
+        let both = |a: &NodeId, b: &NodeId| [self.owners_of(a), self.owners_of(b)].concat();
+        for (a, b) in &self.nested {
+            put(both(a, b), Fact::Nested(*a, *b));
+        }
+        for ((a, f), bs) in &self.nested_at {
+            put(bs.iter().flat_map(|b| both(a, b)).collect(), Fact::NestedAt(*a, *f, bs.clone()));
+        }
+        for (a, b) in &self.edges {
+            put(both(a, b), Fact::Edge(*a, *b));
+        }
+        for ((a, f), bs) in &self.field {
+            put(bs.iter().flat_map(|b| both(a, b)).collect(), Fact::Field(*a, *f, bs.clone()));
+        }
+        for (a, f) in &self.bad {
+            put(self.owners_of(a), Fact::Bad(*a, *f));
+        }
+        out
+    }
+
+    /// The instance of `n` (allocated in a callee) that the call at `site` creates. Depth is capped: past it every
+    /// instance shares the node, which only merges constraints (sound, less precise).
+    fn clone_node(&mut self, site: (usize, usize), n: NodeId, here: RegionId) -> NodeId {
+        if let Some(c) = self.clone_at.get(&(site, n)) {
+            return *c;
+        }
+        let (root, depth) = self.clones.get(&n).copied().unwrap_or((n, 0));
+        if depth >= 2 {
+            return n;
+        }
+        let id = NodeId::synthetic(self.next_syn);
+        self.next_syn += 1;
+        self.clones.insert(id, (root, depth + 1));
+        self.clone_at.insert((site, n), id);
+        if let Some(c) = self.class_of.get(&n).cloned() {
+            self.class_of.insert(id, c);
+        }
+        if self.enum_slots.contains(&n) {
+            self.enum_slots.insert(id);
+        }
+        self.scopes.entry(id).or_default().insert((site.0, here));
+        id
+    }
+
 }
 
 impl State {
@@ -140,9 +240,13 @@ impl State {
             + self.nested.len()
             + self.nested_at.values().map(HashSet::len).sum::<usize>()
             + self.returned.len()
+            + self.ret_in.len()
             + self.scopes.values().map(HashSet::len).sum::<usize>()
             + self.class_of.len()
             + self.placed.len()
+            + self.via_call.len()
+            + self.leases.len()
+            + self.clones.len()
 
     }
 
@@ -213,14 +317,25 @@ struct Pass<'a> {
 
 fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>, facts: &Facts) {
     let mut pass = Pass { body, id, tcx, st, sites };
-    for block in &body.blocks {
+    for (bi, block) in body.blocks.iter().enumerate() {
         for s in &block.stmts {
             pass.stmt(s);
         }
         match &block.term {
             // A callee with a body is summarised by its own facts; anything else keeps the conservative rule.
-            Some(Terminator { kind: TermKind::Call { callee, args, dest, .. }, .. }) => match pass.st.ids.get(callee).copied().flatten() {
-                Some(c) => pass.replay(c, args, dest, facts.get(&c).map_or(&[][..], Vec::as_slice)),
+            Some(Terminator { kind: TermKind::Call { callee, args, hidden, dest, .. }, region, .. }) => match pass.st.ids.get(callee).copied().flatten() {
+                Some(c) => {
+                    // A `Ref` leaving by a call may not point into a scoped arena: the verifier (`leaves_body`) takes no
+                    // callee summary, so that holds whatever the callee does with it (as `escape_args` always did).
+                    for a in args {
+                        if let Some(t) = pass.operand_ty(a).filter(|t| pass.tcx.is_managed_ref(*t)) {
+                            // What must stay out of scoped arenas is the `Ref`'s target, not a nullable's own slot.
+                            let v = pass.copied(Some(t), pass.origins(a));
+                            pass.st.mark_program(&v);
+                        }
+                    }
+                    pass.replay(c, bi, args, hidden, dest, *region, facts.get(&c).map_or(&[][..], Vec::as_slice))
+                }
                 None => pass.escape_args(args),
             },
             Some(Terminator { kind: TermKind::CallClosure { args, .. }, .. }) => pass.escape_args(args),
@@ -273,20 +388,34 @@ impl Pass<'_> {
         self.st.scopes.get(&node).into_iter().flatten().filter(|(b, _)| *b == self.id).map(|(_, r)| *r).collect()
     }
 
+    /// The caller arena the allocation `n` of this body targets (`None`: this body's own regions).
+    fn placed_in(&self, n: NodeId) -> Option<Sink> {
+        self.st.placed.get(&(self.id, n)).copied().flatten()
+    }
+
     /// P3: a counted lease from `owner` to each of `targets` needs the owner to live inside the target's scope.
     /// Whatever cannot be shown to (unknown owner, no site in this body) leaves the target program-lived.
+    /// An owner object that this body places in a caller arena (the result sink) outlives every region of the body,
+    /// so it leases like that arena itself: only a target placed in the same arena is confined.
     fn confine(&mut self, owner: Owner, targets: &Origins) {
         for t in targets {
             // A parameter's object belongs to the caller and outlives this body: a lease owned by this body's own regions
-            // or arenas is confined, one owned by anything outside it (sink, caller, a parameter's arena) is not.
+            // or objects is confined; one owned by a caller arena or another parameter is recorded in the summary and
+            // replayed with the actual arguments (`Fact::Lease`).
             if self.st.virt.contains_key(t) {
-                let ok = match &owner {
-                    Owner::Region(_) => true,
-                    Owner::Nodes(ns) => !ns.is_empty() && ns.iter().all(|n| !self.st.virt.contains_key(n) && !self.sites_of(*n).is_empty()),
-                    Owner::External | Owner::Returned(_) => false,
-                };
-                if !ok {
-                    self.st.mark_program(&Origins::from([*t]));
+                match &owner {
+                    Owner::Region(_) => {}
+                    Owner::Returned(k) => _ = self.st.leases.insert((*t, LeaseOwner::Sink(*k))),
+                    Owner::Nodes(ns) if !ns.is_empty() => {
+                        for n in ns {
+                            match (self.st.virt.contains_key(n), self.placed_in(*n)) {
+                                (true, _) => _ = self.st.leases.insert((*t, LeaseOwner::Param(*n))),
+                                (false, Some(k)) => _ = self.st.leases.insert((*t, LeaseOwner::Sink(k))),
+                                (false, None) => {}
+                            }
+                        }
+                    }
+                    Owner::Nodes(_) | Owner::External => self.st.mark_program(&Origins::from([*t])),
                 }
                 continue;
             }
@@ -294,10 +423,16 @@ impl Pass<'_> {
             let ok = !scopes.is_empty()
                 && match &owner {
                     Owner::External => false,
-                    Owner::Returned(k) => self.st.placed.get(t).is_some_and(|p| *p == Some(*k)),
+                    Owner::Returned(k) => self.placed_in(*t) == Some(*k),
                     Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
                     Owner::Nodes(ns) => {
                         !ns.is_empty() && ns.iter().all(|n| {
+                            if self.st.virt.contains_key(n) {
+                                return false;
+                            }
+                            if let Some(k) = self.placed_in(*n) {
+                                return self.placed_in(*t) == Some(k);
+                            }
                             let owner_sites = self.sites_of(*n);
                             // A program-lived owner outlives every scope; it is re-read each round, so a later promotion of the
                             // owner (through any lease category) reconsiders this constraint.
@@ -314,34 +449,21 @@ impl Pass<'_> {
 
     /// A hidden strong root (`bork_arena_root_strong_if_dynamic`) is a counted lease only when the target's arena is
     /// dynamic; a lexical one takes none. For an owner outside this body that decides the lease exists at all,
-    /// so a still-lexical target is left alone (the pass re-runs when it later becomes dynamic).
+    /// so a still-lexical target is left alone (the pass re-runs when it later becomes dynamic). `targets` are what a
+    /// by-value copy holds (`copied`): the payload objects, never the slot that was copied.
     fn confine_root(&mut self, owner: Owner, targets: &Origins) {
-        let all = self.rooted(targets);
         if matches!(owner, Owner::Returned(_)) {
-            let live: Origins = all.iter().filter(|t| self.st.dynamic.contains(t)).copied().collect();
+            let live: Origins = targets.iter().filter(|t| self.st.dynamic.contains(t)).copied().collect();
             return self.confine(owner, &live);
         }
-        self.confine(owner, &all)
-    }
-
-    /// What a by-value copy of `v` roots: `v`, plus the objects held by enum slots in it (the copy recurses into
-    /// payloads and roots each object's arena), through nested enum slots. Class objects are shared by handle, so
-    /// what they hold is not rooted by the copy.
-    fn rooted(&self, v: &Origins) -> Origins {
-        let mut out = v.clone();
-        loop {
-            let more: Vec<NodeId> = self.st.nested.iter().filter(|(o, i)| out.contains(o) && self.st.enum_slots.contains(o) && !out.contains(i)).map(|(_, i)| *i).collect();
-            if more.is_empty() {
-                return out;
-            }
-            out.extend(more);
-        }
+        self.confine(owner, targets)
     }
 
     fn add(&mut self, l: Local, more: &Origins) {
         let ty = self.ty_of(l);
         self.publish_if_adaptive(ty, more);
-        if !more.is_empty() {
+        // Plain data (an `i32` read out of an object) carries no provenance.
+        if !more.is_empty() && carries(self.tcx, ty) {
             self.st.org.entry((self.id, l)).or_default().extend(more.iter().copied());
         }
     }
@@ -350,6 +472,21 @@ impl Pass<'_> {
     fn mark_local_program(&mut self, l: Local) {
         let all = self.local_origins(l);
         self.st.mark_program(&all);
+    }
+
+    /// What a by-value copy of a value of type `ty` (origins `v`) holds. `copy_value_into` makes a new text, array or
+    /// `Vec` in the destination: the copy refers to what the source referred to, never to the source itself.
+    fn copied(&self, ty: Option<TyId>, v: Origins) -> Origins {
+        match ty {
+            Some(t) if self.tcx.is_vec(t) || self.tcx.is_text(t) || self.tcx.is_array(t) => self.st.reach(&v),
+            // An enum slot is copied into a new slot; a node-less `Some(..)` wrapper is its payload, which is kept.
+            Some(t) if self.tcx.enum_args(t).is_some() => {
+                let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.st.enum_slots.contains(n));
+                rest.extend(self.st.reach(&slots));
+                rest
+            }
+            _ => v,
+        }
     }
 
     fn ty_of(&self, l: Local) -> TyId {
@@ -361,29 +498,38 @@ impl Pass<'_> {
         op.place().map(|p| self.ty_of(p.local))
     }
 
-     /// Replays what callee `c` does to its parameters on the actual arguments of this call: each synthetic origin
-    /// stands for the argument's own origins, so nothing of another call site leaks in (the summary stays parametric).
-    /// A fact the callee has not derived yet is simply absent: nothing is promoted for it, the next round replays it.
-    fn replay(&mut self, c: usize, args: &[Operand], dest: &Place, facts: &[Fact]) {
-        // A result that can carry objects may alias anything reachable from the arguments (a field read out of a
-        // parameter has no origin of its own), so only a callee returning plain data lets its arguments stay put.
-        let result_carries = !dest.is_bare() || carries(self.tcx, self.ty_of(dest.local));
-        if result_carries {
-            self.escape_args(args);
-        }
-        // A `Ref` (or a closure that may hold one) leaving by a call may not point into a scoped arena: the verifier
-        // (`leaves_body`) has no summary of the callee, so this holds whatever the callee does with it.
-        for a in args {
-            if self.operand_ty(a).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t)) {
-                let v = self.origins(a);
-                self.st.mark_program(&v);
+    /// Replays what callee `c` does to its parameters on the actual arguments of this call: each synthetic origin
+    /// stands for the argument's own origins (and what they reach), so nothing of another call site leaks in (the
+    /// summary stays parametric). A fact the callee has not derived yet is simply absent: nothing is promoted for it,
+    /// the next round replays it.
+    fn replay(&mut self, c: usize, bi: usize, args: &[Operand], hidden: &[ArenaTarget], dest: &Place, here: RegionId, facts: &[Fact]) {
+        let actual: Vec<Origins> = args.iter().map(|a| self.origins(a)).collect();
+        // The arena this call passes for each of the callee's hidden parameters, in ABI order.
+        let abi = self.st.abis[c];
+        let mut given = hidden.iter();
+        let parent = if abi.caller_parent { given.next() } else { None };
+        let result = if abi.result_sink { given.next() } else { None };
+        let sink_target = |k: Sink| match k {
+            Sink::Parent => parent,
+            Sink::Result => result,
+        };
+        // The callee's fresh allocations this call creates: one instance per call site.
+        let mut fresh: HashMap<NodeId, NodeId> = HashMap::new();
+        for f in facts {
+            for n in f.nodes() {
+                if !self.st.virt.contains_key(&n) && !fresh.contains_key(&n) && self.st.scopes.get(&n).is_some_and(|ss| ss.iter().any(|(b, _)| *b == c)) {
+                    let inst = self.st.clone_node((self.id, bi), n, here);
+                    fresh.insert(n, inst);
+                }
             }
         }
-        let actual: Vec<Origins> = args.iter().map(|a| self.origins(a)).collect();
         let map = |st: &State, n: NodeId| -> Origins {
             match st.virt.get(&n) {
-                Some((b, k)) if *b == c => actual.get(*k).cloned().unwrap_or_default(),
-                _ => Origins::from([n]),
+                Some((b, k)) if *b == c => {
+                    let o = actual.get(*k).cloned().unwrap_or_default();
+                    if st.deep.contains(&n) { st.reach(&o) } else { o }
+                }
+                _ => Origins::from([fresh.get(&n).copied().unwrap_or(n)]),
             }
         };
         for f in facts {
@@ -396,42 +542,79 @@ impl Pass<'_> {
                     let o = map(self.st, *n);
                     self.st.mark_dynamic(&o);
                 }
-                // Returned parameter: the result holds what the argument held. The MIR builder hoists a value into the
-                // result sink only along a syntactic return, never through a call, so it must outlive the caller's scope.
-                Fact::Returned(n) if result_carries && self.st.virt.contains_key(n) => {
+                // The result holds what the argument held (and what it reaches): nothing is promoted here, the
+                // caller's own rules see the origins flow on. The builder never hoists through a call, so whatever
+                // reaches the caller's result this way is recorded in `via_call` (checked in `converge`).
+                Fact::Returned(n) if self.st.virt.contains_key(n) => {
+                    if !carries(self.tcx, self.ty_of(dest.local)) {
+                        continue;
+                    }
                     let o = map(self.st, *n);
-                    self.st.mark_program(&o);
+                    self.st.via_call.extend(o.iter().map(|n| (self.id, *n)));
                     if dest.is_bare() {
                         self.add(dest.local, &o);
+                    } else {
+                        self.st.mark_program(&o);
                     }
                 }
-                Fact::Returned(_) => {}
-                // What the callee stored into another object (a field, a reference) is held by something this body cannot
-                // place, for the same reason: it is promoted, and the fact is replayed so the holder's lifetime spreads.
+                // A fresh allocation of the callee: the result points to it, and it lives where this call put the
+                // callee's result sink (the callee placed it there, or it stays in the callee's own regions).
+                Fact::Returned(n) => {
+                    if !carries(self.tcx, self.ty_of(dest.local)) {
+                        continue;
+                    }
+                    // A node the callee returns is allocated in its result sink by lowering (the neutral MIR does not show it).
+                    let callee_placed = self.st.placed.get(&(c, *n)).copied().flatten().or_else(|| self.st.ret_in.contains(&(c, *n)).then_some(Sink::Result));
+                    let in_caller = callee_placed.and_then(|k| match sink_target(k) {
+                        Some(ArenaTarget::ResultSink) => Some(Sink::Result),
+                        Some(ArenaTarget::CallerParent) => Some(Sink::Parent),
+                        _ => None,
+                    });
+                    let inst = fresh.get(n).copied().unwrap_or(*n);
+                    let seen = self.st.placed.entry((self.id, inst)).or_insert(in_caller);
+                    if *seen != in_caller {
+                        *seen = None;
+                    }
+                    self.st.scopes.entry(inst).or_default().insert((self.id, here));
+                    // Not placed in this body's sink: returning it would hand out an arena the body is about to free.
+                    self.st.via_call.insert((self.id, inst));
+                    if dest.is_bare() {
+                        self.add(dest.local, &Origins::from([inst]));
+                    }
+                }
+                // What the callee stored into another object is held by it from now on: the holder's arena leases the
+                // stored object (a holder in the result sink outlives this body's regions).
                 Fact::Nested(a, b) => {
-                    let inner = map(self.st, *b);
-                    self.st.mark_program(&inner);
-                    for x in map(self.st, *a) {
+                    let (holders, inner) = (map(self.st, *a), map(self.st, *b));
+                    self.st.via_call.extend(inner.iter().map(|n| (self.id, *n)));
+                    // Only what the caller passed in needs the holder to outlive it; a callee's own allocation is built
+                    // into its holder's arena by the builder, as in the callee body.
+                    if self.st.virt.contains_key(b) {
+                        self.confine(Owner::Nodes(holders.clone()), &inner);
+                    }
+                    for x in &holders {
                         for y in &inner {
-                            self.st.nested.insert((x, *y));
+                            self.st.nested.insert((*x, *y));
                         }
                     }
                 }
                 Fact::NestedAt(a, i, bs) => {
                     let inner: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
-                    self.st.mark_program(&inner);
-                    for x in map(self.st, *a) {
+                    let holders = map(self.st, *a);
+                    self.st.via_call.extend(inner.iter().map(|n| (self.id, *n)));
+                    if bs.iter().any(|b| self.st.virt.contains_key(b)) {
+                        self.confine(Owner::Nodes(holders.clone()), &inner);
+                    }
+                    for x in holders {
                         self.st.nested_at.entry((x, *i)).or_default().extend(inner.iter().copied());
                     }
                 }
                 Fact::Edge(a, b) => {
                     let (s, t) = (map(self.st, *a), map(self.st, *b));
-                    self.st.mark_program(&t);
                     self.st.add_ref_edges(&s, &t);
                 }
                 Fact::Field(a, i, bs) => {
                     let t: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
-                    self.st.mark_program(&t);
                     for x in map(self.st, *a) {
                         self.st.field.entry((x, *i)).or_default().extend(t.iter().copied());
                     }
@@ -440,6 +623,19 @@ impl Pass<'_> {
                     for x in map(self.st, *a) {
                         self.st.bad.insert((x, *i));
                     }
+                }
+                // The callee leases the parameter from a caller arena (or another parameter): the same check, on what
+                // this call passes.
+                Fact::Lease(t, owner) => {
+                    let targets = map(self.st, *t);
+                    let owner = match owner {
+                        LeaseOwner::Param(q) => Owner::Nodes(map(self.st, *q)),
+                        LeaseOwner::Sink(k) => match sink_target(*k) {
+                            Some(a) => self.resolve(a, here),
+                            None => Owner::External,
+                        },
+                    };
+                    self.confine(owner, &targets);
                 }
             }
         }
@@ -477,7 +673,7 @@ impl Pass<'_> {
                 self.add(*object, &v);
             }
             StmtKind::Promote { dst, src, arena } | StmtKind::CopyInto { dst, src, arena } => {
-                let v = self.local_origins(src.local);
+                let v = self.copied(Some(self.ty_of(src.local)), self.local_origins(src.local));
                 // A copy holding an object roots its arena in the destination (`root_object_arena`): neutral MIR does not
                 // show that lease, so it is modelled here with the owner the copy lands in.
                 let owner = self.resolve(arena, s.region);
@@ -499,7 +695,7 @@ impl Pass<'_> {
             ArenaTarget::CallerParent => Some(Sink::Parent),
             _ => None,
         };
-        let seen = self.st.placed.entry(node).or_insert(here);
+        let seen = self.st.placed.entry((self.id, node)).or_insert(here);
         if *seen != here {
             *seen = None;
         }
@@ -527,7 +723,7 @@ impl Pass<'_> {
             Rvalue::Unary(_, a) | Rvalue::Cast(a, _) | Rvalue::Slice { base: a, .. } => self.origins(a),
             // The environment holds what it captures, so it carries their origins.
             Rvalue::Closure { captures, arena, .. } => {
-                let v: Origins = captures.iter().flat_map(|c| self.origins(c)).collect();
+                let v: Origins = captures.iter().flat_map(|c| self.copied(self.operand_ty(c), self.origins(c))).collect();
                 for c in captures {
                     if let (Some(t), o) = (self.operand_ty(c), self.origins(c)) {
                         self.publish_if_adaptive(t, &o);
@@ -564,8 +760,9 @@ impl Pass<'_> {
         if local == self.body.ret {
             if self.tcx.is_managed_ref(decl.ty) {
                 self.st.mark_program(value);
-            } else {
+            } else if carries(self.tcx, decl.ty) {
                 self.st.returned.extend(value.iter().copied());
+                self.st.ret_in.extend(value.iter().map(|n| (self.id, *n)));
             }
         } else if encloses(self.body, decl.region, s.region)
             && (decl.kind == LocalKind::Var || (decl.kind == LocalKind::Temp && self.tcx.owns_result(decl.ty)))
@@ -606,8 +803,10 @@ impl Pass<'_> {
         // A pushed closure holds the objects its `Ref` captures reach, so they outlive the pushing scope too.
         let pushes_ref = args.last().and_then(|a| self.operand_ty(a)).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t));
         if pushes_ref {
-            let all = args.iter().flat_map(|a| self.origins(a)).collect();
-            self.st.mark_program(&all);
+            // What is pushed (and what its closure captured) outlives the pushing scope; the vector holding it is
+            // judged by its own leases, not promoted for holding a reference.
+            let pushed = args.last().map(|a| self.origins(a)).unwrap_or_default();
+            self.st.mark_program(&pushed);
         }
     }
 
@@ -671,6 +870,11 @@ impl Pass<'_> {
                 let stored = self.st.nested_at.get(&(*o, *i));
                 known &= stored.is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, *i));
                 next.extend(stored.into_iter().flatten().copied());
+                // A parameter's object also reaches whatever it held before the call.
+                if let Some(i) = self.st.contents_of(o) {
+                    next.insert(i);
+                    known = false;
+                }
             }
             complete &= known;
             if !next.is_empty() {
@@ -702,6 +906,10 @@ impl Pass<'_> {
         for source in owners {
             if let Some(stored) = self.st.field.get(&(source, *i)) {
                 out.extend(stored.iter().copied());
+            }
+            // A parameter's field holds whatever the caller put there: the clone reaches the parameter.
+            if let Some(i) = self.st.contents_of(&source) {
+                out.insert(i);
             }
         }
         out
@@ -740,7 +948,36 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
         // Lifetimes spread along edges and nesting until nothing changes.
         loop {
             let mut grew = false;
+            // The builder hoists a value into the result sink only along a syntactic return. What reached this body
+            // through a call and then leaves it in the result, without being placed in that sink, outlives every region.
+            // An instance and its original are one allocation in the plan: what one needs, the other gets.
+            let pairs: Vec<_> = st.clones.iter().map(|(c, (o, _))| (*c, *o)).collect();
+            for (c, o) in pairs {
+                for (from, to) in [(c, o), (o, c)] {
+                    if st.program.contains(&from) && !st.program.contains(&to) {
+                        st.mark_program(&Origins::from([to]));
+                        grew = true;
+                    }
+                    if st.dynamic.contains(&from) && !st.dynamic.contains(&to) {
+                        st.mark_dynamic(&Origins::from([to]));
+                        grew = true;
+                    }
+                }
+            }
+            let via: Vec<_> = st.via_call.iter().copied().collect();
+            for (b, n) in via {
+                if st.ret_in.contains(&(b, n)) && !st.program.contains(&n) && st.placed.get(&(b, n)).copied().flatten().is_none() {
+                    st.mark_program(&Origins::from([n]));
+                    grew = true;
+                }
+            }
             let nested: Vec<_> = st.nested.iter().copied().collect();
+            for (owner, inner) in &nested {
+                let bodies: Vec<usize> = st.ret_in.iter().filter(|(_, n)| n == owner).map(|(b, _)| *b).collect();
+                for b in bodies {
+                    grew |= st.ret_in.insert((b, *inner));
+                }
+            }
             for (owner, inner) in nested {
                 if st.returned.contains(&owner) {
                     grew |= st.returned.insert(inner);
@@ -961,6 +1198,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
 fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
     let mut next = 0u32;
     for (id, body) in bodies.iter().enumerate() {
+        st.abis.push(body.abi);
         st.ids.entry(body.name.clone()).and_modify(|e| *e = None).or_insert(Some(id));
         let mut args = Vec::new();
         for (i, decl) in body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg) {
@@ -971,6 +1209,11 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
             let v = NodeId::synthetic(next);
             next += 1;
             st.virt.insert(v, (id, args.len()));
+            let inner = NodeId::synthetic(next);
+            next += 1;
+            st.virt.insert(inner, (id, args.len()));
+            st.inner_of.insert(v, inner);
+            st.deep.insert(inner);
             st.org.insert((id, Local(i as u32)), Origins::from([v]));
             // An argument typed through adaptive `Ref<T>` publishes what it points to (P1').
             let mut targets = Vec::new();
@@ -982,6 +1225,7 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
         }
         st.args.push(args);
     }
+    st.next_syn = next;
 }
 
 /// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
