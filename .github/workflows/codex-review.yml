@@ -1,0 +1,99 @@
+name: Codex review
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open pull request to review
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) ||
+      (github.event_name == 'workflow_dispatch' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: [self-hosted, linux, x64, bork-review]
+    timeout-minutes: 60
+
+    steps:
+      - name: Resolve PR revision
+        id: pr
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          MANUAL_PR: ${{ inputs.pr_number }}
+        with:
+          script: |
+            let pr = context.payload.pull_request;
+            if (!pr) {
+              const number = Number(process.env.MANUAL_PR);
+              if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid PR number');
+              ({data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number}));
+            }
+            if (pr.state !== 'open') throw new Error('The PR is closed');
+            core.setOutput('number', pr.number);
+            core.setOutput('base', pr.base.sha);
+            core.setOutput('head', pr.head.sha);
+            if (context.payload.action === 'synchronize') core.setOutput('before', context.payload.before);
+
+      - name: Check out trusted workflow files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare review
+        id: prepare
+        env:
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "$BASE_SHA" "$HEAD_SHA"
+          review_dir=$(mktemp -d "$RUNNER_TEMP/codex-review.XXXXXXXX")
+          echo "dir=$review_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Review through the local Codex service
+        env:
+          REVIEW_DIR: ${{ steps.prepare.outputs.dir }}
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          BEFORE_SHA: ${{ steps.pr.outputs.before }}
+        run: |
+          set -o pipefail
+          printf '%s %s %s\n' "$BASE_SHA" "$HEAD_SHA" "$BEFORE_SHA" |
+            socat -t 3300 -T 3300 - UNIX-CONNECT:/run/bork-codex-review.sock > "$REVIEW_DIR/findings.json"
+          if [[ ! -s "$REVIEW_DIR/findings.json" ]]; then
+            echo '::error::Codex returned no result. Check the local bork-codex-review service journal and ChatGPT login.'
+            exit 1
+          fi
+          python3 scripts/codex_review.py "$BASE_SHA" "$HEAD_SHA" "$REVIEW_DIR/findings.json" > "$REVIEW_DIR/review.json"
+
+      - name: Publish review threads
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          REVIEW_DIR: ${{ steps.prepare.outputs.dir }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const route = {...context.repo, pull_number: Number(process.env.PR_NUMBER)};
+            const {data: pr} = await github.rest.pulls.get(route);
+            if (pr.state !== 'open') return core.notice('The PR closed during review.');
+            const marker = `<!-- codex-review:${context.runId} -->`;
+            for await (const {data: reviews} of github.paginate.iterator(github.rest.pulls.listReviews, {...route, per_page: 100})) {
+              if (reviews.some(review => review.user?.login === 'github-actions[bot]' && review.body?.includes(marker))) {
+                return core.notice('This run already published its review.');
+              }
+            }
+            const review = JSON.parse(fs.readFileSync(`${process.env.REVIEW_DIR}/review.json`, 'utf8'));
+            review.body += `\n\n${marker}`;
+            await github.rest.pulls.createReview({...route, ...review});

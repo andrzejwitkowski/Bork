@@ -173,6 +173,44 @@ GitHub API on a GitHub-hosted runner. It uses GPT-5.6 Luna and the
 Suggestions and nitpicks share a five-comment cap. Warnings and blockers can
 still be posted above that cap.
 
+## Codex review
+
+The existing `bork-review` self-hosted runner sends review requests to the local
+`bork-codex-review.socket` service and publishes the results in GitHub.
+It reviews the full diff on opening or reopening a maintainer or collaborator
+PR. Each push to one of those open PRs queues a review for that push's head.
+Codex inspects the incoming commits and submits one GitHub review with inline threads for
+actionable findings. If the preceding head is unavailable, it reviews the full
+PR. A finding without a changed-line anchor appears in the review body.
+
+Install the service on the runner machine after setting up `bork-review`. The
+installer uses sudo and installs the pinned Codex CLI under
+`/usr/local/lib/bork-codex`. The runner needs `socat` on its path.
+
+```sh
+sudo -v
+bash scripts/setup-codex-review-service.sh
+```
+
+Enable device code login in your ChatGPT security settings, then sign in with
+the ChatGPT account whose subscription should run reviews. Complete the code
+prompt in your browser. [Codex authentication guide](https://learn.chatgpt.com/docs/auth?surface=cli)
+
+```sh
+sudo -u bork-codex -H env -C /var/lib/bork-codex CODEX_HOME=/var/lib/bork-codex/.codex \
+  /usr/local/lib/bork-codex/bin/codex login --device-auth
+```
+
+Codex persists and refreshes the session under `/var/lib/bork-codex/.codex`.
+The separate `bork-codex` system account owns that directory. The GitHub runner
+can send Git revisions over the socket and receives findings as JSON. The service
+fetches Git objects from Bork and runs Codex in a read-only sandbox.
+
+Once `codex-review.yml` is on the default branch, a repository writer can use
+**Actions → Codex review → Run workflow** to review any open PR, including an
+external contributor's fork. Inspect failed service requests with
+`sudo journalctl -u 'bork-codex-review@*.service'`.
+
 ## Trust boundary and local checks
 
 The PR review path uses a trusted workflow and reads PR-head Git objects without
