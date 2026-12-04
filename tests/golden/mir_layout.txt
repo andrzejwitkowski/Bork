@@ -169,6 +169,20 @@ class Node size=4 align=4 fields=[0]
 == programs/build/calls/arg_stored_in_other_arg.bork
 class Node size=4 align=4 fields=[0]
 class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_lease_on_argument.bork
+class Node size=4 align=4 fields=[0]
+class H size=24 align=8 fields=[0]
+== programs/build/calls/call_lease_on_fresh_result.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/call_lease_owned_by_other_arg.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=24 align=8 fields=[0]
+== programs/build/calls/call_reads_arg_of_inner_object.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_stores_arg_into_inner_object.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
 == programs/build/calls/fresh_result_two_call_sites.bork
 class Node size=4 align=4 fields=[0]
 == programs/build/classes/call_arg.bork

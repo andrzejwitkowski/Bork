@@ -2368,6 +2368,90 @@ Arenas
     ├── i [Local]
     └── WhileLoop
         └── i [Copy]
+== programs/build/calls/call_lease_on_argument.bork
+Arenas
+├── fun wrap
+│   ├── n [Local]
+│   └── r [Local]
+├── fun relay
+│   └── n [Moved ← fun relay]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── n [Moved ← fun main]
+    ├── h [Local]
+    ├── m [Moved ← fun main]
+    ├── g [Local]
+    ├── i [Local]
+    ├── WhileLoop
+    │   └── i [Copy]
+    ├── IfValSome
+    │   └── a [Borrow ← presence guard]
+    └── IfValSome
+        └── b [Borrow ← presence guard]
+== programs/build/calls/call_lease_on_fresh_result.bork
+Arenas
+├── fun make
+│   └── k [Local]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── a [Local]
+    ├── r [Local]
+    ├── i [Local]
+    ├── b [Local]
+    ├── s [Local]
+    ├── WhileLoop
+    │   └── i [Copy]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValSome
+        └── y [Borrow ← presence guard]
+== programs/build/calls/call_lease_owned_by_other_arg.bork
+Arenas
+├── fun attach
+│   ├── h [Borrow ← call site]
+│   ├── n [Local]
+│   └── r [Local]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── first [Local]
+    ├── h [Local]
+    ├── i [Local]
+    ├── Block
+    │   ├── n [Moved ← Block]
+    │   └── h [Borrow ← fun main]
+    ├── WhileLoop
+    │   └── i [Copy]
+    └── IfValSome
+        └── k [Borrow ← presence guard]
+== programs/build/calls/call_reads_arg_of_inner_object.bork
+Arenas
+├── fun look
+│   ├── h [Borrow ← call site]
+│   └── n [Local]
+└── fun main
+    ├── h [Local]
+    └── Block
+        ├── n [Moved ← Block]
+        └── h [Borrow ← fun main]
+== programs/build/calls/call_stores_arg_into_inner_object.bork
+Arenas
+├── fun fill
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun fill]
+└── fun main
+    ├── n [Local]
+    └── Block
+        ├── h [Local]
+        └── n [Moved ← fun main]
 == programs/build/calls/fresh_result_two_call_sites.bork
 Arenas
 ├── fun make
@@ -20852,6 +20936,65 @@ Arenas
 └── fun main
     ├── a [Local]
     └── b [Local]
+== programs/check_fail/classes/call_stores_arg_in_loop.bork
+Ownership Error [370..374] `n` is declared inside a loop, so it is freed on every iteration; declare it before the loop and return it from inside, or build the returned value outside the loop
+Arenas
+├── fun fill
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun fill]
+└── fun main
+    ├── h [Local]
+    ├── i [Local]
+    └── WhileLoop
+        ├── n [Moved ← WhileLoop]
+        ├── i [Copy]
+        └── h [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_arg_into_outer_object.bork
+Ownership Error [357..361] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun fill
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun fill]
+└── fun main
+    ├── h [Local]
+    └── Block
+        ├── n [Moved ← Block]
+        └── h [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_arg_through_relay.bork
+Ownership Error [415..420] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun fill
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun fill]
+├── fun relay
+│   ├── n [Moved ← fun relay]
+│   └── h [Borrow ← call site]
+└── fun main
+    ├── h [Local]
+    └── Block
+        ├── n [Moved ← Block]
+        └── h [Borrow ← fun main]
+== programs/check_fail/classes/closure_stores_capture_into_outer_object.bork
+Ownership Error [285..312] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+└── fun main
+    ├── h [Local]
+    └── Block
+        ├── n [Local]
+        ├── f [Local]
+        └── Closure
+            └── n [Moved ← Block]
+== programs/check_fail/classes/method_stores_arg_into_outer_object.bork
+Ownership Error [315..321] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun main
+│   ├── h [Local]
+│   └── Block
+│       ├── n [Moved ← Block]
+│       └── h [Borrow ← fun main]
+└── fun Holder.fill
+    ├── this [Borrow ← call site]
+    └── n [Moved ← fun Holder.fill]
 == programs/check_fail/classes/owned_layout_cycle.bork
 Type Error [45..46] class `A` has a recursive by-value layout (A -> B -> A); use `ArenaRef<..>` or `Ref<..>` for the recursive field
 Type Error [62..63] class `B` has a recursive by-value layout (B -> A -> B); use `ArenaRef<..>` or `Ref<..>` for the recursive field

@@ -386,6 +386,20 @@ programs/build/calls/arg_read_only_callee.bork::main() -> i32
 programs/build/calls/arg_stored_in_other_arg.bork::fill(h: &rw Holder, n: Node) -> unit
 programs/build/calls/arg_stored_in_other_arg.bork::churn(k: i32) -> i32
 programs/build/calls/arg_stored_in_other_arg.bork::main() -> i32
+programs/build/calls/call_lease_on_argument.bork::wrap(n: Node) -> H
+programs/build/calls/call_lease_on_argument.bork::relay(n: Node) -> H
+programs/build/calls/call_lease_on_argument.bork::churn(k: i32) -> i32
+programs/build/calls/call_lease_on_argument.bork::main() -> i32
+programs/build/calls/call_lease_on_fresh_result.bork::make(k: i32) -> Node
+programs/build/calls/call_lease_on_fresh_result.bork::churn(k: i32) -> i32
+programs/build/calls/call_lease_on_fresh_result.bork::main() -> i32
+programs/build/calls/call_lease_owned_by_other_arg.bork::attach(h: &rw Holder, n: Node) -> unit
+programs/build/calls/call_lease_owned_by_other_arg.bork::churn(k: i32) -> i32
+programs/build/calls/call_lease_owned_by_other_arg.bork::main() -> i32
+programs/build/calls/call_reads_arg_of_inner_object.bork::look(h: &rw Holder, n: Node) -> i32
+programs/build/calls/call_reads_arg_of_inner_object.bork::main() -> i32
+programs/build/calls/call_stores_arg_into_inner_object.bork::fill(h: &rw Holder, n: Node) -> unit
+programs/build/calls/call_stores_arg_into_inner_object.bork::main() -> i32
 programs/build/calls/fresh_result_two_call_sites.bork::make(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::keep(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::peek(k: i32) -> i32

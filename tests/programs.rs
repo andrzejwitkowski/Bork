@@ -230,6 +230,24 @@ mod codegen {
         Ok(counters)
     }
 
+    /// `(program, counter, minimum)`: programs whose planner decisions (#387/#418: result-sink and parameter lease owners,
+    /// call-site instances, hidden roots) are load-bearing for a counted lease. Minimums are far below what they do today.
+    const LEASE_BEARING: &[(&str, &str, u64)] = &[
+        ("call_lease_on_argument", "external_leases", 1),
+        ("call_lease_on_argument", "observation_pins", 1),
+        ("call_lease_on_fresh_result", "external_leases", 100),
+        ("call_lease_on_fresh_result", "observation_pins", 1),
+        ("call_lease_owned_by_other_arg", "external_leases", 1),
+        ("call_lease_owned_by_other_arg", "observation_pins", 1),
+        ("closure_field_ref_outer_block", "ordered_leases", 1),
+        ("cache_manager_graph", "ordered_leases", 1),
+        ("cache_manager_graph", "observation_pins", 1),
+        ("return_method_result_ref", "external_leases", 100),
+        ("return_method_result_ref", "observation_pins", 1),
+        ("call_in_loop_returns_nested_and_object_enums", "external_leases", 1),
+        ("option_conversions", "external_leases", 1),
+    ];
+
     #[test]
     fn audit_report_cannot_be_skipped_by_aborting() {
         let full = "BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0\n";
@@ -258,6 +276,7 @@ mod codegen {
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let mut totals = std::collections::BTreeMap::<String, u64>::new();
         let mut audited = 0usize;
+        let mut lease_checked = std::collections::BTreeSet::<String>::new();
         // Expected-failure programs that could not be audited, with how they ended.
         let mut unaudited = Vec::<String>::new();
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
@@ -299,6 +318,13 @@ mod codegen {
                 Err(e) => panic!("{}: {e}\nstderr:\n{stderr}", path.display()),
             };
             audited += 1;
+            // The programs this planner work depends on must really acquire leases: a report of zero violations over
+            // zero acquisitions proves nothing.
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            for (_, key, min) in LEASE_BEARING.iter().filter(|(s, ..)| *s == stem) {
+                assert!(report[*key] >= *min, "{}: {key}={} < {min}: the audit no longer sees this program's leases ({report:?})", path.display(), report[*key]);
+                lease_checked.insert(stem.clone());
+            }
             for (k, v) in report {
                 if k == "hidden_backward_leases" && v > 0 {
                     println!("hidden backward: {} = {v}", path.display());
@@ -312,6 +338,8 @@ mod codegen {
             println!("  unaudited: {program}");
         }
         assert!(audited > 0, "no program produced an audit report");
+        let wanted: std::collections::BTreeSet<_> = LEASE_BEARING.iter().map(|(s, ..)| s.to_string()).collect();
+        assert_eq!(lease_checked, wanted, "a lease-bearing program was renamed, removed or not audited");
         // Guards against a silently dead audit: the corpus does create leases and observation pins.
         for key in ["ordered_leases", "external_leases", "observation_pins"] {
             assert!(totals[key] > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");

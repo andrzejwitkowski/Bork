@@ -964,6 +964,15 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
                     }
                 }
             }
+            // A dynamic allocation its own body returns lives in an arena rooted at the result sink: a scoped dynamic arena
+            // hangs off the body's region and would be freed on return.
+            let rets: Vec<_> = st.ret_in.iter().copied().collect();
+            for (b, n) in rets {
+                if st.dynamic.contains(&n) && !st.program.contains(&n) && st.scopes.get(&n).is_some_and(|ss| ss.iter().any(|(sb, _)| *sb == b)) {
+                    st.mark_program(&Origins::from([n]));
+                    grew = true;
+                }
+            }
             let via: Vec<_> = st.via_call.iter().copied().collect();
             for (b, n) in via {
                 if st.ret_in.contains(&(b, n)) && !st.program.contains(&n) && st.placed.get(&(b, n)).copied().flatten().is_none() {

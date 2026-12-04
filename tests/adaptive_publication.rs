@@ -640,3 +640,115 @@ fn s3_a_callee_storing_an_argument_into_another_keeps_both_in_the_shared_scope()
     ));
     assert!(nodes(&plan).iter().all(|d| is_scoped(*d)), "{plan:?}");
 }
+
+// --- #418 hidden roots, one test per distinct copy path (each fails when only that path's rule is removed) ---
+
+fn count_scoped(plan: &[(String, ArenaClass, LifetimeDomain)], class: &str) -> (usize, usize) {
+    let all: Vec<_> = plan.iter().filter(|(c, ..)| c == class).collect();
+    (all.iter().filter(|(_, _, d)| is_scoped(*d)).count(), all.len())
+}
+
+#[test]
+fn hidden_roots_vec_copy_path_closure_holds_a_copy_not_the_vec() {
+    // `copy_vec_into`: the closure environment gets its own `Vec`; the source vector is not referenced and stays scoped.
+    let plan = plan_of(
+        "fun main(): i32 { var outer = Vec::<() -> i32>()\n {\n var inner = Vec::<() -> i32>()\n var v = Vec::<i32>()\n v.push(1)\n inner.push(move (v) { -> v.len() })\n outer = promote inner }\n val f = outer.get(0)\n return f() }",
+    );
+    let (scoped, all) = count_scoped(&plan, "Vec<i32>");
+    assert_eq!((scoped, all), (1, 1), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_vec_copy_path_negative_control_object_payload_is_rooted() {
+    // A copied `Vec` of references roots what the references point to: the node is promoted, the vector is not.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{\n var inner = Vec::<() -> i32>()\n val n = Node(5)\n val r: ArenaRef<Node> = n\n var v = Vec::<ArenaRef<Node>>()\n v.push(r)\n inner.push(move (v) {{ -> v.len() }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Vec<ArenaRef<Node>>")), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_enum_slot_copy_path_copy_into_the_result_sink() {
+    // `copy_ref_enum_into` (`return e` of a ref-holding enum bound in a loop): the copy is returned, not the slot.
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(r: ArenaRef<Node>): E {{ return E.A(r) }}\nfun outer(r: ArenaRef<Node>): E {{ var i = 0\n while (true) {{ val e = mk(r)\n if (i == 2) {{ return e }}\n i = i + 1 }}\n return E.B }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val e = outer(r) }}"
+    ));
+    let (scoped, all) = count_scoped(&plan, "E");
+    assert!(all >= 1 && scoped == all, "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_nullable_copy_path_closure_capture_promotes_the_payload() {
+    // `copy_nullable_into` through a closure environment (see the nullable test above): payload promoted, slot scoped.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{ var inner = Vec::<() -> i32>()\n val n: Node? = Some(Node(7))\n inner.push(move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(count_scoped(&plan, "Node"), (0, 1), "{plan:?}");
+    assert_eq!(count_scoped(&plan, "Option<Node>"), (1, 1), "{plan:?}");
+}
+
+// --- #418 logical lease-owner constraints, replayed through the call (`LeaseOwner::Param` / `Sink`) ---
+
+#[test]
+fn lease_owner_param_a_callee_leasing_an_argument_from_another_promotes_the_inner_object() {
+    let src = |block: &str| {
+        format!(
+            "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}"
+        )
+    };
+    // `h` outlives the block: the lease owned by `h`'s arena on the inner `n` needs `n` program-lived.
+    let inner = plan_of(&src("{ val n = Node(7)\n attach(&rw h, move n) }"));
+    assert_eq!(nodes(&inner)[1], LifetimeDomain::Program, "{inner:?}");
+    // Negative control: `n` and `h` share the scope, so the lease is confined and nothing is promoted.
+    let same = plan_of(&src("val n = Node(7)\n attach(&rw h, move n)"));
+    assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
+}
+
+#[test]
+fn lease_owner_sink_a_factory_result_that_is_leased_by_its_caller_is_rooted_at_the_sink() {
+    // `make` returns a fresh object and the caller leases it: a scoped dynamic arena of `make` would die on return.
+    let plan = plan_of(&format!(
+        "{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun main(): i32 {{ val a = make(1)\n val r: ArenaRef<Node> = a\n return 0 }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    let plain = plan_of(&format!("{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun main(): i32 {{ val a = make(1)\n return a.id }}"));
+    assert!(is_scoped(domain_of(&plain, "Node")), "{plain:?}");
+}
+
+// --- #418 call-site instances: the depth cap (2) merges conservatively ---
+
+const CHAIN: &str = "fun make(k: i32): Node { return Node(k) }\nfun f1(k: i32): Node { return make(k) }\nfun f2(k: i32): Node { return f1(k) }\nfun f3(k: i32): Node { return f2(k) }\nfun f4(k: i32): Node { return f3(k) }\n";
+
+#[test]
+fn depth_cap_a_lease_at_the_end_of_a_chain_deeper_than_the_cap_still_reaches_the_allocation() {
+    // `make` is four calls below `main`: instances past depth 2 share a node. The lease `main` takes on the result must
+    // still reach the allocation (its plan is the most demanding instance), not be lost in the merge.
+    let leased = plan_of(&format!("{NODE}{CHAIN}fun main(): i32 {{ val a = f4(1)\n val r: ArenaRef<Node> = a\n return 0 }}"));
+    assert_eq!(domain_of(&leased, "Node"), LifetimeDomain::Program, "{leased:?}");
+    let plain = plan_of(&format!("{NODE}{CHAIN}fun main(): i32 {{ val a = f4(1)\n return a.id }}"));
+    assert!(is_scoped(domain_of(&plain, "Node")), "{plain:?}");
+}
+
+#[test]
+fn depth_cap_one_demanding_context_among_many_makes_the_shared_allocation_program_lived() {
+    // Two chains of different depth share `make`. Only one of them leases its result: the shared allocation takes the
+    // stricter plan, and the unrelated `Other` allocation next to it is not dragged along.
+    let plan = plan_of(&format!(
+        "{NODE}class Other {{ v: i32 }}\n{CHAIN}fun main(): i32 {{ val keep = f4(1)\n val r: ArenaRef<Node> = keep\n val plain = f1(2)\n val o = Other(plain.id)\n return o.v }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Other")), "{plan:?}");
+}
+
+#[test]
+fn depth_cap_parameters_are_substituted_at_any_depth_so_lease_owners_survive() {
+    // A parameter is never merged: four relays below `main` the lease owner (another argument) is still replayed
+    // exactly, so the inner object is promoted and the shared-scope control is not.
+    let relays = "fun attach(h: &rw Holder, n: Node) { val r: ArenaRef<Node> = n\n h.r = r }\nfun r1(h: &rw Holder, n: Node) { attach(&rw h, move n) }\nfun r2(h: &rw Holder, n: Node) { r1(&rw h, move n) }\nfun r3(h: &rw Holder, n: Node) { r2(&rw h, move n) }\nfun r4(h: &rw Holder, n: Node) { r3(&rw h, move n) }\n";
+    let src = |block: &str| format!("{NODE}class Holder {{ r: ArenaRef<Node> }}\n{relays}fun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}");
+    let inner = plan_of(&src("{ val n = Node(7)\n r4(&rw h, move n) }"));
+    assert_eq!(nodes(&inner)[1], LifetimeDomain::Program, "{inner:?}");
+    let same = plan_of(&src("val n = Node(7)\n r4(&rw h, move n)"));
+    assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
+}
