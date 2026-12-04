@@ -102,6 +102,8 @@ struct State {
 enum LeaseOwner {
     /// The callee's result sink or caller parent arena, i.e. whatever arena the call passes for it.
     Sink(Sink),
+    /// As `Sink`, but a hidden strong root: a lease only if the actual target's arena is dynamic *in the caller*.
+    SinkRoot(Sink),
     /// The arena of another parameter's object.
     Param(NodeId),
 }
@@ -247,7 +249,13 @@ impl State {
             + self.via_call.len()
             + self.leases.len()
             + self.clones.len()
-
+            + self.clone_at.len()
+            + self.enum_slots.len()
+            // The taint sets feed provenance completeness; a placement only moves one way, `Some(sink)` -> `None`, which
+            // changes no length, so the lowered entries are counted too.
+            + self.bad.len()
+            + self.bad_all.len()
+            + self.placed.values().filter(|p| p.is_none()).count()
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
@@ -398,6 +406,11 @@ impl Pass<'_> {
     /// An owner object that this body places in a caller arena (the result sink) outlives every region of the body,
     /// so it leases like that arena itself: only a target placed in the same arena is confined.
     fn confine(&mut self, owner: Owner, targets: &Origins) {
+        self.confine_as(owner, targets, false)
+    }
+
+    /// `root`: the lease is a hidden strong root, which exists only for a dynamic target (decided where the target is known).
+    fn confine_as(&mut self, owner: Owner, targets: &Origins, root: bool) {
         for t in targets {
             // A parameter's object belongs to the caller and outlives this body: a lease owned by this body's own regions
             // or objects is confined; one owned by a caller arena or another parameter is recorded in the summary and
@@ -405,7 +418,7 @@ impl Pass<'_> {
             if self.st.virt.contains_key(t) {
                 match &owner {
                     Owner::Region(_) => {}
-                    Owner::Returned(k) => _ = self.st.leases.insert((*t, LeaseOwner::Sink(*k))),
+                    Owner::Returned(k) => _ = self.st.leases.insert((*t, if root { LeaseOwner::SinkRoot(*k) } else { LeaseOwner::Sink(*k) })),
                     Owner::Nodes(ns) if !ns.is_empty() => {
                         for n in ns {
                             match (self.st.virt.contains_key(n), self.placed_in(*n)) {
@@ -453,8 +466,9 @@ impl Pass<'_> {
     /// by-value copy holds (`copied`): the payload objects, never the slot that was copied.
     fn confine_root(&mut self, owner: Owner, targets: &Origins) {
         if matches!(owner, Owner::Returned(_)) {
-            let live: Origins = targets.iter().filter(|t| self.st.dynamic.contains(t)).copied().collect();
-            return self.confine(owner, &live);
+            // A parameter's dynamism is the caller's to say: keep its lease, conditional, in the summary.
+            let live: Origins = targets.iter().filter(|t| self.st.virt.contains_key(t) || self.st.dynamic.contains(t)).copied().collect();
+            return self.confine_as(owner, &live, true);
         }
         self.confine(owner, targets)
     }
@@ -628,14 +642,19 @@ impl Pass<'_> {
                 // this call passes.
                 Fact::Lease(t, owner) => {
                     let targets = map(self.st, *t);
+                    let root = matches!(owner, LeaseOwner::SinkRoot(_));
                     let owner = match owner {
                         LeaseOwner::Param(q) => Owner::Nodes(map(self.st, *q)),
-                        LeaseOwner::Sink(k) => match sink_target(*k) {
+                        LeaseOwner::Sink(k) | LeaseOwner::SinkRoot(k) => match sink_target(*k) {
                             Some(a) => self.resolve(a, here),
                             None => Owner::External,
                         },
                     };
-                    self.confine(owner, &targets);
+                    if root {
+                        self.confine_root(owner, &targets);
+                    } else {
+                        self.confine(owner, &targets);
+                    }
                 }
             }
         }
@@ -1037,7 +1056,8 @@ fn carries(tcx: &TyCtx, ty: TyId) -> bool {
 /// Every allocation of the target class of an unresolved adaptive `Ref<T>` is published. Returns whether that promoted
 /// something new.
 fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
-    let before = st.program.len();
+    // Anything it adds (a promotion, a tainted field) feeds the next `converge` round, not only a growing `program`.
+    let before = st.size();
     let mut dummy = HashMap::new();
     let mut hits = Origins::new();
     // Memory locations (owner allocation, field index) that may hold a value of unresolved provenance: a store of an
@@ -1199,7 +1219,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     }
     }
     st.mark_program(&hits);
-    st.program.len() != before
+    st.size() != before
 }
 
 /// Gives every carrying argument of every body a synthetic origin, and indexes bodies by name. Every body with a

@@ -752,3 +752,76 @@ fn depth_cap_parameters_are_substituted_at_any_depth_so_lease_owners_survive() {
     let same = plan_of(&src("val n = Node(7)\n r4(&rw h, move n)"));
     assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
 }
+
+// --- #418 review: a hidden-root lease on a parameter is conditional on the *caller's* argument being dynamic ---
+
+#[test]
+fn conditional_root_a_parameter_that_is_dynamic_in_the_caller_is_rooted_at_the_result_sink() {
+    // `outer` has a result sink, so outside a loop every call gets it (`call_result_sink`), though `outer` returns
+    // something else. `mk` copies its parameter into a closure environment in that sink and roots the parameter's arena
+    // from it, but only when that arena is dynamic: a fact only the caller can evaluate.
+    let src = |dynamic: &str| {
+        format!(
+            "{NODE}fun mk(n: Node): () -> i32 {{ return move (n) {{ -> n.id }} }}\nfun outer(): Node {{ val n = Node(1)\n {dynamic}\n val f = mk(n)\n return Node(2) }}\nfun main(): i32 {{ val o = outer()\n return o.id }}"
+        )
+    };
+    let dynamic = nodes(&plan_of(&src("val r: ArenaRef<Node> = n")));
+    assert_eq!(dynamic[0], LifetimeDomain::Program, "{dynamic:?}");
+    // Negative control: nothing makes `n` dynamic, the copy roots nothing, and it stays in `outer`.
+    let lexical = nodes(&plan_of(&src("val k = n.id")));
+    assert!(is_scoped(lexical[0]), "{lexical:?}");
+}
+
+// --- #418 review: every monotone change must trigger another round, whatever order the bodies are analysed in ---
+
+/// The plan must be the same for every rotation, the reverse and a stride shuffle of the bodies.
+fn assert_order_free(src: &str) {
+    let (mono, tcx) = mono_of(src);
+    let bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    let n = bodies.len();
+    let base = derive_memory_plan(&bodies, &tcx);
+    let rebuild = |order: &[usize]| {
+        let mut again = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+        let mut slots: Vec<_> = again.drain(..).map(Some).collect();
+        order.iter().map(|i| slots[*i].take().unwrap()).collect::<Vec<_>>()
+    };
+    let mut orders: Vec<Vec<usize>> = (0..n).map(|k| (0..n).map(|i| (i + k) % n).collect()).collect();
+    orders.push((0..n).rev().collect());
+    let stride = (2..n).find(|s| (0..n).all(|i| (0..n).filter(|j| (j * s) % n == i).count() == 1)).unwrap_or(1);
+    orders.push((0..n).map(|j| (j * stride) % n).collect());
+    for order in orders {
+        let plan = derive_memory_plan(&rebuild(&order), &tcx);
+        assert_eq!(plan, base, "order {order:?} changed the plan of:\n{src}");
+    }
+}
+
+#[test]
+fn order_free_call_site_instances_and_placement_changes() {
+    // `make` is placed in a sink at one call site and in a region at another: `placed` goes `Some(sink)` -> `None`, which
+    // changes no set length, yet the lease checks that read it must run again.
+    assert_order_free(&format!(
+        "{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun f1(k: i32): Node {{ return make(k) }}\nfun f2(k: i32): Node {{ return f1(k) }}\nfun inner(): i32 {{ val m = f2(1)\n val r: ArenaRef<Node> = m\n return 0 }}\nfun outer(): Node {{ return f2(2) }}\nfun main(): i32 {{ val a = outer()\n return inner() + a.id }}"
+    ));
+}
+
+#[test]
+fn order_free_lease_owners_through_relays() {
+    assert_order_free(&format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun r1(h: &rw Holder, n: Node) {{ attach(&rw h, move n) }}\nfun r2(h: &rw Holder, n: Node) {{ r1(&rw h, move n) }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {{ val n = Node(7)\n r2(&rw h, move n) }}\n return 0 }}"
+    ));
+}
+
+#[test]
+fn order_free_unknown_provenance_taint_and_recursion() {
+    // Unresolved provenance taints fields (`bad`/`bad_all`) and promotes by class; mutual recursion feeds both back.
+    assert_order_free(&format!(
+        "{NODE}class H {{ r: Ref<Node> }}\nfun ping(n: Node, k: i32): i32 {{ if (k > 0) {{ return pong(n, k - 1) }}\n return n.id }}\nfun pong(n: Node, k: i32): i32 {{ return ping(n, k) }}\nfun keep(h: H): i32 {{ return 0 }}\nfun main(): i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a\n val h = H(r)\n return ping(n, 3) + keep(h) }}"
+    ));
+}
+
+#[test]
+fn order_free_returned_arguments_and_hidden_roots() {
+    assert_order_free(&format!(
+        "{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\nfun outer(): B {{ val n = Node(1)\n return wrap(n) }}\nfun mk(n: Node): () -> i32 {{ return move (n) {{ -> n.id }} }}\nfun other(): Node {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val f = mk(n)\n return Node(2) }}\nfun main(): i32 {{ val b = outer()\n val o = other()\n return o.id }}"
+    ));
+}

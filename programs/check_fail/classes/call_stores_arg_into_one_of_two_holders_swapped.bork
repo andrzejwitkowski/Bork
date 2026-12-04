@@ -1,0 +1,18 @@
+// diag: is freed before the value that stores it
+// #418 review: through a branch join the callee may store into the outer holder (may-alias sets, not one origin per local).
+class Node { id: i32 }
+class Holder { n: Node }
+fun pick(c: bool, a: &rw Holder, b: &rw Holder, n: Node) {
+    val t = if (c) { b } else { a }
+    t.n = move n
+}
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    {
+        var inner = Holder(Node(1))
+        val n = Node(7)
+        pick(true, &rw inner, &rw outer, move n)
+    }
+    println(outer.n.id)
+    return 0
+}
