@@ -69,6 +69,65 @@ struct State {
     placed: HashMap<NodeId, Option<Sink>>,
     /// Allocations that are enum slots: copied by value, so a copy roots the arenas of the objects they hold.
     enum_slots: HashSet<NodeId>,
+    /// Callee summaries are the facts about synthetic parameter origins (`virt`), substituted at each call site.
+    /// Mono instance name -> body index (`None` when two bodies share it: treated as unknown).
+    ids: HashMap<String, Option<usize>>,
+    /// Synthetic origin of each carrying argument of a body, by argument position.
+    args: Vec<Vec<Option<NodeId>>>,
+    /// Synthetic origin -> (body, argument position).
+    virt: HashMap<NodeId, (usize, usize)>,
+}
+
+/// One fact of a callee about its parameters' origins, replayed at a call with the actual arguments.
+enum Fact {
+    Program(NodeId),
+    Dynamic(NodeId),
+    Returned(NodeId),
+    Nested(NodeId, NodeId),
+    NestedAt(NodeId, u32, Origins),
+    Edge(NodeId, NodeId),
+    Field(NodeId, u32, Origins),
+    Bad(NodeId, u32),
+}
+
+type Facts = HashMap<usize, Vec<Fact>>;
+
+impl State {
+    /// Every fact that mentions a synthetic origin, bucketed by the body it belongs to.
+    fn facts(&self) -> Facts {
+        let mut out = Facts::new();
+        let body = |a: &NodeId, b: Option<&NodeId>| self.virt.get(a).or_else(|| b.and_then(|b| self.virt.get(b))).map(|v| v.0);
+        let mut put = |c: Option<usize>, f: Fact| {
+            if let Some(c) = c {
+                out.entry(c).or_default().push(f);
+            }
+        };
+        for n in &self.program {
+            put(body(n, None), Fact::Program(*n));
+        }
+        for n in &self.dynamic {
+            put(body(n, None), Fact::Dynamic(*n));
+        }
+        for n in &self.returned {
+            put(body(n, None), Fact::Returned(*n));
+        }
+        for (a, b) in &self.nested {
+            put(body(a, Some(b)), Fact::Nested(*a, *b));
+        }
+        for ((a, f), bs) in &self.nested_at {
+            put(self.virt.get(a).map(|v| v.0), Fact::NestedAt(*a, *f, bs.clone()));
+        }
+        for (a, b) in &self.edges {
+            put(body(a, Some(b)), Fact::Edge(*a, *b));
+        }
+        for ((a, f), bs) in &self.field {
+            put(self.virt.get(a).map(|v| v.0), Fact::Field(*a, *f, bs.clone()));
+        }
+        for (a, f) in &self.bad {
+            put(self.virt.get(a).map(|v| v.0), Fact::Bad(*a, *f));
+        }
+        out
+    }
 }
 
 impl State {
@@ -152,14 +211,20 @@ struct Pass<'a> {
     sites: &'a mut HashMap<NodeId, ArenaPlan>,
 }
 
-fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>) {
+fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>, facts: &Facts) {
     let mut pass = Pass { body, id, tcx, st, sites };
     for block in &body.blocks {
         for s in &block.stmts {
             pass.stmt(s);
         }
-        if let Some(Terminator { kind: TermKind::Call { args, .. } | TermKind::CallClosure { args, .. }, .. }) = &block.term {
-            pass.escape_args(args);
+        match &block.term {
+            // A callee with a body is summarised by its own facts; anything else keeps the conservative rule.
+            Some(Terminator { kind: TermKind::Call { callee, args, dest, .. }, .. }) => match pass.st.ids.get(callee).copied().flatten() {
+                Some(c) => pass.replay(c, args, dest, facts.get(&c).map_or(&[][..], Vec::as_slice)),
+                None => pass.escape_args(args),
+            },
+            Some(Terminator { kind: TermKind::CallClosure { args, .. }, .. }) => pass.escape_args(args),
+            _ => {}
         }
         // `Vec.push` / `.set` store their value arguments in a vector that outlives the call.
         if let Some(Terminator { kind: TermKind::Call { args, vec_method, .. }, .. }) = &block.term {
@@ -212,6 +277,19 @@ impl Pass<'_> {
     /// Whatever cannot be shown to (unknown owner, no site in this body) leaves the target program-lived.
     fn confine(&mut self, owner: Owner, targets: &Origins) {
         for t in targets {
+            // A parameter's object belongs to the caller and outlives this body: a lease owned by this body's own regions
+            // or arenas is confined, one owned by anything outside it (sink, caller, a parameter's arena) is not.
+            if self.st.virt.contains_key(t) {
+                let ok = match &owner {
+                    Owner::Region(_) => true,
+                    Owner::Nodes(ns) => !ns.is_empty() && ns.iter().all(|n| !self.st.virt.contains_key(n) && !self.sites_of(*n).is_empty()),
+                    Owner::External | Owner::Returned(_) => false,
+                };
+                if !ok {
+                    self.st.mark_program(&Origins::from([*t]));
+                }
+                continue;
+            }
             let scopes = self.sites_of(*t);
             let ok = !scopes.is_empty()
                 && match &owner {
@@ -283,7 +361,91 @@ impl Pass<'_> {
         op.place().map(|p| self.ty_of(p.local))
     }
 
-    /// Calls have no escape summaries: a record passed to one becomes program-lived.
+     /// Replays what callee `c` does to its parameters on the actual arguments of this call: each synthetic origin
+    /// stands for the argument's own origins, so nothing of another call site leaks in (the summary stays parametric).
+    /// A fact the callee has not derived yet is simply absent: nothing is promoted for it, the next round replays it.
+    fn replay(&mut self, c: usize, args: &[Operand], dest: &Place, facts: &[Fact]) {
+        // A result that can carry objects may alias anything reachable from the arguments (a field read out of a
+        // parameter has no origin of its own), so only a callee returning plain data lets its arguments stay put.
+        let result_carries = !dest.is_bare() || carries(self.tcx, self.ty_of(dest.local));
+        if result_carries {
+            self.escape_args(args);
+        }
+        // A `Ref` (or a closure that may hold one) leaving by a call may not point into a scoped arena: the verifier
+        // (`leaves_body`) has no summary of the callee, so this holds whatever the callee does with it.
+        for a in args {
+            if self.operand_ty(a).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t)) {
+                let v = self.origins(a);
+                self.st.mark_program(&v);
+            }
+        }
+        let actual: Vec<Origins> = args.iter().map(|a| self.origins(a)).collect();
+        let map = |st: &State, n: NodeId| -> Origins {
+            match st.virt.get(&n) {
+                Some((b, k)) if *b == c => actual.get(*k).cloned().unwrap_or_default(),
+                _ => Origins::from([n]),
+            }
+        };
+        for f in facts {
+            match f {
+                Fact::Program(n) => {
+                    let o = map(self.st, *n);
+                    self.st.mark_program(&o);
+                }
+                Fact::Dynamic(n) => {
+                    let o = map(self.st, *n);
+                    self.st.mark_dynamic(&o);
+                }
+                // Returned parameter: the result holds what the argument held. The MIR builder hoists a value into the
+                // result sink only along a syntactic return, never through a call, so it must outlive the caller's scope.
+                Fact::Returned(n) if result_carries && self.st.virt.contains_key(n) => {
+                    let o = map(self.st, *n);
+                    self.st.mark_program(&o);
+                    if dest.is_bare() {
+                        self.add(dest.local, &o);
+                    }
+                }
+                Fact::Returned(_) => {}
+                // What the callee stored into another object (a field, a reference) is held by something this body cannot
+                // place, for the same reason: it is promoted, and the fact is replayed so the holder's lifetime spreads.
+                Fact::Nested(a, b) => {
+                    let inner = map(self.st, *b);
+                    self.st.mark_program(&inner);
+                    for x in map(self.st, *a) {
+                        for y in &inner {
+                            self.st.nested.insert((x, *y));
+                        }
+                    }
+                }
+                Fact::NestedAt(a, i, bs) => {
+                    let inner: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
+                    self.st.mark_program(&inner);
+                    for x in map(self.st, *a) {
+                        self.st.nested_at.entry((x, *i)).or_default().extend(inner.iter().copied());
+                    }
+                }
+                Fact::Edge(a, b) => {
+                    let (s, t) = (map(self.st, *a), map(self.st, *b));
+                    self.st.mark_program(&t);
+                    self.st.add_ref_edges(&s, &t);
+                }
+                Fact::Field(a, i, bs) => {
+                    let t: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
+                    self.st.mark_program(&t);
+                    for x in map(self.st, *a) {
+                        self.st.field.entry((x, *i)).or_default().extend(t.iter().copied());
+                    }
+                }
+                Fact::Bad(a, i) => {
+                    for x in map(self.st, *a) {
+                        self.st.bad.insert((x, *i));
+                    }
+                }
+            }
+        }
+    }
+
+   /// Calls have no escape summaries: a record passed to one becomes program-lived.
     fn escape_args(&mut self, args: &[Operand]) {
         for a in args {
             if a.place().is_some_and(|p| p.is_bare() && self.tcx.owns_result(self.ty_of(p.local))) {
@@ -571,8 +733,9 @@ impl Pass<'_> {
 fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>) {
     loop {
         let before = st.size();
+        let facts = st.facts();
         for (id, body) in bodies.iter().enumerate() {
-            analyse(body, id, tcx, st, sites);
+            analyse(body, id, tcx, st, sites, &facts);
         }
         // Lifetimes spread along edges and nesting until nothing changes.
         loop {
@@ -793,10 +956,39 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     st.program.len() != before
 }
 
+/// Gives every carrying argument of every body a synthetic origin, and indexes bodies by name. Every body with a
+/// unique name starts at the bottom summary (no effects), so a callee not analysed yet is never "unknown".
+fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
+    let mut next = 0u32;
+    for (id, body) in bodies.iter().enumerate() {
+        st.ids.entry(body.name.clone()).and_modify(|e| *e = None).or_insert(Some(id));
+        let mut args = Vec::new();
+        for (i, decl) in body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg) {
+            if !carries(tcx, decl.ty) {
+                args.push(None);
+                continue;
+            }
+            let v = NodeId::synthetic(next);
+            next += 1;
+            st.virt.insert(v, (id, args.len()));
+            st.org.insert((id, Local(i as u32)), Origins::from([v]));
+            // An argument typed through adaptive `Ref<T>` publishes what it points to (P1').
+            let mut targets = Vec::new();
+            adaptive_targets(tcx, decl.ty, &mut targets);
+            if !targets.is_empty() {
+                st.mark_program(&Origins::from([v]));
+            }
+            args.push(Some(v));
+        }
+        st.args.push(args);
+    }
+}
+
 /// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
 pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
     let mut st = State::default();
     let mut sites = HashMap::new();
+    seed_params(bodies, tcx, &mut st);
     // Provenance facts only grow and promotion is irreversible, so this reaches one fixed point whatever the body order.
     // "No origins" is judged on a settled state only (`promote_unknown`), then the analysis runs again.
     loop {

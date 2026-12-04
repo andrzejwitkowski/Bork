@@ -269,42 +269,39 @@ fn same (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: Counter [Temp]
-  let _4: Counter [Val] counter
-  let _5: bool [Temp]
-  let _6: &Counter [Temp]
-  let _7: String [Temp]
-  let _8: &Counter [Temp]
-  let _9: String [Temp]
-  let _10: unit [Hidden(DebugScope)]
+  let _2: Counter [Temp]
+  let _3: Counter [Val] counter
+  let _4: bool [Temp]
+  let _5: &Counter [Temp]
+  let _6: String [Temp]
+  let _7: &Counter [Temp]
+  let _8: String [Temp]
+  let _9: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 IfThen in r0
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "Counter" } in fresh2  // label "Counter": Counter
-    _3.0 = 0  // label "Counter.calls": i32 decl owner=fresh2
-    _4 = copy _3  // label "counter": Counter decl
-    _6 = borrow _4
-    _7 = call Counter.next(copy _6) +current +current -> bb1
+    _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
+    _2.0 = 0  // label "Counter.calls": i32 decl owner=current
+    _3 = copy _2  // label "counter": Counter decl
+    _5 = borrow _3
+    _6 = call Counter.next(copy _5) +current +current -> bb1
   bb1:
-    _8 = borrow _4
-    _9 = call Counter.next(copy _8) +current +current -> bb2
+    _7 = borrow _3
+    _8 = call Counter.next(copy _7) +current +current -> bb2
   bb2:
-    _5 = intrinsic StringEq(copy _7, copy _9)
-    switch copy _5 [ 1 -> bb3, else -> bb4]
+    _4 = intrinsic StringEq(copy _6, copy _8)
+    switch copy _4 [ 1 -> bb3, else -> bb4]
   bb3:
-    storage_live _10
+    storage_live _9
     _0 = 0
-    storage_dead _10
+    storage_dead _9
     storage_dead _1
     region_exit r0
     return
   bb4:
-    _0 = copy _4.0
+    _0 = copy _3.0
     storage_dead _1
     region_exit r0
     return
@@ -439,46 +436,45 @@ fn main (parent=false, sink=false) {
   let _9: i32 [Temp]
   let _10: bool [Temp]
   let _11: bool [Temp]
-  let _12: unit [Hidden(DynamicArena)]
-  let _13: Request [Temp]
+  let _12: Request [Temp]
+  let _13: String [Temp]
   let _14: String [Temp]
-  let _15: String [Temp]
-  let _16: Request [Val] req
-  let _17: i32 [Var] score
-  let _18: &Request [Temp]
-  let _19: bool [Temp]
-  let _20: unit [Hidden(DebugScope)]
-  let _21: i32 [Temp]
-  let _22: bool [Temp]
-  let _23: unit [Hidden(DebugScope)]
-  let _24: i32 [Temp]
-  let _25: String [Temp]
-  let _26: &[u8; 6] [Temp]
-  let _27: String? [Temp]
-  let _28: String [Temp]
-  let _29: String [Val] prefix
-  let _30: bool [Temp]
-  let _31: i32 [Temp]
+  let _15: Request [Val] req
+  let _16: i32 [Var] score
+  let _17: &Request [Temp]
+  let _18: bool [Temp]
+  let _19: unit [Hidden(DebugScope)]
+  let _20: i32 [Temp]
+  let _21: bool [Temp]
+  let _22: unit [Hidden(DebugScope)]
+  let _23: i32 [Temp]
+  let _24: String [Temp]
+  let _25: &[u8; 6] [Temp]
+  let _26: String? [Temp]
+  let _27: String [Temp]
+  let _28: String [Val] prefix
+  let _29: bool [Temp]
+  let _30: i32 [Temp]
+  let _31: bool [Temp]
   let _32: bool [Temp]
   let _33: bool [Temp]
-  let _34: bool [Temp]
-  let _35: i32 [Temp]
+  let _34: i32 [Temp]
+  let _35: bool [Temp]
   let _36: bool [Temp]
   let _37: bool [Temp]
-  let _38: bool [Temp]
-  let _39: unit [Hidden(DebugScope)]
-  let _40: i32 [Temp]
-  let _41: String [Temp]
-  let _42: i32 [Temp]
+  let _38: unit [Hidden(DebugScope)]
+  let _39: i32 [Temp]
+  let _40: String [Temp]
+  let _41: i32 [Temp]
+  let _42: bool [Temp]
   let _43: bool [Temp]
   let _44: bool [Temp]
-  let _45: bool [Temp]
-  let _46: unit [Hidden(DebugScope)]
-  let _47: i32 [Temp]
-  let _48: &[u8; 6] [Temp]
+  let _45: unit [Hidden(DebugScope)]
+  let _46: i32 [Temp]
+  let _47: &[u8; 6] [Temp]
+  let _48: i32 [Temp]
   let _49: i32 [Temp]
   let _50: i32 [Temp]
-  let _51: i32 [Temp]
   region r0 Block
   region r1 IfThen in r0
   region r2 IfThen in r0
@@ -519,109 +515,107 @@ fn main (parent=false, sink=false) {
     switch copy _11 [ 1 -> bb6, else -> bb4]
   bb6:
     _3[0] = 0
-    _12 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _12
-    _13 = alloc Object { class: "Request" } in fresh12  // label "Request": Request
-    _14 = "GET /"
-    _15 = copy_into _14 in fresh12
-    _13.0 = copy _15  // label "Request.head": String decl owner=fresh12
-    _16 = copy _13  // label "req": Request decl
-    _17 = 0  // label "score": i32 decl
-    _18 = borrow _16
-    _19 = call Request.method_ok(copy _18) +current -> bb7
+    _12 = alloc Object { class: "Request" } in current  // label "Request": Request
+    _13 = "GET /"
+    _14 = copy_into _13 in current
+    _12.0 = copy _14  // label "Request.head": String decl owner=current
+    _15 = copy _12  // label "req": Request decl
+    _16 = 0  // label "score": i32 decl
+    _17 = borrow _15
+    _18 = call Request.method_ok(copy _17) +current -> bb7
   bb7:
-    switch copy _19 [ 1 -> bb8, else -> bb9]
+    switch copy _18 [ 1 -> bb8, else -> bb9]
   bb8:
-    storage_live _20
-    _21 = add(copy _17, 1)
-    _17 = copy _21
-    storage_dead _20
+    storage_live _19
+    _20 = add(copy _16, 1)
+    _16 = copy _20
+    storage_dead _19
     goto bb9
   bb9:
-    _22 = intrinsic StringEq(copy _8, "GET /")
-    switch copy _22 [ 1 -> bb10, else -> bb11]
+    _21 = intrinsic StringEq(copy _8, "GET /")
+    switch copy _21 [ 1 -> bb10, else -> bb11]
   bb10:
-    storage_live _23
-    _24 = add(copy _17, 0)
-    _17 = copy _24
-    storage_dead _23
+    storage_live _22
+    _23 = add(copy _16, 0)
+    _16 = copy _23
+    storage_dead _22
     goto bb11
   bb11:
-    _26 = borrow _3
-    _27 = intrinsic StringFromUtf8(copy _26, 0, 4) in current
-    match _27 {
-      Some(bind) _28=_27.some -> bb12
+    _25 = borrow _3
+    _26 = intrinsic StringFromUtf8(copy _25, 0, 4) in current
+    match _26 {
+      Some(bind) _27=_26.some -> bb12
       None -> bb13
     }
   bb12:
-    _25 = copy _28
+    _24 = copy _27
     goto bb14
   bb13:
-    _25 = "bad"
+    _24 = "bad"
     goto bb14
   bb14:
-    _29 = copy _25  // label "prefix": String decl
-    _31 = len(_29)
-    _32 = ge(0, 0)
-    switch copy _32 [ 1 -> bb16, else -> bb15]
+    _28 = copy _24  // label "prefix": String decl
+    _30 = len(_28)
+    _31 = ge(0, 0)
+    switch copy _31 [ 1 -> bb16, else -> bb15]
   bb15:
     abort Bounds
   bb16:
-    _33 = lt(0, copy _31)
-    switch copy _33 [ 1 -> bb17, else -> bb15]
+    _32 = lt(0, copy _30)
+    switch copy _32 [ 1 -> bb17, else -> bb15]
   bb17:
-    _34 = eq(copy _29[0], 0)
-    switch copy _34 [ 1 -> bb18, else -> bb19]
+    _33 = eq(copy _28[0], 0)
+    switch copy _33 [ 1 -> bb18, else -> bb19]
   bb18:
-    _35 = len(_29)
-    _36 = ge(1, 0)
-    switch copy _36 [ 1 -> bb22, else -> bb21]
+    _34 = len(_28)
+    _35 = ge(1, 0)
+    switch copy _35 [ 1 -> bb22, else -> bb21]
   bb19:
-    _30 = false
+    _29 = false
     goto bb20
   bb20:
-    switch copy _30 [ 1 -> bb24, else -> bb25]
+    switch copy _29 [ 1 -> bb24, else -> bb25]
   bb21:
     abort Bounds
   bb22:
-    _37 = lt(1, copy _35)
-    switch copy _37 [ 1 -> bb23, else -> bb21]
+    _36 = lt(1, copy _34)
+    switch copy _36 [ 1 -> bb23, else -> bb21]
   bb23:
-    _38 = eq(copy _29[1], 69)
-    _30 = copy _38
+    _37 = eq(copy _28[1], 69)
+    _29 = copy _37
     goto bb20
   bb24:
-    storage_live _39
-    _40 = add(copy _17, 2)
-    _17 = copy _40
-    storage_dead _39
+    storage_live _38
+    _39 = add(copy _16, 2)
+    _16 = copy _39
+    storage_dead _38
     goto bb25
   bb25:
-    _41 = "GET /"
-    _42 = len(_41)
-    _43 = ge(0, 0)
-    switch copy _43 [ 1 -> bb27, else -> bb26]
+    _40 = "GET /"
+    _41 = len(_40)
+    _42 = ge(0, 0)
+    switch copy _42 [ 1 -> bb27, else -> bb26]
   bb26:
     abort Bounds
   bb27:
-    _44 = lt(0, copy _42)
-    switch copy _44 [ 1 -> bb28, else -> bb26]
+    _43 = lt(0, copy _41)
+    switch copy _43 [ 1 -> bb28, else -> bb26]
   bb28:
-    _45 = eq(copy _41[0], 71)
-    switch copy _45 [ 1 -> bb29, else -> bb30]
+    _44 = eq(copy _40[0], 71)
+    switch copy _44 [ 1 -> bb29, else -> bb30]
   bb29:
-    storage_live _46
-    _47 = add(copy _17, 2)
-    _17 = copy _47
-    storage_dead _46
+    storage_live _45
+    _46 = add(copy _16, 2)
+    _16 = copy _46
+    storage_dead _45
     goto bb30
   bb30:
-    _48 = borrow _3
-    _49 = call prefix_len(copy _48) +current -> bb31
+    _47 = borrow _3
+    _48 = call prefix_len(copy _47) +current -> bb31
   bb31:
-    _50 = add(copy _17, copy _49)
-    _51 = add(copy _50, 1)
-    _0 = copy _51
+    _49 = add(copy _16, copy _48)
+    _50 = add(copy _49, 1)
+    _0 = copy _50
     storage_dead _1
     region_exit r0
     return

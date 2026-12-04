@@ -459,3 +459,108 @@ fn p3_enum_copy_without_object_payload_leaves_the_object_scoped() {
     ));
     assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
 }
+
+// --- #418 phase 3: callee summaries (parametric, least fixed point inside `converge`) ---
+
+fn nodes(plan: &[(String, ArenaClass, LifetimeDomain)]) -> Vec<LifetimeDomain> {
+    plan.iter().filter(|(c, ..)| c == "Node").map(|(_, _, d)| *d).collect()
+}
+
+/// `stash` hides a closure holding `n` in a vector (an escape of parameter 0 only); `m` is merely read.
+const STASH: &str = "fun stash(n: Node, m: Node) { var v = Vec::<() -> i32>()\n v.push(move (n) { -> n.id })\n val x = m.id }\n";
+
+fn pair_main(call: &str) -> String {
+    format!("fun main() {{ val a = Node(1)\n val b = Node(2)\n {call} }}\n")
+}
+
+fn escaped_then_scoped(plan: &[(String, ArenaClass, LifetimeDomain)]) {
+    let d = nodes(plan);
+    assert_eq!((d[0], is_scoped(d[1])), (LifetimeDomain::Program, true), "{plan:?}");
+}
+
+#[test]
+fn s3_a_callee_that_only_reads_its_argument_keeps_it_scoped() {
+    let plan = plan_of(&format!("{NODE}fun read(n: Node): i32 {{ return n.id }}\nfun main() {{ val n = Node(1)\n val x = read(n) }}"));
+    assert_eq!(nodes(&plan).len(), 1, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_direct_recursion_reaches_a_fixed_point_without_unknown() {
+    let plan = plan_of(&format!(
+        "{NODE}fun walk(n: Node, k: i32): i32 {{ if (k > 0) {{ return walk(n, k - 1) }}\n return n.id }}\nfun main() {{ val n = Node(1)\n val x = walk(n, 3) }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_direct_recursion_still_propagates_an_escape() {
+    let plan = plan_of(&format!(
+        "{NODE}fun rec(n: Node, m: Node, k: i32) {{ if (k > 0) {{ rec(n, m, k - 1) }} else {{ var v = Vec::<() -> i32>()\n v.push(move (n) {{ -> n.id }}) }} }}\n{}",
+        pair_main("rec(a, b, 2)")
+    ));
+    escaped_then_scoped(&plan);
+}
+
+#[test]
+fn s3_mutual_recursion_reaches_a_fixed_point_without_unknown() {
+    let plan = plan_of(&format!(
+        "{NODE}fun ping(n: Node, k: i32): i32 {{ if (k > 0) {{ return pong(n, k - 1) }}\n return n.id }}\nfun pong(n: Node, k: i32): i32 {{ return ping(n, k) }}\nfun main() {{ val n = Node(1)\n val x = ping(n, 3) }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_mutual_recursion_still_propagates_an_escape() {
+    let plan = plan_of(&format!(
+        "{NODE}fun ping(n: Node, m: Node, k: i32) {{ pong(n, m, k) }}\n\
+         fun pong(n: Node, m: Node, k: i32) {{ if (k > 0) {{ ping(n, m, k - 1) }} else {{ var v = Vec::<() -> i32>()\n v.push(move (n) {{ -> n.id }}) }} }}\n{}",
+        pair_main("ping(a, b, 2)")
+    ));
+    escaped_then_scoped(&plan);
+}
+
+#[test]
+fn s3_publication_propagates_through_two_callee_levels() {
+    let src = |inner: &str| format!("{NODE}{STASH}fun relay(n: Node, m: Node) {{ {inner} }}\n{}", pair_main("relay(a, b)"));
+    escaped_then_scoped(&plan_of(&src("stash(n, m)")));
+    // Negative control: the same chain without the escape leaves both scoped.
+    let plain = nodes(&plan_of(&src("val x = m.id")));
+    assert!(plain.iter().all(|d| is_scoped(*d)), "{plain:?}");
+}
+
+#[test]
+fn s3_call_sites_and_parameters_of_one_callee_are_kept_apart() {
+    let plan = plan_of(&format!(
+        "{NODE}{STASH}fun main() {{ val a = Node(1)\n val b = Node(2)\n val c = Node(3)\n val d = Node(4)\n stash(a, b)\n stash(c, d) }}"
+    ));
+    let d = nodes(&plan);
+    assert_eq!(d.len(), 4, "{plan:?}");
+    assert_eq!((d[0], is_scoped(d[1]), d[2], is_scoped(d[3])), (LifetimeDomain::Program, true, LifetimeDomain::Program, true), "{plan:?}");
+}
+
+#[test]
+fn s3_an_indirect_call_keeps_the_conservative_rule() {
+    let plan = plan_of(&format!(
+        "{NODE}fun apply<F: Fn(Node) -> i32>(f: F, n: Node): i32 {{ return f(n) }}\nfun main() {{ val n = Node(1)\n val x = apply({{ m -> m.id }}, n) }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn s3_a_result_that_can_carry_objects_keeps_the_conservative_rule() {
+    let plan = plan_of(&format!("{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\nfun main() {{ val n = Node(1)\n val b = wrap(n) }}"));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn s3_plan_does_not_depend_on_function_order() {
+    let relay = "fun relay(n: Node, m: Node) { stash(n, m) }\n";
+    let main = pair_main("relay(a, b)");
+    let first = plan_of(&format!("{NODE}{STASH}{relay}{main}"));
+    let second = plan_of(&format!("{NODE}{main}{relay}{STASH}"));
+    let kinds = |p: &[(String, ArenaClass, LifetimeDomain)]| nodes(p).iter().map(|d| is_scoped(*d)).collect::<Vec<_>>();
+    assert_eq!(kinds(&first), kinds(&second), "{first:?} vs {second:?}");
+    escaped_then_scoped(&first);
+    escaped_then_scoped(&second);
+}

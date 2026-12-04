@@ -1,0 +1,34 @@
+// exit: 0
+// stdout: 7\n8\n9\n
+// #418: a callee that only reads its argument (directly, or through direct and mutual recursion) leaves it in the
+// caller's scope. The values stay intact while a loop churns the arenas.
+class Node { id: i32 }
+fun read(n: Node): i32 { return n.id }
+fun walk(n: Node, k: i32): i32 {
+    if (k > 0) { return walk(n, k - 1) }
+    return n.id
+}
+fun ping(n: Node, k: i32): i32 {
+    if (k > 0) { return pong(n, k - 1) }
+    return n.id
+}
+fun pong(n: Node, k: i32): i32 { return ping(n, k) }
+fun churn(k: i32): i32 {
+    val x = Node(k)
+    val y = Node(k + 1)
+    return read(x) + walk(y, 3) + ping(x, 3)
+}
+fun main(): i32 {
+    val a = Node(7)
+    val b = Node(8)
+    val c = Node(9)
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    println(read(a))
+    println(walk(b, 4))
+    println(ping(c, 5))
+    return 0
+}

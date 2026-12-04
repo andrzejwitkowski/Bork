@@ -63,6 +63,7 @@ programs/build/buf/stack_push_at_capacity_boundary.bork: hits=34 hash=feb0dff429
 programs/build/buf/stack_push_grow_get.bork: hits=29 hash=cb8eafde3ba42090
 programs/build/buf/stack_ref_elems_release.bork: hits=153 hash=783686a7bb08beee
 programs/build/buf/stack_string_elems_grow.bork: hits=50 hash=015300c853a6fe5c
+programs/build/calls/arg_read_only_callee.bork: hits=59 hash=35f14b29673b49bb
 programs/build/classes/call_arg.bork: hits=3 hash=e78e04710ecea6e2
 programs/build/classes/mutable_field.bork: hits=5 hash=cd3878e5291db128
 programs/build/classes/nested_field.bork: hits=2 hash=35c04f12e683a17a

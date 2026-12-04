@@ -679,52 +679,46 @@ fn main (parent=false, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: Pair<i32, String> [Temp]
+  let _2: Pair<i32, String> [Temp]
+  let _3: String [Temp]
   let _4: String [Temp]
-  let _5: String [Temp]
-  let _6: Pair<i32, String> [Val] p
-  let _7: unit [Hidden(DynamicArena)]
-  let _8: Pair<i32, bool> [Temp]
-  let _9: Pair<i32, bool> [Val] q
-  let _10: &Pair<i32, String> [Temp]
+  let _5: Pair<i32, String> [Val] p
+  let _6: Pair<i32, bool> [Temp]
+  let _7: Pair<i32, bool> [Val] q
+  let _8: &Pair<i32, String> [Temp]
+  let _9: i32 [Temp]
+  let _10: &Pair<i32, bool> [Temp]
   let _11: i32 [Temp]
   let _12: &Pair<i32, bool> [Temp]
   let _13: i32 [Temp]
-  let _14: &Pair<i32, bool> [Temp]
-  let _15: i32 [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "Pair<i32,String>" } in fresh2  // label "Pair<i32,String>": Pair<i32, String>
-    _3.0 = 1  // label "Pair<i32,String>.a": i32 decl owner=fresh2
-    _4 = "abc"
-    _5 = copy_into _4 in fresh2
-    _3.1 = copy _5  // label "Pair<i32,String>.b": String decl owner=fresh2
-    _6 = copy _3  // label "p": Pair<i32, String> decl
-    _7 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _7
-    _8 = alloc Object { class: "Pair<i32,bool>" } in fresh7  // label "Pair<i32,bool>": Pair<i32, bool>
-    _8.0 = 2  // label "Pair<i32,bool>.a": i32 decl owner=fresh7
-    _8.1 = true  // label "Pair<i32,bool>.b": bool decl owner=fresh7
-    _9 = copy _8  // label "q": Pair<i32, bool> decl
-    intrinsic PrintlnInt(copy _6.0)
-    intrinsic PrintlnStr(copy _6.1)
-    _10 = borrow _6
-    _11 = call Pair.first<i32,String>(copy _10) +current -> bb1
+    _2 = alloc Object { class: "Pair<i32,String>" } in current  // label "Pair<i32,String>": Pair<i32, String>
+    _2.0 = 1  // label "Pair<i32,String>.a": i32 decl owner=current
+    _3 = "abc"
+    _4 = copy_into _3 in current
+    _2.1 = copy _4  // label "Pair<i32,String>.b": String decl owner=current
+    _5 = copy _2  // label "p": Pair<i32, String> decl
+    _6 = alloc Object { class: "Pair<i32,bool>" } in current  // label "Pair<i32,bool>": Pair<i32, bool>
+    _6.0 = 2  // label "Pair<i32,bool>.a": i32 decl owner=current
+    _6.1 = true  // label "Pair<i32,bool>.b": bool decl owner=current
+    _7 = copy _6  // label "q": Pair<i32, bool> decl
+    intrinsic PrintlnInt(copy _5.0)
+    intrinsic PrintlnStr(copy _5.1)
+    _8 = borrow _5
+    _9 = call Pair.first<i32,String>(copy _8) +current -> bb1
   bb1:
-    intrinsic PrintlnInt(copy _11)
-    _12 = borrow _9
-    _13 = call Pair.with<i32,bool,i32>(copy _12, 5) +current -> bb2
+    intrinsic PrintlnInt(copy _9)
+    _10 = borrow _7
+    _11 = call Pair.with<i32,bool,i32>(copy _10, 5) +current -> bb2
   bb2:
-    intrinsic PrintlnInt(copy _13)
-    _14 = borrow _9
-    _15 = call Pair.first<i32,bool>(copy _14) +current -> bb3
+    intrinsic PrintlnInt(copy _11)
+    _12 = borrow _7
+    _13 = call Pair.first<i32,bool>(copy _12) +current -> bb3
   bb3:
-    intrinsic PrintlnInt(copy _15)
+    intrinsic PrintlnInt(copy _13)
     _0 = 0
     storage_dead _1
     region_exit r0

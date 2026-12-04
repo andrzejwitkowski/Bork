@@ -2323,6 +2323,36 @@ Arenas
 │   └── IfThen
 └── fun Stack.len
     └── this [Borrow ← call site]
+== programs/build/calls/arg_read_only_callee.bork
+Arenas
+├── fun read
+│   └── n [Local]
+├── fun walk
+│   ├── n [Local]
+│   ├── k [Local]
+│   └── IfThen
+│       ├── n [Shared ← fun walk]
+│       └── k [Copy]
+├── fun ping
+│   ├── n [Local]
+│   ├── k [Local]
+│   └── IfThen
+│       ├── n [Shared ← fun ping]
+│       └── k [Copy]
+├── fun pong
+│   ├── n [Local]
+│   └── k [Local]
+├── fun churn
+│   ├── k [Local]
+│   ├── x [Local]
+│   └── y [Local]
+└── fun main
+    ├── a [Local]
+    ├── b [Local]
+    ├── c [Local]
+    ├── i [Local]
+    └── WhileLoop
+        └── i [Copy]
 == programs/build/classes/call_arg.bork
 Arenas
 ├── fun take

@@ -377,6 +377,12 @@ programs/build/buf/stack_string_elems_grow.bork::Stack.push(this: &Stack<T0>, v:
 programs/build/buf/stack_string_elems_grow.bork::Stack.get(this: &Stack<T0>, i: i32) -> T0
 programs/build/buf/stack_string_elems_grow.bork::Stack.pop(this: &Stack<T0>) -> T0
 programs/build/buf/stack_string_elems_grow.bork::Stack.len(this: &Stack<T0>) -> i32
+programs/build/calls/arg_read_only_callee.bork::read(n: Node) -> i32
+programs/build/calls/arg_read_only_callee.bork::walk(n: Node, k: i32) -> i32
+programs/build/calls/arg_read_only_callee.bork::ping(n: Node, k: i32) -> i32
+programs/build/calls/arg_read_only_callee.bork::pong(n: Node, k: i32) -> i32
+programs/build/calls/arg_read_only_callee.bork::churn(k: i32) -> i32
+programs/build/calls/arg_read_only_callee.bork::main() -> i32
 programs/build/classes/call_arg.bork::take(p: Point) -> i32
 programs/build/classes/call_arg.bork::main() -> i32
 programs/build/classes/mutable_field.bork::main() -> i32

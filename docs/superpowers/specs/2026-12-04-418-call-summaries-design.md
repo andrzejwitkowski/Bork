@@ -1,6 +1,6 @@
 # #418 Phase 3: callee summaries for the placement planner
 
-Status: draft for approval. No code is written until this is approved. Branch `feat/418-call-summaries`, separate PR from the Phase 1-2 work (a684d9a).
+Status: approved (global least fixed point inside `converge`, no separate SCC pass). Implemented on `feat/387-adaptive-publication`, same PR as Phases 1, 2 and 4.
 
 ## Intent
 `src/mir/plan.rs` has no callee knowledge. `escape_args` promotes every record passed to a call, and a call result is an *unresolved* seed in `promote_unknown`, which publishes every allocation of the target class. Summaries replace both with what the callee actually does, and keep today's behaviour wherever a summary is unavailable.
@@ -46,3 +46,10 @@ Exact `Summary` field types, how hidden arena args are indexed, and whether `vec
 
 ## Open question for the owner
 Is it acceptable that the first version has no separate SCC ordering (global fixed point only), or should the PR include an explicit SCC pass anyway?
+
+## As built (differs from the sketch above)
+- A summary is not a hand-written struct: it is the planner's own facts about **synthetic parameter origins** (`NodeId::synthetic`, `State.virt`), one per carrying argument, seeded before convergence (`seed_params`). Every body with a unique name starts at bottom, so an unfinished callee is never `Unknown`; only a callee with no body, a duplicate name, or `CallClosure` falls back to `escape_args`.
+- `State::facts` buckets those facts per callee each `converge` round; `Pass::replay` substitutes the actual argument origins at each call site, so call sites and parameters stay apart (tests `s3_call_sites_and_parameters_of_one_callee_are_kept_apart`).
+- Nothing is promoted because a callee has not converged: an absent fact promotes nothing and the next round replays it.
+- Kept conservative on purpose, found by the executable corpus (`return_hoisted_via_call`, `return_method_result_ref`): the MIR builder hoists values into the result sink only along a syntactic return, never through a call, and a field read out of a parameter has no origin. So a parameter that is returned, stored into another object or reference, or passed to a call whose **result can carry objects**, is still program-lived. The gain is for callees that only read or lease their arguments and return plain data.
+- Not done: fresh allocation sites of a result are not consumed, and call results are still *unresolved* seeds in `promote_unknown`. Both need the builder to hoist through calls first.
