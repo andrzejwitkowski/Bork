@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #418: a closure that stores one capture into another is such a store; creating it is the violation.
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    var h = Holder(Node(0))
+    {
+        val n = Node(7)
+        val f = { -> h.n = move n }
+        f()
+    }
+    println(h.n.id)
+    return 0
+}

@@ -1,0 +1,14 @@
+// exit: 0
+// stdout: 7\n
+// #418 control: a callee that only reads its arguments may be handed an inner-scope object.
+class Node { id: i32 }
+class Holder { n: Node }
+fun look(h: &rw Holder, n: Node): i32 { return h.n.id + n.id }
+fun main(): i32 {
+    var h = Holder(Node(0))
+    {
+        val n = Node(7)
+        println(look(&rw h, move n))
+    }
+    return 0
+}

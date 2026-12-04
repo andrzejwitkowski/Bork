@@ -1,0 +1,25 @@
+// exit: 0
+// stdout: 41\n42\n
+// #418: a factory returns a fresh object (one allocation, two call sites) and the callers lease it. Each instance is
+// judged on its own, and both leases are counted by the audit.
+class Node { id: i32 }
+fun make(k: i32): Node { return Node(k) }
+fun churn(k: i32): i32 {
+    val x = make(k)
+    val y = make(k + 1)
+    return x.id + y.id
+}
+fun main(): i32 {
+    val a = make(41)
+    val r: ArenaRef<Node> = a
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    val b = make(42)
+    val s: ArenaRef<Node> = b
+    if val x = r { println(x.id) }
+    if val y = s { println(y.id) }
+    return 0
+}

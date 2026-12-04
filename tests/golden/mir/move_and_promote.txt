@@ -714,30 +714,27 @@ fn churn (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: P [Temp]
-  let _4: A [Temp]
-  let _5: A [Val] a
-  let _6: A [Temp]
-  let _7: A [Val] b
-  let _8: unit [Temp]
+  let _2: P [Temp]
+  let _3: A [Temp]
+  let _4: A [Val] a
+  let _5: A [Temp]
+  let _6: A [Val] b
+  let _7: unit [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "P" } in fresh2  // label "P": P
-    _3.0 = 9  // label "P.n": i32 decl owner=fresh2
-    _4 = alloc Object { class: "A" } in fresh2  // label "A": A
-    _4.0 = copy _3  // label "A.x": P decl owner=fresh2
-    _5 = copy _4  // label "a": A decl
-    _6 = call take(move _5) +current +current -> bb1
+    _2 = alloc Object { class: "P" } in current  // label "P": P
+    _2.0 = 9  // label "P.n": i32 decl owner=current
+    _3 = alloc Object { class: "A" } in current  // label "A": A
+    _3.0 = copy _2  // label "A.x": P decl owner=current
+    _4 = copy _3  // label "a": A decl
+    _5 = call take(move _4) +current +current -> bb1
   bb1:
-    _7 = copy _6  // label "b": A decl
-    _8 = call spin() +current -> bb2
+    _6 = copy _5  // label "b": A decl
+    _7 = call spin() +current -> bb2
   bb2:
-    _0 = copy _7.0.0
+    _0 = copy _6.0.0
     storage_dead _1
     region_exit r0
     return

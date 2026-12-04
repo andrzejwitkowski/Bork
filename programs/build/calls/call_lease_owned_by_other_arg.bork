@@ -1,0 +1,31 @@
+// exit: 0
+// stdout: 7\n
+// #418: the callee leases its object argument from another argument's arena (`h.r = r`). `h` outlives the block `n` is made
+// in, so `n` must stay alive for that lease. The lease is counted by the audit (see the lease table in tests/programs.rs);
+// the planner-level discrimination of the replayed owner is `lease_owner_param_*` in tests/adaptive_publication.rs.
+class Node { id: i32 }
+class Holder { r: ArenaRef<Node> }
+fun attach(h: &rw Holder, n: Node) {
+    val r: ArenaRef<Node> = n
+    h.r = r
+}
+fun churn(k: i32): i32 {
+    val x = Node(k)
+    val y = Node(k + 1)
+    return x.id + y.id
+}
+fun main(): i32 {
+    val first = Node(1)
+    var h = Holder(first)
+    {
+        val n = Node(7)
+        attach(&rw h, move n)
+    }
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    if val k = h.r { println(k.id) }
+    return 0
+}

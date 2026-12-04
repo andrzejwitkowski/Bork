@@ -1,0 +1,24 @@
+// exit: 0
+// stdout: 7\n
+// #418: the callee stores one argument object into another argument object. Holder and stored object share a scope, so the
+// stored object stays there (the lease from the holder's arena is confined); churn must not disturb either.
+class Node { id: i32 }
+class Holder { n: Node }
+fun fill(h: &rw Holder, n: Node) { h.n = move n }
+fun churn(k: i32): i32 {
+    val x = Node(k)
+    val y = Node(k + 1)
+    return x.id + y.id
+}
+fun main(): i32 {
+    var h = Holder(Node(0))
+    val n = Node(7)
+    fill(&rw h, move n)
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    println(h.n.id)
+    return 0
+}

@@ -412,3 +412,416 @@ fn p1_projection_reads_only_the_requested_field() {
     let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| is_scoped(*d)).collect();
     assert_eq!(nodes, [true, false], "{plan:?}");
 }
+
+// --- #418: a lease owned by the caller's sink is not confinement (`Owner::Returned`) ---
+
+#[test]
+fn p3_returned_owner_promotes_a_body_local_dynamic_target() {
+    // `n` is leased by `ArenaRef` (dynamic) and by the returned `H`, whose arena is the caller's sink.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun make(): H {{ val n = Node(1)\n return H(n) }}\nfun main() {{ val h = make() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn p3_returned_owner_leaves_an_unleased_local_lexical() {
+    // Negative control: nothing of `make` reaches the sink, so `n` stays scoped.
+    let plan = plan_of(&format!("{NODE}fun make(): i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n return n.id }}\nfun main() {{ val x = make() }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn p3_returned_closure_env_promotes_its_dynamic_capture_but_a_lexical_copy_stays() {
+    let captured = plan_of(&format!(
+        "{NODE}fun mk(): () -> i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n return move (a) {{ -> if val x = a {{ x.id }} else {{ 0 }} }} }}\nfun main() {{ val f = mk() }}"
+    ));
+    assert_eq!(domain_of(&captured, "Node"), LifetimeDomain::Program, "{captured:?}");
+    // Negative control: the closure captures a plain value, no object, so no hidden root exists.
+    let value = plan_of(&format!("{NODE}fun mk(): () -> i32 {{ val n = Node(1)\n val k = n.id\n return move (k) {{ -> k }} }}\nfun main() {{ val f = mk() }}"));
+    assert!(is_scoped(domain_of(&value, "Node")), "{value:?}");
+}
+
+// --- #418: a by-value copy roots the objects held by enum payloads, not just its own slot ---
+
+#[test]
+fn p3_returned_enum_copy_roots_its_payload_object() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(): E {{ val n = Node(1)\n val e = E.A(n)\n return e }}\nfun main() {{ val e = mk() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn p3_enum_copy_without_object_payload_leaves_the_object_scoped() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(v: i32), B }}\nfun mk(): E {{ val n = Node(1)\n val e = E.A(n.id)\n return e }}\nfun main() {{ val e = mk() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+// --- #418 phase 3: callee summaries (parametric, least fixed point inside `converge`) ---
+
+fn nodes(plan: &[(String, ArenaClass, LifetimeDomain)]) -> Vec<LifetimeDomain> {
+    plan.iter().filter(|(c, ..)| c == "Node").map(|(_, _, d)| *d).collect()
+}
+
+/// `stash` hides a closure holding `n` in a vector (an escape of parameter 0 only); `m` is merely read.
+const STASH: &str = "fun stash(n: Node, m: Node) { var v = Vec::<() -> i32>()\n v.push(move (n) { -> n.id })\n val x = m.id }\n";
+
+fn pair_main(call: &str) -> String {
+    format!("fun main() {{ val a = Node(1)\n val b = Node(2)\n {call} }}\n")
+}
+
+fn escaped_then_scoped(plan: &[(String, ArenaClass, LifetimeDomain)]) {
+    let d = nodes(plan);
+    assert_eq!((d[0], is_scoped(d[1])), (LifetimeDomain::Program, true), "{plan:?}");
+}
+
+#[test]
+fn s3_a_callee_that_only_reads_its_argument_keeps_it_scoped() {
+    let plan = plan_of(&format!("{NODE}fun read(n: Node): i32 {{ return n.id }}\nfun main() {{ val n = Node(1)\n val x = read(n) }}"));
+    assert_eq!(nodes(&plan).len(), 1, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_direct_recursion_reaches_a_fixed_point_without_unknown() {
+    let plan = plan_of(&format!(
+        "{NODE}fun walk(n: Node, k: i32): i32 {{ if (k > 0) {{ return walk(n, k - 1) }}\n return n.id }}\nfun main() {{ val n = Node(1)\n val x = walk(n, 3) }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_direct_recursion_still_propagates_an_escape() {
+    let plan = plan_of(&format!(
+        "{NODE}fun rec(n: Node, m: Node, k: i32) {{ if (k > 0) {{ rec(n, m, k - 1) }} else {{ var v = Vec::<() -> i32>()\n v.push(move (n) {{ -> n.id }}) }} }}\n{}",
+        pair_main("rec(a, b, 2)")
+    ));
+    escaped_then_scoped(&plan);
+}
+
+#[test]
+fn s3_mutual_recursion_reaches_a_fixed_point_without_unknown() {
+    let plan = plan_of(&format!(
+        "{NODE}fun ping(n: Node, k: i32): i32 {{ if (k > 0) {{ return pong(n, k - 1) }}\n return n.id }}\nfun pong(n: Node, k: i32): i32 {{ return ping(n, k) }}\nfun main() {{ val n = Node(1)\n val x = ping(n, 3) }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_mutual_recursion_still_propagates_an_escape() {
+    let plan = plan_of(&format!(
+        "{NODE}fun ping(n: Node, m: Node, k: i32) {{ pong(n, m, k) }}\n\
+         fun pong(n: Node, m: Node, k: i32) {{ if (k > 0) {{ ping(n, m, k - 1) }} else {{ var v = Vec::<() -> i32>()\n v.push(move (n) {{ -> n.id }}) }} }}\n{}",
+        pair_main("ping(a, b, 2)")
+    ));
+    escaped_then_scoped(&plan);
+}
+
+#[test]
+fn s3_publication_propagates_through_two_callee_levels() {
+    let src = |inner: &str| format!("{NODE}{STASH}fun relay(n: Node, m: Node) {{ {inner} }}\n{}", pair_main("relay(a, b)"));
+    escaped_then_scoped(&plan_of(&src("stash(n, m)")));
+    // Negative control: the same chain without the escape leaves both scoped.
+    let plain = nodes(&plan_of(&src("val x = m.id")));
+    assert!(plain.iter().all(|d| is_scoped(*d)), "{plain:?}");
+}
+
+#[test]
+fn s3_call_sites_and_parameters_of_one_callee_are_kept_apart() {
+    let plan = plan_of(&format!(
+        "{NODE}{STASH}fun main() {{ val a = Node(1)\n val b = Node(2)\n val c = Node(3)\n val d = Node(4)\n stash(a, b)\n stash(c, d) }}"
+    ));
+    let d = nodes(&plan);
+    assert_eq!(d.len(), 4, "{plan:?}");
+    assert_eq!((d[0], is_scoped(d[1]), d[2], is_scoped(d[3])), (LifetimeDomain::Program, true, LifetimeDomain::Program, true), "{plan:?}");
+}
+
+#[test]
+fn s3_an_indirect_call_keeps_the_conservative_rule() {
+    let plan = plan_of(&format!(
+        "{NODE}fun apply<F: Fn(Node) -> i32>(f: F, n: Node): i32 {{ return f(n) }}\nfun main() {{ val n = Node(1)\n val x = apply({{ m -> m.id }}, n) }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn s3_an_argument_returned_through_a_call_is_program_lived_only_when_the_caller_returns_it() {
+    let wrap = format!("{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\n");
+    // The caller keeps the wrapper to itself: the node it passed in stays in its scope.
+    let kept = plan_of(&format!("{wrap}fun main() {{ val n = Node(1)\n val b = wrap(n) }}"));
+    assert!(is_scoped(domain_of(&kept, "Node")), "{kept:?}");
+    // The caller returns it: the builder never hoists through a call, so the node must outlive the caller.
+    let returned = plan_of(&format!("{wrap}fun outer(): B {{ val n = Node(1)\n return wrap(n) }}\nfun main() {{ val b = outer() }}"));
+    assert_eq!(domain_of(&returned, "Node"), LifetimeDomain::Program, "{returned:?}");
+}
+
+#[test]
+fn s3_a_callee_allocation_handed_on_through_the_result_sink_stays_scoped() {
+    // `outer` returns what `make` allocated: the call passes `outer`'s own result sink down, and lowering allocates the
+    // returned construct there, so the instance lives where `outer`'s caller wants it. Other call sites are judged alone.
+    let plan = plan_of(&format!(
+        "{NODE}fun make(): Node {{ return Node(1) }}\nfun outer(): Node {{ return make() }}\nfun inner(): i32 {{ val m = make()\n return m.id }}\nfun main() {{ val a = outer()\n val b = inner() }}"
+    ));
+    assert_eq!(nodes(&plan).len(), 1, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_a_class_returned_out_of_a_loop_keeps_the_result_sink() {
+    // `call_result_sink` keeps the result sink for a class a loop may return (it cannot be copied out whole).
+    let plan = plan_of(&format!(
+        "{NODE}fun make(): Node {{ return Node(1) }}\nfun outer(): Node {{ var i = 0\n while (true) {{ val m = make()\n if (i == 2) {{ return m }}\n i = i + 1 }}\n return make() }}\nfun main() {{ val a = outer() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_a_value_copied_out_of_a_loop_is_the_copy_not_the_call_result() {
+    // `return e` of a call result bound in a loop copies a ref-holding enum into the sink (`materialize_returned_local`):
+    // the planner follows the copy (what it holds), so the slot the call made is not the returned value.
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(r: ArenaRef<Node>): E {{ return E.A(r) }}\nfun outer(r: ArenaRef<Node>): E {{ var i = 0\n while (true) {{ val e = mk(r)\n if (i == 2) {{ return e }}\n i = i + 1 }}\n return E.B }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val e = outer(r) }}"
+    ));
+    let slot = plan.iter().find(|(c, ..)| c == "E").expect("an E slot is allocated");
+    assert!(is_scoped(slot.2), "{plan:?}");
+}
+
+#[test]
+fn s3_a_callee_allocation_that_never_leaves_its_caller_stays_scoped() {
+    let plan = plan_of(&format!("{NODE}fun make(): Node {{ return Node(1) }}\nfun inner(): i32 {{ val m = make()\n return m.id }}\nfun main() {{ val b = inner() }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn s3_plan_does_not_depend_on_function_order() {
+    let relay = "fun relay(n: Node, m: Node) { stash(n, m) }\n";
+    let main = pair_main("relay(a, b)");
+    let first = plan_of(&format!("{NODE}{STASH}{relay}{main}"));
+    let second = plan_of(&format!("{NODE}{main}{relay}{STASH}"));
+    let kinds = |p: &[(String, ArenaClass, LifetimeDomain)]| nodes(p).iter().map(|d| is_scoped(*d)).collect::<Vec<_>>();
+    assert_eq!(kinds(&first), kinds(&second), "{first:?} vs {second:?}");
+    escaped_then_scoped(&first);
+    escaped_then_scoped(&second);
+}
+
+// --- #418 hidden roots: a by-value copy roots the payload objects of what it copies, not the copied slot ---
+
+#[test]
+fn hidden_roots_a_closure_copy_of_a_nullable_promotes_the_payload_not_the_slot() {
+    // `move (n)` copies the `Node?` into the closure environment, which roots the payload `Node`'s arena. The
+    // closure is pushed into a vector that is promoted out of the block: the `Node` outlives the block. The copied
+    // slot itself is not referenced by the copy and stays in its scope.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{ var inner = Vec::<() -> i32>()\n val n: Node? = Some(Node(7))\n inner.push(move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    let slot = plan.iter().find(|(c, ..)| c == "Option<Node>").expect("the nullable slot is allocated");
+    assert!(is_scoped(slot.2), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_a_closure_copy_that_stays_local_promotes_nothing() {
+    // Negative control: the same closure, called in the block it was made in.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ val n: Node? = Some(Node(7))\n val f = move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }}\n return f() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+// --- #418 logical lease-owner constraints: a callee that stores one argument into another ---
+
+#[test]
+fn s3_a_callee_storing_an_argument_into_another_keeps_both_in_the_shared_scope() {
+    let plan = plan_of(&format!(
+        "{NODE}class Holder {{ n: Node }}\nfun fill(h: &rw Holder, n: Node) {{ h.n = move n }}\nfun main() {{ var h = Holder(Node(0))\n val n = Node(7)\n fill(&rw h, move n) }}"
+    ));
+    assert!(nodes(&plan).iter().all(|d| is_scoped(*d)), "{plan:?}");
+}
+
+// --- #418 hidden roots, one test per distinct copy path (each fails when only that path's rule is removed) ---
+
+fn count_scoped(plan: &[(String, ArenaClass, LifetimeDomain)], class: &str) -> (usize, usize) {
+    let all: Vec<_> = plan.iter().filter(|(c, ..)| c == class).collect();
+    (all.iter().filter(|(_, _, d)| is_scoped(*d)).count(), all.len())
+}
+
+#[test]
+fn hidden_roots_vec_copy_path_closure_holds_a_copy_not_the_vec() {
+    // `copy_vec_into`: the closure environment gets its own `Vec`; the source vector is not referenced and stays scoped.
+    let plan = plan_of(
+        "fun main(): i32 { var outer = Vec::<() -> i32>()\n {\n var inner = Vec::<() -> i32>()\n var v = Vec::<i32>()\n v.push(1)\n inner.push(move (v) { -> v.len() })\n outer = promote inner }\n val f = outer.get(0)\n return f() }",
+    );
+    let (scoped, all) = count_scoped(&plan, "Vec<i32>");
+    assert_eq!((scoped, all), (1, 1), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_vec_copy_path_negative_control_object_payload_is_rooted() {
+    // A copied `Vec` of references roots what the references point to: the node is promoted, the vector is not.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{\n var inner = Vec::<() -> i32>()\n val n = Node(5)\n val r: ArenaRef<Node> = n\n var v = Vec::<ArenaRef<Node>>()\n v.push(r)\n inner.push(move (v) {{ -> v.len() }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Vec<ArenaRef<Node>>")), "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_enum_slot_copy_path_copy_into_the_result_sink() {
+    // `copy_ref_enum_into` (`return e` of a ref-holding enum bound in a loop): the copy is returned, not the slot.
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(r: ArenaRef<Node>): E {{ return E.A(r) }}\nfun outer(r: ArenaRef<Node>): E {{ var i = 0\n while (true) {{ val e = mk(r)\n if (i == 2) {{ return e }}\n i = i + 1 }}\n return E.B }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val e = outer(r) }}"
+    ));
+    let (scoped, all) = count_scoped(&plan, "E");
+    assert!(all >= 1 && scoped == all, "{plan:?}");
+}
+
+#[test]
+fn hidden_roots_nullable_copy_path_closure_capture_promotes_the_payload() {
+    // `copy_nullable_into` through a closure environment (see the nullable test above): payload promoted, slot scoped.
+    let plan = plan_of(&format!(
+        "{NODE}fun main(): i32 {{ var outer = Vec::<() -> i32>()\n {{ var inner = Vec::<() -> i32>()\n val n: Node? = Some(Node(7))\n inner.push(move (n) {{ -> if val x = n {{ x.id }} else {{ 0 }} }})\n outer = promote inner }}\n val f = outer.get(0)\n return f() }}"
+    ));
+    assert_eq!(count_scoped(&plan, "Node"), (0, 1), "{plan:?}");
+    assert_eq!(count_scoped(&plan, "Option<Node>"), (1, 1), "{plan:?}");
+}
+
+// --- #418 logical lease-owner constraints, replayed through the call (`LeaseOwner::Param` / `Sink`) ---
+
+#[test]
+fn lease_owner_param_a_callee_leasing_an_argument_from_another_promotes_the_inner_object() {
+    let src = |block: &str| {
+        format!(
+            "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}"
+        )
+    };
+    // `h` outlives the block: the lease owned by `h`'s arena on the inner `n` needs `n` program-lived.
+    let inner = plan_of(&src("{ val n = Node(7)\n attach(&rw h, move n) }"));
+    assert_eq!(nodes(&inner)[1], LifetimeDomain::Program, "{inner:?}");
+    // Negative control: `n` and `h` share the scope, so the lease is confined and nothing is promoted.
+    let same = plan_of(&src("val n = Node(7)\n attach(&rw h, move n)"));
+    assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
+}
+
+#[test]
+fn lease_owner_sink_a_factory_result_that_is_leased_by_its_caller_is_rooted_at_the_sink() {
+    // `make` returns a fresh object and the caller leases it: a scoped dynamic arena of `make` would die on return.
+    let plan = plan_of(&format!(
+        "{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun main(): i32 {{ val a = make(1)\n val r: ArenaRef<Node> = a\n return 0 }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    let plain = plan_of(&format!("{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun main(): i32 {{ val a = make(1)\n return a.id }}"));
+    assert!(is_scoped(domain_of(&plain, "Node")), "{plain:?}");
+}
+
+// --- #418 call-site instances: the depth cap (2) merges conservatively ---
+
+const CHAIN: &str = "fun make(k: i32): Node { return Node(k) }\nfun f1(k: i32): Node { return make(k) }\nfun f2(k: i32): Node { return f1(k) }\nfun f3(k: i32): Node { return f2(k) }\nfun f4(k: i32): Node { return f3(k) }\n";
+
+#[test]
+fn depth_cap_a_lease_at_the_end_of_a_chain_deeper_than_the_cap_still_reaches_the_allocation() {
+    // `make` is four calls below `main`: instances past depth 2 share a node. The lease `main` takes on the result must
+    // still reach the allocation (its plan is the most demanding instance), not be lost in the merge.
+    let leased = plan_of(&format!("{NODE}{CHAIN}fun main(): i32 {{ val a = f4(1)\n val r: ArenaRef<Node> = a\n return 0 }}"));
+    assert_eq!(domain_of(&leased, "Node"), LifetimeDomain::Program, "{leased:?}");
+    let plain = plan_of(&format!("{NODE}{CHAIN}fun main(): i32 {{ val a = f4(1)\n return a.id }}"));
+    assert!(is_scoped(domain_of(&plain, "Node")), "{plain:?}");
+}
+
+#[test]
+fn depth_cap_one_demanding_context_among_many_makes_the_shared_allocation_program_lived() {
+    // Two chains of different depth share `make`. Only one of them leases its result: the shared allocation takes the
+    // stricter plan, and the unrelated `Other` allocation next to it is not dragged along.
+    let plan = plan_of(&format!(
+        "{NODE}class Other {{ v: i32 }}\n{CHAIN}fun main(): i32 {{ val keep = f4(1)\n val r: ArenaRef<Node> = keep\n val plain = f1(2)\n val o = Other(plain.id)\n return o.v }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+    assert!(is_scoped(domain_of(&plan, "Other")), "{plan:?}");
+}
+
+#[test]
+fn depth_cap_parameters_are_substituted_at_any_depth_so_lease_owners_survive() {
+    // A parameter is never merged: four relays below `main` the lease owner (another argument) is still replayed
+    // exactly, so the inner object is promoted and the shared-scope control is not.
+    let relays = "fun attach(h: &rw Holder, n: Node) { val r: ArenaRef<Node> = n\n h.r = r }\nfun r1(h: &rw Holder, n: Node) { attach(&rw h, move n) }\nfun r2(h: &rw Holder, n: Node) { r1(&rw h, move n) }\nfun r3(h: &rw Holder, n: Node) { r2(&rw h, move n) }\nfun r4(h: &rw Holder, n: Node) { r3(&rw h, move n) }\n";
+    let src = |block: &str| format!("{NODE}class Holder {{ r: ArenaRef<Node> }}\n{relays}fun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}");
+    let inner = plan_of(&src("{ val n = Node(7)\n r4(&rw h, move n) }"));
+    assert_eq!(nodes(&inner)[1], LifetimeDomain::Program, "{inner:?}");
+    let same = plan_of(&src("val n = Node(7)\n r4(&rw h, move n)"));
+    assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
+}
+
+// --- #418 review: a hidden-root lease on a parameter is conditional on the *caller's* argument being dynamic ---
+
+#[test]
+fn conditional_root_a_parameter_that_is_dynamic_in_the_caller_is_rooted_at_the_result_sink() {
+    // `outer` has a result sink, so outside a loop every call gets it (`call_result_sink`), though `outer` returns
+    // something else. `mk` copies its parameter into a closure environment in that sink and roots the parameter's arena
+    // from it, but only when that arena is dynamic: a fact only the caller can evaluate.
+    let src = |dynamic: &str| {
+        format!(
+            "{NODE}fun mk(n: Node): () -> i32 {{ return move (n) {{ -> n.id }} }}\nfun outer(): Node {{ val n = Node(1)\n {dynamic}\n val f = mk(n)\n return Node(2) }}\nfun main(): i32 {{ val o = outer()\n return o.id }}"
+        )
+    };
+    let dynamic = nodes(&plan_of(&src("val r: ArenaRef<Node> = n")));
+    assert_eq!(dynamic[0], LifetimeDomain::Program, "{dynamic:?}");
+    // Negative control: nothing makes `n` dynamic, the copy roots nothing, and it stays in `outer`.
+    let lexical = nodes(&plan_of(&src("val k = n.id")));
+    assert!(is_scoped(lexical[0]), "{lexical:?}");
+}
+
+// --- #418 review: every monotone change must trigger another round, whatever order the bodies are analysed in ---
+
+/// The plan must be the same for every rotation, the reverse and a stride shuffle of the bodies.
+fn assert_order_free(src: &str) {
+    let (mono, tcx) = mono_of(src);
+    let bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    let n = bodies.len();
+    let base = derive_memory_plan(&bodies, &tcx);
+    let rebuild = |order: &[usize]| {
+        let mut again = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+        let mut slots: Vec<_> = again.drain(..).map(Some).collect();
+        order.iter().map(|i| slots[*i].take().unwrap()).collect::<Vec<_>>()
+    };
+    let mut orders: Vec<Vec<usize>> = (0..n).map(|k| (0..n).map(|i| (i + k) % n).collect()).collect();
+    orders.push((0..n).rev().collect());
+    let stride = (2..n).find(|s| (0..n).all(|i| (0..n).filter(|j| (j * s) % n == i).count() == 1)).unwrap_or(1);
+    orders.push((0..n).map(|j| (j * stride) % n).collect());
+    for order in orders {
+        let plan = derive_memory_plan(&rebuild(&order), &tcx);
+        assert_eq!(plan, base, "order {order:?} changed the plan of:\n{src}");
+    }
+}
+
+#[test]
+fn order_free_call_site_instances_and_placement_changes() {
+    // `make` is placed in a sink at one call site and in a region at another: `placed` goes `Some(sink)` -> `None`, which
+    // changes no set length, yet the lease checks that read it must run again.
+    assert_order_free(&format!(
+        "{NODE}fun make(k: i32): Node {{ return Node(k) }}\nfun f1(k: i32): Node {{ return make(k) }}\nfun f2(k: i32): Node {{ return f1(k) }}\nfun inner(): i32 {{ val m = f2(1)\n val r: ArenaRef<Node> = m\n return 0 }}\nfun outer(): Node {{ return f2(2) }}\nfun main(): i32 {{ val a = outer()\n return inner() + a.id }}"
+    ));
+}
+
+#[test]
+fn order_free_lease_owners_through_relays() {
+    assert_order_free(&format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun r1(h: &rw Holder, n: Node) {{ attach(&rw h, move n) }}\nfun r2(h: &rw Holder, n: Node) {{ r1(&rw h, move n) }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {{ val n = Node(7)\n r2(&rw h, move n) }}\n return 0 }}"
+    ));
+}
+
+#[test]
+fn order_free_unknown_provenance_taint_and_recursion() {
+    // Unresolved provenance taints fields (`bad`/`bad_all`) and promotes by class; mutual recursion feeds both back.
+    assert_order_free(&format!(
+        "{NODE}class H {{ r: Ref<Node> }}\nfun ping(n: Node, k: i32): i32 {{ if (k > 0) {{ return pong(n, k - 1) }}\n return n.id }}\nfun pong(n: Node, k: i32): i32 {{ return ping(n, k) }}\nfun keep(h: H): i32 {{ return 0 }}\nfun main(): i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a\n val h = H(r)\n return ping(n, 3) + keep(h) }}"
+    ));
+}
+
+#[test]
+fn order_free_returned_arguments_and_hidden_roots() {
+    assert_order_free(&format!(
+        "{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\nfun outer(): B {{ val n = Node(1)\n return wrap(n) }}\nfun mk(n: Node): () -> i32 {{ return move (n) {{ -> n.id }} }}\nfun other(): Node {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val f = mk(n)\n return Node(2) }}\nfun main(): i32 {{ val b = outer()\n val o = other()\n return o.id }}"
+    ));
+}

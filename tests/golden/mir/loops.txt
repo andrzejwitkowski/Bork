@@ -2723,10 +2723,12 @@ fn pick (parent=true, sink=true) {
   let _5: i32 [Temp]
   let _6: bool [Temp]
   let _7: unit [Hidden(DebugScope)]
-  let _8: Option<ArenaRef<Node>> [Temp]
-  let _9: &Vec<ArenaRef<Node>> [Temp]
-  let _10: ArenaRef<Node> [Temp]
-  let _11: Option<ArenaRef<Node>> [Temp]
+  let _8: unit [Hidden(DynamicArena)]
+  let _9: Option<ArenaRef<Node>> [Temp]
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: &Vec<ArenaRef<Node>> [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   region r1 IfThen in r0
   bb0:
@@ -2740,22 +2742,26 @@ fn pick (parent=true, sink=true) {
   bb2:
     region_enter r1
     storage_live _7
-    _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _8
+    _8 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _8
+    _9 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in fresh8  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop fresh8 _9 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _9
     storage_dead _7
     storage_dead _3
     region_exit r1
     region_exit r0
     return
   bb3:
-    _9 = borrow _1
-    _10 = call Vec.get<ArenaRef<Node>>(copy _9, copy _2) +current +result_sink -> bb4
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _10
+    _11 = borrow _1
+    _12 = call Vec.get<ArenaRef<Node>>(copy _11, copy _2) +current +result_sink -> bb4
   bb4:
-    _11 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    ref_store_fresh _11@0.0 owner=result_sink move _10  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
-    register_drop result_sink _11 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _11
+    _13 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in fresh10  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _13@0.0 owner=fresh10 move _12  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=fresh10
+    register_drop fresh10 _13 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _13
     storage_dead _3
     region_exit r0
     return
@@ -4470,22 +4476,25 @@ fn mkOut (parent=true, sink=true) {
   let _0: Out [Return]
   let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
-  let _3: ArenaRef<Node> [Temp]
-  let _4: In [Temp]
-  let _5: Out [Temp]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: ArenaRef<Node> [Temp]
+  let _5: In [Temp]
+  let _6: Out [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
     register_drop current _1 RefSlot
-    _3 = ref_clone copy _1
-    _4 = alloc EnumSlot { enum_name: "In", variant: 0 } in result_sink  // label "In": In
-    ref_store_fresh _4@0.0 owner=result_sink move _3  // label "In.Has.p": ArenaRef<Node> decl owner=result_sink
-    register_drop result_sink _4 Enum("In")
-    _5 = alloc EnumSlot { enum_name: "Out", variant: 0 } in result_sink  // label "Out": Out
-    _5@0.0 = copy _4  // label "Out.Wrap.i": In decl owner=result_sink
-    _5@0.1 = 3  // label "Out.Wrap.k": i32 decl owner=result_sink
-    _0 = copy _5
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = ref_clone copy _1
+    _5 = alloc EnumSlot { enum_name: "In", variant: 0 } in fresh3  // label "In": In
+    ref_store_fresh _5@0.0 owner=fresh3 move _4  // label "In.Has.p": ArenaRef<Node> decl owner=fresh3
+    register_drop fresh3 _5 Enum("In")
+    _6 = alloc EnumSlot { enum_name: "Out", variant: 0 } in result_sink  // label "Out": Out
+    _6@0.0 = copy _5  // label "Out.Wrap.i": In decl owner=result_sink
+    _6@0.1 = 3  // label "Out.Wrap.k": i32 decl owner=result_sink
+    _0 = copy _6
     storage_dead _2
     region_exit r0
     return
@@ -5908,18 +5917,21 @@ fn pick (parent=true, sink=true) {
   let _0: Option<ArenaRef<Node>> [Return]
   let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
-  let _3: ArenaRef<Node> [Temp]
-  let _4: Option<ArenaRef<Node>> [Temp]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: ArenaRef<Node> [Temp]
+  let _5: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
     register_drop current _1 RefSlot
-    _3 = ref_clone copy _1
-    _4 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    ref_store_fresh _4@0.0 owner=result_sink move _3  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
-    register_drop result_sink _4 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _4
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = ref_clone copy _1
+    _5 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in fresh3  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _5@0.0 owner=fresh3 move _4  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=fresh3
+    register_drop fresh3 _5 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _5
     storage_dead _2
     region_exit r0
     return

@@ -3309,64 +3309,61 @@ fn mk (parent=true, sink=true) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: F [Temp]
-  let _4: F [Val] f
-  let _5: &F [Temp]
-  let _6: A [Temp]
-  let _7: A [Val] r
-  let _8: &F [Temp]
-  let _9: A [Temp]
-  let _10: A [Val] s
-  let _11: i32 [Var] i
-  let _12: bool [Temp]
+  let _2: F [Temp]
+  let _3: F [Val] f
+  let _4: &F [Temp]
+  let _5: A [Temp]
+  let _6: A [Val] r
+  let _7: &F [Temp]
+  let _8: A [Temp]
+  let _9: A [Val] s
+  let _10: i32 [Var] i
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
   let _13: unit [Hidden(DebugScope)]
-  let _14: unit [Hidden(DebugScope)]
+  let _14: i32 [Temp]
   let _15: i32 [Temp]
   let _16: i32 [Temp]
-  let _17: i32 [Temp]
   region r0 Block
   region r1 While in r0
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "F" } in fresh2  // label "F": F
-    _3.0 = 0  // label "F.k": i32 decl owner=fresh2
-    _4 = copy _3  // label "f": F decl
-    _5 = borrow _4
-    _6 = call F.make(copy _5) +current +current -> bb1
+    _2 = alloc Object { class: "F" } in current  // label "F": F
+    _2.0 = 0  // label "F.k": i32 decl owner=current
+    _3 = copy _2  // label "f": F decl
+    _4 = borrow _3
+    _5 = call F.make(copy _4) +current +current -> bb1
   bb1:
-    _7 = copy _6  // label "r": A decl
-    _8 = borrow _4
-    _9 = call F.pick(copy _8, true) +current +current -> bb2
+    _6 = copy _5  // label "r": A decl
+    _7 = borrow _3
+    _8 = call F.pick(copy _7, true) +current +current -> bb2
   bb2:
-    _10 = copy _9  // label "s": A decl
-    _11 = 0  // label "i": i32 decl
-    storage_live _13
+    _9 = copy _8  // label "s": A decl
+    _10 = 0  // label "i": i32 decl
+    storage_live _12
     goto bb3
   bb3:
-    _12 = lt(copy _11, 100)
-    switch copy _12 [ 1 -> bb4, else -> bb6]
+    _11 = lt(copy _10, 100)
+    switch copy _11 [ 1 -> bb4, else -> bb6]
   bb4:
-    storage_live _14
-    _15 = add(copy _11, 7000)
-    _16 = call churn(copy _15) +current -> bb7
+    storage_live _13
+    _14 = add(copy _10, 7000)
+    _15 = call churn(copy _14) +current -> bb7
   bb5:
     goto bb3
   bb6:
-    storage_dead _13
-    intrinsic PrintlnInt(copy _7.0.0)
-    intrinsic PrintlnInt(copy _10.0.0)
+    storage_dead _12
+    intrinsic PrintlnInt(copy _6.0.0)
+    intrinsic PrintlnInt(copy _9.0.0)
     _0 = 0
     storage_dead _1
     region_exit r0
     return
   bb7:
-    _17 = add(copy _11, 1)
-    _11 = copy _17
-    storage_dead _14
+    _16 = add(copy _10, 1)
+    _10 = copy _16
+    storage_dead _13
     goto bb5
 }
 
@@ -3703,36 +3700,33 @@ fn make (parent=true, sink=true) {
   let _0: Outer [Return]
   let _1: unit [Hidden(DebugScope)]
   let _2: unit [Hidden(DynamicArena)]
-  let _3: unit [Hidden(DynamicArena)]
-  let _4: N [Temp]
-  let _5: ArenaRef<N> [Temp]
-  let _6: Box [Temp]
-  let _7: Box [Val] local
-  let _8: &Box [Temp]
-  let _9: ArenaRef<N> [Temp]
-  let _10: Outer [Temp]
+  let _3: N [Temp]
+  let _4: ArenaRef<N> [Temp]
+  let _5: Box [Temp]
+  let _6: Box [Val] local
+  let _7: &Box [Temp]
+  let _8: ArenaRef<N> [Temp]
+  let _9: Outer [Temp]
   region r0 Block
   bb0:
     storage_live _1
     region_enter r0
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _2
-    _3 = arena_create_dynamic parent=root scoped=false
-    register_strong_root result_sink <- _3
-    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
-    _4.0 = 42  // label "N.n": i32 decl owner=fresh3
-    _5 = ref_create source=fresh2 target=object_arena(_4) copy _4
-    _6 = alloc Object { class: "Box" } in fresh2  // label "Box": Box
-    ref_store_fresh _6.0 owner=fresh2 move _5  // label "Box.n": ArenaRef<N> decl owner=fresh2
-    register_drop fresh2 _6.0 RefSlot
-    _7 = copy _6  // label "local": Box decl
-    _8 = borrow _7
-    _9 = call Box.get(copy _8) +current +result_sink -> bb1
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 42  // label "N.n": i32 decl owner=fresh2
+    _4 = ref_create source=current target=object_arena(_3) copy _3
+    _5 = alloc Object { class: "Box" } in current  // label "Box": Box
+    ref_store_fresh _5.0 owner=current move _4  // label "Box.n": ArenaRef<N> decl owner=current
+    register_drop current _5.0 RefSlot
+    _6 = copy _5  // label "local": Box decl
+    _7 = borrow _6
+    _8 = call Box.get(copy _7) +current +result_sink -> bb1
   bb1:
-    _10 = alloc Object { class: "Outer" } in result_sink  // label "Outer": Outer
-    ref_store_fresh _10.0 owner=result_sink move _9  // label "Outer.n": ArenaRef<N> decl owner=result_sink
-    register_drop result_sink _10.0 RefSlot
-    _0 = copy _10
+    _9 = alloc Object { class: "Outer" } in result_sink  // label "Outer": Outer
+    ref_store_fresh _9.0 owner=result_sink move _8  // label "Outer.n": ArenaRef<N> decl owner=result_sink
+    register_drop result_sink _9.0 RefSlot
+    _0 = copy _9
     storage_dead _1
     region_exit r0
     return

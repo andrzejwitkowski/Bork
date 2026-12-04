@@ -1,0 +1,16 @@
+// diag: is freed before the value that stores it
+// #418: a method that stores an argument into this is a store of the caller's object.
+class Node { id: i32 }
+class Holder {
+    n: Node
+    fun fill(n: Node) { this.n = move n }
+}
+fun main(): i32 {
+    var h = Holder(Node(0))
+    {
+        val n = Node(7)
+        h.fill(move n)
+    }
+    println(h.n.id)
+    return 0
+}
