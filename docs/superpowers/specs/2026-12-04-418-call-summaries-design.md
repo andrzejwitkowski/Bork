@@ -1,0 +1,48 @@
+# #418 Phase 3: callee summaries for the placement planner
+
+Status: draft for approval. No code is written until this is approved. Branch `feat/418-call-summaries`, separate PR from the Phase 1-2 work (a684d9a).
+
+## Intent
+`src/mir/plan.rs` has no callee knowledge. `escape_args` promotes every record passed to a call, and a call result is an *unresolved* seed in `promote_unknown`, which publishes every allocation of the target class. Summaries replace both with what the callee actually does, and keep today's behaviour wherever a summary is unavailable.
+
+Goals: fewer unnecessary promotions with no loss of soundness. Non-goals: runtime or lowering changes, removing the adaptive executable gate, flow-sensitivity. Anti-goal: a summary that is cheaper than the fallback but can miss an escape (that is a use-after-free, not a perf bug).
+
+## Summary contents (per `TermKind::Call` callee, per MIR body)
+Over formals `P0..Pn` (args, hidden arena args excluded) and the result `R`:
+- `escapes(Pi)`: what `Pi` points to may become program-lived, returned, or stored somewhere the body cannot name.
+- `publishes(Pi)`: `Pi` flows into a value typed through adaptive `Ref<T>` (`AdaptivePublication`, RFC 0008 line 408).
+- `flows(Pi -> R)`: the result may carry `Pi`'s origins (return provenance).
+- `fresh(R)`: allocation sites (`NodeId`) the result may point to. These are global ids, so they map as they are.
+- `stores(Pi -> Pj.field)`: `Pi`'s origins are stored into an object reachable from `Pj`.
+- `owner(Pi)`: the lease owner constraint on `Pi`: one of `Region-local` (confined, no constraint on caller), `Pj` (leased by `Pj`'s arena), `Returned(sink)`, or `External`.
+- `unknown`: explicit top flag: the body calls something without a summary, or does something the planner cannot model.
+
+## Lattice and direction
+- Order: set inclusion on each component; join is union; `bottom` = no effects, `top` = `unknown` set, which implies every component at its maximum.
+- Height is finite: the components range over `n` params, `n^2` pairs, the sites of the program.
+- **Direction: least fixed point from bottom.** Each body's summary is *derived from its analysed body* with the callee summaries it reads, so every fact is added because something in the body produced it. Starting at top and only adding facts cannot recover precision, so we do not start there. Unsoundness is prevented differently: any call with no summary (indirect `CallClosure`, a callee outside the program, a body the planner skips) contributes `unknown` at *that call site*, and `unknown` is absorbing under join.
+- Transfer functions are monotone (they only read summaries and add facts), so iteration terminates and the result is the least solution.
+- **Recursion / SCCs**: the existing `converge` loop already iterates all bodies to a global fixed point on a shared monotone `State`, so summaries live in `State` (`summaries: HashMap<callee, Summary>`, counted in `State::size`). A recursive call reads the current approximation, initially bottom. The result is the least fixed point of the SCC. We do not add a separate SCC pass in the first version (ordering would only save iterations).
+- Soundness of reading a partial summary mid-iteration: every consumer effect (promotions, edges) is also monotone and irreversible, and the loop runs until nothing grows, so the final state equals the one computed from final summaries. This must be tested with the existing `plan_does_not_depend_on_body_order`.
+
+## Use at a call
+- `escape_args` becomes: for each arg, apply `escapes(Pi)`/`publishes(Pi)` instead of promoting. With no summary: today's rule.
+- Call result origins = `fresh(R)` plus, for each `flows(Pi -> R)`, `origins(Pi)`. The result is *unresolved* (old behaviour) only if `unknown`.
+- `stores(Pi -> Pj.field)` re-uses the existing `nested`/`field` facts; `owner(Pi)` feeds `confine` with the caller's owner for `Pj`.
+- `vec_method` calls (`push`/`set`) keep their special case until their prelude bodies produce the same facts, then it can go.
+
+## Approaches considered
+1. **Global monotone `State` with summaries as facts (chosen).** Smallest change, reuses `converge`, sound by monotonicity.
+2. Separate bottom-up SCC pass producing immutable summaries, then one planning pass. Cleaner interface, but duplicates the analysis, and the planner is flow-insensitive over a shared origin graph, so a body cannot be analysed in isolation.
+3. Annotations on prelude functions. Does not cover user code, which is where the ~promotions are.
+
+## Verification
+- Planner-only tests with exact allocation-site assertions, each paired: a callee that keeps a parameter local (arg stays scoped) vs. one that stores it (promoted); a callee returning a fresh object vs. one returning its parameter; mutual recursion; an indirect call (falls back to today's result).
+- Before/after of `tests/golden/memory_plan.txt` with every changed row classified, and the unchanged rows shown to be unchanged because of a fallback, not a bug.
+- New executable programs under `programs/build/` run by `programs_corpus_lease_audit` with full report and `scoped_escape_attempts=0`. Adaptive-reference cases stay planner-only.
+
+## Left to the builder
+Exact `Summary` field types, how hidden arena args are indexed, and whether `vec_method` can be dropped in this PR.
+
+## Open question for the owner
+Is it acceptable that the first version has no separate SCC ordering (global fixed point only), or should the PR include an explicit SCC pass anyway?
