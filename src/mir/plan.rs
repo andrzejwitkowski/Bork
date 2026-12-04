@@ -65,6 +65,10 @@ struct State {
     scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
     /// Mono class name of every allocation: the sound fallback target set of a publication whose provenance is unknown.
     class_of: HashMap<NodeId, String>,
+    /// The caller arena every neutral-MIR site of an allocation targets; `None` when a site targets anything else.
+    placed: HashMap<NodeId, Option<Sink>>,
+    /// Allocations that are enum slots: copied by value, so a copy roots the arenas of the objects they hold.
+    enum_slots: HashSet<NodeId>,
 }
 
 impl State {
@@ -79,6 +83,7 @@ impl State {
             + self.returned.len()
             + self.scopes.values().map(HashSet::len).sum::<usize>()
             + self.class_of.len()
+            + self.placed.len()
 
     }
 
@@ -110,15 +115,21 @@ fn within(body: &Body, outer: RegionId, inner: RegionId) -> bool {
     outer == inner || encloses(body, outer, inner)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Sink {
+    Result,
+    Parent,
+}
+
 /// The owner of a counted lease (RFC 0008 5.4 `Scope(L)`): a region's arena, the arenas of some objects, or something
 /// the planner cannot place (result sink, caller, root, fresh arena, an object it knows nothing about).
 enum Owner {
     Region(RegionId),
     Nodes(Origins),
     External,
-    /// The caller's result sink or parent arena. Not proven here: returned values are placed by the `returned` rule,
-    /// and promoting them as unknown owners moved ~220 corpus allocations to `Program` (#387 A2). Open obligation.
-    Returned,
+    /// The caller's result sink or parent arena: it outlives every scoped arena of this body, so a lease from it is
+    /// confined only to a target allocated in that very arena (`State.placed`), never to a body-local scoped one.
+    Returned(Sink),
 }
 
 fn encloses(body: &Body, ancestor: RegionId, region: RegionId) -> bool {
@@ -187,7 +198,8 @@ impl Pass<'_> {
             ArenaTarget::Home(l) => Owner::Region(self.body.locals[l.0 as usize].region),
             ArenaTarget::ObjectArena(l) => Owner::Nodes(self.local_origins(*l)),
             ArenaTarget::Root | ArenaTarget::Fresh(_) => Owner::External,
-            ArenaTarget::ResultSink | ArenaTarget::CallerParent => Owner::Returned,
+            ArenaTarget::ResultSink => Owner::Returned(Sink::Result),
+            ArenaTarget::CallerParent => Owner::Returned(Sink::Parent),
         }
     }
 
@@ -204,7 +216,7 @@ impl Pass<'_> {
             let ok = !scopes.is_empty()
                 && match &owner {
                     Owner::External => false,
-                    Owner::Returned => true,
+                    Owner::Returned(k) => self.st.placed.get(t).is_some_and(|p| *p == Some(*k)),
                     Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
                     Owner::Nodes(ns) => {
                         !ns.is_empty() && ns.iter().all(|n| {
@@ -219,6 +231,32 @@ impl Pass<'_> {
             if !ok {
                 self.st.mark_program(&Origins::from([*t]));
             }
+        }
+    }
+
+    /// A hidden strong root (`bork_arena_root_strong_if_dynamic`) is a counted lease only when the target's arena is
+    /// dynamic; a lexical one takes none. For an owner outside this body that decides the lease exists at all,
+    /// so a still-lexical target is left alone (the pass re-runs when it later becomes dynamic).
+    fn confine_root(&mut self, owner: Owner, targets: &Origins) {
+        let all = self.rooted(targets);
+        if matches!(owner, Owner::Returned(_)) {
+            let live: Origins = all.iter().filter(|t| self.st.dynamic.contains(t)).copied().collect();
+            return self.confine(owner, &live);
+        }
+        self.confine(owner, &all)
+    }
+
+    /// What a by-value copy of `v` roots: `v`, plus the objects held by enum slots in it (the copy recurses into
+    /// payloads and roots each object's arena), through nested enum slots. Class objects are shared by handle, so
+    /// what they hold is not rooted by the copy.
+    fn rooted(&self, v: &Origins) -> Origins {
+        let mut out = v.clone();
+        loop {
+            let more: Vec<NodeId> = self.st.nested.iter().filter(|(o, i)| out.contains(o) && self.st.enum_slots.contains(o) && !out.contains(i)).map(|(_, i)| *i).collect();
+            if more.is_empty() {
+                return out;
+            }
+            out.extend(more);
         }
     }
 
@@ -257,8 +295,11 @@ impl Pass<'_> {
 
     fn stmt(&mut self, s: &Statement) {
         match &s.kind {
-            StmtKind::Alloc { dst, kind: AllocKind::Object { class: name } | AllocKind::EnumSlot { enum_name: name, .. }, .. } => {
-                self.alloc(s, dst, name)
+            StmtKind::Alloc { dst, kind: AllocKind::Object { class: name } | AllocKind::EnumSlot { enum_name: name, .. }, arena } => {
+                if matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::EnumSlot { .. }, .. }) {
+                    s.node.into_iter().for_each(|n| _ = self.st.enum_slots.insert(n));
+                }
+                self.alloc(s, dst, name, arena)
             }
             StmtKind::Assign(dst, rv) => self.assign(s, dst, rv),
             StmtKind::Ref(op) => self.ref_op(op, s.region),
@@ -278,7 +319,7 @@ impl Pass<'_> {
                 // A copy holding an object roots its arena in the destination (`root_object_arena`): neutral MIR does not
                 // show that lease, so it is modelled here with the owner the copy lands in.
                 let owner = self.resolve(arena, s.region);
-                self.confine(owner, &v);
+                self.confine_root(owner, &v);
                 self.add(dst.local, &v);
             }
             StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => {
@@ -289,8 +330,17 @@ impl Pass<'_> {
         }
     }
 
-    fn alloc(&mut self, s: &Statement, dst: &Place, name: &str) {
+    fn alloc(&mut self, s: &Statement, dst: &Place, name: &str, arena: &ArenaTarget) {
         let (Some(node), true) = (s.node, dst.is_bare()) else { return };
+        let here = match arena {
+            ArenaTarget::ResultSink => Some(Sink::Result),
+            ArenaTarget::CallerParent => Some(Sink::Parent),
+            _ => None,
+        };
+        let seen = self.st.placed.entry(node).or_insert(here);
+        if *seen != here {
+            *seen = None;
+        }
         let scope = self.body.regions[s.region.0 as usize].arena;
         self.st.scopes.entry(node).or_default().insert((self.id, s.region));
         self.st.class_of.entry(node).or_insert_with(|| name.to_owned());
@@ -323,7 +373,7 @@ impl Pass<'_> {
                 }
                 // The environment holds its captures (hidden roots), owned by the arena it is allocated in.
                 let owner = self.resolve(arena, s.region);
-                self.confine(owner, &v);
+                self.confine_root(owner, &v);
                 v
             }
             _ => Origins::new(),

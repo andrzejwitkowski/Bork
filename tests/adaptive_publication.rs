@@ -412,3 +412,50 @@ fn p1_projection_reads_only_the_requested_field() {
     let nodes: Vec<_> = plan.iter().filter(|(c, ..)| c == "Node").map(|(.., d)| is_scoped(*d)).collect();
     assert_eq!(nodes, [true, false], "{plan:?}");
 }
+
+// --- #418: a lease owned by the caller's sink is not confinement (`Owner::Returned`) ---
+
+#[test]
+fn p3_returned_owner_promotes_a_body_local_dynamic_target() {
+    // `n` is leased by `ArenaRef` (dynamic) and by the returned `H`, whose arena is the caller's sink.
+    let plan = plan_of(&format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\nfun make(): H {{ val n = Node(1)\n return H(n) }}\nfun main() {{ val h = make() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn p3_returned_owner_leaves_an_unleased_local_lexical() {
+    // Negative control: nothing of `make` reaches the sink, so `n` stays scoped.
+    let plan = plan_of(&format!("{NODE}fun make(): i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n return n.id }}\nfun main() {{ val x = make() }}"));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
+
+#[test]
+fn p3_returned_closure_env_promotes_its_dynamic_capture_but_a_lexical_copy_stays() {
+    let captured = plan_of(&format!(
+        "{NODE}fun mk(): () -> i32 {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n return move (a) {{ -> if val x = a {{ x.id }} else {{ 0 }} }} }}\nfun main() {{ val f = mk() }}"
+    ));
+    assert_eq!(domain_of(&captured, "Node"), LifetimeDomain::Program, "{captured:?}");
+    // Negative control: the closure captures a plain value, no object, so no hidden root exists.
+    let value = plan_of(&format!("{NODE}fun mk(): () -> i32 {{ val n = Node(1)\n val k = n.id\n return move (k) {{ -> k }} }}\nfun main() {{ val f = mk() }}"));
+    assert!(is_scoped(domain_of(&value, "Node")), "{value:?}");
+}
+
+// --- #418: a by-value copy roots the objects held by enum payloads, not just its own slot ---
+
+#[test]
+fn p3_returned_enum_copy_roots_its_payload_object() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(r: ArenaRef<Node>), B }}\nfun mk(): E {{ val n = Node(1)\n val e = E.A(n)\n return e }}\nfun main() {{ val e = mk() }}"
+    ));
+    assert_eq!(domain_of(&plan, "Node"), LifetimeDomain::Program, "{plan:?}");
+}
+
+#[test]
+fn p3_enum_copy_without_object_payload_leaves_the_object_scoped() {
+    let plan = plan_of(&format!(
+        "{NODE}enum E {{ A(v: i32), B }}\nfun mk(): E {{ val n = Node(1)\n val e = E.A(n.id)\n return e }}\nfun main() {{ val e = mk() }}"
+    ));
+    assert!(is_scoped(domain_of(&plan, "Node")), "{plan:?}");
+}
