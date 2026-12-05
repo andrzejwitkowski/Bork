@@ -54,7 +54,7 @@ jobs:
               event = 'probe'
 
           url = os.environ['OPENBOT_WEBHOOK_URL']
-          secret = os.environ['OPENBOT_WEBHOOK_SECRET'].encode()
+          secret = os.environ['OPENBOT_WEBHOOK_SECRET'].strip().encode()
           endpoint = urllib.parse.urlsplit(url)
           if endpoint.scheme != 'https' or endpoint.netloc != 'signal.openbot.run' or not endpoint.path.startswith('/v1/webhooks/'):
               raise SystemExit('Set the repository variable BORK_REVIEW_WEBHOOK_URL to the OpenBot webhook URL.')
