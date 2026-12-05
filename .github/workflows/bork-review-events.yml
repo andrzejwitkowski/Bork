@@ -1,0 +1,95 @@
+name: Bork Reviewer events
+
+on:
+  push:
+    branches: ['**']
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  forward:
+    if: github.repository == 'andrzejwitkowski/Bork' && (github.event_name != 'push' || !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send the event to OpenBot
+        env:
+          OPENBOT_WEBHOOK_URL: ${{ vars.BORK_REVIEW_WEBHOOK_URL }}
+          OPENBOT_WEBHOOK_SECRET: ${{ secrets.BORK_REVIEW_WEBHOOK_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import hmac
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          event = os.environ['GITHUB_EVENT_NAME']
+          with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as event_file:
+              incoming = json.load(event_file)
+
+          payload = {'repository': {'full_name': os.environ['GITHUB_REPOSITORY']}}
+          if event == 'push':
+              for key in ('ref', 'before', 'after', 'created', 'deleted', 'forced'):
+                  payload[key] = incoming[key]
+          elif event == 'pull_request_target':
+              event = 'pull_request'
+              payload['action'] = incoming['action']
+              payload['number'] = incoming['number']
+              pr = incoming['pull_request']
+              payload['pull_request'] = {
+                  'number': pr['number'],
+                  'base': {'sha': pr['base']['sha']},
+                  'head': {'sha': pr['head']['sha']},
+              }
+              if 'before' in incoming:
+                  payload['before'] = incoming['before']
+          else:
+              event = 'probe'
+
+          url = os.environ['OPENBOT_WEBHOOK_URL']
+          secret = os.environ['OPENBOT_WEBHOOK_SECRET'].encode()
+          endpoint = urllib.parse.urlsplit(url)
+          if endpoint.scheme != 'https' or endpoint.netloc != 'signal.openbot.run' or not endpoint.path.startswith('/v1/webhooks/'):
+              raise SystemExit('Set the repository variable BORK_REVIEW_WEBHOOK_URL to the OpenBot webhook URL.')
+          if not secret:
+              raise SystemExit('Set the repository secret BORK_REVIEW_WEBHOOK_SECRET.')
+
+          delivery = f"github:{os.environ['GITHUB_REPOSITORY_ID']}:{os.environ['GITHUB_RUN_ID']}"
+          body = json.dumps({'type': f'github.{event}', 'data': {'event': event, 'payload': payload}}, separators=(',', ':')).encode()
+
+          class RejectRedirects(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(RejectRedirects())
+          for delay in (1, 3, 10, None):
+              timestamp = str(int(time.time()))
+              signed = f'{timestamp}.{delivery}.'.encode() + body
+              signature = hmac.new(secret, signed, hashlib.sha256).hexdigest()
+              request = urllib.request.Request(url, data=body, method='POST', headers={
+                  'Content-Type': 'application/json',
+                  'X-OpenBot-Timestamp': timestamp,
+                  'X-OpenBot-Delivery-Id': delivery,
+                  'X-OpenBot-Signature': f'sha256={signature}',
+              })
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      if response.status not in (200, 202):
+                          raise SystemExit(f'Unexpected OpenBot response: HTTP {response.status}.')
+                  print(f'OpenBot accepted delivery for {event}.')
+                  break
+              except urllib.error.HTTPError as error:
+                  if delay is None or error.code not in (429, 500, 502, 503, 504):
+                      raise SystemExit(f'OpenBot rejected delivery: HTTP {error.code}.') from None
+              except (urllib.error.URLError, TimeoutError):
+                  if delay is None:
+                      raise SystemExit('OpenBot webhook could not be reached.') from None
+              time.sleep(delay)
+          PY
