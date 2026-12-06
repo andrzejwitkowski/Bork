@@ -1,0 +1,30 @@
+// exit: 0
+// stdout: 5\n6\n
+// #418: the callee makes a counted lease on its argument (an `ArenaRef` held by the object it returns), two calls deep.
+// The caller's object must stay valid for the lease, which the audit counts (see the lease table in tests/programs.rs).
+class Node { id: i32 }
+class H { r: ArenaRef<Node> }
+fun wrap(n: Node): H {
+    val r: ArenaRef<Node> = n
+    return H(r)
+}
+fun relay(n: Node): H { return wrap(move n) }
+fun churn(k: i32): i32 {
+    val x = Node(k)
+    val y = Node(k + 1)
+    return x.id + y.id
+}
+fun main(): i32 {
+    val n = Node(5)
+    val h = wrap(move n)
+    val m = Node(6)
+    val g = relay(move m)
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    if val a = h.r { println(a.id) }
+    if val b = g.r { println(b.id) }
+    return 0
+}

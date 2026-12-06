@@ -300,6 +300,11 @@ pub struct NodeId(u32);
 impl NodeId {
     /// Not yet numbered (or synthetic); never a key for a fact.
     pub const DUMMY: NodeId = NodeId(u32::MAX);
+
+    /// A planner-internal origin standing for "whatever the caller passed" (below `DUMMY`; numbered nodes never get here).
+    pub const fn synthetic(k: u32) -> NodeId {
+        NodeId(u32::MAX - 1 - k)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,0 +1,17 @@
+// exit: 0
+// stdout: 7\n
+// #418 control: both possible holders are as short-lived as the stored object, so the branchy store is accepted.
+class Node { id: i32 }
+class Holder { n: Node }
+fun pick(c: bool, a: &rw Holder, b: &rw Holder, n: Node) {
+    val t = if (c) { a } else { b }
+    t.n = move n
+}
+fun main(): i32 {
+    var h1 = Holder(Node(0))
+    var h2 = Holder(Node(1))
+    val n = Node(7)
+    pick(true, &rw h1, &rw h2, move n)
+    println(h1.n.id)
+    return 0
+}

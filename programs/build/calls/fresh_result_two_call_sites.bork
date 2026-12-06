@@ -1,0 +1,27 @@
+// exit: 0
+// stdout: 41\n42\n
+// #418: one factory, two call sites. `keep` returns what `make` allocated, so that object must outlive `keep`; `peek`
+// only reads its own copy and lets it die with its scope. Churn between the calls must not disturb either result.
+class Node { id: i32 }
+fun make(k: i32): Node { return Node(k) }
+fun keep(k: i32): Node { return make(k) }
+fun peek(k: i32): i32 {
+    val m = make(k)
+    return m.id
+}
+fun churn(k: i32): i32 {
+    val x = make(k)
+    val y = Node(k + 1)
+    return x.id + y.id
+}
+fun main(): i32 {
+    val a = keep(42)
+    var i = 0
+    while (i < 200) {
+        churn(i)
+        i = i + 1
+    }
+    println(peek(41))
+    println(a.id)
+    return 0
+}

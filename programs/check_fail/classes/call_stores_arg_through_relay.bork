@@ -1,0 +1,15 @@
+// diag: is freed before the value that stores it
+// #418: a callee that stores one argument into another is a store of the caller's objects: the same rule as a direct store.
+class Node { id: i32 }
+class Holder { n: Node }
+fun fill(h: &rw Holder, n: Node) { h.n = move n }
+fun relay(n: Node, h: &rw Holder) { fill(&rw h, move n) }
+fun main(): i32 {
+    var h = Holder(Node(0))
+    {
+        val n = Node(7)
+        relay(move n, &rw h)
+    }
+    println(h.n.id)
+    return 0
+}

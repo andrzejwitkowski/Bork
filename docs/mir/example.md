@@ -69,70 +69,67 @@ That tree is exactly the `region` lines you will see at the top of `main`'s MIR.
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: unit [Hidden(DynamicArena)]
-  let _3: Counter [Temp]
-  let _4: Counter [Var] c
-  let _5: i32 [Var] total
-  let _6: i32 [Temp]
-  let _7: i32 [Var] i
-  let _8: unit [Hidden(DebugScope)]
-  let _9: bool [Temp]
-  let _10: unit [Hidden(RegionArena)]
-  let _11: unit [Hidden(DebugScope)]
-  let _12: String [Val] label
-  let _13: bool [Temp]
-  let _14: unit [Hidden(DebugScope)]
-  let _15: &rw Counter [Temp]
+  let _2: Counter [Temp]
+  let _3: Counter [Var] c
+  let _4: i32 [Var] total
+  let _5: i32 [Temp]
+  let _6: i32 [Var] i
+  let _7: unit [Hidden(DebugScope)]
+  let _8: bool [Temp]
+  let _9: unit [Hidden(RegionArena)]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: String [Val] label
+  let _12: bool [Temp]
+  let _13: unit [Hidden(DebugScope)]
+  let _14: &rw Counter [Temp]
+  let _15: i32 [Temp]
   let _16: i32 [Temp]
-  let _17: i32 [Temp]
   region r0 Block
   region r1 For in r0
   region r2 IfThen in r1
   bb0:
     storage_live _1
     region_enter r0
-    _2 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _2
-    _3 = alloc Object { class: "Counter" } in fresh2  // label "Counter": Counter
-    _3.0 = 0  // label "Counter.n": i32 decl owner=fresh2
-    _4 = copy _3  // label "c": Counter decl
-    _5 = 0  // label "total": i32 decl
-    _6 = 3
-    _7 = 0  // label "i": i32 decl
+    _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
+    _2.0 = 0  // label "Counter.n": i32 decl owner=current
+    _3 = copy _2  // label "c": Counter decl
+    _4 = 0  // label "total": i32 decl
+    _5 = 3
+    _6 = 0  // label "i": i32 decl
     region_enter r1
-    storage_live _8
+    storage_live _7
     goto bb1
   bb1:
-    _9 = lt(copy _7, copy _6)
-    switch copy _9 [ 1 -> bb2, else -> bb4]
+    _8 = lt(copy _6, copy _5)
+    switch copy _8 [ 1 -> bb2, else -> bb4]
   bb2:
-    storage_live _11
-    _12 = "step"  // label "label": String decl
-    _13 = gt(copy _7, 0)
-    switch copy _13 [ 1 -> bb5, else -> bb6]
+    storage_live _10
+    _11 = "step"  // label "label": String decl
+    _12 = gt(copy _6, 0)
+    switch copy _12 [ 1 -> bb5, else -> bb6]
   bb3:
-    _7 = add(copy _7, 1)
-    _10 = region_reset r1
+    _6 = add(copy _6, 1)
+    _9 = region_reset r1
     goto bb1
   bb4:
-    storage_dead _8
+    storage_dead _7
     region_exit r1
-    intrinsic PrintlnInt(copy _5)
-    _0 = copy _5
+    intrinsic PrintlnInt(copy _4)
+    _0 = copy _4
     storage_dead _1
     region_exit r0
     return
   bb5:
-    storage_live _14
-    _15 = borrow_rw _4
-    _16 = call bump(copy _15, copy _7) +current -> bb7
+    storage_live _13
+    _14 = borrow_rw _3
+    _15 = call bump(copy _14, copy _6) +current -> bb7
   bb6:
-    storage_dead _11
+    storage_dead _10
     goto bb3
   bb7:
-    _17 = add(copy _5, copy _16)
-    _5 = copy _17
-    storage_dead _14
+    _16 = add(copy _4, copy _15)
+    _4 = copy _16
+    storage_dead _13
     goto bb6
 }
 ```
@@ -155,7 +152,6 @@ Every value lives in a numbered local `_N` with a type and a *kind*.
 | `_3 c`, `_4 total`, `_6 i` | `Var` | `var` declarations and the loop variable. |
 | `_9 label` | `Val` | A `val` declaration. |
 | `_2`, `_5`, `_7`, `_10`..`_13` | `Temp` | Intermediate results the builder invented: an object under construction, the loop bound `3`, comparison results, a borrow, a call result. Source code has no name for them. |
-| `_1` | `Hidden(DynamicArena)` | The arena made for `Counter` (see 3.4). |
 | `_8` | `Hidden(RegionArena)` | The arena token of region `r1`, reassigned on each loop iteration (see 3.6). |
 
 ### 3.3 The region lines
@@ -180,9 +176,7 @@ That is why `r2` exists but never appears as a `region_enter`: the report says i
 
 ```
 region_enter r0
-_1 = arena_create_dynamic parent=root scoped=false
-register_strong_root current <- _1
-_2 = alloc Object { class: "Counter" } in fresh1
+_2 = alloc Object { class: "Counter" } in current
 _2.0 = 0
 _3 = copy _2  // label "c": Counter decl
 ```
@@ -190,14 +184,14 @@ _3 = copy _2  // label "c": Counter decl
 Source: `var c = Counter(0)`. Step by step:
 
 - `region_enter r0` opens the function's arena (the report says the root always pushes).
-- `arena_create_dynamic ... scoped=false` and `register_strong_root`: the `MemoryPlan`
-  classified this `Counter` as **Dynamic with Program lifetime**. The reason is in
-  `src/mir/plan.rs`: calls have no escape summaries, so a record passed to a call is assumed to
-  live for the whole program. A dynamic arena is a separate arena that is kept alive by a
-  strong reference from its owner (`current`), not tied to the region it was made in.
-- `_2 = alloc Object ... in fresh1`: the allocation names its arena explicitly. `fresh1` is
-  "the arena created by local `_1`". This is the key difference from LLVM codegen, which tracks
-  the target arena in hidden emitter state (`alloc_sink`); in MIR it is an operand of the op.
+- `_2 = alloc Object ... in current`: the `MemoryPlan` classified this `Counter` as
+  **Lexical**, so it goes straight into the arena of the region it was made in and no
+  `arena_create_dynamic` / `register_strong_root` is emitted. The planner (`src/mir/plan.rs`)
+  keeps it there because the only call that receives it, `bump`, is a function with a body whose
+  summary says it neither returns, stores nor leases the argument, and `bump` returns plain
+  data. A callee without a body, an indirect call, or a result that can carry objects would
+  make the planner assume the record lives for the whole program, which does emit a dynamic
+  arena (compare `tests/golden/mir/closures.txt`).
 - `_2.0 = 0`: store the constructor argument into field 0.
 - `_3 = copy _2  // label ...`: bind the name `c`. The `// label` part is a `DebugLabel`
   (name, type, "this is a declaration"). It is what later lets the runtime's debug registry
@@ -317,7 +311,7 @@ fn bump (parent=true, sink=false) {
 |---|---|
 | Blocks, `switch`, `goto`, `call -> bbN` | `mir::build` (this step): structured HIR becomes a graph |
 | `region rN ...` lines, which `region_enter`s exist | `sema` `ArenaReport` + `codegen_push` (stamped by `mir::plan::stamp_push`) |
-| `arena_create_dynamic`, `fresh1`, `in fresh1` | `MemoryPlan` (`src/mir/plan.rs`) |
+| `in current` vs `arena_create_dynamic`, `fresh1`, `in fresh1` | `MemoryPlan` (`src/mir/plan.rs`) |
 | `+current`, `parent=`, `sink=` | `CallAbi` rule from `codegen/llvm/call_abi.rs` |
 | `// label "c"` | `DebugLabel`, modelled on the `debug_*` hooks in `codegen/llvm/debug/` |
 | `_N` naming and kinds | builder: params, declared names, and invented temps |
