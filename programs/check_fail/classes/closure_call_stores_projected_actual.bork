@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #420 review: a closure called with a projected actual argument (`move inner.n`).
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    val f = { n -> outer.n = move n }
+    {
+        val inner = Holder(Node(1))
+        f(move inner.n)
+    }
+    println(outer.n.id)
+    return 0
+}

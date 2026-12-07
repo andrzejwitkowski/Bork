@@ -1,0 +1,14 @@
+// exit: 0
+// stdout: 7\n
+// #425 control: the callback and the value live in the same scope, so nothing is freed before what stores it.
+class Node { id: i32 }
+class Holder { n: Node }
+fun apply(f: FnOnce(Node) -> unit, n: Node) { f(move n) }
+fun main(): i32 {
+    val h = Holder(Node(0))
+    val n = Node(7)
+    val f: FnOnce(Node) -> unit = move (h) { m -> h.n = move m
+        println(h.n.id) }
+    apply(move f, move n)
+    return 0
+}

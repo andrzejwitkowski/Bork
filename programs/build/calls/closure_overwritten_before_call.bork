@@ -1,0 +1,15 @@
+// exit: 0
+// stdout: 1\n
+// #420 review: `f = ...` replaces what `f` held (strong update); only the harmless closure can run.
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    val outer = Holder(Node(0))
+    var f: FnOnce(Node) -> unit = move (outer) { n -> outer.n = move n }
+    f = { n -> println(n.id) }
+    move (f) {
+        val inner = Node(1)
+        f(move inner)
+    }
+    return 0
+}

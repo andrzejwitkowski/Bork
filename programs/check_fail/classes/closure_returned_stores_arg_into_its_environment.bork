@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #425: a closure returned from a call is opaque; it owns its environment from the region it lands in.
+class Node { id: i32 }
+class Holder { n: Node }
+fun make(h: Holder): FnOnce(Node) -> unit { return move (h) { n -> h.n = move n } }
+fun main(): i32 {
+    val h = Holder(Node(0))
+    val f = make(move h)
+    {
+        val n = Node(7)
+        f(move n)
+    }
+    return 0
+}

@@ -1,0 +1,15 @@
+// exit: 0
+// stdout: 1\n
+// #420 review control: both arms assign a harmless closure, so no store reaches the call.
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    val outer = Holder(Node(0))
+    var f: FnOnce(Node) -> unit = move (outer) { n -> outer.n = move n }
+    if (true) { f = { n -> println(n.id) } } else { f = { n -> println(n.id + 1) } }
+    move (f) {
+        val inner = Node(1)
+        f(move inner)
+    }
+    return 0
+}

@@ -174,11 +174,11 @@ fn object_lifetimes(hir: &HirProgram, report: &ArenaReport, tcx: &TyCtx, source:
     let Ok(results) = build_function_results_neutral(&mono, &tcx) else { return Vec::new() };
     let stored = |name: &str| format!("`{name}` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function");
     let mut found: Vec<(crate::span::Span, String)> = Vec::new();
-    let stores = escape::stores_of(&results.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>());
+    let stores = escape::stores_of(&results.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>(), &tcx);
     for result in &results {
         match result {
             Ok(body) => {
-                found.extend(escape::check(body, &stores));
+                found.extend(escape::check(body, &stores, &tcx));
                 found.extend(borrows::check(body));
             }
             Err(BuildError::Unsupported(u)) if u.capability == Capability::MoveEscapesArena => {

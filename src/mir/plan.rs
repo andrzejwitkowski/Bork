@@ -1039,7 +1039,7 @@ fn adaptive_targets(tcx: &TyCtx, ty: TyId, out: &mut Vec<Option<String>>) {
 }
 
 /// Whether a value of `ty` can carry a reference or an object, i.e. whether its provenance matters.
-fn carries(tcx: &TyCtx, ty: TyId) -> bool {
+pub(crate) fn carries(tcx: &TyCtx, ty: TyId) -> bool {
     tcx.is_managed_ref(ty)
         || tcx.holds_object(ty)
         || tcx.is_callable(ty)

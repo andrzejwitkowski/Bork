@@ -215,6 +215,8 @@ programs/build/calls/arg_stored_in_other_arg.bork: 414..418 Node Lexical Lexical
 programs/build/calls/arg_stored_in_other_arg.bork: 481..487 Holder Lexical LexicalScope(2)
 programs/build/calls/arg_stored_in_other_arg.bork: 488..492 Node Lexical LexicalScope(2)
 programs/build/calls/arg_stored_in_other_arg.bork: 509..513 Node Lexical LexicalScope(2)
+programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 247..251 Node Lexical LexicalScope(1)
+programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 281..285 Node Lexical LexicalScope(2)
 programs/build/calls/call_lease_on_argument.bork: 388..389 H Lexical LexicalScope(0)
 programs/build/calls/call_lease_on_argument.bork: 478..482 Node Lexical LexicalScope(2)
 programs/build/calls/call_lease_on_argument.bork: 498..502 Node Lexical LexicalScope(2)
@@ -237,6 +239,15 @@ programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 340..34
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 362..368 Holder Dynamic Program
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 369..373 Node Lexical LexicalScope(3)
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 390..394 Node Dynamic Program
+programs/build/calls/closure_branch_join_both_arms_harmless.bork: 199..205 Holder Dynamic Program
+programs/build/calls/closure_branch_join_both_arms_harmless.bork: 206..210 Node Lexical LexicalScope(0)
+programs/build/calls/closure_branch_join_both_arms_harmless.bork: 408..412 Node Dynamic Program
+programs/build/calls/closure_overwritten_before_call.bork: 209..215 Holder Lexical LexicalScope(0)
+programs/build/calls/closure_overwritten_before_call.bork: 216..220 Node Lexical LexicalScope(0)
+programs/build/calls/closure_overwritten_before_call.bork: 364..368 Node Dynamic Program
+programs/build/calls/closure_param_same_scope_control.bork: 273..279 Holder Lexical LexicalScope(1)
+programs/build/calls/closure_param_same_scope_control.bork: 280..284 Node Lexical LexicalScope(1)
+programs/build/calls/closure_param_same_scope_control.bork: 301..305 Node Dynamic Program
 programs/build/calls/fresh_result_two_call_sites.bork: 320..324 Node Lexical LexicalScope(0)
 programs/build/calls/fresh_result_two_call_sites.bork: 491..495 Node Lexical LexicalScope(3)
 programs/build/classes/call_arg.bork: 134..139 Point Lexical LexicalScope(1)

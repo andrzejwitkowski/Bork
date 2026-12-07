@@ -302,6 +302,57 @@ fn churn (parent=true, sink=false) {
     return
 }
 
+== calls/call_copies_scalar_field_from_inner_object.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Node [Temp]
+  let _3: Node [Var] outer
+  let _4: unit [Hidden(DebugScope)]
+  let _5: Node [Temp]
+  let _6: Node [Val] inner
+  let _7: &rw Node [Temp]
+  let _8: unit [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _2.0 = 0  // label "Node.id": i32 decl owner=current
+    _3 = copy _2  // label "outer": Node decl
+    region_enter r1
+    storage_live _4
+    _5 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _5.0 = 1  // label "Node.id": i32 decl owner=current
+    _6 = copy _5  // label "inner": Node decl
+    _7 = borrow_rw _3
+    _8 = call copyId(move _6, copy _7) +current -> bb1
+  bb1:
+    storage_dead _4
+    region_exit r1
+    intrinsic PrintlnInt(copy _3.0)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn copyId (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Node [Arg] src
+  let _2: &rw Node [Arg] dst
+  let _3: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _2.0 = copy _1.0  // label "Node.id": i32 decl owner=object_arena(_2)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
 == calls/call_lease_on_argument.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
@@ -967,6 +1018,262 @@ fn pick (parent=true, sink=false) {
     _9 = copy _6  // label "t": &rw Holder decl
     _9.0 = move _4  // label "Holder.n": Node decl owner=object_arena(_9)
     storage_dead _5
+    region_exit r0
+    return
+}
+
+== calls/closure_branch_join_both_arms_harmless.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Node [Temp]
+  let _4: Holder [Temp]
+  let _5: Holder [Val] outer
+  let _6: closure#0(Node)->unit [Temp]
+  let _7: FnOnce(Node)->unit [Var] f
+  let _8: unit [Hidden(DebugScope)]
+  let _9: closure#1(Node)->unit [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: closure#2(Node)->unit [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DynamicArena)]
+  let _14: Node [Temp]
+  let _15: Node [Val] inner
+  let _16: unit [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfElse in r0
+  region r3 MoveBlock in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+    _3.0 = 0  // label "Node.id": i32 decl owner=fresh2
+    _4 = alloc Object { class: "Holder" } in fresh2  // label "Holder": Holder
+    _4.0 = copy _3  // label "Holder.n": Node decl owner=fresh2
+    _5 = copy _4  // label "outer": Holder decl
+    _6 = closure main$closure0(move _5) in current
+    _7 = copy _6  // label "f": FnOnce(Node)->unit decl
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _8
+    _9 = closure main$closure1() in current
+    _7 = copy _9
+    storage_dead _8
+    goto bb3
+  bb2:
+    storage_live _10
+    _11 = closure main$closure2() in current
+    _7 = copy _11
+    storage_dead _10
+    goto bb3
+  bb3:
+    region_enter r3
+    storage_live _12
+    _13 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _13
+    _14 = alloc Object { class: "Node" } in fresh13  // label "Node": Node
+    _14.0 = 1  // label "Node.id": i32 decl owner=fresh13
+    _15 = copy _14  // label "inner": Node decl
+    _16 = call_closure copy _7(move _15) +current -> bb4
+  bb4:
+    storage_dead _12
+    region_exit r3
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Holder [Arg] outer
+  let _2: Node [Arg] n
+  let _3: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _1.0 = move _2  // label "Holder.n": Node decl owner=object_arena(_1)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn main$closure1 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Node [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    intrinsic PrintlnInt(copy _1.0)
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+fn main$closure2 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Node [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = add(copy _1.0, 1)
+    intrinsic PrintlnInt(copy _3)
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+== calls/closure_overwritten_before_call.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Node [Temp]
+  let _3: Holder [Temp]
+  let _4: Holder [Val] outer
+  let _5: closure#0(Node)->unit [Temp]
+  let _6: FnOnce(Node)->unit [Var] f
+  let _7: closure#1(Node)->unit [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DynamicArena)]
+  let _10: Node [Temp]
+  let _11: Node [Val] inner
+  let _12: unit [Temp]
+  region r0 Block
+  region r1 MoveBlock in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _2.0 = 0  // label "Node.id": i32 decl owner=current
+    _3 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
+    _3.0 = copy _2  // label "Holder.n": Node decl owner=current
+    _4 = copy _3  // label "outer": Holder decl
+    _5 = closure main$closure0(move _4) in current
+    _6 = copy _5  // label "f": FnOnce(Node)->unit decl
+    _7 = closure main$closure1() in current
+    _6 = copy _7
+    region_enter r1
+    storage_live _8
+    _9 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _9
+    _10 = alloc Object { class: "Node" } in fresh9  // label "Node": Node
+    _10.0 = 1  // label "Node.id": i32 decl owner=fresh9
+    _11 = copy _10  // label "inner": Node decl
+    _12 = call_closure copy _6(move _11) +current -> bb1
+  bb1:
+    storage_dead _8
+    region_exit r1
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Holder [Arg] outer
+  let _2: Node [Arg] n
+  let _3: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _1.0 = move _2  // label "Holder.n": Node decl owner=object_arena(_1)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn main$closure1 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Node [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    intrinsic PrintlnInt(copy _1.0)
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+== calls/closure_param_same_scope_control.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Node [Temp]
+  let _3: Holder [Temp]
+  let _4: Holder [Val] h
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: Node [Temp]
+  let _7: Node [Val] n
+  let _8: closure#0(Node)->unit [Temp]
+  let _9: FnOnce(Node)->unit [Val] f
+  let _10: unit [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _2.0 = 0  // label "Node.id": i32 decl owner=current
+    _3 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
+    _3.0 = copy _2  // label "Holder.n": Node decl owner=current
+    _4 = copy _3  // label "h": Holder decl
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _5
+    _6 = alloc Object { class: "Node" } in fresh5  // label "Node": Node
+    _6.0 = 7  // label "Node.id": i32 decl owner=fresh5
+    _7 = copy _6  // label "n": Node decl
+    _8 = closure main$closure0(move _4) in current
+    _9 = copy _8  // label "f": FnOnce(Node)->unit decl
+    _10 = call apply(move _9, move _7) +current -> bb1
+  bb1:
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn apply (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: FnOnce(Node)->unit [Arg] f
+  let _2: Node [Arg] n
+  let _3: unit [Hidden(DebugScope)]
+  let _4: unit [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = call_closure copy _1(move _2) +current -> bb1
+  bb1:
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Holder [Arg] h
+  let _2: Node [Arg] m
+  let _3: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _1.0 = move _2  // label "Holder.n": Node decl owner=object_arena(_1)
+    intrinsic PrintlnInt(copy _1.0.0)
+    storage_dead _3
     region_exit r0
     return
 }

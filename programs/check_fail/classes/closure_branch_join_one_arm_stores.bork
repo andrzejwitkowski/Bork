@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #420 review: at a CFG join the callee may be either closure; one of them stores (may-union).
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    val outer = Holder(Node(0))
+    var f: FnOnce(Node) -> unit = { n -> println(n.id) }
+    if (true) { f = move (outer) { n -> outer.n = move n } }
+    move (f) {
+        val inner = Node(1)
+        f(move inner)
+    }
+    return 0
+}
