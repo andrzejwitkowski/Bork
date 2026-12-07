@@ -1,7 +1,7 @@
 use super::body::*;
 use super::capability::Capability;
 use super::print::print_body;
-use super::verify::verify;
+use super::verify::{verify, VerifyError};
 use crate::hir::Prim;
 use crate::region_walk::RegionSite;
 use crate::span::Span;
@@ -152,6 +152,11 @@ fn rejects_ref_temporary_consumed_twice_or_leaked() {
     has(&messages(&e, &body(&e, vec![ref_create(1)], TermKind::Return)), "unconsumed Ref temporaries");
 }
 
+/// The verifier's complaint when two paths reach a block with different open-region stacks (`walk_paths`).
+fn is_region_mismatch(e: &VerifyError) -> bool {
+    e.message.contains("paths reach this block with different open regions")
+}
+
 #[test]
 fn rejects_branches_that_disagree_about_open_regions() {
     let e = env();
@@ -160,6 +165,8 @@ fn rejects_branches_that_disagree_about_open_regions() {
     b.blocks.push(Block { stmts: vec![], term: term(TermKind::Goto(BlockId(3))) });
     b.blocks.push(Block { stmts: vec![], term: term(TermKind::Unreachable) });
     has(&messages(&e, &b), "different open regions");
+    // The filter the corpus test relies on recognises exactly this report, so a mismatch there cannot go unseen.
+    assert!(verify(&b, &e.tcx).iter().any(is_region_mismatch));
 }
 
 #[test]
@@ -1269,13 +1276,13 @@ fn lifetimes_mode_bodies_keep_the_region_stack_invariant_at_every_join() {
             bodies += 1;
             let errors = verify(body, &result.tcx);
             // `walk_paths` only runs on a body that passed the structural checks: those that did not are not evidence.
-            skipped += errors.iter().filter(|e| !e.message.contains("paths reach block")).count().min(1);
-            for e in errors.into_iter().filter(|e| e.message.contains("paths reach block")) {
+            skipped += errors.iter().filter(|e| !is_region_mismatch(e)).count().min(1);
+            for e in errors.into_iter().filter(|e| is_region_mismatch(e)) {
                 bad.push(format!("{}: {}: {}", file.display(), body.name, e.message));
             }
         }
     }
     assert!(bodies > 1000, "the corpus walk must reach real bodies, got {bodies}");
-    assert!(skipped * 20 < bodies, "walk_paths was skipped for {skipped} of {bodies} bodies: the check is not evidence");
     assert!(bad.is_empty(), "region stacks differ at a join:\n{}", bad.join("\n"));
+    assert!(skipped * 20 < bodies, "walk_paths was skipped for {skipped} of {bodies} bodies: the check is not evidence");
 }

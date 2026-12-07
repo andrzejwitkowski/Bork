@@ -34,7 +34,7 @@ fn retains(body: &Body, tcx: &TyCtx, k: &StmtKind, src: &Place) -> bool {
     if !matches!(k, StmtKind::CopyInto { .. }) {
         return carries(tcx, ty);
     }
-    match tcx.array_elem(ty).or_else(|| tcx.vec_elem(ty)) { Some(e) => carries(tcx, e), None => !(tcx.is_text(ty) || tcx.is_string(ty)) && carries(tcx, ty) }
+    copy_holds_handles(tcx, ty)
 }
 
 pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
