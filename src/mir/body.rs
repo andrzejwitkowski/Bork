@@ -200,12 +200,14 @@ pub enum IntrinsicOp {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefOp {
-    Create { dst: Place, source: ArenaTarget, target: ArenaTarget, object: Operand },
+    /// `adaptive`: the destination slot is an adaptive `Ref<T>`, so the runtime may classify the handle `Back` (RFC 0008 §6.2).
+    /// The flag says which classifier runs; it does not say the result is backward.
+    Create { dst: Place, source: ArenaTarget, target: ArenaTarget, object: Operand, adaptive: bool },
     Clone { dst: Place, src: Operand },
     MoveOut { dst: Place, src: Place },
     /// `fresh`: the slot is uninitialized arena memory, so it is zeroed before the store.
-    Store { slot: Place, owner: ArenaTarget, value: Operand, fresh: bool },
-    Rehome { dst: Place, owner: ArenaTarget, value: Operand },
+    Store { slot: Place, owner: ArenaTarget, value: Operand, fresh: bool, adaptive: bool },
+    Rehome { dst: Place, owner: ArenaTarget, value: Operand, adaptive: bool },
     Drop(Operand),
     Eq { dst: Place, lhs: Operand, rhs: Operand },
     /// Consumes `value` (3.2.2 item 2).
@@ -431,7 +433,7 @@ impl StmtKind {
                 f(Use::Def(dst));
             }
             StmtKind::Ref(op) => match op {
-                RefOp::Create { dst, source, target, object } => {
+                RefOp::Create { dst, source, target, object, .. } => {
                     f(Use::Arena(source));
                     f(Use::Arena(target));
                     f(Use::Op(object));
@@ -450,7 +452,7 @@ impl StmtKind {
                     f(Use::Op(value));
                     f(Use::Def(slot));
                 }
-                RefOp::Rehome { dst, owner, value } => {
+                RefOp::Rehome { dst, owner, value, .. } => {
                     f(Use::Arena(owner));
                     f(Use::Op(value));
                     f(Use::Def(dst));

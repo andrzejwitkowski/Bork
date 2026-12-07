@@ -129,7 +129,7 @@ impl<'a> FnBuilder<'a> {
     /// registry. The runtime store does not register the slot for release: `array_lit` does that for its fresh slots.
     fn ref_element_store(&mut self, slot: Place, value: Operand, el: &HirExpr, arena: &ArenaTarget, fresh: bool, index: Operand) {
         let label = DebugLabel { name: "[]".into(), ty: el.ty, span: span_of(el), source: None, declaration: false, argument: None, owner: Some(arena.clone()), index: Some(index) };
-        self.stmt_with(StmtKind::Ref(RefOp::Store { slot, owner: arena.clone(), value, fresh }), span_of(el), Some(el.id), Some(label));
+        self.stmt_with(StmtKind::Ref(RefOp::Store { slot, owner: arena.clone(), value, fresh, adaptive: self.tcx.is_adap_ref(el.ty) }), span_of(el), Some(el.id), Some(label));
     }
 
     pub(super) fn array_lit(&mut self, e: &HirExpr, elements: &[HirExpr]) -> Res<Operand> {
@@ -185,7 +185,7 @@ impl<'a> FnBuilder<'a> {
         let t = self.tcx;
         if t.is_managed_ref(ty) {
             let dst = self.temp(ty);
-            self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op }), span, None);
+            self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op, adaptive: t.is_adap_ref(ty) }), span, None);
             return Ok(Operand::Move(Place::local(dst)));
         }
         if !(t.is_nullable(ty) || t.is_string(ty) || t.is_array(ty) || t.is_vec(ty)) {

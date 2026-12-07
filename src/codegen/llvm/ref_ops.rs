@@ -26,9 +26,9 @@ impl<'ctx> Codegen<'ctx> {
         Ok(slot)
     }
 
-    pub(super) fn ref_create(&self, f: FunctionValue<'ctx>, source: PointerValue<'ctx>, target: PointerValue<'ctx>, object: PointerValue<'ctx>) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+    pub(super) fn ref_create(&self, f: FunctionValue<'ctx>, source: PointerValue<'ctx>, target: PointerValue<'ctx>, object: PointerValue<'ctx>, adaptive: bool) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
         let output = self.entry_alloca_in(f, self.ref_handle_type(), "ref.tmp")?;
-        self.builder.build_call(self.ref_create_out_fn(), &[output.into(), source.into(), target.into(), object.into()], "")?;
+        self.builder.build_call(self.ref_create_out_fn(adaptive), &[output.into(), source.into(), target.into(), object.into()], "")?;
         Ok(self.builder.build_load(self.ref_handle_type(), output, "ref")?)
     }
 
@@ -45,9 +45,9 @@ impl<'ctx> Codegen<'ctx> {
         Ok(self.builder.build_load(self.ref_handle_type(), output, "ref.copy")?)
     }
 
-    pub(super) fn ref_store(&self, f: FunctionValue<'ctx>, slot: PointerValue<'ctx>, owner: PointerValue<'ctx>, reference: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
+    pub(super) fn ref_store(&self, f: FunctionValue<'ctx>, slot: PointerValue<'ctx>, owner: PointerValue<'ctx>, reference: BasicValueEnum<'ctx>, adaptive: bool) -> Result<(), Diagnostic> {
         let incoming = self.handle_in(f, reference, "ref.store.in")?;
-        self.builder.build_call(self.ref_store_take_fn(), &[slot.into(), owner.into(), incoming.into()], "")?;
+        self.builder.build_call(self.ref_store_take_fn(adaptive), &[slot.into(), owner.into(), incoming.into()], "")?;
         Ok(())
     }
 
@@ -62,10 +62,10 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    pub(super) fn ref_rehome(&self, f: FunctionValue<'ctx>, owner: PointerValue<'ctx>, reference: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+    pub(super) fn ref_rehome(&self, f: FunctionValue<'ctx>, owner: PointerValue<'ctx>, reference: BasicValueEnum<'ctx>, adaptive: bool) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
         let input = self.handle_in(f, reference, "ref.rehome.in")?;
         let output = self.entry_alloca_in(f, self.ref_handle_type(), "ref.rehome.out")?;
-        self.builder.build_call(self.ref_rehome_out_fn(), &[output.into(), owner.into(), input.into()], "")?;
+        self.builder.build_call(self.ref_rehome_out_fn(adaptive), &[output.into(), owner.into(), input.into()], "")?;
         let rehomed = self.builder.build_load(self.ref_handle_type(), output, "ref.rehome")?;
         self.ref_drop(f, reference)?;
         Ok(rehomed)

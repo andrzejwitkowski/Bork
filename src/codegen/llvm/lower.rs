@@ -394,7 +394,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                         _ => general(o).and(managed(o.place()?)),
                     };
                     match op {
-                        RefOp::Create { dst, source, target, object } => {
+                        RefOp::Create { dst, source, target, object, .. } => {
                             managed(dst)?;
                             arena_ok(source).then_some(())?;
                             arena_ok(target).then_some(())?;
@@ -415,7 +415,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                             arena_ok(owner).then_some(())?;
                             refv(value)?;
                         }
-                        RefOp::Rehome { dst, owner, value } => {
+                        RefOp::Rehome { dst, owner, value, .. } => {
                             managed(dst)?;
                             arena_ok(owner).then_some(())?;
                             refv(value)?;
@@ -1273,7 +1273,8 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                         // Slots 0 and 1 are the code and glue pointers; `owned_refs` indexes the captures.
                         if i >= CLOSURE_ENV_HEAD && owned_refs.get(i - CLOSURE_ENV_HEAD).copied().unwrap_or(false) {
                             cx.builder.build_store(field, cx.ref_handle_type().const_zero())?;
-                            cx.ref_store(self.llvm_fn, field, arena, *v)?;
+                            let adaptive = self.op_ty(&captures[i - CLOSURE_ENV_HEAD]).is_some_and(|t| cx.tcx.is_adap_ref(t));
+                            cx.ref_store(self.llvm_fn, field, arena, *v, adaptive)?;
                             cx.ref_register_drop(arena, field)?;
                         } else {
                             cx.builder.build_store(field, *v)?;
@@ -1516,7 +1517,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
     fn ref_op(&self, op: &RefOp, region: RegionId) -> Result<(), Diagnostic> {
         let (cx, f) = (self.cx, self.llvm_fn);
         match op {
-            RefOp::Create { dst, source, target, object } => {
+            RefOp::Create { dst, source, target, object, adaptive } => {
                 let (source, target) = (self.arena_target_ptr(source, region)?, self.arena_target_ptr(target, region)?);
                 let handle = self.ref_operand(object)?;
                 let ptr = cx.builder.build_extract_value(handle.into_struct_value(), 1, "object.ptr")?.into_pointer_value();
@@ -1524,7 +1525,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                     let owner = cx.builder.build_extract_value(handle.into_struct_value(), 0, "object.arena")?.into_pointer_value();
                     cx.debug_check_handle(owner, ptr)?;
                 }
-                let r = cx.ref_create(f, source, target, ptr)?;
+                let r = cx.ref_create(f, source, target, ptr, *adaptive)?;
                 self.store(dst, r)?;
             }
             RefOp::Clone { dst, src } => {
@@ -1536,18 +1537,18 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let r = cx.ref_move_out(f, slot)?;
                 self.store(dst, r)?;
             }
-            RefOp::Store { slot, owner, value, fresh } => {
+            RefOp::Store { slot, owner, value, fresh, adaptive } => {
                 let owner = self.arena_target_ptr(owner, region)?;
                 let value = self.ref_operand(value)?;
                 let (ptr, _) = self.place_ptr(slot)?;
                 if *fresh {
                     cx.builder.build_store(ptr, cx.ref_handle_type().const_zero())?;
                 }
-                cx.ref_store(f, ptr, owner, value)?;
+                cx.ref_store(f, ptr, owner, value, *adaptive)?;
             }
-            RefOp::Rehome { dst, owner, value } => {
+            RefOp::Rehome { dst, owner, value, adaptive } => {
                 let owner = self.arena_target_ptr(owner, region)?;
-                let r = cx.ref_rehome(f, owner, self.ref_operand(value)?)?;
+                let r = cx.ref_rehome(f, owner, self.ref_operand(value)?, *adaptive)?;
                 self.store(dst, r)?;
             }
             RefOp::Drop(v) => cx.ref_drop(f, self.ref_operand(v)?)?,

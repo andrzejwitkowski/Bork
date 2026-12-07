@@ -298,7 +298,7 @@ impl Verifier<'_> {
     }
 
     fn is_ref_ty(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| self.tcx.is_arena_ref(d.ty))
+        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
     }
 
     /// A bare local of a managed-Ref type whose kind is one of `kinds`.
@@ -306,10 +306,16 @@ impl Verifier<'_> {
         p.is_bare() && self.is_ref_ty(p.local) && self.body.local(p.local).is_some_and(|d| kinds.contains(&d.kind))
     }
 
+    /// Whether `p` names a slot of adaptive `Ref<T>` type (`None`: not a managed reference, or the type is unknown).
+    fn slot_adaptive(&self, p: &Place) -> Option<bool> {
+        let ty = crate::mir::lease::place_ty(self.body, self.tcx, p)?;
+        self.tcx.is_managed_ref(ty).then(|| self.tcx.is_adap_ref(ty))
+    }
+
     fn is_ref_temp(&self, l: Local) -> bool {
         self.body
             .local(l)
-            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_arena_ref(d.ty))
+            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_managed_ref(d.ty))
     }
 
     /// Depth-first over the CFG; every block must be reached with one agreed state.
@@ -437,6 +443,18 @@ impl Verifier<'_> {
             StmtKind::Ref(RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. } | RefOp::Create { dst, .. }) if !self.is_ref_local(dst, &[LocalKind::Temp]) => {
                 problem = Some(format!("a transferred lease is written into `{dst:?}`, not a bare Ref temporary"));
             }
+            // `adaptive` selects the classifier, so it must follow the slot's type; it never implies a Backward result.
+            StmtKind::Ref(RefOp::Create { dst: slot, adaptive, .. } | RefOp::Rehome { dst: slot, adaptive, .. } | RefOp::Store { slot, adaptive, .. })
+                if self.slot_adaptive(slot).is_some_and(|want| want != *adaptive) =>
+            {
+                problem = Some(format!("`adaptive` = {adaptive} but `{slot:?}` has the other reference type"));
+            }
+            // A clone or move keeps the handle's `RefKind`; it cannot turn an `ArenaRef` into a `Ref` or back.
+            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) } | RefOp::MoveOut { dst, src: p })
+                if self.slot_adaptive(dst).zip(self.slot_adaptive(p)).is_some_and(|(a, b)| a != b) =>
+            {
+                problem = Some(format!("`{dst:?}` and `{p:?}` have different reference types; only a Rehome converts"));
+            }
             // A raw handle copy into a field or slot: only `Store` may write a lease there.
             StmtKind::Assign(dst, Rvalue::Use(src)) if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_ref_ty(p.local)) => {
                 problem = Some(format!("a Ref handle is copied into `{dst:?}` without `Store`"));
@@ -444,7 +462,7 @@ impl Verifier<'_> {
             StmtKind::Intrinsic { dst, op, args, arena } => {
                 let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
                 let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));
-                let ref_elem = elem.is_some_and(|e| self.tcx.is_arena_ref(e));
+                let ref_elem = elem.is_some_and(|e| self.tcx.is_managed_ref(e));
                 problem = match op {
                     IntrinsicOp::SlotStore | IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake if elem.is_none() => {
                         Some(format!("{op:?}: buffer operand is not a bare `Buf`/`SegBuf` local, slot type unknown"))

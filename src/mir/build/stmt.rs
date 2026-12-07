@@ -86,7 +86,7 @@ impl<'a> FnBuilder<'a> {
                     let local = self.lookup(name, span)?;
                     let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
                     if self.tcx.is_managed_ref(self.locals[local.0 as usize].ty) {
-                        let store = RefOp::Store { slot: Place::local(local), owner: ArenaTarget::Home(local), value: v, fresh: false };
+                        let store = RefOp::Store { slot: Place::local(local), owner: ArenaTarget::Home(local), value: v, fresh: false, adaptive: self.tcx.is_adap_ref(self.locals[local.0 as usize].ty) };
                         self.stmt(StmtKind::Ref(store), span, Some(value.id));
                         return Ok(());
                     }

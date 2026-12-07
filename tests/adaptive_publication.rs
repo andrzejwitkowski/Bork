@@ -988,3 +988,35 @@ fn domain_at(src: &str, needle: &str) -> LifetimeDomain {
     assert_eq!(hits.len(), 1, "allocation of `{needle}`: {:?}", mono.memory_plan.allocations.iter().map(|a| (a.allocation_site, a.lifetime_domain)).collect::<Vec<_>>());
     hits[0].lifetime_domain
 }
+
+// --- #388: the `adaptive` flag follows the type of the slot each op writes ---
+
+fn planner_mir(src: &str) -> String {
+    let (mono, tcx) = mono_of(src);
+    let bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    bodies.iter().map(|b| bork::mir::print::print_body(b, &tcx)).collect::<Vec<_>>().join("\n")
+}
+
+/// `Ref<Node>` and `ArenaRef<Node>` twins: the same shapes, one adaptive.
+fn flag_program(kind: &str) -> String {
+    format!(
+        "class Node {{ id: i32\n parent: {kind}<Node> }}\n\
+         fun main() {{\n\
+             val a = Node(1, None)\n\
+             var r: {kind}<Node> = move a\n\
+             val b = Node(2, None)\n\
+             r = move b\n\
+             val c = Node(3, move r)\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn builder_sets_adaptive_on_create_store_and_rehome_by_slot_type() {
+    let (adaptive, plain) = (planner_mir(&flag_program("Ref")), planner_mir(&flag_program("ArenaRef")));
+    for site in ["ref_create_adaptive", "ref_store_fresh_adaptive", "ref_store_adaptive"] {
+        assert!(adaptive.contains(site), "missing `{site}` in:\n{adaptive}");
+    }
+    assert!(!plain.contains("_adaptive"), "ArenaRef twin must carry no adaptive op:\n{plain}");
+    assert!(plain.contains("ref_store_fresh"), "{plain}");
+}

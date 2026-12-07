@@ -304,7 +304,7 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
             continue;
         }
         let local = Local(i as u32);
-        if tcx.is_arena_ref(l.ty) {
+        if tcx.is_managed_ref(l.ty) {
             entry.refs.insert(local, BTreeSet::from([Own::Foreign]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
@@ -342,7 +342,7 @@ pub(crate) fn place_ty(body: &Body, tcx: &TyCtx, p: &Place) -> Option<TyId> {
     let mut variant: Option<u32> = None;
     for pr in &p.proj {
         match pr {
-            Proj::Deref if !tcx.is_arena_ref(ty) => {}
+            Proj::Deref if !tcx.is_managed_ref(ty) => {}
             Proj::Field(i) if variant.is_some() => {
                 let name = crate::mono::enum_instance_name(tcx, tcx.deref_ty(ty))?;
                 ty = *body.classes.get(&format!("{name}@{}", variant.take()?))?.get(*i as usize)?;
@@ -463,7 +463,7 @@ impl Ctx<'_> {
     }
 
     fn is_ref_local(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| self.tcx.is_arena_ref(d.ty))
+        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
     }
 
     fn place_ty(&self, p: &Place) -> Option<TyId> {
@@ -541,7 +541,7 @@ impl Ctx<'_> {
     }
 
     fn is_ref_temp(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_arena_ref(d.ty))
+        self.body.local(l).is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_managed_ref(d.ty))
     }
 
     // --- facts ---
@@ -575,7 +575,7 @@ impl Ctx<'_> {
         }
         // No fact is unknown, not "no obligations".
         let mut c = st.carrier.get(&p.local).cloned().unwrap_or_else(unknown);
-        if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_arena_ref(d.ty)) {
+        if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) {
             c.insert(self.eff(d.region));
         }
         c
@@ -607,7 +607,8 @@ impl Ctx<'_> {
 
     /// Conf (RFC 5.4) for a lease `owner -> targets`. `classified`: the lease comes from an ordinary `Ref` operation,
     /// which is `Weak` (not counted) when the owner is the newer arena (5.2) and `Arena` when it is the target itself.
-    /// `RegisterStrongRoot` is counted whatever the order, so it gets neither exemption.
+    /// `RegisterStrongRoot` is counted whatever the order, so it gets neither exemption; neither does an `adaptive` op, whose
+    /// newer owner is a counted `Back` (RFC 0008 §5.2).
     #[allow(clippy::too_many_arguments)]
     fn conf(&self, st: &S, owner: Option<Own>, targets: &Tg, what: &str, classified: bool, rep: &mut Report, si: Option<usize>) {
         for t in self.expand(targets) {
@@ -778,12 +779,12 @@ impl Ctx<'_> {
         let Some(p) = op.place() else { return };
         // A projected callable (`holder.callback`, or a place whose type is unknown) leaves with every capture its holder
         // carries. Other projected places are not tracked here.
-        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t) || self.tcx.is_arena_ref(t)) {
+        if !p.is_bare() && !self.place_ty(p).is_none_or(|t| self.tcx.is_callable(t) || self.tcx.is_managed_ref(t)) {
             return;
         }
         // A `Ref` by its targets; a closure value by the scoped targets it captured.
         // A projected `Ref` (`obj.ref_field`) has unknown targets, as `place_targets` says.
-        let projected_ref = !p.is_bare() && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t));
+        let projected_ref = !p.is_bare() && self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t));
         let tg = if projected_ref || (p.is_bare() && self.is_ref_local(p.local)) { self.place_targets(st, p) } else { st.caps.get(&p.local).cloned().unwrap_or_default() };
         if let Some(t) = self.expand(&tg).first() {
             rep(si, format!("Conf: a Ref that may point into scoped arena {t:?} is {how}"));
@@ -960,7 +961,7 @@ impl Ctx<'_> {
         let mut registered: Option<(Local, RegionId)> = None;
         let mut obs_edit: Option<(Local, ObsSt, Vec<ObsSt>)> = None;
         let mut registered_obs: Option<(Local, Own)> = None;
-        let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_arena_ref(t));
+        let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
                 fresh_obj = Some(dst.local);
@@ -1211,9 +1212,9 @@ impl Ctx<'_> {
     fn ref_op(&self, st: &S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, pend: &mut Vec<(Local, Own)>, wrote: &mut Vec<(Local, u32)>) {
         let owners = |a: &ArenaTarget| self.resolve(a, region, st).map_or_else(unknown, |o| BTreeSet::from([o]));
         match op {
-            RefOp::Create { dst, source, target, .. } => {
+            RefOp::Create { dst, source, target, adaptive, .. } => {
                 let (o, t) = (self.resolve(source, region, st), self.target_of_arena(target, region, st));
-                self.conf(st, o, &t, "Create", true, rep, Some(si));
+                self.conf(st, o, &t, "Create", !*adaptive, rep, Some(si));
                 if dst.is_bare() {
                     gens.push(Gen { local: dst.local, tg: Some(t), carrier: Some(owners(source)), ..Gen::default() });
                 }
@@ -1253,16 +1254,16 @@ impl Ctx<'_> {
                     gens.push(Gen { local: dst.local, tg: Some(self.place_targets(st, src)), carrier: Some(self.carriers_of(st, src)), ..Gen::default() });
                 }
             }
-            RefOp::Rehome { dst, owner, value } => {
+            RefOp::Rehome { dst, owner, value, adaptive } => {
                 let (o, t) = (self.resolve(owner, region, st), self.op_targets(st, value));
-                self.conf(st, o, &t, "Rehome", true, rep, Some(si));
+                self.conf(st, o, &t, "Rehome", !*adaptive, rep, Some(si));
                 if dst.is_bare() {
                     gens.push(Gen { local: dst.local, tg: Some(t), carrier: Some(owners(owner)), ..Gen::default() });
                 }
             }
-            RefOp::Store { slot, owner, value, fresh } => {
+            RefOp::Store { slot, owner, value, fresh, adaptive } => {
                 let t = self.op_targets(st, value);
-                self.conf(st, self.resolve(owner, region, st), &t, "Store", true, rep, Some(si));
+                self.conf(st, self.resolve(owner, region, st), &t, "Store", !*adaptive, rep, Some(si));
                 // `fresh` zeroes the slot before the store, so it must be proven empty: a field of an object allocated in
                 // this body that nothing has written (nor any alias of the object, which is dropped from `fresh` on a copy).
                 if *fresh {
@@ -1311,7 +1312,7 @@ impl Ctx<'_> {
                     rep(Some(si), "T1: SlotStore: the buffer is not proven to be owned by the destination arena".into());
                 }
                 if let Some(v) = args.get(2) {
-                    if v.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
+                    if v.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
                         self.conf(st, dest, &self.op_targets(st, v), "SlotStore", true, rep, Some(si));
                     }
                 }

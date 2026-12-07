@@ -181,7 +181,7 @@ impl<'a> FnBuilder<'a> {
         if self.tcx.is_managed_ref(ty) {
             // Object fields (registered) and enum payloads are fresh memory; assignments overwrite a live handle.
             let fresh = register || slot.proj.iter().any(|p| matches!(p, Proj::Variant(_)));
-            self.stmt_with(StmtKind::Ref(RefOp::Store { slot: slot.clone(), owner: arena.clone(), value: op, fresh }), span, None, label);
+            self.stmt_with(StmtKind::Ref(RefOp::Store { slot: slot.clone(), owner: arena.clone(), value: op, fresh, adaptive: self.tcx.is_adap_ref(ty) }), span, None, label);
             if register {
                 self.stmt(StmtKind::RegisterDrop { arena: arena.clone(), place: slot, glue: DropGlue::RefSlot }, span, None);
             }

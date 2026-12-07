@@ -101,7 +101,7 @@ class Decoder:
                 available=extent[0]+extent[1]-obj
             else:
                 status='invalid object'
-        return Ref(control,obj,('None','Arena','Borrow','Strong','Weak')[kind],status,available)
+        return Ref(control,obj,('None','Arena','Borrow','Strong','Weak','Back')[kind],status,available)
 
     def snapshot(self,address):
         version,sequence,ap,ac,sp,sc=self.words(address,6)
@@ -155,7 +155,7 @@ def to_dot(snapshot):
         lines.append(f'  s{i} [shape=note,label={quote(label+" "+slot.type_name+chr(10)+slot.ref.summary())}];')
         lines.append(f'  a{slot.owner} -> s{i} [style=dotted,label="slot"];')
         ref=slot.ref
-        style={"Weak":"dashed","Strong":"bold"}.get(ref.kind,"solid")
+        style={"Weak":"dashed","Strong":"bold","Back":"bold"}.get(ref.kind,"solid")
         if ref.status == 'alive' and ref.object:
             objects.add((ref.control,ref.object))
             lines.append(f'  s{i} -> o{ref.control}_{ref.object} [style={style},label={quote(ref.kind)}];')

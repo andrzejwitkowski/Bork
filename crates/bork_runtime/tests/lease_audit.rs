@@ -8,6 +8,10 @@ extern "C" {
     fn bork_arena_create_dynamic(parent: *mut c_void, scoped: u8) -> *mut c_void;
     fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, target: *mut c_void);
     fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void);
+    fn bork_arena_push() -> *mut c_void;
+    fn bork_arena_pop(arena: *mut c_void);
+    fn bork_ref_create_adaptive_out(output: *mut [usize; 3], source: *mut c_void, target: *mut c_void, object: *mut c_void);
+    fn bork_ref_drop(reference: *mut [usize; 3]);
 }
 
 fn child(case: &str) -> std::process::Output {
@@ -38,8 +42,37 @@ fn audit_child() {
             }
             // I1: a StrongRoot lease from a newer dynamic owner to an older arena aborts the process.
             "i1" => bork_arena_register_strong_root(newer, older),
+            // #388: an adaptive handle from a newer dynamic owner is a counted `Back`, an adaptive backward edge.
+            "back_dynamic" | "back_lexical" => {
+                let mut object = 0u8;
+                let mut handle = [0usize; 3];
+                let owner = if case == "back_dynamic" { newer } else { bork_arena_push() };
+                bork_ref_create_adaptive_out(&mut handle, owner, older, (&mut object as *mut u8).cast());
+                bork_ref_drop(&mut handle);
+                if case == "back_lexical" {
+                    bork_arena_pop(owner);
+                }
+                for a in [newer, older, free] {
+                    bork_arena_release_strong(a);
+                }
+            }
             _ => unreachable!(),
         }
+    }
+}
+
+/// #388: `Back` from a dynamic owner feeds `adaptive_backward`; from a lexical owner it is an external lease, never a graph edge.
+#[test]
+fn back_handles_are_classified_by_the_owner() {
+    for (case, line) in [
+        ("back_dynamic", "ordered_leases=0 adaptive_backward_leases=1 hidden_backward_leases=0 external_leases=0"),
+        ("back_lexical", "ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=1"),
+    ] {
+        let out = child(case);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{case} failed:\n{stderr}");
+        assert!(stderr.contains(line), "{case}:\n{stderr}");
+        assert!(stderr.contains("ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0"), "{case}:\n{stderr}");
     }
 }
 

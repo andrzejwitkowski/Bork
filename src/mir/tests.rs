@@ -62,8 +62,7 @@ fn ref_create(dst: u32) -> StmtKind {
         dst: p(dst),
         source: ArenaTarget::Current,
         target: ArenaTarget::Root,
-        object: Operand::Const(Const::Int(0)),
-    })
+        object: Operand::Const(Const::Int(0)), adaptive: false })
 }
 
 fn messages(e: &Env, b: &Body) -> Vec<String> {
@@ -471,7 +470,7 @@ fn live_temp(end: StmtKind, consume: bool) -> Body {
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
     ];
     if consume {
         v.push((R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))));
@@ -502,7 +501,7 @@ fn a_temporary_consumed_before_the_region_ends_is_fine_and_a_branch_that_keeps_i
                 (R0, StmtKind::RegionEnter(R0)),
                 (R0, StmtKind::RegionEnter(R1)),
                 (R1, create_scoped(ArenaTarget::Current)),
-                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
             ],
             vec![(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))],
             vec![],
@@ -546,7 +545,7 @@ fn observed(then: Vec<(RegionId, StmtKind)>, flag_redefined: bool) -> Body {
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) }),
         (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
     ];
@@ -593,7 +592,7 @@ fn a_path_that_never_took_the_observation_is_not_a_path_that_holds_its_pin() {
             vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))],
             vec![
                 (R1, create_scoped(ArenaTarget::Current)),
-                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
                 (R1, StmtKind::Observe { obs: Local(5), object: Local(6), absent: Local(7), value: Operand::Copy(p(1)) }),
                 (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
             ],
@@ -614,7 +613,7 @@ fn a_path_that_never_took_the_observation_is_not_a_path_that_holds_its_pin() {
 fn a_registered_ref_slot_is_written_only_by_store() {
     let reg = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot });
     let with = |write: StmtKind| one(vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), reg.clone(), (R1, write), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
-    let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Const(Const::None), fresh: false });
+    let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Const(Const::None), fresh: false, adaptive: false });
     assert_clean(&with(store));
     has(&lmsgs(&with(StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))), "only `Store` may write it");
 }
@@ -626,7 +625,7 @@ fn a_closure_environment_owns_a_counted_lease_only_when_its_arena_is_older_than_
         let target = vec![
             (R0, StmtKind::RegionEnter(R1)),
             (R1, create_scoped(ArenaTarget::Current)),
-            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
         ];
         let closure = (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
         let mut v = vec![(R0, StmtKind::RegionEnter(R0))];
@@ -653,7 +652,7 @@ fn a_ref_into_a_scoped_arena_does_not_leave_the_body_by_call_or_return() {
             (R0, StmtKind::RegionEnter(R0)),
             (R0, StmtKind::RegionEnter(R1)),
             (R1, create_scoped(ArenaTarget::Current)),
-            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+            (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
         ]
     };
     let call = lbody(
@@ -696,7 +695,7 @@ fn an_observation_of_a_ref_read_from_a_field_may_target_any_scoped_arena() {
 
 /// `Create` into `dst` (`_1`) with the given target arena local.
 fn create_into(dst: u32, target: u32) -> (RegionId, StmtKind) {
-    (R1, StmtKind::Ref(RefOp::Create { dst: p(dst), source: ArenaTarget::Current, target: ArenaTarget::Fresh(target), object: Operand::Const(Const::Int(0)) }))
+    (R1, StmtKind::Ref(RefOp::Create { dst: p(dst), source: ArenaTarget::Current, target: ArenaTarget::Fresh(target), object: Operand::Const(Const::Int(0)), adaptive: false }))
 }
 
 fn call_with(arg: u32) -> TermKind {
@@ -761,7 +760,7 @@ fn a_ref_of_unknown_provenance_is_treated_as_possibly_scoped() {
 #[test]
 fn a_store_keeps_the_scoped_target_of_the_stored_ref() {
     // `_4` receives a Ref into the scoped arena by `Store`; a clone of `_4` that is passed on must still be rejected.
-    let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(1)), fresh: false });
+    let store = StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(1)), fresh: false, adaptive: false });
     let b = lbody(
         &env(),
         vec![
@@ -827,7 +826,7 @@ fn a_clone_into_a_variable_needs_carried_arenas_that_outlive_it() {
     let b = one(vec![
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R2)),
-        (R2, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)) })),
+        (R2, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R2, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
         (R2, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
         (R2, StmtKind::RegionExit(R2)),
@@ -844,7 +843,7 @@ fn clone_into_var(src: Place, register: bool) -> Body {
     let mut v = vec![
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(src) })),
     ];
     if register {
@@ -935,7 +934,7 @@ fn an_uncounted_same_arena_reference_is_not_an_l0_violation() {
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(2), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(2), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
         (R1, exit_r1()),
         (R0, StmtKind::RegionExit(R0)),
@@ -951,7 +950,7 @@ fn clone_registered(reg: Vec<(RegionId, StmtKind)>) -> Body {
     let mut v = vec![
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
     ];
     v.extend(reg);
@@ -978,7 +977,7 @@ fn a_clone_is_released_by_exactly_the_arena_that_owns_it() {
 #[test]
 fn a_return_with_a_clone_still_pending_is_rejected() {
     let mut b = one(vec![
-        (R0, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)) })),
+        (R0, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R0, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
         (R0, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
     ]);
@@ -992,7 +991,7 @@ fn a_ref_whose_owner_cannot_be_resolved_is_unknown_not_empty() {
     let b = one(vec![
         (R0, StmtKind::RegionEnter(R0)),
         (R0, StmtKind::RegionEnter(R1)),
-        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Home(Local(4)), target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)) })),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Home(Local(4)), target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
         (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
         reg(ArenaTarget::Current),
         (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
@@ -1095,7 +1094,7 @@ fn observed_twice(register_first: bool) -> Body {
                 (R0, StmtKind::RegionEnter(R0)),
                 (R0, StmtKind::RegionEnter(R1)),
                 (R1, create_scoped(ArenaTarget::Current)),
-                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) })),
+                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
                 observe.clone(),
             ],
             present,
@@ -1213,7 +1212,7 @@ fn an_age_proof_does_not_survive_the_arena_instance_it_was_made_for() {
     // against `Scope(r1)` (F is outside it). `multi` marks the re-created arena, which withdraws the age proof.
     let target = |_| (R1, create_scoped(ArenaTarget::Current));
     let free = (R0, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
-    let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(8), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)) }));
+    let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(8), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }));
     let drop = (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))));
     let steps = |again: bool| {
         let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), target(0), free.clone()];
@@ -1285,4 +1284,45 @@ fn lifetimes_mode_bodies_keep_the_region_stack_invariant_at_every_join() {
     assert!(bodies > 1000, "the corpus walk must reach real bodies, got {bodies}");
     assert!(bad.is_empty(), "region stacks differ at a join:\n{}", bad.join("\n"));
     assert!(skipped * 20 < bodies, "walk_paths was skipped for {skipped} of {bodies} bodies: the check is not evidence");
+}
+
+/// A body whose temp `_1` has the adaptive `Ref<i32>` type.
+fn adaptive_body(e: &mut Env, stmts: Vec<StmtKind>) -> Body {
+    let adaptive = e.tcx.adap_ref(e.int);
+    let mut b = body(e, stmts, TermKind::Return);
+    b.locals[1] = local(adaptive, LocalKind::Temp);
+    b
+}
+
+fn create(adaptive: bool) -> StmtKind {
+    StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive })
+}
+
+#[test]
+fn adaptive_flag_must_match_the_slot_type() {
+    let mut e = env();
+    let drop1 = StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))));
+    let ok = adaptive_body(&mut e, vec![create(true), drop1.clone()]);
+    assert!(!messages(&e, &ok).iter().any(|m| m.contains("adaptive")), "{:?}", messages(&e, &ok));
+    let missing = adaptive_body(&mut e, vec![create(false), drop1.clone()]);
+    has(&messages(&e, &missing), "`adaptive` = false");
+    let spurious = body(&e, vec![create(true), drop1], TermKind::Return);
+    has(&messages(&e, &spurious), "`adaptive` = true");
+}
+
+#[test]
+fn clone_across_reference_types_is_rejected() {
+    let mut e = env();
+    let mut b = adaptive_body(&mut e, vec![create(true)]);
+    let plain = e.handle;
+    b.locals.push(local(plain, LocalKind::Temp));
+    b.blocks[0].stmts.push(stmt(StmtKind::Ref(RefOp::Clone { dst: p(3), src: Operand::Copy(p(1)) })));
+    has(&messages(&e, &b), "different reference types");
+}
+
+#[test]
+fn printer_shows_the_adaptive_flag() {
+    let mut e = env();
+    let b = adaptive_body(&mut e, vec![create(true)]);
+    assert!(print_body(&b, &e.tcx).contains("ref_create_adaptive"));
 }

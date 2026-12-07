@@ -332,18 +332,19 @@ impl<'ctx> Codegen<'ctx> {
         self.two_pointer_void_fn("bork_arena_register_observation_drop")
     }
 
-    pub fn ref_create_out_fn(&self) -> FunctionValue<'ctx> {
+    /// `adaptive` picks the `_adaptive` entrypoint (RFC 0008 §6.3): same ABI, `classify(.., adaptive = true)` and I5'.
+    pub fn ref_create_out_fn(&self, adaptive: bool) -> FunctionValue<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let params: [BasicMetadataTypeEnum; 4] = [ptr.into(), ptr.into(), ptr.into(), ptr.into()];
-        self.runtime_fn("bork_ref_create_out", || {
+        self.runtime_fn(if adaptive { "bork_ref_create_adaptive_out" } else { "bork_ref_create_out" }, || {
             self.context.void_type().fn_type(&params, false)
         })
     }
 
-    pub fn ref_store_take_fn(&self) -> FunctionValue<'ctx> {
+    pub fn ref_store_take_fn(&self, adaptive: bool) -> FunctionValue<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let params: [BasicMetadataTypeEnum; 3] = [ptr.into(), ptr.into(), ptr.into()];
-        self.runtime_fn("bork_ref_store_take_ptr", || {
+        self.runtime_fn(if adaptive { "bork_ref_store_take_adaptive_ptr" } else { "bork_ref_store_take_ptr" }, || {
             self.context.void_type().fn_type(&params, false)
         })
     }
@@ -373,10 +374,10 @@ impl<'ctx> Codegen<'ctx> {
         self.arena_handle_fn("bork_ref_drop_value_ptr")
     }
 
-    pub fn ref_rehome_out_fn(&self) -> FunctionValue<'ctx> {
+    pub fn ref_rehome_out_fn(&self, adaptive: bool) -> FunctionValue<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let params: [BasicMetadataTypeEnum; 3] = [ptr.into(), ptr.into(), ptr.into()];
-        self.runtime_fn("bork_ref_rehome_out", || {
+        self.runtime_fn(if adaptive { "bork_ref_rehome_adaptive_out" } else { "bork_ref_rehome_out" }, || {
             self.context.void_type().fn_type(&params, false)
         })
     }
@@ -580,6 +581,22 @@ mod tests {
             ((size, align), offsets),
             "LLVM Ref handle != runtime RefHandle (size/align, field offsets); update both definitions"
         );
+    }
+
+    /// #388: the adaptive flag picks the `_adaptive` runtime entrypoints, with the same ABI as the ordinary ones.
+    #[test]
+    fn adaptive_flag_selects_the_adaptive_runtime_symbols() {
+        let context = Context::create();
+        let cg = Codegen::new(&context, "adaptive", &[], &[], &TyCtx::new(&Default::default())).unwrap();
+        for (adaptive, create, store, rehome) in [
+            (false, "bork_ref_create_out", "bork_ref_store_take_ptr", "bork_ref_rehome_out"),
+            (true, "bork_ref_create_adaptive_out", "bork_ref_store_take_adaptive_ptr", "bork_ref_rehome_adaptive_out"),
+        ] {
+            let name = |f: FunctionValue| f.get_name().to_str().unwrap().to_string();
+            assert_eq!(name(cg.ref_create_out_fn(adaptive)), create);
+            assert_eq!(name(cg.ref_store_take_fn(adaptive)), store);
+            assert_eq!(name(cg.ref_rehome_out_fn(adaptive)), rehome);
+        }
     }
 
     /// RFC 0006 M1: `mir::layout` must equal LLVM's answer for every stored type in the corpus.

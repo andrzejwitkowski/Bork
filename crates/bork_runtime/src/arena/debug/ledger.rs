@@ -17,6 +17,8 @@ use std::sync::OnceLock;
 pub(crate) enum LeaseClass {
     Ordered,
     HiddenBackward,
+    /// A `Back` handle from a newer dynamic owner.
+    AdaptiveBackward,
     /// The owner is not a dynamic arena (lexical or domain root).
     External,
 }
@@ -145,6 +147,7 @@ fn count_class(c: &mut Counters, class: LeaseClass) {
     match class {
         LeaseClass::Ordered => c.ordered += 1,
         LeaseClass::HiddenBackward => c.hidden_backward += 1,
+        LeaseClass::AdaptiveBackward => c.adaptive_backward += 1,
         LeaseClass::External => c.external += 1,
     }
 }

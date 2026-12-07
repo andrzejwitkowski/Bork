@@ -26,7 +26,7 @@ impl<'ctx> Codegen<'ctx> {
             // A zero-byte allocation, still tracked for the debugger.
             self.debug_allocation(ptr, "", &format!("Buf<{}>", self.tcx.display(elem)), false)?;
         }
-        if self.tcx.is_arena_ref(elem) {
+        if self.tcx.is_managed_ref(elem) {
             // Zeroed slots are `None` handles: a slot that was never stored releases nothing. One drop per buffer
             // (its header is `{ptr, cap}`), registered where the buffer lives.
             self.builder.build_memset(ptr, 1, self.context.i8_type().const_zero(), bytes)?;
@@ -141,9 +141,9 @@ impl<'ctx> Codegen<'ctx> {
     /// `buf_store` for an element that lives in `arena`: a `Ref` goes through `bork_ref_store_take` (releasing the slot's old
     /// value), a `String` is copied into `arena` first.
     pub(in crate::codegen::llvm) fn buf_store_in(&self, f: FunctionValue<'ctx>, arena: PointerValue<'ctx>, buf: StructValue<'ctx>, index: IntValue<'ctx>, elem: TyId, seg: bool, value: BasicValueEnum<'ctx>) -> Result<(), Diagnostic> {
-        if self.tcx.is_arena_ref(elem) {
+        if self.tcx.is_managed_ref(elem) {
             let (slot, _) = self.buf_slot(buf, index, elem, seg)?;
-            return self.ref_store(f, slot, arena, value);
+            return self.ref_store(f, slot, arena, value, self.tcx.is_adap_ref(elem));
         }
         let copied = self.copy_string_into(arena, value.into_struct_value())?;
         self.buf_store(buf, index, elem, seg, copied.into())
@@ -166,7 +166,7 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.build_conditional_branch(nonempty, copy, done)?;
         self.position_at_end(copy);
         self.builder.build_memcpy(new, align as u32, old, align as u32, bytes)?;
-        if self.tcx.is_arena_ref(elem) {
+        if self.tcx.is_managed_ref(elem) {
             // T1 (RFC 0008 5.5): the one bitwise handle move. Allowed because source zeroed here, before any safepoint;
             // shortcut: same owner is by convention (`this`), not proved (#412). Zeroing stops the old drop releasing twice.
             // shortcut: the old slots are not freed, their registered drop (`BufHeader`) is out of reach here;
