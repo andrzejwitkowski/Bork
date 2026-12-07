@@ -1240,3 +1240,42 @@ fn a_closure_stored_into_a_holder_is_carried_by_an_alias_made_before_the_store()
     b.locals.push(local(e.unit, LocalKind::Temp));
     has(&messages(&e, &b), "passed to a call");
 }
+
+/// `escape::check` keeps one open-region stack per block (`seen` is keyed by block), sound only if every path to a block
+/// opens the same regions. `verify::walk_paths` enforces that for executable MIR; the analyses run on neutral
+/// `Mode::Lifetimes` bodies, which the verifier never sees in production. So check the invariant on the whole corpus.
+#[test]
+fn lifetimes_mode_bodies_keep_the_region_stack_invariant_at_every_join() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().is_some_and(|e| e == "bork") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("programs");
+    let (mut files, mut bad, mut bodies, mut skipped) = (Vec::new(), Vec::new(), 0usize, 0usize);
+    collect(&root, &mut files);
+    files.sort();
+    for file in &files {
+        let mut result = crate::frontend::check(&std::fs::read_to_string(file).unwrap());
+        let (Some(hir), Some(report)) = (result.hir.take(), result.report.take()) else { continue };
+        let Ok(mono) = crate::mono::specialise_for_analysis(&hir, &mut result.tcx, &report) else { continue };
+        let Ok(results) = super::build::build_function_results_neutral(&mono, &result.tcx) else { continue };
+        for body in results.iter().filter_map(|r| r.as_ref().ok()) {
+            bodies += 1;
+            let errors = verify(body, &result.tcx);
+            // `walk_paths` only runs on a body that passed the structural checks: those that did not are not evidence.
+            skipped += errors.iter().filter(|e| !e.message.contains("paths reach block")).count().min(1);
+            for e in errors.into_iter().filter(|e| e.message.contains("paths reach block")) {
+                bad.push(format!("{}: {}: {}", file.display(), body.name, e.message));
+            }
+        }
+    }
+    assert!(bodies > 1000, "the corpus walk must reach real bodies, got {bodies}");
+    assert!(skipped * 20 < bodies, "walk_paths was skipped for {skipped} of {bodies} bodies: the check is not evidence");
+    assert!(bad.is_empty(), "region stacks differ at a join:\n{}", bad.join("\n"));
+}

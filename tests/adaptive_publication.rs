@@ -945,13 +945,39 @@ fn s3_copying_a_scalar_array_field_does_not_promote_the_source_object() {
     assert!(class_domain("Src").is_some_and(is_scoped), "scalar array copy must not promote its source: {plan:?}");
 }
 
+/// MIR-level. Unlike an array element store, `Some(Node(1))` publishes nothing when it is built, so the only thing that can
+/// make the argument program-lived is the `CopyInto` of the nullable into the held `h`: with the planner's handle tracking
+/// in `CopyInto` switched off, `Node(1)` stays scoped (checked by mutation when this test was written).
 #[test]
-fn s3_copying_a_reference_array_field_still_promotes_what_it_holds() {
-    let src = format!(
-        "{NODE}class Src {{ rs: [ArenaRef<Node>; 1] }}\nclass Dst {{ rs: [ArenaRef<Node>; 1] }}\nfun f(src: Src) {{ val z = Node(9)\n val zr: ArenaRef<Node> = z\n val dst = Dst([zr])\n dst.rs = src.rs\n var v = Vec::<() -> i32>()\n v.push(move (dst) {{ -> val e = dst.rs[0]\n if val q = e {{ q.id }} else {{ 0 }} }}) }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val s = Src([r])\n f(move s) }}\n"
-    );
-    let plan = plan_of(&src);
-    assert!(plan.iter().any(|(c, _, d)| c == "Node" && *d == LifetimeDomain::Program), "{plan:?}");
+fn s3_copy_into_of_a_nullable_registers_the_lease_on_its_payload_in_mir() {
+    use bork::mir::body::StmtKind;
+    let src = |store: &str| {
+        format!(
+            "{NODE}class Holder {{ o: Node? }}\nfun f(c: Node?) {{ val h = Holder(None)\n {store}\n var v = Vec::<() -> i32>()\n v.push(move (h) {{ -> if val q = h.o {{ q.id }} else {{ 0 }} }}) }}\nfun main() {{ val a: Node? = Some(Node(1))\n f(move a) }}\n"
+        )
+    };
+    let probe = |store: &str| {
+        let text = src(store);
+        let (mono, tcx) = mono_of(&text);
+        let bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+        let f = bodies.iter().find(|b| b.name == "f").unwrap();
+        let copies = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| matches!(&s.kind, StmtKind::CopyInto { src, .. } if tcx.is_nullable(f.locals[src.local.0 as usize].ty)))
+            .count();
+        let at = text.find("Node(1)").unwrap();
+        let plan = derive_memory_plan(&bodies, &tcx);
+        let domain = plan.allocations.iter().find(|a| a.allocation_site.start <= at && at < a.allocation_site.end).map(|a| a.lifetime_domain).unwrap();
+        (copies, domain)
+    };
+    let (copies, domain) = probe("h.o = move c");
+    assert!(copies >= 1, "the store must lower to a CopyInto of the nullable");
+    assert_eq!(domain, LifetimeDomain::Program, "the CopyInto of the nullable into the program-lived `h` must lease `Node(1)`");
+    // Negative control: without the store nothing connects `Node(1)` to `h`.
+    let (_, domain) = probe("val k = 1");
+    assert!(is_scoped(domain), "{domain:?}");
 }
 
 /// The domain of the allocation whose source text starts at `needle` (the first occurrence in `src`).
