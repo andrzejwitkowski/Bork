@@ -218,11 +218,11 @@ programs/build/calls/arg_stored_in_other_arg.bork: 509..513 Node Lexical Lexical
 programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork: 266..269 Dst Lexical LexicalScope(1)
 programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork: 299..302 Src Lexical LexicalScope(2)
 programs/build/calls/call_copies_scalar_array_from_inner_object.bork: 292..295 Dst Lexical LexicalScope(1)
-programs/build/calls/call_copies_scalar_array_from_inner_object.bork: 327..330 Src Dynamic Program
+programs/build/calls/call_copies_scalar_array_from_inner_object.bork: 327..330 Src Lexical LexicalScope(2)
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 247..251 Node Lexical LexicalScope(1)
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 281..285 Node Lexical LexicalScope(2)
 programs/build/calls/call_copies_text_from_inner_object.bork: 271..274 Dst Lexical LexicalScope(1)
-programs/build/calls/call_copies_text_from_inner_object.bork: 306..309 Src Dynamic Program
+programs/build/calls/call_copies_text_from_inner_object.bork: 306..309 Src Lexical LexicalScope(2)
 programs/build/calls/call_lease_on_argument.bork: 388..389 H Lexical LexicalScope(0)
 programs/build/calls/call_lease_on_argument.bork: 478..482 Node Lexical LexicalScope(2)
 programs/build/calls/call_lease_on_argument.bork: 498..502 Node Lexical LexicalScope(2)

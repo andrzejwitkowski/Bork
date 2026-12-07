@@ -882,24 +882,37 @@ fn wrapped(levels: usize, caller: &str) -> String {
     src + &caller.replace("CALL", &inner)
 }
 
+const RETURNED: &str = "fun outer(): H { val n = Node(1)\n return CALL(move n) }\nfun main() { val h = outer() }";
+const KEPT: &str = "fun main() { val n = Node(1)\n val h = CALL(move n) }";
+
 #[test]
 fn s3_a_holder_returned_through_call_levels_keeps_the_stored_argument_alive() {
-    // The caller returns the holder, so the object it passed in must outlive the caller; the unrelated `Node(9)` the
-    // callee allocates itself is not what is constrained. Holds through 1, 2, 4 levels (the clone depth cap is 2).
-    for levels in [0, 1, 2, 4] {
-        let plan = nodes(&plan_of(&wrapped(levels, "fun outer(): H { val n = Node(1)\n return CALL(move n) }\nfun main() { val h = outer() }")));
-        assert!(plan.contains(&LifetimeDomain::Program), "{levels} levels: {plan:?}");
+    // `Node(1)` is the caller's object stored into the returned holder: Program at every depth. `Node(9)` is the callee's own
+    // allocation, built in the callee's scope, and stays scoped.
+    for levels in 0..=5 {
+        let src = wrapped(levels, RETURNED);
+        assert_eq!(domain_at(&src, "Node(1)"), LifetimeDomain::Program, "{levels} levels");
+        assert!(is_scoped(domain_at(&src, "Node(9)")), "{levels} levels");
     }
 }
 
 #[test]
-fn s3_a_holder_kept_local_confines_the_stored_argument() {
-    // Negative control, direct call: nothing outlives the caller's scope.
-    let plan = nodes(&plan_of(&wrapped(0, "fun main() { val n = Node(1)\n val h = CALL(move n) }")));
-    assert!(plan.iter().all(|d| is_scoped(*d)), "{plan:?}");
-    // Past the depth cap the clones share a node: merging constraints may only promote, never confine more.
-    let deep = nodes(&plan_of(&wrapped(4, "fun main() { val n = Node(1)\n val h = CALL(move n) }")));
-    assert!(deep.iter().all(|d| is_scoped(*d) || *d == LifetimeDomain::Program), "{deep:?}");
+fn s3_a_holder_kept_local_confines_the_stored_argument_when_called_directly() {
+    let src = wrapped(0, KEPT);
+    assert!(is_scoped(domain_at(&src, "Node(1)")), "direct call, holder kept local");
+    assert!(is_scoped(domain_at(&src, "Node(9)")));
+}
+
+#[test]
+fn s3_the_clone_depth_cap_only_loses_precision_never_soundness() {
+    // Clones nest to depth 2; past it they share one node. The result must then not change with more levels, and for a kept
+    // holder it may only be as conservative as at the cap. (Through a relay the passed object is already Program at one
+    // level: imprecise, never unsound.)
+    let at_cap = domain_at(&wrapped(2, KEPT), "Node(1)");
+    for levels in 3..=5 {
+        assert_eq!(domain_at(&wrapped(levels, KEPT), "Node(1)"), at_cap, "{levels} levels past the cap");
+    }
+    assert_eq!(at_cap, LifetimeDomain::Program);
 }
 
 #[test]
@@ -918,4 +931,34 @@ fn s3_a_local_owner_that_escapes_promotes_the_parameter() {
     );
     let plan = nodes(&plan_of(&src));
     assert_eq!(plan.last(), Some(&LifetimeDomain::Program), "{plan:?}");
+}
+
+#[test]
+fn s3_copying_a_scalar_array_field_does_not_promote_the_source_object() {
+    // `dst` is made program-lived by a closure capturing it; the array copy holds only `i32` bytes, so `src` stays scoped.
+    let src = format!(
+        "{NODE}class Src {{ ids: [i32; 1] }}\nclass Dst {{ ids: [i32; 1] }}\nfun f(src: Src) {{ val dst = Dst([0])\n dst.ids = src.ids\n var v = Vec::<() -> i32>()\n v.push(move (dst) {{ -> dst.ids[0] }}) }}\nfun main() {{ val s = Src([0])\n f(move s) }}\n"
+    );
+    let plan = plan_of(&src);
+    let class_domain = |c: &str| plan.iter().find(|(n, ..)| n == c).map(|(.., d)| *d);
+    assert_eq!(class_domain("Dst"), Some(LifetimeDomain::Program), "{plan:?}");
+    assert!(class_domain("Src").is_some_and(is_scoped), "scalar array copy must not promote its source: {plan:?}");
+}
+
+#[test]
+fn s3_copying_a_reference_array_field_still_promotes_what_it_holds() {
+    let src = format!(
+        "{NODE}class Src {{ rs: [ArenaRef<Node>; 1] }}\nclass Dst {{ rs: [ArenaRef<Node>; 1] }}\nfun f(src: Src) {{ val z = Node(9)\n val zr: ArenaRef<Node> = z\n val dst = Dst([zr])\n dst.rs = src.rs\n var v = Vec::<() -> i32>()\n v.push(move (dst) {{ -> val e = dst.rs[0]\n if val q = e {{ q.id }} else {{ 0 }} }}) }}\nfun main() {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val s = Src([r])\n f(move s) }}\n"
+    );
+    let plan = plan_of(&src);
+    assert!(plan.iter().any(|(c, _, d)| c == "Node" && *d == LifetimeDomain::Program), "{plan:?}");
+}
+
+/// The domain of the allocation whose source text starts at `needle` (the first occurrence in `src`).
+fn domain_at(src: &str, needle: &str) -> LifetimeDomain {
+    let at = src.find(needle).unwrap_or_else(|| panic!("no `{needle}` in the source"));
+    let (mono, _) = mono_of(src);
+    let hits: Vec<_> = mono.memory_plan.allocations.iter().filter(|a| a.allocation_site.start <= at && at < a.allocation_site.end).collect();
+    assert_eq!(hits.len(), 1, "allocation of `{needle}`: {:?}", mono.memory_plan.allocations.iter().map(|a| (a.allocation_site, a.lifetime_domain)).collect::<Vec<_>>());
+    hits[0].lifetime_domain
 }

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::body::*;
+use super::lease::place_ty;
 use crate::hir::NodeId;
 use crate::sema::ArenaNode;
 use crate::span::Span;
@@ -703,7 +704,9 @@ impl Pass<'_> {
                 self.add(*object, &v);
             }
             StmtKind::Promote { dst, src, arena } | StmtKind::CopyInto { dst, src, arena } => {
-                let v = self.copied(Some(self.ty_of(src.local)), self.local_origins(src.local));
+                // The place being copied, not its base local: `dst.ids = src.ids` copies one field's value.
+                let ty = place_ty(self.body, self.tcx, src).unwrap_or_else(|| self.ty_of(src.local));
+                let v = if copy_holds_handles(self.tcx, ty) { self.copied(Some(ty), self.resolve_place(src).0) } else { Origins::new() };
                 // A copy holding an object roots its arena in the destination (`root_object_arena`): neutral MIR does not
                 // show that lease, so it is modelled here with the owner the copy lands in.
                 let owner = self.resolve(arena, s.region);
@@ -1050,6 +1053,18 @@ fn adaptive_targets(tcx: &TyCtx, ty: TyId, out: &mut Vec<Option<String>>) {
 }
 
 /// Whether a value of `ty` can carry a reference or an object, i.e. whether its provenance matters.
+/// What a by-value copy (`CopyInto`) keeps of its source: new storage for text, arrays and `Vec`s, so only the handles the
+/// elements hold; never the source's own arena.
+pub(crate) fn copy_holds_handles(tcx: &TyCtx, ty: TyId) -> bool {
+    if tcx.is_text(ty) || tcx.is_string(ty) {
+        return false;
+    }
+    match tcx.array_elem(ty).or_else(|| tcx.vec_elem(ty)) {
+        Some(elem) => carries(tcx, elem),
+        None => carries(tcx, ty),
+    }
+}
+
 pub(crate) fn carries(tcx: &TyCtx, ty: TyId) -> bool {
     tcx.is_managed_ref(ty)
         || tcx.holds_object(ty)

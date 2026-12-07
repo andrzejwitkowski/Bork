@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::body::*;
 use super::lease::place_ty;
-use super::plan::carries;
+use super::plan::{carries, copy_holds_handles};
 use crate::region_walk::RegionSite;
 use crate::span::Span;
 use crate::ty::TyCtx;
@@ -34,13 +34,7 @@ fn retains(body: &Body, tcx: &TyCtx, k: &StmtKind, src: &Place) -> bool {
     if !matches!(k, StmtKind::CopyInto { .. }) {
         return carries(tcx, ty);
     }
-    if tcx.is_text(ty) || tcx.is_string(ty) {
-        return false;
-    }
-    match tcx.array_elem(ty).or_else(|| tcx.vec_elem(ty)) {
-        Some(elem) => carries(tcx, elem),
-        None => carries(tcx, ty),
-    }
+    match tcx.array_elem(ty).or_else(|| tcx.vec_elem(ty)) { Some(e) => carries(tcx, e), None => !(tcx.is_text(ty) || tcx.is_string(ty)) && carries(tcx, ty) }
 }
 
 pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {

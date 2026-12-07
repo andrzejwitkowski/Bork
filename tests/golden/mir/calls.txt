@@ -379,16 +379,15 @@ fn main (parent=false, sink=false) {
   let _4: [i32; 1] [Temp]
   let _5: Dst [Var] outer
   let _6: unit [Hidden(DebugScope)]
-  let _7: unit [Hidden(DynamicArena)]
-  let _8: [i32; 1] [Temp]
-  let _9: Src [Temp]
-  let _10: [i32; 1] [Temp]
-  let _11: Src [Val] inner
-  let _12: &rw Dst [Temp]
-  let _13: unit [Temp]
-  let _14: i32 [Temp]
+  let _7: [i32; 1] [Temp]
+  let _8: Src [Temp]
+  let _9: [i32; 1] [Temp]
+  let _10: Src [Val] inner
+  let _11: &rw Dst [Temp]
+  let _12: unit [Temp]
+  let _13: i32 [Temp]
+  let _14: bool [Temp]
   let _15: bool [Temp]
-  let _16: bool [Temp]
   region r0 Block
   region r1 Block in r0
   bb0:
@@ -402,27 +401,25 @@ fn main (parent=false, sink=false) {
     _5 = copy _3  // label "outer": Dst decl
     region_enter r1
     storage_live _6
-    _7 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _7
-    _8 = alloc Array in fresh7
-    _8[0] = 5
-    _9 = alloc Object { class: "Src" } in fresh7  // label "Src": Src
-    _10 = copy_into _8 in fresh7
-    _9.0 = copy _10  // label "Src.ids": [i32; 1] decl owner=fresh7
-    _11 = copy _9  // label "inner": Src decl
-    _12 = borrow_rw _5
-    _13 = call copyIds(move _11, copy _12) +current -> bb1
+    _7 = alloc Array in current
+    _7[0] = 5
+    _8 = alloc Object { class: "Src" } in current  // label "Src": Src
+    _9 = copy_into _7 in current
+    _8.0 = copy _9  // label "Src.ids": [i32; 1] decl owner=current
+    _10 = copy _8  // label "inner": Src decl
+    _11 = borrow_rw _5
+    _12 = call copyIds(move _10, copy _11) +current -> bb1
   bb1:
     storage_dead _6
     region_exit r1
-    _14 = len(_5.0)
-    _15 = ge(0, 0)
-    switch copy _15 [ 1 -> bb3, else -> bb2]
+    _13 = len(_5.0)
+    _14 = ge(0, 0)
+    switch copy _14 [ 1 -> bb3, else -> bb2]
   bb2:
     abort Bounds
   bb3:
-    _16 = lt(0, copy _14)
-    switch copy _16 [ 1 -> bb4, else -> bb2]
+    _15 = lt(0, copy _13)
+    switch copy _15 [ 1 -> bb4, else -> bb2]
   bb4:
     intrinsic PrintlnInt(copy _5.0[0])
     _0 = 0
@@ -508,13 +505,12 @@ fn main (parent=false, sink=false) {
   let _4: String [Temp]
   let _5: Dst [Var] outer
   let _6: unit [Hidden(DebugScope)]
-  let _7: unit [Hidden(DynamicArena)]
-  let _8: Src [Temp]
+  let _7: Src [Temp]
+  let _8: String [Temp]
   let _9: String [Temp]
-  let _10: String [Temp]
-  let _11: Src [Val] inner
-  let _12: &rw Dst [Temp]
-  let _13: unit [Temp]
+  let _10: Src [Val] inner
+  let _11: &rw Dst [Temp]
+  let _12: unit [Temp]
   region r0 Block
   region r1 Block in r0
   bb0:
@@ -527,15 +523,13 @@ fn main (parent=false, sink=false) {
     _5 = copy _2  // label "outer": Dst decl
     region_enter r1
     storage_live _6
-    _7 = arena_create_dynamic parent=root scoped=false
-    register_strong_root current <- _7
-    _8 = alloc Object { class: "Src" } in fresh7  // label "Src": Src
-    _9 = "hi"
-    _10 = copy_into _9 in fresh7
-    _8.0 = copy _10  // label "Src.s": String decl owner=fresh7
-    _11 = copy _8  // label "inner": Src decl
-    _12 = borrow_rw _5
-    _13 = call copyS(move _11, copy _12) +current -> bb1
+    _7 = alloc Object { class: "Src" } in current  // label "Src": Src
+    _8 = "hi"
+    _9 = copy_into _8 in current
+    _7.0 = copy _9  // label "Src.s": String decl owner=current
+    _10 = copy _7  // label "inner": Src decl
+    _11 = borrow_rw _5
+    _12 = call copyS(move _10, copy _11) +current -> bb1
   bb1:
     storage_dead _6
     region_exit r1
