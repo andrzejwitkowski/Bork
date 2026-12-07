@@ -457,7 +457,7 @@ impl Verifier<'_> {
                 };
             }
             // A clone or move keeps the handle: the type, target included, stays the same (only a `Rehome` converts).
-            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) } | RefOp::MoveOut { dst, src: p }) => {
+            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p) } | RefOp::MoveOut { dst, src: p }) => {
                 problem = match (self.slot_ref_ty(dst), self.slot_ref_ty(p)) {
                     (Some(a), Some(b)) if a == b => None,
                     (Some(_), Some(_)) => Some(format!("`{dst:?}` and `{p:?}` have different reference types (kind or target); only a Rehome converts")),

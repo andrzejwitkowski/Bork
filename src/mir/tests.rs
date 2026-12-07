@@ -1396,10 +1396,12 @@ fn same_kind_different_target_is_rejected_for_clone_move_and_slot_ops() {
         };
         let has_mismatch = |msgs: &[String]| msgs.iter().any(|m| m.contains("different reference type"));
         let clone = |dst: u32, src: u32| StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Copy(p(src)) });
+        let reborrow = |dst: u32, src: u32| StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Reborrow(p(src)) });
         let move_out = |dst: u32, src: u32| StmtKind::Ref(RefOp::MoveOut { dst: p(dst), src: p(src) });
         let slot = |op, dst: Option<u32>, args: Vec<Operand>, arena| StmtKind::Intrinsic { dst: dst.map(p), op, args, arena };
         for (name, mismatch, control) in [
             ("Clone", clone(3, 1), clone(5, 1)),
+            ("Clone of a Reborrow", reborrow(3, 1), reborrow(5, 1)),
             ("MoveOut", move_out(3, 1), move_out(5, 1)),
             ("SlotLoad", slot(IntrinsicOp::SlotLoad, Some(3), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None), slot(IntrinsicOp::SlotLoad, Some(5), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None)),
             ("SlotTake", slot(IntrinsicOp::SlotTake, Some(3), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None), slot(IntrinsicOp::SlotTake, Some(5), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None)),

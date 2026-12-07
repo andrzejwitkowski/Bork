@@ -43,6 +43,14 @@ fn audit_child() {
             // I1: a StrongRoot lease from a newer dynamic owner to an older arena aborts the process.
             "i1" => bork_arena_register_strong_root(newer, older),
             // #388: an adaptive handle from a newer dynamic owner is a counted `Back`, an adaptive backward edge.
+            // An adaptive handle to a scoped arena: the audit must name I5' before the abort.
+            "i5_adaptive" => {
+                let parent = bork_arena_push();
+                let scoped = bork_arena_create_dynamic(parent, 1);
+                let mut handle = [0usize; 3];
+                let mut object = 0u8;
+                bork_ref_create_adaptive_out(&mut handle, parent, scoped, (&mut object as *mut u8).cast());
+            }
             "back_dynamic" | "back_lexical" => {
                 let mut object = 0u8;
                 let mut handle = [0usize; 3];
@@ -95,4 +103,13 @@ fn i1_violation_is_visible_before_the_abort() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "I1 must still abort:\n{stderr}");
     assert!(stderr.contains("BORK_LEASE_AUDIT violation I1"), "{stderr}");
+}
+
+/// #388: I5' on an adaptive handle still aborts, but the audit harness sees which invariant failed.
+#[test]
+fn adaptive_target_violation_is_visible_before_the_abort() {
+    let out = child("i5_adaptive");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "I5' must still abort:\n{stderr}");
+    assert!(stderr.contains("BORK_LEASE_AUDIT violation I5'"), "{stderr}");
 }

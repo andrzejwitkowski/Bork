@@ -1321,6 +1321,10 @@ pub(crate) fn validate_adaptive_target(target: *mut c_void) {
     let target = id_from_token(target);
     RUNTIME.with(|runtime| {
         let mode = runtime.borrow().controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64())).mode;
+        #[cfg(feature = "debug-runtime")]
+        if mode != ArenaMode::DynamicFree {
+            debug::ledger::violation("I5'");
+        }
         assert!(mode == ArenaMode::DynamicFree, "I5': an adaptive Ref must target a free dynamic arena, found {mode:?}");
     });
 }

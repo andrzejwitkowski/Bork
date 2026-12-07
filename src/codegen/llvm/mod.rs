@@ -323,7 +323,7 @@ mod tests {
             ("closure copy glue", "closures/move_ref_capture.bork", "bork.closure.copy.main$closure0"),
             ("closure environment", "closures/move_ref_capture.bork", "main"),
             ("array copy", "move_and_promote/ref_array_out_of_block.bork", "main"),
-            ("enum payload copy", "arena_refs/return_object_with_ref_field.bork", "bork.mkEnum"),
+            ("enum payload store_owned (not the copy path)", "arena_refs/return_object_with_ref_field.bork", "bork.mkEnum"),
         ];
         for (name, file, site) in cases {
             let twin_src = std::fs::read_to_string(root.join(file)).unwrap();
