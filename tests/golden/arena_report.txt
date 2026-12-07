@@ -20952,6 +20952,20 @@ Arenas
 └── fun main
     ├── a [Local]
     └── b [Local]
+== programs/check_fail/classes/call_stores_arg_after_scalar_param.bork
+Ownership Error [405..408] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun put
+│   ├── tag [Local]
+│   ├── h [Borrow ← call site]
+│   └── n [Moved ← fun put]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Local]
+        ├── n [Moved ← Block]
+        ├── m [Moved ← Block]
+        └── outer [Borrow ← fun main]
 == programs/check_fail/classes/call_stores_arg_in_loop.bork
 Ownership Error [370..374] `n` is declared inside a loop, so it is freed on every iteration; declare it before the loop and return it from inside, or build the returned value outside the loop
 Arenas

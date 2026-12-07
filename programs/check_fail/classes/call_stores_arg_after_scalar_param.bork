@@ -1,0 +1,19 @@
+// diag: is freed before the value that stores it
+// #420 review (plan.rs seed_params): a non-carrying leading parameter must not shift the summary's argument positions.
+class Node { id: i32 }
+class Holder { n: Node }
+fun put(tag: i32, h: &rw Holder, n: Node) {
+    h.n = move n
+}
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    {
+        var inner = Holder(Node(1))
+        val n = Node(7)
+        put(1, &rw outer, move n)
+        val m = Node(8)
+        put(2, &rw inner, move m)
+    }
+    println(outer.n.id)
+    return 0
+}

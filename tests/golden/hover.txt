@@ -526,6 +526,7 @@ programs/check_fail/borrow/vec_field_push_through_shared.bork: hits=8 hash=59233
 programs/check_fail/borrow/vec_push_through_shared.bork: hits=8 hash=0cdbea05279b04cc
 programs/check_fail/borrow/write_through_shared.bork: hits=4 hash=b16c4a808b713dd6
 programs/check_fail/borrow/write_while_borrowed.bork: hits=13 hash=a92022778dd6aed9
+programs/check_fail/classes/call_stores_arg_after_scalar_param.bork: hits=41 hash=8128147e5bf9cb72
 programs/check_fail/classes/call_stores_arg_in_loop.bork: hits=18 hash=592b0b52ed161bf1
 programs/check_fail/classes/call_stores_arg_into_one_of_two_holders.bork: hits=43 hash=cc8409d362024928
 programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_swapped.bork: hits=43 hash=23622294acceae9e
