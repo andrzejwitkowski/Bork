@@ -1020,3 +1020,36 @@ fn builder_sets_adaptive_on_create_store_and_rehome_by_slot_type() {
     assert!(!plain.contains("_adaptive"), "ArenaRef twin must carry no adaptive op:\n{plain}");
     assert!(plain.contains("ref_store_fresh"), "{plain}");
 }
+
+fn lines_with<'a>(mir: &'a str, needle: &str) -> Vec<&'a str> {
+    mir.lines().filter(|l| l.contains(needle)).collect()
+}
+
+#[test]
+fn array_element_stores_carry_the_flag_of_the_element_type() {
+    let program = |kind: &str| {
+        format!(
+            "class Node {{ id: i32 }}\nfun main() {{\n val a = Node(1)\n val b = Node(2)\n val r: {kind}<Node> = a\n val s: {kind}<Node> = b\n var xs = [move r]\n xs[0] = move s\n}}\n"
+        )
+    };
+    let (adaptive, plain) = (planner_mir(&program("Ref")), planner_mir(&program("ArenaRef")));
+    // The literal initialises a fresh element, the index assignment overwrites a live one.
+    let elements = lines_with(&adaptive, "label \"[]\"");
+    assert_eq!(elements.len(), 2, "{adaptive}");
+    assert!(elements.iter().all(|l| l.contains("ref_store") && l.contains("_adaptive")), "{elements:?}");
+    assert!(elements.iter().any(|l| l.contains("ref_store_fresh_adaptive")) && elements.iter().any(|l| !l.contains("fresh")), "{elements:?}");
+    let plain_elements = lines_with(&plain, "label \"[]\"");
+    assert_eq!(plain_elements.len(), 2, "{plain}");
+    assert!(plain_elements.iter().all(|l| !l.contains("_adaptive")), "{plain_elements:?}");
+}
+
+#[test]
+fn rehome_into_the_result_sink_carries_the_flag_of_the_returned_type() {
+    let program = |kind: &str| {
+        format!("class Node {{ id: i32 }}\nfun make(n: Node): {kind}<Node> {{\n val r: {kind}<Node> = n\n return r\n}}\nfun main() {{\n val a = Node(1)\n val r = make(a)\n}}\n")
+    };
+    let (adaptive, plain) = (planner_mir(&program("Ref")), planner_mir(&program("ArenaRef")));
+    assert_eq!(lines_with(&adaptive, "ref_rehome").len(), 1, "{adaptive}");
+    assert!(lines_with(&adaptive, "ref_rehome")[0].contains("ref_rehome_adaptive owner=result_sink"), "{adaptive}");
+    assert!(lines_with(&plain, "ref_rehome").iter().all(|l| l.contains("ref_rehome owner=result_sink")), "{plain}");
+}

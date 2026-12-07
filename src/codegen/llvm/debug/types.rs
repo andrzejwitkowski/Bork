@@ -81,7 +81,7 @@ impl<'ctx> DebugInfo<'ctx> {
         self.types
             .borrow_mut()
             .insert(key.clone(), placeholder.as_type());
-        let result = if cx.tcx.is_arena_ref(ty) {
+        let result = if cx.tcx.is_managed_ref(ty) {
             self.ref_di(cx, ty, &key)
         } else if cx.tcx.class_def(ty).is_some() || matches!(cx.tcx.data(ty), TyData::Enum(..)) {
             // Before the nullable and buffer queries: `T?` is an `Option<T>` enum slot behind an object handle.

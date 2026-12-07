@@ -444,16 +444,20 @@ impl Verifier<'_> {
                 problem = Some(format!("a transferred lease is written into `{dst:?}`, not a bare Ref temporary"));
             }
             // `adaptive` selects the classifier, so it must follow the slot's type; it never implies a Backward result.
-            StmtKind::Ref(RefOp::Create { dst: slot, adaptive, .. } | RefOp::Rehome { dst: slot, adaptive, .. } | RefOp::Store { slot, adaptive, .. })
-                if self.slot_adaptive(slot).is_some_and(|want| want != *adaptive) =>
-            {
-                problem = Some(format!("`adaptive` = {adaptive} but `{slot:?}` has the other reference type"));
+            StmtKind::Ref(RefOp::Create { dst: slot, adaptive, .. } | RefOp::Rehome { dst: slot, adaptive, .. } | RefOp::Store { slot, adaptive, .. }) => {
+                problem = match self.slot_adaptive(slot) {
+                    None => Some(format!("`{slot:?}` is not a resolved managed-reference slot, so `adaptive` cannot be checked")),
+                    Some(want) if want != *adaptive => Some(format!("`adaptive` = {adaptive} but `{slot:?}` has the other reference type")),
+                    Some(_) => None,
+                };
             }
             // A clone or move keeps the handle's `RefKind`; it cannot turn an `ArenaRef` into a `Ref` or back.
-            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) } | RefOp::MoveOut { dst, src: p })
-                if self.slot_adaptive(dst).zip(self.slot_adaptive(p)).is_some_and(|(a, b)| a != b) =>
-            {
-                problem = Some(format!("`{dst:?}` and `{p:?}` have different reference types; only a Rehome converts"));
+            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) } | RefOp::MoveOut { dst, src: p }) => {
+                problem = match (self.slot_adaptive(dst), self.slot_adaptive(p)) {
+                    (Some(a), Some(b)) if a == b => None,
+                    (Some(_), Some(_)) => Some(format!("`{dst:?}` and `{p:?}` have different reference types; only a Rehome converts")),
+                    _ => Some(format!("`{dst:?}` or `{p:?}` is not a resolved managed-reference place, so the reference types cannot be compared")),
+                };
             }
             // A raw handle copy into a field or slot: only `Store` may write a lease there.
             StmtKind::Assign(dst, Rvalue::Use(src)) if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_ref_ty(p.local)) => {

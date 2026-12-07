@@ -1011,7 +1011,8 @@ impl Ctx<'_> {
                         caps.extend(inner.iter().copied());
                     }
                     if *owned {
-                        self.conf(st, owner, &self.op_targets(st, c), "closure capture", true, rep, Some(si));
+                        let adaptive = c.place().and_then(|p| self.place_ty(p)).is_some_and(|t| self.tcx.is_adap_ref(t));
+                        self.conf(st, owner, &self.op_targets(st, c), "closure capture", !adaptive, rep, Some(si));
                     }
                 }
                 if !caps.is_empty() {
@@ -1312,8 +1313,9 @@ impl Ctx<'_> {
                     rep(Some(si), "T1: SlotStore: the buffer is not proven to be owned by the destination arena".into());
                 }
                 if let Some(v) = args.get(2) {
-                    if v.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
-                        self.conf(st, dest, &self.op_targets(st, v), "SlotStore", true, rep, Some(si));
+                    let ty = v.place().and_then(|p| self.place_ty(p)).filter(|t| self.tcx.is_managed_ref(*t));
+                    if let Some(ty) = ty {
+                        self.conf(st, dest, &self.op_targets(st, v), "SlotStore", !self.tcx.is_adap_ref(ty), rep, Some(si));
                     }
                 }
             }

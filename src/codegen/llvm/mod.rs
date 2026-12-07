@@ -190,6 +190,42 @@ mod tests {
         module.print_to_string().to_string()
     }
 
+    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered). It never reaches the executable path: `build_bodies` rejects
+    /// `Ref<T>`, so these bodies are handed to `emit_module_from` directly to test flag propagation through lowering (#388).
+    fn planner_ir(source: &str) -> String {
+        let checked = check(source);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let bodies = crate::mir::build::build_program_for_planner(&mono, &tcx).expect("planner MIR").into_iter().map(Ok).collect();
+        let context = Context::create();
+        let module = emit_module_from(&context, &mono, &tcx, None, bodies).expect("emit");
+        module.print_to_string().to_string()
+    }
+
+    /// The adaptive flag picks the runtime symbol at every site: create, store (field, array element), rehome. The
+    /// `ArenaRef` twin of each program emits only the ordinary symbols.
+    #[test]
+    fn adaptive_flag_selects_runtime_symbols_through_lowering() {
+        let create_and_field = |kind: &str| format!("class Node {{ id: i32 }}\nclass Holder {{ n: {kind}<Node> }}\nfun main() {{\n val a = Node(1)\n val h = Holder(a)\n}}\n");
+        let element = |kind: &str| format!("class Node {{ id: i32 }}\nfun main() {{\n val a = Node(1)\n val r: {kind}<Node> = a\n val xs = [move r]\n}}\n");
+        let rehome = |kind: &str| format!("class Node {{ id: i32 }}\nfun make(n: Node): {kind}<Node> {{\n val r: {kind}<Node> = n\n return r\n}}\nfun main() {{\n val a = Node(1)\n val r = make(a)\n}}\n");
+        for (name, program, adaptive_symbols, plain_symbols) in [
+            ("create + field store", &create_and_field as &dyn Fn(&str) -> String, ["bork_ref_create_adaptive_out", "bork_ref_store_take_adaptive_ptr"], ["bork_ref_create_out", "bork_ref_store_take_ptr"]),
+            ("array element store", &element, ["bork_ref_create_adaptive_out", "bork_ref_store_take_adaptive_ptr"], ["bork_ref_create_out", "bork_ref_store_take_ptr"]),
+            ("rehome", &rehome, ["bork_ref_create_adaptive_out", "bork_ref_rehome_adaptive_out"], ["bork_ref_create_out", "bork_ref_rehome_out"]),
+        ] {
+            let (adaptive, plain) = (planner_ir(&program("Ref")), planner_ir(&program("ArenaRef")));
+            for symbol in adaptive_symbols {
+                assert!(adaptive.contains(&format!("call void @{symbol}(")), "{name}: no call to {symbol}:\n{adaptive}");
+            }
+            for symbol in plain_symbols {
+                assert!(!adaptive.contains(&format!("@{symbol}(")), "{name}: ordinary {symbol} used for an adaptive ref:\n{adaptive}");
+                assert!(plain.contains(&format!("call void @{symbol}(")), "{name}: no call to {symbol} in the ArenaRef twin:\n{plain}");
+            }
+            assert!(!plain.contains("_adaptive"), "{name}: the ArenaRef twin must not call an adaptive entrypoint:\n{plain}");
+        }
+    }
+
     /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<ArenaRef<T>>`, whose
     /// registered drop still reads them.
     #[test]

@@ -179,7 +179,7 @@ impl<'ctx> Codegen<'ctx> {
         if let Some(inner) = self.tcx.ref_inner(ty) {
             return self.basic_type(inner);
         }
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             return Some(self.ref_handle_type().into());
         }
         if self.tcx.is_string(ty) {

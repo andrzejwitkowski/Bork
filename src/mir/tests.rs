@@ -392,6 +392,12 @@ fn lmsgs(b: &Body) -> Vec<String> {
     messages(&env(), b)
 }
 
+/// The lease analysis alone: some fixtures read through places whose type the verifier cannot resolve (it rejects those
+/// for `Clone`), to check that the analysis treats an untracked source as unknown.
+fn lease_only(b: &Body) -> Vec<String> {
+    super::lease::check(b, &env().tcx).into_iter().map(|(_, _, m)| m).collect()
+}
+
 fn assert_clean(b: &Body) {
     assert_eq!(lmsgs(b), Vec::<String>::new());
 }
@@ -687,8 +693,8 @@ fn an_observation_of_a_ref_read_from_a_field_may_target_any_scoped_arena() {
             vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(2)), TermKind::Return],
         )
     };
-    assert_clean(&body(ArenaTarget::Current));
-    has(&lmsgs(&body(ArenaTarget::Region(R0))), "Conf: observation");
+    assert_eq!(lease_only(&body(ArenaTarget::Current)), Vec::<String>::new());
+    has(&lease_only(&body(ArenaTarget::Region(R0))), "Conf: observation");
 }
 
 // --- may-provenance, creation order, Store and Clone (RFC 0008 5.2, 5.4, 5.5; #412) ---
@@ -754,7 +760,7 @@ fn a_ref_of_unknown_provenance_is_treated_as_possibly_scoped() {
         ],
         vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
     );
-    has(&lmsgs(&b), "passed to a call");
+    has(&lease_only(&b), "passed to a call");
 }
 
 #[test]
@@ -860,7 +866,7 @@ fn a_clone_into_a_variable_needs_a_known_carrier_and_a_registered_release() {
     has(&lmsgs(&clone_into_var(p(1), false)), "never registered for release");
     // A source read through two class fields has no known owner: unknown is not "no obligations".
     let deep = Place { local: Local(4), proj: vec![Proj::Field(0), Proj::Field(1)] };
-    has(&lmsgs(&clone_into_var(deep, true)), "same-owner clone");
+    has(&lease_only(&clone_into_var(deep, true)), "same-owner clone");
 }
 
 #[test]
@@ -1325,4 +1331,26 @@ fn printer_shows_the_adaptive_flag() {
     let mut e = env();
     let b = adaptive_body(&mut e, vec![create(true)]);
     assert!(print_body(&b, &e.tcx).contains("ref_create_adaptive"));
+}
+
+#[test]
+fn adaptive_flag_on_a_slot_that_is_not_a_managed_reference_is_rejected() {
+    let mut e = env();
+    // `_1` is an `i32`: no reference type to check the flag against.
+    let mut b = adaptive_body(&mut e, vec![create(true)]);
+    b.locals[1] = local(e.int, LocalKind::Temp);
+    let msgs = messages(&e, &b);
+    assert!(msgs.iter().any(|m| m.contains("not a resolved managed-reference slot") || m.contains("not a bare Ref temporary")), "{msgs:?}");
+    // A projection whose type cannot be resolved is rejected too, not waved through.
+    let mut b = adaptive_body(&mut e, vec![create(true)]);
+    b.blocks[0].stmts.push(stmt(StmtKind::Ref(RefOp::Store { slot: Place { local: Local(1), proj: vec![Proj::Field(7)] }, owner: ArenaTarget::Current, value: Operand::Const(Const::None), fresh: false, adaptive: true })));
+    has(&messages(&e, &b), "not a resolved managed-reference slot");
+}
+
+#[test]
+fn clone_from_an_unresolved_place_is_rejected() {
+    let mut e = env();
+    let mut b = adaptive_body(&mut e, vec![create(true)]);
+    b.blocks[0].stmts.push(stmt(StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(Place { local: Local(1), proj: vec![Proj::Field(3)] }) })));
+    has(&messages(&e, &b), "cannot be compared");
 }

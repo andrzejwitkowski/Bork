@@ -46,7 +46,7 @@ fn is_float(cx: &Codegen<'_>, ty: TyId) -> bool {
 /// Element type of an array (or `&array`) of non-unit scalars, text or `Ref`s.
 fn plain_array(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
     let elem = cx.tcx.array_elem(ty)?;
-    ((prim(cx, elem).is_some() && !is_unit(cx, elem)) || cx.tcx.is_text(elem) || cx.tcx.is_arena_ref(elem)).then_some(elem)
+    ((prim(cx, elem).is_some() && !is_unit(cx, elem)) || cx.tcx.is_text(elem) || cx.tcx.is_managed_ref(elem)).then_some(elem)
 }
 
 /// Element type of an indexable buffer: a plain array, or `u8` for text.
@@ -64,7 +64,7 @@ fn callable(cx: &Codegen<'_>, ty: TyId) -> bool {
 fn plain_value(cx: &Codegen<'_>, ty: TyId) -> bool {
     callable(cx, ty)
         || prim(cx, ty).is_some()
-        || cx.tcx.is_arena_ref(cx.tcx.deref_ty(ty))
+        || cx.tcx.is_managed_ref(cx.tcx.deref_ty(ty))
         || cx.tcx.is_text(ty)
         || plain_array(cx, ty).is_some()
         || plain_buf(cx, ty).is_some()
@@ -86,7 +86,7 @@ fn plain_buf(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
     let ty = cx.tcx.ref_inner(ty).unwrap_or(ty);
     (!cx.tcx.is_nullable(ty)).then_some(())?;
     // Scalars, text, `Ref`s and closures: the elements `Buf` has glue for.
-    cx.tcx.any_buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_arena_ref(e) || cx.tcx.is_callable(e))
+    cx.tcx.any_buf_elem(ty).filter(|&e| (prim(cx, e).is_some() && !is_unit(cx, e)) || cx.tcx.is_text(e) || cx.tcx.is_managed_ref(e) || cx.tcx.is_callable(e))
 }
 
 /// Answers depend only on the type, so they are memoised on `cx` (keyed with the reference
@@ -176,7 +176,7 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
                 ty = buffer_elem(cx, ty)?;
             }
             (Proj::Some, None) => ty = nullable_payload(cx, ty)?,
-            (Proj::Deref, None) if !cx.tcx.is_arena_ref(ty) => {}
+            (Proj::Deref, None) if !cx.tcx.is_managed_ref(ty) => {}
             _ => return None,
         }
     }
@@ -188,7 +188,7 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
 
 /// A `Ref`, text or array value: it carries no arena of its own.
 fn is_homed(cx: &Codegen<'_>, ty: TyId) -> bool {
-    cx.tcx.is_arena_ref(ty) || cx.tcx.is_text(ty) || plain_array(cx, ty).is_some()
+    cx.tcx.is_managed_ref(ty) || cx.tcx.is_text(ty) || plain_array(cx, ty).is_some()
 }
 
 /// Region each `Ref`, text or array local was declared in; its home arena is that region's (as `declare_local`).
@@ -320,7 +320,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 StmtKind::Assign(dst, rv) => {
                     let dty = place_ty(cx, body, dst)?;
                     match rv {
-                        Rvalue::Use(Operand::Const(Const::None)) if cx.tcx.is_arena_ref(dty) => {}
+                        Rvalue::Use(Operand::Const(Const::None)) if cx.tcx.is_managed_ref(dty) => {}
                         Rvalue::Use(a) => {
                             general(a)?;
                             if a.place().is_none() && plain_class(cx, dty).is_some() {
@@ -383,12 +383,19 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                     if !plain_value(cx, st) || !plain_value(cx, dt) || is_unit(cx, st) || is_unit(cx, dt) {
                         return None;
                     }
-                    if cx.tcx.is_arena_ref(st) && matches!(s.kind, StmtKind::Move { .. }) && body.local(src.local)?.kind != LocalKind::Temp {
+                    if cx.tcx.is_managed_ref(st) && matches!(s.kind, StmtKind::Move { .. }) && body.local(src.local)?.kind != LocalKind::Temp {
                         return None;
                     }
                 }
                 StmtKind::Ref(op) => {
-                    let managed = |p: &Place| place_ty(cx, body, p).filter(|t| cx.tcx.is_arena_ref(*t)).map(|_| ());
+                    let managed = |p: &Place| place_ty(cx, body, p).filter(|t| cx.tcx.is_managed_ref(*t)).map(|_| ());
+                    let same_ref_type = |d: &Place, o: &Operand| match o.place() {
+                        Some(p) => {
+                            let adaptive = |p: &Place| place_ty(cx, body, p).map(|t| cx.tcx.is_adap_ref(t));
+                            (adaptive(d).is_some() && adaptive(d) == adaptive(p)).then_some(())
+                        }
+                        None => Some(()),
+                    };
                     let refv = |o: &Operand| match o {
                         Operand::Const(Const::None) => Some(()),
                         _ => general(o).and(managed(o.place()?)),
@@ -402,13 +409,16 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                             let oty = place_ty(cx, body, object.place()?)?;
                             (plain_class(cx, oty).is_some() || plain_enum(cx, oty).is_some()).then_some(())?;
                         }
+                        // Planner-only conversions between `ArenaRef` and `Ref` are `Clone`s of two handle types; they never lower.
                         RefOp::Clone { dst, src } => {
                             managed(dst)?;
                             refv(src)?;
+                            same_ref_type(dst, src)?;
                         }
                         RefOp::MoveOut { dst, src } => {
                             managed(dst)?;
                             managed(src)?;
+                            same_ref_type(dst, &Operand::Move(src.clone()))?;
                         }
                         RefOp::Store { slot, owner, value, .. } => {
                             managed(slot)?;
@@ -438,7 +448,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 }
                 StmtKind::Observe { object, absent, value, .. } => {
                     let vty = place_ty(cx, body, value.place()?)?;
-                    cx.tcx.is_arena_ref(cx.tcx.deref_ty(vty)).then_some(())?;
+                    cx.tcx.is_managed_ref(cx.tcx.deref_ty(vty)).then_some(())?;
                     general(value)?;
                     let oty = body.local(*object)?.ty;
                     (plain_class(cx, oty).is_some() || plain_enum(cx, oty).is_some()).then_some(())?;
@@ -449,7 +459,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 StmtKind::RegisterDrop { arena, place, glue } if arena_ok(arena) => {
                     let t = place_ty(cx, body, place)?;
                     match glue {
-                        DropGlue::RefSlot => cx.tcx.is_arena_ref(t).then_some(())?,
+                        DropGlue::RefSlot => cx.tcx.is_managed_ref(t).then_some(())?,
                         DropGlue::Enum(n) => (plain_enum(cx, t)? == *n).then_some(())?,
                     }
                 }
@@ -530,7 +540,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                         (IntrinsicOp::SlotStore, [b, i, v], a) if dst.is_none() && a.as_ref().is_none_or(|a| arena_ok(a)) => {
                             let elem = buf(b)?;
                             // A `String` is copied and a `Ref` stored through the buffer's arena: it has to be named.
-                            (a.is_some() || !(cx.tcx.is_text(elem) || cx.tcx.is_arena_ref(elem))).then_some(())?;
+                            (a.is_some() || !(cx.tcx.is_text(elem) || cx.tcx.is_managed_ref(elem))).then_some(())?;
                             op_place_ty(cx, body, v).is_none_or(|t| t == elem).then_some(())?;
                             operand(i)?;
                             general(v)?;
@@ -589,7 +599,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 }
                 for (a, p) in args.iter().zip(&target.params) {
                     // `None` for a `Ref` parameter is the absent handle.
-                    if !(matches!(a, Operand::Const(Const::None)) && cx.tcx.is_arena_ref(p.ty)) {
+                    if !(matches!(a, Operand::Const(Const::None)) && cx.tcx.is_managed_ref(p.ty)) {
                         general(a)?;
                     }
                     value(p.ty)?;
@@ -770,7 +780,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
     /// Runtime scope token and home arena `debug_label_slot` needs for a managed `Ref` local declared in `region`
     /// (the HIR emitter's innermost debug scope and current arena); `None`s for every other type.
     fn slot_context(&self, ty: TyId, region: RegionId) -> Result<(Option<inkwell::values::IntValue<'ctx>>, Option<PointerValue<'ctx>>), Diagnostic> {
-        if self.cx.debug.is_none() || !self.cx.tcx.is_arena_ref(ty) {
+        if self.cx.debug.is_none() || !self.cx.tcx.is_managed_ref(ty) {
             return Ok((None, None));
         }
         let token = match self.region_scope.get(&region) {
@@ -984,7 +994,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 None => cx.basic_type(expect).expect("float constant type").into_float_type().const_float(*v as f64).into(),
             },
             Operand::Const(Const::Float(v)) => cx.basic_type(expect).expect("float type").into_float_type().const_float(*v).into(),
-            Operand::Const(Const::None) if cx.tcx.is_arena_ref(expect) => cx.ref_handle_type().const_zero().into(),
+            Operand::Const(Const::None) if cx.tcx.is_managed_ref(expect) => cx.ref_handle_type().const_zero().into(),
             Operand::Const(Const::Str(text)) => cx.str_literal(text).into(),
             Operand::Const(Const::Bool(b)) => cx.context.bool_type().const_int(*b as u64, false).into(),
             _ => return Err(not_yet_supported("operand", None)),
@@ -1454,7 +1464,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let (b, elem, seg) = buf(b)?;
                 let index = int(i)?;
                 let taken = cx.buf_load(b, index, elem, seg)?;
-                if cx.tcx.is_arena_ref(elem) {
+                if cx.tcx.is_managed_ref(elem) {
                     // The handle moved out: the slot reads `None` now, so the buffer's drop releases nothing for it.
                     let (slot, _) = cx.buf_slot(b, index, elem, seg)?;
                     cx.builder.build_store(slot, cx.ref_handle_type().const_zero())?;
@@ -1465,12 +1475,12 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let (b, elem, seg) = buf(b)?;
                 let loaded = cx.buf_load(b, int(i)?, elem, seg)?;
                 // The slot keeps its own reference; the loaded value is a new one.
-                Some(if cx.tcx.is_arena_ref(elem) { cx.ref_clone(self.llvm_fn, loaded)? } else { loaded })
+                Some(if cx.tcx.is_managed_ref(elem) { cx.ref_clone(self.llvm_fn, loaded)? } else { loaded })
             }
             (IntrinsicOp::SlotStore, [b, i, v]) => {
                 let (b, elem, seg) = buf(b)?;
                 let (index, value) = (int(i)?, self.operand(v, elem)?);
-                if cx.tcx.is_arena_ref(elem) || cx.tcx.is_text(elem) {
+                if cx.tcx.is_managed_ref(elem) || cx.tcx.is_text(elem) {
                     // Both live in the arena of the buffer's owner: a `Ref` is stored through it, a `String` is copied into it.
                     let arena = self.arena_target_ptr(arena.expect("checked arena"), region)?;
                     cx.buf_store_in(self.llvm_fn, arena, b, index, elem, seg, value)?;
@@ -1486,7 +1496,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             }
             (IntrinsicOp::SlotDrop, [b, i]) => {
                 let (b, elem, seg) = buf(b)?;
-                if cx.tcx.is_arena_ref(elem) {
+                if cx.tcx.is_managed_ref(elem) {
                     let (slot, _) = cx.buf_slot(b, int(i)?, elem, seg)?;
                     cx.builder.build_call(cx.ref_drop_slot_fn(), &[slot.into()], "")?;
                 }

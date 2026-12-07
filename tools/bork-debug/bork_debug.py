@@ -91,7 +91,7 @@ class Decoder:
     def ref(self,address,arenas,object_descriptor=False):
         control,obj=self.words(address,2)
         kind=1 if object_descriptor else self.read(address+2*self.size,1)[0]
-        if kind > 4: raise DebugError(f'unknown Ref kind {kind}')
+        if kind > 5: raise DebugError(f'unknown Ref kind {kind}')
         arena=arenas.get(control)
         status='none' if kind == 0 else 'stale' if arena is None else 'alive' if arena.state == 0 else 'expired' if kind == 4 else 'non-Alive'
         available=0
