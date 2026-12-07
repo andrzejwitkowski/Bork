@@ -694,14 +694,15 @@ fn hidden_roots_nullable_copy_path_closure_capture_promotes_the_payload() {
 fn lease_owner_param_a_callee_leasing_an_argument_from_another_promotes_the_inner_object() {
     let src = |block: &str| {
         format!(
-            "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}"
+            "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun attach(tag: i32, h: &rw Holder, n: Node) {{ val r: ArenaRef<Node> = n\n h.r = r }}\nfun main(): i32 {{ val first = Node(1)\n var h = Holder(first)\n {block}\n return 0 }}"
         )
     };
+    // A leading scalar `tag` must not shift the owner/object positions of the summary.
     // `h` outlives the block: the lease owned by `h`'s arena on the inner `n` needs `n` program-lived.
-    let inner = plan_of(&src("{ val n = Node(7)\n attach(&rw h, move n) }"));
+    let inner = plan_of(&src("{ val n = Node(7)\n attach(7, &rw h, move n) }"));
     assert_eq!(nodes(&inner)[1], LifetimeDomain::Program, "{inner:?}");
     // Negative control: `n` and `h` share the scope, so the lease is confined and nothing is promoted.
-    let same = plan_of(&src("val n = Node(7)\n attach(&rw h, move n)"));
+    let same = plan_of(&src("val n = Node(7)\n attach(7, &rw h, move n)"));
     assert!(same.iter().filter(|(c, ..)| c == "Node").skip(1).all(|(_, _, d)| is_scoped(*d)), "{same:?}");
 }
 
