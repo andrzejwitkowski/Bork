@@ -2452,6 +2452,22 @@ Arenas
     └── Block
         ├── h [Local]
         └── n [Moved ← fun main]
+== programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork
+Arenas
+├── fun pick
+│   ├── c [Local]
+│   ├── a [Borrow ← call site]
+│   ├── b [Borrow ← call site]
+│   ├── n [Moved ← fun pick]
+│   ├── t [Local]
+│   ├── IfThen
+│   │   └── a [Shared ← fun pick]
+│   └── IfElse
+│       └── b [Shared ← fun pick]
+└── fun main
+    ├── h1 [Local]
+    ├── h2 [Local]
+    └── n [Moved ← fun main]
 == programs/build/calls/fresh_result_two_call_sites.bork
 Arenas
 ├── fun make
@@ -20949,6 +20965,68 @@ Arenas
         ├── n [Moved ← WhileLoop]
         ├── i [Copy]
         └── h [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_arg_into_one_of_two_holders.bork
+Ownership Error [461..465] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun pick
+│   ├── c [Local]
+│   ├── a [Borrow ← call site]
+│   ├── b [Borrow ← call site]
+│   ├── n [Moved ← fun pick]
+│   ├── t [Local]
+│   ├── IfThen
+│   │   └── a [Shared ← fun pick]
+│   └── IfElse
+│       └── b [Shared ← fun pick]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Local]
+        ├── n [Moved ← Block]
+        └── outer [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_swapped.bork
+Ownership Error [461..465] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun pick
+│   ├── c [Local]
+│   ├── a [Borrow ← call site]
+│   ├── b [Borrow ← call site]
+│   ├── n [Moved ← fun pick]
+│   ├── t [Local]
+│   ├── IfThen
+│   │   └── b [Shared ← fun pick]
+│   └── IfElse
+│       └── a [Shared ← fun pick]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Local]
+        ├── n [Moved ← Block]
+        └── outer [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_via_relay.bork
+Ownership Error [520..525] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun pick
+│   ├── c [Local]
+│   ├── a [Borrow ← call site]
+│   ├── b [Borrow ← call site]
+│   ├── n [Moved ← fun pick]
+│   ├── t [Local]
+│   ├── IfThen
+│   │   └── a [Shared ← fun pick]
+│   └── IfElse
+│       └── b [Shared ← fun pick]
+├── fun relay
+│   ├── c [Local]
+│   ├── a [Borrow ← call site]
+│   ├── b [Borrow ← call site]
+│   └── n [Moved ← fun relay]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Local]
+        ├── n [Moved ← Block]
+        └── outer [Borrow ← fun main]
 == programs/check_fail/classes/call_stores_arg_into_outer_object.bork
 Ownership Error [357..361] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas
