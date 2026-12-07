@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use super::body::*;
-use crate::ty::TyCtx;
+use crate::ty::{TyCtx, TyId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyError {
@@ -306,10 +306,15 @@ impl Verifier<'_> {
         p.is_bare() && self.is_ref_ty(p.local) && self.body.local(p.local).is_some_and(|d| kinds.contains(&d.kind))
     }
 
+    /// The full type of `p` when it names a managed reference (`None`: not one, or the type is unknown).
+    fn slot_ref_ty(&self, p: &Place) -> Option<TyId> {
+        let ty = crate::mir::lease::place_ty(self.body, self.tcx, p)?;
+        self.tcx.is_managed_ref(ty).then_some(ty)
+    }
+
     /// Whether `p` names a slot of adaptive `Ref<T>` type (`None`: not a managed reference, or the type is unknown).
     fn slot_adaptive(&self, p: &Place) -> Option<bool> {
-        let ty = crate::mir::lease::place_ty(self.body, self.tcx, p)?;
-        self.tcx.is_managed_ref(ty).then(|| self.tcx.is_adap_ref(ty))
+        self.slot_ref_ty(p).map(|ty| self.tcx.is_adap_ref(ty))
     }
 
     fn is_ref_temp(&self, l: Local) -> bool {
@@ -451,11 +456,11 @@ impl Verifier<'_> {
                     Some(_) => None,
                 };
             }
-            // A clone or move keeps the handle's `RefKind`; it cannot turn an `ArenaRef` into a `Ref` or back.
+            // A clone or move keeps the handle: the type, target included, stays the same (only a `Rehome` converts).
             StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) } | RefOp::MoveOut { dst, src: p }) => {
-                problem = match (self.slot_adaptive(dst), self.slot_adaptive(p)) {
+                problem = match (self.slot_ref_ty(dst), self.slot_ref_ty(p)) {
                     (Some(a), Some(b)) if a == b => None,
-                    (Some(_), Some(_)) => Some(format!("`{dst:?}` and `{p:?}` have different reference types; only a Rehome converts")),
+                    (Some(_), Some(_)) => Some(format!("`{dst:?}` and `{p:?}` have different reference types (kind or target); only a Rehome converts")),
                     _ => Some(format!("`{dst:?}` or `{p:?}` is not a resolved managed-reference place, so the reference types cannot be compared")),
                 };
             }
@@ -477,12 +482,11 @@ impl Verifier<'_> {
                             if !self.is_ref_local(d, &[LocalKind::Temp]) {
                                 return Some(format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"));
                             }
-                            // The handle keeps its `RefKind`: a load or take cannot turn `ArenaRef` into `Ref` or back.
-                            let (want, got) = (elem.map(|e| self.tcx.is_adap_ref(e)), self.slot_adaptive(d));
-                            (want != got).then(|| format!("{op:?} of a `{}` element writes a different reference type into `{d:?}`", if want == Some(true) { "Ref" } else { "ArenaRef" }))
+                            // The handle is kept as it is: the destination has the element's full type, kind and target.
+                            (elem != self.slot_ref_ty(d)).then(|| format!("{op:?} of a `{}` element writes a different reference type into `{d:?}`", elem.map_or("?".to_string(), |e| self.tcx.display(e).to_string())))
                         }),
                     IntrinsicOp::SlotStore if ref_elem && arena.is_none() => Some("SlotStore of a Ref handle without a destination owner".into()),
-                    IntrinsicOp::SlotStore if ref_elem && args.get(2).and_then(Operand::place).is_some_and(|v| self.slot_adaptive(v) != elem.map(|e| self.tcx.is_adap_ref(e))) => {
+                    IntrinsicOp::SlotStore if ref_elem && args.get(2).and_then(Operand::place).is_some_and(|v| self.slot_ref_ty(v) != elem) => {
                         Some("SlotStore stores a different reference type than the buffer element".into())
                     }
                     IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => Some(format!("{op:?} without a destination arena")),

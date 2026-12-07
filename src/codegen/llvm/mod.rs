@@ -239,6 +239,50 @@ mod tests {
         }
     }
 
+    /// The body of `block` (`enum.copy.<n>`) of the function whose `define` line contains `function`.
+    fn enum_copy_blocks(ir: &str, function: &str) -> Vec<String> {
+        let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains(function))).expect("function");
+        let body = &ir[start..];
+        let body = &body[..body.find("\n}\n").expect("end of function")];
+        let mut blocks = Vec::new();
+        let mut current: Option<String> = None;
+        for line in body.lines() {
+            // A label line is `name:` with an optional `; preds = ...` comment.
+            if !line.starts_with(' ') && !line.starts_with(';') && line.split(';').next().is_some_and(|l| l.trim_end().ends_with(':')) {
+                blocks.extend(current.take());
+                let is_arm = line.starts_with("enum.copy.") && !line.starts_with("enum.copy.after") && !line.starts_with("enum.copy.end");
+                current = is_arm.then(String::new);
+            } else if let Some(text) = current.as_mut() {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        blocks.extend(current);
+        blocks
+    }
+
+    /// An existing enum value captured by a `move` closure is copied into the environment's arena (`copy_ref_enum_into`):
+    /// the clone-and-store of each handle in the `enum.copy.<variant>` block must use the adaptive symbol, and the
+    /// `ArenaRef` twin the ordinary one. Constructing the enum directly (`mkEnum`) never reaches that block.
+    #[test]
+    fn enum_copy_into_stores_handles_with_the_adaptive_symbol() {
+        let program = |kind: &str| {
+            format!("class Node {{ id: i32 }}\nenum Link {{ Nothing, One(a: {kind}<Node>) }}\nfun apply(f: () -> i32): i32 {{ return f() }}\nfun eat(l: Link): i32 {{ return 1 }}\nfun main(): i32 {{\n val n = Node(7)\n val r: {kind}<Node> = n\n var got = 0\n {{\n  val link = Link.One(r)\n  got = got + apply() move (link) {{ -> eat(link) }}\n }}\n return got\n}}\n")
+        };
+        let (adaptive, plain) = (planner_ir(&program("Ref")), planner_ir(&program("ArenaRef")));
+        let (adaptive_blocks, plain_blocks) = (enum_copy_blocks(&adaptive, "closure.copy"), enum_copy_blocks(&plain, "closure.copy"));
+        assert!(!plain_blocks.is_empty(), "the capture does not reach copy_ref_enum_into:\n{plain}");
+        assert_eq!(adaptive_blocks.len(), plain_blocks.len(), "{adaptive}");
+        for block in &adaptive_blocks {
+            assert!(block.contains("call void @bork_ref_store_take_adaptive_ptr("), "no adaptive store in the enum.copy block:\n{block}");
+            assert!(!block.contains("@bork_ref_store_take_ptr("), "{block}");
+        }
+        for block in &plain_blocks {
+            assert!(block.contains("call void @bork_ref_store_take_ptr("), "{block}");
+            assert!(!block.contains("_adaptive"), "{block}");
+        }
+    }
+
     /// `function -> classifying runtime calls` of `ir`, with each `_adaptive` symbol folded onto its ordinary name, plus the
     /// number of calls that used an adaptive symbol and of ordinary classifying symbols.
     fn classifying_calls(ir: &str) -> std::collections::BTreeMap<String, (std::collections::BTreeMap<String, usize>, usize, usize)> {

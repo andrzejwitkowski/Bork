@@ -390,10 +390,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 StmtKind::Ref(op) => {
                     let managed = |p: &Place| place_ty(cx, body, p).filter(|t| cx.tcx.is_managed_ref(*t)).map(|_| ());
                     let same_ref_type = |d: &Place, o: &Operand| match o.place() {
-                        Some(p) => {
-                            let adaptive = |p: &Place| place_ty(cx, body, p).map(|t| cx.tcx.is_adap_ref(t));
-                            (adaptive(d).is_some() && adaptive(d) == adaptive(p)).then_some(())
-                        }
+                        Some(p) => (place_ty(cx, body, d).is_some() && place_ty(cx, body, d) == place_ty(cx, body, p)).then_some(()),
                         None => Some(()),
                     };
                     let refv = |o: &Operand| match o {

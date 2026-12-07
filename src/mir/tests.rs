@@ -1375,3 +1375,39 @@ fn slot_load_and_take_keep_the_reference_type_of_the_buffer_element() {
         assert!(!load(false, &mut e).iter().any(|m| m.contains("different reference type")), "{op:?}");
     }
 }
+
+/// Same reference kind, different target: `ArenaRef<i32>` against `ArenaRef<bool>` (and `Ref` likewise).
+#[test]
+fn same_kind_different_target_is_rejected_for_clone_move_and_slot_ops() {
+    let mut tcx = crate::frontend::check("fun main() {\n var v = Vec::<i32>()\n v.push(1)\n}\n").tcx;
+    let (int, unit, boolean) = (tcx.prim_id(Prim::I32), tcx.prim_id(Prim::Unit), tcx.prim_id(Prim::Bool));
+    let handle = tcx.arena_ref(int);
+    let mut e = Env { tcx, int, unit, handle, boolean };
+    for adaptive in [false, true] {
+        let (a, b) = if adaptive { (e.tcx.adap_ref(int), e.tcx.adap_ref(boolean)) } else { (e.tcx.arena_ref(int), e.tcx.arena_ref(boolean)) };
+        let buf_a = e.tcx.buf_of(a);
+        // `_1: a`, `_3: b`, `_4: Buf<a>`; a second `a` temp `_5` is the matching-type control.
+        let setup = |e: &Env, stmts: Vec<StmtKind>| {
+            let mut body = body(e, vec![], TermKind::Return);
+            body.locals[1] = local(a, LocalKind::Temp);
+            body.locals.extend([local(b, LocalKind::Temp), local(buf_a, LocalKind::Var), local(a, LocalKind::Temp)]);
+            body.blocks[0].stmts.extend(stmts.into_iter().map(stmt));
+            body
+        };
+        let has_mismatch = |msgs: &[String]| msgs.iter().any(|m| m.contains("different reference type"));
+        let clone = |dst: u32, src: u32| StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Copy(p(src)) });
+        let move_out = |dst: u32, src: u32| StmtKind::Ref(RefOp::MoveOut { dst: p(dst), src: p(src) });
+        let slot = |op, dst: Option<u32>, args: Vec<Operand>, arena| StmtKind::Intrinsic { dst: dst.map(p), op, args, arena };
+        for (name, mismatch, control) in [
+            ("Clone", clone(3, 1), clone(5, 1)),
+            ("MoveOut", move_out(3, 1), move_out(5, 1)),
+            ("SlotLoad", slot(IntrinsicOp::SlotLoad, Some(3), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None), slot(IntrinsicOp::SlotLoad, Some(5), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None)),
+            ("SlotTake", slot(IntrinsicOp::SlotTake, Some(3), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None), slot(IntrinsicOp::SlotTake, Some(5), vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0))], None)),
+            ("SlotStore", slot(IntrinsicOp::SlotStore, None, vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0)), Operand::Copy(p(3))], Some(ArenaTarget::Current)), slot(IntrinsicOp::SlotStore, None, vec![Operand::Copy(p(4)), Operand::Const(Const::Int(0)), Operand::Copy(p(5))], Some(ArenaTarget::Current))),
+        ] {
+            assert!(has_mismatch(&messages(&e, &setup(&e, vec![mismatch]))), "{name} (adaptive = {adaptive}): different target not rejected");
+            let ok = messages(&e, &setup(&e, vec![control]));
+            assert!(!has_mismatch(&ok), "{name} (adaptive = {adaptive}): matching types rejected: {ok:?}");
+        }
+    }
+}
