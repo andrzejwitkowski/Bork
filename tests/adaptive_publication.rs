@@ -868,3 +868,54 @@ fn s3_a_nullable_parameter_that_is_only_read_leaves_everything_scoped() {
         assert!(d.iter().all(|d| is_scoped(*d)), "{call}: {d:?}");
     }
 }
+
+// --- #420 review: call-site clones and owner confinement ---
+
+/// `wrap` builds a holder, stores its (caller-owned) argument into it and returns the holder; `relays` forwards it.
+fn wrapped(levels: usize, caller: &str) -> String {
+    let mut src = format!("{NODE}class H {{ n: Node }}\nfun wrap(n: Node): H {{ val h = H(Node(9))\n h.n = move n\n return h }}\n");
+    let mut inner = "wrap".to_string();
+    for i in 1..=levels {
+        src += &format!("fun r{i}(n: Node): H {{ return {inner}(move n) }}\n");
+        inner = format!("r{i}");
+    }
+    src + &caller.replace("CALL", &inner)
+}
+
+#[test]
+fn s3_a_holder_returned_through_call_levels_keeps_the_stored_argument_alive() {
+    // The caller returns the holder, so the object it passed in must outlive the caller; the unrelated `Node(9)` the
+    // callee allocates itself is not what is constrained. Holds through 1, 2, 4 levels (the clone depth cap is 2).
+    for levels in [0, 1, 2, 4] {
+        let plan = nodes(&plan_of(&wrapped(levels, "fun outer(): H { val n = Node(1)\n return CALL(move n) }\nfun main() { val h = outer() }")));
+        assert!(plan.contains(&LifetimeDomain::Program), "{levels} levels: {plan:?}");
+    }
+}
+
+#[test]
+fn s3_a_holder_kept_local_confines_the_stored_argument() {
+    // Negative control, direct call: nothing outlives the caller's scope.
+    let plan = nodes(&plan_of(&wrapped(0, "fun main() { val n = Node(1)\n val h = CALL(move n) }")));
+    assert!(plan.iter().all(|d| is_scoped(*d)), "{plan:?}");
+    // Past the depth cap the clones share a node: merging constraints may only promote, never confine more.
+    let deep = nodes(&plan_of(&wrapped(4, "fun main() { val n = Node(1)\n val h = CALL(move n) }")));
+    assert!(deep.iter().all(|d| is_scoped(*d) || *d == LifetimeDomain::Program), "{deep:?}");
+}
+
+#[test]
+fn s3_a_local_owner_that_is_proven_local_does_not_promote_the_parameter() {
+    // `h` is this body's own object and nothing lets it escape: the lease it owns on the parameter is confined.
+    let src = format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun f(n: Node) {{ val z = Node(9)\n var h = Holder(z)\n val r: ArenaRef<Node> = n\n h.r = r\n val k = 1 }}\nfun main() {{ val n = Node(1)\n f(move n) }}"
+    );
+    assert!(nodes(&plan_of(&src)).iter().all(|d| is_scoped(*d)), "{:?}", plan_of(&src));
+}
+
+#[test]
+fn s3_a_local_owner_that_escapes_promotes_the_parameter() {
+    let src = format!(
+        "{NODE}class Holder {{ r: ArenaRef<Node> }}\nfun f(n: Node) {{ val z = Node(9)\n var h = Holder(z)\n val r: ArenaRef<Node> = n\n h.r = r\n var v = Vec::<() -> i32>()\n v.push(move (h) {{ -> if val q = h.r {{ q.id }} else {{ 0 }} }}) }}\nfun main() {{ val n = Node(1)\n f(move n) }}"
+    );
+    let plan = nodes(&plan_of(&src));
+    assert_eq!(plan.last(), Some(&LifetimeDomain::Program), "{plan:?}");
+}

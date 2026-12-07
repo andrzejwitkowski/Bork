@@ -27,6 +27,22 @@ fn copy_like(k: &StmtKind) -> Option<(&Place, &Place)> {
     }
 }
 
+/// Whether the statement leaves the destination holding something of the source's lifetime. `CopyInto` makes new storage
+/// (arrays, `Vec`s, text, enum slots): the copy keeps only the handles its *elements* hold, never the source's own storage.
+fn retains(body: &Body, tcx: &TyCtx, k: &StmtKind, src: &Place) -> bool {
+    let Some(ty) = place_ty(body, tcx, src) else { return true };
+    if !matches!(k, StmtKind::CopyInto { .. }) {
+        return carries(tcx, ty);
+    }
+    if tcx.is_text(ty) || tcx.is_string(ty) {
+        return false;
+    }
+    match tcx.array_elem(ty).or_else(|| tcx.vec_elem(ty)) {
+        Some(elem) => carries(tcx, elem),
+        None => carries(tcx, ty),
+    }
+}
+
 pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
     let mut out: Stores = bodies.iter().map(|b| (b.name.clone(), HashSet::new())).collect();
     loop {
@@ -42,7 +58,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
                 for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                     let (dst, src) = match (copy_like(&s.kind), &s.kind) {
                         // A projected source (`x = a.field`) is reached from `a`: it keeps `a`'s origins (#424).
-                        (Some((d, x)), _) if d.is_bare() => (d, x),
+                        (Some((d, x)), _) if d.is_bare() && retains(body, tcx, &s.kind, x) => (d, x),
                         (_, StmtKind::Borrow { dst, src, .. }) if dst.is_bare() => (dst, src),
                         _ => continue,
                     };
@@ -60,7 +76,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                 if let Some((dst, src)) = copy_like(&s.kind) {
                     // Only a value that can hold a handle is a store of one (`dst.id = src.id` copies an `i32`).
-                    if !carrying(body, tcx, src) {
+                    if !retains(body, tcx, &s.kind, src) {
                         continue;
                     }
                     if let (false, Some(js), Some(is)) = (dst.is_bare(), alias.get(&dst.local), alias.get(&src.local)) {
@@ -290,7 +306,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
                         alloc.entry(dst.local).or_default().insert((depth, in_loop));
                     }
-                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if src.is_bare() => {
+                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if src.is_bare() && retains(body, tcx, &s.kind, src) => {
                         if dst.is_bare() && dst.local == body.ret {
                             // `return a` of an object declared in a loop body: freed on every iteration.
                             if let (true, Some(name)) = (alloc.get(&src.local).is_some_and(|a| a.iter().any(|(_, l)| *l)), body.local(src.local).and_then(|l| l.name.clone())) {

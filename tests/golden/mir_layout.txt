@@ -172,8 +172,14 @@ class Holder size=16 align=8 fields=[0]
 == programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork
 class Src size=16 align=8 fields=[0]
 class Dst size=4 align=4 fields=[0]
+== programs/build/calls/call_copies_scalar_array_from_inner_object.bork
+class Src size=16 align=8 fields=[0]
+class Dst size=16 align=8 fields=[0]
 == programs/build/calls/call_copies_scalar_field_from_inner_object.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/calls/call_copies_text_from_inner_object.bork
+class Src size=16 align=8 fields=[0]
+class Dst size=16 align=8 fields=[0]
 == programs/build/calls/call_lease_on_argument.bork
 class Node size=4 align=4 fields=[0]
 class H size=24 align=8 fields=[0]

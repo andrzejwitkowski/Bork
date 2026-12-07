@@ -2378,9 +2378,29 @@ Arenas
     └── Block
         ├── inner [Moved ← Block]
         └── outer [Borrow ← fun main]
+== programs/build/calls/call_copies_scalar_array_from_inner_object.bork
+Arenas
+├── fun copyIds
+│   ├── src [Local]
+│   └── dst [Borrow ← call site]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Moved ← Block]
+        └── outer [Borrow ← fun main]
 == programs/build/calls/call_copies_scalar_field_from_inner_object.bork
 Arenas
 ├── fun copyId
+│   ├── src [Local]
+│   └── dst [Borrow ← call site]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Moved ← Block]
+        └── outer [Borrow ← fun main]
+== programs/build/calls/call_copies_text_from_inner_object.bork
+Arenas
+├── fun copyS
 │   ├── src [Local]
 │   └── dst [Borrow ← call site]
 └── fun main

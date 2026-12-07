@@ -1,0 +1,15 @@
+// exit: 0
+// stdout: 5\n
+// #420 review control: `dst.ids = src.ids` copies the array bytes into dst's arena; dst keeps no pointer into src's.
+class Src { ids: [i32; 1] }
+class Dst { ids: [i32; 1] }
+fun copyIds(src: Src, dst: &rw Dst) { dst.ids = src.ids }
+fun main(): i32 {
+    var outer = Dst([0])
+    {
+        val inner = Src([5])
+        copyIds(move inner, &rw outer)
+    }
+    println(outer.ids[0])
+    return 0
+}

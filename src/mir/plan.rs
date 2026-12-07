@@ -426,7 +426,13 @@ impl Pass<'_> {
                             match (self.st.virt.contains_key(n), self.placed_in(*n)) {
                                 (true, _) => _ = self.st.leases.insert((*t, LeaseOwner::Param(*n))),
                                 (false, Some(k)) => _ = self.st.leases.insert((*t, LeaseOwner::Sink(k))),
-                                (false, None) => {}
+                                // Not placed in a caller arena: this body's own object, which dies before the parameter's caller-owned
+                                // object unless it is program-lived or this body knows nothing about where it lives.
+                                (false, None) => {
+                                    if self.st.program.contains(n) || self.sites_of(*n).is_empty() {
+                                        self.st.mark_program(&Origins::from([*t]));
+                                    }
+                                }
                             }
                         }
                     }
