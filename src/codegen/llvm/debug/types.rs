@@ -125,7 +125,7 @@ impl<'ctx> DebugInfo<'ctx> {
 
     /// `ArenaRef<T>`: the control word, the object pointer and the kind byte of a `RefHandle`.
     fn ref_di(&self, cx: &Codegen<'ctx>, ty: TyId, key: &str) -> DIType<'ctx> {
-        let target = cx.tcx.arena_ref_inner(ty).expect("Ref inner");
+        let target = cx.tcx.managed_ref_inner(ty).expect("Ref inner");
         let object = self.pointer(
             cx,
             self.payload(cx, &record_name(cx, target).expect("Ref record")),

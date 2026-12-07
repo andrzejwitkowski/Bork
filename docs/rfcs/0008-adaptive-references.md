@@ -863,19 +863,29 @@ Changing the issues happens only after the owner accepts the RFC.
 
 ### 17.0 A1 matrix: reclassification sites (#388)
 
-Flag source is always `tcx.is_adap_ref(<type of the slot written>)`. Runtime symbols: ordinary `bork_ref_{create_out,store_take_ptr,rehome_out}`, adaptive `bork_ref_{create_adaptive_out,store_take_adaptive_ptr,rehome_adaptive_out}`. Adaptive executable lowering stays gated (`Capability::AdaptiveRef`); the lowering tests below feed planner-mode MIR (`build_program_for_planner`) straight to `emit_module_from`, each with an `ArenaRef` twin that must emit only ordinary symbols.
+Flag source is always `tcx.is_adap_ref(<type of the slot written>)`. Runtime symbols: ordinary `bork_ref_{create_out,store_take_ptr,rehome_out}`, adaptive `bork_ref_{create_adaptive_out,store_take_adaptive_ptr,rehome_adaptive_out}`. Adaptive executable lowering stays gated (`Capability::AdaptiveRef`); the lowering tests feed planner-mode MIR (`build_program_for_planner`) straight to `emit_module_from`.
 
-| Site | Op | Slot type used for the flag | Builder test | LLVM call-emission test |
+`adaptive_flag_reaches_every_lowering_site` takes a corpus program, swaps `ArenaRef<` for `Ref<`, and checks **per emitted function** (glue functions included) that no ordinary classifying symbol is called and that the call counts equal the `ArenaRef` twin's. The `site` column is the function the site emits into; it must contain an adaptive call.
+
+| Site | Op | Slot type for the flag | Builder test | LLVM test (function holding the call) |
 |---|---|---|---|---|
-| `mir/build/refs.rs` `ref_create` | `Create` | `e.ty` | `builder_sets_adaptive_on_create_store_and_rehome_by_slot_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` (create + field store) |
-| `mir/build/own.rs` `store_owned` (fields, enum payloads) | `Store` | field `ty` | same | same |
-| `mir/build/stmt.rs` assignment to a `Ref` local | `Store` | the local's type | same | gated: no executable path |
-| `mir/build/place.rs` `ref_element_store` (array element, fresh and overwrite) | `Store` | `el.ty` | `array_element_stores_carry_the_flag_of_the_element_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` (array element) |
-| `mir/build/place.rs` `materialize` (result sink) | `Rehome` | `ty` | `rehome_into_the_result_sink_carries_the_flag_of_the_returned_type` | same (rehome) |
-| `codegen/llvm/{buf,value_ops,lower}.rs`: `Buf`/`SegBuf` `SlotStore`/`SlotLoad`/`SlotTake`/`SlotDrop`, array/`Vec` copy, closure copy glue and environment, enum copy | store, clone, drop | element / capture / field type, through `is_managed_ref` | n/a | `SlotStore` and the copy paths pass `is_adap_ref(elem)` to `ref_store`; reachable only for adaptive types once the gate opens |
+| `mir/build/refs.rs` `ref_create` | `Create` | `e.ty` | `builder_sets_adaptive_on_create_store_and_rehome_by_slot_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` |
+| `mir/build/own.rs` `store_owned` (fields, enum payloads) | `Store` | field `ty` | same | same; `bork.mkEnum` (`return_object_with_ref_field.bork`) |
+| `mir/build/stmt.rs` assignment to a `Ref` local | `Store` | the local's type | same | per-function check above |
+| `mir/build/place.rs` `ref_element_store` (array element) | `Store` | `el.ty` | `array_element_stores_carry_the_flag_of_the_element_type` | `main` (`ref_array_out_of_block.bork`) |
+| `mir/build/place.rs` `materialize` (result sink) | `Rehome` | `ty` | `rehome_into_the_result_sink_carries_the_flag_of_the_returned_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` (rehome) |
+| `buf.rs` `buf_store_in` / `SlotStore` over `Buf` | store | `elem` | n/a | `bork.Vec.push<Ref<..>>` (`vec/ref_promote.bork`) |
+| `buf.rs` / `SlotStore` over `SegBuf` | store | `elem` | n/a | `bork.SegVec.push<Ref<..>>` (`segvec/ref_promote.bork`) |
+| `value_ops.rs` `copy_owned_element` (array/`Vec` copy) | store | `elem_ty` | n/a | `main` (`ref_array_out_of_block.bork`), `Vec.assignFrom` |
+| `value_ops.rs` closure copy glue | store | `tys[k]` | n/a | `bork.closure.copy.main$closure0` (`move_ref_capture.bork`) |
+| `lower.rs` closure environment build | store | capture type | n/a | `main` (`move_ref_capture.bork`) |
+| `value_ops.rs` enum payload copy | store | `field.ty` | n/a | `bork.mkEnum` |
+| `SlotLoad`, `SlotTake` | clone / move out | element type kept | `slot_load_and_take_keep_the_reference_type_of_the_buffer_element` (verifier) | `codegen supported()` compares the element type id |
 | `Clone`, `MoveOut`, `Drop`, `Eq`, `IsNone`, observation | none | not reclassifying; `Back` behaves as `Strong` | n/a | `bork_runtime` `adaptive_newer_dynamic_owner_gets_a_counted_back_and_ordinary_gets_weak` |
 
-Verifier: `adaptive` must equal `is_adap_ref` of the slot, and a slot whose type cannot be resolved to a managed reference is an error (`adaptive_flag_on_a_slot_that_is_not_a_managed_reference_is_rejected`). `Clone`/`MoveOut` need both places resolved and of the same reference type (`clone_across_reference_types_is_rejected`, `clone_from_an_unresolved_place_is_rejected`); only `Rehome` converts, and codegen's `supported` repeats that check. `lease::conf` gives no `Weak`/newer-owner exemption to an adaptive `Create`, `Rehome`, `Store`, `SlotStore` or owned closure capture. Verifier, lease analysis and the codegen shape checks use `is_managed_ref`; the remaining `is_arena_ref` uses are in typeck and the type queries.
+Limits of the LLVM evidence: for the sites whose function is `main`, the check cannot tell which statement of `main` emitted the call, only that the function's calls equal its twin's with every one adaptive. Debug info for `Ref<T>` is covered by `debug_info_describes_adaptive_refs`.
+
+Verifier: `adaptive` must equal `is_adap_ref` of the slot, and a slot whose type cannot be resolved to a managed reference is an error. `Clone`/`MoveOut`/`SlotLoad`/`SlotTake` need both sides resolved and of the same reference type, and `SlotStore` stores the buffer's element type; only `Rehome` converts. Codegen's `supported` repeats the `Clone`/`MoveOut` check. `lease::conf` gives no `Weak`/newer-owner exemption to an adaptive `Create`, `Rehome`, `Store`, `SlotStore` or owned closure capture. Verifier, lease analysis and the codegen shape checks use `is_managed_ref`; the remaining `is_arena_ref` uses are in typeck and the type queries.
 
 ### 17.1 MIR verifier for §5.4, §5.5 and §5.6 (#412)
 

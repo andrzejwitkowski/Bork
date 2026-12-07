@@ -1354,3 +1354,24 @@ fn clone_from_an_unresolved_place_is_rejected() {
     b.blocks[0].stmts.push(stmt(StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(Place { local: Local(1), proj: vec![Proj::Field(3)] }) })));
     has(&messages(&e, &b), "cannot be compared");
 }
+
+#[test]
+fn slot_load_and_take_keep_the_reference_type_of_the_buffer_element() {
+    // `Buf` is a prelude type, so the types come from a checked program rather than the bare `env()`.
+    let mut tcx = crate::frontend::check("fun main() {\n var v = Vec::<i32>()\n v.push(1)\n}\n").tcx;
+    let (int, unit, boolean) = (tcx.prim_id(Prim::I32), tcx.prim_id(Prim::Unit), tcx.prim_id(Prim::Bool));
+    let handle = tcx.arena_ref(int);
+    let mut e = Env { tcx, int, unit, handle, boolean };
+    let plain_buf = e.tcx.buf_of(e.handle);
+    for op in [IntrinsicOp::SlotLoad, IntrinsicOp::SlotTake] {
+        // `Buf<ArenaRef<i32>>` read into an adaptive `Ref<i32>` temporary, and the matching-type control.
+        let load = |dst_adaptive: bool, e: &mut Env| {
+            let mut b = if dst_adaptive { adaptive_body(e, vec![]) } else { body(e, vec![], TermKind::Return) };
+            b.locals.push(local(plain_buf, LocalKind::Var));
+            b.blocks[0].stmts.push(stmt(StmtKind::Intrinsic { dst: Some(p(1)), op, args: vec![Operand::Copy(p(3)), Operand::Const(Const::Int(0))], arena: None }));
+            messages(e, &b)
+        };
+        has(&load(true, &mut e), "writes a different reference type");
+        assert!(!load(false, &mut e).iter().any(|m| m.contains("different reference type")), "{op:?}");
+    }
+}

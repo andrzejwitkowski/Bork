@@ -193,13 +193,26 @@ mod tests {
     /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered). It never reaches the executable path: `build_bodies` rejects
     /// `Ref<T>`, so these bodies are handed to `emit_module_from` directly to test flag propagation through lowering (#388).
     fn planner_ir(source: &str) -> String {
+        planner_ir_with(source, None)
+    }
+
+    fn planner_ir_with(source: &str, debug: Option<&Path>) -> String {
         let checked = check(source);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (mono, tcx) = monomorphized(&checked);
         let bodies = crate::mir::build::build_program_for_planner(&mono, &tcx).expect("planner MIR").into_iter().map(Ok).collect();
         let context = Context::create();
-        let module = emit_module_from(&context, &mono, &tcx, None, bodies).expect("emit");
+        let module = emit_module_from(&context, &mono, &tcx, debug.map(|path| (source, path)), bodies).expect("emit");
         module.print_to_string().to_string()
+    }
+
+    /// Debug info for an adaptive `Ref<T>` local, class field and array element resolves the target (`managed_ref_inner`).
+    #[test]
+    fn debug_info_describes_adaptive_refs() {
+        let source = "class Node { id: i32\n next: Ref<Node> }\nfun main() {\n val a = Node(1, None)\n val r: Ref<Node> = a\n var v = Vec::<Ref<Node>>()\n v.push(move r)\n}\n";
+        let ir = planner_ir_with(source, Some(Path::new("adaptive_debug.bork")));
+        assert!(ir.contains("bork::Ref<Node>"), "no debug type for the adaptive reference:\n{ir}");
+        assert!(ir.contains("call void @bork_ref_store_take_adaptive_ptr("), "{ir}");
     }
 
     /// The adaptive flag picks the runtime symbol at every site: create, store (field, array element), rehome. The
@@ -223,6 +236,68 @@ mod tests {
                 assert!(plain.contains(&format!("call void @{symbol}(")), "{name}: no call to {symbol} in the ArenaRef twin:\n{plain}");
             }
             assert!(!plain.contains("_adaptive"), "{name}: the ArenaRef twin must not call an adaptive entrypoint:\n{plain}");
+        }
+    }
+
+    /// `function -> classifying runtime calls` of `ir`, with each `_adaptive` symbol folded onto its ordinary name, plus the
+    /// number of calls that used an adaptive symbol and of ordinary classifying symbols.
+    fn classifying_calls(ir: &str) -> std::collections::BTreeMap<String, (std::collections::BTreeMap<String, usize>, usize, usize)> {
+        let mut out: std::collections::BTreeMap<String, (std::collections::BTreeMap<String, usize>, usize, usize)> = Default::default();
+        let mut current = String::new();
+        for line in ir.lines() {
+            if line.starts_with("define") {
+                // Instance names embed the type: fold `ArenaRef<` onto `Ref<` so the twin lines up.
+                current = line.split('@').nth(1).unwrap_or("").split('(').next().unwrap_or("").replace("ArenaRef<", "Ref<");
+            }
+            if !line.contains("call ") {
+                continue;
+            }
+            let Some(symbol) = line.split("@bork_ref_").nth(1).map(|r| r.split('(').next().unwrap_or("")) else { continue };
+            let (base, adaptive) = match symbol.strip_suffix("_adaptive_out").map(|b| format!("{b}_out")).or_else(|| symbol.strip_suffix("_adaptive_ptr").map(|b| format!("{b}_ptr"))) {
+                Some(base) => (base, true),
+                None => (symbol.to_string(), false),
+            };
+            if !["create_out", "store_take_ptr", "rehome_out"].contains(&base.as_str()) {
+                continue;
+            }
+            let entry = out.entry(current.clone()).or_default();
+            *entry.0.entry(base).or_default() += 1;
+            if adaptive { entry.1 += 1 } else { entry.2 += 1 }
+        }
+        out
+    }
+
+    /// A1 (#388): in every function and glue function of a program with `Ref<T>` in place of `ArenaRef<T>`, each classifying
+    /// call uses the adaptive symbol and the call counts are those of the `ArenaRef` twin, so no lowering site is missed.
+    /// `site` names the function the lowering site emits into, and it must hold at least one such call.
+    #[test]
+    fn adaptive_flag_reaches_every_lowering_site() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("programs/build");
+        let cases = [
+            ("Vec/Buf SlotStore", "vec/ref_promote.bork", "bork.Vec.push<Ref<"),
+            ("SegBuf SlotStore", "segvec/ref_promote.bork", "bork.SegVec.push<Ref<"),
+            ("closure copy glue", "closures/move_ref_capture.bork", "bork.closure.copy.main$closure0"),
+            ("closure environment", "closures/move_ref_capture.bork", "main"),
+            ("array copy", "move_and_promote/ref_array_out_of_block.bork", "main"),
+            ("enum payload copy", "arena_refs/return_object_with_ref_field.bork", "bork.mkEnum"),
+        ];
+        for (name, file, site) in cases {
+            let twin_src = std::fs::read_to_string(root.join(file)).unwrap();
+            let (adaptive, twin) = (planner_ir(&twin_src.replace("ArenaRef<", "Ref<")), planner_ir(&twin_src));
+            let (adaptive_calls, twin_calls) = (classifying_calls(&adaptive), classifying_calls(&twin));
+            let (functions, twin_functions): (Vec<_>, Vec<_>) = (adaptive_calls.keys().collect(), twin_calls.keys().collect());
+            assert_eq!(functions, twin_functions, "{name} ({file}): different functions emit classifying calls");
+            for (function, (calls, adaptive_count, ordinary_count)) in &adaptive_calls {
+                assert_eq!(*ordinary_count, 0, "{name} ({file}): `{function}` uses an ordinary classifying symbol for a `Ref`");
+                let (twin_counts, twin_adaptive, twin_ordinary) = &twin_calls[function];
+                assert_eq!((calls, *adaptive_count), (twin_counts, *twin_ordinary), "{name} ({file}): `{function}` differs from its ArenaRef twin");
+                assert_eq!(*twin_adaptive, 0, "{name} ({file}): the ArenaRef twin of `{function}` used an adaptive symbol");
+            }
+            assert!(
+                adaptive_calls.iter().any(|(function, (_, count, _))| function.contains(site.trim_matches('"')) && *count > 0),
+                "{name} ({file}): no adaptive call inside `{site}`; functions: {:?}",
+                adaptive_calls.keys().collect::<Vec<_>>()
+            );
         }
     }
 

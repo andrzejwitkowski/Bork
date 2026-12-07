@@ -474,9 +474,17 @@ impl Verifier<'_> {
                     IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad if ref_elem => dst
                         .as_ref()
                         .map_or(Some(format!("{op:?} of a Ref has no destination")), |d| {
-                            (!self.is_ref_local(d, &[LocalKind::Temp])).then(|| format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"))
+                            if !self.is_ref_local(d, &[LocalKind::Temp]) {
+                                return Some(format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"));
+                            }
+                            // The handle keeps its `RefKind`: a load or take cannot turn `ArenaRef` into `Ref` or back.
+                            let (want, got) = (elem.map(|e| self.tcx.is_adap_ref(e)), self.slot_adaptive(d));
+                            (want != got).then(|| format!("{op:?} of a `{}` element writes a different reference type into `{d:?}`", if want == Some(true) { "Ref" } else { "ArenaRef" }))
                         }),
                     IntrinsicOp::SlotStore if ref_elem && arena.is_none() => Some("SlotStore of a Ref handle without a destination owner".into()),
+                    IntrinsicOp::SlotStore if ref_elem && args.get(2).and_then(Operand::place).is_some_and(|v| self.slot_adaptive(v) != elem.map(|e| self.tcx.is_adap_ref(e))) => {
+                        Some("SlotStore stores a different reference type than the buffer element".into())
+                    }
                     IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => Some(format!("{op:?} without a destination arena")),
                     _ => None,
                 };
