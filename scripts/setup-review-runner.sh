@@ -21,7 +21,7 @@ npm install --prefix "$data_dir/tools" @alibaba-group/open-code-review@1.14.2
 cat > "$HOME/.config/bork-review/review.env" <<'PROFILE'
 export PATH="$HOME/.local/share/bork-review/tools/node_modules/.bin:$PATH"
 export OCR_LLM_URL=https://opencode.ai/inference/go/openai/v1/chat/completions
-export OCR_LLM_MODEL=gpt-5.6-luna
+export OCR_LLM_MODEL=deepseek-v4.1-flash
 export OCR_LLM_PROTOCOL=openai
 export OCR_USE_ANTHROPIC=false
 export OCR_LLM_TOKEN="$(cat "$HOME/.config/bork-review/opencode-go.key")"
@@ -35,7 +35,7 @@ ocr config set llm.auth_token_cmd 'printf "%s" "$OCR_LLM_TOKEN"'
 ocr config set llm.auth_header ''
 ocr config set llm.extra_headers ''
 ocr config set llm.protocol "$OCR_LLM_PROTOCOL"
-ocr config set llm.extra_body '{}'
+ocr config set llm.extra_body '{"thinking":{"type":"disabled"}}'
 PROFILE
 chmod 600 "$HOME/.config/bork-review/review.env"
 ( source "$HOME/.config/bork-review/review.env"; ocr llm test )
