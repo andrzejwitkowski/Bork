@@ -147,7 +147,9 @@ impl State {
         let mut out = Origins::new();
         let mut work: Vec<NodeId> = seeds.iter().copied().collect();
         while let Some(n) = work.pop() {
-            let held = self.nested.iter().filter(|(a, _)| *a == n).map(|(_, b)| *b).chain(self.field.iter().filter(|((a, _), _)| *a == n).flat_map(|(_, t)| t.iter().copied()));
+            // A parameter's object holds, symbolically, whatever the caller's argument holds (`contents_of`): an edge like the others,
+            // so a copy of a parameter keeps it, also for a node reached from another parameter's contents (#420).
+            let held = self.nested.iter().filter(|(a, _)| *a == n).map(|(_, b)| *b).chain(self.field.iter().filter(|((a, _), _)| *a == n).flat_map(|(_, t)| t.iter().copied())).chain(self.contents_of(&n));
             for h in held.collect::<Vec<_>>() {
                 if out.insert(h) {
                     work.push(h);
@@ -497,6 +499,9 @@ impl Pass<'_> {
             Some(t) if self.tcx.enum_args(t).is_some() => {
                 let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.st.enum_slots.contains(n));
                 rest.extend(self.st.reach(&slots));
+                // A parameter's own slot stands for the caller's: the copy keeps what the parameter holds (its contents).
+                let held: Vec<NodeId> = rest.iter().filter_map(|n| self.st.inner_of.get(n).copied()).collect();
+                rest.extend(held);
                 rest
             }
             _ => v,

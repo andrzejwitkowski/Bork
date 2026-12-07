@@ -386,6 +386,8 @@ programs/build/calls/arg_read_only_callee.bork::main() -> i32
 programs/build/calls/arg_stored_in_other_arg.bork::fill(h: &rw Holder, n: Node) -> unit
 programs/build/calls/arg_stored_in_other_arg.bork::churn(k: i32) -> i32
 programs/build/calls/arg_stored_in_other_arg.bork::main() -> i32
+programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork::copyId(src: Src, dst: &rw Dst) -> unit
+programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork::main() -> i32
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork::copyId(src: Node, dst: &rw Node) -> unit
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork::main() -> i32
 programs/build/calls/call_lease_on_argument.bork::wrap(n: Node) -> H

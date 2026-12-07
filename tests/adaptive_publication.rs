@@ -840,3 +840,31 @@ fn s3_a_leading_scalar_parameter_does_not_shift_the_summary_positions() {
     let plain = nodes(&plan_of(&src("val y = n.id")));
     assert!(plain.iter().all(|d| is_scoped(*d)), "{plain:?}");
 }
+
+fn copied_nullable(hide: bool, call: &str) -> String {
+    let body = if hide {
+        "var v = Vec::<() -> i32>()\n v.push(move (c) { -> if val q = c { q.id } else { 0 } })\n val y = m.id"
+    } else {
+        "val k = m.id\n val y = if val q = c { q.id } else { 0 }"
+    };
+    format!(
+        "{NODE}fun keep(c: Node?, m: Node) {{ {body} }}\nfun relay(c: Node?, m: Node) {{ keep(move c, m) }}\n\
+         fun main() {{ val xs: Node? = Some(Node(1))\n val b = Node(2)\n {call} }}\n"
+    )
+}
+
+#[test]
+fn s3_a_copied_nullable_parameter_keeps_its_payload_through_one_and_two_call_levels() {
+    // `c` is copied into the closure's environment: the copy still holds the payload, which must outlive the caller's scope.
+    for call in ["keep(move xs, b)", "relay(move xs, b)"] {
+        escaped_then_scoped(&plan_of(&copied_nullable(true, call)));
+    }
+}
+
+#[test]
+fn s3_a_nullable_parameter_that_is_only_read_leaves_everything_scoped() {
+    for call in ["keep(move xs, b)", "relay(move xs, b)"] {
+        let d = nodes(&plan_of(&copied_nullable(false, call)));
+        assert!(d.iter().all(|d| is_scoped(*d)), "{call}: {d:?}");
+    }
+}

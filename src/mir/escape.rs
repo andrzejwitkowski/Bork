@@ -19,6 +19,14 @@ use crate::ty::TyCtx;
 /// A call is then a store of its caller's argument: the same lifetime rule as a direct store applies to it.
 pub type Stores = HashMap<String, HashSet<(usize, usize)>>;
 
+/// A statement that copies or moves one place into another: `dst = src`, `dst = move src`, `CopyInto`.
+fn copy_like(k: &StmtKind) -> Option<(&Place, &Place)> {
+    match k {
+        StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Move { dst: d, src: x } | StmtKind::CopyInto { dst: d, src: x, .. } => Some((d, x)),
+        _ => None,
+    }
+}
+
 pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
     let mut out: Stores = bodies.iter().map(|b| (b.name.clone(), HashSet::new())).collect();
     loop {
@@ -32,10 +40,10 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             let flows = |alias: &mut HashMap<Local, BTreeSet<usize>>| {
                 let mut changed = false;
                 for s in body.blocks.iter().flat_map(|b| &b.stmts) {
-                    let (dst, src) = match &s.kind {
+                    let (dst, src) = match (copy_like(&s.kind), &s.kind) {
                         // A projected source (`x = a.field`) is reached from `a`: it keeps `a`'s origins (#424).
-                        StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) if d.is_bare() => (d, x),
-                        StmtKind::Borrow { dst, src, .. } if dst.is_bare() => (dst, src),
+                        (Some((d, x)), _) if d.is_bare() => (d, x),
+                        (_, StmtKind::Borrow { dst, src, .. }) if dst.is_bare() => (dst, src),
                         _ => continue,
                     };
                     if let Some(from) = alias.get(&src.local).cloned() {
@@ -50,7 +58,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             while flows(&mut alias) {}
             let mut found: HashSet<(usize, usize)> = HashSet::new();
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
-                if let StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) = &s.kind {
+                if let Some((dst, src)) = copy_like(&s.kind) {
                     // Only a value that can hold a handle is a store of one (`dst.id = src.id` copies an `i32`).
                     if !carrying(body, tcx, src) {
                         continue;
@@ -153,7 +161,7 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
                 StmtKind::Assign(d, Rvalue::Closure { function, captures, .. }) if d.is_bare() => {
                     Some((d.local, Held { known: vec![(function.clone(), captures.iter().map(|c| c.place().map(|p| p.local).filter(|_| c.place().is_some_and(|p| p.is_bare()))).collect())], unknown: false }))
                 }
-                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Borrow { dst: d, src: x, .. } | StmtKind::Move { dst: d, src: x }
+                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Borrow { dst: d, src: x, .. } | StmtKind::Move { dst: d, src: x } | StmtKind::CopyInto { dst: d, src: x, .. }
                     if d.is_bare() && x.is_bare() =>
                 {
                     Some((d.local, st.get(&x.local).cloned().unwrap_or_else(Held::unseen)))
@@ -282,7 +290,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
                         alloc.entry(dst.local).or_default().insert((depth, in_loop));
                     }
-                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if src.is_bare() => {
+                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if src.is_bare() => {
                         if dst.is_bare() && dst.local == body.ret {
                             // `return a` of an object declared in a loop body: freed on every iteration.
                             if let (true, Some(name)) = (alloc.get(&src.local).is_some_and(|a| a.iter().any(|(_, l)| *l)), body.local(src.local).and_then(|l| l.name.clone())) {

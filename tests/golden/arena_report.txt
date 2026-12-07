@@ -2368,6 +2368,16 @@ Arenas
     ├── i [Local]
     └── WhileLoop
         └── i [Copy]
+== programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork
+Arenas
+├── fun copyId
+│   ├── src [Local]
+│   └── dst [Borrow ← call site]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Moved ← Block]
+        └── outer [Borrow ← fun main]
 == programs/build/calls/call_copies_scalar_field_from_inner_object.bork
 Arenas
 ├── fun copyId
@@ -21035,6 +21045,17 @@ Arenas
 └── fun main
     ├── a [Local]
     └── b [Local]
+== programs/check_fail/classes/call_moves_nullable_into_outer_holder.bork
+Ownership Error [381..384] `inner` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun put
+│   ├── n [Moved ← fun put]
+│   └── h [Borrow ← call site]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Moved ← Block]
+        └── outer [Borrow ← fun main]
 == programs/check_fail/classes/call_stores_arg_after_scalar_param.bork
 Ownership Error [405..408] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas

@@ -215,6 +215,8 @@ programs/build/calls/arg_stored_in_other_arg.bork: 414..418 Node Lexical Lexical
 programs/build/calls/arg_stored_in_other_arg.bork: 481..487 Holder Lexical LexicalScope(2)
 programs/build/calls/arg_stored_in_other_arg.bork: 488..492 Node Lexical LexicalScope(2)
 programs/build/calls/arg_stored_in_other_arg.bork: 509..513 Node Lexical LexicalScope(2)
+programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork: 266..269 Dst Lexical LexicalScope(1)
+programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork: 299..302 Src Lexical LexicalScope(2)
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 247..251 Node Lexical LexicalScope(1)
 programs/build/calls/call_copies_scalar_field_from_inner_object.bork: 281..285 Node Lexical LexicalScope(2)
 programs/build/calls/call_lease_on_argument.bork: 388..389 H Lexical LexicalScope(0)

@@ -302,6 +302,74 @@ fn churn (parent=true, sink=false) {
     return
 }
 
+== calls/call_copies_scalar_array_element_from_inner_object.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Dst [Temp]
+  let _3: Dst [Var] outer
+  let _4: unit [Hidden(DebugScope)]
+  let _5: [i32; 1] [Temp]
+  let _6: Src [Temp]
+  let _7: [i32; 1] [Temp]
+  let _8: Src [Val] inner
+  let _9: &rw Dst [Temp]
+  let _10: unit [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = alloc Object { class: "Dst" } in current  // label "Dst": Dst
+    _2.0 = 0  // label "Dst.id": i32 decl owner=current
+    _3 = copy _2  // label "outer": Dst decl
+    region_enter r1
+    storage_live _4
+    _5 = alloc Array in current
+    _5[0] = 5
+    _6 = alloc Object { class: "Src" } in current  // label "Src": Src
+    _7 = copy_into _5 in current
+    _6.0 = copy _7  // label "Src.ids": [i32; 1] decl owner=current
+    _8 = copy _6  // label "inner": Src decl
+    _9 = borrow_rw _3
+    _10 = call copyId(move _8, copy _9) +current -> bb1
+  bb1:
+    storage_dead _4
+    region_exit r1
+    intrinsic PrintlnInt(copy _3.0)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn copyId (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: Src [Arg] src
+  let _2: &rw Dst [Arg] dst
+  let _3: unit [Hidden(DebugScope)]
+  let _4: i32 [Temp]
+  let _5: bool [Temp]
+  let _6: bool [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = len(_1.0)
+    _5 = ge(0, 0)
+    switch copy _5 [ 1 -> bb2, else -> bb1]
+  bb1:
+    abort Bounds
+  bb2:
+    _6 = lt(0, copy _4)
+    switch copy _6 [ 1 -> bb3, else -> bb1]
+  bb3:
+    _2.0 = copy _1.0[0]  // label "Dst.id": i32 decl owner=object_arena(_2)
+    storage_dead _3
+    region_exit r0
+    return
+}
+
 == calls/call_copies_scalar_field_from_inner_object.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

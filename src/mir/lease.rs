@@ -357,6 +357,11 @@ pub(crate) fn place_ty(body: &Body, tcx: &TyCtx, p: &Place) -> Option<TyId> {
                 let (_, args) = tcx.enum_args(tcx.deref_ty(ty))?;
                 ty = *args.first()?;
             }
+            // An element of an array, `Vec` or buffer: its element type.
+            Proj::Index(_) if variant.is_none() => {
+                let c = tcx.deref_ty(ty);
+                ty = tcx.array_elem(c).or_else(|| tcx.vec_elem(c)).or_else(|| tcx.buf_elem(c)).or_else(|| tcx.segbuf_elem(c))?;
+            }
             _ => return None,
         }
     }
