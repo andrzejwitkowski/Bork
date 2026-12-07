@@ -825,3 +825,17 @@ fn order_free_returned_arguments_and_hidden_roots() {
         "{NODE}class B {{ n: Node }}\nfun wrap(n: Node): B {{ return B(n) }}\nfun outer(): B {{ val n = Node(1)\n return wrap(n) }}\nfun mk(n: Node): () -> i32 {{ return move (n) {{ -> n.id }} }}\nfun other(): Node {{ val n = Node(1)\n val r: ArenaRef<Node> = n\n val f = mk(n)\n return Node(2) }}\nfun main(): i32 {{ val b = outer()\n val o = other()\n return o.id }}"
     ));
 }
+
+#[test]
+fn s3_a_leading_scalar_parameter_does_not_shift_the_summary_positions() {
+    // `tag` carries nothing, so `n` is argument 1 and `m` argument 2 at the call; only `n` escapes.
+    let src = |body: &str| {
+        format!(
+            "{NODE}fun stash(tag: i32, n: Node, m: Node) {{ var v = Vec::<() -> i32>()\n {body}\n val x = m.id + tag }}\nfun main() {{ val a = Node(1)\n val b = Node(2)\n stash(7, a, b) }}\n"
+        )
+    };
+    escaped_then_scoped(&plan_of(&src("v.push(move (n) { -> n.id })")));
+    // Negative control: nothing escapes, so both stay scoped.
+    let plain = nodes(&plan_of(&src("val y = n.id")));
+    assert!(plain.iter().all(|d| is_scoped(*d)), "{plain:?}");
+}

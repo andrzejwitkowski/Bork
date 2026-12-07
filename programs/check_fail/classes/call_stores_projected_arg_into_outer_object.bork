@@ -1,0 +1,16 @@
+// diag: is freed before the value that stores it
+// #424: the stored handle is read out of an argument (`move a.n`), so it keeps that argument's origin.
+class Node { id: i32 }
+class Holder { n: Node }
+fun put(a: Holder, h: &rw Holder) {
+    h.n = move a.n
+}
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    {
+        val inner = Holder(Node(1))
+        put(move inner, &rw outer)
+    }
+    println(outer.n.id)
+    return 0
+}

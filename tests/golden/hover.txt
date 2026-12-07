@@ -533,6 +533,9 @@ programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_swapped.bork
 programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_via_relay.bork: hits=50 hash=77fa89484da51fdf
 programs/check_fail/classes/call_stores_arg_into_outer_object.bork: hits=15 hash=4bd0833189d23e8a
 programs/check_fail/classes/call_stores_arg_through_relay.bork: hits=18 hash=51505f469cb885db
+programs/check_fail/classes/call_stores_projected_arg_into_outer_object.bork: hits=31 hash=967b5796aed42773
+programs/check_fail/classes/closure_call_stores_arg_into_outer_object.bork: hits=14 hash=d9cdd82a47864b8f
+programs/check_fail/classes/closure_call_stores_capture_into_arg.bork: hits=16 hash=e1583190c72b98fa
 programs/check_fail/classes/closure_stores_capture_into_outer_object.bork: hits=14 hash=97c84c0601ae2ca3
 programs/check_fail/classes/method_stores_arg_into_outer_object.bork: hits=25 hash=f3d7b4b8998392ed
 programs/check_fail/classes/owned_layout_cycle.bork: hits=0 hash=cbf29ce484222325

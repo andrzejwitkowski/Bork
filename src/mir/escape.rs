@@ -30,8 +30,9 @@ pub fn stores_of(bodies: &[&Body]) -> Stores {
                 let mut changed = false;
                 for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                     let (dst, src) = match &s.kind {
-                        StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) if d.is_bare() && x.is_bare() => (d, x),
-                        StmtKind::Borrow { dst, src, .. } if dst.is_bare() && src.is_bare() => (dst, src),
+                        // A projected source (`x = a.field`) is reached from `a`: it keeps `a`'s origins (#424).
+                        StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) if d.is_bare() => (d, x),
+                        StmtKind::Borrow { dst, src, .. } if dst.is_bare() => (dst, src),
                         _ => continue,
                     };
                     if let Some(from) = alias.get(&src.local).cloned() {
@@ -47,7 +48,7 @@ pub fn stores_of(bodies: &[&Body]) -> Stores {
             let mut found: HashSet<(usize, usize)> = HashSet::new();
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                 if let StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) = &s.kind {
-                    if let (false, true, Some(js), Some(is)) = (dst.is_bare(), src.is_bare(), alias.get(&dst.local), alias.get(&src.local)) {
+                    if let (false, Some(js), Some(is)) = (dst.is_bare(), alias.get(&dst.local), alias.get(&src.local)) {
                         found.extend(is.iter().flat_map(|i| js.iter().map(move |j| (*i, *j))).filter(|(i, j)| i != j));
                     }
                 }
@@ -71,6 +72,19 @@ pub fn stores_of(bodies: &[&Body]) -> Stores {
                     }
                 }
             }
+            // A closure called here stores the caller's captured owners / actual arguments. Two captures: stored at creation.
+            let closures = closures_of(body);
+            for t in body.blocks.iter().filter_map(|b| b.term.as_ref()) {
+                if let TermKind::CallClosure { callee, args, .. } = &t.kind {
+                    for (function, caps) in callee.place().filter(|p| p.is_bare()).and_then(|p| closures.get(&p.local)).into_iter().flatten() {
+                        for &(k, l) in out.get(function).into_iter().flatten().filter(|(k, l)| *k >= caps.len() || *l >= caps.len()) {
+                            let at = |n: usize| closure_arg(n, caps, args).and_then(|l| alias.get(&l)).cloned().unwrap_or_default();
+                            let (is, js) = (at(k), at(l));
+                            found.extend(is.iter().flat_map(|i| js.iter().map(move |j| (*i, *j))).filter(|(i, j)| i != j));
+                        }
+                    }
+                }
+            }
             let mine = out.get_mut(&body.name).expect("every body is listed");
             for f in found {
                 grew |= mine.insert(f);
@@ -79,6 +93,41 @@ pub fn stores_of(bodies: &[&Body]) -> Stores {
         if !grew {
             return out;
         }
+    }
+}
+
+/// The closures a local may hold: `(function, bare capture locals)`, followed through copies. Flow-insensitive, sets only grow.
+fn closures_of(body: &Body) -> HashMap<Local, Vec<(String, Vec<Option<Local>>)>> {
+    let mut out: HashMap<Local, Vec<(String, Vec<Option<Local>>)>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+            let (dst, add): (Local, Vec<_>) = match &s.kind {
+                StmtKind::Assign(d, Rvalue::Closure { function, captures, .. }) if d.is_bare() => {
+                    (d.local, vec![(function.clone(), captures.iter().map(|c| c.place().filter(|p| p.is_bare()).map(|p| p.local)).collect())])
+                }
+                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) if d.is_bare() && x.is_bare() => (d.local, out.get(&x.local).cloned().unwrap_or_default()),
+                _ => continue,
+            };
+            let to = out.entry(dst).or_default();
+            for c in add {
+                if !to.contains(&c) {
+                    to.push(c);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// The local a closure body's argument `n` is at a `CallClosure`: its captures come first, then the actual arguments.
+fn closure_arg(n: usize, caps: &[Option<Local>], args: &[Operand]) -> Option<Local> {
+    match n.checked_sub(caps.len()) {
+        None => caps[n],
+        Some(m) => args.get(m).and_then(|a| a.place()).filter(|p| p.is_bare()).map(|p| p.local),
     }
 }
 
@@ -97,6 +146,7 @@ pub fn check(body: &Body, stores: &Stores) -> Vec<(Span, String)> {
             format!("`{name}` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function")
         }
     };
+    let closures = closures_of(body);
     // A DFS visits a join before the other branch assigned its alternative: repeat until the may-maps stop growing.
     loop {
         let before = (alloc.values().map(BTreeSet::len).sum::<usize>(), named.len());
@@ -178,6 +228,21 @@ pub fn check(body: &Body, stores: &Stores) -> Vec<(Span, String)> {
                             let name = body.local(src).and_then(|d| d.name.clone()).or_else(|| named.get(&src).cloned());
                             if let (Some(in_loop), Some(name)) = (violation(owners, values), name) {
                                 found.push((t.span, stored_msg(&name, in_loop)));
+                            }
+                        }
+                    }
+                }
+                if let TermKind::CallClosure { callee, args, .. } = &t.kind {
+                    for (function, caps) in callee.place().filter(|p| p.is_bare()).and_then(|p| closures.get(&p.local)).into_iter().flatten() {
+                        let mut pairs: Vec<_> = stores.get(function).into_iter().flatten().copied().filter(|(k, l)| *k >= caps.len() || *l >= caps.len()).collect();
+                        pairs.sort_unstable();
+                        for (k, l) in pairs {
+                            let (Some(src), Some(dst)) = (closure_arg(k, caps, args), closure_arg(l, caps, args)) else { continue };
+                            if let (Some(owners), Some(values)) = (alloc.get(&dst), alloc.get(&src)) {
+                                let name = body.local(src).and_then(|d| d.name.clone()).or_else(|| named.get(&src).cloned());
+                                if let (Some(in_loop), Some(name)) = (violation(owners, values), name) {
+                                    found.push((t.span, stored_msg(&name, in_loop)));
+                                }
                             }
                         }
                     }

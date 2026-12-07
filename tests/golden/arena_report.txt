@@ -21066,6 +21066,40 @@ Arenas
     └── Block
         ├── n [Moved ← Block]
         └── h [Borrow ← fun main]
+== programs/check_fail/classes/call_stores_projected_arg_into_outer_object.bork
+Ownership Error [359..362] `inner` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+├── fun put
+│   ├── a [Moved ← fun put]
+│   └── h [Borrow ← call site]
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── inner [Moved ← Block]
+        └── outer [Borrow ← fun main]
+== programs/check_fail/classes/closure_call_stores_arg_into_outer_object.bork
+Ownership Error [342..343] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+└── fun main
+    ├── h [Local]
+    ├── f [Local]
+    ├── Closure
+    │   └── n [Moved ← Closure]
+    └── Block
+        ├── n [Moved ← Block]
+        └── f [Shared ← fun main]
+== programs/check_fail/classes/closure_call_stores_capture_into_arg.bork
+Ownership Error [338..339] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+Arenas
+└── fun main
+    ├── outer [Local]
+    └── Block
+        ├── n [Local]
+        ├── f [Local]
+        ├── outer [Moved ← fun main]
+        └── Closure
+            ├── h [Local]
+            └── n [Moved ← Block]
 == programs/check_fail/classes/closure_stores_capture_into_outer_object.bork
 Ownership Error [285..312] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas
