@@ -70,6 +70,7 @@ programs/build/calls/call_lease_on_fresh_result.bork: hits=40 hash=b6c43e728bb55
 programs/build/calls/call_lease_owned_by_other_arg.bork: hits=40 hash=e8adeffe3664e640
 programs/build/calls/call_reads_arg_of_inner_object.bork: hits=15 hash=3ebde81ffcb23a61
 programs/build/calls/call_stores_arg_into_inner_object.bork: hits=16 hash=7a64f933f6057a43
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: hits=28 hash=390d588b88bbf4a9
 programs/build/calls/fresh_result_two_call_sites.bork: hits=36 hash=1bc4af82725224ba
 programs/build/classes/call_arg.bork: hits=3 hash=e78e04710ecea6e2
 programs/build/classes/mutable_field.bork: hits=5 hash=cd3878e5291db128
@@ -526,6 +527,9 @@ programs/check_fail/borrow/vec_push_through_shared.bork: hits=8 hash=0cdbea05279
 programs/check_fail/borrow/write_through_shared.bork: hits=4 hash=b16c4a808b713dd6
 programs/check_fail/borrow/write_while_borrowed.bork: hits=13 hash=a92022778dd6aed9
 programs/check_fail/classes/call_stores_arg_in_loop.bork: hits=18 hash=592b0b52ed161bf1
+programs/check_fail/classes/call_stores_arg_into_one_of_two_holders.bork: hits=43 hash=cc8409d362024928
+programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_swapped.bork: hits=43 hash=23622294acceae9e
+programs/check_fail/classes/call_stores_arg_into_one_of_two_holders_via_relay.bork: hits=50 hash=77fa89484da51fdf
 programs/check_fail/classes/call_stores_arg_into_outer_object.bork: hits=15 hash=4bd0833189d23e8a
 programs/check_fail/classes/call_stores_arg_through_relay.bork: hits=18 hash=51505f469cb885db
 programs/check_fail/classes/closure_stores_capture_into_outer_object.bork: hits=14 hash=97c84c0601ae2ca3

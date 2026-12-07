@@ -400,6 +400,8 @@ programs/build/calls/call_reads_arg_of_inner_object.bork::look(h: &rw Holder, n:
 programs/build/calls/call_reads_arg_of_inner_object.bork::main() -> i32
 programs/build/calls/call_stores_arg_into_inner_object.bork::fill(h: &rw Holder, n: Node) -> unit
 programs/build/calls/call_stores_arg_into_inner_object.bork::main() -> i32
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork::pick(c: bool, a: &rw Holder, b: &rw Holder, n: Node) -> unit
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork::main() -> i32
 programs/build/calls/fresh_result_two_call_sites.bork::make(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::keep(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::peek(k: i32) -> i32

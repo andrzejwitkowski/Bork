@@ -883,6 +883,94 @@ fn fill (parent=true, sink=false) {
     return
 }
 
+== calls/call_stores_arg_into_one_of_two_inner_holders.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Node [Temp]
+  let _4: Holder [Temp]
+  let _5: Holder [Var] h1
+  let _6: unit [Hidden(DynamicArena)]
+  let _7: Node [Temp]
+  let _8: Holder [Temp]
+  let _9: Holder [Var] h2
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: Node [Temp]
+  let _12: Node [Val] n
+  let _13: &rw Holder [Temp]
+  let _14: &rw Holder [Temp]
+  let _15: unit [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+    _3.0 = 0  // label "Node.id": i32 decl owner=fresh2
+    _4 = alloc Object { class: "Holder" } in fresh2  // label "Holder": Holder
+    _4.0 = copy _3  // label "Holder.n": Node decl owner=fresh2
+    _5 = copy _4  // label "h1": Holder decl
+    _6 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _6
+    _7 = alloc Object { class: "Node" } in fresh6  // label "Node": Node
+    _7.0 = 1  // label "Node.id": i32 decl owner=fresh6
+    _8 = alloc Object { class: "Holder" } in fresh6  // label "Holder": Holder
+    _8.0 = copy _7  // label "Holder.n": Node decl owner=fresh6
+    _9 = copy _8  // label "h2": Holder decl
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _10
+    _11 = alloc Object { class: "Node" } in fresh10  // label "Node": Node
+    _11.0 = 7  // label "Node.id": i32 decl owner=fresh10
+    _12 = copy _11  // label "n": Node decl
+    _13 = borrow_rw _5
+    _14 = borrow_rw _9
+    _15 = call pick(true, copy _13, copy _14, move _12) +current -> bb1
+  bb1:
+    intrinsic PrintlnInt(copy _5.0.0)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn pick (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: bool [Arg] c
+  let _2: &rw Holder [Arg] a
+  let _3: &rw Holder [Arg] b
+  let _4: Node [Arg] n
+  let _5: unit [Hidden(DebugScope)]
+  let _6: &rw Holder [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: &rw Holder [Val] t
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfElse in r0
+  bb0:
+    storage_live _5
+    region_enter r0
+    switch copy _1 [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _7
+    _6 = copy _2
+    storage_dead _7
+    goto bb3
+  bb2:
+    storage_live _8
+    _6 = copy _3
+    storage_dead _8
+    goto bb3
+  bb3:
+    _9 = copy _6  // label "t": &rw Holder decl
+    _9.0 = move _4  // label "Holder.n": Node decl owner=object_arena(_9)
+    storage_dead _5
+    region_exit r0
+    return
+}
+
 == calls/fresh_result_two_call_sites.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

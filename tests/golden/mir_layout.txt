@@ -183,6 +183,9 @@ class Holder size=16 align=8 fields=[0]
 == programs/build/calls/call_stores_arg_into_inner_object.bork
 class Node size=4 align=4 fields=[0]
 class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
 == programs/build/calls/fresh_result_two_call_sites.bork
 class Node size=4 align=4 fields=[0]
 == programs/build/classes/call_arg.bork

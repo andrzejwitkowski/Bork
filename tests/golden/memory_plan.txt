@@ -232,6 +232,11 @@ programs/build/calls/call_reads_arg_of_inner_object.bork: 298..302 Node Lexical 
 programs/build/calls/call_stores_arg_into_inner_object.bork: 297..301 Node Lexical LexicalScope(1)
 programs/build/calls/call_stores_arg_into_inner_object.bork: 327..333 Holder Lexical LexicalScope(2)
 programs/build/calls/call_stores_arg_into_inner_object.bork: 334..338 Node Lexical LexicalScope(2)
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 333..339 Holder Dynamic Program
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 340..344 Node Lexical LexicalScope(3)
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 362..368 Holder Dynamic Program
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 369..373 Node Lexical LexicalScope(3)
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: 390..394 Node Dynamic Program
 programs/build/calls/fresh_result_two_call_sites.bork: 320..324 Node Lexical LexicalScope(0)
 programs/build/calls/fresh_result_two_call_sites.bork: 491..495 Node Lexical LexicalScope(3)
 programs/build/classes/call_arg.bork: 134..139 Point Lexical LexicalScope(1)
