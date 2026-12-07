@@ -404,10 +404,15 @@ programs/build/calls/call_stores_arg_into_inner_object.bork::fill(h: &rw Holder,
 programs/build/calls/call_stores_arg_into_inner_object.bork::main() -> i32
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork::pick(c: bool, a: &rw Holder, b: &rw Holder, n: Node) -> unit
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork::main() -> i32
+programs/build/calls/captureless_closure_stored_in_outer_holder.bork::main() -> i32
 programs/build/calls/closure_branch_join_both_arms_harmless.bork::main() -> i32
+programs/build/calls/closure_call_scalar_projected_arg_from_inner_object.bork::make() -> FnOnce(i32)->unit
+programs/build/calls/closure_call_scalar_projected_arg_from_inner_object.bork::main() -> i32
 programs/build/calls/closure_overwritten_before_call.bork::main() -> i32
 programs/build/calls/closure_param_same_scope_control.bork::apply(f: FnOnce(Node)->unit, n: Node) -> unit
 programs/build/calls/closure_param_same_scope_control.bork::main() -> i32
+programs/build/calls/closure_param_scalar_arg_from_inner_object.bork::apply(f: FnOnce(i32)->unit, x: i32) -> unit
+programs/build/calls/closure_param_scalar_arg_from_inner_object.bork::main() -> i32
 programs/build/calls/fresh_result_two_call_sites.bork::make(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::keep(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::peek(k: i32) -> i32

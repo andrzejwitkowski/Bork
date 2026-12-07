@@ -2478,6 +2478,15 @@ Arenas
     ├── h1 [Local]
     ├── h2 [Local]
     └── n [Moved ← fun main]
+== programs/build/calls/captureless_closure_stored_in_outer_holder.bork
+Arenas
+└── fun main
+    ├── holder [Local]
+    ├── Closure
+    └── Block
+        ├── f [Moved ← Block]
+        ├── holder [Shared ← fun main]
+        └── Closure
 == programs/build/calls/closure_branch_join_both_arms_harmless.bork
 Arenas
 └── fun main
@@ -2495,6 +2504,16 @@ Arenas
     └── MoveBlock (move)
         ├── f [Moved ← fun main]
         └── inner [Moved ← MoveBlock (move)]
+== programs/build/calls/closure_call_scalar_projected_arg_from_inner_object.bork
+Arenas
+├── fun make
+│   └── Closure
+│       └── x [Local]
+└── fun main
+    ├── f [Local]
+    └── Block
+        ├── inner [Local]
+        └── f [Shared ← fun main]
 == programs/build/calls/closure_overwritten_before_call.bork
 Arenas
 └── fun main
@@ -2520,6 +2539,18 @@ Arenas
     └── Closure (move)
         ├── m [Moved ← Closure (move)]
         └── h [Moved ← fun main]
+== programs/build/calls/closure_param_scalar_arg_from_inner_object.bork
+Arenas
+├── fun apply
+│   ├── f [Local]
+│   └── x [Local]
+└── fun main
+    ├── f [Local]
+    ├── Closure
+    │   └── x [Local]
+    └── Block
+        ├── inner [Local]
+        └── f [Moved ← fun main]
 == programs/build/calls/fresh_result_two_call_sites.bork
 Arenas
 ├── fun make

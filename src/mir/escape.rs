@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::body::*;
+use super::lease::place_ty;
 use super::plan::carries;
 use crate::region_walk::RegionSite;
 use crate::span::Span;
@@ -51,8 +52,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                 if let StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) = &s.kind {
                     // Only a value that can hold a handle is a store of one (`dst.id = src.id` copies an `i32`).
-                    let stored = if src.is_bare() { body.local(src.local).map(|d| d.ty) } else { s.debug.as_ref().map(|d| d.ty) };
-                    if !stored.is_none_or(|ty| carries(tcx, ty)) {
+                    if !carrying(body, tcx, src) {
                         continue;
                     }
                     if let (false, Some(js), Some(is)) = (dst.is_bare(), alias.get(&dst.local), alias.get(&src.local)) {
@@ -73,7 +73,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             for t in body.blocks.iter().filter_map(|b| b.term.as_ref()) {
                 if let TermKind::Call { callee, args, .. } = &t.kind {
                     for &(k, l) in out.get(callee).into_iter().flatten() {
-                        let at = |n: usize| args.get(n).and_then(|a| a.place()).and_then(|p| alias.get(&p.local)).cloned().unwrap_or_default();
+                        let at = |n: usize| arg_local(body, tcx, args.get(n)).and_then(|l| alias.get(&l)).cloned().unwrap_or_default();
                         let (is, js) = (at(k), at(l));
                         found.extend(is.iter().flat_map(|i| js.iter().map(move |j| (*i, *j))).filter(|(i, j)| i != j));
                     }
@@ -83,7 +83,7 @@ pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
             let callees = callees_of(body);
             for (bi, block) in body.blocks.iter().enumerate() {
                 if let (Some(held), Some(Terminator { kind: TermKind::CallClosure { callee, args, .. }, .. })) = (callees.get(&BlockId(bi as u32)), &block.term) {
-                    for (src, dst) in closure_call_pairs(held, callee.place().map(|p| p.local), args, &out) {
+                    for (src, dst) in closure_call_pairs(held, callee.place().map(|p| p.local), args, &out, body, tcx) {
                         if let (Some(is), Some(js)) = (alias.get(&src), alias.get(&dst)) {
                             found.extend(is.iter().flat_map(|i| js.iter().map(move |j| (*i, *j))).filter(|(i, j)| i != j));
                         }
@@ -204,32 +204,42 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
 
 /// The actual `(source, destination)` locals a closure call may store: the stores of every known closure it may run,
 /// and, when it may be something unseen, any actual argument into any other (a callback can do anything with them).
-fn closure_call_pairs(held: &Held, callee: Option<Local>, args: &[Operand], stores: &Stores) -> Vec<(Local, Local)> {
+fn closure_call_pairs(held: &Held, callee: Option<Local>, args: &[Operand], stores: &Stores, body: &Body, tcx: &TyCtx) -> Vec<(Local, Local)> {
     let mut out = Vec::new();
     for (function, caps) in &held.known {
         let mut pairs: Vec<_> = stores.get(function).into_iter().flatten().copied().filter(|(k, l)| *k >= caps.len() || *l >= caps.len()).collect();
         pairs.sort_unstable();
-        out.extend(pairs.into_iter().filter_map(|(k, l)| Some((closure_arg(k, caps, args)?, closure_arg(l, caps, args)?))));
+        out.extend(pairs.into_iter().filter_map(|(k, l)| Some((closure_arg(k, caps, args, body, tcx)?, closure_arg(l, caps, args, body, tcx)?))));
     }
     if held.unknown {
         for n in 0..args.len() {
             for m in 0..args.len() {
-                if let (true, Some(src), Some(dst)) = (n != m, closure_arg(n, &[], args), closure_arg(m, &[], args)) {
+                if let (true, Some(src), Some(dst)) = (n != m, closure_arg(n, &[], args, body, tcx), closure_arg(m, &[], args, body, tcx)) {
                     out.push((src, dst));
                 }
             }
             // ... or into the closure's own environment.
-            out.extend(callee.zip(closure_arg(n, &[], args)).map(|(c, a)| (a, c)));
+            out.extend(callee.zip(closure_arg(n, &[], args, body, tcx)).map(|(c, a)| (a, c)));
         }
     }
     out
 }
 
+/// The local an actual argument reaches, when what it passes can hold a handle. A place whose type cannot be resolved
+/// is assumed to (never silently dropped); `inner.id` passes an `i32`, which no callee can store as an object.
+fn carrying(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
+    place_ty(body, tcx, p).is_none_or(|ty| carries(tcx, ty))
+}
+
+fn arg_local(body: &Body, tcx: &TyCtx, a: Option<&Operand>) -> Option<Local> {
+    a.and_then(|a| a.place()).filter(|p| carrying(body, tcx, p)).map(|p| p.local)
+}
+
 /// The local a closure body's argument `n` is at a `CallClosure`: its captures come first, then the actual arguments.
-fn closure_arg(n: usize, caps: &[Option<Local>], args: &[Operand]) -> Option<Local> {
+fn closure_arg(n: usize, caps: &[Option<Local>], args: &[Operand], body: &Body, tcx: &TyCtx) -> Option<Local> {
     match n.checked_sub(caps.len()) {
         None => caps[n],
-        Some(m) => args.get(m).and_then(|a| a.place()).map(|p| p.local),
+        Some(m) => arg_local(body, tcx, args.get(m)),
     }
 }
 
@@ -294,7 +304,8 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         }
                     }
                     StmtKind::Assign(dst, Rvalue::Closure { function, captures, arena, .. }) => {
-                        if dst.is_bare() {
+                        // A captureless closure's environment is a constant (codegen/llvm/lower.rs): it outlives every region.
+                        if dst.is_bare() && !captures.is_empty() {
                             let depth = match arena {
                                 ArenaTarget::Current => stack.len(),
                                 ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
@@ -340,7 +351,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     let mut pairs: Vec<_> = stores.get(callee).into_iter().flatten().copied().collect();
                     pairs.sort_unstable();
                     for (k, l) in pairs {
-                        let local = |n: usize| args.get(n).and_then(|a| a.place()).map(|p| p.local);
+                        let local = |n: usize| arg_local(body, tcx, args.get(n));
                         let (Some(src), Some(dst)) = (local(k), local(l)) else { continue };
                         if let (Some(owners), Some(values)) = (alloc.get(&dst), alloc.get(&src)) {
                             let name = body.local(src).and_then(|d| d.name.clone()).or_else(|| named.get(&src).cloned());
@@ -351,7 +362,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     }
                 }
                 if let (TermKind::CallClosure { callee, args, .. }, Some(held)) = (&t.kind, callees.get(&id)) {
-                    for (src, dst) in closure_call_pairs(held, callee.place().map(|p| p.local), args, stores) {
+                    for (src, dst) in closure_call_pairs(held, callee.place().map(|p| p.local), args, stores, body, tcx) {
                         if let (Some(owners), Some(values)) = (alloc.get(&dst), alloc.get(&src)) {
                             let name = body.local(src).and_then(|d| d.name.clone()).or_else(|| named.get(&src).cloned());
                             if let (Some(in_loop), Some(name)) = (violation(owners, values), name) {

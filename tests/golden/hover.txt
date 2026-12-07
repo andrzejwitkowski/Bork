@@ -72,9 +72,12 @@ programs/build/calls/call_lease_owned_by_other_arg.bork: hits=40 hash=e8adeffe36
 programs/build/calls/call_reads_arg_of_inner_object.bork: hits=15 hash=3ebde81ffcb23a61
 programs/build/calls/call_stores_arg_into_inner_object.bork: hits=16 hash=7a64f933f6057a43
 programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork: hits=28 hash=390d588b88bbf4a9
+programs/build/calls/captureless_closure_stored_in_outer_holder.bork: hits=27 hash=180d85c9b6f92a61
 programs/build/calls/closure_branch_join_both_arms_harmless.bork: hits=44 hash=9583f5a885377444
+programs/build/calls/closure_call_scalar_projected_arg_from_inner_object.bork: hits=22 hash=0e771208d7aa0adb
 programs/build/calls/closure_overwritten_before_call.bork: hits=35 hash=b17c25b3cd51c971
 programs/build/calls/closure_param_same_scope_control.bork: hits=18 hash=21a9eee133c3c0db
+programs/build/calls/closure_param_scalar_arg_from_inner_object.bork: hits=26 hash=f96f31e82b3b324e
 programs/build/calls/fresh_result_two_call_sites.bork: hits=36 hash=1bc4af82725224ba
 programs/build/classes/call_arg.bork: hits=3 hash=e78e04710ecea6e2
 programs/build/classes/mutable_field.bork: hits=5 hash=cd3878e5291db128

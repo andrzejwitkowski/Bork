@@ -1,0 +1,13 @@
+// exit: 0
+// stdout: 1\n
+// #420 review: the summary of `apply` stores nothing a caller can see: `x` is an i32.
+class Node { id: i32 }
+fun apply(f: FnOnce(i32) -> unit, x: i32) { f(x) }
+fun main(): i32 {
+    val f: FnOnce(i32) -> unit = { x -> println(x) }
+    {
+        val inner = Node(1)
+        apply(move f, inner.id)
+    }
+    return 0
+}

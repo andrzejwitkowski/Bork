@@ -1,0 +1,13 @@
+// exit: 0
+// stdout: 7\n
+// #420 review: a captureless closure has a static environment (codegen/llvm/lower.rs), so it outlives the inner block.
+class Holder { callback: () -> i32 }
+fun main(): i32 {
+    val holder = Holder({ -> 0 })
+    {
+        val f: () -> i32 = { -> 7 }
+        holder.callback = move f
+    }
+    println(holder.callback())
+    return 0
+}

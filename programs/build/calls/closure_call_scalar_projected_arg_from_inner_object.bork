@@ -1,0 +1,13 @@
+// exit: 0
+// stdout: 1\n
+// #420 review: the callable is opaque (a call result from the outer scope); `inner.id` passes an i32, not a handle.
+class Node { id: i32 }
+fun make(): FnOnce(i32) -> unit { return { x -> println(x) } }
+fun main(): i32 {
+    val f = make()
+    {
+        val inner = Node(1)
+        f(inner.id)
+    }
+    return 0
+}

@@ -1022,6 +1022,66 @@ fn pick (parent=true, sink=false) {
     return
 }
 
+== calls/captureless_closure_stored_in_outer_holder.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: closure#0()->i32 [Temp]
+  let _3: Holder [Temp]
+  let _4: Holder [Val] holder
+  let _5: unit [Hidden(DebugScope)]
+  let _6: closure#1()->i32 [Temp]
+  let _7: ()->i32 [Val] f
+  let _8: i32 [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = closure main$closure0() in current
+    _3 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
+    _3.0 = copy _2  // label "Holder.callback": ()->i32 decl owner=current
+    _4 = copy _3  // label "holder": Holder decl
+    storage_live _5
+    _6 = closure main$closure1() in current
+    _7 = copy _6  // label "f": ()->i32 decl
+    _4.0 = move _7  // label "Holder.callback": ()->i32 decl owner=object_arena(_4)
+    storage_dead _5
+    _8 = call_closure copy _4.0() +current -> bb1
+  bb1:
+    intrinsic PrintlnInt(copy _8)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn main$closure1 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _0 = 7
+    storage_dead _1
+    region_exit r0
+    return
+}
+
 == calls/closure_branch_join_both_arms_harmless.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
@@ -1128,6 +1188,68 @@ fn main$closure2 (parent=true, sink=false) {
     region_enter r0
     _3 = add(copy _1.0, 1)
     intrinsic PrintlnInt(copy _3)
+    storage_dead _2
+    region_exit r0
+    return
+}
+
+== calls/closure_call_scalar_projected_arg_from_inner_object.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: FnOnce(i32)->unit [Temp]
+  let _3: FnOnce(i32)->unit [Val] f
+  let _4: unit [Hidden(DebugScope)]
+  let _5: Node [Temp]
+  let _6: Node [Val] inner
+  let _7: unit [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = call make() +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "f": FnOnce(i32)->unit decl
+    region_enter r1
+    storage_live _4
+    _5 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _5.0 = 1  // label "Node.id": i32 decl owner=current
+    _6 = copy _5  // label "inner": Node decl
+    _7 = call_closure copy _3(copy _6.0) +current -> bb2
+  bb2:
+    storage_dead _4
+    region_exit r1
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn make (parent=true, sink=true) {
+  let _0: FnOnce(i32)->unit [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: closure#0(i32)->unit [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = closure make$closure0() in current
+    _0 = copy _2
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn make$closure0 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: i32 [Arg] x
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    intrinsic PrintlnInt(copy _1)
     storage_dead _2
     region_exit r0
     return
@@ -1274,6 +1396,69 @@ fn main$closure0 (parent=true, sink=false) {
     _1.0 = move _2  // label "Holder.n": Node decl owner=object_arena(_1)
     intrinsic PrintlnInt(copy _1.0.0)
     storage_dead _3
+    region_exit r0
+    return
+}
+
+== calls/closure_param_scalar_arg_from_inner_object.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: closure#0(i32)->unit [Temp]
+  let _3: FnOnce(i32)->unit [Val] f
+  let _4: unit [Hidden(DebugScope)]
+  let _5: Node [Temp]
+  let _6: Node [Val] inner
+  let _7: unit [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = closure main$closure0() in current
+    _3 = copy _2  // label "f": FnOnce(i32)->unit decl
+    region_enter r1
+    storage_live _4
+    _5 = alloc Object { class: "Node" } in current  // label "Node": Node
+    _5.0 = 1  // label "Node.id": i32 decl owner=current
+    _6 = copy _5  // label "inner": Node decl
+    _7 = call apply(move _3, copy _6.0) +current -> bb1
+  bb1:
+    storage_dead _4
+    region_exit r1
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    return
+}
+
+fn apply (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: FnOnce(i32)->unit [Arg] f
+  let _2: i32 [Arg] x
+  let _3: unit [Hidden(DebugScope)]
+  let _4: unit [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = call_closure copy _1(copy _2) +current -> bb1
+  bb1:
+    storage_dead _3
+    region_exit r0
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: i32 [Arg] x
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    intrinsic PrintlnInt(copy _1)
+    storage_dead _2
     region_exit r0
     return
 }
