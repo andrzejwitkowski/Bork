@@ -1,0 +1,19 @@
+// diag: is freed before the value that stores it
+// #418 review: the same, one call level deeper (may-alias sets, not one origin per local).
+class Node { id: i32 }
+class Holder { n: Node }
+fun pick(c: bool, a: &rw Holder, b: &rw Holder, n: Node) {
+    val t = if (c) { a } else { b }
+    t.n = move n
+}
+fun relay(c: bool, a: &rw Holder, b: &rw Holder, n: Node) { pick(c, &rw a, &rw b, move n) }
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    {
+        var inner = Holder(Node(1))
+        val n = Node(7)
+        relay(true, &rw inner, &rw outer, move n)
+    }
+    println(outer.n.id)
+    return 0
+}

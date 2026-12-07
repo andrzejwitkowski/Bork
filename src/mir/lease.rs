@@ -336,6 +336,42 @@ impl Gen {
     }
 }
 
+/// The type a place names: a local, then class fields, enum payloads and `Some` payloads.
+pub(crate) fn place_ty(body: &Body, tcx: &TyCtx, p: &Place) -> Option<TyId> {
+    let mut ty = body.local(p.local)?.ty;
+    let mut variant: Option<u32> = None;
+    for pr in &p.proj {
+        match pr {
+            Proj::Deref if !tcx.is_arena_ref(ty) => {}
+            Proj::Field(i) if variant.is_some() => {
+                let name = crate::mono::enum_instance_name(tcx, tcx.deref_ty(ty))?;
+                ty = *body.classes.get(&format!("{name}@{}", variant.take()?))?.get(*i as usize)?;
+            }
+            Proj::Field(i) => {
+                let name = crate::mono::class_instance_name(tcx, tcx.deref_ty(ty))?;
+                ty = *body.classes.get(&name)?.get(*i as usize)?;
+            }
+            // An enum payload: the variant's own field types (`Enum@index`), or a nullable's `T`.
+            Proj::Variant(v) => variant = Some(*v),
+            Proj::Some => {
+                let (_, args) = tcx.enum_args(tcx.deref_ty(ty))?;
+                ty = *args.first()?;
+            }
+            // An element of an array, `Vec` or buffer: its element type.
+            Proj::Index(_) if variant.is_none() => {
+                let c = tcx.deref_ty(ty);
+                ty = tcx.array_elem(c).or_else(|| tcx.vec_elem(c)).or_else(|| tcx.buf_elem(c)).or_else(|| tcx.segbuf_elem(c))?;
+            }
+            _ => return None,
+        }
+    }
+    // A variant projection not followed by a field names the payload as a whole: not a typed place.
+    if variant.is_some() {
+        return None;
+    }
+    Some(ty)
+}
+
 impl Ctx<'_> {
     // --- identities ---
 
@@ -431,33 +467,7 @@ impl Ctx<'_> {
     }
 
     fn place_ty(&self, p: &Place) -> Option<TyId> {
-        let mut ty = self.body.local(p.local)?.ty;
-        let mut variant: Option<u32> = None;
-        for pr in &p.proj {
-            match pr {
-                Proj::Deref if !self.tcx.is_arena_ref(ty) => {}
-                Proj::Field(i) if variant.is_some() => {
-                    let name = crate::mono::enum_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
-                    ty = *self.body.classes.get(&format!("{name}@{}", variant.take()?))?.get(*i as usize)?;
-                }
-                Proj::Field(i) => {
-                    let name = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
-                    ty = *self.body.classes.get(&name)?.get(*i as usize)?;
-                }
-                // An enum payload: the variant's own field types (`Enum@index`), or a nullable's `T`.
-                Proj::Variant(v) => variant = Some(*v),
-                Proj::Some => {
-                    let (_, args) = self.tcx.enum_args(self.tcx.deref_ty(ty))?;
-                    ty = *args.first()?;
-                }
-                _ => return None,
-            }
-        }
-        // A variant projection not followed by a field names the payload as a whole: not a typed place.
-        if variant.is_some() {
-            return None;
-        }
-        Some(ty)
+        place_ty(self.body, self.tcx, p)
     }
 
     /// `x.f` or `x.*.f`: a field of the object `x` names, so it lives in `x`'s arena.

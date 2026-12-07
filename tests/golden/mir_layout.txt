@@ -164,6 +164,56 @@ class Node size=4 align=4 fields=[0]
 class Stack<ArenaRef<Node>> size=24 align=8 fields=[0, 16]
 == programs/build/buf/stack_string_elems_grow.bork
 class Stack<String> size=24 align=8 fields=[0, 16]
+== programs/build/calls/arg_read_only_callee.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/arg_stored_in_other_arg.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_copies_scalar_array_element_from_inner_object.bork
+class Src size=16 align=8 fields=[0]
+class Dst size=4 align=4 fields=[0]
+== programs/build/calls/call_copies_scalar_array_from_inner_object.bork
+class Src size=16 align=8 fields=[0]
+class Dst size=16 align=8 fields=[0]
+== programs/build/calls/call_copies_scalar_field_from_inner_object.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/call_copies_text_from_inner_object.bork
+class Src size=16 align=8 fields=[0]
+class Dst size=16 align=8 fields=[0]
+== programs/build/calls/call_lease_on_argument.bork
+class Node size=4 align=4 fields=[0]
+class H size=24 align=8 fields=[0]
+== programs/build/calls/call_lease_on_fresh_result.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/call_lease_owned_by_other_arg.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=24 align=8 fields=[0]
+== programs/build/calls/call_reads_arg_of_inner_object.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_stores_arg_into_inner_object.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/captureless_closure_stored_in_outer_holder.bork
+class Holder size=8 align=8 fields=[0]
+== programs/build/calls/closure_branch_join_both_arms_harmless.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/closure_call_scalar_projected_arg_from_inner_object.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/closure_overwritten_before_call.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/closure_param_same_scope_control.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=16 align=8 fields=[0]
+== programs/build/calls/closure_param_scalar_arg_from_inner_object.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/calls/fresh_result_two_call_sites.bork
+class Node size=4 align=4 fields=[0]
 == programs/build/classes/call_arg.bork
 class Point size=8 align=4 fields=[0, 4]
 == programs/build/classes/mutable_field.bork

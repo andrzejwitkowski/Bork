@@ -1,0 +1,15 @@
+// exit: 0
+// stdout: hi\n
+// #420 review control: text is copied into the destination's arena; it holds no handle to the source object.
+class Src { s: String }
+class Dst { s: String }
+fun copyS(src: Src, dst: &rw Dst) { dst.s = src.s }
+fun main(): i32 {
+    var outer = Dst("x")
+    {
+        val inner = Src("hi")
+        copyS(move inner, &rw outer)
+    }
+    println(outer.s)
+    return 0
+}

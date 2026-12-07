@@ -1,0 +1,13 @@
+// diag: is freed before the value that stores it
+// #423: the stored value is a captured owner, the holder an actual argument of the call.
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    val outer = Holder(Node(0))
+    {
+        val n = Node(7)
+        val f: FnOnce(Holder) -> unit = { h -> h.n = move n }
+        f(move outer)
+    }
+    return 0
+}

@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #423: the closure is created outside the block, so only the call can store the inner value into the captured outer object.
+class Node { id: i32 }
+class Holder { n: Node }
+fun main(): i32 {
+    var h = Holder(Node(0))
+    val f = { n -> h.n = move n }
+    {
+        val n = Node(7)
+        f(move n)
+    }
+    println(h.n.id)
+    return 0
+}

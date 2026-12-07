@@ -1,0 +1,15 @@
+// exit: 0
+// stdout: 5\n
+// #420 review control: `dst.id = src.ids[0]` copies an i32 out of an array field, not a handle.
+class Src { ids: [i32; 1] }
+class Dst { id: i32 }
+fun copyId(src: Src, dst: &rw Dst) { dst.id = src.ids[0] }
+fun main(): i32 {
+    var outer = Dst(0)
+    {
+        val inner = Src([5])
+        copyId(move inner, &rw outer)
+    }
+    println(outer.id)
+    return 0
+}

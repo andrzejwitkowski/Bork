@@ -1,0 +1,15 @@
+// diag: is freed before the value that stores it
+// #420 review: the actual argument is a projected place (`move a.n`); it carries the origin of `a`.
+class Node { id: i32 }
+class Holder { n: Node }
+fun fill(h: &rw Holder, n: Node) { h.n = move n }
+fun relay(a: Holder, h: &rw Holder) { fill(&rw h, move a.n) }
+fun main(): i32 {
+    var outer = Holder(Node(0))
+    {
+        val inner = Holder(Node(1))
+        relay(move inner, &rw outer)
+    }
+    println(outer.n.id)
+    return 0
+}

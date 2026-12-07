@@ -1,0 +1,13 @@
+// diag: is freed before the value that stores it
+// #420 review: a nullable argument is moved (`Move`, then `CopyInto`) before the callee stores it; the origin must survive both.
+class Node { id: i32 }
+class Holder { o: Node? }
+fun put(n: Node?, h: &rw Holder) { h.o = move n }
+fun main(): i32 {
+    var outer = Holder(None)
+    {
+        val inner: Node? = Some(Node(1))
+        put(move inner, &rw outer)
+    }
+    return 0
+}

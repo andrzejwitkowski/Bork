@@ -1,0 +1,14 @@
+// diag: is freed before the value that stores it
+// #425: a closure received as a parameter is opaque; it may store its argument into the environment it owns.
+class Node { id: i32 }
+class Holder { n: Node }
+fun apply(f: FnOnce(Node) -> unit, n: Node) { f(move n) }
+fun main(): i32 {
+    val h = Holder(Node(0))
+    val f: FnOnce(Node) -> unit = move (h) { n -> h.n = move n }
+    {
+        val n = Node(7)
+        apply(move f, move n)
+    }
+    return 0
+}
