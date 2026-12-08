@@ -1,0 +1,63 @@
+//! Executable lowering cannot bypass the safepoint contract (RFC 0008 8.4, #390): a body the builder left without a
+//! required poll, or whose payload has no proven protection path, never reaches LLVM.
+#![cfg(feature = "codegen")]
+
+use bork::codegen::llvm::{build_bodies, emit_module_from};
+use bork::frontend::check;
+use bork::mir::{StmtKind, TermKind};
+
+const SOURCE: &str = "fun twice(n: i32): i32 { return n + n }\nfun main(): i32 {\n    var i = 0\n    while (i < 3) {\n        i = twice(i) + 1\n    }\n    return i\n}\n";
+
+fn emit(strip: impl Fn(&mut bork::mir::Body)) -> Result<(), String> {
+    emit_source(SOURCE, strip)
+}
+
+fn emit_source(source: &str, strip: impl Fn(&mut bork::mir::Body)) -> Result<(), String> {
+    let checked = check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.as_ref().unwrap(), checked.report.as_ref().unwrap());
+    let mut tcx = checked.tcx.clone();
+    let mono = bork::mono::monomorphize(hir, &mut tcx, report).expect("monomorphizes");
+    let mut bodies = build_bodies(&mono, &tcx).expect("builds");
+    for body in bodies.iter_mut().flatten() {
+        strip(body);
+    }
+    let context = inkwell::context::Context::create();
+    emit_module_from(&context, &mono, &tcx, None, bodies).map(|_| ()).map_err(|d| d.message)
+}
+
+#[test]
+fn the_unmodified_program_lowers() {
+    emit(|_| {}).expect("the builder's own MIR satisfies SP");
+}
+
+#[test]
+fn a_body_without_its_polls_is_rejected_before_lowering() {
+    let err = emit(|b| b.blocks.iter_mut().for_each(|k| k.stmts.retain(|s| s.kind != StmtKind::CollectionSafepoint))).expect_err("no polls");
+    assert!(err.contains("invalid MIR") && err.contains("CollectionSafepoint"), "{err}");
+}
+
+#[test]
+fn a_loop_backedge_without_its_poll_is_rejected_before_lowering() {
+    // Keep the entry and return polls; drop only the one on the latch (the block that jumps back).
+    let err = emit(|b| {
+        let n = b.blocks.len();
+        for i in 0..n {
+            let back = matches!(&b.blocks[i].term, Some(t) if matches!(&t.kind, TermKind::Goto(to) if (to.0 as usize) < i));
+            if back {
+                b.blocks[i].stmts.retain(|s| s.kind != StmtKind::CollectionSafepoint);
+            }
+        }
+    })
+    .expect_err("backedge without a poll");
+    assert!(err.contains("backedge"), "{err}");
+}
+
+#[test]
+fn a_payload_without_a_protected_root_is_rejected_before_lowering() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/programs/build/option/assign_option_in_loop.bork")).unwrap();
+    emit_source(&source, |_| {}).expect("the builder's own MIR satisfies SP");
+    // Drop every strong root the builder registered: the dynamic arena behind `o` is then collectable at the next poll.
+    let err = emit_source(&source, |b| b.blocks.iter_mut().for_each(|k| k.stmts.retain(|s| !matches!(s.kind, StmtKind::RegisterStrongRoot { .. })))).expect_err("unrooted payload");
+    assert!(err.contains("invalid MIR") && err.contains("strong root"), "{err}");
+}

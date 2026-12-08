@@ -725,6 +725,109 @@ mod tests {
     }
 
     #[test]
+    fn an_observation_registered_in_an_unprotected_dynamic_arena_does_not_keep_the_payload_alive() {
+        let e = env();
+        let run = |rooted: bool| {
+            let mut s = init();
+            // The target lives in the unrooted dynamic arena `_7`; the observation is registered in `_2`.
+            s.extend([create(2), create(7)]);
+            s.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
+            s.push(StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(7), object: Operand::Const(Const::None), adaptive: true }));
+            s.push(observe());
+            let present = vec![assign(8, 4), StmtKind::ObservationRegister { arena: ArenaTarget::Fresh(2), obs: Local(3) }, SP, assign(0, 8)];
+            mk(&e, vec![(s, branch_absent()), (present, TermKind::Return), (vec![SP], TermKind::Return)])
+        };
+        assert_eq!(state(&e, &run(true)), Vec::<String>::new());
+        has(&state(&e, &run(false)), "payload handle _8");
+    }
+
+    #[test]
+    fn dropping_or_moving_the_reference_neither_adds_nor_removes_protection() {
+        let e = env();
+        // After `Observe` the observation owns its guard: the `Ref` slot can go without releasing the pin.
+        let dropped = StmtKind::Ref(RefOp::Drop(Operand::Copy(p(1))));
+        assert_eq!(state(&e, &observed_copy(&e, vec![], vec![dropped.clone()])), Vec::<String>::new());
+        has(&state(&e, &observed_copy(&e, vec![], vec![dropped, release()])), "payload handle _8");
+        let moved = StmtKind::Ref(RefOp::MoveOut { dst: p(9), src: p(1) });
+        has(&state(&e, &observed_copy(&e, vec![], vec![moved, release()])), "payload handle _8");
+    }
+
+    #[test]
+    fn a_live_weak_handle_without_payload_access_survives_loop_backedges() {
+        let e = env();
+        // `_1` is a `Ref` kept across a loop whose latch polls; nothing reads a payload through it.
+        let b = mk(&e, vec![(init(), go(1)), (vec![], branch(2, 3)), (vec![assign(1, 1), SP], go(1)), (vec![SP], TermKind::Return)]);
+        assert_eq!(state(&e, &b), Vec::<String>::new());
+        assert_eq!(placed(&b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_projection_that_leaves_the_holders_arena_needs_its_own_proof() {
+        let e = env();
+        let one = Place { local: Local(6), proj: vec![Proj::Field(0)] };
+        let two = Place { local: Local(6), proj: vec![Proj::Field(0), Proj::Field(1)] };
+        let load = |from: Place| {
+            let s = vec![StmtKind::RegionEnter(R0), alloc(6, ArenaTarget::Current), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(from))), SP, assign(0, 8)];
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        // One class field of a lexical holder lives in the holder's arena.
+        assert!(load(one).iter().all(|m| !m.contains("_8")), "{:?}", load(Place { local: Local(6), proj: vec![Proj::Field(0)] }));
+        // A second class field reaches another object whose arena is not known: not protected by the holder.
+        has(&load(two), "SP: _8 has no proven protection path");
+    }
+
+    #[test]
+    fn many_sequential_branches_keep_the_abstract_state_bounded() {
+        let e = env();
+        // 60 diamonds in a row, each arm pointing `_8` at a different arena: the alternatives per pointer are capped
+        // (`MAX_ALTS`), the analysis terminates at once, and the capped state is still sound (unrooted arenas reject).
+        let mut blocks = vec![(vec![StmtKind::RegionEnter(R0), create(2), create(7)], go(1))];
+        for k in 0..60u32 {
+            let head = 1 + 3 * k;
+            blocks.push((vec![], branch(head + 1, head + 2)));
+            blocks.push((vec![alloc(8, ArenaTarget::Fresh(2))], go(head + 3)));
+            blocks.push((vec![alloc(8, ArenaTarget::Fresh(7))], go(head + 3)));
+        }
+        let end = 1 + 3 * 60;
+        blocks.push((vec![SP, assign(0, 8)], TermKind::Return));
+        assert_eq!(blocks.len() as u32, end + 1);
+        // the last diamond's join is block `end`; fix the final gotos to land there
+        let msgs = state(&e, &mk(&e, blocks));
+        has(&msgs, "strong root");
+    }
+
+    #[test]
+    fn a_call_result_that_may_point_into_an_argument_is_judged_by_the_argument() {
+        let e = env();
+        let run = |borrowed: bool| {
+            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Current], dest: p(9), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2))], t), (vec![SP, assign(0, 9)], TermKind::Return)])
+        };
+        // An owned result is allocated in the arena the call was given (lexical here); a returned borrow lives wherever its
+        // argument does, here in the unrooted dynamic arena.
+        assert!(state(&e, &run(false)).iter().all(|m| !m.contains("_9")), "{:?}", state(&e, &run(false)));
+        has(&state(&e, &run(true)), "SP: _9 points into dynamic arena _2");
+    }
+
+    #[test]
+    fn a_closure_environment_is_only_as_protected_as_the_pointers_it_captured() {
+        let e = env();
+        let run = |rooted: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2)];
+            s.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
+            s.extend([
+                alloc(8, ArenaTarget::Fresh(2)),
+                StmtKind::Assign(p(9), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current }),
+                SP,
+                assign(0, 9),
+            ]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        assert!(run(true).iter().all(|m| !m.contains("_9")), "{:?}", run(true));
+        has(&run(false), "SP: _9 points into dynamic arena _2");
+    }
+
+    #[test]
     fn a_weak_handle_never_demands_a_live_target() {
         let e = env();
         // `_1` is an adaptive `Ref<i32>` whose target is unknown, live across a safepoint and a call: no SP finding.
@@ -866,6 +969,52 @@ mod tests {
         };
         assert_eq!(run(true), Vec::<String>::new());
         has(&run(false), "strong root");
+    }
+
+    #[test]
+    fn a_copy_of_a_handle_to_an_earlier_arena_instance_stays_unprotected() {
+        let e = env();
+        // `_8` points into the first instance of `_2`; `_2` is then created again and only the new instance is rooted;
+        // `_9` is copied from the old handle afterwards and used alone after the poll: it must not look protected.
+        let b = mk(
+            &e,
+            vec![(
+                vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2)), create(2), root(ArenaTarget::Current, 2), assign(9, 8), SP, assign(0, 9)],
+                TermKind::Return,
+            )],
+        );
+        has(&state(&e, &b), "earlier instance");
+    }
+
+    #[test]
+    fn a_root_link_owned_by_an_earlier_arena_instance_is_not_rebuilt_for_the_new_one() {
+        let e = env();
+        // `_7` is rooted by `_2`, which is rooted only inside a nested region. The pointer into `_7` is observed-pinned
+        // style: only the root chain protects it here. After the region ends `_2` is created again and rooted lexically;
+        // the old `_7 -> _2` link belonged to the old instance and must not carry the new root over.
+        let r1 = RegionId(1);
+        let mut b = mk(
+            &e,
+            vec![(
+                vec![
+                    StmtKind::RegionEnter(R0),
+                    create(2),
+                    create(7),
+                    StmtKind::RegionEnter(r1),
+                    root(ArenaTarget::Region(r1), 2),
+                    root(ArenaTarget::Fresh(2), 7),
+                    alloc(8, ArenaTarget::Fresh(7)),
+                    StmtKind::RegionExit(r1),
+                    create(2),
+                    root(ArenaTarget::Region(R0), 2),
+                    SP,
+                    assign(0, 8),
+                ],
+                TermKind::Return,
+            )],
+        );
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        has(&state(&e, &b), "strong root");
     }
 
     #[test]
