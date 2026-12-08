@@ -119,6 +119,29 @@ fn a_safe_navigation_result_may_cross_a_later_call() {
     emit(source).expect("builds and verifies");
 }
 
+/// Valid programs that read a container element, call a function and use the element afterwards (#390): the element
+/// lives in the container's arena (array literal, `assign_index`, `Vec` storage), which is protected across the call.
+#[test]
+fn container_elements_may_cross_a_later_call() {
+    let tail = "fun f(): i32 { return 1 }\nfun main(): i32 {\n";
+    let cases = [
+        // Fixed array of strings, owned element.
+        "    val a = [\"hello\", \"world\"]\n    val s = a[0]\n    val k = f()\n    println(s)\n    return k\n",
+        // Mutable element replacement through the array, then the call.
+        "    var a = [\"hello\", \"world\"]\n    a[1] = concat(\"x\", \"y\")\n    val s = a[1]\n    val k = f()\n    println(s)\n    return k\n",
+        // A borrowed array.
+        "    val a = [\"hello\", \"world\"]\n    val b = &a\n    val s = b[1]\n    val k = f()\n    println(s)\n    return k\n",
+        // Vec element read through `get`.
+        "    var v = Vec::<String>()\n    v.push(\"z\")\n    val s = v.get(0)\n    val k = f()\n    println(s)\n    return k\n",
+    ];
+    for body in cases {
+        let source = format!("{tail}{body}}}\n");
+        if let Err(e) = emit(&source) {
+            panic!("{source}\n{e:?}");
+        }
+    }
+}
+
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
     bork::mir::emit::emit_mir(&check(source))
 }

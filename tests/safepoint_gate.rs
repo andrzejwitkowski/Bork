@@ -61,3 +61,35 @@ fn a_payload_without_a_protected_root_is_rejected_before_lowering() {
     let err = emit_source(&source, |b| b.blocks.iter_mut().for_each(|k| k.stmts.retain(|s| !matches!(s.kind, StmtKind::RegisterStrongRoot { .. })))).expect_err("unrooted payload");
     assert!(err.contains("invalid MIR") && err.contains("strong root"), "{err}");
 }
+
+#[test]
+fn an_array_element_read_before_a_call_lowers() {
+    let source = "fun f(): i32 { return 1 }\nfun main(): i32 {\n    val a = [\"hello\", \"world\"]\n    val s = a[0]\n    val k = f()\n    println(s)\n    return k\n}\n";
+    emit_source(source, |_| {}).expect("an element of a lexical array is protected across the call");
+}
+
+#[test]
+fn recreating_a_rooted_arena_without_rooting_it_again_is_rejected_before_lowering() {
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/programs/build/option/assign_option_in_loop.bork")).unwrap();
+    // Right after every `RegisterStrongRoot`, create the same arena again: the objects allocated in it afterwards live in a
+    // new instance that has no root, and the earlier instance's root must not stand in for it.
+    let err = emit_source(&source, |b| {
+        for block in b.blocks.iter_mut() {
+            let mut out = Vec::new();
+            let mut last_create: Option<bork::mir::Statement> = None;
+            for st in block.stmts.drain(..) {
+                let is_root = matches!(st.kind, StmtKind::RegisterStrongRoot { .. });
+                if matches!(st.kind, StmtKind::ArenaCreateDynamic { .. }) {
+                    last_create = Some(st.clone());
+                }
+                out.push(st);
+                if is_root {
+                    out.extend(last_create.clone());
+                }
+            }
+            block.stmts = out;
+        }
+    })
+    .expect_err("an unrooted new instance");
+    assert!(err.contains("invalid MIR") && err.contains("strong root"), "{err}");
+}

@@ -252,6 +252,14 @@ struct S {
     /// may-fact, union at joins; a completely written object has no entry). The identity is the site, not a local, so
     /// every alias shares it. Only stores complete an object: a read, an alias or a call that receives it proves nothing.
     building: BTreeMap<u32, BTreeSet<u32>>,
+    /// SP (#390): arena instance identity. A fact that names `Own::Dyn(n)` means the *current* instance of `n`; creating `n`
+    /// again moves the facts that named the earlier instance into these shadows (may-facts, never cleared by the new
+    /// instance), so evidence about an earlier instance can never be rebuilt from the roots of a later one.
+    /// `ref_old[r]`: dynamic arenas whose earlier instance the targets of the `Ref` local `r` may still name.
+    ref_old: BTreeMap<Local, BTreeSet<Local>>,
+    /// `(observation slot, arena)`: the slot has a release registration in an earlier instance of that arena, which may
+    /// consume whatever the slot holds when that instance is destroyed.
+    stale_reg: BTreeSet<(Local, Local)>,
     /// SP (#390): the allocation sites whose object each local may name (may-fact).
     pts: BTreeMap<Local, BTreeSet<u32>>,
     /// SP (#390): sites whose possibly unfinished object was stored into another object or captured: reachable through
@@ -304,6 +312,14 @@ fn join_pts(a: &BTreeMap<Local, BTreeSet<u32>>, b: &BTreeMap<Local, BTreeSet<u32
         if !a.contains_key(l) || !b.contains_key(l) {
             set.insert(UNTRACKED);
         }
+    }
+    out
+}
+
+fn union_sets(a: &BTreeMap<Local, BTreeSet<Local>>, b: &BTreeMap<Local, BTreeSet<Local>>) -> BTreeMap<Local, BTreeSet<Local>> {
+    let mut out = a.clone();
+    for (l, t) in b {
+        out.entry(*l).or_default().extend(t.iter().copied());
     }
     out
 }
@@ -398,6 +414,8 @@ fn join(a: &S, b: &S) -> S {
         inited: a.inited.union(&b.inited).copied().collect(),
         building: union_sets_u32(&a.building, &b.building),
         pts: join_pts(&a.pts, &b.pts),
+        ref_old: union_sets(&a.ref_old, &b.ref_old),
+        stale_reg: a.stale_reg.union(&b.stale_reg).copied().collect(),
         esc: a.esc.union(&b.esc).copied().collect(),
         stale: a.stale.union(&b.stale).copied().collect(),
         rooted: join_rooted(a, b),
@@ -472,6 +490,14 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>) -> F
         }
     }
     fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join)
+}
+
+/// The SP facts of the locals a statement is about to overwrite: `derive` reads what the statement reads, and a statement
+/// such as `x = copy x` reads the local it writes.
+#[derive(Default)]
+struct Snap {
+    pv: BTreeMap<Local, Pv>,
+    ref_old: BTreeMap<Local, BTreeSet<Local>>,
 }
 
 /// What a pointer local's provenance is derived from.
@@ -661,6 +687,30 @@ impl Ctx<'_> {
             }
         }
         (classes <= 1 && !after_enum).then_some(p.local)
+    }
+
+    /// Whether the value `p` names lives in the arena of the local it starts from, so it inherits that local's protection:
+    /// `contained_base` for fields and payloads, and an element of a fixed-size array **local**, whose elements the builder
+    /// materialises into the array's own arena (`array_lit`, `assign_index`). Elements of other containers and of an array
+    /// reached through a field are not covered by any guarantee here: they are unproven, never silently inherited.
+    fn contained(&self, p: &Place) -> bool {
+        let (mut classes, mut after_enum) = (0, false);
+        for (i, pr) in p.proj.iter().enumerate() {
+            match pr {
+                Proj::Deref => {}
+                Proj::Variant(_) | Proj::Some => after_enum = true,
+                Proj::Field(_) if after_enum => after_enum = false,
+                Proj::Field(_) => classes += 1,
+                Proj::Index(_) => {
+                    let prefix = Place { local: p.local, proj: p.proj[..i].to_vec() };
+                    let array = self.place_ty(&prefix).is_some_and(|t| self.tcx.is_array(self.tcx.deref_ty(t)));
+                    if classes != 0 || after_enum || !array {
+                        return false;
+                    }
+                }
+            }
+        }
+        classes <= 1 && !after_enum
     }
 
     /// The object and slot index a `Ref` slot place names: a class field, or a payload field of an enum variant.
@@ -856,6 +906,7 @@ impl Ctx<'_> {
                 .collect();
         }
         st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
+        st.stale_reg.retain(|(_, n)| !self.dies_with(Own::Dyn(*n), r));
         for (l, _) in &st.pending {
             if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
                 rep(Some(si), format!("T1: Clone into `_{}` was never registered for release before its region ends", l.0));
@@ -920,6 +971,7 @@ impl Ctx<'_> {
             TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
             _ => &[],
         };
+        let prev = Self::snap(st, &defs);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
                 rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
@@ -951,9 +1003,10 @@ impl Ctx<'_> {
         if hidden.is_empty() {
             inputs.push(Input::Arena(Some(self.eff(t.region))));
         }
-        t.kind.walk(&mut |u| inputs.extend(Self::local_input(u)));
+        t.kind.walk(&mut |u| inputs.extend(self.local_input(u)));
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
-        self.derive(st, &defs, &inputs, true, aliases_args);
+        self.derive(st, &defs, &inputs, true, aliases_args, &prev, true);
+        self.derive_ref_old(st, &defs, &inputs, &prev);
         for d in tdef {
             st.live.insert(d, Lease { target: unknown(), carrier: Tg::new() });
         }
@@ -1023,38 +1076,37 @@ impl Ctx<'_> {
     /// The dynamic arenas an `ArenaRef` read from `src` may point into: those of the object or arena that holds it (a
     /// structural reference never points into a descendant). `None` when that is not proven.
     fn ref_pairs(&self, st: &S, src: &Place) -> Option<BTreeMap<Local, Root>> {
-        let known = st.pv.get(&src.local).filter(|a| !a.is_empty());
-        let mut out: Option<BTreeMap<Local, Root>> = Some(BTreeMap::new());
-        let alts: Vec<Alt> = match known {
-            Some(a) => a.iter().cloned().collect(),
-            // A variable (or temporary) of this body: its holder is the arena of the region it was declared in.
-            None if src.is_bare() => {
-                let own = self.body.local(src.local).map(|d| self.eff(d.region));
-                return match own {
-                    Some(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
-                    Some(_) => Some(BTreeMap::new()),
-                    None => None,
-                };
-            }
-            None => return None,
-        };
-        for a in alts {
-            out = match (out, a.pairs) {
-                (Some(x), Some(y)) => Some(both(&Alt { pairs: Some(x), obs: BTreeSet::new() }, &Alt { pairs: Some(y), obs: BTreeSet::new() }).pairs?),
-                _ => None,
+        // A variable or temporary of this body: its holder is the arena of the region it was declared in. It has no `pv`
+        // entry of its own, so a join of two ways of initialising it cannot add an unproven alternative.
+        if src.is_bare() {
+            return match self.body.local(src.local).map(|d| self.eff(d.region)) {
+                Some(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
+                Some(_) => Some(BTreeMap::new()),
+                None => None,
             };
         }
-        out
+        // A reference stored in a field lives where its holder object does.
+        let alts = st.pv.get(&src.local).filter(|a| !a.is_empty())?;
+        let mut out: BTreeMap<Local, Root> = BTreeMap::new();
+        for a in alts {
+            for (n, r) in a.pairs.as_ref()? {
+                let r = merge_root(out.get(n), r);
+                out.insert(*n, r);
+            }
+        }
+        Some(out)
     }
 
     /// The dynamic arenas an adaptive `Ref` with these targets may point into. The static type does not say whether the
     /// runtime kind is Strong, Back or Weak, so the handle itself proves nothing: only where the target lives.
-    fn target_pairs(&self, st: &S, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
+    fn target_pairs(&self, st: &S, local: Option<Local>, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
         let mut out = BTreeMap::new();
+        let old = local.and_then(|l| st.ref_old.get(&l));
         for o in tg? {
             match o {
                 Own::Dyn(n) => {
-                    let r = Self::root_state(st, *n);
+                    // The target may be an earlier instance of the arena: the roots of the current one say nothing about it.
+                    let r = if old.is_some_and(|x| x.contains(n)) { Root::Old } else { Self::root_state(st, *n) };
                     let r = merge_root(out.get(n), &r);
                     out.insert(*n, r);
                 }
@@ -1068,17 +1120,17 @@ impl Ctx<'_> {
     /// Whether a pin still holds: the observation it names is pinned or registered on every path.
     fn held(&self, st: &S, p: &Pin) -> bool {
         match p {
-            // A registration is released when its arena is destroyed: in a dynamic arena that is only as good as that arena's
-            // own protection (a collected arena releases the pin together with everything it kept alive).
-            Pin::Obs(o) => st.obs.get(o).is_some_and(|x| {
-                !x.st.is_empty()
-                    && x.st.iter().all(|s| match s {
-                        ObsSt::Pinned | ObsSt::NoPin => true,
-                        ObsSt::Registered(Own::Dyn(n)) => self.root_ok(st, &Self::root_state(st, *n)),
-                        ObsSt::Registered(_) => true,
-                        _ => false,
+            // The slot is pinned or registered on every path, **and** every release registration the slot has ever had
+            // (it survives `ObservationRelease` and slot reuse) belongs to an arena that is itself protected, in its
+            // current instance: when that arena is destroyed its registry consumes whatever the slot holds then.
+            Pin::Obs(o) => {
+                st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::NoPin | ObsSt::Registered(_))))
+                    && st.stale_reg.iter().all(|(slot, _)| slot != o)
+                    && st.cleanup.iter().filter(|(slot, _)| slot == o).all(|(_, a)| match a {
+                        Own::Dyn(n) => self.root_ok(st, &Self::root_state(st, *n)),
+                        _ => true,
                     })
-            }),
+            }
         }
     }
 
@@ -1092,12 +1144,12 @@ impl Ctx<'_> {
 
     /// A pointer local a statement reads, as an input of the provenance it derives. Hidden locals (arenas, scopes) carry
     /// no payload.
-    fn local_input(u: Use<'_>) -> Option<Input> {
+    fn local_input(&self, u: Use<'_>) -> Option<Input> {
         match u {
             Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => {
                 // Protection of a holder is not protection of every payload reachable from it: only a read that stays inside
                 // the holder's own arena (`contained_base`) inherits it.
-                Some(if p.is_bare() || Self::contained_base(p).is_some() { Input::Local(p.local) } else { Input::Unknown })
+                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown })
             }
             _ => None,
         }
@@ -1117,7 +1169,10 @@ impl Ctx<'_> {
         }
         match *st.rooted.get(&n)? {
             Own::Dyn(m) => Self::chain(st, m, seen),
-            o => Some(BTreeSet::from([o])),
+            // Only arenas a collection never frees end a chain; an owner this body cannot name (`Foreign`, `AnyScoped`, `Empty`)
+            // proves nothing.
+            o @ (Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)) => Some(BTreeSet::from([o])),
+            _ => None,
         }
     }
 
@@ -1125,7 +1180,39 @@ impl Ctx<'_> {
     /// pattern bind or call result points into is protected exactly when everything it was derived from is. An input
     /// whose provenance is unknown, or a `Ref`, makes the result unknown. When the arena of the result is known
     /// (`st.f`, set by the transfer function) that arena decides.
-    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool, from_inputs: bool) {
+    fn snap(st: &S, defs: &[Local]) -> Snap {
+        Snap {
+            pv: defs.iter().filter_map(|d| st.pv.get(d).map(|a| (*d, a.clone()))).collect(),
+            ref_old: defs.iter().filter_map(|d| st.ref_old.get(d).map(|a| (*d, a.clone()))).collect(),
+        }
+    }
+
+    /// A `Ref` local defined by a statement inherits which of its target arenas may be earlier instances from the `Ref`
+    /// locals the statement reads (clone, move, store, rehome, copy).
+    fn derive_ref_old(&self, st: &mut S, defs: &[Local], inputs: &[Input], prev: &Snap) {
+        for d in defs {
+            if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
+                continue;
+            }
+            let mut old: BTreeSet<Local> = BTreeSet::new();
+            for i in inputs {
+                if let Input::Local(l) = i {
+                    old.extend(prev.ref_old.get(l).or_else(|| st.ref_old.get(l)).into_iter().flatten().copied());
+                }
+            }
+            if old.is_empty() {
+                st.ref_old.remove(d);
+            } else {
+                st.ref_old.insert(*d, old);
+            }
+        }
+    }
+
+    /// `call`: the result of a call is materialised by the callee in an arena it was given (the planner's guarantee), so a
+    /// known arena decides even when an argument is unproven; a copy, projection or capture is an alias of what it reads,
+    /// so an unproven input makes the result unproven whatever arena `st.f` names.
+    #[allow(clippy::too_many_arguments)]
+    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool, from_inputs: bool, prev: &Snap, call: bool) {
         let arena_alt = |st: &S, o: Option<Own>| match o {
             None => unproven(),
             Some(Own::Dyn(n)) => Alt { pairs: Some(BTreeMap::from([(n, Self::root_state(st, n))])), obs: BTreeSet::new() },
@@ -1150,7 +1237,7 @@ impl Ctx<'_> {
                         }
                     }
                     Input::Unknown => parts.push(BTreeSet::from([unproven()])),
-                    Input::Local(l) if *l == *d || !seen.insert(*l) => {}
+                    Input::Local(l) if !seen.insert(*l) => {}
                     Input::Local(l) => {
                         let Some(ld) = self.body.local(*l) else { continue };
                         let is_ref = self.tcx.is_managed_ref(ld.ty);
@@ -1162,7 +1249,7 @@ impl Ctx<'_> {
                         if is_ref && refs_ok {
                             continue;
                         }
-                        parts.push(if is_ref { BTreeSet::from([unproven()]) } else { st.pv.get(l).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
+                        parts.push(if is_ref { BTreeSet::from([unproven()]) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
                     }
                 }
             }
@@ -1179,7 +1266,12 @@ impl Ctx<'_> {
                             m.insert(n, r);
                         }
                     }
-                    BTreeSet::from([Alt { obs, ..alt }])
+                    let mut out = BTreeSet::from([Alt { obs, ..alt }]);
+                    // Unknown provenance is not made known by an unrelated arena fact: an alias of an unproven input stays so.
+                    if !call && parts.iter().flatten().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
+                        out.insert(unproven());
+                    }
+                    out
                 }
                 None if parts.is_empty() => BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]),
                 None => parts.into_iter().reduce(|a, b| cap(a.iter().flat_map(|x| b.iter().map(|y| both(x, y))).collect())).unwrap_or_default(),
@@ -1275,6 +1367,7 @@ impl Ctx<'_> {
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
         st.pts.remove(&l);
+        st.ref_old.remove(&l);
         st.pv.remove(&l);
         st.rooted.remove(&l);
         st.f.remove(&l);
@@ -1614,13 +1707,14 @@ impl Ctx<'_> {
             w || matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }) | StmtKind::CopyInto { .. } | StmtKind::Promote { .. })
         };
         if field_write {
-            s.kind.walk(&mut |u| published.extend(Self::local_input(u).and_then(|i| if let Input::Local(l) = i { Some(l) } else { None })));
+            s.kind.walk(&mut |u| published.extend(self.local_input(u).and_then(|i| if let Input::Local(l) = i { Some(l) } else { None })));
         }
         for l in published {
             if let Some(m) = st.pts.get(&l) {
                 st.esc.extend(m.iter().copied());
             }
         }
+        let prev = Self::snap(st, &defs);
         for d in &defs {
             self.kill(st, *d);
         }
@@ -1660,6 +1754,13 @@ impl Ctx<'_> {
             // Roots the earlier instance owned belong to that instance: the new one owns none, so a chain through it must not
             // be rebuilt out of them.
             st.rooted.retain(|_, o| *o != Own::Dyn(*dst));
+            // Facts that named the earlier instance move to the shadows (see `S::ref_old`, `S::stale_reg`).
+            let named: Vec<Local> = st.refs.iter().filter(|(_, t)| t.contains(&Own::Dyn(*dst))).map(|(l, _)| *l).collect();
+            for l in named {
+                st.ref_old.entry(l).or_default().insert(*dst);
+            }
+            let regs: Vec<Local> = st.cleanup.iter().filter(|(_, a)| *a == Own::Dyn(*dst)).map(|(o, _)| *o).collect();
+            st.stale_reg.extend(regs.into_iter().map(|o| (o, *dst)));
         }
         st.rooted.extend(rooted_add);
         if rooted_add.is_some() {
@@ -1724,21 +1825,14 @@ impl Ctx<'_> {
                     inputs.push(Input::Local(*l));
                 }
             }
-            u => inputs.extend(Self::local_input(u)),
+            u => inputs.extend(self.local_input(u)),
         });
         // A statement that names neither a pointer nor an arena (a constant) writes static storage.
         let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
         // A closure environment holds what it captured: a raw pointer captured from an unprotected arena is reached through the
         // closure after a poll, whatever arena the environment itself lives in.
-        self.derive(st, &defs, &inputs, refs_ok, refs_ok);
-        // A cloned or moved structural `ArenaRef` points where its holder's arena is. An adaptive `Ref` is judged at the
-        // `Observe`, from its targets.
-        if let StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) | Operand::Move(src) } | RefOp::MoveOut { dst, src }) = &s.kind {
-            if dst.is_bare() {
-                let pairs = if self.body.local(dst.local).is_some_and(|d| self.tcx.is_arena_ref(d.ty)) { self.ref_pairs(st, src) } else { None };
-                st.pv.insert(dst.local, BTreeSet::from([Alt { pairs, obs: BTreeSet::new() }]));
-            }
-        }
+        self.derive(st, &defs, &inputs, refs_ok, refs_ok, &prev, false);
+        self.derive_ref_old(st, &defs, &inputs, &prev);
         if let StmtKind::Observe { obs, object, value, .. } = &s.kind {
             // A new observation into this slot revokes the pin of every payload an earlier one produced (slot reuse, and
             // a loop's previous iteration): evidence names the slot, not the payload, so it must not outlive the pin.
@@ -1751,7 +1845,7 @@ impl Ctx<'_> {
             let ty = local.and_then(|l| self.body.local(l)).map(|d| d.ty);
             let via = match (value.place(), ty) {
                 (Some(p), Some(t)) if self.tcx.is_arena_ref(t) => self.ref_pairs(st, p),
-                (_, Some(t)) if self.tcx.is_adap_ref(t) => self.target_pairs(st, local.and_then(|l| st.refs.get(&l))),
+                (_, Some(t)) if self.tcx.is_adap_ref(t) => self.target_pairs(st, local, local.and_then(|l| st.refs.get(&l))),
                 _ => None,
             };
             st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
