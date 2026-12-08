@@ -955,9 +955,8 @@ fn finalize(id: ArenaId) {
 pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKind, drop_fn: DropFn, trace: Option<TraceFn>) {
     assert!(!value.is_null(), "drop value must not be null");
     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
-    if let Some(canonical) = crate::refs::canonical_drop(kind) {
-        assert!(drop_fn as usize == canonical as usize, "a {kind:?} entry must use its runtime drop, or the trace and the release disagree");
-    }
+    // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
+    let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
     #[cfg(not(feature = "debug-runtime"))]
     let _ = (kind, trace);
     with_control_mut(arena, |control| {
@@ -981,7 +980,9 @@ pub(crate) fn register_drop_internal(arena: *mut c_void, value: *mut c_void, dro
 /// Registration with a glue kind: `kind` is a `GlueKind` discriminant; `trace` is required for `Enum` only.
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_glue(arena: *mut c_void, value: *mut c_void, kind: u32, drop_fn: Option<DropFn>, trace: Option<TraceFn>) {
-    register_glue(arena, value, GlueKind::from_raw(kind), drop_fn.expect("drop function must not be null"), trace);
+    let kind = GlueKind::from_raw(kind);
+    assert!(matches!(kind, GlueKind::BufRefs | GlueKind::Enum), "{kind:?} entries have a dedicated registration entry point");
+    register_glue(arena, value, kind, drop_fn.expect("drop function must not be null"), trace);
 }
 
 #[no_mangle]

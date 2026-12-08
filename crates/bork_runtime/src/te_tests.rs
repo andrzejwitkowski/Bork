@@ -295,11 +295,16 @@ fn a_directly_registered_slot_needs_no_codegen_hook() {
 }
 
 #[test]
-#[should_panic(expected = "runtime drop")]
-fn a_buf_refs_entry_must_use_the_buffer_drop() {
+fn a_buf_refs_entry_releases_with_the_runtime_drop_whatever_was_passed() {
     run(|| unsafe {
-        let a = dynamic();
-        let header = bork_arena_alloc(a, std::mem::size_of::<Header>(), 8);
-        crate::arena::register_glue(a, header, GlueKind::BufRefs, noop, None); // the extern wrapper would abort
+        let (a, t) = (dynamic(), dynamic());
+        let buf = slots(a, 1);
+        store(a, buf, t);
+        let header = bork_arena_alloc(a, std::mem::size_of::<Header>(), 8).cast::<Header>();
+        header.write(Header { ptr: buf, cap: 1 });
+        crate::arena::register_glue(a, header.cast(), GlueKind::BufRefs, noop, None);
+        assert_eq!(crate::arena::bork_arena_strong_count(t), 2);
+        crate::arena::bork_arena_release_strong(a); // runs the drops: the handle is released
+        assert_eq!(crate::arena::bork_arena_strong_count(t), 1);
     });
 }
