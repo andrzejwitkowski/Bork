@@ -81,7 +81,7 @@ impl<'ctx> DebugInfo<'ctx> {
         self.types
             .borrow_mut()
             .insert(key.clone(), placeholder.as_type());
-        let result = if cx.tcx.is_arena_ref(ty) {
+        let result = if cx.tcx.is_managed_ref(ty) {
             self.ref_di(cx, ty, &key)
         } else if cx.tcx.class_def(ty).is_some() || matches!(cx.tcx.data(ty), TyData::Enum(..)) {
             // Before the nullable and buffer queries: `T?` is an `Option<T>` enum slot behind an object handle.
@@ -125,7 +125,7 @@ impl<'ctx> DebugInfo<'ctx> {
 
     /// `ArenaRef<T>`: the control word, the object pointer and the kind byte of a `RefHandle`.
     fn ref_di(&self, cx: &Codegen<'ctx>, ty: TyId, key: &str) -> DIType<'ctx> {
-        let target = cx.tcx.arena_ref_inner(ty).expect("Ref inner");
+        let target = cx.tcx.managed_ref_inner(ty).expect("Ref inner");
         let object = self.pointer(
             cx,
             self.payload(cx, &record_name(cx, target).expect("Ref record")),

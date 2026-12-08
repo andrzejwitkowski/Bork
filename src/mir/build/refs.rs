@@ -124,6 +124,7 @@ impl<'a> FnBuilder<'a> {
                 source,
                 target: ArenaTarget::ObjectArena(object),
                 object: Operand::Copy(Place::local(object)),
+                adaptive: self.tcx.is_adap_ref(e.ty),
             }),
             span,
             Some(e.id),

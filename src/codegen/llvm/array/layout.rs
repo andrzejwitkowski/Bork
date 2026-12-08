@@ -14,7 +14,7 @@ fn array_elem_layout(
     if cx.tcx.is_string(elem_ty) {
         return Ok((16, 8));
     }
-    if cx.tcx.is_arena_ref(elem_ty) {
+    if cx.tcx.is_managed_ref(elem_ty) {
         return Ok(cx.ref_handle_layout());
     }
     // A closure value is a single environment pointer.

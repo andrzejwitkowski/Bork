@@ -46,6 +46,11 @@ class DecoderTests(unittest.TestCase):
             self.assertEqual(snap.arenas[1].source, 'a"b\\c.bk')
             self.assertEqual(snap.slots[6].index, 6)
             self.assertFalse(any(a == 4096 for a,n in m.reads))
+    def test_decodes_a_back_handle_like_a_strong_one(self):
+        m = Memory(8,'little').fixture()
+        m.data[2048+3*32+2*8] = 5  # the slot that held a Strong handle now holds a Back
+        slot = d.Decoder(m.read,8,'little').snapshot(64).slots[3]
+        self.assertEqual((slot.ref.kind, slot.ref.status), ('Back','alive'))
     def test_rejects_corrupt_and_inconsistent_snapshots(self):
         for words, message in [((3,2,256,2,1024,7),'ABI'),((2,3,256,2,1024,7),'mutation'),((2,2,256,1000001,1024,7),'count'),((2,2,999999,2,1024,7),'read')]:
             m = Memory().fixture(); m.words(64,*words)

@@ -190,6 +190,161 @@ mod tests {
         module.print_to_string().to_string()
     }
 
+    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered). It never reaches the executable path: `build_bodies` rejects
+    /// `Ref<T>`, so these bodies are handed to `emit_module_from` directly to test flag propagation through lowering (#388).
+    fn planner_ir(source: &str) -> String {
+        planner_ir_with(source, None)
+    }
+
+    fn planner_ir_with(source: &str, debug: Option<&Path>) -> String {
+        let checked = check(source);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let bodies = crate::mir::build::build_program_for_planner(&mono, &tcx).expect("planner MIR").into_iter().map(Ok).collect();
+        let context = Context::create();
+        let module = emit_module_from(&context, &mono, &tcx, debug.map(|path| (source, path)), bodies).expect("emit");
+        module.print_to_string().to_string()
+    }
+
+    /// Debug info for an adaptive `Ref<T>` local, class field and array element resolves the target (`managed_ref_inner`).
+    #[test]
+    fn debug_info_describes_adaptive_refs() {
+        let source = "class Node { id: i32\n next: Ref<Node> }\nfun main() {\n val a = Node(1, None)\n val r: Ref<Node> = a\n var v = Vec::<Ref<Node>>()\n v.push(move r)\n}\n";
+        let ir = planner_ir_with(source, Some(Path::new("adaptive_debug.bork")));
+        assert!(ir.contains("bork::Ref<Node>"), "no debug type for the adaptive reference:\n{ir}");
+        assert!(ir.contains("call void @bork_ref_store_take_adaptive_ptr("), "{ir}");
+    }
+
+    /// The adaptive flag picks the runtime symbol at every site: create, store (field, array element), rehome. The
+    /// `ArenaRef` twin of each program emits only the ordinary symbols.
+    #[test]
+    fn adaptive_flag_selects_runtime_symbols_through_lowering() {
+        let create_and_field = |kind: &str| format!("class Node {{ id: i32 }}\nclass Holder {{ n: {kind}<Node> }}\nfun main() {{\n val a = Node(1)\n val h = Holder(a)\n}}\n");
+        let element = |kind: &str| format!("class Node {{ id: i32 }}\nfun main() {{\n val a = Node(1)\n val r: {kind}<Node> = a\n val xs = [move r]\n}}\n");
+        let rehome = |kind: &str| format!("class Node {{ id: i32 }}\nfun make(n: Node): {kind}<Node> {{\n val r: {kind}<Node> = n\n return r\n}}\nfun main() {{\n val a = Node(1)\n val r = make(a)\n}}\n");
+        for (name, program, adaptive_symbols, plain_symbols) in [
+            ("create + field store", &create_and_field as &dyn Fn(&str) -> String, ["bork_ref_create_adaptive_out", "bork_ref_store_take_adaptive_ptr"], ["bork_ref_create_out", "bork_ref_store_take_ptr"]),
+            ("array element store", &element, ["bork_ref_create_adaptive_out", "bork_ref_store_take_adaptive_ptr"], ["bork_ref_create_out", "bork_ref_store_take_ptr"]),
+            ("rehome", &rehome, ["bork_ref_create_adaptive_out", "bork_ref_rehome_adaptive_out"], ["bork_ref_create_out", "bork_ref_rehome_out"]),
+        ] {
+            let (adaptive, plain) = (planner_ir(&program("Ref")), planner_ir(&program("ArenaRef")));
+            for symbol in adaptive_symbols {
+                assert!(adaptive.contains(&format!("call void @{symbol}(")), "{name}: no call to {symbol}:\n{adaptive}");
+            }
+            for symbol in plain_symbols {
+                assert!(!adaptive.contains(&format!("@{symbol}(")), "{name}: ordinary {symbol} used for an adaptive ref:\n{adaptive}");
+                assert!(plain.contains(&format!("call void @{symbol}(")), "{name}: no call to {symbol} in the ArenaRef twin:\n{plain}");
+            }
+            assert!(!plain.contains("_adaptive"), "{name}: the ArenaRef twin must not call an adaptive entrypoint:\n{plain}");
+        }
+    }
+
+    /// The body of `block` (`enum.copy.<n>`) of the function whose `define` line contains `function`.
+    fn enum_copy_blocks(ir: &str, function: &str) -> Vec<String> {
+        let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains(function))).expect("function");
+        let body = &ir[start..];
+        let body = &body[..body.find("\n}\n").expect("end of function")];
+        let mut blocks = Vec::new();
+        let mut current: Option<String> = None;
+        for line in body.lines() {
+            // A label line is `name:` with an optional `; preds = ...` comment.
+            if !line.starts_with(' ') && !line.starts_with(';') && line.split(';').next().is_some_and(|l| l.trim_end().ends_with(':')) {
+                blocks.extend(current.take());
+                let is_arm = line.starts_with("enum.copy.") && !line.starts_with("enum.copy.after") && !line.starts_with("enum.copy.end");
+                current = is_arm.then(String::new);
+            } else if let Some(text) = current.as_mut() {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        blocks.extend(current);
+        blocks
+    }
+
+    /// An existing enum value captured by a `move` closure is copied into the environment's arena (`copy_ref_enum_into`):
+    /// the clone-and-store of each handle in the `enum.copy.<variant>` block must use the adaptive symbol, and the
+    /// `ArenaRef` twin the ordinary one. Constructing the enum directly (`mkEnum`) never reaches that block.
+    #[test]
+    fn enum_copy_into_stores_handles_with_the_adaptive_symbol() {
+        let program = |kind: &str| {
+            format!("class Node {{ id: i32 }}\nenum Link {{ Nothing, One(a: {kind}<Node>) }}\nfun apply(f: () -> i32): i32 {{ return f() }}\nfun eat(l: Link): i32 {{ return 1 }}\nfun main(): i32 {{\n val n = Node(7)\n val r: {kind}<Node> = n\n var got = 0\n {{\n  val link = Link.One(r)\n  got = got + apply() move (link) {{ -> eat(link) }}\n }}\n return got\n}}\n")
+        };
+        let (adaptive, plain) = (planner_ir(&program("Ref")), planner_ir(&program("ArenaRef")));
+        let (adaptive_blocks, plain_blocks) = (enum_copy_blocks(&adaptive, "closure.copy"), enum_copy_blocks(&plain, "closure.copy"));
+        assert!(!plain_blocks.is_empty(), "the capture does not reach copy_ref_enum_into:\n{plain}");
+        assert_eq!(adaptive_blocks.len(), plain_blocks.len(), "{adaptive}");
+        for block in &adaptive_blocks {
+            assert!(block.contains("call void @bork_ref_store_take_adaptive_ptr("), "no adaptive store in the enum.copy block:\n{block}");
+            assert!(!block.contains("@bork_ref_store_take_ptr("), "{block}");
+        }
+        for block in &plain_blocks {
+            assert!(block.contains("call void @bork_ref_store_take_ptr("), "{block}");
+            assert!(!block.contains("_adaptive"), "{block}");
+        }
+    }
+
+    /// `function -> classifying runtime calls` of `ir`, with each `_adaptive` symbol folded onto its ordinary name, plus the
+    /// number of calls that used an adaptive symbol and of ordinary classifying symbols.
+    fn classifying_calls(ir: &str) -> std::collections::BTreeMap<String, (std::collections::BTreeMap<String, usize>, usize, usize)> {
+        let mut out: std::collections::BTreeMap<String, (std::collections::BTreeMap<String, usize>, usize, usize)> = Default::default();
+        let mut current = String::new();
+        for line in ir.lines() {
+            if line.starts_with("define") {
+                // Instance names embed the type: fold `ArenaRef<` onto `Ref<` so the twin lines up.
+                current = line.split('@').nth(1).unwrap_or("").split('(').next().unwrap_or("").replace("ArenaRef<", "Ref<");
+            }
+            if !line.contains("call ") {
+                continue;
+            }
+            let Some(symbol) = line.split("@bork_ref_").nth(1).map(|r| r.split('(').next().unwrap_or("")) else { continue };
+            let (base, adaptive) = match symbol.strip_suffix("_adaptive_out").map(|b| format!("{b}_out")).or_else(|| symbol.strip_suffix("_adaptive_ptr").map(|b| format!("{b}_ptr"))) {
+                Some(base) => (base, true),
+                None => (symbol.to_string(), false),
+            };
+            if !["create_out", "store_take_ptr", "rehome_out"].contains(&base.as_str()) {
+                continue;
+            }
+            let entry = out.entry(current.clone()).or_default();
+            *entry.0.entry(base).or_default() += 1;
+            if adaptive { entry.1 += 1 } else { entry.2 += 1 }
+        }
+        out
+    }
+
+    /// A1 (#388): in every function and glue function of a program with `Ref<T>` in place of `ArenaRef<T>`, each classifying
+    /// call uses the adaptive symbol and the call counts are those of the `ArenaRef` twin, so no lowering site is missed.
+    /// `site` names the function the lowering site emits into, and it must hold at least one such call.
+    #[test]
+    fn adaptive_flag_reaches_every_lowering_site() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("programs/build");
+        let cases = [
+            ("Vec/Buf SlotStore", "vec/ref_promote.bork", "bork.Vec.push<Ref<"),
+            ("SegBuf SlotStore", "segvec/ref_promote.bork", "bork.SegVec.push<Ref<"),
+            ("closure copy glue", "closures/move_ref_capture.bork", "bork.closure.copy.main$closure0"),
+            ("closure environment", "closures/move_ref_capture.bork", "main"),
+            ("array copy", "move_and_promote/ref_array_out_of_block.bork", "main"),
+            ("enum payload store_owned (not the copy path)", "arena_refs/return_object_with_ref_field.bork", "bork.mkEnum"),
+        ];
+        for (name, file, site) in cases {
+            let twin_src = std::fs::read_to_string(root.join(file)).unwrap();
+            let (adaptive, twin) = (planner_ir(&twin_src.replace("ArenaRef<", "Ref<")), planner_ir(&twin_src));
+            let (adaptive_calls, twin_calls) = (classifying_calls(&adaptive), classifying_calls(&twin));
+            let (functions, twin_functions): (Vec<_>, Vec<_>) = (adaptive_calls.keys().collect(), twin_calls.keys().collect());
+            assert_eq!(functions, twin_functions, "{name} ({file}): different functions emit classifying calls");
+            for (function, (calls, adaptive_count, ordinary_count)) in &adaptive_calls {
+                assert_eq!(*ordinary_count, 0, "{name} ({file}): `{function}` uses an ordinary classifying symbol for a `Ref`");
+                let (twin_counts, twin_adaptive, twin_ordinary) = &twin_calls[function];
+                assert_eq!((calls, *adaptive_count), (twin_counts, *twin_ordinary), "{name} ({file}): `{function}` differs from its ArenaRef twin");
+                assert_eq!(*twin_adaptive, 0, "{name} ({file}): the ArenaRef twin of `{function}` used an adaptive symbol");
+            }
+            assert!(
+                adaptive_calls.iter().any(|(function, (_, count, _))| function.contains(site.trim_matches('"')) && *count > 0),
+                "{name} ({file}): no adaptive call inside `{site}`; functions: {:?}",
+                adaptive_calls.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+
     /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<ArenaRef<T>>`, whose
     /// registered drop still reads them.
     #[test]

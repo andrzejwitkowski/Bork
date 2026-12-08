@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use super::body::*;
-use crate::ty::TyCtx;
+use crate::ty::{TyCtx, TyId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyError {
@@ -298,7 +298,7 @@ impl Verifier<'_> {
     }
 
     fn is_ref_ty(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| self.tcx.is_arena_ref(d.ty))
+        self.body.local(l).is_some_and(|d| self.tcx.is_managed_ref(d.ty))
     }
 
     /// A bare local of a managed-Ref type whose kind is one of `kinds`.
@@ -306,10 +306,21 @@ impl Verifier<'_> {
         p.is_bare() && self.is_ref_ty(p.local) && self.body.local(p.local).is_some_and(|d| kinds.contains(&d.kind))
     }
 
+    /// The full type of `p` when it names a managed reference (`None`: not one, or the type is unknown).
+    fn slot_ref_ty(&self, p: &Place) -> Option<TyId> {
+        let ty = crate::mir::lease::place_ty(self.body, self.tcx, p)?;
+        self.tcx.is_managed_ref(ty).then_some(ty)
+    }
+
+    /// Whether `p` names a slot of adaptive `Ref<T>` type (`None`: not a managed reference, or the type is unknown).
+    fn slot_adaptive(&self, p: &Place) -> Option<bool> {
+        self.slot_ref_ty(p).map(|ty| self.tcx.is_adap_ref(ty))
+    }
+
     fn is_ref_temp(&self, l: Local) -> bool {
         self.body
             .local(l)
-            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_arena_ref(d.ty))
+            .is_some_and(|d| d.kind == LocalKind::Temp && self.tcx.is_managed_ref(d.ty))
     }
 
     /// Depth-first over the CFG; every block must be reached with one agreed state.
@@ -437,6 +448,22 @@ impl Verifier<'_> {
             StmtKind::Ref(RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. } | RefOp::Create { dst, .. }) if !self.is_ref_local(dst, &[LocalKind::Temp]) => {
                 problem = Some(format!("a transferred lease is written into `{dst:?}`, not a bare Ref temporary"));
             }
+            // `adaptive` selects the classifier, so it must follow the slot's type; it never implies a Backward result.
+            StmtKind::Ref(RefOp::Create { dst: slot, adaptive, .. } | RefOp::Rehome { dst: slot, adaptive, .. } | RefOp::Store { slot, adaptive, .. }) => {
+                problem = match self.slot_adaptive(slot) {
+                    None => Some(format!("`{slot:?}` is not a resolved managed-reference slot, so `adaptive` cannot be checked")),
+                    Some(want) if want != *adaptive => Some(format!("`adaptive` = {adaptive} but `{slot:?}` has the other reference type")),
+                    Some(_) => None,
+                };
+            }
+            // A clone or move keeps the handle: the type, target included, stays the same (only a `Rehome` converts).
+            StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p) } | RefOp::MoveOut { dst, src: p }) => {
+                problem = match (self.slot_ref_ty(dst), self.slot_ref_ty(p)) {
+                    (Some(a), Some(b)) if a == b => None,
+                    (Some(_), Some(_)) => Some(format!("`{dst:?}` and `{p:?}` have different reference types (kind or target); only a Rehome converts")),
+                    _ => Some(format!("`{dst:?}` or `{p:?}` is not a resolved managed-reference place, so the reference types cannot be compared")),
+                };
+            }
             // A raw handle copy into a field or slot: only `Store` may write a lease there.
             StmtKind::Assign(dst, Rvalue::Use(src)) if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_ref_ty(p.local)) => {
                 problem = Some(format!("a Ref handle is copied into `{dst:?}` without `Store`"));
@@ -444,7 +471,7 @@ impl Verifier<'_> {
             StmtKind::Intrinsic { dst, op, args, arena } => {
                 let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
                 let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));
-                let ref_elem = elem.is_some_and(|e| self.tcx.is_arena_ref(e));
+                let ref_elem = elem.is_some_and(|e| self.tcx.is_managed_ref(e));
                 problem = match op {
                     IntrinsicOp::SlotStore | IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake if elem.is_none() => {
                         Some(format!("{op:?}: buffer operand is not a bare `Buf`/`SegBuf` local, slot type unknown"))
@@ -452,9 +479,16 @@ impl Verifier<'_> {
                     IntrinsicOp::SlotTake | IntrinsicOp::SlotLoad if ref_elem => dst
                         .as_ref()
                         .map_or(Some(format!("{op:?} of a Ref has no destination")), |d| {
-                            (!self.is_ref_local(d, &[LocalKind::Temp])).then(|| format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"))
+                            if !self.is_ref_local(d, &[LocalKind::Temp]) {
+                                return Some(format!("{op:?} writes a Ref handle into `{d:?}`, not a bare Ref temporary"));
+                            }
+                            // The handle is kept as it is: the destination has the element's full type, kind and target.
+                            (elem != self.slot_ref_ty(d)).then(|| format!("{op:?} of a `{}` element writes a different reference type into `{d:?}`", elem.map_or("?".to_string(), |e| self.tcx.display(e).to_string())))
                         }),
                     IntrinsicOp::SlotStore if ref_elem && arena.is_none() => Some("SlotStore of a Ref handle without a destination owner".into()),
+                    IntrinsicOp::SlotStore if ref_elem && args.get(2).and_then(Operand::place).is_some_and(|v| self.slot_ref_ty(v) != elem) => {
+                        Some("SlotStore stores a different reference type than the buffer element".into())
+                    }
                     IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_none() => Some(format!("{op:?} without a destination arena")),
                     _ => None,
                 };

@@ -150,13 +150,13 @@ fn dst_prefix(d: &Option<Place>) -> String {
 
 fn refop(r: &RefOp) -> String {
     match r {
-        RefOp::Create { dst, source, target, object } => {
-            format!("{} = ref_create source={} target={} {}", place(dst), arena(source), arena(target), op(object))
+        RefOp::Create { dst, source, target, object, adaptive } => {
+            format!("{} = ref_create{} source={} target={} {}", place(dst), if *adaptive { "_adaptive" } else { "" }, arena(source), arena(target), op(object))
         }
         RefOp::Clone { dst, src } => format!("{} = ref_clone {}", place(dst), op(src)),
         RefOp::MoveOut { dst, src } => format!("{} = ref_move_out {}", place(dst), place(src)),
-        RefOp::Store { slot, owner, value, fresh } => format!("ref_store{} {} owner={} {}", if *fresh { "_fresh" } else { "" }, place(slot), arena(owner), op(value)),
-        RefOp::Rehome { dst, owner, value } => format!("{} = ref_rehome owner={} {}", place(dst), arena(owner), op(value)),
+        RefOp::Store { slot, owner, value, fresh, adaptive } => format!("ref_store{}{} {} owner={} {}", if *fresh { "_fresh" } else { "" }, if *adaptive { "_adaptive" } else { "" }, place(slot), arena(owner), op(value)),
+        RefOp::Rehome { dst, owner, value, adaptive } => format!("{} = ref_rehome{} owner={} {}", place(dst), if *adaptive { "_adaptive" } else { "" }, arena(owner), op(value)),
         RefOp::Drop(v) => format!("ref_drop {}", op(v)),
         RefOp::Eq { dst, lhs, rhs } => format!("{} = ref_eq {}, {}", place(dst), op(lhs), op(rhs)),
         RefOp::Count { dst, value, weak } => format!("{} = ref_count{} {}", place(dst), if *weak { "_weak" } else { "" }, op(value)),

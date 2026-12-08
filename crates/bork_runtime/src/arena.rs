@@ -92,6 +92,8 @@ pub enum RefKind {
     Borrow,
     Strong,
     Weak,
+    /// Adaptive `Ref<T>` handle whose owner is newer than the target (RFC 0008 §5.2): counted like `Strong`.
+    Back,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -907,6 +909,8 @@ pub(crate) enum LeaseOrigin {
     Strong,
     /// `RegisterStrongRoot` on a fresh dynamic arena.
     StrongRoot,
+    /// A counted `RefKind::Back` handle (adaptive create, store, rehome); backward when the owner is a newer dynamic arena.
+    Back,
     /// Hidden ownership of an object's arena (`root_strong_if_dynamic`); may be backward (§7.3, D3 pending).
     HiddenRoot,
 }
@@ -972,7 +976,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
             }
             if o.as_u64() > target.as_u64() {
                 #[cfg(feature = "debug-runtime")]
-                if origin != LeaseOrigin::HiddenRoot {
+                if !matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back) {
                     debug::ledger::violation("I1");
                 }
                 #[cfg(feature = "debug-runtime")]
@@ -980,14 +984,18 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                     debug::ledger::violation("I5'");
                 }
                 assert!(
-                    origin == LeaseOrigin::HiddenRoot,
+                    matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back),
                     "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
                 );
                 assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
                 runtime.backward_seen = true;
                 #[cfg(feature = "debug-runtime")]
                 {
-                    class = debug::ledger::LeaseClass::HiddenBackward;
+                    class = if origin == LeaseOrigin::Back {
+                        debug::ledger::LeaseClass::AdaptiveBackward
+                    } else {
+                        debug::ledger::LeaseClass::HiddenBackward
+                    };
                 }
             }
         }
@@ -1288,6 +1296,11 @@ fn is_ancestor(runtime: &RuntimeState, ancestor: ArenaId, source: ArenaId) -> bo
 }
 
 pub(crate) fn classify_internal(source: *mut c_void, target: *mut c_void) -> RefKind {
+    classify_with(source, target, false)
+}
+
+/// `adaptive` (RFC 0008 §5.2): a handle from a newer owner is a counted `Back` instead of a `Weak`.
+pub(crate) fn classify_with(source: *mut c_void, target: *mut c_void, adaptive: bool) -> RefKind {
     let source = id_from_token(source);
     let target = id_from_token(target);
     if source == target {
@@ -1296,11 +1309,24 @@ pub(crate) fn classify_internal(source: *mut c_void, target: *mut c_void) -> Ref
     if RUNTIME.with(|runtime| is_ancestor(&runtime.borrow(), target, source)) {
         return RefKind::Borrow;
     }
-    if source.as_u64() < target.as_u64() {
-        RefKind::Strong
-    } else {
-        RefKind::Weak
+    match (source.as_u64() < target.as_u64(), adaptive) {
+        (true, _) => RefKind::Strong,
+        (false, true) => RefKind::Back,
+        (false, false) => RefKind::Weak,
     }
+}
+
+/// I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
+pub(crate) fn validate_adaptive_target(target: *mut c_void) {
+    let target = id_from_token(target);
+    RUNTIME.with(|runtime| {
+        let mode = runtime.borrow().controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64())).mode;
+        #[cfg(feature = "debug-runtime")]
+        if mode != ArenaMode::DynamicFree {
+            debug::ledger::violation("I5'");
+        }
+        assert!(mode == ArenaMode::DynamicFree, "I5': an adaptive Ref must target a free dynamic arena, found {mode:?}");
+    });
 }
 
 #[no_mangle]

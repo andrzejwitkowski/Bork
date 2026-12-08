@@ -109,7 +109,7 @@ impl<'ctx> Codegen<'ctx> {
                 self.builder.get_insert_block().unwrap().as_mut_ptr(),
             );
         }
-        if self.tcx.is_arena_ref(ty) {
+        if self.tcx.is_managed_ref(ty) {
             let (Some(token), Some(home)) = (token, home) else {
                 panic!("ArenaRef local `{name}` needs a scope token and a home arena");
             };

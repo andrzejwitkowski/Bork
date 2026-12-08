@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::ptr;
 
 use super::arena::{
-    attribute_lease, classify_internal, register_drop_internal, release_strong_internal, release_weak_internal,
+    attribute_lease, classify_with, register_drop_internal, release_strong_internal, release_weak_internal, validate_adaptive_target,
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
     weak_upgrade_internal, ArenaState, LeaseOrigin, RefKind,
 };
@@ -45,16 +45,20 @@ impl RefObservation {
 #[cfg(feature = "debug-runtime")]
 use super::arena::debug::ledger::Kind;
 
-fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void) -> RefHandle {
+fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool) -> RefHandle {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check_handle(target as usize, object as usize);
     assert!(!object.is_null(), "live Ref requires an object pointer");
     assert_eq!(state_of(source), ArenaState::Alive);
     assert_eq!(state_of(target), ArenaState::Alive);
-    let kind = classify_internal(source, target);
+    if adaptive {
+        validate_adaptive_target(target);
+    }
+    let kind = classify_with(source, target, adaptive);
     match kind {
-        RefKind::Strong => {
-            let _class = attribute_lease(source, target, LeaseOrigin::Strong);
+        RefKind::Strong | RefKind::Back => {
+            let origin = if kind == RefKind::Back { LeaseOrigin::Back } else { LeaseOrigin::Strong };
+            let _class = attribute_lease(source, target, origin);
             retain_strong_internal(target);
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::ledger::acquire(Kind::Handle, Some(source.addr()), target.addr(), Some(_class));
@@ -78,7 +82,7 @@ pub unsafe extern "C" fn bork_ref_create(
 ) -> RefHandle {
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    create_ref(source, target, object)
+    create_ref(source, target, object, false)
 }
 
 #[no_mangle]
@@ -94,12 +98,12 @@ pub unsafe extern "C" fn bork_ref_create_out(
     let _mutation = super::arena::debug::Mutation::begin();
     assert!(!output.is_null(), "Ref output must not be null");
     // SAFETY: The ABI caller provides writable storage for one RefHandle.
-    unsafe { ptr::write(output, create_ref(source, target, object)) };
+    unsafe { ptr::write(output, create_ref(source, target, object, false)) };
 }
 
 fn drop_ref_value(reference: RefHandle) {
     match reference.kind {
-        RefKind::Strong => {
+        RefKind::Strong | RefKind::Back => {
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::ledger::release(&[Kind::Handle], None, reference.control.addr());
             release_strong_internal(reference.control)
@@ -123,7 +127,7 @@ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
 
 fn clone_same_owner(reference: RefHandle) -> RefHandle {
     match reference.kind {
-        RefKind::Strong => {
+        RefKind::Strong | RefKind::Back => {
             retain_strong_internal(reference.control);
             // A clone has the same owner as its source, but the handle does not carry it.
             #[cfg(feature = "debug-runtime")]
@@ -186,7 +190,7 @@ pub unsafe extern "C" fn bork_ref_move_out(output: *mut RefHandle, reference: *m
     unsafe { ptr::write(output, bork_ref_move(reference)) };
 }
 
-fn rehome(new_source: *mut c_void, reference: RefHandle) -> RefHandle {
+fn rehome(new_source: *mut c_void, reference: RefHandle, adaptive: bool) -> RefHandle {
     if reference.kind == RefKind::None {
         return RefHandle::none();
     }
@@ -200,7 +204,7 @@ fn rehome(new_source: *mut c_void, reference: RefHandle) -> RefHandle {
     } else {
         false
     };
-    let rebased = create_ref(new_source, reference.control, reference.object);
+    let rebased = create_ref(new_source, reference.control, reference.object, adaptive);
     if pinned {
         #[cfg(feature = "debug-runtime")]
         super::arena::debug::ledger::release(&[Kind::TempPin], None, reference.control.addr());
@@ -216,7 +220,7 @@ pub unsafe extern "C" fn bork_ref_rehome(
 ) -> RefHandle {
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    rehome(new_source, reference)
+    rehome(new_source, reference, false)
 }
 
 #[no_mangle]
@@ -234,12 +238,12 @@ pub unsafe extern "C" fn bork_ref_rehome_out(
     assert!(!output.is_null(), "Ref output must not be null");
     assert!(!reference.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides readable input and writable output slots.
-    unsafe { ptr::write(output, rehome(new_source, *reference)) };
+    unsafe { ptr::write(output, rehome(new_source, *reference, false)) };
 }
 
-fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle) {
+fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
     // Retain/rebase first: self-assignment and old-last-owner stores stay live.
-    let new_value = rehome(destination_owner, incoming);
+    let new_value = rehome(destination_owner, incoming, adaptive);
     let old = std::mem::replace(destination, new_value);
     drop_ref_value(old);
 }
@@ -256,38 +260,86 @@ pub unsafe extern "C" fn bork_ref_store(
     let _mutation = super::arena::debug::Mutation::begin();
     assert!(!destination.is_null(), "Ref destination must not be null");
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
-    store(unsafe { &mut *destination }, destination_owner, incoming);
+    store(unsafe { &mut *destination }, destination_owner, incoming, false);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn bork_ref_store_take(
-    destination: *mut RefHandle,
-    destination_owner: *mut c_void,
-    incoming: RefHandle,
-) {
+unsafe fn store_take(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(destination as usize, std::mem::size_of::<RefHandle>(), true);
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
     assert!(!destination.is_null(), "Ref destination must not be null");
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
-    store(unsafe { &mut *destination }, destination_owner, incoming);
+    store(unsafe { &mut *destination }, destination_owner, incoming, adaptive);
     drop_ref_value(incoming);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn bork_ref_store_take_ptr(
-    destination: *mut RefHandle,
-    destination_owner: *mut c_void,
-    incoming: *const RefHandle,
-) {
+unsafe fn store_take_ptr(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: *const RefHandle, adaptive: bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(incoming as usize, std::mem::size_of::<RefHandle>(), false);
-    #[cfg(feature = "debug-runtime")]
-    let _mutation = super::arena::debug::Mutation::begin();
     assert!(!incoming.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides a readable RefHandle input slot.
-    unsafe { bork_ref_store_take(destination, destination_owner, *incoming) };
+    unsafe { store_take(destination, destination_owner, *incoming, adaptive) };
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_store_take(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle) {
+    unsafe { store_take(destination, destination_owner, incoming, false) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_store_take_ptr(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: *const RefHandle) {
+    unsafe { store_take_ptr(destination, destination_owner, incoming, false) }
+}
+
+/// Adaptive entrypoints (RFC 0008 §6.3): same protocol, `classify(.., adaptive = true)` and I5' on every live target.
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_store_take_adaptive(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle) {
+    unsafe { store_take(destination, destination_owner, incoming, true) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_store_take_adaptive_ptr(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: *const RefHandle) {
+    unsafe { store_take_ptr(destination, destination_owner, incoming, true) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_create_adaptive(source: *mut c_void, target: *mut c_void, object: *mut c_void) -> RefHandle {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = super::arena::debug::Mutation::begin();
+    create_ref(source, target, object, true)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_create_adaptive_out(output: *mut RefHandle, source: *mut c_void, target: *mut c_void, object: *mut c_void) {
+    #[cfg(feature = "debug-runtime")]
+    super::arena::debug::diag::check(output as usize, std::mem::size_of::<RefHandle>(), true);
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = super::arena::debug::Mutation::begin();
+    assert!(!output.is_null(), "Ref output must not be null");
+    // SAFETY: The ABI caller provides writable storage for one RefHandle.
+    unsafe { ptr::write(output, create_ref(source, target, object, true)) };
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_rehome_adaptive(new_source: *mut c_void, reference: RefHandle) -> RefHandle {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = super::arena::debug::Mutation::begin();
+    rehome(new_source, reference, true)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bork_ref_rehome_adaptive_out(output: *mut RefHandle, new_source: *mut c_void, reference: *const RefHandle) {
+    #[cfg(feature = "debug-runtime")]
+    super::arena::debug::diag::check(output as usize, std::mem::size_of::<RefHandle>(), true);
+    #[cfg(feature = "debug-runtime")]
+    super::arena::debug::diag::check(reference as usize, std::mem::size_of::<RefHandle>(), false);
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = super::arena::debug::Mutation::begin();
+    assert!(!output.is_null(), "Ref output must not be null");
+    assert!(!reference.is_null(), "Ref input must not be null");
+    // SAFETY: The ABI caller provides readable input and writable output slots.
+    unsafe { ptr::write(output, rehome(new_source, *reference, true)) };
 }
 
 #[no_mangle]
@@ -324,7 +376,7 @@ fn observe(reference: RefHandle) -> RefObservation {
                 guard: reference.control,
             }
         }
-        RefKind::Strong => {
+        RefKind::Strong | RefKind::Back => {
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::diag::check_handle(reference.control as usize, reference.object as usize);
             // Pin independently from the storage slot: the block may overwrite that slot.
@@ -639,7 +691,7 @@ mod buf_tests {
     fn strong_ref_from_a_free_dynamic_owner_to_a_scoped_arena_violates_conf() {
         let free = unsafe { bork_arena_create_dynamic(ptr::null_mut(), 0) };
         let scoped = unsafe { bork_arena_create_dynamic(bork_arena_push(), 1) };
-        create_ref(free, scoped, object());
+        create_ref(free, scoped, object(), false);
     }
 
     #[test]
@@ -648,9 +700,9 @@ mod buf_tests {
             let parent = bork_arena_push();
             let inner = bork_arena_push_child(parent); // a newer lexical owner would get an uncounted Weak instead
             let scoped = bork_arena_create_dynamic(parent, 1);
-            let mut handle = create_ref(parent, scoped, object());
+            let mut handle = create_ref(parent, scoped, object(), false);
             assert_eq!(handle.kind, RefKind::Strong);
-            let mut moved = rehome(inner, handle);
+            let mut moved = rehome(inner, handle, false);
             assert_eq!(moved.kind, RefKind::Strong);
             bork_ref_drop(&mut handle);
             bork_ref_drop(&mut moved);
@@ -679,6 +731,198 @@ mod buf_tests {
             assert_eq!(counts(target), before, "registry drop did not release again");
             bork_arena_release_strong(target);
             assert_eq!(control_count(), base);
+        }
+    }
+
+    // --- adaptive classification (#388, RFC 0008 §5.2, §6.3) ---
+
+    fn dynamic_arenas(count: usize) -> Vec<*mut c_void> {
+        (0..count).map(|_| unsafe { bork_arena_create_dynamic(ptr::null_mut(), 0) }).collect()
+    }
+
+    #[test]
+    fn handle_layout_and_discriminants_are_unchanged_and_back_is_appended() {
+        assert_eq!(std::mem::size_of::<RefHandle>(), 3 * std::mem::size_of::<usize>());
+        let kinds = [RefKind::None, RefKind::Arena, RefKind::Borrow, RefKind::Strong, RefKind::Weak, RefKind::Back];
+        assert_eq!(kinds.map(|k| k as u8), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn adaptive_newer_dynamic_owner_gets_a_counted_back_and_ordinary_gets_weak() {
+        std::thread::spawn(|| unsafe {
+            let [older, newer] = dynamic_arenas(2)[..] else { unreachable!() };
+            let before = counts(older);
+            let mut back = bork_ref_create_adaptive(newer, older, object());
+            assert_eq!(back.kind, RefKind::Back);
+            assert_eq!(counts(older), (before.0 + 1, before.1), "Back is counted like Strong");
+            assert!(crate::arena::backward_seen());
+            let mut clone = bork_ref_clone_same_owner(back);
+            assert_eq!(counts(older).0, before.0 + 2);
+            let mut obs = bork_ref_observe(back);
+            assert_eq!(counts(older).0, before.0 + 3, "observation pins a Back like a Strong");
+            bork_ref_release_observation_ptr(&mut obs);
+            bork_ref_drop(&mut clone);
+            bork_ref_drop(&mut back);
+            assert_eq!(counts(older), before, "Back lifecycle balances");
+            let mut weak = bork_ref_create(newer, older, object());
+            assert_eq!(weak.kind, RefKind::Weak);
+            bork_ref_drop(&mut weak);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn adaptive_older_dynamic_owner_stays_strong_and_lexical_newer_owner_is_an_external_back() {
+        std::thread::spawn(|| unsafe {
+            let [older, newer] = dynamic_arenas(2)[..] else { unreachable!() };
+            let mut forward = bork_ref_create_adaptive(older, newer, object());
+            assert_eq!(forward.kind, RefKind::Strong);
+            assert!(!crate::arena::backward_seen());
+            let lexical = bork_arena_push();
+            let mut external = bork_ref_create_adaptive(lexical, older, object());
+            assert_eq!(external.kind, RefKind::Back);
+            assert!(!crate::arena::backward_seen(), "a lexical owner is an external lease, not a graph edge");
+            bork_ref_drop(&mut external);
+            bork_ref_drop(&mut forward);
+            bork_arena_pop(lexical);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "I5'")]
+    fn adaptive_create_to_a_scoped_target_violates_i5() {
+        unsafe {
+            let parent = bork_arena_push();
+            let scoped = bork_arena_create_dynamic(parent, 1);
+            create_ref(parent, scoped, object(), true);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "I5'")]
+    fn adaptive_create_validates_even_when_the_result_is_arena() {
+        unsafe {
+            let lexical = bork_arena_push();
+            create_ref(lexical, lexical, object(), true);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "I5'")]
+    fn adaptive_create_validates_even_when_the_result_is_borrow() {
+        unsafe {
+            let outer = bork_arena_push();
+            let inner = bork_arena_push_child(outer);
+            create_ref(inner, outer, object(), true);
+        }
+    }
+
+    #[test]
+    fn conversions_live_weak_to_adaptive_expired_weak_to_none_back_to_ordinary() {
+        std::thread::spawn(|| unsafe {
+            let [older, newer] = dynamic_arenas(2)[..] else { unreachable!() };
+            let before = counts(older);
+            let mut weak = bork_ref_create(newer, older, object());
+            assert_eq!(weak.kind, RefKind::Weak);
+            // T1: the new Back is counted before the weak handle is released.
+            let mut back = bork_ref_rehome_adaptive(newer, weak);
+            assert_eq!(back.kind, RefKind::Back);
+            assert_eq!(counts(older).0, before.0 + 1);
+            bork_ref_drop(&mut weak);
+            // Back -> ordinary: same owner, ordinary classification is a Weak again.
+            let mut ordinary = bork_ref_rehome(newer, back);
+            assert_eq!(ordinary.kind, RefKind::Weak);
+            bork_ref_drop(&mut back);
+            assert_eq!(counts(older).0, before.0, "no strong lease left behind");
+            bork_ref_drop(&mut ordinary);
+            // Expired Weak -> None, with no target validation.
+            let [gone, owner] = dynamic_arenas(2)[..] else { unreachable!() };
+            let mut stale = bork_ref_create(owner, gone, object());
+            assert_eq!(stale.kind, RefKind::Weak);
+            bork_arena_release_strong(gone);
+            let converted = bork_ref_rehome_adaptive(owner, stale);
+            assert_eq!(converted.kind, RefKind::None);
+            bork_ref_drop(&mut stale);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn adaptive_store_retains_before_releasing_a_self_store() {
+        std::thread::spawn(|| unsafe {
+            let [older, newer] = dynamic_arenas(2)[..] else { unreachable!() };
+            let before = counts(older);
+            let mut slot = bork_ref_create_adaptive(newer, older, object());
+            assert_eq!(slot.kind, RefKind::Back);
+            bork_ref_store_take_adaptive(&mut slot, newer, bork_ref_clone_same_owner(slot));
+            assert_eq!(slot.kind, RefKind::Back);
+            assert_eq!(counts(older).0, before.0 + 1, "self-store leaves exactly one lease");
+            let src = bork_ref_create_adaptive(newer, older, object());
+            bork_ref_store_take_adaptive_ptr(&mut slot, newer, &src);
+            assert_eq!(counts(older).0, before.0 + 1, "store_take consumes the incoming handle");
+            bork_ref_drop(&mut slot);
+            assert_eq!(counts(older), before);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn adaptive_out_entrypoints_write_a_back_and_balance_counts() {
+        std::thread::spawn(|| unsafe {
+            let [older, newer] = dynamic_arenas(2)[..] else { unreachable!() };
+            let before = counts(older);
+            let mut created = std::mem::MaybeUninit::<RefHandle>::uninit();
+            bork_ref_create_adaptive_out(created.as_mut_ptr(), newer, older, object());
+            let mut created = created.assume_init();
+            assert_eq!(created.kind, RefKind::Back);
+            let mut rehomed = std::mem::MaybeUninit::<RefHandle>::uninit();
+            bork_ref_rehome_adaptive_out(rehomed.as_mut_ptr(), newer, &created);
+            let mut rehomed = rehomed.assume_init();
+            assert_eq!(rehomed.kind, RefKind::Back);
+            assert_eq!(counts(older).0, before.0 + 2);
+            bork_ref_drop(&mut created);
+            bork_ref_drop(&mut rehomed);
+            assert_eq!(counts(older), before);
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// A weak handle to a scoped arena that is gone converts to `None` with no I5' check; a live one is validated.
+    unsafe fn weak_to_scoped() -> (RefHandle, *mut c_void, *mut c_void) {
+        let parent = bork_arena_push();
+        let scoped = bork_arena_create_dynamic(parent, 1);
+        let owner = bork_arena_push_child(parent);
+        let weak = bork_ref_create(owner, scoped, object());
+        assert_eq!(weak.kind, RefKind::Weak);
+        (weak, scoped, owner)
+    }
+
+    #[test]
+    fn expired_weak_to_a_scoped_arena_converts_to_none_without_validation() {
+        std::thread::spawn(|| unsafe {
+            let (mut weak, scoped, owner) = weak_to_scoped();
+            bork_arena_release_strong(scoped);
+            assert!(ref_is_none(weak));
+            let none = bork_ref_rehome_adaptive(owner, weak);
+            assert_eq!(none.kind, RefKind::None);
+            bork_ref_drop(&mut weak);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "I5'")]
+    fn live_weak_to_a_scoped_arena_is_validated_by_an_adaptive_rehome() {
+        unsafe {
+            let (weak, _scoped, owner) = weak_to_scoped();
+            rehome(owner, weak, true);
         }
     }
 }

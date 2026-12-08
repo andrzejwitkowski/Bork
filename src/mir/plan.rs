@@ -869,7 +869,7 @@ impl Pass<'_> {
                 self.local_lease(dst, &v);
                 self.add(dst.local, &v);
             }
-            RefOp::Rehome { dst, value, owner } => {
+            RefOp::Rehome { dst, value, owner, .. } => {
                 let v = self.origins(value);
                 let owner = self.resolve(owner, here);
                 self.confine(owner, &v);

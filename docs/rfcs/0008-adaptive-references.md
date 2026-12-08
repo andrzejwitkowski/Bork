@@ -852,7 +852,7 @@ Changing the issues happens only after the owner accepts the RFC.
 
 | # | Audit | Method | Result (2026-12-02) |
 |---|---|---|---|
-| A1 | T1 and completeness of the `adaptive` flag at all reclassification sites and intrinsics | review of `mir/build`, `codegen/llvm`, the MIR verifier | **Result:** DEFERRED to #388 (the `adaptive` flag and `RefKind::Back` do not exist yet) |
+| A1 | T1 and completeness of the `adaptive` flag at all reclassification sites and intrinsics | review of `mir/build`, `codegen/llvm`, the MIR verifier | **Result (#388):** DONE for the flag and ABI; adaptive executable lowering stays gated (`Capability::AdaptiveRef`). `RefOp::{Create, Store, Rehome}` carry `adaptive`; the verifier requires it to equal `is_adap_ref` of the slot and rejects a `Clone`/`MoveOut` between the two reference types (a planner-only cross-type `Clone` never reaches codegen). `adaptive` selects the classifier only, it does not imply a Backward result: a `Back` from a lexical owner is an external lease. Matrix below. |
 | A2 | Impact of P3 on corpus placement | diff of `MemoryPlan` before and after on `programs/**` | **Result (#387, partial):** baseline 1347 rows (`tests/golden/memory_plan.txt`). One legacy `ArenaRef` change: `closure_field_ref_outer_block.bork` `Node` Dynamic LexicalScope -> Program (closure env in an outer object holds a captured `ArenaRef`; exit code and output unchanged). One new row: `check/adaptive_refs/conversions.bork` `Node` Program (P1'). `programs/build` has no `Ref<T>` sample, so adaptive plans exist for `check` samples only. **Interprocedural (#418), whole #420 against `main` (9b432a1):** `tests/golden/memory_plan.txt` goes 1348 -> 1402 rows: 54 new rows (all from new `programs/**` fixtures), 112 existing rows changed in 80 programs, none removed. The review-driven fixtures added after 348b26c only add rows and change no existing one. Callee summaries carry parameter may-aliases, lease owners and conditional hidden roots, and the planner fixed point tracks every monotone change; #418 stays open until review of #420 is closed. Adaptive executable lowering stays gated |
 | A3 | Double observation release (O1) in today's MIR | ledger + review of `ObservationRelease` paths | **Result:** DONE: in `mir/build/refs.rs` (`if val`) the slot is registered (`ObservationRegister`) and is not explicitly released. In `mir/build/own.rs:252` an explicit `ObservationRelease` concerns a slot without registration. No MIR path was found with a registration and an explicit release of the same slot. The runtime fix from §5.6 is still required (defense in depth) |
 | A4 | TE+ (drop registry = exact trace) | ledger over the whole corpus | **Result:** DEFERRED to #385/#389 (ledger) |
@@ -860,6 +860,33 @@ Changing the issues happens only after the owner accepts the RFC.
 | A6 | Metadata sizes | `size_of` tests, benchmark `ref_graph_1m` | **Result:** DEFERRED to #393/#394 (`size_of`, `ref_graph_1m`) |
 | A7 | Change of destruction order by the worklist | corpus + drop-order tests | **Result:** DEFERRED to #382 (worklist) |
 | A8 | Hidden backward leases and scoped escapes | `BORK_LEASE_AUDIT` on the corpus | **Result:** DEFERRED to #385 (`BORK_LEASE_AUDIT`) |
+
+### 17.0 A1 matrix: reclassification sites (#388)
+
+Flag source is always `tcx.is_adap_ref(<type of the slot written>)`. Runtime symbols: ordinary `bork_ref_{create_out,store_take_ptr,rehome_out}`, adaptive `bork_ref_{create_adaptive_out,store_take_adaptive_ptr,rehome_adaptive_out}`. Adaptive executable lowering stays gated (`Capability::AdaptiveRef`); the lowering tests feed planner-mode MIR (`build_program_for_planner`) straight to `emit_module_from`.
+
+`adaptive_flag_reaches_every_lowering_site` takes a corpus program, swaps `ArenaRef<` for `Ref<`, and checks **per emitted function** (glue functions included) that no ordinary classifying symbol is called and that the call counts equal the `ArenaRef` twin's. The `site` column is the function the site emits into; it must contain an adaptive call.
+
+| Site | Op | Slot type for the flag | Builder test | LLVM test (function holding the call) |
+|---|---|---|---|---|
+| `mir/build/refs.rs` `ref_create` | `Create` | `e.ty` | `builder_sets_adaptive_on_create_store_and_rehome_by_slot_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` |
+| `mir/build/own.rs` `store_owned` (fields, enum payloads) | `Store` | field `ty` | same | same; `bork.mkEnum` (`return_object_with_ref_field.bork`) |
+| `mir/build/stmt.rs` assignment to a `Ref` local | `Store` | the local's type | same | per-function check above |
+| `mir/build/place.rs` `ref_element_store` (array element) | `Store` | `el.ty` | `array_element_stores_carry_the_flag_of_the_element_type` | `main` (`ref_array_out_of_block.bork`) |
+| `mir/build/place.rs` `materialize` (result sink) | `Rehome` | `ty` | `rehome_into_the_result_sink_carries_the_flag_of_the_returned_type` | `adaptive_flag_selects_runtime_symbols_through_lowering` (rehome) |
+| `buf.rs` `buf_store_in` / `SlotStore` over `Buf` | store | `elem` | n/a | `bork.Vec.push<Ref<..>>` (`vec/ref_promote.bork`) |
+| `buf.rs` / `SlotStore` over `SegBuf` | store | `elem` | n/a | `bork.SegVec.push<Ref<..>>` (`segvec/ref_promote.bork`) |
+| `value_ops.rs` `copy_owned_element` (array/`Vec` copy) | store | `elem_ty` | n/a | `main` (`ref_array_out_of_block.bork`), `Vec.assignFrom` |
+| `value_ops.rs` closure copy glue | store | `tys[k]` | n/a | `bork.closure.copy.main$closure0` (`move_ref_capture.bork`) |
+| `lower.rs` closure environment build | store | capture type | n/a | `main` (`move_ref_capture.bork`) |
+| `value_ops.rs` `copy_ref_enum_into` (enum `CopyInto`) | store | `field.ty` | n/a | `enum_copy_into_stores_handles_with_the_adaptive_symbol`: the `enum.copy.<n>` block of `bork.closure.copy.main$closure0` (an enum captured by a `move` closure) must call the adaptive store, the `ArenaRef` twin the ordinary one; forcing the flag to `false` fails it. `bork.mkEnum` only covers `store_owned` of a directly built enum |
+| enum payload store (`store_owned`) | store | `field.ty` | same as fields | `bork.mkEnum` (`return_object_with_ref_field.bork`) |
+| `SlotLoad`, `SlotTake` | clone / move out | element type kept | `slot_load_and_take_keep_the_reference_type_of_the_buffer_element`, `same_kind_different_target_is_rejected_for_clone_move_and_slot_ops` (verifier) | `codegen supported()` compares the element type id |
+| `Clone`, `MoveOut`, `Drop`, `Eq`, `IsNone`, observation | none | not reclassifying; `Back` behaves as `Strong` | n/a | `bork_runtime` `adaptive_newer_dynamic_owner_gets_a_counted_back_and_ordinary_gets_weak` |
+
+Limits of the LLVM evidence: for the sites whose function is `main`, the check cannot tell which statement of `main` emitted the call, only that the function's calls equal its twin's with every one adaptive. Debug info for `Ref<T>` is covered by `debug_info_describes_adaptive_refs`.
+
+Verifier: `adaptive` must equal `is_adap_ref` of the slot, and a slot whose type cannot be resolved to a managed reference is an error. `Clone`/`MoveOut`/`SlotLoad`/`SlotTake` need both sides resolved and of the **same full type** (kind and target, compared as `TyId`), and `SlotStore` stores exactly the buffer's element type; only `Rehome` converts (`same_kind_different_target_is_rejected_for_clone_move_and_slot_ops`, with matching-type controls, for `ArenaRef` and `Ref`). Codegen's `supported` compares the same full types. Codegen's `supported` repeats the `Clone`/`MoveOut` check. `lease::conf` gives no `Weak`/newer-owner exemption to an adaptive `Create`, `Rehome`, `Store`, `SlotStore` or owned closure capture. Verifier, lease analysis and the codegen shape checks use `is_managed_ref`; the remaining `is_arena_ref` uses are in typeck and the type queries.
 
 ### 17.1 MIR verifier for §5.4, §5.5 and §5.6 (#412)
 

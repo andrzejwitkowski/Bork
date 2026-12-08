@@ -97,7 +97,7 @@ impl<'a> Layouts<'a> {
         if let Some(inner) = tcx.ref_inner(ty) {
             return self.value(inner);
         }
-        if tcx.is_arena_ref(ty) {
+        if tcx.is_managed_ref(ty) {
             // `{ptr, ptr, u8}` padded to pointer alignment.
             let mut l = aggregate([(ptr, self.data.pointer_align), (ptr, self.data.pointer_align), (1, 1)]);
             l.repr = Repr::RefHandle;
@@ -131,7 +131,7 @@ impl<'a> Layouts<'a> {
     /// Element size/align inside an array buffer; only primitives, `String` and `Ref` (as codegen).
     pub fn array_elem(&self, elem: TyId) -> Option<(u64, u64)> {
         let tcx = self.tcx;
-        if !(tcx.is_string(elem) || tcx.is_arena_ref(elem) || matches!(tcx.data(elem), TyData::Prim(p) if *p != Prim::Unit)) {
+        if !(tcx.is_string(elem) || tcx.is_managed_ref(elem) || matches!(tcx.data(elem), TyData::Prim(p) if *p != Prim::Unit)) {
             return None;
         }
         self.value(elem).map(|l| (l.size, l.align))
