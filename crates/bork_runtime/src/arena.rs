@@ -106,9 +106,52 @@ enum ArenaMode {
 
 pub type DropFn = unsafe extern "C" fn(*mut c_void);
 
+/// Read-only enumeration of the counted handle slots of one registry entry (RFC 0008 §7.1 `trace`): the codegen-emitted
+/// glue of an `Enum` calls `bork_trace_ref(sink, slot)` for every handle field of the live variant.
+pub type TraceFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+
+/// Glue kind of a registry entry (RFC 0008 §7.1). The runtime derives `trace` from the kind (`Enum` carries its own
+/// glue). `Opaque` entries (`bork_arena_register_drop`) trace nothing, so they can never *hide* a counted lease from the
+/// check: the ledger side excludes nothing. `VecRefs` and `Closure` are reserved: `Vec` is built on `Buf`, so it registers
+/// `BufRefs`, and a closure's captures are registered one `RefSlot` each (one entry per counted slot).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))]
+pub enum GlueKind {
+    Opaque = 0,
+    RefSlot = 1,
+    BufRefs = 2,
+    StrongRoot = 3,
+    Observation = 4,
+    Enum = 5,
+    VecRefs = 6,
+    Closure = 7,
+}
+
+impl GlueKind {
+    fn from_raw(raw: u32) -> Self {
+        match raw {
+            0 => Self::Opaque,
+            1 => Self::RefSlot,
+            2 => Self::BufRefs,
+            3 => Self::StrongRoot,
+            4 => Self::Observation,
+            5 => Self::Enum,
+            6 => Self::VecRefs,
+            7 => Self::Closure,
+            _ => panic!("unknown glue kind {raw}"),
+        }
+    }
+}
+
 struct DropEntry {
     value: *mut c_void,
     drop_fn: DropFn,
+    // Only the TE+ check reads these, so release entries stay two words.
+    #[cfg(feature = "debug-runtime")]
+    kind: GlueKind,
+    #[cfg(feature = "debug-runtime")]
+    trace: Option<TraceFn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -489,7 +532,14 @@ impl Drop for RuntimeState {
     fn drop(&mut self) {
         self.report_stats();
         #[cfg(feature = "debug-runtime")]
-        debug::ledger::verify_live(&self.live_strong_counts(), false);
+        {
+            // Teardown: every arena still Alive (cycles that never reached destruction included) must trace what the
+            // ledger holds. Not fatal: a panic in a TLS destructor would abort the process; the counter is kept.
+            for (id, c) in self.controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
+                check_trace(id.as_usize(), &c.drops, false);
+            }
+            debug::ledger::verify_live(&self.live_strong_counts(), false);
+        }
         #[cfg(feature = "debug-runtime")]
         debug::invalidate();
     }
@@ -792,24 +842,54 @@ pub(crate) fn verify_live_leases() {
     debug::ledger::verify_live(&snapshot, true);
 }
 
+/// TE+ for one arena: the roots and `(slot, target)` handles its registry traces equal the ledger's leases owned by it.
+/// Read-only: no count and no registry entry changes.
+#[cfg(feature = "debug-runtime")]
+fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>, fatal: bool) {
+    let (mut roots, mut handles) = (Vec::new(), Vec::new());
+    for e in drops {
+        match e.kind {
+            GlueKind::StrongRoot => roots.push(e.value.addr()),
+            GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => {}
+            GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum => {
+                // SAFETY: registered values are initialized and live while the entry exists.
+                unsafe { crate::refs::trace_entry(e.kind, e.value, e.trace, &mut handles) }
+            }
+        }
+    }
+    debug::ledger::check_enum_with(owner, roots, fatal);
+    debug::ledger::check_handles(owner, handles, fatal);
+}
+
+/// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
+/// entry: it also covers cycles that never reach destruction through RC. Safepoint integration is #390.
+#[cfg(feature = "debug-runtime")]
+pub(crate) fn verify_trace_all() {
+    // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.
+    RUNTIME.with(|runtime| {
+        for (id, c) in runtime.borrow().controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
+            check_trace(id.as_usize(), &c.drops, true);
+        }
+    });
+}
+
+#[cfg(feature = "debug-runtime")]
+#[no_mangle]
+pub extern "C" fn bork_debug_verify_te_plus() {
+    verify_trace_all();
+}
+
 fn drain() {
     while let Some(task) = PENDING.with(|q| q.borrow_mut().pop_front()) {
         match task {
             Task::RunDrops(id, _site) => {
                 let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
-                // Enum(id) is the set of StrongRoot entries; it must equal the ledger (RFC 0008 §11.1, TE+).
+                // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
                 #[cfg(feature = "debug-runtime")]
-                debug::ledger::check_enum(
-                    id.as_usize(),
-                    drops
-                        .iter()
-                        .filter(|e| e.drop_fn as usize == drop_strong_root as DropFn as usize)
-                        .map(|e| e.value.addr())
-                        .collect(),
-                );
+                check_trace(id.as_usize(), &drops, true);
                 while let Some(entry) = drops.pop() {
                     #[cfg(feature = "debug-runtime")]
-                    if entry.drop_fn as usize == drop_strong_root as DropFn as usize {
+                    if entry.kind == GlueKind::StrongRoot {
                         debug::ledger::release(&[debug::ledger::Kind::Root], Some(id.as_usize()), entry.value.addr());
                     }
                     // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
@@ -872,12 +952,33 @@ fn finalize(id: ArenaId) {
     }
 }
 
-pub(crate) fn register_drop_internal(arena: *mut c_void, value: *mut c_void, drop_fn: DropFn) {
+pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKind, drop_fn: DropFn, trace: Option<TraceFn>) {
     assert!(!value.is_null(), "drop value must not be null");
+    assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
+    #[cfg(not(feature = "debug-runtime"))]
+    let _ = (kind, trace);
     with_control_mut(arena, |control| {
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
-        control.drops.push(DropEntry { value, drop_fn });
+        control.drops.push(DropEntry {
+            value,
+            drop_fn,
+            #[cfg(feature = "debug-runtime")]
+            kind,
+            #[cfg(feature = "debug-runtime")]
+            trace,
+        });
     });
+}
+
+/// `Opaque` registration: nothing is traced for it.
+pub(crate) fn register_drop_internal(arena: *mut c_void, value: *mut c_void, drop_fn: DropFn) {
+    register_glue(arena, value, GlueKind::Opaque, drop_fn, None);
+}
+
+/// Registration with a glue kind: `kind` is a `GlueKind` discriminant; `trace` is required for `Enum` only.
+#[no_mangle]
+pub unsafe extern "C" fn bork_arena_register_glue(arena: *mut c_void, value: *mut c_void, kind: u32, drop_fn: Option<DropFn>, trace: Option<TraceFn>) {
+    register_glue(arena, value, GlueKind::from_raw(kind), drop_fn.expect("drop function must not be null"), trace);
 }
 
 #[no_mangle]
@@ -1034,7 +1135,7 @@ pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, tar
     // The creator's initial count becomes the owner's lease; no retain happens here.
     #[cfg(feature = "debug-runtime")]
     debug::ledger::root_from_initial(owner.addr(), target.addr(), _class);
-    register_drop_internal(owner, target, drop_strong_root);
+    register_glue(owner, target, GlueKind::StrongRoot, drop_strong_root, None);
 }
 
 #[no_mangle]
@@ -1195,7 +1296,7 @@ pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, t
         retain_strong_internal(target);
         #[cfg(feature = "debug-runtime")]
         debug::ledger::acquire(debug::ledger::Kind::Root, Some(owner.addr()), target.addr(), Some(_class));
-        register_drop_internal(owner, target, drop_strong_root);
+        register_glue(owner, target, GlueKind::StrongRoot, drop_strong_root, None);
     }
 }
 

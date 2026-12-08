@@ -2,10 +2,12 @@ use std::ffi::c_void;
 use std::ptr;
 
 use super::arena::{
-    attribute_lease, classify_with, register_drop_internal, release_strong_internal, release_weak_internal, validate_adaptive_target,
+    attribute_lease, classify_with, register_glue, release_strong_internal, release_weak_internal, validate_adaptive_target,
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
-    weak_upgrade_internal, ArenaState, LeaseOrigin, RefKind,
+    weak_upgrade_internal, ArenaState, GlueKind, LeaseOrigin, RefKind,
 };
+#[cfg(feature = "debug-runtime")]
+use super::arena::TraceFn;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +63,7 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, ada
             let _class = attribute_lease(source, target, origin);
             retain_strong_internal(target);
             #[cfg(feature = "debug-runtime")]
-            super::arena::debug::ledger::acquire(Kind::Handle, Some(source.addr()), target.addr(), Some(_class));
+            super::arena::debug::ledger::acquire(Kind::Handle, None, target.addr(), Some(_class));
         }
         RefKind::Weak => retain_weak_target_internal(target),
         RefKind::Arena | RefKind::Borrow => {}
@@ -101,11 +103,14 @@ pub unsafe extern "C" fn bork_ref_create_out(
     unsafe { ptr::write(output, create_ref(source, target, object, false)) };
 }
 
-fn drop_ref_value(reference: RefHandle) {
+/// Releases the handle `reference`; `slot` is where it was stored when the caller knows (exact ledger release).
+fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
     match reference.kind {
         RefKind::Strong | RefKind::Back => {
             #[cfg(feature = "debug-runtime")]
-            super::arena::debug::ledger::release(&[Kind::Handle], None, reference.control.addr());
+            super::arena::debug::ledger::release_handle(slot, reference.control.addr());
+            #[cfg(not(feature = "debug-runtime"))]
+            let _ = slot;
             release_strong_internal(reference.control)
         }
         RefKind::Weak => release_weak_internal(reference.control),
@@ -122,7 +127,7 @@ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
     assert!(!reference.is_null(), "Ref drop place must not be null");
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
     let old = std::mem::replace(unsafe { &mut *reference }, RefHandle::none());
-    drop_ref_value(old);
+    drop_ref_value(old, Some(reference.addr()));
 }
 
 fn clone_same_owner(reference: RefHandle) -> RefHandle {
@@ -165,6 +170,11 @@ pub unsafe extern "C" fn bork_ref_clone_same_owner_out(
 }
 
 fn move_ref(reference: &mut RefHandle) -> RefHandle {
+    // The handle leaves its slot: its lease is in flight again.
+    #[cfg(feature = "debug-runtime")]
+    if matches!(reference.kind, RefKind::Strong | RefKind::Back) {
+        super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
+    }
     std::mem::replace(reference, RefHandle::none())
 }
 
@@ -244,8 +254,14 @@ pub unsafe extern "C" fn bork_ref_rehome_out(
 fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
     // Retain/rebase first: self-assignment and old-last-owner stores stay live.
     let new_value = rehome(destination_owner, incoming, adaptive);
+    let slot = (destination as *mut RefHandle).addr();
     let old = std::mem::replace(destination, new_value);
-    drop_ref_value(old);
+    drop_ref_value(old, Some(slot));
+    // The new handle's in-flight lease is stored in `destination`, owned by `destination_owner`.
+    #[cfg(feature = "debug-runtime")]
+    if matches!(new_value.kind, RefKind::Strong | RefKind::Back) {
+        super::arena::debug::ledger::bind_handle(slot, destination_owner.addr(), new_value.control.addr());
+    }
 }
 
 #[no_mangle]
@@ -263,7 +279,7 @@ pub unsafe extern "C" fn bork_ref_store(
     store(unsafe { &mut *destination }, destination_owner, incoming, false);
 }
 
-unsafe fn store_take(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
+unsafe fn store_take(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, incoming_slot: Option<usize>, adaptive: bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(destination as usize, std::mem::size_of::<RefHandle>(), true);
     #[cfg(feature = "debug-runtime")]
@@ -271,7 +287,7 @@ unsafe fn store_take(destination: *mut RefHandle, destination_owner: *mut c_void
     assert!(!destination.is_null(), "Ref destination must not be null");
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
     store(unsafe { &mut *destination }, destination_owner, incoming, adaptive);
-    drop_ref_value(incoming);
+    drop_ref_value(incoming, incoming_slot);
 }
 
 unsafe fn store_take_ptr(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: *const RefHandle, adaptive: bool) {
@@ -279,12 +295,12 @@ unsafe fn store_take_ptr(destination: *mut RefHandle, destination_owner: *mut c_
     super::arena::debug::diag::check(incoming as usize, std::mem::size_of::<RefHandle>(), false);
     assert!(!incoming.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides a readable RefHandle input slot.
-    unsafe { store_take(destination, destination_owner, *incoming, adaptive) };
+    unsafe { store_take(destination, destination_owner, *incoming, Some(incoming.addr()), adaptive) };
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_ref_store_take(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle) {
-    unsafe { store_take(destination, destination_owner, incoming, false) }
+    unsafe { store_take(destination, destination_owner, incoming, None, false) }
 }
 
 #[no_mangle]
@@ -295,7 +311,7 @@ pub unsafe extern "C" fn bork_ref_store_take_ptr(destination: *mut RefHandle, de
 /// Adaptive entrypoints (RFC 0008 §6.3): same protocol, `classify(.., adaptive = true)` and I5' on every live target.
 #[no_mangle]
 pub unsafe extern "C" fn bork_ref_store_take_adaptive(destination: *mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle) {
-    unsafe { store_take(destination, destination_owner, incoming, true) }
+    unsafe { store_take(destination, destination_owner, incoming, None, true) }
 }
 
 #[no_mangle]
@@ -346,7 +362,7 @@ pub unsafe extern "C" fn bork_ref_rehome_adaptive_out(output: *mut RefHandle, ne
 pub unsafe extern "C" fn bork_ref_drop_value(reference: RefHandle) {
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    drop_ref_value(reference);
+    drop_ref_value(reference, None);
 }
 
 #[no_mangle]
@@ -357,7 +373,7 @@ pub unsafe extern "C" fn bork_ref_drop_value_ptr(reference: *const RefHandle) {
     let _mutation = super::arena::debug::Mutation::begin();
     assert!(!reference.is_null(), "Ref input must not be null");
     // SAFETY: The ABI caller provides a readable RefHandle input slot.
-    unsafe { drop_ref_value(*reference) };
+    unsafe { drop_ref_value(*reference, Some(reference.addr())) };
 }
 
 fn observe(reference: RefHandle) -> RefObservation {
@@ -540,6 +556,43 @@ pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
     }
 }
 
+/// `trace` of a handle slot: a counted (`Strong`/`Back`) handle is one `(slot, target)`; `Weak`, `Arena`, `Borrow` and
+/// `None` are not counted leases. Read-only.
+///
+/// # Safety
+/// `sink` is a `Vec<(usize, usize)>`, `slot` an initialized handle slot.
+#[no_mangle]
+pub unsafe extern "C" fn bork_trace_ref(sink: *mut c_void, slot: *const RefHandle) {
+    // SAFETY: Guaranteed by the caller.
+    let (sink, handle) = unsafe { (&mut *sink.cast::<Vec<(usize, usize)>>(), *slot) };
+    if matches!(handle.kind, RefKind::Strong | RefKind::Back) {
+        sink.push((slot.addr(), handle.control.addr()));
+    }
+}
+
+/// Enumerates the counted handles of one registry entry of `kind` into `handles`.
+///
+/// # Safety
+/// `value` is the registered, initialized value of an entry of `kind`; `trace` is its glue (`Enum`).
+#[cfg(feature = "debug-runtime")]
+pub(crate) unsafe fn trace_entry(kind: GlueKind, value: *mut c_void, trace: Option<TraceFn>, handles: &mut Vec<(usize, usize)>) {
+    let sink = std::ptr::from_mut(handles).cast::<c_void>();
+    // SAFETY: Guaranteed by the caller.
+    unsafe {
+        match kind {
+            GlueKind::RefSlot => bork_trace_ref(sink, value.cast()),
+            GlueKind::BufRefs => {
+                let header = &*value.cast::<BufHeader>();
+                for index in 0..header.cap {
+                    bork_trace_ref(sink, header.ptr.add(index));
+                }
+            }
+            GlueKind::Enum => (trace.expect("Enum entry has trace glue"))(value, sink),
+            _ => {}
+        }
+    }
+}
+
 unsafe extern "C" fn drop_ref_slot_runtime(value: *mut c_void) {
     // SAFETY: The drop registry contains a pointer to an initialized RefHandle slot.
     unsafe { bork_ref_drop(value.cast()) };
@@ -561,7 +614,7 @@ pub unsafe extern "C" fn bork_arena_register_ref_drop(
     super::arena::debug::diag::check(reference as usize, std::mem::size_of::<RefHandle>(), true);
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    register_drop_internal(owner, reference.cast(), drop_ref_slot_runtime);
+    register_glue(owner, reference.cast(), GlueKind::RefSlot, drop_ref_slot_runtime, None);
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::register_generic(owner, reference);
 }
@@ -575,7 +628,7 @@ pub unsafe extern "C" fn bork_arena_register_observation_drop(
     super::arena::debug::diag::check(observation as usize, std::mem::size_of::<RefObservation>(), true);
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
-    register_drop_internal(owner, observation.cast(), drop_observation_runtime);
+    register_glue(owner, observation.cast(), GlueKind::Observation, drop_observation_runtime, None);
 }
 
 #[cfg(test)]
@@ -585,7 +638,7 @@ mod buf_tests {
     use super::*;
     use crate::arena::{
         bork_arena_alloc, bork_arena_create_dynamic, bork_arena_pop, bork_arena_push,
-        bork_arena_push_child, bork_arena_register_drop, bork_arena_release_strong, bork_arena_strong_count, control_count, weak_count_of,
+        bork_arena_push_child, bork_arena_register_glue, bork_arena_release_strong, bork_arena_strong_count, control_count, weak_count_of,
     };
 
     const SLOT: usize = std::mem::size_of::<RefHandle>();
@@ -600,7 +653,7 @@ mod buf_tests {
         std::ptr::write_bytes(ptr.cast::<u8>(), 0, cap * SLOT);
         let header = bork_arena_alloc(arena, std::mem::size_of::<BufHeader>(), 8).cast::<BufHeader>();
         header.write(BufHeader { ptr, cap });
-        bork_arena_register_drop(arena, header.cast(), Some(bork_buf_drop_refs));
+        bork_arena_register_glue(arena, header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None);
         ptr
     }
 
@@ -609,6 +662,8 @@ mod buf_tests {
         let new = buf_alloc(arena, new_cap);
         std::ptr::copy_nonoverlapping(old, new, cap);
         std::ptr::write_bytes(old.cast::<u8>(), 0, cap * SLOT);
+        #[cfg(feature = "debug-runtime")] // what debug codegen emits after the bitwise move
+        crate::arena::debug::ledger::bork_debug_lease_relocate(new.cast(), old.cast(), cap * SLOT);
         new
     }
 
@@ -651,6 +706,8 @@ mod buf_tests {
             // Taking a handle out leaves `None`: the buffer's drop must not release it again.
             let taken = std::ptr::read(buf.add(1));
             buf.add(1).write(RefHandle::none());
+            #[cfg(feature = "debug-runtime")] // what debug codegen emits after a `SlotTake`
+            crate::arena::debug::ledger::bork_debug_lease_unbind(buf.add(1).cast());
             bork_ref_drop_value(taken);
             assert_eq!(counts(t2), (t2_base.0 + 3, t2_base.1));
 

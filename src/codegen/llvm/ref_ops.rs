@@ -58,6 +58,10 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     pub(super) fn ref_register_drop(&self, owner: PointerValue<'ctx>, slot: PointerValue<'ctx>) -> Result<(), Diagnostic> {
+        if self.debug.is_some() {
+            // Debug runtime: the lowered `RegisterDrop(RefSlot)` event names the owner for the ledger.
+            self.builder.build_call(self.two_pointer_void_fn("bork_debug_lease_adopt"), &[owner.into(), slot.into()], "")?;
+        }
         self.builder.build_call(self.arena_register_ref_drop_fn(), &[owner.into(), slot.into()], "")?;
         Ok(())
     }

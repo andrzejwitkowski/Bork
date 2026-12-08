@@ -191,10 +191,10 @@ mod codegen {
         run_build_corpus(true);
     }
 
-    const AUDIT_KEYS: [&str; 12] = [
+    const AUDIT_KEYS: [&str; 13] = [
         "ordered_leases", "adaptive_backward_leases", "hidden_backward_leases", "external_leases", "observation_pins",
         "self_lease_attempts", "scoped_escape_attempts", "ledger_mismatch", "unmatched_release", "live_mismatch",
-        "invariant_aborts", "outstanding",
+        "invariant_aborts", "outstanding", "unowned_handles",
     ];
 
     /// The one complete `BORK_LEASE_AUDIT` report of a run. A missing, partial or repeated report, or any
@@ -222,7 +222,7 @@ mod codegen {
         if keys != want {
             return Err(format!("incomplete report, fields {keys:?}"));
         }
-        for key in ["self_lease_attempts", "scoped_escape_attempts", "ledger_mismatch", "unmatched_release", "live_mismatch", "invariant_aborts"] {
+        for key in ["self_lease_attempts", "scoped_escape_attempts", "ledger_mismatch", "unmatched_release", "live_mismatch", "invariant_aborts", "unowned_handles"] {
             if counters[key] != 0 {
                 return Err(format!("{key}={}", counters[key]));
             }
@@ -250,7 +250,7 @@ mod codegen {
 
     #[test]
     fn audit_report_cannot_be_skipped_by_aborting() {
-        let full = "BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0\n";
+        let full = "BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0\n";
         assert!(parse_audit_report(full).is_ok());
         assert!(parse_audit_report("").is_err(), "an aborted run with no report must fail");
         assert!(parse_audit_report("thread panicked at I1\n").is_err());

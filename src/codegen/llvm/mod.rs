@@ -805,7 +805,8 @@ mod tests {
              }\n",
         );
         assert!(!ir.contains("bork.drop."), "{ir}");
-        assert!(!ir.contains("bork_arena_register_drop"), "{ir}");
+        assert!(!ir.contains("bork_arena_register_glue"), "{ir}");
+        assert!(!ir.contains("bork.trace."), "{ir}");
     }
 
     #[test]
@@ -822,7 +823,12 @@ mod tests {
              }\n",
         );
         assert_eq!(ir.matches("define internal void @bork.drop.Slot(").count(), 1, "{ir}");
-        assert!(ir.contains("@bork_buf_drop_refs"), "{ir}");
+        assert_eq!(ir.matches("define internal void @bork.trace.Slot(").count(), 1, "{ir}");
+        // Enum entries carry kind 5 and both glues, `Vec<Ref>` registers `BufRefs` (kind 2) with the buffer drop and no trace.
+        assert!(ir.contains("call void @bork_arena_register_glue(ptr") && ir.contains("i32 5, ptr @bork.drop.Slot, ptr @bork.trace.Slot)"), "{ir}");
+        assert!(ir.contains("i32 2, ptr @bork_buf_drop_refs, ptr null)"), "{ir}");
+        // No codegen site registers an `Opaque` entry: an opaque entry would hide counted leases from the TE+ check.
+        assert!(!ir.contains("@bork_arena_register_drop"), "{ir}");
     }
 
     #[test]

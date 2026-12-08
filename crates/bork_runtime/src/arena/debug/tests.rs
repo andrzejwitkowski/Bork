@@ -10,6 +10,7 @@ fn slot_labels_scopes_and_counts() {
     let mut slot = unsafe { bork_ref_create(owner, target, target) };
     let count = unsafe { bork_arena_strong_count(target) };
     unsafe {
+        ledger::bork_debug_lease_adopt(owner, &slot); // what debug codegen emits at `RegisterDrop(RefSlot)`
         bork_arena_register_ref_drop(owner, &mut slot);
         bork_debug_register_slot(
             owner,
@@ -49,6 +50,7 @@ fn alias_labels_preserve_slot_ownership_and_do_not_register_absent_slots() {
     let mut slot = unsafe { bork_ref_create(owner, target, target) };
     let mut absent = RefHandle::none();
     unsafe {
+        ledger::bork_debug_lease_adopt(owner, &slot); // what debug codegen emits at `RegisterDrop(RefSlot)`
         bork_arena_register_ref_drop(owner, &mut slot);
         bork_debug_register_slot(
             owner,

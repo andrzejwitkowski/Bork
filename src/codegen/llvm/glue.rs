@@ -13,9 +13,30 @@ impl<'ctx> Codegen<'ctx> {
         self.enum_drops.get(name).copied()
     }
 
+    /// Trace glue of an enum instance: `bork.trace.<name>(object, sink)`, `None` without `Ref` payloads.
+    pub(super) fn enum_trace_glue(&self, name: &str) -> Option<FunctionValue<'ctx>> {
+        self.enum_traces.get(name).copied()
+    }
+
+    /// Registers an enum object's drop and trace glue: one `Enum` entry, `None` without `Ref` payloads.
+    pub(super) fn register_enum_glue(&self, arena: inkwell::values::PointerValue<'ctx>, object: inkwell::values::PointerValue<'ctx>, name: &str) -> Result<(), inkwell::builder::BuilderError> {
+        let (Some(drop), Some(trace)) = (self.enum_drop_glue(name), self.enum_trace_glue(name)) else { return Ok(()) };
+        self.register_glue(arena, object, Self::GLUE_ENUM, drop, Some(trace))
+    }
+
     /// Drop glue for enum `e`: switches on the tag and releases the `Ref` payloads of that variant
     /// only, so a slot never releases a payload another variant wrote. ``None` without `Ref` payloads.
     pub(super) fn emit_enum_drop(&self, e: &HirEnum) -> Result<Option<FunctionValue<'ctx>>, String> {
+        self.emit_enum_glue(e, false)
+    }
+
+    /// `bork.trace.<name>(object, sink)`: like the drop glue, but reports each live payload handle slot with
+    /// `bork_trace_ref(sink, slot)` and changes nothing.
+    pub(super) fn emit_enum_trace(&self, e: &HirEnum) -> Result<Option<FunctionValue<'ctx>>, String> {
+        self.emit_enum_glue(e, true)
+    }
+
+    fn emit_enum_glue(&self, e: &HirEnum, trace: bool) -> Result<Option<FunctionValue<'ctx>>, String> {
         let has_ref = |v: &crate::hir::HirVariant| v.fields.iter().any(|f| self.tcx.is_handle_clone(f.ty));
         if !e.variants.iter().any(has_ref) {
             return Ok(None);
@@ -23,8 +44,8 @@ impl<'ctx> Codegen<'ctx> {
         let layout = &self.enum_layouts[&e.name];
         let ptr = self.context.ptr_type(AddressSpace::default());
         let function = self.module.add_function(
-            &format!("bork.drop.{}", e.name),
-            self.context.void_type().fn_type(&[ptr.into()], false),
+            &format!("bork.{}.{}", if trace { "trace" } else { "drop" }, e.name),
+            self.context.void_type().fn_type(&if trace { vec![ptr.into(), ptr.into()] } else { vec![ptr.into()] }, false),
             Some(Linkage::Internal),
         );
         let emitted = (|| -> Result<(), inkwell::builder::BuilderError> {
@@ -51,7 +72,12 @@ impl<'ctx> Codegen<'ctx> {
                     let field_ptr = builder
                         .build_struct_gep(layout.variants[index], slot, field_index as u32 + 1, "payload")
                         ?;
-                    builder.build_call(self.arena_handle_fn("bork_ref_drop"), &[field_ptr.into()], "")?;
+                    if trace {
+                        let sink = function.get_nth_param(1).expect("sink parameter");
+                        builder.build_call(self.two_pointer_void_fn("bork_trace_ref"), &[sink.into(), field_ptr.into()], "")?;
+                    } else {
+                        builder.build_call(self.arena_handle_fn("bork_ref_drop"), &[field_ptr.into()], "")?;
+                    }
                 }
                 builder.build_unconditional_branch(done)?;
                 next = after;

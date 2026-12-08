@@ -37,7 +37,7 @@ impl<'ctx> Codegen<'ctx> {
             self.builder.build_store(header, ptr)?;
             let cap_slot = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), header, &[self.word(8)], "buf.hdr.cap")? };
             self.builder.build_store(cap_slot, wide)?;
-            self.builder.build_call(self.arena_register_drop_fn(), &[arena.into(), header.into(), self.buf_drop_refs_fn().as_global_value().as_pointer_value().into()], "")?;
+            self.register_glue(arena, header, Self::GLUE_BUF_REFS, self.buf_drop_refs_fn(), None)?;
         }
         self.buf_value(ptr, cap)
     }
@@ -172,6 +172,12 @@ impl<'ctx> Codegen<'ctx> {
             // shortcut: the old slots are not freed, their registered drop (`BufHeader`) is out of reach here;
             // free them once growth can disarm it (#362); until then growth of `Buf<ArenaRef<T>>` keeps every old buffer.
             self.builder.build_memset(old, 1, self.context.i8_type().const_zero(), bytes)?;
+            if self.debug.is_some() {
+                // Debug runtime: the stored leases follow their handles to the new buffer.
+                let ptr = self.context.ptr_type(inkwell::AddressSpace::default());
+                let relocate = self.runtime_fn("bork_debug_lease_relocate", || self.context.void_type().fn_type(&[ptr.into(), ptr.into(), self.context.i64_type().into()], false));
+                self.builder.build_call(relocate, &[new.into(), old.into(), bytes.into()], "")?;
+            }
         } else {
             // No drop is registered on the old slots: return them (`bytes` is the size they were allocated with).
             self.builder.build_call(self.arena_free_fn(), &[arena.into(), old.into(), bytes.into()], "")?;
