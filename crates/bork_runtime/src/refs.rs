@@ -614,6 +614,8 @@ unsafe extern "C" fn drop_observation_runtime(value: *mut c_void) {
     unsafe { release_observation_slot(value.cast()) };
 }
 
+/// # Safety
+/// `reference` must point to an initialized handle slot (a `None` handle is fine), as the registered drop reads it too.
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_ref_drop(
     owner: *mut c_void,

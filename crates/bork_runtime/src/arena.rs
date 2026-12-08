@@ -895,6 +895,10 @@ fn drain() {
                     // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
                     unsafe { (entry.drop_fn)(entry.value) };
                 }
+                // Before the payload is reclaimed: drop glue that leaves a counted lease behind (a trace and a drop that
+                // disagree) would otherwise leave a lease attributed to a destroyed owner.
+                #[cfg(feature = "debug-runtime")]
+                debug::ledger::check_owner_empty(id.as_usize());
                 #[cfg(feature = "debug-runtime")]
                 debug::diag::retired(id.as_usize(), _site);
                 finalize(id);
@@ -977,11 +981,17 @@ pub(crate) fn register_drop_internal(arena: *mut c_void, value: *mut c_void, dro
     register_glue(arena, value, GlueKind::Opaque, drop_fn, None);
 }
 
+/// The kinds the generic entry point accepts; the others have a dedicated protocol or are reserved.
+pub(crate) fn generic_glue_kind(raw: u32) -> GlueKind {
+    let kind = GlueKind::from_raw(raw);
+    assert!(matches!(kind, GlueKind::BufRefs | GlueKind::Enum), "{kind:?} entries have a dedicated registration entry point or are reserved");
+    kind
+}
+
 /// Registration with a glue kind: `kind` is a `GlueKind` discriminant; `trace` is required for `Enum` only.
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_glue(arena: *mut c_void, value: *mut c_void, kind: u32, drop_fn: Option<DropFn>, trace: Option<TraceFn>) {
-    let kind = GlueKind::from_raw(kind);
-    assert!(matches!(kind, GlueKind::BufRefs | GlueKind::Enum), "{kind:?} entries have a dedicated registration entry point");
+    let kind = generic_glue_kind(kind);
     register_glue(arena, value, kind, drop_fn.expect("drop function must not be null"), trace);
 }
 

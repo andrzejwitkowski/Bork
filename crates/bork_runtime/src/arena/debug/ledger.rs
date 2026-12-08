@@ -308,6 +308,17 @@ pub(crate) fn check_handles(owner: usize, mut traced: Vec<(usize, usize)>, fatal
     }
 }
 
+/// After an arena's drops ran: no `Root` or `Handle` lease may still be attributed to it.
+pub(crate) fn check_owner_empty(owner: usize) {
+    let left: Vec<_> = LEDGER.with(|l| {
+        let l = l.borrow();
+        l.by_owner.get(&owner).map(|ids| ids.iter().map(|id| (l.leases[id].kind, l.leases[id].slot, l.leases[id].target)).collect()).unwrap_or_default()
+    });
+    if !left.is_empty() {
+        mismatch(format!("arena {owner} ran its drops but still owns leases (kind, slot, target): {left:?}"), true, |c| &mut c.ledger_mismatch);
+    }
+}
+
 /// Stable-boundary check: for every arena the ledger cardinality equals `strong_count`, and nothing is left
 /// for an arena that no longer exists. `arenas` is `(id, strong_count)` for every arena the runtime still holds.
 pub(crate) fn verify_live(arenas: &[(usize, usize)], fatal: bool) {

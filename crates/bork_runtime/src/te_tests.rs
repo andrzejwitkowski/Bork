@@ -57,7 +57,12 @@ fn live_back_cycle_is_checked_without_destroying_anything() {
         bork_ref_store_take_adaptive(sb, b, bork_ref_create_adaptive(b, a, object(a))); // b -Back-> a
         register(b, sb);
         assert!(counters().adaptive_backward >= 1, "b -> a is a Back lease");
+        // Remove the external initial roots: only the cycle keeps both arenas alive.
+        crate::arena::bork_arena_release_strong(a);
+        crate::arena::bork_arena_release_strong(b);
+        assert_eq!((crate::arena::bork_arena_strong_count(a), crate::arena::bork_arena_strong_count(b)), (1, 1));
         verify_trace_all();
+        crate::arena::verify_live_leases();
         clean();
     });
 }
@@ -65,12 +70,21 @@ fn live_back_cycle_is_checked_without_destroying_anything() {
 #[test]
 fn several_owners_of_one_target_are_told_apart() {
     run(|| unsafe {
+        use crate::arena::debug::ledger::stored_handles;
         let (a1, a2, t) = (dynamic(), dynamic(), dynamic());
         let (s1, s2) = (slots(a1, 1), slots(a2, 1));
         store(a1, s1, t);
         store(a2, s2, t);
         register(a1, s1);
         register(a2, s2);
+        verify_trace_all();
+        assert_eq!((stored_handles(a1.addr()), stored_handles(a2.addr())), (vec![(s1.addr(), t.addr())], vec![(s2.addr(), t.addr())]));
+        // The second owner's handle goes first: exactly its lease leaves, the first owner's stays.
+        bork_ref_drop(s2);
+        assert_eq!((stored_handles(a1.addr()), stored_handles(a2.addr())), (vec![(s1.addr(), t.addr())], vec![]));
+        verify_trace_all();
+        bork_ref_drop(s1);
+        assert_eq!(stored_handles(a1.addr()), vec![]);
         verify_trace_all();
         clean();
     });
@@ -307,4 +321,37 @@ fn a_buf_refs_entry_releases_with_the_runtime_drop_whatever_was_passed() {
         crate::arena::bork_arena_release_strong(a); // runs the drops: the handle is released
         assert_eq!(crate::arena::bork_arena_strong_count(t), 1);
     });
+}
+
+unsafe extern "C" fn drop_nothing(_: *mut c_void) {}
+
+#[test]
+#[should_panic(expected = "still owns leases")]
+fn correct_trace_with_incomplete_drop_glue_is_caught_after_run_drops() {
+    run(|| unsafe {
+        let (a, t) = (dynamic(), dynamic());
+        enum_object(a, 1, t); // trace_enum is right, but the drop below releases nothing
+        let o = enum_object(a, 0, t);
+        let _ = o;
+        // Replace the live variant's drop with one that leaks the handle: a second object, registered by hand.
+        let leaky = bork_arena_alloc(a, std::mem::size_of::<EnumObject>(), 8).cast::<EnumObject>();
+        std::ptr::write_bytes(leaky.cast::<u8>(), 0, std::mem::size_of::<EnumObject>());
+        (*leaky).tag = 1;
+        store(a, &raw mut (*leaky).held, t);
+        crate::arena::register_glue(a, leaky.cast(), GlueKind::Enum, drop_nothing, Some(trace_enum));
+        crate::arena::release_strong_internal(a); // runs the drops, then checks that `a` owns nothing
+    });
+}
+
+#[test]
+#[should_panic(expected = "dedicated registration")]
+fn the_generic_abi_rejects_every_kind_but_buf_refs_and_enum() {
+    for kind in [GlueKind::StrongRoot, GlueKind::RefSlot, GlueKind::Observation, GlueKind::VecRefs, GlueKind::Closure, GlueKind::Opaque] {
+        let rejected = std::panic::catch_unwind(|| crate::arena::generic_glue_kind(kind as u32)).is_err();
+        assert!(rejected, "{kind:?} must be rejected");
+    }
+    for kind in [GlueKind::BufRefs, GlueKind::Enum] {
+        assert_eq!(crate::arena::generic_glue_kind(kind as u32), kind);
+    }
+    crate::arena::generic_glue_kind(GlueKind::StrongRoot as u32); // and the message names the dedicated entry points
 }
