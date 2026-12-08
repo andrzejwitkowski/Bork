@@ -2,13 +2,14 @@
 //!
 //! Two independent halves, neither trusting the builder:
 //!
-//! - **Placement** (this file): every CFG cycle passes a `CollectionSafepoint` (so every backedge, `continue`, nested
-//!   loop and recursion-free loop polls), each `Return` is preceded by one, `RegionExit`/`RegionReset` are followed by
-//!   one before anything else happens, and a body with calls polls on entry. Drop glue, `bork_arena_pop` and
+//! - **Placement** (this file): every DFS retreating edge (every loop backedge, `continue` and nested loop) is preceded
+//!   by a `CollectionSafepoint` in its own block, each `Return` is preceded by one, **each** `RegionExit`/`RegionReset`
+//!   is followed by one before anything else happens, and a body with calls polls on entry. Drop glue, `bork_arena_pop` and
 //!   `bork_arena_reset` are runtime code, not MIR, and never contain a poll.
 //! - **State** (`lease.rs`, `sp_check`): at each safepoint and each call (a callee may poll before returning) no T1
-//!   window or construction is open, and every value used afterwards that reaches its payload directly has a
-//!   protection path. It needs the liveness computed here.
+//!   window, O1 transient state or unfinished construction is open, and every pointer used afterwards (including the
+//!   returned value) has a *proven* protection path; missing provenance is a finding. It needs the liveness computed
+//!   here.
 //!
 //! Only executable MIR is checked ([`verify_executable`]); the neutral `Mode::Lifetimes` bodies of the planner are not
 //! executable and never reach codegen.
@@ -137,37 +138,31 @@ fn placement(body: &Body) -> Vec<VerifyError> {
         }
         stack.extend(successors(body, b));
     }
-    // A cycle that avoids every safepoint block is a loop that never polls: DFS over the blocks without one.
-    let polls: Vec<bool> = body.blocks.iter().map(|b| b.stmts.iter().any(is_sp)).collect();
-    let (mut color, mut found) = (vec![0u8; n], None);
-    for root in (0..n).filter(|b| reach[*b] && !polls[*b]) {
-        if color[root] != 0 || found.is_some() {
-            continue;
-        }
-        let mut path: Vec<(usize, Vec<usize>)> = vec![(root, succ(body, root, &polls))];
-        color[root] = 1;
-        while let Some((b, next)) = path.last_mut() {
-            let b = *b;
-            match next.pop() {
-                Some(s) if color[s] == 1 => {
-                    found = Some((b, s));
-                    break;
-                }
-                Some(s) if color[s] == 0 => {
-                    color[s] = 1;
-                    let ss = succ(body, s, &polls);
-                    path.push((s, ss));
-                }
-                Some(_) => {}
-                None => {
-                    color[b] = 2;
-                    path.pop();
-                }
+    // RFC 0008 8.4: a poll on every loop backedge, not merely somewhere on the cycle. Every cycle contains a retreating
+    // edge of the DFS from the entry, so polling right before each of them polls every cycle (`continue` and nested loops
+    // included) and keeps the poll where the runtime expects it: after the iteration's work, before the jump.
+    let (mut color, mut back) = (vec![0u8; n], Vec::new());
+    let mut path: Vec<(usize, Vec<usize>)> = vec![(0, successors(body, 0).collect())];
+    color[0] = 1;
+    while let Some((b, next)) = path.last_mut() {
+        let b = *b;
+        match next.pop() {
+            Some(s) if color[s] == 1 => back.push((b, s)),
+            Some(s) if color[s] == 0 => {
+                color[s] = 1;
+                path.push((s, successors(body, s).collect()));
+            }
+            Some(_) => {}
+            None => {
+                color[b] = 2;
+                path.pop();
             }
         }
     }
-    if let Some((from, to)) = found {
-        err(from, None, format!("SP: the loop through bb{to} (backedge bb{from} -> bb{to}) has no CollectionSafepoint"));
+    for (from, to) in back {
+        if !body.blocks[from].stmts.last().is_some_and(is_sp) {
+            err(from, None, format!("SP: the backedge bb{from} -> bb{to} is not preceded by a CollectionSafepoint"));
+        }
     }
     for (bi, block) in body.blocks.iter().enumerate().filter(|(b, _)| reach[*b]) {
         if matches!(block.term.as_ref().map(|t| &t.kind), Some(TermKind::Return)) && !block.stmts.last().is_some_and(is_sp) {
@@ -196,13 +191,10 @@ fn placement(body: &Body) -> Vec<VerifyError> {
     errors
 }
 
-fn succ(body: &Body, b: usize, polls: &[bool]) -> Vec<usize> {
-    successors(body, b).filter(|s| !polls[*s]).collect()
-}
-
 /// The safepoint condition alone (RFC 0008 8.4): placement from the CFG plus the `SP:` findings of the lease pass. This
-/// is what codegen runs on every body before lowering, so executable lowering cannot bypass SP. The other lease rules
-/// (T1, Conf) are not enforced by codegen on `main` either; widening it to them is a separate change.
+/// is what codegen runs on every body before lowering (`verify_safepoints`, not `verify_executable`), so executable
+/// lowering cannot bypass SP. The other lease rules (T1 outside a poll, Conf) are not enforced by codegen on `main`
+/// either; every SP finding therefore has to stand on facts the lease pass tracks without them.
 pub fn verify_safepoints(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
     let mut errors = placement(body);
     let live = live_points(body);
@@ -245,6 +237,9 @@ mod tests {
         unit: TyId,
         boolean: TyId,
         weak: TyId,
+        /// A pointer-bearing value type (arena storage) and a two-element array.
+        text: TyId,
+        arr: TyId,
     }
 
     fn env() -> Env {
@@ -253,7 +248,9 @@ mod tests {
         let unit = tcx.prim_id(Prim::Unit);
         let boolean = tcx.prim_id(Prim::Bool);
         let weak = tcx.adap_ref(int);
-        Env { tcx, int, unit, boolean, weak }
+        let text = tcx.string(false);
+        let arr = tcx.array(int, 2);
+        Env { tcx, int, unit, boolean, weak, text, arr }
     }
 
     fn p(n: u32) -> Place {
@@ -268,20 +265,26 @@ mod tests {
         LocalDecl { ty, kind, name: None, region: R0 }
     }
 
-    /// `_0` int return, `_1` adaptive `Ref<i32>` var, `_2` dynamic arena, `_3` unit obs, `_4` int object handle, `_5` bool
-    /// flag, `_6` int object, `_7` a second dynamic arena. One region `r0`.
+    /// `_0` int return, `_1` adaptive `Ref<i32>` var, `_2` dynamic arena, `_3` unit obs, `_4` object handle (text), `_5` bool
+    /// flag, `_6` two-element array, `_7` a second dynamic arena, `_8` and `_9` more handles (text). One region `r0`.
     fn mk(e: &Env, blocks: Vec<(Vec<StmtKind>, TermKind)>) -> Body {
+        mk_ret(e, e.int, blocks)
+    }
+
+    fn mk_ret(e: &Env, ret: TyId, blocks: Vec<(Vec<StmtKind>, TermKind)>) -> Body {
         Body {
             name: "f".into(),
             locals: vec![
-                local(e.int, LocalKind::Return),
+                local(ret, LocalKind::Return),
                 local(e.weak, LocalKind::Var),
                 local(e.unit, LocalKind::Hidden(HiddenKind::DynamicArena)),
                 local(e.unit, LocalKind::Temp),
-                local(e.int, LocalKind::Val),
+                local(e.text, LocalKind::Val),
                 local(e.boolean, LocalKind::Temp),
-                local(e.int, LocalKind::Val),
+                local(e.arr, LocalKind::Val),
                 local(e.unit, LocalKind::Hidden(HiddenKind::DynamicArena)),
+                local(e.text, LocalKind::Val),
+                local(e.text, LocalKind::Val),
             ],
             blocks: blocks
                 .into_iter()
@@ -322,11 +325,15 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_that_never_polls_is_rejected_and_a_poll_anywhere_on_the_cycle_fixes_it() {
+    fn a_loop_that_never_polls_is_rejected_and_a_poll_on_the_backedge_fixes_it() {
         let e = env();
         let spin = |poll: bool| mk(&e, vec![(vec![], go(1)), (if poll { vec![SP] } else { vec![] }, go(1))]);
-        has(&placed(&spin(false)), "no CollectionSafepoint");
+        has(&placed(&spin(false)), "is not preceded by a CollectionSafepoint");
         assert_eq!(placed(&spin(true)), Vec::<String>::new());
+        // A poll elsewhere on the cycle (the header) is not a poll on the backedge: the latch still jumps back unpolled.
+        let header_only = |latch: bool| mk(&e, vec![(vec![], go(1)), (vec![SP], branch(2, 3)), (if latch { vec![SP] } else { vec![] }, go(1)), (vec![SP], TermKind::Return)]);
+        has(&placed(&header_only(false)), "backedge bb2 -> bb1");
+        assert_eq!(placed(&header_only(true)), Vec::<String>::new());
     }
 
     #[test]
@@ -339,7 +346,7 @@ mod tests {
                 vec![(vec![], go(1)), (vec![SP], branch(2, 3)), (if inner { vec![SP] } else { vec![] }, branch(2, 1)), (vec![SP], TermKind::Return)],
             )
         };
-        has(&placed(&nested(false)), "no CollectionSafepoint");
+        has(&placed(&nested(false)), "is not preceded by a CollectionSafepoint");
         assert_eq!(placed(&nested(true)), Vec::<String>::new());
     }
 
@@ -379,12 +386,37 @@ mod tests {
         StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(1)) }
     }
 
+    fn assign(dst: u32, src: u32) -> StmtKind {
+        StmtKind::Assign(p(dst), Rvalue::Use(Operand::Copy(p(src))))
+    }
+
     fn read_object() -> StmtKind {
-        StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(4))))
+        assign(0, 4)
     }
 
     fn init() -> Vec<StmtKind> {
         vec![StmtKind::RegionEnter(R0), StmtKind::Assign(p(1), Rvalue::Use(Operand::Const(Const::None)))]
+    }
+
+    fn create(a: u32) -> StmtKind {
+        StmtKind::ArenaCreateDynamic { dst: Local(a), parent: ArenaTarget::Current, scoped: false }
+    }
+
+    fn root(owner: ArenaTarget, a: u32) -> StmtKind {
+        StmtKind::RegisterStrongRoot { owner, arena: Local(a) }
+    }
+
+    fn alloc(dst: u32, arena: ArenaTarget) -> StmtKind {
+        StmtKind::Alloc { dst: p(dst), kind: AllocKind::Array, arena }
+    }
+
+    /// Both elements of the two-element array `_6`.
+    fn fill() -> Vec<StmtKind> {
+        (0..2).map(|k| StmtKind::Assign(Place { local: Local(6), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(k))))] }, Rvalue::Use(Operand::Const(Const::Int(1))))).collect()
+    }
+
+    fn call_with(args: Vec<Operand>, hidden: Vec<ArenaTarget>, target: u32) -> TermKind {
+        TermKind::Call { callee: "g".into(), args, hidden, dest: p(0), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None }
     }
 
     /// `Observe`, then a switch on the absent flag: bb1 is the present path (runs `mid`, then `tail`), bb2 the absent one.
@@ -403,12 +435,6 @@ mod tests {
         TermKind::Switch { value: Operand::Copy(p(5)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }
     }
 
-    fn run_alias(e: &Env) -> Body {
-        let copy = StmtKind::Assign(p(6), Rvalue::Use(Operand::Copy(p(4))));
-        let read = StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))));
-        observed(e, vec![copy, StmtKind::ObservationRelease(Local(3))], (vec![SP, read], TermKind::Return), vec![])
-    }
-
     #[test]
     fn a_payload_handle_used_after_a_safepoint_needs_its_observation_pinned_or_registered() {
         let e = env();
@@ -419,12 +445,12 @@ mod tests {
         assert_eq!(state(&e, &run(vec![StmtKind::ObservationRegister { arena: ArenaTarget::Current, obs: Local(3) }])), Vec::<String>::new());
         // Released before the safepoint and still used after it: nothing keeps the payload alive.
         has(&state(&e, &run(vec![StmtKind::ObservationRelease(Local(3))])), "payload handle _4");
-        // A copy of the handle taken before the release depends on the same pin.
-        let alias = run_alias(&e);
-        has(&state(&e, &alias), "payload handle _6");
         // Released and not used after the safepoint: nothing to protect.
         let done = observed(&e, vec![StmtKind::ObservationRelease(Local(3))], (vec![SP], TermKind::Return), vec![]);
         assert_eq!(state(&e, &done), Vec::<String>::new());
+        // A copy of the handle depends on the same pin.
+        let copy = observed(&e, vec![assign(8, 4), StmtKind::ObservationRelease(Local(3))], (vec![SP, assign(0, 8)], TermKind::Return), vec![]);
+        has(&state(&e, &copy), "payload handle _8");
     }
 
     #[test]
@@ -439,19 +465,45 @@ mod tests {
     }
 
     #[test]
+    fn a_released_observation_does_not_hide_an_independent_strong_root() {
+        let e = env();
+        // `_4` is observed through a `Ref` whose target is the one dynamic arena `_2`: two independent protection paths.
+        let run = |rooted: bool, release: bool| {
+            let mut s = init();
+            s.push(create(2));
+            if rooted {
+                s.push(root(ArenaTarget::Current, 2));
+            }
+            s.push(StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::None), adaptive: true }));
+            s.push(observe());
+            let mut present = vec![assign(8, 4)];
+            if release {
+                present.push(StmtKind::ObservationRelease(Local(3)));
+            }
+            present.extend([SP, assign(0, 8)]);
+            mk(&e, vec![(s, branch_absent()), (present, TermKind::Return), (vec![SP], TermKind::Return)])
+        };
+        // The pin is released, the arena is rooted: the copy is protected by the root alone.
+        assert_eq!(state(&e, &run(true, true)), Vec::<String>::new());
+        // Neither path holds: both findings are reported.
+        let both = state(&e, &run(false, true));
+        has(&both, "no strong root");
+        has(&both, "may be released");
+        // The pin alone still protects it.
+        assert_eq!(state(&e, &run(false, false)), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_pointer_into_a_dynamic_arena_needs_a_strong_root_that_is_still_open() {
         let e = env();
-        let run = |root: bool| {
+        let run = |rooted: bool| {
             let mut s = init();
-            s.push(StmtKind::ArenaCreateDynamic { dst: Local(2), parent: ArenaTarget::Current, scoped: false });
-            if root {
-                s.push(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: Local(2) });
+            s.push(create(2));
+            if rooted {
+                s.push(root(ArenaTarget::Current, 2));
             }
-            s.push(StmtKind::Alloc { dst: p(6), kind: AllocKind::Array, arena: ArenaTarget::Fresh(2) });
-            // Sealed (named) before the safepoint, so only the root decides.
-            s.push(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6)))));
-            s.push(SP);
-            s.push(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6)))));
+            s.push(alloc(8, ArenaTarget::Fresh(2)));
+            s.extend([SP, assign(0, 8)]);
             mk(&e, vec![(s, TermKind::Return)])
         };
         assert_eq!(state(&e, &run(true)), Vec::<String>::new());
@@ -459,24 +511,102 @@ mod tests {
     }
 
     #[test]
-    fn a_returned_pointer_and_a_merged_dynamic_owner_still_need_a_strong_root() {
+    fn a_strong_root_protects_only_while_its_own_owner_is_protected() {
         let e = env();
-        let create = |a: u32| StmtKind::ArenaCreateDynamic { dst: Local(a), parent: ArenaTarget::Current, scoped: false };
-        let alloc = |a: u32| StmtKind::Alloc { dst: p(6), kind: AllocKind::Array, arena: ArenaTarget::Fresh(a) };
-        // The returned local is read after the final poll, so it is live at it.
-        let ret = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(2), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6)))), SP], TermKind::Return)]);
-        has(&state(&e, &ret), "no strong root");
-        // Two branches point `_6` into different dynamic arenas: the merge keeps both as possible owners.
-        let merged = mk(
-            &e,
-            vec![
-                (vec![StmtKind::RegionEnter(R0)], branch(1, 2)),
-                (vec![create(2), alloc(2), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], go(3)),
-                (vec![create(7), alloc(7), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], go(3)),
-                (vec![SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], TermKind::Return),
-            ],
-        );
-        has(&state(&e, &merged), "no strong root");
+        let chain = |outer: Option<ArenaTarget>| {
+            let mut s = init();
+            s.extend([create(2), create(7)]);
+            // `_2` is rooted by the dynamic arena `_7`; `_7` is rooted by whatever `outer` says.
+            s.push(root(ArenaTarget::Fresh(7), 2));
+            s.extend(outer.map(|o| root(o, 7)));
+            s.push(alloc(8, ArenaTarget::Fresh(2)));
+            s.extend([SP, assign(0, 8)]);
+            mk(&e, vec![(s, TermKind::Return)])
+        };
+        assert_eq!(state(&e, &chain(Some(ArenaTarget::Current))), Vec::<String>::new());
+        // The owner of the root has no root of its own: nothing proves the chain.
+        has(&state(&e, &chain(None)), "owner is not itself protected");
+        // Two arenas rooting each other protect nothing.
+        let mut s = init();
+        s.extend([create(2), create(7), root(ArenaTarget::Fresh(7), 2), root(ArenaTarget::Fresh(2), 7), alloc(8, ArenaTarget::Fresh(2)), SP, assign(0, 8)]);
+        has(&state(&e, &mk(&e, vec![(s, TermKind::Return)])), "owner is not itself protected");
+    }
+
+    #[test]
+    fn a_root_needed_on_one_path_only_is_judged_on_the_paths_that_reach_the_pointer() {
+        let e = env();
+        // `_8` points into the dynamic arena `_2` (rooted) on one arm and into the lexical arena on the other.
+        let arms = |rooted: bool| {
+            mk(
+                &e,
+                vec![
+                    (vec![StmtKind::RegionEnter(R0), create(2)], branch(1, 2)),
+                    (if rooted { vec![root(ArenaTarget::Current, 2), alloc(8, ArenaTarget::Fresh(2))] } else { vec![alloc(8, ArenaTarget::Fresh(2))] }, go(3)),
+                    (vec![alloc(8, ArenaTarget::Current)], go(3)),
+                    (vec![SP, assign(0, 8)], TermKind::Return),
+                ],
+            )
+        };
+        assert_eq!(state(&e, &arms(true)), Vec::<String>::new());
+        has(&state(&e, &arms(false)), "no strong root");
+    }
+
+    #[test]
+    fn a_merged_pointer_keeps_its_owners_through_a_copy() {
+        let e = env();
+        // `_8` points into `_2` (rooted) or `_7` (not rooted) depending on the path; only the copy `_9` is used after.
+        let merged = |both_rooted: bool| {
+            mk(
+                &e,
+                vec![
+                    (vec![StmtKind::RegionEnter(R0), create(2), create(7), root(ArenaTarget::Current, 2)], branch(1, 2)),
+                    (vec![alloc(8, ArenaTarget::Fresh(2))], go(3)),
+                    (if both_rooted { vec![root(ArenaTarget::Current, 7), alloc(8, ArenaTarget::Fresh(7))] } else { vec![alloc(8, ArenaTarget::Fresh(7))] }, go(3)),
+                    (vec![assign(9, 8), SP, assign(0, 9)], TermKind::Return),
+                ],
+            )
+        };
+        assert_eq!(state(&e, &merged(true)), Vec::<String>::new());
+        has(&state(&e, &merged(false)), "no strong root");
+    }
+
+    #[test]
+    fn a_returned_pointer_is_live_at_the_final_poll_and_needs_protection() {
+        let e = env();
+        let ret = |rooted: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2)];
+            s.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
+            s.extend([alloc(0, ArenaTarget::Fresh(2)), SP]);
+            mk_ret(&e, e.text, vec![(s, TermKind::Return)])
+        };
+        assert_eq!(state(&e, &ret(true)), Vec::<String>::new());
+        has(&state(&e, &ret(false)), "no strong root");
+    }
+
+    #[test]
+    fn missing_provenance_is_a_finding_never_silently_safe() {
+        let e = env();
+        // `_8` is read after the poll but nothing ever assigned it.
+        has(&state(&e, &mk(&e, vec![(vec![SP, assign(0, 8)], TermKind::Return)])), "no proven protection path");
+        // Derived from an unassigned pointer: unproven as well.
+        has(&state(&e, &mk(&e, vec![(vec![assign(9, 8), SP, assign(0, 9)], TermKind::Return)])), "no proven protection path");
+        // Derived from a lexical allocation: proven.
+        assert_eq!(state(&e, &mk(&e, vec![(vec![StmtKind::RegionEnter(R0), alloc(8, ArenaTarget::Current), assign(9, 8), SP, assign(0, 9)], TermKind::Return)])), Vec::<String>::new());
+        // A constant is static storage.
+        let konst = StmtKind::Assign(p(8), Rvalue::Use(Operand::Const(Const::None)));
+        assert_eq!(state(&e, &mk(&e, vec![(vec![konst, SP, assign(0, 8)], TermKind::Return)])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_dynamic_arena_handed_to_a_call_needs_a_protected_root() {
+        let e = env();
+        let run = |rooted: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2)];
+            s.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
+            mk(&e, vec![(s, call_with(vec![], vec![ArenaTarget::Fresh(2)], 1)), (vec![SP], TermKind::Return)])
+        };
+        assert_eq!(state(&e, &run(true)), Vec::<String>::new());
+        has(&state(&e, &run(false)), "handed to the call");
     }
 
     #[test]
@@ -490,26 +620,94 @@ mod tests {
     }
 
     #[test]
-    fn an_object_that_is_still_being_built_must_not_cross_a_call_or_a_safepoint() {
+    fn an_object_is_complete_only_when_every_slot_is_written() {
         let e = env();
-        let alloc = || StmtKind::Alloc { dst: p(6), kind: AllocKind::Array, arena: ArenaTarget::Current };
-        let after = vec![StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))];
-        // Half-built when the call happens and used afterwards (not handed to the call): rejected.
-        has(&state(&e, &mk(&e, vec![(vec![StmtKind::RegionEnter(R0), alloc()], call(1)), (after.clone(), TermKind::Return)])), "under construction");
-        // Sealed (read) before the call: fine.
-        let sealed = vec![StmtKind::RegionEnter(R0), alloc(), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))];
-        assert_eq!(state(&e, &mk(&e, vec![(sealed, call(1)), (after.clone(), TermKind::Return)])), Vec::<String>::new());
+        let after = vec![assign(0, 6)];
+        let with = |stores: Vec<StmtKind>, term: TermKind| {
+            let mut s = vec![StmtKind::RegionEnter(R0), alloc(6, ArenaTarget::Current)];
+            s.extend(stores);
+            (s, term)
+        };
+        // Half-built when the call happens and used afterwards: rejected.
+        let half: Vec<StmtKind> = fill().into_iter().take(1).collect();
+        has(&state(&e, &mk(&e, vec![with(half.clone(), call(1)), (after.clone(), TermKind::Return)])), "under construction");
+        // Every element written: complete, so it may cross the call and a safepoint.
+        assert_eq!(state(&e, &mk(&e, vec![with(fill(), call(1)), (after.clone(), TermKind::Return)])), Vec::<String>::new());
+        let sp = |stores: Vec<StmtKind>| mk(&e, vec![with(stores.into_iter().chain([SP]).collect(), TermKind::Goto(BlockId(1))), (after.clone(), TermKind::Return)]);
+        assert_eq!(state(&e, &sp(fill())), Vec::<String>::new());
+        has(&state(&e, &sp(half.clone())), "under construction");
         // Half-built on one path only (may-fact, union at the join) and used after the safepoint: rejected.
         let b = mk(
             &e,
             vec![
                 (vec![StmtKind::RegionEnter(R0)], branch(1, 2)),
-                (vec![alloc()], go(3)),
-                (vec![alloc(), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], go(3)),
-                (vec![SP].into_iter().chain(after).collect(), TermKind::Return),
+                with(half.clone(), go(3)),
+                with(fill(), go(3)),
+                (vec![SP].into_iter().chain(after.clone()).collect(), TermKind::Return),
             ],
         );
         has(&state(&e, &b), "under construction");
+    }
+
+    #[test]
+    fn reading_aliasing_or_passing_an_object_does_not_finish_its_construction() {
+        let e = env();
+        let half = || -> Vec<StmtKind> { vec![StmtKind::RegionEnter(R0), alloc(6, ArenaTarget::Current), fill().remove(0)] };
+        // Read: still unfinished.
+        let mut read = half();
+        read.extend([assign(0, 6), SP, assign(0, 6)]);
+        has(&state(&e, &mk(&e, vec![(read, TermKind::Return)])), "under construction");
+        // Aliased: the alias is the same unfinished object.
+        let mut alias = half();
+        alias.extend([assign(8, 6), SP, assign(0, 8)]);
+        has(&state(&e, &mk(&e, vec![(alias, TermKind::Return)])), "_8 may be under construction");
+        // Passed directly to a callee: the callee polls, the object is not finished, and it is not "sealed" by the call.
+        let passed = mk(&e, vec![(half(), call_with(vec![Operand::Move(p(6))], vec![], 1)), (vec![SP], TermKind::Return)]);
+        has(&state(&e, &passed), "under construction");
+    }
+
+    #[test]
+    fn classes_and_enum_variants_are_complete_when_all_their_fields_are_written() {
+        let e = env();
+        let field = |i: u32| Place { local: Local(6), proj: vec![Proj::Field(i)] };
+        let variant = |v: u32, i: u32| Place { local: Local(6), proj: vec![Proj::Variant(v), Proj::Field(i)] };
+        let one = |dst: Place| StmtKind::Assign(dst, Rvalue::Use(Operand::Const(Const::Int(1))));
+        let run = |kind: AllocKind, stores: Vec<StmtKind>| {
+            let mut s = vec![StmtKind::RegionEnter(R0), StmtKind::Alloc { dst: p(6), kind, arena: ArenaTarget::Current }];
+            s.extend(stores);
+            s.extend([SP, assign(0, 6)]);
+            let mut b = mk(&e, vec![(s, TermKind::Return)]);
+            let mut classes = std::collections::HashMap::new();
+            classes.insert("C".to_string(), vec![e.int, e.int]);
+            classes.insert("E@1".to_string(), vec![e.int]);
+            b.classes = std::rc::Rc::new(classes);
+            state(&e, &b)
+        };
+        let class = || AllocKind::Object { class: "C".into() };
+        assert_eq!(run(class(), vec![one(field(0)), one(field(1))]), Vec::<String>::new());
+        has(&run(class(), vec![one(field(0))]), "under construction");
+        let en = || AllocKind::EnumSlot { enum_name: "E".into(), variant: 1 };
+        assert_eq!(run(en(), vec![one(variant(1, 0))]), Vec::<String>::new());
+        has(&run(en(), vec![]), "under construction");
+        // A variant without payload has nothing left to write.
+        assert_eq!(run(AllocKind::EnumSlot { enum_name: "E".into(), variant: 0 }, vec![]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_observation_released_on_some_paths_only_is_a_transient_o1_state_at_a_poll() {
+        let e = env();
+        let b = mk(
+            &e,
+            vec![
+                (init().into_iter().chain([observe()]).collect(), branch_absent()),
+                (vec![], TermKind::Switch { value: Operand::Copy(p(0)), cases: vec![(1, BlockId(3))], otherwise: BlockId(4) }),
+                (vec![SP], TermKind::Return),
+                (vec![StmtKind::ObservationRelease(Local(3))], go(5)),
+                (vec![], go(5)),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "released on some paths and still pinned on others");
     }
 
     #[test]

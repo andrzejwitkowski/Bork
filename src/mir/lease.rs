@@ -122,6 +122,90 @@ struct Lease {
     carrier: Tg,
 }
 
+/// SP (#390): how a strong root keeps a dynamic arena alive on the paths where a pointer flowed into it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Root {
+    /// Some path reaches the pointer with no root held for the arena.
+    Unrooted,
+    /// Rooted by these owners on every such path (more than one only when paths disagree). Each owner must itself be
+    /// protected, see `Ctx::owner_ok`.
+    By(BTreeSet<Own>),
+}
+
+/// SP (#390): something other than the arena that can keep a payload alive while it holds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Pin {
+    /// An observation whose pin or registration is still held.
+    Obs(Local),
+    /// A `Ref` variable the payload was reached through: its own counted lease is held while it stays registered for
+    /// release in an open region (or is a parameter, which the caller keeps).
+    Ref(Local),
+    /// The payload is reached through a counted edge stored in this object, which is itself protected.
+    Via(Local),
+}
+
+/// SP (#390): one way a pointer local may have got its value, and what keeps the payload alive on that way.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Alt {
+    /// The dynamic arenas the payload may live in, each with its root on the paths that reached it (none: lexical,
+    /// caller or static storage, which a collection never frees). `None`: the arena is not proven.
+    pairs: Option<BTreeMap<Local, Root>>,
+    /// Observations whose pin keeps the payload alive: any one that is still held protects it.
+    obs: BTreeSet<Pin>,
+}
+
+/// All the ways, one per distinct path (an empty set: not a pointer, or not assigned yet). The pointer is protected
+/// only when every way is: missing provenance is never "safe".
+type Pv = BTreeSet<Alt>;
+
+/// More distinct ways than this collapse to "unproven": a sound loss of precision that bounds the lattice.
+const MAX_ALTS: usize = 8;
+
+fn unproven() -> Alt {
+    Alt { pairs: None, obs: BTreeSet::new() }
+}
+
+fn merge_root(a: Option<&Root>, b: &Root) -> Root {
+    match (a, b) {
+        (None, b) => b.clone(),
+        (Some(Root::By(p)), Root::By(q)) => Root::By(p.union(q).copied().collect()),
+        _ => Root::Unrooted,
+    }
+}
+
+/// Both of two requirements: the arenas of both; one pin only when both rely on the same observations.
+fn both(a: &Alt, b: &Alt) -> Alt {
+    let pairs = match (&a.pairs, &b.pairs) {
+        (Some(x), Some(y)) => {
+            let mut m = x.clone();
+            for (n, r) in y {
+                let r = merge_root(m.get(n), r);
+                m.insert(*n, r);
+            }
+            Some(m)
+        }
+        _ => None,
+    };
+    Alt { pairs, obs: if a.obs == b.obs { a.obs.clone() } else { BTreeSet::new() } }
+}
+
+fn cap(mut v: Pv) -> Pv {
+    if v.len() > MAX_ALTS {
+        v = BTreeSet::from([unproven()]);
+    }
+    v
+}
+
+fn join_pv(a: &BTreeMap<Local, Pv>, b: &BTreeMap<Local, Pv>) -> BTreeMap<Local, Pv> {
+    let mut out = a.clone();
+    for (l, y) in b {
+        let e = out.entry(*l).or_default();
+        e.extend(y.iter().cloned());
+        *e = cap(std::mem::take(e));
+    }
+    out
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 struct S {
     /// Must-owner of an object handle, an `arenaOf` value or a buffer.
@@ -156,17 +240,15 @@ struct S {
     /// Buffer storage already written into a field: a second field (or a copy from a field) would alias it.
     published: BTreeSet<BufKey>,
     inited: BTreeSet<(Local, u32)>,
-    /// SP (#390): objects allocated here whose construction may still be unfinished (a may-fact, union at joins). Not
-    /// `fresh`: that is a must-fact (intersection), so it says nothing about a *possibly* unfinished object.
-    building: BTreeSet<Local>,
-    /// SP (#390): class fields written since the `Alloc` on every path (must-fact): all of them written ends construction.
-    filled: BTreeSet<(Local, u32)>,
-    /// SP (#390): the observations whose pin keeps the payload behind a direct handle (`Observe`'s `object`) alive.
-    obj_obs: BTreeMap<Local, BTreeSet<Local>>,
+    /// SP (#390): for each object allocated here, the slots (`slot_key`) not written yet on some path (a may-fact, union
+    /// at joins; a completely written object has no entry). Only stores complete it: a read, an alias or a call that
+    /// receives the object proves nothing. Not `fresh`: that is a must-fact, so it says nothing about a possibly
+    /// unfinished object.
+    building: BTreeMap<Local, BTreeSet<u32>>,
     /// SP (#390): dynamic arenas with a counted strong root from an owner that is still open (must-fact).
     rooted: BTreeMap<Local, Own>,
-    /// SP (#390): the dynamic arenas a local may point into (may-fact, union at joins: `f` is dropped when owners differ).
-    dyns: BTreeMap<Local, BTreeSet<Local>>,
+    /// SP (#390): the proven provenance of each pointer local (a missing entry: not a pointer, or not assigned yet).
+    pv: BTreeMap<Local, Pv>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
     /// For each arena, the ones that certainly existed before it did.
@@ -196,7 +278,7 @@ fn union_all(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local
     out
 }
 
-fn union_sets(a: &BTreeMap<Local, BTreeSet<Local>>, b: &BTreeMap<Local, BTreeSet<Local>>) -> BTreeMap<Local, BTreeSet<Local>> {
+fn union_sets_u32(a: &BTreeMap<Local, BTreeSet<u32>>, b: &BTreeMap<Local, BTreeSet<u32>>) -> BTreeMap<Local, BTreeSet<u32>> {
     let mut out = a.clone();
     for (l, t) in b {
         out.entry(*l).or_default().extend(t.iter().copied());
@@ -284,11 +366,9 @@ fn join(a: &S, b: &S) -> S {
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
-        building: a.building.union(&b.building).copied().collect(),
-        filled: a.filled.intersection(&b.filled).copied().collect(),
-        obj_obs: union_sets(&a.obj_obs, &b.obj_obs),
+        building: union_sets_u32(&a.building, &b.building),
         rooted: join_rooted(a, b),
-        dyns: union_sets(&a.dyns, &b.dyns),
+        pv: join_pv(&a.pv, &b.pv),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
@@ -353,8 +433,18 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>) -> F
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
         }
+        // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
+        if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
+            entry.pv.insert(local, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]));
+        }
     }
     fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join)
+}
+
+/// What a pointer local's provenance is derived from.
+enum Input {
+    Local(Local),
+    Arena(Option<Own>),
 }
 
 /// One definition by a statement: the local and what it now holds.
@@ -713,6 +803,20 @@ impl Ctx<'_> {
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
         st.rooted.retain(|_, o| !self.dies_with(*o, r));
+        // A pointer whose arena was rooted by an owner that dies here is no longer protected on those paths.
+        for pv in st.pv.values_mut() {
+            *pv = std::mem::take(pv)
+                .into_iter()
+                .map(|mut alt| {
+                    for root in alt.pairs.iter_mut().flat_map(|m| m.values_mut()) {
+                        if matches!(root, Root::By(os) if os.iter().any(|o| self.dies_with(*o, r))) {
+                            *root = Root::Unrooted;
+                        }
+                    }
+                    alt
+                })
+                .collect();
+        }
         st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
         for (l, _) in &st.pending {
             if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
@@ -752,11 +856,7 @@ impl Ctx<'_> {
         // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
         // caller's values and protocol state. A value handed to the call is sealed (its construction is the callee's).
         if let Some(sp) = self.sp.filter(|_| t.kind.is_call()) {
-            for a in args {
-                if let Some(pl) = a.place() {
-                    st.building.remove(&pl.local);
-                }
-            }
+            self.arenas_ok(st, &t.kind, t.region, rep);
             if let Some(live) = sp.calls.get(&bi) {
                 self.sp_check(st, live, "call", rep, None);
             }
@@ -806,54 +906,241 @@ impl Ctx<'_> {
             } else if let (1, Some(only), true) = (c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
-                if let Own::Dyn(n) = only {
-                    st.dyns.insert(*d, BTreeSet::from([n]));
-                }
             }
         }
+        // What the callee returned lives in an arena the call was given, or is one of its arguments.
+        let mut inputs: Vec<Input> = hidden.iter().map(|a| Input::Arena(self.resolve_arena(a, t.region, st))).collect();
+        if hidden.is_empty() {
+            inputs.push(Input::Arena(Some(self.eff(t.region))));
+        }
+        t.kind.walk(&mut |u| inputs.extend(Self::local_input(u)));
+        self.derive(st, &defs, &inputs, true);
         for d in tdef {
             st.live.insert(d, Lease { target: unknown(), carrier: Tg::new() });
         }
     }
 
-    /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1 window
-    /// (a clone not yet registered for release), no object under construction, and every local that is used afterwards
-    /// and reaches its payload directly has a protection path. `Ref` handles protect themselves (Strong/Back by their own
-    /// counted lease, Arena/Borrow structurally) and a Weak needs nothing: it never demands a live target.
+    /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1
+    /// window (a clone not yet registered for release), no object under construction, and every local that is used
+    /// afterwards and reaches its payload directly has a *proven* protection path: its observation is still held, or
+    /// everything it may point into is protected (see `derive`). Missing provenance is a finding, never "safe". `Ref`
+    /// handles protect themselves (Strong/Back by their own counted lease, Arena/Borrow structurally) and a Weak needs
+    /// nothing: it never demands a live target.
     fn sp_check(&self, st: &S, live: &BTreeSet<Local>, what: &str, rep: &mut Report, si: Option<usize>) {
         for (l, _) in &st.pending {
             rep(si, format!("SP: T1 window open at the {what}: the clone in _{} is not registered for release", l.0));
         }
+        // O1 (RFC 5.6): an observation whose slot may already be consumed on one path and still holds its pin on another
+        // is in a transient state: nothing proves whether the next release (or the registry) frees it.
+        for (o, x) in &st.obs {
+            if x.st.contains(&ObsSt::Released) && x.st.iter().any(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_))) {
+                rep(si, format!("SP: observation _{} is released on some paths and still pinned on others at the {what}", o.0));
+            }
+        }
         // Only an object still used afterwards matters: one that is never named again cannot be seen half-built.
-        for l in st.building.iter().filter(|l| live.contains(l) && !self.complete(st, **l)) {
-            rep(si, format!("SP: object _{} may be under construction at the {what}", l.0));
+        for (l, missing) in st.building.iter().filter(|(l, _)| live.contains(l)) {
+            rep(si, format!("SP: object _{} may be under construction at the {what} ({} slot(s) unwritten)", l.0, missing.len()));
         }
         for l in live {
             let Some(d) = self.body.local(*l) else { continue };
-            if matches!(d.kind, LocalKind::Hidden(_)) || self.tcx.is_managed_ref(d.ty) {
+            if matches!(d.kind, LocalKind::Hidden(_)) || !self.tcx.uses_arena_storage(d.ty) || self.tcx.is_managed_ref(d.ty) {
                 continue;
             }
-            if let Some(obs) = st.obj_obs.get(l) {
-                // The payload behind an observation's handle is kept alive by that observation's pin or registration.
-                for o in obs {
-                    let held = st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_) | ObsSt::NoPin)));
-                    if !held {
-                        rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
+            // Two independent protection paths per way the pointer got its value: an observation pin that is still held,
+            // or every arena the payload may live in being protected.
+            let held = |p: &Pin| self.held(st, p, 0);
+            let Some(alts) = st.pv.get(l).filter(|a| !a.is_empty()) else {
+                rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0));
+                continue;
+            };
+            for alt in alts.iter().filter(|a| !a.obs.iter().any(held)) {
+                match &alt.pairs {
+                    None => match alt.obs.iter().find_map(|p| if let Pin::Obs(o) = p { Some(o) } else { None }) {
+                        Some(o) => rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0)),
+                        None => rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0)),
+                    },
+                    Some(m) => {
+                        for (n, r) in m.iter().filter(|(_, r)| !self.root_ok(st, r)) {
+                            let why = if matches!(r, Root::Unrooted) { "has no strong root" } else { "has a strong root whose owner is not itself protected" };
+                            rep(si, format!("SP: _{} points into dynamic arena _{} that {why} at the {what}", l.0, n.0));
+                            if let Some(Pin::Obs(o)) = alt.obs.iter().next() {
+                                rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
+                            }
+                        }
                     }
-                }
-            } else {
-                for n in st.dyns.get(l).into_iter().flatten().filter(|n| !st.rooted.contains_key(n)) {
-                    rep(si, format!("SP: _{} points into dynamic arena _{} that has no strong root at the {what}", l.0, n.0));
                 }
             }
         }
     }
 
-    /// Every field of the class instance `l` names has been written on every path: nothing is left half-built.
-    fn complete(&self, st: &S, l: Local) -> bool {
-        let Some(d) = self.body.local(l) else { return false };
-        let Some(name) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(d.ty)) else { return false };
-        self.body.classes.get(&name).is_some_and(|f| (0..f.len() as u32).all(|i| st.filled.contains(&(l, i))))
+    // --- SP provenance ---
+
+    /// The dynamic arenas an `ArenaRef` read from `src` may point into: those of the object or arena that holds it (a
+    /// structural reference never points into a descendant). `None` when that is not proven.
+    fn ref_pairs(&self, st: &S, src: &Place) -> Option<BTreeMap<Local, Root>> {
+        let known = st.pv.get(&src.local).filter(|a| !a.is_empty());
+        let mut out: Option<BTreeMap<Local, Root>> = Some(BTreeMap::new());
+        let alts: Vec<Alt> = match known {
+            Some(a) => a.iter().cloned().collect(),
+            // A variable (or temporary) of this body: its holder is the arena of the region it was declared in.
+            None if src.is_bare() => {
+                let own = self.body.local(src.local).map(|d| self.eff(d.region));
+                return match own {
+                    Some(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
+                    Some(_) => Some(BTreeMap::new()),
+                    None => None,
+                };
+            }
+            None => return None,
+        };
+        for a in alts {
+            out = match (out, a.pairs) {
+                (Some(x), Some(y)) => Some(both(&Alt { pairs: Some(x), obs: BTreeSet::new() }, &Alt { pairs: Some(y), obs: BTreeSet::new() }).pairs?),
+                _ => None,
+            };
+        }
+        out
+    }
+
+    /// Whether a pin still holds: an observation not released, a `Ref` variable that still owns its lease, or an object
+    /// that is itself protected (a counted edge from a protected object).
+    fn held(&self, st: &S, p: &Pin, depth: u32) -> bool {
+        match p {
+            Pin::Obs(o) => st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_) | ObsSt::NoPin))),
+            Pin::Ref(r) => st.registered.contains_key(r) || self.body.local(*r).is_some_and(|d| d.kind == LocalKind::Arg),
+            Pin::Via(b) => depth < 4 && self.protected(st, *b, depth + 1),
+        }
+    }
+
+    /// Every way the pointer `l` got its value is protected.
+    fn protected(&self, st: &S, l: Local, depth: u32) -> bool {
+        st.pv.get(&l).filter(|a| !a.is_empty()).is_some_and(|alts| alts.iter().all(|a| a.obs.iter().any(|p| self.held(st, p, depth)) || a.pairs.as_ref().is_some_and(|m| m.values().all(|r| self.root_ok(st, r)))))
+    }
+
+    /// The arena an operand names, with `Home(l)` read as the arena `l` was declared in.
+    fn resolve_arena(&self, a: &ArenaTarget, region: RegionId, st: &S) -> Option<Own> {
+        match a {
+            ArenaTarget::Home(l) => self.body.local(*l).map(|d| self.eff(d.region)),
+            _ => self.resolve(a, region, st),
+        }
+    }
+
+    /// A pointer local a statement reads, as an input of the provenance it derives. Hidden locals (arenas, scopes) carry
+    /// no payload.
+    fn local_input(u: Use<'_>) -> Option<Input> {
+        match u {
+            Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => Some(Input::Local(p.local)),
+            _ => None,
+        }
+    }
+
+    /// The root state of arena `n` for a pointer that flows into it now.
+    fn root_state(st: &S, n: Local) -> Root {
+        st.rooted.get(&n).map_or(Root::Unrooted, |o| Root::By(BTreeSet::from([*o])))
+    }
+
+    /// A pointer local `d` written by a statement lives where its inputs live: what a copy, borrow, field load, slice,
+    /// pattern bind or call result points into is protected exactly when everything it was derived from is. An input
+    /// whose provenance is unknown, or a `Ref`, makes the result unknown. When the arena of the result is known
+    /// (`st.f`, set by the transfer function) that arena decides.
+    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool) {
+        let arena_alt = |st: &S, o: Option<Own>| match o {
+            None => unproven(),
+            Some(Own::Dyn(n)) => Alt { pairs: Some(BTreeMap::from([(n, Self::root_state(st, n))])), obs: BTreeSet::new() },
+            Some(_) => Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() },
+        };
+        for d in defs {
+            let Some(decl) = self.body.local(*d) else { continue };
+            if matches!(decl.kind, LocalKind::Hidden(_)) || !self.tcx.uses_arena_storage(decl.ty) || self.tcx.is_managed_ref(decl.ty) {
+                continue;
+            }
+            let own = st.f.get(d).copied();
+            // What each input says on its own: its ways (a pointer), or the arena itself.
+            let mut parts: Vec<Pv> = Vec::new();
+            let mut seen: BTreeSet<Local> = BTreeSet::new();
+            for i in inputs {
+                match i {
+                    Input::Arena(o) => {
+                        if own.is_none() {
+                            parts.push(BTreeSet::from([arena_alt(st, *o)]));
+                        }
+                    }
+                    Input::Local(l) if *l == *d || !seen.insert(*l) => {}
+                    Input::Local(l) => {
+                        let Some(ld) = self.body.local(*l) else { continue };
+                        let is_ref = self.tcx.is_managed_ref(ld.ty);
+                        if matches!(ld.kind, LocalKind::Hidden(_)) || !(self.tcx.uses_arena_storage(ld.ty) || is_ref) {
+                            continue;
+                        }
+                        // A `Ref` argument or capture keeps its own target alive and hands no raw pointer to a callee's result
+                        // or a closure's environment; anywhere else it says nothing about where the result lives.
+                        if is_ref && refs_ok {
+                            continue;
+                        }
+                        parts.push(if is_ref { BTreeSet::from([unproven()]) } else { st.pv.get(l).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
+                    }
+                }
+            }
+            let alts: Pv = match own {
+                // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
+                Some(o) => {
+                    let obs = parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default();
+                    BTreeSet::from([Alt { obs, ..arena_alt(st, Some(o)) }])
+                }
+                None if parts.is_empty() => BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]),
+                None => parts.into_iter().reduce(|a, b| cap(a.iter().flat_map(|x| b.iter().map(|y| both(x, y))).collect())).unwrap_or_default(),
+            };
+            st.pv.insert(*d, cap(alts));
+        }
+    }
+
+    /// Every dynamic arena a call is handed to allocate its result in must be protected there: the callee polls, and its
+    /// result pointer lives in that arena.
+    fn arenas_ok(&self, st: &S, t: &TermKind, region: RegionId, rep: &mut Report) {
+        let hidden: &[ArenaTarget] = match t {
+            TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
+            _ => return,
+        };
+        for a in hidden {
+            if let Some(Own::Dyn(n)) = self.resolve_arena(a, region, st) {
+                if !self.root_ok(st, &Self::root_state(st, n)) {
+                    rep(None, format!("SP: dynamic arena _{} handed to the call has no protected strong root", n.0));
+                }
+            }
+        }
+    }
+
+    fn root_ok(&self, st: &S, r: &Root) -> bool {
+        match r {
+            Root::Unrooted => false,
+            Root::By(os) => os.iter().all(|o| self.owner_ok(st, *o, &mut BTreeSet::new())),
+        }
+    }
+
+    /// A strong root protects only while its owner does: a lexical, caller or root arena is never collected, a dynamic
+    /// owner needs its own root, recursively.
+    fn owner_ok(&self, st: &S, o: Own, seen: &mut BTreeSet<Local>) -> bool {
+        match o {
+            Own::Dyn(m) => seen.insert(m) && st.rooted.get(&m).is_some_and(|o2| self.owner_ok(st, *o2, seen)),
+            _ => true,
+        }
+    }
+
+    /// The slots an allocation leaves unwritten: every field of an object, every payload field of the variant an enum
+    /// slot holds, every element of an array. A string is written by the intrinsic that allocates it.
+    fn alloc_slots(&self, l: Local, kind: &AllocKind) -> BTreeSet<u32> {
+        // A unit field holds nothing, so no store writes it.
+        let unit = self.tcx.prim_id(crate::hir::Prim::Unit);
+        let slots = |name: &str| -> Vec<u32> { self.body.classes.get(name).into_iter().flatten().enumerate().filter(|(_, t)| **t != unit).map(|(i, _)| i as u32).collect() };
+        match kind {
+            AllocKind::Object { class } => slots(class).into_iter().collect(),
+            AllocKind::EnumSlot { enum_name, variant } => slots(&format!("{enum_name}@{variant}")).into_iter().map(|i| ((variant + 1) << 16) | i).collect(),
+            AllocKind::Array => {
+                let len = self.body.local(l).and_then(|d| self.tcx.array_len(d.ty)).unwrap_or(0);
+                (0..len).map(|k| (1 << 30) | k).collect()
+            }
+            AllocKind::String => BTreeSet::new(),
+        }
     }
 
     fn collect(&self, u: Use<'_>, defs: &mut Vec<Local>, tdef: &mut Vec<Local>, tcons: &mut Vec<Local>) {
@@ -906,10 +1193,8 @@ impl Ctx<'_> {
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
         st.building.remove(&l);
-        st.filled.retain(|(b, _)| *b != l);
-        st.obj_obs.remove(&l);
+        st.pv.remove(&l);
         st.rooted.remove(&l);
-        st.dyns.remove(&l);
         st.f.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
@@ -1221,51 +1506,59 @@ impl Ctx<'_> {
         for c in tcons {
             st.live.remove(&c);
         }
-        // SP: an object is sealed once anything but a field write names it; `Alloc` opens a new construction.
-        let mut sealed: Vec<Local> = Vec::new();
-        s.kind.walk(&mut |u| match u {
-            Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => sealed.push(p.local),
-            Use::Arena(ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) => sealed.push(*l),
-            _ => {}
-        });
-        for l in sealed {
-            st.building.remove(&l);
-        }
-        let mut fields: Vec<(Local, u32)> = Vec::new();
+        // SP: the slots this statement writes. Only a store completes an object under construction.
+        let mut written: Vec<(Local, u32)> = Vec::new();
         s.kind.walk(&mut |u| {
             if let Use::Def(p) = u {
-                if let (Some(_), Some(Proj::Field(i))) = (Self::field_base(p), p.proj.last()) {
-                    fields.push((p.local, *i));
-                }
+                written.extend(Self::slot_key(p));
             }
         });
-        // A bare copy, move or borrow of an observed payload handle keeps depending on that observation's pin.
-        let alias_obs = match &s.kind {
-            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } if dst.is_bare() && src.is_bare() => {
-                st.obj_obs.get(&src.local).map(|o| (dst.local, o.clone()))
+        written.extend(wrote.iter().copied());
+        // A bare copy, move or borrow of an unfinished object is the same unfinished object under another name.
+        let alias_building = match &s.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && src.is_bare() => {
+                st.building.get(&src.local).map(|m| (dst.local, m.clone()))
             }
             _ => None,
         };
         for d in &defs {
             self.kill(st, *d);
         }
-        st.obj_obs.extend(alias_obs);
-        st.filled.extend(fields);
-        if let StmtKind::Alloc { dst, .. } = &s.kind {
-            if dst.is_bare() {
-                st.building.insert(dst.local);
+        st.building.extend(alias_building);
+        for (b, k) in written {
+            if let Some(m) = st.building.get_mut(&b) {
+                m.remove(&k);
+                if m.is_empty() {
+                    st.building.remove(&b);
+                }
             }
         }
-        if let StmtKind::Observe { obs, object, .. } = &s.kind {
-            st.obj_obs.insert(*object, BTreeSet::from([*obs]));
+        if let StmtKind::Alloc { dst, kind, .. } = &s.kind {
+            if dst.is_bare() {
+                let missing = self.alloc_slots(dst.local, kind);
+                if !missing.is_empty() {
+                    st.building.insert(dst.local, missing);
+                }
+            }
+        }
+        if let Some((n, o)) = rooted_add {
+            // The root now holds on this path for every pointer already into that arena.
+            for pv in st.pv.values_mut() {
+                *pv = std::mem::take(pv)
+                    .into_iter()
+                    .map(|mut alt| {
+                        if let Some(root @ Root::Unrooted) = alt.pairs.as_mut().and_then(|m| m.get_mut(&n)) {
+                            *root = Root::By(BTreeSet::from([o]));
+                        }
+                        alt
+                    })
+                    .collect();
+            }
         }
         st.rooted.extend(rooted_add);
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
-                if let Own::Dyn(n) = o {
-                    st.dyns.insert(g.local, BTreeSet::from([n]));
-                }
             }
             if let Some(t) = g.tg {
                 st.refs.insert(g.local, t);
@@ -1296,6 +1589,40 @@ impl Ctx<'_> {
                 st.deadl.insert(g.local);
             }
             st.published.extend(g.publish);
+        }
+        let mut inputs: Vec<Input> = Vec::new();
+        s.kind.walk(&mut |u| match u {
+            Use::Arena(a) => inputs.push(Input::Arena(self.resolve_arena(a, region, st))),
+            u => inputs.extend(Self::local_input(u)),
+        });
+        // A statement that names neither a pointer nor an arena (a constant) writes static storage.
+        let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
+        self.derive(st, &defs, &inputs, refs_ok);
+        // A cloned or moved `Ref` keeps its target alive through the `Ref` it came from, or the object whose field holds it.
+        if let StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) | Operand::Move(src) } | RefOp::MoveOut { dst, src }) = &s.kind {
+            if dst.is_bare() {
+                let pin = if src.is_bare() { Pin::Ref(src.local) } else { Pin::Via(src.local) };
+                let mut pins = BTreeSet::from([pin]);
+                if src.is_bare() {
+                    pins.extend(st.pv.get(&src.local).filter(|a| a.len() == 1).and_then(|a| a.iter().next()).into_iter().flat_map(|a| a.obs.iter().copied()));
+                }
+                let pairs = if self.body.local(dst.local).is_some_and(|d| self.tcx.is_arena_ref(d.ty)) { self.ref_pairs(st, src) } else { None };
+                st.pv.insert(dst.local, BTreeSet::from([Alt { pairs, obs: pins }]));
+            }
+        }
+        if let StmtKind::Observe { obs, object, value, .. } = &s.kind {
+            // The pin, and the `Ref` it was taken through, are protection paths next to the arena the target lives in.
+            let mut pins = BTreeSet::from([Pin::Obs(*obs)]);
+            if let Some(rl) = value.place().filter(|p| p.is_bare() && self.is_ref_local(p.local)).map(|p| p.local) {
+                pins.insert(Pin::Ref(rl));
+                if let Some(only) = st.pv.get(&rl).filter(|a| a.len() == 1).and_then(|a| a.iter().next()) {
+                    pins.extend(only.obs.iter().copied());
+                }
+            }
+            // An `ArenaRef` points into the arena of whatever holds it or an ancestor of it, so its target is where its holder is.
+            let via = value.place().filter(|p| self.body.local(p.local).is_some_and(|d| self.tcx.is_arena_ref(d.ty))).and_then(|p| self.ref_pairs(st, p));
+            let alts = st.pv.entry(*object).or_default();
+            *alts = std::mem::take(alts).into_iter().map(|a| Alt { obs: pins.clone(), pairs: a.pairs.or_else(|| via.clone()) }).collect();
         }
         // A relocation consumes the storage and every local that names it; a store into a field then revives that field.
         // Locals marked here stay marked: reviving the field does not make an older name for the old storage live.

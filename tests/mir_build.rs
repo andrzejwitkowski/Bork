@@ -103,6 +103,15 @@ fn a_finished_constructor_temporary_may_cross_a_later_argument_call() {
     emit(source).expect("builds and verifies");
 }
 
+/// Finished enum and array temporaries are complete before a later argument's call (#390).
+#[test]
+fn finished_enum_and_array_temporaries_may_cross_a_later_argument_call() {
+    let enum_source = "enum Choice {\n    Number(n: i32)\n    Other\n}\nclass Outer {\n    c: Choice\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer(Choice.Number(7), answer())\n    return x.n\n}\n";
+    emit(enum_source).expect("enum temporary builds and verifies");
+    let array_source = "class Outer {\n    a: [i32; 1]\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer([7], answer())\n    return x.n\n}\n";
+    emit(array_source).expect("array temporary builds and verifies");
+}
+
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
     bork::mir::emit::emit_mir(&check(source))
 }
