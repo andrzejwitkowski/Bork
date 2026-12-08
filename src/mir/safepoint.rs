@@ -1136,14 +1136,19 @@ mod tests {
     #[test]
     fn an_object_whose_provenance_names_other_arenas_than_its_recorded_one_has_no_provable_arena() {
         let e = env();
-        // The call's result is recorded as living in the arena it was given (`_2`, rooted), but it is a returned borrow of an
-        // argument that lives in the unrooted `_7`: `_2`'s root says nothing about where the result's arena is.
-        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None };
-        let mut s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), create(7), alloc(8, ArenaTarget::Fresh(7))];
-        s.push(StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))));
-        let after = vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
-        let b = mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]);
-        has(&state(&e, &b), "SP:");
+        // The call is given the rooted arena `_2`; the argument lives in the rooted arena `_7`. An owned result lives in `_2`.
+        // A returned borrow of the argument lives in `_7`: `_2` is only where the call was told to allocate, so the object's
+        // arena is not `_2`, and a reference created through it has no provable target (both arenas are rooted here, so the
+        // only thing that can reject the second case is the missing identity).
+        let run = |borrowed: bool| {
+            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            let s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), create(7), root(ArenaTarget::Current, 7), alloc(8, ArenaTarget::Fresh(7))];
+            let after = vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+            state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
+        };
+        assert_eq!(run(false), Vec::<String>::new());
+        // No target is provable, so once the pin is released nothing protects the payload.
+        has(&run(true), "payload handle _8");
     }
 
     #[test]
@@ -1160,6 +1165,17 @@ mod tests {
         // It was rooted by the (still open) region: that root persists, so the chain ends there. The proof comes from the
         // earlier instance's own root, never from the new instance's (which has none).
         assert_eq!(run(true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_alias_of_an_unproven_value_stays_unproven_whatever_arena_the_transfer_function_knows() {
+        let e = env();
+        // `_12` is a returned borrow of the never-assigned `_9`: its recorded arena is the rooted `_2` (the one the call was
+        // given) but where it really lives is unproven. A plain copy `_13 = copy _12` records `_2` again and must not turn the
+        // unknown into a known, protected arena.
+        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None };
+        let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2)], t), (vec![StmtKind::Assign(p(13), Rvalue::Use(Operand::Copy(p(12)))), SP, assign(0, 13)], TermKind::Return)]);
+        has(&state(&e, &b), "SP: _13 has no proven protection path");
     }
 
     #[test]

@@ -1176,7 +1176,9 @@ impl Ctx<'_> {
                 None => Ident::Unknown,
                 Some(Own::Dyn(n)) => match st.pv.get(l).filter(|v| !v.is_empty()) {
                     Some(v) if v.iter().any(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&n)), Some(Root::Old(_)))) => Ident::Old(n),
-                    Some(v) if v.iter().all(|a| a.pairs.as_ref().is_some_and(|m| m.contains_key(&n))) => Ident::Cur(Own::Dyn(n)),
+                    // Known only when every way the object got its value names this one arena and no other dynamic arena: an
+                    // object that may live elsewhere (a returned borrow of an argument from another arena) has no provable arena.
+                    Some(v) if v.iter().all(|a| a.pairs.as_ref().is_some_and(|m| m.contains_key(&n) && m.len() == 1)) => Ident::Cur(Own::Dyn(n)),
                     _ => Ident::Unknown,
                 },
                 Some(o) => Ident::Cur(o),
