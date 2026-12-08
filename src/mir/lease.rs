@@ -156,6 +156,13 @@ struct S {
     /// Buffer storage already written into a field: a second field (or a copy from a field) would alias it.
     published: BTreeSet<BufKey>,
     inited: BTreeSet<(Local, u32)>,
+    /// SP (#390): objects allocated here whose construction may still be unfinished (a may-fact, union at joins). Not
+    /// `fresh`: that is a must-fact (intersection), so it says nothing about a *possibly* unfinished object.
+    building: BTreeSet<Local>,
+    /// SP (#390): the observations whose pin keeps the payload behind a direct handle (`Observe`'s `object`) alive.
+    obj_obs: BTreeMap<Local, BTreeSet<Local>>,
+    /// SP (#390): dynamic arenas with a counted strong root from an owner that is still open (must-fact).
+    rooted: BTreeMap<Local, Own>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
     /// For each arena, the ones that certainly existed before it did.
@@ -178,6 +185,14 @@ fn union_known(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Loc
 
 /// Union of may-sets where a missing entry means "none" (captured scoped targets).
 fn union_all(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local, Tg> {
+    let mut out = a.clone();
+    for (l, t) in b {
+        out.entry(*l).or_default().extend(t.iter().copied());
+    }
+    out
+}
+
+fn union_sets(a: &BTreeMap<Local, BTreeSet<Local>>, b: &BTreeMap<Local, BTreeSet<Local>>) -> BTreeMap<Local, BTreeSet<Local>> {
     let mut out = a.clone();
     for (l, t) in b {
         out.entry(*l).or_default().extend(t.iter().copied());
@@ -256,6 +271,9 @@ fn join(a: &S, b: &S) -> S {
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
+        building: a.building.union(&b.building).copied().collect(),
+        obj_obs: union_sets(&a.obj_obs, &b.obj_obs),
+        rooted: agree(&a.rooted, &b.rooted),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
@@ -273,6 +291,8 @@ struct Ctx<'a> {
     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
     /// long block could overflow).
     site_base: Vec<u32>,
+    /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
+    sp: Option<&'a super::safepoint::LivePoints>,
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
@@ -281,6 +301,15 @@ pub(super) fn site_bases(body: &Body) -> Vec<u32> {
 }
 
 pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
+    run(body, tcx, None)
+}
+
+/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call.
+pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints) -> Found {
+    run(body, tcx, Some(live))
+}
+
+fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>) -> Found {
     let mut pushed = BTreeSet::new();
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::RegionEnter(r) = s.kind {
@@ -288,7 +317,7 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
         }
     }
     let site_base = site_bases(body);
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, sp };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -668,6 +697,7 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        st.rooted.retain(|_, o| !self.dies_with(*o, r));
         st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
         for (l, _) in &st.pending {
             if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
@@ -704,6 +734,18 @@ impl Ctx<'_> {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
         };
+        // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
+        // caller's values and protocol state. A value handed to the call is sealed (its construction is the callee's).
+        if let Some(sp) = self.sp.filter(|_| t.kind.is_call()) {
+            for a in args {
+                if let Some(pl) = a.place() {
+                    st.building.remove(&pl.local);
+                }
+            }
+            if let Some(live) = sp.calls.get(&bi) {
+                self.sp_check(st, live, "call", rep, None);
+            }
+        }
         for a in args {
             self.leaves_body(st, a, "passed to a call", rep, None);
         }
@@ -756,6 +798,39 @@ impl Ctx<'_> {
         }
     }
 
+    /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1 window
+    /// (a clone not yet registered for release), no object under construction, and every local that is used afterwards
+    /// and reaches its payload directly has a protection path. `Ref` handles protect themselves (Strong/Back by their own
+    /// counted lease, Arena/Borrow structurally) and a Weak needs nothing: it never demands a live target.
+    fn sp_check(&self, st: &S, live: &BTreeSet<Local>, what: &str, rep: &mut Report, si: Option<usize>) {
+        for (l, _) in &st.pending {
+            rep(si, format!("SP: T1 window open at the {what}: the clone in _{} is not registered for release", l.0));
+        }
+        // Only an object still used afterwards matters: one that is never named again cannot be seen half-built.
+        for l in st.building.iter().filter(|l| live.contains(l)) {
+            rep(si, format!("SP: object _{} may be under construction at the {what}", l.0));
+        }
+        for l in live {
+            let Some(d) = self.body.local(*l) else { continue };
+            if matches!(d.kind, LocalKind::Hidden(_)) || self.tcx.is_managed_ref(d.ty) {
+                continue;
+            }
+            if let Some(obs) = st.obj_obs.get(l) {
+                // The payload behind an observation's handle is kept alive by that observation's pin or registration.
+                for o in obs {
+                    let held = st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_) | ObsSt::NoPin)));
+                    if !held {
+                        rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
+                    }
+                }
+            } else if let Some(Own::Dyn(n)) = st.f.get(l) {
+                if !st.rooted.contains_key(n) {
+                    rep(si, format!("SP: _{} points into dynamic arena _{} that has no strong root at the {what}", l.0, n.0));
+                }
+            }
+        }
+    }
+
     fn collect(&self, u: Use<'_>, defs: &mut Vec<Local>, tdef: &mut Vec<Local>, tcons: &mut Vec<Local>) {
         let temp = |p: &Place| (p.is_bare() && self.is_ref_temp(p.local)).then_some(p.local);
         match u {
@@ -805,6 +880,9 @@ impl Ctx<'_> {
 
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
+        st.building.remove(&l);
+        st.obj_obs.remove(&l);
+        st.rooted.remove(&l);
         st.f.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
@@ -935,6 +1013,11 @@ impl Ctx<'_> {
 
     fn stmt(&self, st: &mut S, s: &Statement, site: u32, si: usize, rep: &mut Report) {
         let region = s.region;
+        if let (StmtKind::CollectionSafepoint, Some(sp)) = (&s.kind, self.sp) {
+            if let Some(live) = sp.stmts.get(&site) {
+                self.sp_check(st, live, "safepoint", rep, Some(si));
+            }
+        }
         match &s.kind {
             StmtKind::RegionExit(r) => self.close(st, *r, false, rep, si),
             StmtKind::RegionReset { region: r, .. } => self.close(st, *r, true, rep, si),
@@ -961,6 +1044,7 @@ impl Ctx<'_> {
         let mut registered: Option<(Local, RegionId)> = None;
         let mut obs_edit: Option<(Local, ObsSt, Vec<ObsSt>)> = None;
         let mut registered_obs: Option<(Local, Own)> = None;
+        let mut rooted_add: Option<(Local, Own)> = None;
         let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
@@ -977,6 +1061,14 @@ impl Ctx<'_> {
                 let o = self.resolve(owner, region, st);
                 self.counted_order(st, o, Own::Dyn(*arena), "RegisterStrongRoot", rep, Some(si));
                 self.conf(st, o, &targets, "RegisterStrongRoot", false, rep, Some(si));
+                // `Home(l)` is the arena of the region `l` is declared in (`resolve` leaves it unproven for Conf).
+                let home = match owner {
+                    ArenaTarget::Home(l) => self.body.local(*l).map(|d| self.eff(d.region)),
+                    _ => o,
+                };
+                if let Some(o) = home {
+                    rooted_add = Some((*arena, o));
+                }
             }
             // A field holding a `Ref` is written only by `Store` (acquire, then release): a plain write drops a lease unreleased.
             StmtKind::Assign(dst, Rvalue::Use(op)) if ref_field(dst) => {
@@ -1102,9 +1194,28 @@ impl Ctx<'_> {
         for c in tcons {
             st.live.remove(&c);
         }
+        // SP: an object is sealed once anything but a field write names it; `Alloc` opens a new construction.
+        let mut sealed: Vec<Local> = Vec::new();
+        s.kind.walk(&mut |u| match u {
+            Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => sealed.push(p.local),
+            Use::Arena(ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) => sealed.push(*l),
+            _ => {}
+        });
+        for l in sealed {
+            st.building.remove(&l);
+        }
         for d in &defs {
             self.kill(st, *d);
         }
+        if let StmtKind::Alloc { dst, .. } = &s.kind {
+            if dst.is_bare() {
+                st.building.insert(dst.local);
+            }
+        }
+        if let StmtKind::Observe { obs, object, .. } = &s.kind {
+            st.obj_obs.insert(*object, BTreeSet::from([*obs]));
+        }
+        st.rooted.extend(rooted_add);
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
@@ -1439,7 +1550,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body) };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), sp: None };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");

@@ -10,6 +10,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc EnumSlot { enum_name: "E<i32>", variant: 0 } in current  // label "E<i32>": E<i32>
     _2@0.0 = 5  // label "E<i32>.A.v": i32 decl owner=current
     _3 = copy _2  // label "e": E<i32> decl
@@ -19,6 +20,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -39,6 +41,7 @@ fn f<i32> (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _4
@@ -143,6 +146,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -181,6 +185,7 @@ fn main (parent=false, sink=false) {
   bb2:
     storage_dead _14
     region_exit r1
+    collection_safepoint
     _25 = ref_clone copy _6
     _26 = ref_count_weak move _25
     _27 = ne(copy _26, copy _9)
@@ -220,6 +225,7 @@ fn main (parent=false, sink=false) {
   bb8:
     storage_dead _29
     region_exit r4
+    collection_safepoint
     _43 = ref_clone copy _6
     _44 = ref_count_weak move _43
     _45 = ne(copy _44, copy _9)
@@ -248,6 +254,7 @@ fn main (parent=false, sink=false) {
     _57 = copy _56  // label "e": Wrapped decl
     storage_dead _47
     region_exit r7
+    collection_safepoint
     _58 = ref_clone copy _6
     _59 = ref_count_weak move _58
     _60 = ne(copy _59, copy _9)
@@ -281,6 +288,7 @@ fn main (parent=false, sink=false) {
     _71 = copy _70  // label "p": Pair<ArenaRef<Node>, Link<i32>> decl
     storage_dead _62
     region_exit r9
+    collection_safepoint
     _72 = ref_clone copy _6
     _73 = ref_count_weak move _72
     _74 = ne(copy _73, copy _9)
@@ -304,6 +312,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -325,6 +334,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -364,6 +374,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -418,6 +429,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -445,6 +457,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -465,6 +478,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call id<i32>(7) +current -> bb1
   bb1:
     _3 = copy _2  // label "n": i32 decl
@@ -485,6 +499,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -499,6 +514,7 @@ fn id<i32> (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -515,6 +531,7 @@ fn id<String> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -529,6 +546,7 @@ fn id<Point> (parent=true, sink=true) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -629,6 +647,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -644,6 +663,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _23
     region_exit r1
+    collection_safepoint
     goto bb1
   bb5:
     goto bb4
@@ -659,6 +679,7 @@ fn main (parent=false, sink=false) {
   bb7:
     storage_dead _28
     region_exit r2
+    collection_safepoint
     goto bb4
   bb8:
     goto bb7
@@ -669,6 +690,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _31.0)
     storage_dead _33
     region_exit r3
+    collection_safepoint
     goto bb7
 }
 
@@ -692,6 +714,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Pair<i32,String>" } in current  // label "Pair<i32,String>": Pair<i32, String>
     _2.0 = 1  // label "Pair<i32,String>.a": i32 decl owner=current
     _3 = "abc"
@@ -719,6 +742,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -733,6 +757,7 @@ fn Pair.first<i32,String> (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -748,6 +773,7 @@ fn Pair.with<i32,bool,i32> (parent=true, sink=false) {
     _0 = copy _2
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -762,6 +788,7 @@ fn Pair.first<i32,bool> (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -804,8 +831,10 @@ fn main (parent=false, sink=false) {
     _6 = move _12
     storage_dead _7
     region_exit r1
+    collection_safepoint
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -844,11 +873,13 @@ fn main (parent=false, sink=false) {
     ref_store _2 owner=home(_2) move _9
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _10 = ref_move_out _2
     _11 = ref_count_weak move _10
     _0 = copy _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -869,6 +900,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<ArenaRef<Node>> decl
@@ -886,6 +918,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -907,6 +940,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -946,6 +980,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -1000,6 +1035,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1016,6 +1052,7 @@ fn first<ArenaRef<Node>> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Vec.get<ArenaRef<Node>>(copy _3, 0) +current +result_sink -> bb1
   bb1:
@@ -1028,6 +1065,7 @@ fn first<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1055,6 +1093,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1108,6 +1147,7 @@ fn Vec.get<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = move _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1229,6 +1269,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "code": i32 decl
     _3 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _3
@@ -1346,6 +1387,7 @@ fn main (parent=false, sink=false) {
   bb16:
     storage_dead _34
     region_exit r2
+    collection_safepoint
     _74 = 0  // label "total": i32 decl
     _75 = 0  // label "i": i32 decl
     region_enter r6
@@ -1363,10 +1405,12 @@ fn main (parent=false, sink=false) {
     _83 = call Vec.get<ArenaRef<Node<i32>>>(copy _82, copy _75) +current +current -> bb22
   bb20:
     _80 = region_reset r6
+    collection_safepoint
     goto bb17
   bb21:
     storage_dead _79
     region_exit r6
+    collection_safepoint
     _92 = ne(copy _74, 3)
     switch copy _92 [ 1 -> bb26, else -> bb27]
   bb22:
@@ -1391,6 +1435,7 @@ fn main (parent=false, sink=false) {
     _74 = copy _90
     storage_dead _89
     region_exit r7
+    collection_safepoint
     goto bb23
   bb26:
     storage_live _93
@@ -1416,6 +1461,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1437,6 +1483,7 @@ fn vecNew<ArenaRef<Node<i32>>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1476,6 +1523,7 @@ fn Vec.push<ArenaRef<Node<i32>>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -1530,6 +1578,7 @@ fn Vec.push<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node<i32>>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1577,6 +1626,7 @@ fn Vec.assignFrom<ArenaRef<Node<i32>>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = borrow _1
     _5 = call Vec.clear<ArenaRef<Node<i32>>>(copy _4) +current -> bb1
   bb1:
@@ -1621,10 +1671,12 @@ fn Vec.assignFrom<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _28 = call Vec.get<ArenaRef<Node<i32>>>(copy _27, copy _18) +current +current -> bb12
   bb10:
     _23 = region_reset r3
+    collection_safepoint
     goto bb7
   bb11:
     storage_dead _22
     region_exit r3
+    collection_safepoint
     _33 = borrow _2
     _34 = call Vec.len<ArenaRef<Node<i32>>>(copy _33) +current -> bb16
   bb12:
@@ -1640,6 +1692,7 @@ fn Vec.assignFrom<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     intrinsic SlotStore(reborrow _26, copy _18, move _28) in object_arena(_1)
     storage_dead _25
     region_exit r4
+    collection_safepoint
     _32 = add(copy _18, 1)
     _18 = copy _32
     storage_dead _24
@@ -1648,6 +1701,7 @@ fn Vec.assignFrom<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _1.1 = copy _34  // label "Vec<ArenaRef<Node<i32>>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1662,6 +1716,7 @@ fn Vec.len<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1715,6 +1770,7 @@ fn Vec.get<ArenaRef<Node<i32>>> (parent=true, sink=true) {
     _0 = move _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1742,6 +1798,7 @@ fn Vec.reserveExact<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node<i32>>>.buf": Buf<ArenaRef<Node<i32>>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1779,12 +1836,14 @@ fn Vec.clear<ArenaRef<Node<i32>>> (parent=true, sink=false) {
     _10 = ge(copy _3, 0)
     switch copy _10 [ 1 -> bb6, else -> bb5]
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _5
     _1.1 = 0  // label "Vec<ArenaRef<Node<i32>>>.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     abort Bounds

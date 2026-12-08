@@ -41,6 +41,7 @@ impl<'a> FnBuilder<'a> {
                     self.stmt(StmtKind::Assign(Place::local(self.ret_local()), Rvalue::Use(v)), at, None);
                 }
                 self.exit_to(Mark::default(), span);
+                self.safepoint(span);
                 self.terminate(TermKind::Return, span, None);
                 Ok(())
             }
@@ -226,6 +227,8 @@ impl<'a> FnBuilder<'a> {
         if let Some(dst) = arena {
             self.stmt(StmtKind::RegionReset { region, dst }, span, None);
         }
+        // The one backedge of the loop (`continue` goes through the latch too), after the region reset.
+        self.safepoint(span);
         self.goto(header, span);
         self.cur = exit;
         self.exit_region(span)

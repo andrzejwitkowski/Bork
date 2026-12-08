@@ -787,6 +787,17 @@ enum Task {
     Finalize(ArenaId),
 }
 
+/// RFC 0008 §8.4: generated code loads this at every `CollectionSafepoint` and calls `bork_gc_poll` when set.
+/// Nothing sets it until the collector (M6); the poll never clears it, so pending work is never lost.
+#[no_mangle]
+pub static bork_gc_pending: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Safepoint entry. A stub until M6: it consumes no work and touches no `RuntimeState` borrow, so it is safe at any
+/// safepoint, including one reached from a drop during destruction. A real collection must also check `IN_DESTRUCTION`
+/// and never run inside `bork_arena_pop`/`bork_arena_reset`.
+#[no_mangle]
+pub extern "C" fn bork_gc_poll() {}
+
 thread_local! {
     // Separate from RUNTIME: drops run with no RUNTIME borrow and re-enter destroy_control.
     static PENDING: RefCell<VecDeque<Task>> = const { RefCell::new(VecDeque::new()) };
@@ -862,7 +873,7 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
 }
 
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
-/// entry: it also covers cycles that never reach destruction through RC. Safepoint integration is #390.
+/// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390); collection itself is M6.
 #[cfg(feature = "debug-runtime")]
 pub(crate) fn verify_trace_all() {
     // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.
@@ -1539,6 +1550,15 @@ pub unsafe extern "C" fn bork_arena_free(arena: *mut c_void, ptr: *mut c_void, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_poll_stub_keeps_pending_work() {
+        use std::sync::atomic::Ordering::Relaxed;
+        bork_gc_pending.store(1, Relaxed);
+        bork_gc_poll();
+        assert_eq!(bork_gc_pending.load(Relaxed), 1, "the stub must not consume work it did not process");
+        bork_gc_pending.store(0, Relaxed);
+    }
 
     fn fill(ptr: *mut u8, n: usize, v: u8) {
         unsafe { std::ptr::write_bytes(ptr, v, n) };

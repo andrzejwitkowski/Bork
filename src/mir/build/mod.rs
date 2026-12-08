@@ -378,6 +378,7 @@ impl<'a> FnBuilder<'a> {
         if !self.terminated() {
             if function.return_ty == self.unit {
                 self.exit_to(Mark::default(), span);
+                self.safepoint(span);
                 self.terminate(TermKind::Return, span, None);
             } else {
                 // Typeck guarantees a non-unit function returns on every path.
@@ -403,6 +404,14 @@ impl<'a> FnBuilder<'a> {
                 if factory && dest.is_bare() && self.locals.get(dest.local.0 as usize).is_some_and(|l| has_unit_elem(self.tcx, l.ty)) {
                     return Err(BuildError::unsupported(Capability::UnitElem, term.span));
                 }
+            }
+        }
+        // Entry safepoint (recursion): only for bodies with calls, right after the root region is entered.
+        if blocks.iter().any(|b| b.term.as_ref().is_some_and(|t| t.kind.is_call())) {
+            if let Some(i) = blocks[0].stmts.iter().position(|s| s.kind == StmtKind::RegionEnter(RegionId(0))) {
+                let enter = &blocks[0].stmts[i];
+                let sp = Statement { span: enter.span, node: None, kind: StmtKind::CollectionSafepoint, debug: None, region: enter.region };
+                blocks[0].stmts.insert(i + 1, sp);
             }
         }
         for block in &mut blocks {
@@ -496,6 +505,14 @@ impl<'a> FnBuilder<'a> {
         self.blocks[self.cur.0 as usize].term = Some(Terminator { span, node, kind, region });
     }
 
+    /// RFC 0008 §8.4 safepoint at the current position (reachable code only; not twice in a row).
+    pub(super) fn safepoint(&mut self, span: Span) {
+        if self.terminated() || self.blocks[self.cur.0 as usize].stmts.last().is_some_and(|s| s.kind == StmtKind::CollectionSafepoint) {
+            return;
+        }
+        self.stmt(StmtKind::CollectionSafepoint, span, None);
+    }
+
     pub(super) fn goto(&mut self, target: BlockId, span: Span) {
         if !self.terminated() {
             self.terminate(TermKind::Goto(target), span, None);
@@ -565,6 +582,7 @@ impl<'a> FnBuilder<'a> {
         let open = self.open.pop().expect("open region");
         if open.pushed && !self.terminated() {
             self.stmt(StmtKind::RegionExit(open.id), span, None);
+            self.safepoint(span);
         }
         Ok(())
     }
@@ -581,9 +599,13 @@ impl<'a> FnBuilder<'a> {
             self.stmt(StmtKind::StorageDead(l), span, None);
         }
         let ids: Vec<RegionId> = self.open[depth..].iter().rev().filter(|o| o.pushed).map(|o| o.id).collect();
+        if ids.is_empty() {
+            return;
+        }
         for id in ids {
             self.stmt(StmtKind::RegionExit(id), span, None);
         }
+        self.safepoint(span);
     }
 
     fn new_scope_local(&mut self) -> Local {

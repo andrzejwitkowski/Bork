@@ -237,6 +237,8 @@ pub enum StmtKind {
     Intrinsic { dst: Option<Place>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaTarget> },
     StorageLive(Local),
     StorageDead(Local),
+    /// RFC 0008 §8.4: the only place a collection may run (`if pending { bork_gc_poll() }`).
+    CollectionSafepoint,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -478,6 +480,7 @@ impl StmtKind {
                 f(Use::Arena(arena));
                 f(Use::Local(*obs));
             }
+            StmtKind::CollectionSafepoint => {}
             StmtKind::ObservationRelease(l) | StmtKind::StorageLive(l) | StmtKind::StorageDead(l) => {
                 f(Use::Local(*l))
             }
@@ -529,6 +532,11 @@ impl TermKind {
             }
             TermKind::Goto(_) | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => {}
         }
+    }
+
+    /// A call to a user function or through a closure: the callee may reach a safepoint before it returns.
+    pub fn is_call(&self) -> bool {
+        matches!(self, TermKind::Call { .. } | TermKind::CallClosure { .. })
     }
 
     pub fn successors(&self) -> Vec<BlockId> {

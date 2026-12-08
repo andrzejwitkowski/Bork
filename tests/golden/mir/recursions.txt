@@ -7,11 +7,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call fact(5) +current -> bb1
   bb1:
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -29,6 +31,7 @@ fn fact (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = le(copy _1, 1)
     switch copy _3 [ 1 -> bb1, else -> bb2]
   bb1:
@@ -37,6 +40,7 @@ fn fact (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _5 = sub(copy _1, 1)
@@ -46,6 +50,7 @@ fn fact (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -58,11 +63,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call walk(6) +current -> bb1
   bb1:
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -80,6 +87,7 @@ fn walk (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = le(copy _1, 0)
     switch copy _3 [ 1 -> bb1, else -> bb2]
   bb1:
@@ -88,6 +96,7 @@ fn walk (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _5 = sub(copy _1, 2)
@@ -97,6 +106,7 @@ fn walk (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -115,6 +125,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 5
     _2[1] = 3
@@ -141,6 +152,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -166,6 +178,7 @@ fn qsort (parent=true, sink=false) {
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = lt(copy _2, copy _3)
     switch copy _5 [ 1 -> bb1, else -> bb2]
   bb1:
@@ -175,6 +188,7 @@ fn qsort (parent=true, sink=false) {
   bb2:
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _9 = copy _8  // label "p": i32 decl
@@ -267,6 +281,7 @@ fn partition (parent=true, sink=false) {
     _15 = ge(copy _10, 0)
     switch copy _15 [ 1 -> bb9, else -> bb8]
   bb6:
+    collection_safepoint
     goto bb4
   bb7:
     storage_dead _12
@@ -370,6 +385,7 @@ fn partition (parent=true, sink=false) {
     _0 = copy _9
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
 }
 

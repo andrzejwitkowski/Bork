@@ -41,6 +41,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "ą"  // label "a": String decl
     _3 = 0  // label "n": i32 decl
     _4 = len(_2)
@@ -123,6 +124,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -149,6 +151,7 @@ fn first (parent=true, sink=false) {
     _0 = copy _1[0]
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -188,6 +191,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "GET"  // label "lit": String decl
     _3 = intrinsic Concat("G", "ET") in current
     _4 = copy _3  // label "built": String decl
@@ -245,6 +249,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -262,6 +267,7 @@ fn same (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -282,6 +288,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 0  // label "Counter.calls": i32 decl owner=current
     _3 = copy _2  // label "counter": Counter decl
@@ -299,11 +306,13 @@ fn main (parent=false, sink=false) {
     storage_dead _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _0 = copy _3.0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -337,6 +346,7 @@ fn Counter.next (parent=true, sink=true) {
     storage_dead _2
     region_exit r1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _8 = "b"
@@ -344,6 +354,7 @@ fn Counter.next (parent=true, sink=true) {
     _0 = copy _9
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -419,6 +430,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _21
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -483,6 +495,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 71
     _2[1] = 69
@@ -618,6 +631,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _50
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -657,6 +671,7 @@ fn Request.method_ok (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -692,6 +707,7 @@ fn prefix_len (parent=true, sink=false) {
     _0 = copy _8
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -753,11 +769,13 @@ fn main (parent=false, sink=false) {
     storage_dead _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb8:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -812,6 +830,7 @@ fn main (parent=false, sink=false) {
     storage_dead _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _6 {
@@ -831,6 +850,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _16
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -879,11 +899,13 @@ fn main (parent=false, sink=false) {
     storage_dead _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _0 = 1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -935,11 +957,13 @@ fn main (parent=false, sink=false) {
     storage_dead _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -986,6 +1010,7 @@ fn main (parent=false, sink=false) {
     _3 = copy _8
     storage_dead _4
     region_exit r1
+    collection_safepoint
     goto bb2
   bb2:
     _10 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
@@ -1007,6 +1032,7 @@ fn main (parent=false, sink=false) {
     storage_dead _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb7:
     match _3 {
@@ -1029,11 +1055,13 @@ fn main (parent=false, sink=false) {
     storage_dead _18
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb12:
     _0 = 3
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 

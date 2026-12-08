@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bork::frontend::{check, check_with};
 use bork::mir::build::{build_program, BuildError};
-use bork::mir::verify::verify;
+use bork::mir::safepoint::verify_executable as verify;
 use bork::mono::monomorphize;
 
 fn root() -> PathBuf {
@@ -1219,4 +1219,51 @@ fn two_distinct_objects_of_one_arena_do_not_share_a_buffer_across_field_indices(
     let src = "class S {\n    a: Buf<i32>\n    b: Buf<i32>\n}\nfun main(): i32 {\n    unsafe {\n        val x = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val y = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val b = y.b\n        x.a = move b\n        return 0\n    }\n}\n";
     let m = source_msgs(src, "main");
     assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+}
+
+/// RFC 0008 8.4 placement, from source: nested loops, `continue`, a loop with no allocation, `return` inside a loop,
+/// recursion and a closure call all verify as executable MIR (the verifier recomputes placement from the CFG).
+#[test]
+fn loops_continue_recursion_and_closure_calls_are_safepoint_clean() {
+    let src = r#"
+fun fact(n: i32): i32 {
+    if (n <= 1) { return 1 }
+    return n * fact(n - 1)
+}
+fun main(): i32 {
+    var total = 0
+    var i = 0
+    while (i < 5) {
+        i = i + 1
+        if (i == 2) { continue }
+        var j = 0
+        while (j < 3) {
+            j = j + 1
+            if (j == 2) { continue }
+            total = total + j
+        }
+        if (total > 100) { return total }
+    }
+    val add = { -> total + fact(3) }
+    return add()
+}
+"#;
+    let mut result = check(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let bodies = build_program(&mono, &result.tcx).unwrap();
+    assert!(!bodies.is_empty());
+    for body in &bodies {
+        let errors = verify(body, &result.tcx);
+        assert!(errors.is_empty(), "{}: {errors:?}", body.name);
+        // Removing any one poll from a body that has loops or calls is caught.
+        let polls: Vec<(usize, usize)> = body.blocks.iter().enumerate().flat_map(|(b, k)| k.stmts.iter().enumerate().filter(|(_, s)| s.kind == bork::mir::body::StmtKind::CollectionSafepoint).map(move |(s, _)| (b, s))).collect();
+        assert!(!polls.is_empty(), "`{}` has no safepoint at all", body.name);
+        for (b, s) in polls {
+            let mut cut = body.clone();
+            cut.blocks[b].stmts.remove(s);
+            assert!(!verify(&cut, &result.tcx).is_empty(), "`{}`: dropping the poll at bb{b}[{s}] went unnoticed", body.name);
+        }
+    }
 }

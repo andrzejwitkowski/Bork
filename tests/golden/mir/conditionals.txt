@@ -7,11 +7,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call pick(3) +current -> bb1
   bb1:
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -41,6 +43,7 @@ fn pick (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _5
@@ -55,6 +58,7 @@ fn pick (parent=true, sink=false) {
     storage_dead _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     storage_live _8
@@ -63,6 +67,7 @@ fn pick (parent=true, sink=false) {
     storage_dead _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb6:
     storage_dead _5
@@ -84,6 +89,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call add(40, 2) +current -> bb1
   bb1:
     _3 = copy _2  // label "x": i32 decl
@@ -95,6 +101,7 @@ fn main (parent=false, sink=false) {
     storage_dead _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb3:
     storage_live _6
@@ -102,6 +109,7 @@ fn main (parent=false, sink=false) {
     storage_dead _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     unreachable
@@ -121,6 +129,7 @@ fn add (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -143,6 +152,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "n": i32 decl
     switch false [ 1 -> bb1, else -> bb2]
   bb1:
@@ -180,11 +190,13 @@ fn main (parent=false, sink=false) {
     storage_dead _10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb12:
     _0 = 99
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -198,6 +210,7 @@ fn side (parent=true, sink=false) {
     _0 = 1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -227,6 +240,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb3:
     storage_live _6
@@ -235,6 +249,7 @@ fn main (parent=false, sink=false) {
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     storage_dead _4
@@ -267,6 +282,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnStr(copy _6)
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     abort NullUnwrap
@@ -300,6 +316,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnStr(copy _4)
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -342,6 +359,7 @@ fn main (parent=false, sink=false) {
     storage_dead _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     storage_live _9
@@ -349,6 +367,7 @@ fn main (parent=false, sink=false) {
     storage_dead _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb6:
     unreachable
@@ -369,6 +388,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -386,6 +406,7 @@ fn main (parent=false, sink=false) {
     _3 = copy _2  // label "s": String? decl
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -447,11 +468,13 @@ fn main (parent=false, sink=false) {
     storage_dead _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb8:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -464,11 +487,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call pick(1) +current -> bb1
   bb1:
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -506,6 +531,7 @@ fn pick (parent=true, sink=false) {
     _0 = copy _8
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 

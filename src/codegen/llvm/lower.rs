@@ -374,7 +374,7 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                 }
                 StmtKind::RegionEnter(r) | StmtKind::RegionExit(r) | StmtKind::RegionReset { region: r, .. } if !pushed.contains(r) => return None,
                 StmtKind::RegionEnter(_) | StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } => {}
-                StmtKind::StorageLive(_) | StmtKind::StorageDead(_) => {}
+                StmtKind::StorageLive(_) | StmtKind::StorageDead(_) | StmtKind::CollectionSafepoint => {}
                 StmtKind::ArenaCreateDynamic { parent, .. } if arena_ok(parent) => {}
                 StmtKind::RegisterStrongRoot { owner, .. } if arena_ok(owner) => {}
                 StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && (src.is_bare() || matches!(s.kind, StmtKind::Borrow { .. })) => {
@@ -1359,6 +1359,27 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                     let token = cx.builder.build_call(f, &[], "debug.scope")?.try_as_basic_value().basic().expect("scope token");
                     cx.builder.build_store(slot, token)?;
                 }
+            }
+            StmtKind::CollectionSafepoint => {
+                // RFC 0008 §8.4: `if pending { bork_gc_poll() }`. Atomic load: the flag is shared with the runtime.
+                let i8t = cx.context.i8_type();
+                let flag = cx.module.get_global("bork_gc_pending").unwrap_or_else(|| {
+                    let g = cx.module.add_global(i8t, None, "bork_gc_pending");
+                    g.set_externally_initialized(true);
+                    g
+                });
+                let load = cx.builder.build_load(i8t, flag.as_pointer_value(), "gc.pending")?;
+                let inst = load.as_instruction_value().expect("load is an instruction");
+                inst.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic).expect("atomic ordering on a load");
+                let pending = cx.builder.build_int_compare(inkwell::IntPredicate::NE, load.into_int_value(), i8t.const_zero(), "gc.is_pending")?;
+                let call = cx.context.append_basic_block(self.llvm_fn, "gc.poll");
+                let done = cx.context.append_basic_block(self.llvm_fn, "gc.done");
+                cx.builder.build_conditional_branch(pending, call, done)?;
+                cx.position_at_end(call);
+                let f = cx.runtime_fn("bork_gc_poll", || cx.context.void_type().fn_type(&[], false));
+                cx.builder.build_call(f, &[], "")?;
+                cx.builder.build_unconditional_branch(done)?;
+                cx.position_at_end(done);
             }
             StmtKind::StorageDead(l) => {
                 if let Some(slot) = self.scope_slots.get(l).copied() {
