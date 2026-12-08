@@ -142,6 +142,37 @@ fn container_elements_may_cross_a_later_call() {
     }
 }
 
+/// The SP verifier lets a `String` element read from a fixed array inherit the array's protection (`contained`). That is
+/// sound because `assign_index` only stores a descriptor and the ownership check refuses a value whose bytes live in a
+/// shorter-lived region (or in a dynamic arena reached through an observation): the bytes outlive the array. This pins
+/// that assumption from both sides (#390).
+#[test]
+fn a_string_element_is_only_stored_from_storage_that_outlives_the_array() {
+    let head = "class Node {\n    name: String\n}\nfun f(): i32 { return 1 }\nfun main(): i32 {\n";
+    let rejected = [
+        // The source lives in an inner region.
+        "    var a = [\"x\", \"y\"]\n    {\n        val b = [concat(\"s\", \"t\"), \"q\"]\n        a[1] = b[0]\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+        // The source is read through an observation of an object in another arena.
+        "    val r: ArenaRef<Node> = Node(\"live\")\n    var a = [\"x\", \"y\"]\n    if val n = r {\n        a[1] = n.name\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+    ];
+    for body in rejected {
+        let source = format!("{head}{body}}}\n");
+        let err = emit(&source).expect_err(&source);
+        assert!(err[0].message.contains("inner region"), "{source}\n{err:?}");
+    }
+    // Sources in the same region and in a longer-lived one are fine, also across a call.
+    let accepted = [
+        "    val s = concat(\"p\", \"q\")\n    var a = [\"x\", \"y\"]\n    a[1] = move s\n    val k = f()\n    println(a[1])\n    return k\n",
+        "    val outer = [concat(\"s\", \"t\"), \"q\"]\n    var a = [\"x\", \"y\"]\n    {\n        a[1] = outer[0]\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+    ];
+    for body in accepted {
+        let source = format!("{head}{body}}}\n");
+        if let Err(e) = emit(&source) {
+            panic!("{source}\n{e:?}");
+        }
+    }
+}
+
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
     bork::mir::emit::emit_mir(&check(source))
 }
