@@ -240,17 +240,30 @@ mod tests {
         /// A pointer-bearing value type (arena storage) and a two-element array.
         text: TyId,
         arr: TyId,
+        /// A class, an array of text, an array of that class, an array of arrays of text, and `ArenaRef<Point>`.
+        point: TyId,
+        sarr: TyId,
+        parr: TyId,
+        narr: TyId,
+        aref: TyId,
     }
 
     fn env() -> Env {
-        let mut tcx = TyCtx::new(&Default::default());
+        let program = crate::parse_unnumbered("class Point {\n x: i32\n}\nfun main() {}\n").unwrap();
+        let defs = crate::defs::DefTable::build(&program);
+        let mut tcx = TyCtx::new(&defs);
         let int = tcx.prim_id(Prim::I32);
         let unit = tcx.prim_id(Prim::Unit);
         let boolean = tcx.prim_id(Prim::Bool);
         let weak = tcx.adap_ref(int);
         let text = tcx.string(false);
         let arr = tcx.array(int, 2);
-        Env { tcx, int, unit, boolean, weak, text, arr }
+        let point = tcx.class(defs.lookup_class("Point").unwrap(), Vec::new());
+        let sarr = tcx.array(text, 2);
+        let parr = tcx.array(point, 2);
+        let narr = tcx.array(sarr, 1);
+        let aref = tcx.arena_ref(point);
+        Env { tcx, int, unit, boolean, weak, text, arr, point, sarr, parr, narr, aref }
     }
 
     fn p(n: u32) -> Place {
@@ -285,6 +298,13 @@ mod tests {
                 local(e.unit, LocalKind::Hidden(HiddenKind::DynamicArena)),
                 local(e.text, LocalKind::Val),
                 local(e.text, LocalKind::Val),
+                local(e.sarr, LocalKind::Val),
+                local(e.parr, LocalKind::Val),
+                local(e.point, LocalKind::Val),
+                local(e.point, LocalKind::Val),
+                local(e.narr, LocalKind::Val),
+                local(e.aref, LocalKind::Var),
+                local(e.aref, LocalKind::Var),
             ],
             blocks: blocks
                 .into_iter()
@@ -985,19 +1005,25 @@ mod tests {
         let e = env();
         // `_8 = copy _8` just before the poll: the unrooted arena behind `_8` is still the arena behind `_8`.
         let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2)), assign(8, 8), SP, assign(0, 8)], TermKind::Return)]);
-        has(&state(&e, &b), "strong root");
+        let msgs = state(&e, &b);
+        has(&msgs, "strong root");
+        // The provenance the local had is kept, so the finding names the arena and nothing says the provenance is unknown.
+        assert!(msgs.iter().all(|m| !m.contains("no proven protection path")), "{msgs:?}");
         // A self-copy of an unassigned pointer is still unproven, never static storage.
         has(&state(&e, &mk(&e, vec![(vec![assign(8, 8), SP, assign(0, 8)], TermKind::Return)])), "no proven protection path");
     }
 
+    fn at(local: u32, k: i64) -> Place {
+        Place { local: Local(local), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(k))))] }
+    }
+
     #[test]
-    fn elements_of_a_fixed_array_live_in_the_arrays_arena_and_other_elements_are_unproven() {
+    fn a_text_element_of_a_fixed_array_lives_in_the_arrays_arena() {
         let e = env();
-        let elem = Place { local: Local(6), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(0))))] };
         let load = |arena: ArenaTarget, pre: Vec<StmtKind>| {
             let mut s = vec![StmtKind::RegionEnter(R0)];
             s.extend(pre);
-            s.extend([alloc(6, arena), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(elem.clone()))), SP, assign(0, 8)]);
+            s.extend([alloc(10, arena), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(at(10, 0)))), SP, assign(0, 8)]);
             state(&e, &mk(&e, vec![(s, TermKind::Return)]))
         };
         // A lexical array: its strings live in a lexical arena, never collected.
@@ -1006,6 +1032,213 @@ mod tests {
         assert_eq!(load(ArenaTarget::Fresh(2), vec![create(2), root(ArenaTarget::Current, 2)]), Vec::<String>::new());
         // An unrooted dynamic array: the element has the array's missing protection.
         has(&load(ArenaTarget::Fresh(2), vec![create(2)]), "strong root");
+    }
+
+    #[test]
+    fn a_class_handle_in_a_lexical_array_keeps_the_arena_it_was_stored_with() {
+        let e = env();
+        // `_12` is an object in the unrooted dynamic arena `_2`; the lexical array `_11` holds the handle, and the element is
+        // loaded back into `_13`. The array's lifetime says nothing about the object's arena (`materialize` passes class
+        // handles through), so `_13` must not be accepted on its account.
+        let s = vec![StmtKind::RegionEnter(R0), create(2), alloc(11, ArenaTarget::Current), alloc(12, ArenaTarget::Fresh(2)), StmtKind::Assign(at(11, 0), Rvalue::Use(Operand::Copy(p(12)))), StmtKind::Assign(p(13), Rvalue::Use(Operand::Copy(at(11, 0)))), SP, assign(0, 13)];
+        has(&state(&e, &mk(&e, vec![(s, TermKind::Return)])), "SP: _13 has no proven protection path");
+        // The handle itself is judged by its own provenance: the object in the unrooted arena is reported where it is read.
+        let direct = vec![StmtKind::RegionEnter(R0), create(2), alloc(12, ArenaTarget::Fresh(2)), SP, assign(0, 12)];
+        has(&state(&e, &mk(&e, vec![(direct, TermKind::Return)])), "strong root");
+    }
+
+    #[test]
+    fn nested_arrays_cannot_launder_the_provenance_of_what_they_hold() {
+        let e = env();
+        let nested = Place { local: Local(14), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(0)))), Proj::Index(Box::new(Operand::Const(Const::Int(0))))] };
+        let s = vec![StmtKind::RegionEnter(R0), alloc(14, ArenaTarget::Current), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(nested))), SP, assign(0, 8)];
+        has(&state(&e, &mk(&e, vec![(s, TermKind::Return)])), "SP: _8 has no proven protection path");
+    }
+
+    // --- reference targets and arena operands read from objects (#390) ---
+
+    fn field0(local: u32) -> Place {
+        Place { local: Local(local), proj: vec![Proj::Field(0)] }
+    }
+
+    /// Observe the `ArenaRef` `_15`, copy the payload handle into `_8`, release the observation, poll and read the copy.
+    fn observe_ref(e: &Env, setup: Vec<StmtKind>) -> Body {
+        let mut s = vec![StmtKind::RegionEnter(R0)];
+        s.extend(setup);
+        s.push(StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) });
+        mk(e, vec![(s, branch_absent()), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)])
+    }
+
+    fn create_aref(dst: u32, target: ArenaTarget) -> StmtKind {
+        StmtKind::Ref(RefOp::Create { dst: p(dst), source: ArenaTarget::Current, target, object: Operand::Const(Const::None), adaptive: false })
+    }
+
+    fn register_clone(local: u32) -> StmtKind {
+        // A clone is a counted lease that must be registered for release before the next poll (T1).
+        StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(local), glue: DropGlue::RefSlot }
+    }
+
+    #[test]
+    fn an_arena_ref_cloned_out_of_a_dynamic_object_into_a_lexical_temporary_keeps_its_target() {
+        let e = env();
+        let clone = || StmtKind::Ref(RefOp::Clone { dst: p(15), src: Operand::Copy(field0(12)) });
+        // The object lives in the rooted arena `_2`; the clone is a lexical temporary but points where the field pointed.
+        let ok = observe_ref(&e, vec![create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2)), clone(), register_clone(15)]);
+        assert_eq!(state(&e, &ok), Vec::<String>::new());
+        // The arena is created again and only the new instance is rooted: the clone's declaration region proves nothing.
+        let bad = observe_ref(&e, vec![create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2)), clone(), register_clone(15), create(2), root(ArenaTarget::Current, 2)]);
+        has(&state(&e, &bad), "earlier instance");
+        // And an unrooted holder gives the clone no protection either.
+        let unrooted = observe_ref(&e, vec![create(2), alloc(12, ArenaTarget::Fresh(2)), clone(), register_clone(15)]);
+        has(&state(&e, &unrooted), "strong root");
+    }
+
+    #[test]
+    fn an_arena_ref_initialised_by_create_on_one_branch_and_clone_on_the_other_stays_valid_at_the_join() {
+        let e = env();
+        let b = |rooted: bool| {
+            mk(
+                &e,
+                vec![
+                    (vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).chain([create_aref(16, ArenaTarget::Fresh(2))]).collect(), branch(1, 2)),
+                    (vec![create_aref(15, ArenaTarget::Fresh(2))], go(3)),
+                    (vec![StmtKind::Ref(RefOp::Clone { dst: p(15), src: Operand::Copy(p(16)) }), register_clone(15)], go(3)),
+                    (vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }], branch_absent_to(5, 4)),
+                    (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return),
+                    (vec![SP], TermKind::Return),
+                ],
+            )
+        };
+        assert_eq!(state(&e, &b(true)), Vec::<String>::new());
+        has(&state(&e, &b(false)), "strong root");
+    }
+
+    #[test]
+    fn a_reference_created_through_the_arena_of_an_earlier_object_targets_the_earlier_instance() {
+        let e = env();
+        // Object `_12` is allocated in instance A of `_2`; `_2` is then created again and only B is rooted.
+        let stale = |recreate: bool| {
+            let mut setup = vec![create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2))];
+            if recreate {
+                setup.extend([create(2), root(ArenaTarget::Current, 2)]);
+            }
+            setup.push(create_aref(15, ArenaTarget::ObjectArena(Local(12))));
+            observe_ref(&e, setup)
+        };
+        // Valid: an independently protected current object.
+        assert_eq!(state(&e, &stale(false)), Vec::<String>::new());
+        has(&state(&e, &stale(true)), "earlier instance");
+        // An object whose arena cannot be named (never assigned): the reference has no provable target.
+        let unknown = observe_ref(&e, vec![create_aref(15, ArenaTarget::ObjectArena(Local(12)))]);
+        has(&state(&e, &unknown), "SP:");
+    }
+
+    #[test]
+    fn an_object_whose_provenance_names_other_arenas_than_its_recorded_one_has_no_provable_arena() {
+        let e = env();
+        // The call's result is recorded as living in the arena it was given (`_2`, rooted), but it is a returned borrow of an
+        // argument that lives in the unrooted `_7`: `_2`'s root says nothing about where the result's arena is.
+        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None };
+        let mut s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), create(7), alloc(8, ArenaTarget::Fresh(7))];
+        s.push(StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))));
+        let after = vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+        let b = mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]);
+        has(&state(&e, &b), "SP:");
+    }
+
+    #[test]
+    fn a_root_registered_through_an_earlier_instance_owner_is_only_as_good_as_that_instances_own_root() {
+        let e = env();
+        let run = |old_rooted: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2)];
+            s.extend(old_rooted.then(|| root(ArenaTarget::Current, 2)));
+            s.extend([alloc(12, ArenaTarget::Fresh(2)), create(2), create(7), root(ArenaTarget::ObjectArena(Local(12)), 7), alloc(8, ArenaTarget::Fresh(7)), SP, assign(0, 8)]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        // The earlier instance was never rooted: the new arena rooted by an object of it has no proven chain.
+        has(&run(false), "strong root");
+        // It was rooted by the (still open) region: that root persists, so the chain ends there. The proof comes from the
+        // earlier instance's own root, never from the new instance's (which has none).
+        assert_eq!(run(true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_owner_with_one_unprotected_way_is_not_a_proven_link_in_a_root_chain() {
+        let e = env();
+        // `_12` lives in the rooted `_2` on one arm and in `_7` on the other. The new arena `_9` is rooted through it, so the
+        // chain is only as good as its worst way.
+        let run = |second_rooted: bool| {
+            mk(
+                &e,
+                vec![
+                    (vec![StmtKind::RegionEnter(R0), create(2), create(7), root(ArenaTarget::Current, 2)].into_iter().chain(second_rooted.then(|| root(ArenaTarget::Current, 7))).chain([create(9)]).collect(), branch(1, 2)),
+                    (vec![alloc(12, ArenaTarget::Fresh(2))], go(3)),
+                    (vec![alloc(12, ArenaTarget::Fresh(7))], go(3)),
+                    (vec![root(ArenaTarget::ObjectArena(Local(12)), 9), alloc(8, ArenaTarget::Fresh(9)), SP, assign(0, 8)], TermKind::Return),
+                ],
+            )
+        };
+        has(&state(&e, &run(false)), "strong root");
+        assert_eq!(state(&e, &run(true)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_observation_registered_in_the_arena_of_an_earlier_object_is_not_protected_by_the_new_roots() {
+        let e = env();
+        let run = |recreate: bool| {
+            let mut pre = vec![create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2))];
+            if recreate {
+                pre.extend([create(2), root(ArenaTarget::Current, 2)]);
+            }
+            let reg = StmtKind::ObservationRegister { arena: ArenaTarget::ObjectArena(Local(12)), obs: Local(3) };
+            registered_in_dyn(&e, pre, vec![reg])
+        };
+        assert_eq!(state(&e, &run(false)), Vec::<String>::new());
+        has(&state(&e, &run(true)), "payload handle _8");
+    }
+
+    #[test]
+    fn handing_the_arena_of_an_earlier_object_to_a_call_is_rejected() {
+        let e = env();
+        let run = |recreate: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2))];
+            if recreate {
+                s.extend([create(2), root(ArenaTarget::Current, 2)]);
+            }
+            mk(&e, vec![(s, call_with(vec![], vec![ArenaTarget::ObjectArena(Local(12))], 1)), (vec![SP], TermKind::Return)])
+        };
+        assert_eq!(state(&e, &run(false)), Vec::<String>::new());
+        has(&state(&e, &run(true)), "earlier instance");
+    }
+
+    #[test]
+    fn object_arena_identity_survives_joins_and_loops() {
+        let e = env();
+        let observe_created = || vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+        // One arm creates `_2` again, the other does not: after the join the object may belong to the earlier instance.
+        let join = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2))], branch(1, 2)),
+                (vec![create(2), root(ArenaTarget::Current, 2)], go(3)),
+                (vec![], go(3)),
+                (observe_created(), branch_absent_to(5, 4)),
+                (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &join), "earlier instance");
+        // A loop that re-creates the arena every iteration while the object from the previous iteration is still used.
+        let looped = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2))], go(1)),
+                (vec![create(2), root(ArenaTarget::Current, 2)].into_iter().chain(observe_created()).collect(), branch_absent_to(3, 2)),
+                (vec![assign(8, 4), release(), SP, assign(0, 8), alloc(12, ArenaTarget::Fresh(2))], go(1)),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &looped), "earlier instance");
     }
 
     // --- adversarial counterexamples (#390 final audit): each must be rejected ---
@@ -1022,17 +1255,31 @@ mod tests {
     #[test]
     fn adversarial_a_loop_carried_observation_cannot_protect_the_previous_iterations_payload() {
         let e = env();
-        // bb1 observes into the same slot every iteration and keeps `_8` (the previous payload) across the latch poll.
-        let b = mk(
+        // `_8` starts as a valid, lexical value, so the first iteration is accepted. Every iteration observes into the same
+        // slot `_3`, polls while the previous iteration's payload `_8` is live, and then replaces `_8` with the new payload.
+        let looped = mk(
             &e,
             vec![
-                (init(), go(1)),
+                (init().into_iter().chain([alloc(8, ArenaTarget::Current)]).collect(), go(1)),
                 (vec![observe()], TermKind::Switch { value: Operand::Copy(p(5)), cases: vec![(1, BlockId(3))], otherwise: BlockId(2) }),
                 (vec![SP, assign(0, 8), assign(8, 4)], go(1)),
                 (vec![SP], TermKind::Return),
             ],
         );
-        has(&state(&e, &b), "SP: _8");
+        // The pin that protected `_8` belongs to the observation of the previous iteration; the new `Observe` revoked it.
+        has(&state(&e, &looped), "SP: _8 has no proven protection path");
+        // Control: the same body with the observation done once, before the loop. Nothing revokes the pin, `_8` keeps the
+        // payload it was given from that single observation and is accepted, so the rejection above comes from the reuse.
+        let once = mk(
+            &e,
+            vec![
+                (init().into_iter().chain([alloc(8, ArenaTarget::Current), observe()]).collect(), TermKind::Switch { value: Operand::Copy(p(5)), cases: vec![(1, BlockId(3))], otherwise: BlockId(1) }),
+                (vec![assign(8, 4)], go(2)),
+                (vec![SP, assign(0, 8)], go(2)),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        assert_eq!(state(&e, &once), Vec::<String>::new());
     }
 
     #[test]
