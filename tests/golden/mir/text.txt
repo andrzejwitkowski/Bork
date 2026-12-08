@@ -345,6 +345,7 @@ fn Counter.next (parent=true, sink=true) {
     storage_dead _5
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

@@ -1521,6 +1521,7 @@ fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1532,6 +1533,7 @@ fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1573,6 +1575,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2003,6 +2006,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2014,6 +2018,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2055,6 +2060,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2470,6 +2476,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2481,6 +2488,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2522,6 +2530,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2758,6 +2767,7 @@ fn Iterator@0.next (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

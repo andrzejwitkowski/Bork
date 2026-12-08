@@ -117,6 +117,7 @@ fn main (parent=false, sink=false) {
     storage_dead _6
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

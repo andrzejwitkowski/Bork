@@ -421,6 +421,7 @@ fn main (parent=false, sink=false) {
     storage_dead _16
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -698,6 +699,7 @@ fn main (parent=false, sink=false) {
     storage_dead _63
     storage_dead _1
     region_exit r9
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -812,6 +814,7 @@ fn main (parent=false, sink=false) {
     storage_dead _18
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -840,6 +843,7 @@ fn main (parent=false, sink=false) {
     storage_dead _24
     storage_dead _1
     region_exit r4
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1111,7 +1115,9 @@ fn main (parent=false, sink=false) {
     storage_dead _16
     storage_dead _1
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1171,6 +1177,7 @@ fn take (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1433,6 +1440,7 @@ fn main (parent=false, sink=false) {
     storage_dead _30
     storage_dead _1
     region_exit r5
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1551,6 +1559,7 @@ fn main (parent=false, sink=false) {
     storage_dead _24
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2508,6 +2517,7 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2762,7 +2772,9 @@ fn find (parent=true, sink=true) {
     storage_dead _9
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3024,7 +3036,9 @@ fn find (parent=true, sink=true) {
     storage_dead _5
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3327,9 +3341,13 @@ fn find (parent=true, sink=true) {
     storage_dead _8
     storage_dead _1
     region_exit r4
+    collection_safepoint
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3876,6 +3894,7 @@ fn Holder.mixed (parent=true, sink=true) {
     storage_dead _9
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4288,6 +4307,7 @@ fn Counter.pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4804,6 +4824,7 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5513,6 +5534,7 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5527,6 +5549,7 @@ fn make (parent=true, sink=true) {
     storage_dead _14
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5760,6 +5783,7 @@ fn run (parent=true, sink=false) {
     storage_dead _8
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5910,6 +5934,7 @@ fn run (parent=true, sink=false) {
     storage_dead _8
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -6027,7 +6052,9 @@ fn read_parent (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

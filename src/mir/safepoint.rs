@@ -64,6 +64,13 @@ fn successors(body: &Body, b: usize) -> impl Iterator<Item = usize> + '_ {
     body.blocks[b].term.iter().flat_map(|t| t.kind.successors()).map(|s| s.0 as usize)
 }
 
+/// `Return` hands the `ret` local to the caller after the final poll, but `walk` reports no read of it.
+fn reads_ret(body: &Body, t: &TermKind, live: &mut BTreeSet<Local>) {
+    if matches!(t, TermKind::Return) {
+        live.insert(body.ret);
+    }
+}
+
 /// Backward liveness over the CFG, recorded at the points that can collect.
 pub(super) fn live_points(body: &Body) -> LivePoints {
     let n = body.blocks.len();
@@ -77,6 +84,7 @@ pub(super) fn live_points(body: &Body) -> LivePoints {
             let mut live = out_of(bi, &live_in);
             if let Some(t) = &block.term {
                 step(&mut live, |f| t.kind.walk(f));
+                reads_ret(body, &t.kind, &mut live);
             }
             for s in block.stmts.iter().rev() {
                 step(&mut live, |f| s.kind.walk(f));
@@ -99,6 +107,7 @@ pub(super) fn live_points(body: &Body) -> LivePoints {
                 points.calls.insert(bi, at);
             }
             step(&mut live, |f| t.kind.walk(f));
+            reads_ret(body, &t.kind, &mut live);
         }
         for (si, s) in block.stmts.iter().enumerate().rev() {
             if s.kind == StmtKind::CollectionSafepoint {
@@ -169,7 +178,8 @@ fn placement(body: &Body) -> Vec<VerifyError> {
                 continue;
             }
             let rest = &block.stmts[si + 1..];
-            let polled = rest.iter().find(|x| !matches!(x.kind, StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } | StmtKind::StorageDead(_))).is_some_and(is_sp);
+            // Each exit or reset is polled on its own: a second exit in between would delay the first one's collection.
+            let polled = rest.iter().find(|x| !matches!(x.kind, StmtKind::StorageDead(_))).is_some_and(is_sp);
             if !polled {
                 err(bi, Some(si), "SP: a region exit or reset is not followed by a CollectionSafepoint".into());
             }
@@ -227,6 +237,7 @@ mod tests {
     use crate::ty::TyId;
 
     const R0: RegionId = RegionId(0);
+    const R1: RegionId = RegionId(1);
 
     struct Env {
         tcx: TyCtx,
@@ -258,7 +269,7 @@ mod tests {
     }
 
     /// `_0` int return, `_1` adaptive `Ref<i32>` var, `_2` dynamic arena, `_3` unit obs, `_4` int object handle, `_5` bool
-    /// flag, `_6` int object. One region `r0`.
+    /// flag, `_6` int object, `_7` a second dynamic arena. One region `r0`.
     fn mk(e: &Env, blocks: Vec<(Vec<StmtKind>, TermKind)>) -> Body {
         Body {
             name: "f".into(),
@@ -270,6 +281,7 @@ mod tests {
                 local(e.int, LocalKind::Val),
                 local(e.boolean, LocalKind::Temp),
                 local(e.int, LocalKind::Val),
+                local(e.unit, LocalKind::Hidden(HiddenKind::DynamicArena)),
             ],
             blocks: blocks
                 .into_iter()
@@ -342,6 +354,10 @@ mod tests {
         // A region exit followed by anything but a poll: the trailing poll before `return` does not count for it.
         let late = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), StmtKind::RegionExit(R0), StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(1)))), SP], TermKind::Return)]);
         has(&placed(&late), "region exit or reset is not followed");
+        // Two exits in a row (a `return` out of two regions): the first one needs its own poll.
+        let two = |mid: bool| mk(&e, vec![(vec![StmtKind::RegionEnter(R0), StmtKind::RegionEnter(R1), StmtKind::RegionExit(R1)].into_iter().chain(mid.then_some(SP)).chain([StmtKind::RegionExit(R0), SP]).collect(), TermKind::Return)]);
+        assert_eq!(placed(&two(true)), Vec::<String>::new());
+        has(&placed(&two(false)), "region exit or reset is not followed");
     }
 
     #[test]
@@ -387,6 +403,12 @@ mod tests {
         TermKind::Switch { value: Operand::Copy(p(5)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }
     }
 
+    fn run_alias(e: &Env) -> Body {
+        let copy = StmtKind::Assign(p(6), Rvalue::Use(Operand::Copy(p(4))));
+        let read = StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))));
+        observed(e, vec![copy, StmtKind::ObservationRelease(Local(3))], (vec![SP, read], TermKind::Return), vec![])
+    }
+
     #[test]
     fn a_payload_handle_used_after_a_safepoint_needs_its_observation_pinned_or_registered() {
         let e = env();
@@ -397,6 +419,9 @@ mod tests {
         assert_eq!(state(&e, &run(vec![StmtKind::ObservationRegister { arena: ArenaTarget::Current, obs: Local(3) }])), Vec::<String>::new());
         // Released before the safepoint and still used after it: nothing keeps the payload alive.
         has(&state(&e, &run(vec![StmtKind::ObservationRelease(Local(3))])), "payload handle _4");
+        // A copy of the handle taken before the release depends on the same pin.
+        let alias = run_alias(&e);
+        has(&state(&e, &alias), "payload handle _6");
         // Released and not used after the safepoint: nothing to protect.
         let done = observed(&e, vec![StmtKind::ObservationRelease(Local(3))], (vec![SP], TermKind::Return), vec![]);
         assert_eq!(state(&e, &done), Vec::<String>::new());
@@ -431,6 +456,27 @@ mod tests {
         };
         assert_eq!(state(&e, &run(true)), Vec::<String>::new());
         has(&state(&e, &run(false)), "no strong root");
+    }
+
+    #[test]
+    fn a_returned_pointer_and_a_merged_dynamic_owner_still_need_a_strong_root() {
+        let e = env();
+        let create = |a: u32| StmtKind::ArenaCreateDynamic { dst: Local(a), parent: ArenaTarget::Current, scoped: false };
+        let alloc = |a: u32| StmtKind::Alloc { dst: p(6), kind: AllocKind::Array, arena: ArenaTarget::Fresh(a) };
+        // The returned local is read after the final poll, so it is live at it.
+        let ret = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(2), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6)))), SP], TermKind::Return)]);
+        has(&state(&e, &ret), "no strong root");
+        // Two branches point `_6` into different dynamic arenas: the merge keeps both as possible owners.
+        let merged = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0)], branch(1, 2)),
+                (vec![create(2), alloc(2), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], go(3)),
+                (vec![create(7), alloc(7), StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], go(3)),
+                (vec![SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(6))))], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &merged), "no strong root");
     }
 
     #[test]

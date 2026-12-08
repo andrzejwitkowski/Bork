@@ -363,7 +363,9 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -383,8 +385,11 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -460,6 +465,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1111,7 +1117,9 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1130,8 +1138,11 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1324,7 +1335,9 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1343,8 +1356,11 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1391,6 +1407,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1454,6 +1471,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1465,6 +1483,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1929,6 +1948,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2187,6 +2207,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2198,6 +2219,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2680,7 +2702,9 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2700,8 +2724,11 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2747,6 +2774,7 @@ fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3231,6 +3259,7 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3242,6 +3271,7 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3284,6 +3314,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

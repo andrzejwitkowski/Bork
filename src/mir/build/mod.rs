@@ -602,10 +602,11 @@ impl<'a> FnBuilder<'a> {
         if ids.is_empty() {
             return;
         }
+        // RFC 0008 8.4: a poll right after each exit, so the first region's arena is gone before the next one closes.
         for id in ids {
             self.stmt(StmtKind::RegionExit(id), span, None);
+            self.safepoint(span);
         }
-        self.safepoint(span);
     }
 
     fn new_scope_local(&mut self) -> Local {

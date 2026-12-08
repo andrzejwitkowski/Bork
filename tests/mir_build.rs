@@ -96,6 +96,13 @@ fn call_result_sink_follows_the_assignment_target() {
     assert!(call.contains(&format!("+current +home(_{a})")), "{text}");
 }
 
+/// A fully initialised constructor temporary is not "under construction" at a later argument's call (#390).
+#[test]
+fn a_finished_constructor_temporary_may_cross_a_later_argument_call() {
+    let source = "class Inner { n: i32 }\nclass Outer {\n    inner: Inner\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer(Inner(7), answer())\n    return x.n\n}\n";
+    emit(source).expect("builds and verifies");
+}
+
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
     bork::mir::emit::emit_mir(&check(source))
 }

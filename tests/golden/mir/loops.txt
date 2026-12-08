@@ -278,6 +278,7 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -349,6 +350,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -864,7 +866,9 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -898,7 +902,9 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r6
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -930,9 +936,13 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r5
+    collection_safepoint
     region_exit r4
+    collection_safepoint
     region_exit r3
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1004,6 +1014,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1053,6 +1064,7 @@ fn isNone (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1439,8 +1451,11 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1457,7 +1472,9 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r5
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1531,6 +1548,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1696,6 +1714,7 @@ fn find (parent=true, sink=true) {
     storage_dead _3
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1833,6 +1852,7 @@ fn find (parent=true, sink=true) {
     storage_dead _3
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2330,6 +2350,7 @@ fn count (parent=true, sink=false) {
     storage_dead _5
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2403,6 +2424,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2452,6 +2474,7 @@ fn isNone (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2818,6 +2841,7 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2888,6 +2912,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3301,7 +3326,9 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r5
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3329,8 +3356,11 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3402,6 +3432,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3827,6 +3858,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4125,6 +4157,7 @@ fn loopFnE (parent=true, sink=true) {
     storage_dead _3
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4299,6 +4332,7 @@ fn find (parent=true, sink=true) {
     storage_dead _3
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4600,6 +4634,7 @@ fn loopOut (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5058,7 +5093,9 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r5
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5090,9 +5127,13 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5164,6 +5205,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5680,6 +5722,7 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5703,7 +5746,9 @@ fn find (parent=true, sink=true) {
     storage_dead _14
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r3
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5781,6 +5826,7 @@ fn pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5830,6 +5876,7 @@ fn isNone (parent=true, sink=false) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -6068,7 +6115,9 @@ fn loopW (parent=true, sink=true) {
     storage_dead _3
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -6156,7 +6205,9 @@ fn loopH (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

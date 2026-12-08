@@ -314,6 +314,7 @@ fn Node.next_value (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

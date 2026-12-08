@@ -7092,6 +7092,7 @@ fn SegVec.pop<()->i32> (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -7119,6 +7120,7 @@ fn SegVec.pop<()->i32> (parent=true, sink=true) {
     storage_dead _8
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -9891,6 +9893,7 @@ fn main (parent=false, sink=false) {
     storage_dead _89
     storage_dead _1
     region_exit r11
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -9993,6 +9996,7 @@ fn promoted (parent=true, sink=true) {
     storage_dead _4
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -12180,6 +12184,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -12207,6 +12212,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     storage_dead _8
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -14008,6 +14014,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -14035,6 +14042,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     storage_dead _8
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -14309,6 +14317,7 @@ fn make (parent=true, sink=true) {
     storage_dead _4
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -20076,6 +20085,7 @@ fn first (parent=true, sink=true) {
     storage_dead _5
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

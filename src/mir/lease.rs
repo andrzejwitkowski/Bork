@@ -159,10 +159,14 @@ struct S {
     /// SP (#390): objects allocated here whose construction may still be unfinished (a may-fact, union at joins). Not
     /// `fresh`: that is a must-fact (intersection), so it says nothing about a *possibly* unfinished object.
     building: BTreeSet<Local>,
+    /// SP (#390): class fields written since the `Alloc` on every path (must-fact): all of them written ends construction.
+    filled: BTreeSet<(Local, u32)>,
     /// SP (#390): the observations whose pin keeps the payload behind a direct handle (`Observe`'s `object`) alive.
     obj_obs: BTreeMap<Local, BTreeSet<Local>>,
     /// SP (#390): dynamic arenas with a counted strong root from an owner that is still open (must-fact).
     rooted: BTreeMap<Local, Own>,
+    /// SP (#390): the dynamic arenas a local may point into (may-fact, union at joins: `f` is dropped when owners differ).
+    dyns: BTreeMap<Local, BTreeSet<Local>>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
     /// For each arena, the ones that certainly existed before it did.
@@ -196,6 +200,15 @@ fn union_sets(a: &BTreeMap<Local, BTreeSet<Local>>, b: &BTreeMap<Local, BTreeSet
     let mut out = a.clone();
     for (l, t) in b {
         out.entry(*l).or_default().extend(t.iter().copied());
+    }
+    out
+}
+
+/// A root held on one path stays when the other path never created that arena: nothing there can point into it.
+fn join_rooted(a: &S, b: &S) -> BTreeMap<Local, Own> {
+    let mut out = agree(&a.rooted, &b.rooted);
+    for (side, other) in [(a, b), (b, a)] {
+        out.extend(side.rooted.iter().filter(|(n, _)| !other.maybe.contains(&Own::Dyn(**n))).map(|(n, o)| (*n, *o)));
     }
     out
 }
@@ -272,8 +285,10 @@ fn join(a: &S, b: &S) -> S {
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
         building: a.building.union(&b.building).copied().collect(),
+        filled: a.filled.intersection(&b.filled).copied().collect(),
         obj_obs: union_sets(&a.obj_obs, &b.obj_obs),
-        rooted: agree(&a.rooted, &b.rooted),
+        rooted: join_rooted(a, b),
+        dyns: union_sets(&a.dyns, &b.dyns),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
@@ -791,6 +806,9 @@ impl Ctx<'_> {
             } else if let (1, Some(only), true) = (c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
+                if let Own::Dyn(n) = only {
+                    st.dyns.insert(*d, BTreeSet::from([n]));
+                }
             }
         }
         for d in tdef {
@@ -807,7 +825,7 @@ impl Ctx<'_> {
             rep(si, format!("SP: T1 window open at the {what}: the clone in _{} is not registered for release", l.0));
         }
         // Only an object still used afterwards matters: one that is never named again cannot be seen half-built.
-        for l in st.building.iter().filter(|l| live.contains(l)) {
+        for l in st.building.iter().filter(|l| live.contains(l) && !self.complete(st, **l)) {
             rep(si, format!("SP: object _{} may be under construction at the {what}", l.0));
         }
         for l in live {
@@ -823,12 +841,19 @@ impl Ctx<'_> {
                         rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
                     }
                 }
-            } else if let Some(Own::Dyn(n)) = st.f.get(l) {
-                if !st.rooted.contains_key(n) {
+            } else {
+                for n in st.dyns.get(l).into_iter().flatten().filter(|n| !st.rooted.contains_key(n)) {
                     rep(si, format!("SP: _{} points into dynamic arena _{} that has no strong root at the {what}", l.0, n.0));
                 }
             }
         }
+    }
+
+    /// Every field of the class instance `l` names has been written on every path: nothing is left half-built.
+    fn complete(&self, st: &S, l: Local) -> bool {
+        let Some(d) = self.body.local(l) else { return false };
+        let Some(name) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(d.ty)) else { return false };
+        self.body.classes.get(&name).is_some_and(|f| (0..f.len() as u32).all(|i| st.filled.contains(&(l, i))))
     }
 
     fn collect(&self, u: Use<'_>, defs: &mut Vec<Local>, tdef: &mut Vec<Local>, tcons: &mut Vec<Local>) {
@@ -881,8 +906,10 @@ impl Ctx<'_> {
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
         st.building.remove(&l);
+        st.filled.retain(|(b, _)| *b != l);
         st.obj_obs.remove(&l);
         st.rooted.remove(&l);
+        st.dyns.remove(&l);
         st.f.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
@@ -1204,9 +1231,26 @@ impl Ctx<'_> {
         for l in sealed {
             st.building.remove(&l);
         }
+        let mut fields: Vec<(Local, u32)> = Vec::new();
+        s.kind.walk(&mut |u| {
+            if let Use::Def(p) = u {
+                if let (Some(_), Some(Proj::Field(i))) = (Self::field_base(p), p.proj.last()) {
+                    fields.push((p.local, *i));
+                }
+            }
+        });
+        // A bare copy, move or borrow of an observed payload handle keeps depending on that observation's pin.
+        let alias_obs = match &s.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } if dst.is_bare() && src.is_bare() => {
+                st.obj_obs.get(&src.local).map(|o| (dst.local, o.clone()))
+            }
+            _ => None,
+        };
         for d in &defs {
             self.kill(st, *d);
         }
+        st.obj_obs.extend(alias_obs);
+        st.filled.extend(fields);
         if let StmtKind::Alloc { dst, .. } = &s.kind {
             if dst.is_bare() {
                 st.building.insert(dst.local);
@@ -1219,6 +1263,9 @@ impl Ctx<'_> {
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
+                if let Own::Dyn(n) = o {
+                    st.dyns.insert(g.local, BTreeSet::from([n]));
+                }
             }
             if let Some(t) = g.tg {
                 st.refs.insert(g.local, t);
