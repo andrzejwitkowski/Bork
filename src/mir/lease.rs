@@ -1032,6 +1032,32 @@ impl Ctx<'_> {
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
         self.derive(st, &defs, &inputs, true, aliases_args, &prev, true);
         self.derive_ref_old(st, &defs, &inputs, &prev);
+        // A reference returned by a call points into the arena the call was given to build its result in (the planner's
+        // guarantee for an owned result), or, when it may alias an argument, where that argument lives: unproven here.
+        for d in &defs {
+            if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
+                continue;
+            }
+            let mut pairs: Option<BTreeMap<Local, Root>> = if aliases_args { None } else { Some(BTreeMap::new()) };
+            for i in &inputs {
+                let Input::Arena(id) = i else { continue };
+                pairs = match (pairs, id) {
+                    (Some(mut m), Ident::Cur(Own::Dyn(n))) => {
+                        let r = merge_root(m.get(n), &Self::root_state(st, *n));
+                        m.insert(*n, r);
+                        Some(m)
+                    }
+                    (Some(mut m), Ident::Old(n)) => {
+                        let r = merge_root(m.get(n), &Root::Old(None));
+                        m.insert(*n, r);
+                        Some(m)
+                    }
+                    (Some(m), Ident::Cur(_)) => Some(m),
+                    _ => None,
+                };
+            }
+            self.set_ref_pv(st, *d, pairs);
+        }
         for d in tdef {
             st.live.insert(d, Lease { target: unknown(), carrier: Tg::new() });
         }

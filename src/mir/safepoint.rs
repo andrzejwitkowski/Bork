@@ -917,7 +917,7 @@ mod tests {
     #[test]
     fn copying_moving_and_rehoming_a_ref_keeps_the_identity_of_its_target() {
         let e = env();
-        let again = vec![create(2), root(ArenaTarget::Current, 2)];
+        let again = [create(2), root(ArenaTarget::Current, 2)];
         let via = |op: StmtKind| old_ref(&e, again.iter().cloned().chain([op]).collect());
         has(&state(&e, &via(StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(p(1)) }))), "earlier instance");
         has(&state(&e, &via(StmtKind::Ref(RefOp::MoveOut { dst: p(1), src: p(1) }))), "earlier instance");
@@ -1176,6 +1176,22 @@ mod tests {
         let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None };
         let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2)], t), (vec![StmtKind::Assign(p(13), Rvalue::Use(Operand::Copy(p(12)))), SP, assign(0, 13)], TermKind::Return)]);
         has(&state(&e, &b), "SP: _13 has no proven protection path");
+    }
+
+    #[test]
+    fn a_reference_returned_by_a_call_points_into_the_arena_the_call_was_given() {
+        let e = env();
+        // `_15` is an `ArenaRef` returned by a call that was handed the dynamic arena `_2`; it is observed and the pin released.
+        let run = |rooted: bool, borrowed: bool| {
+            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Fresh(2)], dest: p(15), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            let s = vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).collect::<Vec<_>>();
+            let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+            state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
+        };
+        assert_eq!(run(true, false), Vec::<String>::new());
+        has(&run(false, false), "strong root");
+        // A result that may alias an argument is not judged by the arena the call was given.
+        has(&run(true, true), "payload handle _8");
     }
 
     #[test]
