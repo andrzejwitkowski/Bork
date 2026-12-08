@@ -1204,9 +1204,9 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 match glue {
                     DropGlue::RefSlot => cx.ref_register_drop(owner, ptr)?,
                     DropGlue::Enum(name) => {
-                        if let Some(f) = cx.enum_drop_glue(name) {
+                        if cx.enum_drop_glue(name).is_some() {
                             let object = self.object_ptr_with(ptr, false)?;
-                            cx.builder.build_call(cx.arena_register_drop_fn(), &[owner.into(), object.into(), f.as_global_value().as_pointer_value().into()], "")?;
+                            cx.register_enum_glue(owner, object, name)?;
                         }
                     }
                 }
@@ -1465,6 +1465,10 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                     // The handle moved out: the slot reads `None` now, so the buffer's drop releases nothing for it.
                     let (slot, _) = cx.buf_slot(b, index, elem, seg)?;
                     cx.builder.build_store(slot, cx.ref_handle_type().const_zero())?;
+                    if cx.debug.is_some() {
+                        // Debug runtime: the handle's lease is in flight again until the result is stored.
+                        cx.debug_lease_unbind(slot)?;
+                    }
                 }
                 Some(taken)
             }

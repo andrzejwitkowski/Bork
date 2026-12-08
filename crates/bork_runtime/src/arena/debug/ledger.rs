@@ -4,12 +4,14 @@
 //! acquisition point and every decrement removes one. `Enum(owner)` (the StrongRoot drop entries) is checked
 //! against it, and for live arenas the ledger cardinality per target must equal `strong_count`.
 //!
-//! Owner precision is limited by the ABI: a released `RefHandle` carries no owner (§5.1; the handle is not grown
-//! for debugging), so a Ref release removes *some* `Handle` lease of the target. Cardinality per target is exact,
-//! owner attribution of `Handle` leases is not. `MoveOut`/`SlotTake` are bitwise moves with no count change and no
-//! owner argument, so they cannot `Transfer`; they stay invisible here. Missing interface: owner on release/move.
+//! Handle ownership is exact without growing `RefHandle`. A `Handle` lease is *in flight* (no owner, no slot: a
+//! temporary or a local) until a store binds it: `store` knows the destination slot and the destination owner, so
+//! the lease becomes `DynamicOwner(owner)` stored at `slot`. Releases through a slot (`bork_ref_drop`, an
+//! overwriting store) remove exactly the lease stored there, `bork_ref_move*` unbinds it (in flight again), and a
+//! bitwise buffer relocation re-keys the range (`relocate`, emitted by debug codegen). The ledger never reads the
+//! drop registry or trace output.
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 /// §11.2 classification of a counted lease.
@@ -64,6 +66,8 @@ struct Lease {
     owner: Option<usize>,
     target: usize,
     kind: Kind,
+    /// Address of the heap or arena slot a stored `Handle` lease lives in. `None` = in flight (a temporary, a local).
+    slot: Option<usize>,
 }
 
 #[derive(Default)]
@@ -72,6 +76,7 @@ struct Ledger {
     leases: HashMap<u64, Lease>,
     by_target: HashMap<usize, Vec<u64>>,
     by_owner: HashMap<usize, Vec<u64>>,
+    by_slot: BTreeMap<usize, u64>,
     counters: Counters,
 }
 
@@ -84,6 +89,9 @@ impl Ledger {
         if let Some(o) = lease.owner {
             self.by_owner.entry(o).or_default().push(id);
         }
+        if let Some(slot) = lease.slot {
+            self.by_slot.insert(slot, id);
+        }
         id
     }
 
@@ -93,6 +101,40 @@ impl Ledger {
         if let Some(o) = lease.owner {
             unindex(&mut self.by_owner, o, id);
         }
+        if let Some(slot) = lease.slot {
+            self.by_slot.remove(&slot);
+        }
+    }
+
+    /// An in-flight `Handle` lease on `target`: not yet stored in any slot, so it has no owner.
+    fn find_in_flight(&self, target: usize) -> Option<u64> {
+        self.by_target.get(&target)?.iter().copied().find(|id| {
+            let l = &self.leases[id];
+            l.kind == Kind::Handle && l.slot.is_none()
+        })
+    }
+
+    /// Detaches `id` from its owner and slot indexes (it stays in the ledger).
+    fn detach(&mut self, id: u64) {
+        let lease = self.leases[&id];
+        if let Some(o) = lease.owner {
+            unindex(&mut self.by_owner, o, id);
+        }
+        if let Some(slot) = lease.slot {
+            self.by_slot.remove(&slot);
+        }
+        let l = self.leases.get_mut(&id).unwrap();
+        l.owner = None;
+        l.slot = None;
+    }
+
+    /// Attaches `id` to `owner` and `slot`.
+    fn attach(&mut self, id: u64, owner: usize, slot: usize) {
+        let l = self.leases.get_mut(&id).unwrap();
+        l.owner = Some(owner);
+        l.slot = Some(slot);
+        self.by_owner.entry(owner).or_default().push(id);
+        self.by_slot.insert(slot, id);
     }
 
     /// Oldest lease on `target` with one of `kinds` (in priority order), optionally held by `owner`.
@@ -162,7 +204,7 @@ pub(crate) fn acquire(kind: Kind, owner: Option<usize>, target: usize, class: Op
         if kind == Kind::ObservationPin {
             l.counters.pins += 1;
         }
-        l.insert(Lease { owner, target, kind })
+        l.insert(Lease { owner, target, kind, slot: None })
     })
 }
 
@@ -176,12 +218,12 @@ pub(crate) fn root_from_initial(owner: usize, target: usize, class: LeaseClass) 
             Some(id) => {
                 unindex(&mut l.by_target, target, id); // re-added below under the same id
                 let lease = l.leases.get_mut(&id).unwrap();
-                *lease = Lease { owner: Some(owner), target, kind: Kind::Root };
+                *lease = Lease { owner: Some(owner), target, kind: Kind::Root, slot: None };
                 l.by_target.entry(target).or_default().push(id);
                 l.by_owner.entry(owner).or_default().push(id);
             }
             None => {
-                l.insert(Lease { owner: Some(owner), target, kind: Kind::Root });
+                l.insert(Lease { owner: Some(owner), target, kind: Kind::Root, slot: None });
             }
         }
     });
@@ -237,7 +279,12 @@ fn mismatch(msg: String, fatal: bool, field: impl FnOnce(&mut Counters) -> &mut 
 }
 
 /// TE+: the targets `Enum(owner)` enumerates must equal the ledger's Root leases of `owner`, as multisets.
-pub(crate) fn check_enum(owner: usize, mut enumerated: Vec<usize>) {
+#[cfg(test)]
+pub(crate) fn check_enum(owner: usize, enumerated: Vec<usize>) {
+    check_enum_with(owner, enumerated, true);
+}
+
+pub(crate) fn check_enum_with(owner: usize, mut enumerated: Vec<usize>, fatal: bool) {
     let mut ledgered: Vec<usize> = LEDGER.with(|l| {
         let l = l.borrow();
         l.by_owner
@@ -248,7 +295,27 @@ pub(crate) fn check_enum(owner: usize, mut enumerated: Vec<usize>) {
     enumerated.sort_unstable();
     ledgered.sort_unstable();
     if enumerated != ledgered {
-        mismatch(format!("TE+: Enum({owner}) = {enumerated:?} but ledger = {ledgered:?}"), true, |c| &mut c.ledger_mismatch);
+        mismatch(format!("TE+: Enum({owner}) = {enumerated:?} but ledger = {ledgered:?}"), fatal, |c| &mut c.ledger_mismatch);
+    }
+}
+
+/// TE+ for handles: the `(slot, target)` pairs the registry traces equal the stored `Handle` leases `owner` holds.
+pub(crate) fn check_handles(owner: usize, mut traced: Vec<(usize, usize)>, fatal: bool) {
+    traced.sort_unstable();
+    let ledgered = stored_handles(owner);
+    if traced != ledgered {
+        mismatch(format!("TE+: trace({owner}) = {traced:?} but ledger handles = {ledgered:?}"), fatal, |c| &mut c.ledger_mismatch);
+    }
+}
+
+/// After an arena's drops ran: no `Root` or `Handle` lease may still be attributed to it.
+pub(crate) fn check_owner_empty(owner: usize) {
+    let left: Vec<_> = LEDGER.with(|l| {
+        let l = l.borrow();
+        l.by_owner.get(&owner).map(|ids| ids.iter().map(|id| (l.leases[id].kind, l.leases[id].slot, l.leases[id].target)).collect()).unwrap_or_default()
+    });
+    if !left.is_empty() {
+        mismatch(format!("arena {owner} ran its drops but still owns leases (kind, slot, target): {left:?}"), true, |c| &mut c.ledger_mismatch);
     }
 }
 
@@ -311,9 +378,122 @@ impl Drop for Ledger {
         }
         let c = self.counters;
         eprintln!(
-            "BORK_LEASE_AUDIT ordered_leases={} adaptive_backward_leases={} hidden_backward_leases={} external_leases={} observation_pins={} self_lease_attempts={} scoped_escape_attempts={} ledger_mismatch={} unmatched_release={} live_mismatch={} invariant_aborts={} outstanding={}",
+            "BORK_LEASE_AUDIT ordered_leases={} adaptive_backward_leases={} hidden_backward_leases={} external_leases={} observation_pins={} self_lease_attempts={} scoped_escape_attempts={} ledger_mismatch={} unmatched_release={} live_mismatch={} invariant_aborts={} outstanding={} unowned_handles={}",
             c.ordered, c.adaptive_backward, c.hidden_backward, c.external, c.pins, c.self_lease, c.scoped_escape,
-            c.ledger_mismatch, c.unmatched_release, c.live_mismatch, c.invariant_aborts, self.leases.len()
+            c.ledger_mismatch, c.unmatched_release, c.live_mismatch, c.invariant_aborts, self.leases.len(), self.leases.values().filter(|x| x.kind == Kind::Handle && x.slot.is_none()).count()
         );
     }
 }
+
+/// `store`: the in-flight lease of the incoming handle is stored at `slot`, owned by `owner` (protocol event).
+pub(crate) fn bind_handle(slot: usize, owner: usize, target: usize) {
+    let ok = LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        match l.find_in_flight(target) {
+            Some(id) if !l.by_slot.contains_key(&slot) => {
+                l.attach(id, owner, slot);
+                true
+            }
+            _ => false,
+        }
+    });
+    if !ok {
+        mismatch(format!("bind of a Handle lease on {target} at slot {slot}: no in-flight lease, or the slot is occupied"), true, |c| &mut c.ledger_mismatch);
+    }
+}
+
+/// Releases the `Handle` lease of the handle in `slot` (when known) or of an in-flight handle on `target`.
+pub(crate) fn release_handle(slot: Option<usize>, target: usize) {
+    let found = LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        let id = match slot.and_then(|s| l.by_slot.get(&s).copied()) {
+            Some(id) if l.leases[&id].target == target => Some(id),
+            Some(_) => None,
+            None => l.find_in_flight(target),
+        };
+        if let Some(id) = id {
+            l.remove_id(id);
+        } else {
+            l.counters.unmatched_release += 1;
+        }
+        id.is_some()
+    });
+    if !found && audit_enabled() {
+        eprintln!("BORK_LEASE_AUDIT unmatched release of Handle on {target} (slot {slot:?})");
+    }
+}
+
+/// `bork_ref_move*`: the handle leaves `slot`; its lease is in flight again.
+pub(crate) fn unbind_slot(slot: usize) {
+    LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some(id) = l.by_slot.get(&slot).copied() {
+            l.detach(id);
+        }
+    });
+}
+
+/// A bitwise relocation of `bytes` of slots from `src` to `dst` (buffer grow): stored leases follow their handles.
+pub(crate) fn relocate(dst: usize, src: usize, bytes: usize) {
+    let clash = LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        let moving: Vec<(usize, u64)> = l.by_slot.range(src..src + bytes).map(|(s, id)| (*s, *id)).collect();
+        let mut clash = false;
+        for (slot, id) in moving {
+            let to = dst + (slot - src);
+            clash |= l.by_slot.contains_key(&to);
+            // Ownership is unchanged, so only the slot index moves; a clash is reported once below.
+            l.by_slot.remove(&slot);
+            l.by_slot.insert(to, id);
+            l.leases.get_mut(&id).unwrap().slot = Some(to);
+        }
+        clash
+    });
+    if clash {
+        mismatch(format!("relocate {bytes} bytes {src:#x} -> {dst:#x} overwrites a stored Handle lease"), true, |c| &mut c.ledger_mismatch);
+    }
+}
+
+/// `bork_arena_register_ref_drop(owner, slot)` makes `owner` the owner of the handle in `slot`: a handle stored by `store`
+/// is already bound (its owner must agree); a local handle moved bitwise into its slot is still in flight and becomes
+/// `owner`'s lease here. Only the call arguments are used, never the registry.
+pub(crate) unsafe fn bork_debug_lease_adopt(owner: *mut std::ffi::c_void, slot: *const crate::refs::RefHandle) {
+    use crate::arena::RefKind;
+    // SAFETY: the caller passes an initialized handle slot.
+    let handle = unsafe { *slot };
+    if !matches!(handle.kind, RefKind::Strong | RefKind::Back) {
+        return;
+    }
+    let bound = LEDGER.with(|l| {
+        let l = l.borrow();
+        l.by_slot.get(&slot.addr()).map(|id| l.leases[id].owner)
+    });
+    match bound {
+        Some(o) if o == Some(owner.addr()) => {}
+        Some(o) => mismatch(format!("slot {:#x} is owned by {o:?} but registered in {}", slot.addr(), owner.addr()), true, |c| &mut c.ledger_mismatch),
+        None => bind_handle(slot.addr(), owner.addr(), handle.control.addr()),
+    }
+}
+
+/// Emitted by debug codegen where a counted handle is bitwise-moved out of a slot (`SlotTake`).
+#[no_mangle]
+pub unsafe extern "C" fn bork_debug_lease_unbind(slot: *mut std::ffi::c_void) {
+    unbind_slot(slot.addr());
+}
+
+/// Emitted by debug codegen next to the bitwise buffer relocation in `bufGrow`.
+#[no_mangle]
+pub unsafe extern "C" fn bork_debug_lease_relocate(dst: *mut std::ffi::c_void, src: *mut std::ffi::c_void, bytes: usize) {
+    relocate(dst.addr(), src.addr(), bytes);
+}
+
+/// Stored `Handle` leases of `owner` as `(slot, target)`, sorted: the ledger side of the TE+ comparison.
+pub(crate) fn stored_handles(owner: usize) -> Vec<(usize, usize)> {
+    let mut v: Vec<_> = LEDGER.with(|l| {
+        let l = l.borrow();
+        l.by_owner.get(&owner).map(|ids| ids.iter().map(|id| &l.leases[id]).filter(|x| x.kind == Kind::Handle).map(|x| (x.slot.expect("stored"), x.target)).collect()).unwrap_or_default()
+    });
+    v.sort_unstable();
+    v
+}
+

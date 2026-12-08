@@ -8,7 +8,7 @@ use inkwell::targets::{
     CodeModel, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
 };
 use inkwell::types::{BasicMetadataTypeEnum, BasicTypeEnum, IntType, StructType};
-use inkwell::values::FunctionValue;
+use inkwell::values::{FunctionValue, PointerValue};
 use inkwell::{AddressSpace, OptimizationLevel};
 
 use crate::hir::{HirClass, HirEnum, Prim};
@@ -40,6 +40,7 @@ pub struct Codegen<'ctx> {
     pub(super) enum_layouts: HashMap<String, EnumLayout<'ctx>>,
     /// `void drop(ptr slot)` per enum with a `Ref` payload, registered once per constructed value.
     pub(super) enum_drops: HashMap<String, FunctionValue<'ctx>>,
+    pub(super) enum_traces: HashMap<String, FunctionValue<'ctx>>,
     /// The checked program's types; ids in the HIR resolve here.
     pub(super) tcx: TyCtx,
 }
@@ -94,6 +95,7 @@ impl<'ctx> Codegen<'ctx> {
             plain_enums: Default::default(),
             enum_layouts: HashMap::new(),
             enum_drops: HashMap::new(),
+            enum_traces: HashMap::new(),
             tcx: tcx.clone(),
         };
         codegen.module.set_triple(&machine.get_triple());
@@ -128,6 +130,9 @@ impl<'ctx> Codegen<'ctx> {
         for e in enums {
             if let Some(drop_fn) = codegen.emit_enum_drop(e)? {
                 codegen.enum_drops.insert(e.name.clone(), drop_fn);
+            }
+            if let Some(trace_fn) = codegen.emit_enum_trace(e)? {
+                codegen.enum_traces.insert(e.name.clone(), trace_fn);
             }
         }
         Ok(codegen)
@@ -424,13 +429,31 @@ impl<'ctx> Codegen<'ctx> {
         self.runtime_fn("bork_arena_free", || self.context.void_type().fn_type(&params, false))
     }
 
-    /// `void bork_arena_register_drop(ptr arena, ptr value, ptr drop_fn)`.
-    pub fn arena_register_drop_fn(&self) -> FunctionValue<'ctx> {
+    /// `void bork_arena_register_glue(ptr arena, ptr value, i32 kind, ptr drop_fn, ptr trace_fn)`: a registry entry with
+    /// its glue kind (RFC 0008 §7.1). Codegen never registers an `Opaque` entry (`bork_arena_register_drop`).
+    pub fn arena_register_glue_fn(&self) -> FunctionValue<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
-        let params: [BasicMetadataTypeEnum; 3] = [ptr.into(), ptr.into(), ptr.into()];
-        self.runtime_fn("bork_arena_register_drop", || {
-            self.context.void_type().fn_type(&params, false)
-        })
+        let params: [BasicMetadataTypeEnum; 5] = [ptr.into(), ptr.into(), self.context.i32_type().into(), ptr.into(), ptr.into()];
+        self.runtime_fn("bork_arena_register_glue", || self.context.void_type().fn_type(&params, false))
+    }
+
+    /// `GlueKind` discriminants of `bork_runtime::arena` (the runtime panics on an unknown one).
+    pub(super) const GLUE_BUF_REFS: u64 = 2;
+    pub(super) const GLUE_ENUM: u64 = 5;
+
+    /// One registry entry of `kind`; `trace` is null except for `Enum`.
+    pub(super) fn register_glue(&self, arena: PointerValue<'ctx>, value: PointerValue<'ctx>, kind: u64, drop: FunctionValue<'ctx>, trace: Option<FunctionValue<'ctx>>) -> Result<(), inkwell::builder::BuilderError> {
+        let fn_ptr = |f: FunctionValue<'ctx>| f.as_global_value().as_pointer_value();
+        let trace = trace.map_or_else(|| self.context.ptr_type(AddressSpace::default()).const_null(), fn_ptr);
+        let kind = self.context.i32_type().const_int(kind, false);
+        self.builder.build_call(self.arena_register_glue_fn(), &[arena.into(), value.into(), kind.into(), fn_ptr(drop).into(), trace.into()], "")?;
+        Ok(())
+    }
+
+    /// Debug runtime only: tells the ledger a counted handle left `slot` (`SlotTake`).
+    pub(super) fn debug_lease_unbind(&self, slot: PointerValue<'ctx>) -> Result<(), inkwell::builder::BuilderError> {
+        self.builder.build_call(self.arena_handle_fn("bork_debug_lease_unbind"), &[slot.into()], "")?;
+        Ok(())
     }
 
     /// `void bork_buf_drop_refs(ptr header)`: drop for a `Buf<ArenaRef<T>>`, header `{ptr, cap}`.
@@ -515,7 +538,7 @@ impl<'ctx> Codegen<'ctx> {
         self.runtime_fn(name, || self.context.void_type().fn_type(&params, false))
     }
 
-    fn two_pointer_void_fn(&self, name: &str) -> FunctionValue<'ctx> {
+    pub(super) fn two_pointer_void_fn(&self, name: &str) -> FunctionValue<'ctx> {
         let ptr = self.context.ptr_type(AddressSpace::default());
         let params: [BasicMetadataTypeEnum; 2] = [ptr.into(), ptr.into()];
         self.runtime_fn(name, || self.context.void_type().fn_type(&params, false))

@@ -3,6 +3,8 @@
 mod arena;
 mod refs;
 mod text;
+#[cfg(all(test, feature = "debug-runtime"))]
+mod te_tests;
 
 /// `RefHandle` ABI as `(size, align, [control, object, kind] offsets)`; compared against the
 /// LLVM `Ref` struct in `bork` (RFC 0002 INV-9).

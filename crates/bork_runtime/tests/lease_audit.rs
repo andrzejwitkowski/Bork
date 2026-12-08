@@ -80,7 +80,7 @@ fn back_handles_are_classified_by_the_owner() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{case} failed:\n{stderr}");
         assert!(stderr.contains(line), "{case}:\n{stderr}");
-        assert!(stderr.contains("ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0"), "{case}:\n{stderr}");
+        assert!(stderr.contains("ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0"), "{case}:\n{stderr}");
     }
 }
 
@@ -91,7 +91,7 @@ fn audit_prints_counters_on_teardown() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "child failed:\n{stderr}");
     assert!(
-        stderr.contains("BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=1 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0"),
+        stderr.contains("BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=1 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0"),
         "{stderr}"
     );
 }

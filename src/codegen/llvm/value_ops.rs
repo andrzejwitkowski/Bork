@@ -473,9 +473,7 @@ impl<'ctx> Codegen<'ctx> {
         }
         self.builder.build_unconditional_branch(done)?;
         self.position_at_end(done);
-        if let Some(glue) = self.enum_drop_glue(&name) {
-            self.builder.build_call(self.arena_register_drop_fn(), &[arena.into(), new.into(), glue.as_global_value().as_pointer_value().into()], "")?;
-        }
+        self.register_enum_glue(arena, new, &name)?;
         let handle = self.object_handle_type().const_named_struct(&[]);
         let handle = self.builder.build_insert_value(handle, arena, 0, "object.arena")?;
         let copied = self.builder.build_insert_value(handle, new, 1, "object.ptr")?.into_struct_value();
