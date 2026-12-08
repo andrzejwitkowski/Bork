@@ -281,3 +281,25 @@ fn trace_is_read_only() {
         assert_eq!((*s).control, t); // the slot is untouched
     });
 }
+
+#[test]
+fn a_directly_registered_slot_needs_no_codegen_hook() {
+    run(|| unsafe {
+        let (a, t) = (dynamic(), dynamic());
+        let s = slots(a, 1);
+        s.write(bork_ref_create(a, t, object(t))); // a local handle moved bitwise into its slot
+        register(a, s);
+        verify_trace_all();
+        clean();
+    });
+}
+
+#[test]
+#[should_panic(expected = "runtime drop")]
+fn a_buf_refs_entry_must_use_the_buffer_drop() {
+    run(|| unsafe {
+        let a = dynamic();
+        let header = bork_arena_alloc(a, std::mem::size_of::<Header>(), 8);
+        crate::arena::register_glue(a, header, GlueKind::BufRefs, noop, None); // the extern wrapper would abort
+    });
+}

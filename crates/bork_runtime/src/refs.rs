@@ -593,6 +593,15 @@ pub(crate) unsafe fn trace_entry(kind: GlueKind, value: *mut c_void, trace: Opti
     }
 }
 
+/// The drop a runtime-defined kind must register with: the release procedure follows the kind, like `trace`.
+pub(crate) fn canonical_drop(kind: GlueKind) -> Option<crate::arena::DropFn> {
+    match kind {
+        GlueKind::RefSlot => Some(drop_ref_slot_runtime),
+        GlueKind::BufRefs => Some(bork_buf_drop_refs),
+        _ => None,
+    }
+}
+
 unsafe extern "C" fn drop_ref_slot_runtime(value: *mut c_void) {
     // SAFETY: The drop registry contains a pointer to an initialized RefHandle slot.
     unsafe { bork_ref_drop(value.cast()) };
@@ -615,6 +624,9 @@ pub unsafe extern "C" fn bork_arena_register_ref_drop(
     #[cfg(feature = "debug-runtime")]
     let _mutation = super::arena::debug::Mutation::begin();
     register_glue(owner, reference.cast(), GlueKind::RefSlot, drop_ref_slot_runtime, None);
+    // The registered slot's handle belongs to `owner` (a stored handle is already bound, a local one is in flight).
+    #[cfg(feature = "debug-runtime")]
+    super::arena::debug::ledger::bork_debug_lease_adopt(owner, reference);
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::register_generic(owner, reference);
 }

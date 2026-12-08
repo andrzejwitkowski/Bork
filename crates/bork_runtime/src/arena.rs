@@ -955,6 +955,9 @@ fn finalize(id: ArenaId) {
 pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKind, drop_fn: DropFn, trace: Option<TraceFn>) {
     assert!(!value.is_null(), "drop value must not be null");
     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
+    if let Some(canonical) = crate::refs::canonical_drop(kind) {
+        assert!(drop_fn as usize == canonical as usize, "a {kind:?} entry must use its runtime drop, or the trace and the release disagree");
+    }
     #[cfg(not(feature = "debug-runtime"))]
     let _ = (kind, trace);
     with_control_mut(arena, |control| {

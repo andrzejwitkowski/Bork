@@ -429,11 +429,12 @@ pub(crate) fn relocate(dst: usize, src: usize, bytes: usize) {
         let moving: Vec<(usize, u64)> = l.by_slot.range(src..src + bytes).map(|(s, id)| (*s, *id)).collect();
         let mut clash = false;
         for (slot, id) in moving {
-            let owner = l.leases[&id].owner.expect("a stored lease has an owner");
             let to = dst + (slot - src);
             clash |= l.by_slot.contains_key(&to);
-            l.detach(id);
-            l.attach(id, owner, to); // a clash is reported once below; later leases still follow their handles
+            // Ownership is unchanged, so only the slot index moves; a clash is reported once below.
+            l.by_slot.remove(&slot);
+            l.by_slot.insert(to, id);
+            l.leases.get_mut(&id).unwrap().slot = Some(to);
         }
         clash
     });
@@ -442,11 +443,10 @@ pub(crate) fn relocate(dst: usize, src: usize, bytes: usize) {
     }
 }
 
-/// Emitted by debug codegen where the planner's `RegisterDrop(RefSlot)` makes `owner` the owner of the handle in `slot`: a
-/// handle stored by `store` is already bound (its owner must agree); a local handle moved bitwise into its slot is
-/// still in flight and becomes `owner`'s lease here. This comes from the lowered MIR event, not from the registry call.
-#[no_mangle]
-pub unsafe extern "C" fn bork_debug_lease_adopt(owner: *mut std::ffi::c_void, slot: *const crate::refs::RefHandle) {
+/// `bork_arena_register_ref_drop(owner, slot)` makes `owner` the owner of the handle in `slot`: a handle stored by `store`
+/// is already bound (its owner must agree); a local handle moved bitwise into its slot is still in flight and becomes
+/// `owner`'s lease here. Only the call arguments are used, never the registry.
+pub(crate) unsafe fn bork_debug_lease_adopt(owner: *mut std::ffi::c_void, slot: *const crate::refs::RefHandle) {
     use crate::arena::RefKind;
     // SAFETY: the caller passes an initialized handle slot.
     let handle = unsafe { *slot };
