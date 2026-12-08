@@ -1032,29 +1032,59 @@ impl Ctx<'_> {
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
         self.derive(st, &defs, &inputs, true, aliases_args, &prev, true);
         self.derive_ref_old(st, &defs, &inputs, &prev);
-        // A reference returned by a call points into the arena the call was given to build its result in (the planner's
-        // guarantee for an owned result), or, when it may alias an argument, where that argument lives: unproven here.
+        // A reference returned by a call may point into an arena the call was given to build it in, **or** at anything an
+        // argument can reach (`ret_borrows` is empty for ordinary calls, and a `Ref` argument can be returned or rehomed with
+        // its target unchanged). So the target is known only when every argument is a scalar, a text, or a `Ref` whose own
+        // target is known; an object, a closure or an array an argument holds may carry a reference, which is unproven.
         for d in &defs {
             if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
                 continue;
             }
             let mut pairs: Option<BTreeMap<Local, Root>> = if aliases_args { None } else { Some(BTreeMap::new()) };
-            for i in &inputs {
-                let Input::Arena(id) = i else { continue };
-                pairs = match (pairs, id) {
-                    (Some(mut m), Ident::Cur(Own::Dyn(n))) => {
-                        let r = merge_root(m.get(n), &Self::root_state(st, *n));
-                        m.insert(*n, r);
+            let mut join_in = |pairs: &mut Option<BTreeMap<Local, Root>>, add: Option<BTreeMap<Local, Root>>| {
+                *pairs = match (pairs.take(), add) {
+                    (Some(mut m), Some(x)) => {
+                        for (n, r) in x {
+                            let r = merge_root(m.get(&n), &r);
+                            m.insert(n, r);
+                        }
                         Some(m)
                     }
-                    (Some(mut m), Ident::Old(n)) => {
-                        let r = merge_root(m.get(n), &Root::Old(None));
-                        m.insert(*n, r);
-                        Some(m)
-                    }
-                    (Some(m), Ident::Cur(_)) => Some(m),
                     _ => None,
                 };
+            };
+            for i in &inputs {
+                let Input::Arena(id) = i else { continue };
+                let add = match id {
+                    Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(*n, Self::root_state(st, *n))])),
+                    Ident::Old(n) => Some(BTreeMap::from([(*n, Root::Old(None))])),
+                    Ident::Cur(_) => Some(BTreeMap::new()),
+                    Ident::Unknown => None,
+                };
+                join_in(&mut pairs, add);
+            }
+            if let TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } = &t.kind {
+                for a in args {
+                    let Some(p) = a.place() else { continue };
+                    let Some(ty) = self.place_ty(p) else {
+                        join_in(&mut pairs, None);
+                        continue;
+                    };
+                    let add = if self.tcx.is_managed_ref(ty) {
+                        self.ref_val_pairs(st, a)
+                    } else if !self.tcx.uses_arena_storage(ty) || self.tcx.is_text(ty) {
+                        Some(BTreeMap::new())
+                    } else {
+                        None
+                    };
+                    join_in(&mut pairs, add);
+                }
+            }
+            if let TermKind::CallClosure { callee, .. } = &t.kind {
+                // The closure's environment may hold references too.
+                if callee.place().is_some() {
+                    join_in(&mut pairs, None);
+                }
             }
             self.set_ref_pv(st, *d, pairs);
         }
@@ -1132,7 +1162,9 @@ impl Ctx<'_> {
     fn ref_val_pairs(&self, st: &S, src: &Operand) -> Option<BTreeMap<Local, Root>> {
         let Some(p) = src.place() else { return Some(BTreeMap::new()) };
         let alts = st.pv.get(&p.local).filter(|a| !a.is_empty())?;
-        if !p.is_bare() && !self.contained(p) {
+        // Only an `ArenaRef` read from a field is structural (same arena or an ancestor of its holder's). An adaptive `Ref`
+        // there may be a Weak/Back handle to a different arena entirely: its target is not the holder's.
+        if !p.is_bare() && !(self.contained(p) && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
             return None;
         }
         let mut out: BTreeMap<Local, Root> = BTreeMap::new();
@@ -1866,7 +1898,7 @@ impl Ctx<'_> {
         if let StmtKind::ArenaCreateDynamic { dst, .. } = &s.kind {
             // A new instance of the arena: pointers into the previous instance are not protected by its roots.
             for alts in st.pv.values_mut() {
-                *alts = std::mem::take(alts).into_iter().map(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old(if let Root::By(l) = &*r { Some(l.clone()) } else { None }); } a }).collect();
+                *alts = std::mem::take(alts).into_iter().map(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old(match &*r { Root::By(l) => Some(l.clone()), Root::Old(l) => l.clone(), Root::Unrooted => None }); } a }).collect();
             }
             // Roots the earlier instance owned belong to that instance: the new one owns none, so a chain through it must not
             // be rebuilt out of them.

@@ -1066,7 +1066,14 @@ mod tests {
         let mut s = vec![StmtKind::RegionEnter(R0)];
         s.extend(setup);
         s.push(StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) });
-        mk(e, vec![(s, branch_absent()), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)])
+        let mut b = mk(e, vec![(s, branch_absent()), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]);
+        with_point_field(&mut b, e.aref);
+        b
+    }
+
+    /// The class `Point` of the fixtures has one field of type `field`.
+    fn with_point_field(b: &mut Body, field: TyId) {
+        b.classes = std::rc::Rc::new(std::collections::HashMap::from([("Point".to_string(), vec![field])]));
     }
 
     fn create_aref(dst: u32, target: ArenaTarget) -> StmtKind {
@@ -1192,6 +1199,60 @@ mod tests {
         has(&run(false, false), "strong root");
         // A result that may alias an argument is not judged by the arena the call was given.
         has(&run(true, true), "payload handle _8");
+    }
+
+    #[test]
+    fn a_reference_returned_by_a_call_may_target_what_an_argument_reaches() {
+        let e = env();
+        // `_15` is returned by `g(arg)`; the call is handed only the lexical arena. When the argument is a `Ref` (`_16`)
+        // pointing into the unrooted dynamic arena `_2`, `g` can return it (or a rehomed copy) with its target unchanged.
+        let run = |arg: Option<Operand>, rooted: bool| {
+            let args: Vec<Operand> = arg.into_iter().collect();
+            let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+            let s = vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).chain([create_aref(16, ArenaTarget::Fresh(2))]).collect::<Vec<_>>();
+            let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+            state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
+        };
+        // No argument: the result lives where the call allocated it (lexical): accepted.
+        assert_eq!(run(None, false), Vec::<String>::new());
+        // A `Ref` argument into a rooted arena keeps that proof; into an unrooted one it is rejected.
+        assert_eq!(run(Some(Operand::Copy(p(16))), true), Vec::<String>::new());
+        has(&run(Some(Operand::Copy(p(16))), false), "strong root");
+        // An object argument may hold a reference to anything: unproven.
+        has(&run(Some(Operand::Copy(p(12))), true), "payload handle _8");
+    }
+
+    #[test]
+    fn a_reference_read_from_a_field_is_structural_only_for_an_arena_ref() {
+        let e = env();
+        // `_12` is a lexical object whose field holds a reference to the unrooted dynamic arena `_2`. The `ArenaRef` rule
+        // (same arena or an ancestor of the holder) cannot apply to an adaptive `Ref`, which may point anywhere.
+        let run = |weak_field: bool| {
+            let setup = vec![create(2), alloc(12, ArenaTarget::Current), StmtKind::Ref(RefOp::Clone { dst: p(15), src: Operand::Copy(field0(12)) }), register_clone(15)];
+            let mut b = observe_ref(&e, setup);
+            if weak_field {
+                b.locals[15].ty = e.weak;
+                with_point_field(&mut b, e.weak);
+            }
+            state(&e, &b)
+        };
+        // Control: an `ArenaRef` field of a lexical holder lives in the holder's arena.
+        assert_eq!(run(false), Vec::<String>::new());
+        has(&run(true), "payload handle _8");
+    }
+
+    #[test]
+    fn a_second_recreation_keeps_the_proof_of_the_original_instances_owner() {
+        let e = env();
+        let run = |extra: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), alloc(12, ArenaTarget::Fresh(2)), create(2)];
+            s.extend(extra.then(|| create(2)));
+            s.extend([create(7), root(ArenaTarget::ObjectArena(Local(12)), 7), alloc(8, ArenaTarget::Fresh(7)), SP, assign(0, 8)]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        // The original instance is rooted by the open region and owns the root of `_7`, whatever happens to the local after.
+        assert_eq!(run(false), Vec::<String>::new());
+        assert_eq!(run(true), Vec::<String>::new());
     }
 
     #[test]
