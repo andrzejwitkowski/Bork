@@ -203,6 +203,14 @@ fn join_pv(a: &BTreeMap<Local, Pv>, b: &BTreeMap<Local, Pv>) -> BTreeMap<Local, 
         e.extend(y.iter().cloned());
         *e = cap(std::mem::take(e));
     }
+    // A pointer given a value on one side only is unassigned on the other path: a use there has no provenance, which is
+    // never "safe" (a live read of it is reported; a local dead at the join is not looked at).
+    for (l, alts) in out.iter_mut() {
+        if !a.contains_key(l) || !b.contains_key(l) {
+            alts.insert(unproven());
+            *alts = cap(std::mem::take(alts));
+        }
+    }
     out
 }
 

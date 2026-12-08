@@ -827,6 +827,66 @@ mod tests {
         has(&run(false), "SP: _9 points into dynamic arena _2");
     }
 
+    // --- adversarial counterexamples (#390 final audit): each must be rejected ---
+
+    #[test]
+    fn adversarial_a_root_owned_by_an_ended_region_no_longer_protects() {
+        let e = env();
+        let r1 = RegionId(1);
+        let mut b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), StmtKind::RegionEnter(r1), root(ArenaTarget::Region(r1), 2), alloc(8, ArenaTarget::Fresh(2)), StmtKind::RegionExit(r1), SP, assign(0, 8)], TermKind::Return)]);
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        has(&state(&e, &b), "strong root");
+    }
+
+    #[test]
+    fn adversarial_a_loop_carried_observation_cannot_protect_the_previous_iterations_payload() {
+        let e = env();
+        // bb1 observes into the same slot every iteration and keeps `_8` (the previous payload) across the latch poll.
+        let b = mk(
+            &e,
+            vec![
+                (init(), go(1)),
+                (vec![observe()], TermKind::Switch { value: Operand::Copy(p(5)), cases: vec![(1, BlockId(3))], otherwise: BlockId(2) }),
+                (vec![SP, assign(0, 8), assign(8, 4)], go(1)),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "SP: _8");
+    }
+
+    #[test]
+    fn adversarial_a_pointer_assigned_on_one_path_only_is_not_silently_safe() {
+        let e = env();
+        // `_8` is lexical on one arm and never assigned on the other, then used after the poll.
+        let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0)], branch(1, 2)), (vec![alloc(8, ArenaTarget::Current)], go(3)), (vec![], go(3)), (vec![SP, assign(0, 8)], TermKind::Return)]);
+        let msgs = state(&e, &b);
+        has(&msgs, "no proven protection path");
+    }
+
+    #[test]
+    fn adversarial_a_scoped_dynamic_arena_without_a_root_is_not_protected() {
+        let e = env();
+        let scoped = StmtKind::ArenaCreateDynamic { dst: Local(2), parent: ArenaTarget::Current, scoped: true };
+        let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), scoped, alloc(8, ArenaTarget::Fresh(2)), SP, assign(0, 8)], TermKind::Return)]);
+        has(&state(&e, &b), "strong root");
+    }
+
+    #[test]
+    fn adversarial_reassigning_the_copy_does_not_launder_the_original() {
+        let e = env();
+        // `_9` copies the unrooted `_8`, then is overwritten with a lexical pointer; the original `_8` is read after the poll.
+        let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2)), assign(9, 8), alloc(9, ArenaTarget::Current), SP, assign(0, 8)], TermKind::Return)]);
+        has(&state(&e, &b), "strong root");
+    }
+
+    #[test]
+    fn adversarial_a_call_argument_that_is_dropped_by_the_callee_is_still_protected_at_the_call() {
+        let e = env();
+        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(8))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2)), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(p(8))))], t), (vec![SP], TermKind::Return)]);
+        has(&state(&e, &b), "at the call");
+    }
+
     #[test]
     fn a_weak_handle_never_demands_a_live_target() {
         let e = env();
