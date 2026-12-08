@@ -836,6 +836,39 @@ mod tests {
     }
 
     #[test]
+    fn a_store_through_a_name_that_may_be_untracked_storage_completes_nothing() {
+        let e = env();
+        let elem = |local: u32, k: i64| StmtKind::Assign(Place { local: Local(local), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(k))))] }, Rvalue::Use(Operand::Const(Const::Int(1))));
+        // `_8` is the array on one arm and untracked storage on the other; element 1 is written through `_8`.
+        let b = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), alloc(6, ArenaTarget::Current), elem(6, 0)], branch(1, 2)),
+                (vec![assign(8, 6)], go(4)),
+                (vec![StmtKind::Assign(p(8), Rvalue::Use(Operand::Const(Const::None)))], go(4)),
+                (vec![], go(4)),
+                (vec![elem(8, 1), SP, assign(0, 6)], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "under construction");
+    }
+
+    #[test]
+    fn a_root_registered_for_an_owner_protects_pointers_into_its_descendants() {
+        let e = env();
+        // `_7` is rooted by `_2`; a pointer into `_7` is taken; only then does `_2` get its (lexical) root.
+        let run = |late: bool| {
+            let mut s = init();
+            s.extend([create(2), create(7), root(ArenaTarget::Fresh(2), 7), alloc(8, ArenaTarget::Fresh(7))]);
+            s.extend(late.then(|| root(ArenaTarget::Current, 2)));
+            s.extend([SP, assign(0, 8)]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        assert_eq!(run(true), Vec::<String>::new());
+        has(&run(false), "strong root");
+    }
+
+    #[test]
     fn classes_and_enum_variants_are_complete_when_all_their_fields_are_written() {
         let e = env();
         let field = |i: u32| Place { local: Local(6), proj: vec![Proj::Field(i)] };

@@ -285,6 +285,21 @@ fn union_all(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local
     out
 }
 
+/// Allocation site standing for storage this body does not track (an argument, a call result, a path that never named
+/// the local): a store through a name that may be it completes nothing.
+const UNTRACKED: u32 = u32::MAX;
+
+/// Union of the may-points-to sets; a local named on one side only may be anything on the other.
+fn join_pts(a: &BTreeMap<Local, BTreeSet<u32>>, b: &BTreeMap<Local, BTreeSet<u32>>) -> BTreeMap<Local, BTreeSet<u32>> {
+    let mut out = union_sets_u32(a, b);
+    for (l, set) in out.iter_mut() {
+        if !a.contains_key(l) || !b.contains_key(l) {
+            set.insert(UNTRACKED);
+        }
+    }
+    out
+}
+
 fn union_sets_u32<K: Ord + Copy>(a: &BTreeMap<K, BTreeSet<u32>>, b: &BTreeMap<K, BTreeSet<u32>>) -> BTreeMap<K, BTreeSet<u32>> {
     let mut out = a.clone();
     for (l, t) in b {
@@ -374,7 +389,7 @@ fn join(a: &S, b: &S) -> S {
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
         building: union_sets_u32(&a.building, &b.building),
-        pts: union_sets_u32(&a.pts, &b.pts),
+        pts: join_pts(&a.pts, &b.pts),
         esc: a.esc.union(&b.esc).copied().collect(),
         stale: a.stale.union(&b.stale).copied().collect(),
         rooted: join_rooted(a, b),
@@ -1609,20 +1624,22 @@ impl Ctx<'_> {
             }
         }
         st.rooted.extend(rooted_add);
-        if let Some((n, _)) = rooted_add {
-            // The root now holds on this path for every pointer already into that arena, when its owner chain does.
-            if let Root::By(leaves) = Self::root_state(st, n) {
-                for pv in st.pv.values_mut() {
-                    *pv = std::mem::take(pv)
-                        .into_iter()
-                        .map(|mut alt| {
-                            if let Some(root @ Root::Unrooted) = alt.pairs.as_mut().and_then(|m| m.get_mut(&n)) {
+        if rooted_add.is_some() {
+            // A new root can complete the chain of any arena below it (`A` rooted after `B` was rooted by `A`): refresh every
+            // pair still unproven from the current chain, whatever arena the registration named.
+            let fresh: Vec<(Local, BTreeSet<Own>)> = st.pv.values().flatten().flat_map(|a| a.pairs.iter().flat_map(|m| m.iter())).filter(|(_, r)| matches!(r, Root::Unrooted)).filter_map(|(n, _)| match Self::root_state(st, *n) { Root::By(l) => Some((*n, l)), _ => None }).collect();
+            for pv in st.pv.values_mut() {
+                *pv = std::mem::take(pv)
+                    .into_iter()
+                    .map(|mut alt| {
+                        for (n, leaves) in &fresh {
+                            if let Some(root @ Root::Unrooted) = alt.pairs.as_mut().and_then(|m| m.get_mut(n)) {
                                 *root = Root::By(leaves.clone());
                             }
-                            alt
-                        })
-                        .collect();
-                }
+                        }
+                        alt
+                    })
+                    .collect();
             }
         }
         for g in gens {
