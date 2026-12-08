@@ -112,6 +112,13 @@ fn finished_enum_and_array_temporaries_may_cross_a_later_argument_call() {
     emit(array_source).expect("array temporary builds and verifies");
 }
 
+/// A safe-navigation result is a finished `Option` before a later call (#390): its payload is a `.some` store.
+#[test]
+fn a_safe_navigation_result_may_cross_a_later_call() {
+    let source = "fun answer(): i32 { return 1 }\nfun main(): i32 {\n    val name: String? = None\n    val n = name?.length\n    val k = answer()\n    return (n ?: 0) + k\n}\n";
+    emit(source).expect("builds and verifies");
+}
+
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
     bork::mir::emit::emit_mir(&check(source))
 }

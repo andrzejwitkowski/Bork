@@ -240,11 +240,18 @@ struct S {
     /// Buffer storage already written into a field: a second field (or a copy from a field) would alias it.
     published: BTreeSet<BufKey>,
     inited: BTreeSet<(Local, u32)>,
-    /// SP (#390): for each object allocated here, the slots (`slot_key`) not written yet on some path (a may-fact, union
-    /// at joins; a completely written object has no entry). Only stores complete it: a read, an alias or a call that
-    /// receives the object proves nothing. Not `fresh`: that is a must-fact, so it says nothing about a possibly
-    /// unfinished object.
-    building: BTreeMap<Local, BTreeSet<u32>>,
+    /// SP (#390): for each allocation site, the slots (`slot_key`) of its object not written yet on some path (a
+    /// may-fact, union at joins; a completely written object has no entry). The identity is the site, not a local, so
+    /// every alias shares it. Only stores complete an object: a read, an alias or a call that receives it proves nothing.
+    building: BTreeMap<u32, BTreeSet<u32>>,
+    /// SP (#390): the allocation sites whose object each local may name (may-fact).
+    pts: BTreeMap<Local, BTreeSet<u32>>,
+    /// SP (#390): sites whose possibly unfinished object was stored into another object or captured: reachable through
+    /// that holder whatever happens to the local that built it.
+    esc: BTreeSet<u32>,
+    /// SP (#390): sites allocated again while an earlier object of the site was possibly unfinished: that object is
+    /// never proven complete.
+    stale: BTreeSet<u32>,
     /// SP (#390): dynamic arenas with a counted strong root from an owner that is still open (must-fact).
     rooted: BTreeMap<Local, Own>,
     /// SP (#390): the proven provenance of each pointer local (a missing entry: not a pointer, or not assigned yet).
@@ -278,7 +285,7 @@ fn union_all(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local
     out
 }
 
-fn union_sets_u32(a: &BTreeMap<Local, BTreeSet<u32>>, b: &BTreeMap<Local, BTreeSet<u32>>) -> BTreeMap<Local, BTreeSet<u32>> {
+fn union_sets_u32<K: Ord + Copy>(a: &BTreeMap<K, BTreeSet<u32>>, b: &BTreeMap<K, BTreeSet<u32>>) -> BTreeMap<K, BTreeSet<u32>> {
     let mut out = a.clone();
     for (l, t) in b {
         out.entry(*l).or_default().extend(t.iter().copied());
@@ -367,6 +374,9 @@ fn join(a: &S, b: &S) -> S {
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
         building: union_sets_u32(&a.building, &b.building),
+        pts: union_sets_u32(&a.pts, &b.pts),
+        esc: a.esc.union(&b.esc).copied().collect(),
+        stale: a.stale.union(&b.stale).copied().collect(),
         rooted: join_rooted(a, b),
         pv: join_pv(&a.pv, &b.pv),
         created: a.created.intersection(&b.created).copied().collect(),
@@ -632,6 +642,8 @@ impl Ctx<'_> {
         match p.proj.as_slice() {
             [Proj::Field(i)] | [Proj::Deref, Proj::Field(i)] => Some((p.local, *i)),
             [Proj::Variant(v)] | [Proj::Deref, Proj::Variant(v)] => Some((p.local, (*v + 1) << 16)),
+            // The payload of a nullable (`Option` variant 0), written by a safe navigation: the slot `Variant(0).Field(0)` names.
+            [Proj::Some] | [Proj::Deref, Proj::Some] => Some((p.local, 1 << 16)),
             [Proj::Variant(v), Proj::Field(i)] | [Proj::Deref, Proj::Variant(v), Proj::Field(i)] => Some((p.local, ((*v + 1) << 16) | *i)),
             // An element of an array literal, at a constant index.
             [Proj::Index(i)] => match **i {
@@ -938,8 +950,14 @@ impl Ctx<'_> {
             }
         }
         // Only an object still used afterwards matters: one that is never named again cannot be seen half-built.
-        for (l, missing) in st.building.iter().filter(|(l, _)| live.contains(l)) {
-            rep(si, format!("SP: object _{} may be under construction at the {what} ({} slot(s) unwritten)", l.0, missing.len()));
+        // An object stays visible after the local that built it is dead when it was stored into another object, and a
+        // stale one is never proven complete. An unpublished one that no live local names cannot be reached by anything.
+        for (site, missing) in st.building.iter().filter(|(site, _)| st.esc.contains(site) || st.stale.contains(site) || st.pts.iter().any(|(l, ss)| live.contains(l) && ss.contains(site))) {
+            let named: Vec<String> = st.pts.iter().filter(|(l, ss)| live.contains(l) && ss.contains(site)).map(|(l, _)| format!("_{}", l.0)).collect();
+            rep(si, format!("SP: the object allocated at site {site} ({}) may be under construction at the {what} ({} slot(s) unwritten)", if named.is_empty() { "published".to_string() } else { named.join(", ") }, missing.len()));
+        }
+        for site in st.stale.iter().filter(|site| !st.building.contains_key(site) && st.pts.iter().any(|(l, ss)| live.contains(l) && ss.contains(site))) {
+            rep(si, format!("SP: an earlier object allocated at site {site} may still be under construction at the {what}"));
         }
         for l in live {
             let Some(d) = self.body.local(*l) else { continue };
@@ -1203,7 +1221,7 @@ impl Ctx<'_> {
 
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
-        st.building.remove(&l);
+        st.pts.remove(&l);
         st.pv.remove(&l);
         st.rooted.remove(&l);
         st.f.remove(&l);
@@ -1486,13 +1504,19 @@ impl Ctx<'_> {
                         if !cleans {
                             rep(Some(si), format!("observation _{} is registered in {a:?}, which can outlive the slot it must release", obs.0));
                         }
+                        let mut sound = cleans;
                         for q in self.expand(&o.target).into_iter().filter_map(|t| self.scoped_parent(t)) {
                             if !self.in_scope(a, q) {
                                 rep(Some(si), format!("Conf: observation _{} is registered in {a:?}, outside Scope(parent r{}) of its target", obs.0, q.0));
+                                sound = false;
                             }
                         }
                         registered_obs = Some((*obs, a));
-                        obs_edit = Some((*obs, ObsSt::Registered(a), vec![ObsSt::Pinned]));
+                        // The T1/Conf findings above are not enforced by executable lowering, so SP must not lean on a
+                        // registration they reject: it keeps the pin state (the slot is not released by that arena).
+                        if sound {
+                            obs_edit = Some((*obs, ObsSt::Registered(a), vec![ObsSt::Pinned]));
+                        }
                     }
                 },
                 _ => rep(Some(si), format!("observation _{} is registered without a pin on every path", obs.0)),
@@ -1525,30 +1549,56 @@ impl Ctx<'_> {
             }
         });
         written.extend(wrote.iter().copied());
-        // A bare copy, move or borrow of an unfinished object is the same unfinished object under another name.
-        let alias_building = match &s.kind {
+        // A bare copy, move or borrow names the same allocation under another name.
+        let alias_pts = match &s.kind {
             StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && src.is_bare() => {
-                st.building.get(&src.local).map(|m| (dst.local, m.clone()))
+                st.pts.get(&src.local).map(|m| (dst.local, m.clone()))
             }
             _ => None,
         };
+        // An unfinished object stored into another object, or captured, is reachable through that holder.
+        let mut published: Vec<Local> = Vec::new();
+        let field_write = {
+            let mut w = false;
+            s.kind.walk(&mut |u| w |= matches!(u, Use::Def(p) if !p.is_bare()));
+            w || matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }) | StmtKind::CopyInto { .. } | StmtKind::Promote { .. })
+        };
+        if field_write {
+            s.kind.walk(&mut |u| published.extend(Self::local_input(u).and_then(|i| if let Input::Local(l) = i { Some(l) } else { None })));
+        }
+        for l in published {
+            if let Some(m) = st.pts.get(&l) {
+                st.esc.extend(m.iter().copied());
+            }
+        }
         for d in &defs {
             self.kill(st, *d);
         }
-        st.building.extend(alias_building);
+        st.pts.extend(alias_pts);
+        // A store through a name that stands for exactly one allocation completes that slot; with several candidates the
+        // slot may still be unwritten in some of them.
         for (b, k) in written {
-            if let Some(m) = st.building.get_mut(&b) {
-                m.remove(&k);
-                if m.is_empty() {
-                    st.building.remove(&b);
+            if let Some(only) = st.pts.get(&b).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()) {
+                if let Some(m) = st.building.get_mut(&only) {
+                    m.remove(&k);
+                    if m.is_empty() {
+                        st.building.remove(&only);
+                    }
                 }
             }
         }
         if let StmtKind::Alloc { dst, kind, .. } = &s.kind {
             if dst.is_bare() {
+                if st.building.contains_key(&site) {
+                    st.stale.insert(site);
+                }
+                st.esc.remove(&site);
+                st.pts.insert(dst.local, BTreeSet::from([site]));
                 let missing = self.alloc_slots(dst.local, kind);
-                if !missing.is_empty() {
-                    st.building.insert(dst.local, missing);
+                if missing.is_empty() {
+                    st.building.remove(&site);
+                } else {
+                    st.building.insert(site, missing);
                 }
             }
         }

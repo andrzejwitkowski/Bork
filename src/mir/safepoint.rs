@@ -775,10 +775,64 @@ mod tests {
         // Aliased: the alias is the same unfinished object.
         let mut alias = half();
         alias.extend([assign(8, 6), SP, assign(0, 8)]);
-        has(&state(&e, &mk(&e, vec![(alias, TermKind::Return)])), "_8 may be under construction");
+        has(&state(&e, &mk(&e, vec![(alias, TermKind::Return)])), "(_8) may be under construction");
         // Passed directly to a callee: the callee polls, the object is not finished, and it is not "sealed" by the call.
         let passed = mk(&e, vec![(half(), call_with(vec![Operand::Move(p(6))], vec![], 1)), (vec![SP], TermKind::Return)]);
         has(&state(&e, &passed), "under construction");
+    }
+
+    #[test]
+    fn construction_state_is_shared_by_every_alias_of_the_allocation() {
+        let e = env();
+        let elem = |local: u32, k: i64| StmtKind::Assign(Place { local: Local(local), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(k))))] }, Rvalue::Use(Operand::Const(Const::Int(1))));
+        let run = |stores: Vec<StmtKind>| {
+            let mut s = vec![StmtKind::RegionEnter(R0), alloc(6, ArenaTarget::Current), elem(6, 0), assign(8, 6)];
+            s.extend(stores);
+            s.extend([SP, assign(0, 8)]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        // Element 1 written through the original after the alias was made: the one object is complete for both names.
+        assert_eq!(run(vec![elem(6, 1)]), Vec::<String>::new());
+        // ... or through the alias.
+        assert_eq!(run(vec![elem(8, 1)]), Vec::<String>::new());
+        // Never written: both names see an unfinished object.
+        has(&run(vec![]), "under construction");
+    }
+
+    #[test]
+    fn a_published_unfinished_object_stays_unfinished_after_its_local_is_dead() {
+        let e = env();
+        let elem0 = StmtKind::Assign(Place { local: Local(6), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(0))))] }, Rvalue::Use(Operand::Const(Const::Int(1))));
+        // `_6` is half written and stored into a field of `_9`; nothing names `_6` after that.
+        let publish = StmtKind::Assign(Place { local: Local(9), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(p(6))));
+        let run = |abandon: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), alloc(9, ArenaTarget::Current), alloc(6, ArenaTarget::Current), elem0.clone()];
+            if !abandon {
+                s.push(publish.clone());
+            }
+            s.extend([SP, assign(0, 9)]);
+            state(&e, &mk(&e, vec![(s, TermKind::Return)]))
+        };
+        has(&run(false), "published");
+        // Never published and never named again: nothing can reach it (see the RFC A5 audit note).
+        assert!(run(true).iter().all(|m| !m.contains("_6")), "{:?}", run(true));
+    }
+
+    #[test]
+    fn re_allocating_a_site_keeps_an_earlier_unfinished_object_unfinished() {
+        let e = env();
+        let elem = |k: i64| StmtKind::Assign(Place { local: Local(6), proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(k))))] }, Rvalue::Use(Operand::Const(Const::Int(1))));
+        // The loop allocates `_6` at one site; iteration 1 leaves it half written and the alias `_8` still names it.
+        let b = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0)], go(1)),
+                (vec![alloc(6, ArenaTarget::Current), elem(0), assign(8, 6)], go(2)),
+                (vec![alloc(6, ArenaTarget::Current), elem(0), elem(1), SP, assign(0, 8)], branch(1, 3)),
+                (vec![SP], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "under construction");
     }
 
     #[test]
