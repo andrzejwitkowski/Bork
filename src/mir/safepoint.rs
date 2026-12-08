@@ -395,7 +395,8 @@ mod tests {
     }
 
     fn init() -> Vec<StmtKind> {
-        vec![StmtKind::RegionEnter(R0), StmtKind::Assign(p(1), Rvalue::Use(Operand::Const(Const::None)))]
+        // `_1` is left unassigned: the target of the `Ref` is unknown, so the handle proves nothing about its payload.
+        vec![StmtKind::RegionEnter(R0)]
     }
 
     fn create(a: u32) -> StmtKind {
@@ -487,7 +488,7 @@ mod tests {
         assert_eq!(state(&e, &run(true, true)), Vec::<String>::new());
         // Neither path holds: both findings are reported.
         let both = state(&e, &run(false, true));
-        has(&both, "no strong root");
+        has(&both, "strong root");
         has(&both, "may be released");
         // The pin alone still protects it.
         assert_eq!(state(&e, &run(false, false)), Vec::<String>::new());
@@ -507,7 +508,7 @@ mod tests {
             mk(&e, vec![(s, TermKind::Return)])
         };
         assert_eq!(state(&e, &run(true)), Vec::<String>::new());
-        has(&state(&e, &run(false)), "no strong root");
+        has(&state(&e, &run(false)), "strong root");
     }
 
     #[test]
@@ -525,11 +526,11 @@ mod tests {
         };
         assert_eq!(state(&e, &chain(Some(ArenaTarget::Current))), Vec::<String>::new());
         // The owner of the root has no root of its own: nothing proves the chain.
-        has(&state(&e, &chain(None)), "owner is not itself protected");
+        has(&state(&e, &chain(None)), "no protected strong root");
         // Two arenas rooting each other protect nothing.
         let mut s = init();
         s.extend([create(2), create(7), root(ArenaTarget::Fresh(7), 2), root(ArenaTarget::Fresh(2), 7), alloc(8, ArenaTarget::Fresh(2)), SP, assign(0, 8)]);
-        has(&state(&e, &mk(&e, vec![(s, TermKind::Return)])), "owner is not itself protected");
+        has(&state(&e, &mk(&e, vec![(s, TermKind::Return)])), "no protected strong root");
     }
 
     #[test]
@@ -548,7 +549,7 @@ mod tests {
             )
         };
         assert_eq!(state(&e, &arms(true)), Vec::<String>::new());
-        has(&state(&e, &arms(false)), "no strong root");
+        has(&state(&e, &arms(false)), "strong root");
     }
 
     #[test]
@@ -567,7 +568,7 @@ mod tests {
             )
         };
         assert_eq!(state(&e, &merged(true)), Vec::<String>::new());
-        has(&state(&e, &merged(false)), "no strong root");
+        has(&state(&e, &merged(false)), "strong root");
     }
 
     #[test]
@@ -580,7 +581,7 @@ mod tests {
             mk_ret(&e, e.text, vec![(s, TermKind::Return)])
         };
         assert_eq!(state(&e, &ret(true)), Vec::<String>::new());
-        has(&state(&e, &ret(false)), "no strong root");
+        has(&state(&e, &ret(false)), "strong root");
     }
 
     #[test]
@@ -607,6 +608,120 @@ mod tests {
         };
         assert_eq!(state(&e, &run(true)), Vec::<String>::new());
         has(&state(&e, &run(false)), "handed to the call");
+    }
+
+    /// Observe the `Ref` `_1`, copy the payload handle into `_8`, run `between`, poll and read the copy.
+    fn observed_copy(e: &Env, setup: Vec<StmtKind>, between: Vec<StmtKind>) -> Body {
+        let mut s = init();
+        s.extend(setup);
+        s.push(observe());
+        let mut present = vec![assign(8, 4)];
+        present.extend(between);
+        present.extend([SP, assign(0, 8)]);
+        mk(e, vec![(s, branch_absent()), (present, TermKind::Return), (vec![SP], TermKind::Return)])
+    }
+
+    fn release() -> StmtKind {
+        StmtKind::ObservationRelease(Local(3))
+    }
+
+    #[test]
+    fn a_registered_weak_slot_does_not_protect_a_payload_after_the_observation_is_released() {
+        let e = env();
+        // The slot is registered for release in the arena, which only keeps its metadata: the observation is the pin.
+        let reg = StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(1), glue: DropGlue::RefSlot };
+        has(&state(&e, &observed_copy(&e, vec![reg.clone()], vec![release()])), "payload handle _8");
+        assert_eq!(state(&e, &observed_copy(&e, vec![reg], vec![])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_weak_argument_does_not_protect_an_observed_payload_after_release() {
+        let e = env();
+        let mut b = observed_copy(&e, vec![], vec![release()]);
+        b.locals[1].kind = LocalKind::Arg;
+        has(&state(&e, &b), "payload handle _8");
+    }
+
+    #[test]
+    fn a_weak_stored_in_a_protected_object_does_not_protect_its_target_through_the_holder() {
+        let e = env();
+        // `_9` is a lexical object (protected); its field is the `Ref` being observed.
+        let field = Place { local: Local(9), proj: vec![Proj::Field(0)] };
+        let run = |rel: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), alloc(9, ArenaTarget::Current)];
+            s.push(StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(field.clone()) });
+            let mut present = vec![assign(8, 4)];
+            present.extend(rel.then(release));
+            present.extend([SP, assign(0, 8)]);
+            mk(&e, vec![(s, branch_absent()), (present, TermKind::Return), (vec![SP], TermKind::Return)])
+        };
+        has(&state(&e, &run(true)), "payload handle _8");
+    }
+
+    #[test]
+    fn reassigning_a_reference_does_not_launder_the_protection_of_an_earlier_target() {
+        let e = env();
+        let create_ref = |target: u32| StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(target), object: Operand::Const(Const::None), adaptive: true });
+        // `_1` pointed at the unrooted `_2` when observed; pointing it at the rooted `_7` afterwards changes nothing.
+        let setup = vec![create(2), create(7), root(ArenaTarget::Current, 7), create_ref(2)];
+        has(&state(&e, &observed_copy(&e, setup, vec![release(), create_ref(7)])), "strong root");
+    }
+
+    #[test]
+    fn a_reused_observation_slot_cannot_protect_a_payload_of_an_earlier_observation() {
+        let e = env();
+        let again = observe();
+        // `_8` came from the first observation; the slot is released, observed again, and `_8` is read after the poll.
+        // The earlier pin is revoked, so nothing proves the payload is protected any more.
+        has(&state(&e, &observed_copy(&e, vec![], vec![release(), again.clone()])), "SP: _8 has no proven protection path");
+        // Without the reuse the first pin still holds.
+        assert_eq!(state(&e, &observed_copy(&e, vec![], vec![])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_root_registered_on_one_branch_does_not_protect_after_the_join() {
+        let e = env();
+        let b = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), create(2)], branch(1, 2)),
+                (vec![root(ArenaTarget::Current, 2)], go(3)),
+                (vec![], go(3)),
+                (vec![alloc(8, ArenaTarget::Fresh(2)), SP, assign(0, 8)], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "strong root");
+    }
+
+    #[test]
+    fn a_protection_chain_on_one_branch_survives_a_join_with_an_unrelated_pointer() {
+        let e = env();
+        // The dynamic arena `_2` exists before the branch. Arm 1 roots it lexically, makes `_7` (rooted by `_2`) and points
+        // `_8` into `_7`; arm 2 points `_8` into lexical memory. The join must keep each pointer's own chain.
+        let b = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), create(2), create(7)], branch(1, 2)),
+                (vec![root(ArenaTarget::Current, 2), root(ArenaTarget::Fresh(2), 7), alloc(8, ArenaTarget::Fresh(7))], go(3)),
+                (vec![alloc(8, ArenaTarget::Current)], go(3)),
+                (vec![SP, assign(0, 8)], TermKind::Return),
+            ],
+        );
+        assert_eq!(state(&e, &b), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pointer_into_an_earlier_instance_of_a_loop_arena_is_not_protected_by_a_later_root() {
+        let e = env();
+        // Iteration 1 roots `_2` and points `_8` into it; the loop re-creates `_2` (a new instance, rooted from now on).
+        let b = mk(
+            &e,
+            vec![
+                (vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), alloc(8, ArenaTarget::Fresh(2))], go(1)),
+                (vec![create(2), root(ArenaTarget::Current, 2), SP, assign(0, 8)], TermKind::Return),
+            ],
+        );
+        has(&state(&e, &b), "earlier instance");
     }
 
     #[test]

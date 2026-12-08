@@ -122,26 +122,25 @@ struct Lease {
     carrier: Tg,
 }
 
-/// SP (#390): how a strong root keeps a dynamic arena alive on the paths where a pointer flowed into it.
+/// SP (#390): what keeps a dynamic arena alive for a pointer into it, on the paths that pointer came from.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Root {
-    /// Some path reaches the pointer with no root held for the arena.
+    /// Some path reaches the pointer with no protected root for the arena.
     Unrooted,
-    /// Rooted by these owners on every such path (more than one only when paths disagree). Each owner must itself be
-    /// protected, see `Ctx::owner_ok`.
+    /// A different instance of the arena (its creating statement ran again): never protected by a later root.
+    Old,
+    /// The arena has a strong root whose whole owner chain was proven protected when the pointer was derived. These are
+    /// the chain's end owners (never dynamic: lexical, root, ...): the proof stands exactly while none of them ends
+    /// (`close`). Several only when paths disagree.
     By(BTreeSet<Own>),
 }
 
 /// SP (#390): something other than the arena that can keep a payload alive while it holds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Pin {
-    /// An observation whose pin or registration is still held.
+    /// An observation whose pin or registration is still held. It names the slot, so a new `Observe` into the same
+    /// slot revokes it for every payload an earlier observation produced.
     Obs(Local),
-    /// A `Ref` variable the payload was reached through: its own counted lease is held while it stays registered for
-    /// release in an open region (or is a parameter, which the caller keeps).
-    Ref(Local),
-    /// The payload is reached through a counted edge stored in this object, which is itself protected.
-    Via(Local),
 }
 
 /// SP (#390): one way a pointer local may have got its value, and what keeps the payload alive on that way.
@@ -169,6 +168,7 @@ fn merge_root(a: Option<&Root>, b: &Root) -> Root {
     match (a, b) {
         (None, b) => b.clone(),
         (Some(Root::By(p)), Root::By(q)) => Root::By(p.union(q).copied().collect()),
+        (Some(Root::Old), _) | (_, Root::Old) => Root::Old,
         _ => Root::Unrooted,
     }
 }
@@ -948,20 +948,20 @@ impl Ctx<'_> {
             }
             // Two independent protection paths per way the pointer got its value: an observation pin that is still held,
             // or every arena the payload may live in being protected.
-            let held = |p: &Pin| self.held(st, p, 0);
+            let held = |p: &Pin| self.held(st, p);
             let Some(alts) = st.pv.get(l).filter(|a| !a.is_empty()) else {
                 rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0));
                 continue;
             };
             for alt in alts.iter().filter(|a| !a.obs.iter().any(held)) {
                 match &alt.pairs {
-                    None => match alt.obs.iter().find_map(|p| if let Pin::Obs(o) = p { Some(o) } else { None }) {
+                    None => match alt.obs.iter().map(|Pin::Obs(o)| o).next() {
                         Some(o) => rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0)),
                         None => rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0)),
                     },
                     Some(m) => {
                         for (n, r) in m.iter().filter(|(_, r)| !self.root_ok(st, r)) {
-                            let why = if matches!(r, Root::Unrooted) { "has no strong root" } else { "has a strong root whose owner is not itself protected" };
+                            let why = if matches!(r, Root::Old) { "belongs to an earlier instance of the arena and has no strong root" } else { "has no protected strong root" };
                             rep(si, format!("SP: _{} points into dynamic arena _{} that {why} at the {what}", l.0, n.0));
                             if let Some(Pin::Obs(o)) = alt.obs.iter().next() {
                                 rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
@@ -1002,19 +1002,29 @@ impl Ctx<'_> {
         out
     }
 
-    /// Whether a pin still holds: an observation not released, a `Ref` variable that still owns its lease, or an object
-    /// that is itself protected (a counted edge from a protected object).
-    fn held(&self, st: &S, p: &Pin, depth: u32) -> bool {
-        match p {
-            Pin::Obs(o) => st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_) | ObsSt::NoPin))),
-            Pin::Ref(r) => st.registered.contains_key(r) || self.body.local(*r).is_some_and(|d| d.kind == LocalKind::Arg),
-            Pin::Via(b) => depth < 4 && self.protected(st, *b, depth + 1),
+    /// The dynamic arenas an adaptive `Ref` with these targets may point into. The static type does not say whether the
+    /// runtime kind is Strong, Back or Weak, so the handle itself proves nothing: only where the target lives.
+    fn target_pairs(&self, st: &S, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
+        let mut out = BTreeMap::new();
+        for o in tg? {
+            match o {
+                Own::Dyn(n) => {
+                    let r = Self::root_state(st, *n);
+                    let r = merge_root(out.get(n), &r);
+                    out.insert(*n, r);
+                }
+                Own::Empty | Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_) => {}
+                _ => return None,
+            }
         }
+        Some(out)
     }
 
-    /// Every way the pointer `l` got its value is protected.
-    fn protected(&self, st: &S, l: Local, depth: u32) -> bool {
-        st.pv.get(&l).filter(|a| !a.is_empty()).is_some_and(|alts| alts.iter().all(|a| a.obs.iter().any(|p| self.held(st, p, depth)) || a.pairs.as_ref().is_some_and(|m| m.values().all(|r| self.root_ok(st, r)))))
+    /// Whether a pin still holds: the observation it names is pinned or registered on every path.
+    fn held(&self, st: &S, p: &Pin) -> bool {
+        match p {
+            Pin::Obs(o) => st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_) | ObsSt::NoPin))),
+        }
     }
 
     /// The arena an operand names, with `Home(l)` read as the arena `l` was declared in.
@@ -1036,7 +1046,20 @@ impl Ctx<'_> {
 
     /// The root state of arena `n` for a pointer that flows into it now.
     fn root_state(st: &S, n: Local) -> Root {
-        st.rooted.get(&n).map_or(Root::Unrooted, |o| Root::By(BTreeSet::from([*o])))
+        Self::chain(st, n, &mut BTreeSet::new()).map_or(Root::Unrooted, Root::By)
+    }
+
+    /// The end owners of the root chain of dynamic arena `n`, when every link is rooted: a dynamic owner needs its own
+    /// root in turn. Facts are read from the state of the path being analysed, so a join cannot mix the links of
+    /// different paths. A cycle of owners has no end owner and protects nothing.
+    fn chain(st: &S, n: Local, seen: &mut BTreeSet<Local>) -> Option<BTreeSet<Own>> {
+        if !seen.insert(n) {
+            return None;
+        }
+        match *st.rooted.get(&n)? {
+            Own::Dyn(m) => Self::chain(st, m, seen),
+            o => Some(BTreeSet::from([o])),
+        }
     }
 
     /// A pointer local `d` written by a statement lives where its inputs live: what a copy, borrow, field load, slice,
@@ -1110,20 +1133,8 @@ impl Ctx<'_> {
         }
     }
 
-    fn root_ok(&self, st: &S, r: &Root) -> bool {
-        match r {
-            Root::Unrooted => false,
-            Root::By(os) => os.iter().all(|o| self.owner_ok(st, *o, &mut BTreeSet::new())),
-        }
-    }
-
-    /// A strong root protects only while its owner does: a lexical, caller or root arena is never collected, a dynamic
-    /// owner needs its own root, recursively.
-    fn owner_ok(&self, st: &S, o: Own, seen: &mut BTreeSet<Local>) -> bool {
-        match o {
-            Own::Dyn(m) => seen.insert(m) && st.rooted.get(&m).is_some_and(|o2| self.owner_ok(st, *o2, seen)),
-            _ => true,
-        }
+    fn root_ok(&self, _st: &S, r: &Root) -> bool {
+        matches!(r, Root::By(_))
     }
 
     /// The slots an allocation leaves unwritten: every field of an object, every payload field of the variant an enum
@@ -1541,21 +1552,29 @@ impl Ctx<'_> {
                 }
             }
         }
-        if let Some((n, o)) = rooted_add {
-            // The root now holds on this path for every pointer already into that arena.
-            for pv in st.pv.values_mut() {
-                *pv = std::mem::take(pv)
-                    .into_iter()
-                    .map(|mut alt| {
-                        if let Some(root @ Root::Unrooted) = alt.pairs.as_mut().and_then(|m| m.get_mut(&n)) {
-                            *root = Root::By(BTreeSet::from([o]));
-                        }
-                        alt
-                    })
-                    .collect();
+        if let StmtKind::ArenaCreateDynamic { dst, .. } = &s.kind {
+            // A new instance of the arena: pointers into the previous instance are not protected by its roots.
+            for alts in st.pv.values_mut() {
+                *alts = std::mem::take(alts).into_iter().map(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old; } a }).collect();
             }
         }
         st.rooted.extend(rooted_add);
+        if let Some((n, _)) = rooted_add {
+            // The root now holds on this path for every pointer already into that arena, when its owner chain does.
+            if let Root::By(leaves) = Self::root_state(st, n) {
+                for pv in st.pv.values_mut() {
+                    *pv = std::mem::take(pv)
+                        .into_iter()
+                        .map(|mut alt| {
+                            if let Some(root @ Root::Unrooted) = alt.pairs.as_mut().and_then(|m| m.get_mut(&n)) {
+                                *root = Root::By(leaves.clone());
+                            }
+                            alt
+                        })
+                        .collect();
+                }
+            }
+        }
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
@@ -1598,31 +1617,30 @@ impl Ctx<'_> {
         // A statement that names neither a pointer nor an arena (a constant) writes static storage.
         let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
         self.derive(st, &defs, &inputs, refs_ok);
-        // A cloned or moved `Ref` keeps its target alive through the `Ref` it came from, or the object whose field holds it.
+        // A cloned or moved structural `ArenaRef` points where its holder's arena is. An adaptive `Ref` is judged at the
+        // `Observe`, from its targets.
         if let StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) | Operand::Move(src) } | RefOp::MoveOut { dst, src }) = &s.kind {
             if dst.is_bare() {
-                let pin = if src.is_bare() { Pin::Ref(src.local) } else { Pin::Via(src.local) };
-                let mut pins = BTreeSet::from([pin]);
-                if src.is_bare() {
-                    pins.extend(st.pv.get(&src.local).filter(|a| a.len() == 1).and_then(|a| a.iter().next()).into_iter().flat_map(|a| a.obs.iter().copied()));
-                }
                 let pairs = if self.body.local(dst.local).is_some_and(|d| self.tcx.is_arena_ref(d.ty)) { self.ref_pairs(st, src) } else { None };
-                st.pv.insert(dst.local, BTreeSet::from([Alt { pairs, obs: pins }]));
+                st.pv.insert(dst.local, BTreeSet::from([Alt { pairs, obs: BTreeSet::new() }]));
             }
         }
         if let StmtKind::Observe { obs, object, value, .. } = &s.kind {
-            // The pin, and the `Ref` it was taken through, are protection paths next to the arena the target lives in.
-            let mut pins = BTreeSet::from([Pin::Obs(*obs)]);
-            if let Some(rl) = value.place().filter(|p| p.is_bare() && self.is_ref_local(p.local)).map(|p| p.local) {
-                pins.insert(Pin::Ref(rl));
-                if let Some(only) = st.pv.get(&rl).filter(|a| a.len() == 1).and_then(|a| a.iter().next()) {
-                    pins.extend(only.obs.iter().copied());
-                }
+            // A new observation into this slot revokes the pin of every payload an earlier one produced (slot reuse, and
+            // a loop's previous iteration): evidence names the slot, not the payload, so it must not outlive the pin.
+            for alts in st.pv.values_mut() {
+                *alts = std::mem::take(alts).into_iter().map(|mut a| { a.obs.remove(&Pin::Obs(*obs)); a }).collect();
             }
-            // An `ArenaRef` points into the arena of whatever holds it or an ancestor of it, so its target is where its holder is.
-            let via = value.place().filter(|p| self.body.local(p.local).is_some_and(|d| self.tcx.is_arena_ref(d.ty))).and_then(|p| self.ref_pairs(st, p));
-            let alts = st.pv.entry(*object).or_default();
-            *alts = std::mem::take(alts).into_iter().map(|a| Alt { obs: pins.clone(), pairs: a.pairs.or_else(|| via.clone()) }).collect();
+            // The pin is one protection path next to where the target lives: the holder's arena for an `ArenaRef`, the
+            // targets for an adaptive `Ref` (which may be Weak: the handle is no protection at all).
+            let local = value.place().filter(|p| p.is_bare()).map(|p| p.local);
+            let ty = local.and_then(|l| self.body.local(l)).map(|d| d.ty);
+            let via = match (value.place(), ty) {
+                (Some(p), Some(t)) if self.tcx.is_arena_ref(t) => self.ref_pairs(st, p),
+                (_, Some(t)) if self.tcx.is_adap_ref(t) => self.target_pairs(st, local.and_then(|l| st.refs.get(&l))),
+                _ => None,
+            };
+            st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
         }
         // A relocation consumes the storage and every local that names it; a store into a field then revives that field.
         // Locals marked here stay marked: reviving the field does not make an older name for the old storage live.
