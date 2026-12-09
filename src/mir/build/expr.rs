@@ -243,8 +243,10 @@ impl<'a> FnBuilder<'a> {
             }
             let dest = self.temp(e.ty);
             let target = self.new_block();
+            // Only the final build reads the plan; the neutral builds that feed the planner never claim freshness.
+            let ret_origin = if self.neutral() { RetOrigin::Unknown } else { self.mono.memory_plan.result_origins.get(name).copied().unwrap_or_default() };
             self.terminate(
-                TermKind::Call { callee: name.clone(), args: ops, hidden, dest: Place::local(dest), target: Some(target), ret_borrows: Vec::new(), vec_method: self.prelude_vec_method(name, args) },
+                TermKind::Call { callee: name.clone(), args: ops, hidden, dest: Place::local(dest), target: Some(target), ret_borrows: Vec::new(), vec_method: self.prelude_vec_method(name, args), ret_origin },
                 span,
                 Some(e.id),
             );

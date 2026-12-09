@@ -246,6 +246,8 @@ mod tests {
         parr: TyId,
         narr: TyId,
         aref: TyId,
+        /// `() -> i32`, the type of a closure value.
+        func: TyId,
     }
 
     fn env() -> Env {
@@ -263,7 +265,8 @@ mod tests {
         let parr = tcx.array(point, 2);
         let narr = tcx.array(sarr, 1);
         let aref = tcx.arena_ref(point);
-        Env { tcx, int, unit, boolean, weak, text, arr, point, sarr, parr, narr, aref }
+        let func = tcx.func(vec![], int);
+        Env { tcx, int, unit, boolean, weak, text, arr, point, sarr, parr, narr, aref, func }
     }
 
     fn p(n: u32) -> Place {
@@ -305,6 +308,7 @@ mod tests {
                 local(e.narr, LocalKind::Val),
                 local(e.aref, LocalKind::Var),
                 local(e.aref, LocalKind::Var),
+                local(e.func, LocalKind::Var),
             ],
             blocks: blocks
                 .into_iter()
@@ -328,7 +332,7 @@ mod tests {
     }
 
     fn call(target: u32) -> TermKind {
-        TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(0), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None }
+        TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(0), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }
     }
 
     fn placed(b: &Body) -> Vec<String> {
@@ -396,7 +400,7 @@ mod tests {
         let closure = TermKind::CallClosure { callee: Operand::Copy(p(1)), args: vec![], hidden: vec![], dest: p(0), target: Some(BlockId(1)) };
         has(&placed(&with(vec![], closure)), "does not poll on entry");
         // A body that calls itself is just a body with a call.
-        let mut recursive = with(vec![], TermKind::Call { callee: "f".into(), args: vec![], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None });
+        let mut recursive = with(vec![], TermKind::Call { callee: "f".into(), args: vec![], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() });
         has(&placed(&recursive), "does not poll on entry");
         recursive.blocks[0].stmts.push(stmt(SP));
         assert_eq!(placed(&recursive), Vec::<String>::new());
@@ -437,7 +441,7 @@ mod tests {
     }
 
     fn call_with(args: Vec<Operand>, hidden: Vec<ArenaTarget>, target: u32) -> TermKind {
-        TermKind::Call { callee: "g".into(), args, hidden, dest: p(0), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None }
+        TermKind::Call { callee: "g".into(), args, hidden, dest: p(0), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }
     }
 
     /// `Observe`, then a switch on the absent flag: bb1 is the present path (runs `mid`, then `tail`), bb2 the absent one.
@@ -820,11 +824,13 @@ mod tests {
     fn a_call_result_that_may_point_into_an_argument_is_judged_by_the_argument() {
         let e = env();
         let run = |borrowed: bool| {
-            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Current], dest: p(9), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Current], dest: p(9), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None, ret_origin: if borrowed { Default::default() } else { RetOrigin::Fresh } };
             mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2))], t), (vec![SP, assign(0, 9)], TermKind::Return)])
         };
         // An owned result is allocated in the arena the call was given (lexical here); a returned borrow lives wherever its
         // argument does, here in the unrooted dynamic arena.
+        // (`Fresh` is the planner's evidence that the callee built the value itself; `Unknown` is what a forwarded owned
+        // argument looks like, and is judged by the argument exactly like a borrow.)
         assert!(state(&e, &run(false)).iter().all(|m| !m.contains("_9")), "{:?}", state(&e, &run(false)));
         has(&state(&e, &run(true)), "SP: _9 points into dynamic arena _2");
     }
@@ -1148,7 +1154,7 @@ mod tests {
         // arena is not `_2`, and a reference created through it has no provable target (both arenas are rooted here, so the
         // only thing that can reject the second case is the missing identity).
         let run = |borrowed: bool| {
-            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None, ret_origin: if borrowed { Default::default() } else { RetOrigin::Fresh } };
             let s = vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2), create(7), root(ArenaTarget::Current, 7), alloc(8, ArenaTarget::Fresh(7))];
             let after = vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
@@ -1180,7 +1186,7 @@ mod tests {
         // `_12` is a returned borrow of the never-assigned `_9`: its recorded arena is the rooted `_2` (the one the call was
         // given) but where it really lives is unproven. A plain copy `_13 = copy _12` records `_2` again and must not turn the
         // unknown into a known, protected arena.
-        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None };
+        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Fresh(2)], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![0], vec_method: None, ret_origin: Default::default() };
         let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), root(ArenaTarget::Current, 2)], t), (vec![StmtKind::Assign(p(13), Rvalue::Use(Operand::Copy(p(12)))), SP, assign(0, 13)], TermKind::Return)]);
         has(&state(&e, &b), "SP: _13 has no proven protection path");
     }
@@ -1190,7 +1196,7 @@ mod tests {
         let e = env();
         // `_15` is an `ArenaRef` returned by a call that was handed the dynamic arena `_2`; it is observed and the pin released.
         let run = |rooted: bool, borrowed: bool| {
-            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Fresh(2)], dest: p(15), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None };
+            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Fresh(2)], dest: p(15), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None, ret_origin: Default::default() };
             let s = vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).collect::<Vec<_>>();
             let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
@@ -1208,7 +1214,7 @@ mod tests {
         // pointing into the unrooted dynamic arena `_2`, `g` can return it (or a rehomed copy) with its target unchanged.
         let run = |arg: Option<Operand>, rooted: bool| {
             let args: Vec<Operand> = arg.into_iter().collect();
-            let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+            let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
             let s = vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).chain([create_aref(16, ArenaTarget::Fresh(2))]).collect::<Vec<_>>();
             let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
@@ -1225,7 +1231,7 @@ mod tests {
     /// `_15 = g(arg)` then observe `_15`, release, poll, read the payload; `setup` runs first (after `RegionEnter`).
     fn call_then_observe(e: &Env, setup: Vec<StmtKind>, arg: Option<Operand>, scalar_class: bool) -> Vec<String> {
         let args: Vec<Operand> = arg.into_iter().collect();
-        let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
         let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
         let mut b = mk(e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]);
@@ -1273,7 +1279,7 @@ mod tests {
         let e = env();
         // `_12 = g()` is handed the arena of the object `_12` itself, which the call result then overwrites.
         let run = |setup: Vec<StmtKind>| {
-            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::ObjectArena(Local(12))], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::ObjectArena(Local(12))], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
             let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
             state(&e, &mk(&e, vec![(s, t), (vec![SP], TermKind::Return)]))
         };
@@ -1291,7 +1297,7 @@ mod tests {
     /// `_12` is a fully initialised object. `hidden` is handed to a call whose result overwrites `_12`; `middle` runs after it
     /// (the expiry of a root); a poll then reads `_12` through its field.
     fn overwrite(e: &Env, setup: Vec<StmtKind>, hidden: Vec<ArenaTarget>, middle: Vec<StmtKind>) -> Vec<String> {
-        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
         let after = middle.into_iter().chain([SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(12))))]).collect();
         let mut b = mk(e, vec![(s, t), (after, TermKind::Return)]);
@@ -1343,7 +1349,7 @@ mod tests {
 
     fn joined_with(e: &Env, first: Vec<ArenaTarget>, root2: bool, root7: bool, other: Vec<StmtKind>, middle: Vec<StmtKind>) -> Vec<String> {
         let hidden = first.into_iter().chain([ArenaTarget::ObjectArena(Local(12))]).collect();
-        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None };
+        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         let head = [StmtKind::RegionEnter(R0), create(2), create(7), StmtKind::RegionEnter(R1)].into_iter().chain(root2.then(|| root(ArenaTarget::Region(R1), 2))).chain(root7.then(|| root(ArenaTarget::Current, 7))).collect();
         let after = middle.into_iter().chain([SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(12))))]).collect();
         let mut b = mk(e, vec![(head, branch(1, 2)), (object_in(ArenaTarget::Fresh(2)), go(3)), (other, go(3)), (vec![], t), (after, TermKind::Return)]);
@@ -1390,16 +1396,17 @@ mod tests {
         pinned_call(e, shape, expire, borrow, release, false)
     }
 
-    /// `closure`: the call goes through a closure value (`_14`, an unassigned callable-free local standing for it).
+    /// `closure`: the call goes through the closure value `_17` (a `func`-typed local that captured nothing).
     fn pinned_call(e: &Env, shape: u8, expire: bool, borrow: bool, release: bool, closure: bool) -> Vec<String> {
         let dest = if shape == 0 { 8 } else { 12 };
         let hidden = if shape == 0 { ArenaTarget::Fresh(7) } else { ArenaTarget::ObjectArena(Local(12)) };
         let call = if closure {
-            TermKind::CallClosure { callee: Operand::Copy(p(4)), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)) }
+            TermKind::CallClosure { callee: Operand::Copy(p(17)), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)) }
         } else {
-            TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None }
+            TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None, ret_origin: RetOrigin::Fresh }
         };
         let mut head = vec![StmtKind::RegionEnter(R0), create(7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 7)];
+        head.extend(closure.then(|| StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![], by_ref: false, owned_refs: vec![], arena: ArenaTarget::Current })));
         if shape == 1 {
             head.extend([create(2), root(ArenaTarget::Current, 2)]);
         }
@@ -1454,14 +1461,139 @@ mod tests {
     }
 
     #[test]
-    fn a_closure_result_does_not_borrow_protection_from_an_argument_pin() {
+    fn a_closure_call_result_is_never_assumed_independent_of_its_arguments() {
         let e = env();
-        // The closure's environment is an input the body cannot see, so the result is judged by its own result arena (and
-        // the arguments' provenance), never by an argument's pin. (`_14`, the callee, is unassigned in the fixture, so its
-        // own finding is filtered out.)
-        let result = |msgs: Vec<String>| msgs;
-        assert_eq!(result(pinned_call(&e, 0, false, false, false, true)), Vec::<String>::new());
-        has(&result(pinned_call(&e, 0, true, false, false, true)), "that has no protected strong root");
+        // Nothing proves what a closure body returns, so its result keeps every argument's provenance (here an observed
+        // payload of unknown target): rejected whether or not the pin is held and whether or not the result arena is rooted.
+        for (expire, release) in [(false, false), (true, false), (false, true)] {
+            let msgs = pinned_call(&e, 0, expire, false, release, true);
+            assert!(msgs.iter().any(|m| m.contains("_8") && !m.contains("_17")), "expire={expire} release={release}: {msgs:?}");
+        }
+    }
+
+    /// `_2` holds the closure's captured payload `_8`, `_7` the argument `_9`; the closure `_17` captures `_8` and is called
+    /// with `_9`, its result written to `_10`.
+    fn closure_call(e: &Env, env_rooted: bool, arg_rooted: bool) -> Vec<String> {
+        let mut s = vec![StmtKind::RegionEnter(R0), create(2), create(7)];
+        s.extend(env_rooted.then(|| root(ArenaTarget::Current, 2)));
+        s.extend(arg_rooted.then(|| root(ArenaTarget::Current, 7)));
+        s.extend([alloc(8, ArenaTarget::Fresh(2)), alloc(9, ArenaTarget::Fresh(7))]);
+        s.push(StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current }));
+        let t = TermKind::CallClosure { callee: Operand::Copy(p(17)), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Current], dest: p(10), target: Some(BlockId(1)) };
+        state(e, &mk(e, vec![(s, t), (vec![SP, assign(0, 10)], TermKind::Return)]))
+    }
+
+    #[test]
+    fn a_closure_call_needs_its_environment_and_its_argument_protected_and_its_result_depends_on_both() {
+        let e = env();
+        assert_eq!(closure_call(&e, true, true), Vec::<String>::new());
+        // Unprotected environment, protected argument: the call itself reads the closure, and the result inherits it.
+        let env_bad = closure_call(&e, false, true);
+        has(&env_bad, "SP: _17 points into dynamic arena _2");
+        has(&env_bad, "SP: _10 points into dynamic arena _2");
+        assert!(!env_bad.iter().any(|m| m.contains("_9")), "{env_bad:?}");
+        // Protected environment, unprotected argument.
+        let arg_bad = closure_call(&e, true, false);
+        has(&arg_bad, "SP: _9 points into dynamic arena _7");
+        has(&arg_bad, "SP: _10 points into dynamic arena _7");
+        assert!(!arg_bad.iter().any(|m| m.contains("_17")), "{arg_bad:?}");
+    }
+
+    // --- the call-result contract (`RetOrigin`): fresh versus forwarded results (#390) ---
+    //
+    // Source programs cannot reach most of these shapes: the builder lets a callee hand back an argument only through
+    // `return move param`, which the planner records as `RetOrigin::Unknown` (`tests/result_origin.rs`), and the call hides
+    // behind the planner's promotion of anything it forwards. These are executable-MIR contract tests: whatever MIR reaches
+    // the verifier, a result is only ever judged independent of its arguments when its `ret_origin` says `Fresh`.
+
+    /// `_8` (the argument payload) lives in `_2`, rooted by `r1`; the call is handed `_7`, rooted by the open region (by `r1`
+    /// when `result_in_r1`). `g(_8)` writes `_9` (or `_8` when `overlap`), then `expire` ends `r1`, a poll runs and the
+    /// result is read. `recreate` makes the argument an object of an earlier instance of `_2`. `chain`: `_9` is forwarded
+    /// once more by a second call into `_10`.
+    #[allow(clippy::too_many_arguments)]
+    fn forward(e: &Env, origin: RetOrigin, expire: bool, overlap: bool, recreate: bool, result_in_r1: bool, chain: bool) -> Vec<String> {
+        let first_dest = if overlap { 8 } else { 9 };
+        let mut s = vec![StmtKind::RegionEnter(R0), create(2), create(7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 2)];
+        s.push(root(if result_in_r1 { ArenaTarget::Region(R1) } else { ArenaTarget::Current }, 7));
+        s.push(alloc(8, ArenaTarget::Fresh(2)));
+        if recreate {
+            s.extend([create(2), root(ArenaTarget::Region(R1), 2)]);
+        }
+        let g = |arg: u32, dest: u32, target: u32| TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![ArenaTarget::Fresh(7)], dest: p(dest), target: Some(BlockId(target)), ret_borrows: vec![], vec_method: None, ret_origin: origin };
+        let last = if chain { 10 } else { first_dest };
+        let mut after: Vec<StmtKind> = expire.then_some(StmtKind::RegionExit(R1)).into_iter().collect();
+        after.extend([SP, assign(0, last)]);
+        let blocks = if chain {
+            vec![(s, g(8, 9, 1)), (vec![], g(9, 10, 2)), (after, TermKind::Return)]
+        } else {
+            vec![(s, g(8, first_dest, 1)), (after, TermKind::Return)]
+        };
+        let mut b = mk(e, blocks);
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        state(e, &b)
+    }
+
+    #[test]
+    fn a_forwarded_argument_is_judged_by_the_argument_not_by_the_result_arena() {
+        let e = env();
+        for overlap in [false, true] {
+            let unknown = |expire| forward(&e, RetOrigin::Unknown, expire, overlap, false, false, false);
+            // The argument's root is valid: accepted. It expires while the result arena `_7` stays rooted: rejected, because
+            // the result *is* the argument (`return move param`); the pre-call provenance survives `_8 = g(move _8)`.
+            assert_eq!(unknown(false), Vec::<String>::new(), "overlap={overlap}");
+            has(&unknown(true), "points into dynamic arena _2 that has no protected strong root");
+            // A callee that builds its own result is protected by the arena it was handed alone.
+            let fresh = |expire| forward(&e, RetOrigin::Fresh, expire, overlap, false, false, false);
+            assert_eq!(fresh(false), Vec::<String>::new());
+            assert_eq!(fresh(true), Vec::<String>::new(), "overlap={overlap}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_result_is_unprotected_once_its_own_arena_root_expires() {
+        let e = env();
+        for origin in [RetOrigin::Fresh, RetOrigin::Unknown] {
+            let msgs = forward(&e, origin, true, false, false, true, false);
+            has(&msgs, "_9 points into dynamic arena _7 that has no protected strong root");
+        }
+    }
+
+    #[test]
+    fn a_forwarded_argument_from_an_earlier_instance_never_gets_the_current_roots() {
+        let e = env();
+        // `_8` was allocated in `_2` before it was created (and rooted) again: only a result that does not depend on it is fine.
+        has(&forward(&e, RetOrigin::Unknown, false, false, true, false, false), "earlier instance");
+        // A fresh result does not excuse the argument: it must still be protected *during* the call, and it is not; the result
+        // itself carries no finding of its own.
+        let fresh = forward(&e, RetOrigin::Fresh, false, false, true, false, false);
+        has(&fresh, "SP: _8 points into dynamic arena _2 that belongs to an earlier instance of the arena and has no strong root at the call");
+        assert!(!fresh.iter().any(|m| m.contains("_9")), "{fresh:?}");
+    }
+
+    #[test]
+    fn a_result_forwarded_through_a_second_call_keeps_the_original_payloads_protection() {
+        let e = env();
+        assert_eq!(forward(&e, RetOrigin::Unknown, false, false, false, false, true), Vec::<String>::new());
+        has(&forward(&e, RetOrigin::Unknown, true, false, false, false, true), "_10 points into dynamic arena _2");
+        // Two fresh calls: the second one's argument is the first result, which a fresh callee does not retain.
+        assert_eq!(forward(&e, RetOrigin::Fresh, true, false, false, false, true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_call_result_never_inherits_an_observation_pin_not_even_from_its_own_arena() {
+        let e = env();
+        // Conservative by design: a held pin keeps the observed payload alive, and the model has no proof that it also keeps
+        // *other* payloads of the same arena instance alive (the registry, not the pin, decides that), so a result in the
+        // observed arena needs its own root. With a root: accepted; without: rejected, pin held or not.
+        let run = |rooted: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(7)];
+            s.extend(rooted.then(|| root(ArenaTarget::Current, 7)));
+            s.push(observe());
+            let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![ArenaTarget::Fresh(7)], dest: p(8), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Fresh };
+            state(&e, &mk(&e, vec![(s, branch_absent()), (vec![], call), (vec![SP], TermKind::Return), (vec![SP, assign(0, 8)], TermKind::Return)]))
+        };
+        assert_eq!(run(true), Vec::<String>::new());
+        has(&run(false), "_8 points into dynamic arena _7 that has no protected strong root");
     }
 
     #[test]
@@ -1645,7 +1777,7 @@ mod tests {
     #[test]
     fn adversarial_a_call_argument_that_is_dropped_by_the_callee_is_still_protected_at_the_call() {
         let e = env();
-        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(8))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(8))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         let b = mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2)), StmtKind::Assign(p(8), Rvalue::Use(Operand::Copy(p(8))))], t), (vec![SP], TermKind::Return)]);
         has(&state(&e, &b), "at the call");
     }

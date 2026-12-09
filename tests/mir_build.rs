@@ -1137,7 +1137,7 @@ fn a_fresh_object_handed_to_a_call_is_no_longer_provably_fresh() {
         b.blocks.push(tail);
         let next = BlockId(b.blocks.len() as u32 - 1);
         let mut call = template;
-        call.kind = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(Place::local(obj))], hidden: vec![], dest: Place::local(b.ret), target: Some(next), ret_borrows: vec![], vec_method: None };
+        call.kind = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(Place::local(obj))], hidden: vec![], dest: Place::local(b.ret), target: Some(next), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         b.blocks[bi].term = Some(call);
     });
     assert!(m.iter().any(|m| m.contains("fresh Store") && m.contains("empty slot")), "{m:?}");

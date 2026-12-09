@@ -532,6 +532,41 @@ enum Input {
     Alts(Pv),
 }
 
+/// How a derived pointer relates to the inputs it is derived from; the one place the combinations of "known arena",
+/// "alias of an argument" and "pin inheritance" are decided (`derive`). Input facts that matter per category:
+/// - `Alias`: a copy, projection, pattern bind or intrinsic result. It *is* its inputs: the arena the transfer function
+///   named (`st.f`) places it, an unproven input poisons it, and a pin every input shares still protects it.
+/// - `Capture`: a closure environment. Arena operand and every captured pointer (a `Ref` capture keeps its own target).
+/// - `Bind`: the bindings a `match` terminator introduces. The transfer function names their arena (`st.f`) and that decides
+///   even when the scrutinee read is unproven (the binding is copied into the arena the transfer names); no pin is inherited.
+///   This is the behaviour terminators had before the call-result contract and is kept unchanged.
+/// - `CallDependent`: a call result that may be, hold or point into an argument (`ret_borrows`, container method, a
+///   closure call, a callee whose result origin is `Unknown`). Arena operands and **every** argument's provenance; the
+///   known owner of `st.f` never overrides it.
+/// - `CallFresh`: a call result the callee built itself (`RetOrigin::Fresh`). Only the arenas the call was handed; an
+///   argument's pin, root state or unknown provenance neither protects nor poisons it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Derivation {
+    Alias,
+    Capture,
+    Bind,
+    CallDependent,
+    CallFresh,
+}
+
+impl Derivation {
+    /// A `Ref` input keeps its own target alive and hands no raw pointer to what it is derived into.
+    fn refs_ok(self) -> bool {
+        !matches!(self, Derivation::Alias)
+    }
+
+    /// Whether the transfer function's known arena (`st.f`) places the result: an alias of an argument lives wherever that
+    /// argument does, so it does not.
+    fn arena_decides(self) -> bool {
+        matches!(self, Derivation::Alias | Derivation::Bind | Derivation::CallFresh)
+    }
+}
+
 /// One definition by a statement: the local and what it now holds.
 #[derive(Default)]
 struct Gen {
@@ -1027,7 +1062,12 @@ impl Ctx<'_> {
             }
             if self.is_ref_local(*d) {
                 st.refs.insert(*d, unknown());
-                st.carrier.insert(*d, if exact { c } else { unknown() });
+                // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
+                let mut carrier = c.clone();
+                if !exact {
+                    carrier.extend(unknown());
+                }
+                st.carrier.insert(*d, carrier);
             } else if self.body.local(*d).is_some_and(|l| self.tcx.is_callable(l.ty)) {
                 // No interprocedural proof that a returned closure holds no scoped `Ref` (an object argument may hold one in a
                 // field), so it is treated as possibly capturing any scoped arena of this body.
@@ -1044,8 +1084,13 @@ impl Ctx<'_> {
         }
         t.kind.walk(&mut |u| inputs.extend(self.local_input(u)));
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
-        let independent = matches!(&t.kind, TermKind::Call { .. }) && !aliases_args;
-        self.derive(st, &defs, &inputs, true, aliases_args, &prev, true, independent);
+        // The result origin is evidence from the planner (`RetOrigin`), never guessed from an empty `ret_borrows`.
+        let how = match &t.kind {
+            TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args => Derivation::CallFresh,
+            TermKind::Call { .. } | TermKind::CallClosure { .. } => Derivation::CallDependent,
+            _ => Derivation::Bind,
+        };
+        self.derive(st, &defs, &inputs, how, &prev);
         self.derive_ref_old(st, &defs, &inputs, &prev);
         // A reference returned by a call may point into an arena the call was given to build it in, **or** at anything an
         // argument can reach (`ret_borrows` is empty for ordinary calls, and a `Ref` argument can be returned or rehomed with
@@ -1367,16 +1412,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// `independent`: a call result that is an owned value (not a closure) of an ordinary call without `ret_borrows` or
-    /// container method: the planner materialises it in an arena the call was given and it neither aliases nor retains an
-    /// argument's payload, so its protection comes from those result arenas alone. An argument's observation pin, root state
-    /// or unknown provenance says nothing about where the result lives and must neither protect nor poison it.
-    ///
-    /// `call`: the result of a call is materialised by the callee in an arena it was given (the planner's guarantee), so a
-    /// known arena decides even when an argument is unproven; a copy, projection or capture is an alias of what it reads,
-    /// so an unproven input makes the result unproven whatever arena `st.f` names.
-    #[allow(clippy::too_many_arguments)]
-    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool, from_inputs: bool, prev: &Snap, call: bool, independent: bool) {
+    /// Derives the provenance of `defs` from `inputs` under one [`Derivation`] category.
+    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], how: Derivation, prev: &Snap) {
         let arena_alt = |st: &S, o: Option<Own>| match o {
             None => unproven(),
             Some(Own::Dyn(n)) => Alt { pairs: Some(BTreeMap::from([(n, Self::root_state(st, n))])), obs: BTreeSet::new() },
@@ -1389,15 +1426,17 @@ impl Ctx<'_> {
             }
             // `from_inputs`: the result may point into an argument whatever arena the call was given (a returned borrow, an
             // element of a container), so the arena the transfer function derived does not decide.
-            let own = st.f.get(d).copied().filter(|_| !from_inputs);
+            // A callable result is never `CallFresh`: its environment may hold captures.
+            let how = if how == Derivation::CallFresh && self.tcx.is_callable(decl.ty) { Derivation::CallDependent } else { how };
+            let fresh = how == Derivation::CallFresh;
+            let own = st.f.get(d).copied().filter(|_| how.arena_decides());
             // What each input says on its own: its ways (a pointer), or the arena itself.
             let mut parts: Vec<Pv> = Vec::new();
             // Arena operands that name an earlier instance or cannot be proven: they override what `st.f` says.
             let mut arena_override: Vec<Alt> = Vec::new();
             let mut seen: BTreeSet<Local> = BTreeSet::new();
-            let independent = independent && !self.tcx.is_callable(decl.ty);
             for i in inputs {
-                if independent && matches!(i, Input::Local(_) | Input::Unknown) {
+                if fresh && matches!(i, Input::Local(_) | Input::Unknown) {
                     continue;
                 }
                 match i {
@@ -1425,7 +1464,7 @@ impl Ctx<'_> {
                         }
                         // A `Ref` argument or capture keeps its own target alive and hands no raw pointer to a callee's result
                         // or a closure's environment; anywhere else it says nothing about where the result lives.
-                        if is_ref && refs_ok {
+                        if is_ref && how.refs_ok() {
                             continue;
                         }
                         parts.push(if is_ref { BTreeSet::from([unproven()]) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
@@ -1436,7 +1475,7 @@ impl Ctx<'_> {
                 // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
                 Some(o) => {
                     // A call result is built by the callee in that arena: an argument's pin protects the argument's own payload, not it.
-                    let obs = if call { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
+                    let obs = if fresh || how == Derivation::Bind { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
                     let mut alt = arena_alt(st, Some(o));
                     // An arena operand that names an earlier instance or cannot be proven overrides what `st.f` says.
                     for x in &arena_override {
@@ -1452,7 +1491,7 @@ impl Ctx<'_> {
                     }
                     let mut out = BTreeSet::from([Alt { obs, ..alt }]);
                     // Unknown provenance is not made known by an unrelated arena fact: an alias of an unproven input stays so.
-                    if !call && parts.iter().flatten().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
+                    if !fresh && how != Derivation::Bind && parts.iter().flatten().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
                         out.insert(unproven());
                     }
                     out
@@ -2037,7 +2076,7 @@ impl Ctx<'_> {
         let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
         // A closure environment holds what it captured: a raw pointer captured from an unprotected arena is reached through the
         // closure after a poll, whatever arena the environment itself lives in.
-        self.derive(st, &defs, &inputs, refs_ok, refs_ok, &prev, false, false);
+        self.derive(st, &defs, &inputs, if refs_ok { Derivation::Capture } else { Derivation::Alias }, &prev);
         self.derive_ref_old(st, &defs, &inputs, &prev);
         // A reference created through an object's arena targets the arena that *object* belongs to: an earlier instance
         // when the object was allocated before the arena local was created again, and nothing provable when that is unknown.
