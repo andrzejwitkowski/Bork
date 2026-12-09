@@ -834,10 +834,27 @@ impl Ctx<'_> {
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena.
     fn read(&self, st: &S, p: &Place) -> Option<Own> {
         if p.is_bare() {
-            st.f.get(&p.local).copied()
+            Self::owner_fact(st, p.local)
         } else {
-            Self::contained_base(p).and_then(|b| st.f.get(&b).copied())
+            Self::contained_base(p).and_then(|b| Self::owner_fact(st, b))
         }
+    }
+
+    /// The arena `st.f` names for `l`, as a *payload owner*: only while the pointer facts of `l` do not contradict it. A call
+    /// result is given its result sink as `st.f` (where the callee was told to allocate, which the lifetime checks use), but
+    /// a forwarded object handle lives where its argument does: when `pv` says `l` may point into a dynamic arena other than
+    /// `st.f`, (or into any when `st.f` is not dynamic), the owner is unknown and every copy, borrow and projection of `l`
+    /// must read `pv`, never `st.f`.
+    fn owner_fact(st: &S, l: Local) -> Option<Own> {
+        let o = st.f.get(&l).copied()?;
+        let consistent = st.pv.get(&l).is_none_or(|alts| {
+            alts.iter().all(|a| match (&a.pairs, o) {
+                (Some(m), Own::Dyn(n)) => m.keys().all(|k| *k == n),
+                (Some(m), _) => m.is_empty(),
+                (None, _) => true,
+            })
+        });
+        consistent.then_some(o)
     }
 
     /// The arenas a `Ref` operand may point into. A constant is an absent reference; anything not tracked is unknown.
@@ -1310,7 +1327,7 @@ impl Ctx<'_> {
             ArenaTarget::Home(l) if self.body.local(*l).is_some_and(|d| self.tcx.is_managed_ref(d.ty) || self.tcx.is_text(d.ty) || self.tcx.is_array(self.tcx.deref_ty(d.ty))) => {
                 self.body.local(*l).map_or(Ident::Unknown, |d| Ident::Cur(self.eff(d.region)))
             }
-            ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => match st.f.get(l).copied() {
+            ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => match Self::owner_fact(st, *l) {
                 None => Ident::Unknown,
                 Some(Own::Dyn(n)) => match st.pv.get(l).filter(|v| !v.is_empty()) {
                     Some(v) if v.iter().any(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&n)), Some(Root::Old(_)))) => Ident::Old(n),

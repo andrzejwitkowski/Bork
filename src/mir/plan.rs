@@ -1326,7 +1326,11 @@ pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
     for (id, body) in bodies.iter().enumerate() {
         let ret_ty = body.locals[body.ret.0 as usize].ty;
         let unique = st.ids.get(&body.name).copied().flatten() == Some(id);
-        if unique && !st.ret_unresolved.contains(&id) && !tcx.is_managed_ref(ret_ty) && !tcx.is_callable(ret_ty) {
+        // Resolved is not enough: a returned object may *retain* an argument (`fill(&rw h, move p)` stores it in `h`). Nothing the
+        // returned value reaches may be a parameter's origin.
+        let seeds = st.org.get(&(id, body.ret)).cloned().unwrap_or_default();
+        let retains_param = seeds.iter().chain(st.reach(&seeds).iter()).any(|n| st.virt.contains_key(n));
+        if unique && !st.ret_unresolved.contains(&id) && !retains_param && !tcx.is_managed_ref(ret_ty) && !tcx.is_callable(ret_ty) {
             result_origins.insert(body.name.clone(), RetOrigin::Fresh);
         }
     }
