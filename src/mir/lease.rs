@@ -527,6 +527,9 @@ enum Input {
     /// payload lives is not known, so nothing is derived from the holder.
     Unknown,
     Arena(Ident),
+    /// An arena operand with no unique identity whose every feasible arena is named by these alternatives (pre-call state,
+    /// observation pins stripped: a pin protects the operand's own payload, not what the callee builds).
+    Alts(Pv),
 }
 
 /// One definition by a statement: the local and what it now holds.
@@ -998,6 +1001,10 @@ impl Ctx<'_> {
         };
         // Every operand is read as it was before the result overwrote its destination (`_r = f(move _r)`).
         let hidden_ids: Vec<Ident> = hidden.iter().map(|a| self.ident(a, t.region, st)).collect();
+        // The result's owner facts come from the same pre-call identities: an operand that is not exactly identified makes the
+        // owner unknown (never a unique owner from the operands that happen to resolve), and every alternative is kept.
+        let hidden_own: Vec<Option<Own>> = hidden_ids.iter().map(|i| if let Ident::Cur(o) = i { Some(*o) } else { None }).collect();
+        let hidden_alts: Vec<Option<Pv>> = hidden.iter().zip(&hidden_ids).map(|(a, i)| if *i == Ident::Unknown { self.arena_alts(st, a) } else { None }).collect();
         let arg_reach: Vec<Option<BTreeMap<Local, Root>>> = match &t.kind {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter(|a| a.place().is_some()).map(|a| self.arg_reach(st, a, t.region)).collect(),
             _ => Vec::new(),
@@ -1013,24 +1020,25 @@ impl Ctx<'_> {
             self.kill(st, *d);
             // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
             // was given, so it carries the kind of one of those.
-            let mut c: Tg = hidden.iter().filter_map(|a| self.resolve(a, t.region, st)).collect();
-            if c.is_empty() {
+            let exact = hidden_own.iter().all(Option::is_some);
+            let mut c: Tg = hidden_own.iter().flatten().copied().collect();
+            if hidden.is_empty() {
                 c.insert(self.eff(t.region));
             }
             if self.is_ref_local(*d) {
                 st.refs.insert(*d, unknown());
-                st.carrier.insert(*d, c);
+                st.carrier.insert(*d, if exact { c } else { unknown() });
             } else if self.body.local(*d).is_some_and(|l| self.tcx.is_callable(l.ty)) {
                 // No interprocedural proof that a returned closure holds no scoped `Ref` (an object argument may hold one in a
                 // field), so it is treated as possibly capturing any scoped arena of this body.
                 st.caps.insert(*d, unknown());
-            } else if let (1, Some(only), true) = (c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
+            } else if let (true, 1, Some(only), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
             }
         }
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
-        let mut inputs: Vec<Input> = hidden_ids.iter().map(|i| Input::Arena(*i)).collect();
+        let mut inputs: Vec<Input> = hidden_ids.iter().zip(hidden_alts).map(|(i, alts)| alts.map_or(Input::Arena(*i), Input::Alts)).collect();
         if hidden.is_empty() {
             inputs.push(Input::Arena(Ident::Cur(self.eff(t.region))));
         }
@@ -1060,7 +1068,16 @@ impl Ctx<'_> {
                 };
             };
             for i in &inputs {
-                let Input::Arena(id) = i else { continue };
+                let id = match i {
+                    Input::Arena(id) => id,
+                    Input::Alts(alts) => {
+                        for a in alts {
+                            join_in(&mut pairs, a.pairs.clone());
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
                 let add = match id {
                     Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(*n, Self::root_state(st, *n))])),
                     Ident::Old(n) => Some(BTreeMap::from([(*n, Root::Old(None))])),
@@ -1388,6 +1405,7 @@ impl Ctx<'_> {
                         (Ident::Cur(_), Some(_)) => {}
                     },
                     Input::Unknown => parts.push(BTreeSet::from([unproven()])),
+                    Input::Alts(alts) => parts.push(alts.clone()),
                     Input::Local(l) if !seen.insert(*l) => {}
                     Input::Local(l) => {
                         let Some(ld) = self.body.local(*l) else { continue };
@@ -1447,10 +1465,19 @@ impl Ctx<'_> {
                 Ident::Cur(Own::Dyn(n)) if !self.root_ok(st, &Self::root_state(st, n)) => rep(None, format!("SP: dynamic arena _{} handed to the call has no protected strong root", n.0)),
                 Ident::Old(n) => rep(None, format!("SP: the call is handed an earlier instance of dynamic arena _{} that has no protected strong root", n.0)),
                 // The callee polls while it allocates there: an arena this body cannot identify has no proof of protection.
-                Ident::Unknown => rep(None, "SP: the call is handed an arena whose identity is not provable".to_string()),
+                // No unique identity is not unknown protection: every arena the operand may name must be rooted (pv alternatives).
+                Ident::Unknown if !self.arena_alts(st, a).is_some_and(|alts| alts.iter().all(|x| x.pairs.iter().flatten().all(|(_, r)| self.root_ok(st, r)))) => rep(None, "SP: the call is handed an arena whose identity is not provable and not every arena it may name is protected".to_string()),
                 _ => {}
             }
         }
+    }
+
+    /// The alternatives for the arena a `Home`/`ObjectArena` operand may name, from the pointer facts of the object: `None`
+    /// unless every way the object got its value names its arenas (a path with unknown provenance has no proof).
+    fn arena_alts(&self, st: &S, a: &ArenaTarget) -> Option<Pv> {
+        let (ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) = a else { return None };
+        let alts = st.pv.get(l).filter(|v| !v.is_empty())?;
+        alts.iter().all(|x| x.pairs.is_some()).then(|| alts.iter().map(|x| Alt { pairs: x.pairs.clone(), obs: BTreeSet::new() }).collect())
     }
 
     fn root_ok(&self, _st: &S, r: &Root) -> bool {

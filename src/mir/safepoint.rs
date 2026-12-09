@@ -1285,6 +1285,101 @@ mod tests {
         has(&run(vec![create(2), obj(ArenaTarget::Fresh(2))]), "strong root");
     }
 
+    // --- one pre-call state for the call transfer (#390, synthetic executable-MIR contract tests: the builder hands a call
+    // `ObjectArena`/`Home` of an object it also overwrites only for a few container methods, never two dynamic operands) ---
+
+    /// `_12` is a fully initialised object. `hidden` is handed to a call whose result overwrites `_12`; `middle` runs after it
+    /// (the expiry of a root); a poll then reads `_12` through its field.
+    fn overwrite(e: &Env, setup: Vec<StmtKind>, hidden: Vec<ArenaTarget>, middle: Vec<StmtKind>) -> Vec<String> {
+        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
+        let after = middle.into_iter().chain([SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(12))))]).collect();
+        let mut b = mk(e, vec![(s, t), (after, TermKind::Return)]);
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        with_point_field(&mut b, e.int);
+        state(e, &b)
+    }
+
+    fn object_in(arena: ArenaTarget) -> Vec<StmtKind> {
+        vec![StmtKind::Alloc { dst: p(12), kind: AllocKind::Object { class: "Point".into() }, arena }, StmtKind::Assign(field0(12), Rvalue::Use(Operand::Const(Const::Int(1))))]
+    }
+
+    #[test]
+    fn a_result_written_over_its_own_object_arena_operand_keeps_that_arenas_proof() {
+        let e = env();
+        // `_2` is rooted by `r1`, `_7` by the open region. The object lives in `_2` and the call is given only that arena.
+        let run = |home: bool, expire: bool| {
+            let setup = [create(2), create(7), root(ArenaTarget::Current, 7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 2)].into_iter().chain(object_in(ArenaTarget::Fresh(2))).collect();
+            let op = if home { ArenaTarget::Home(Local(12)) } else { ArenaTarget::ObjectArena(Local(12)) };
+            overwrite(&e, setup, vec![op], expire.then_some(StmtKind::RegionExit(R1)).into_iter().collect())
+        };
+        for home in [false, true] {
+            assert_eq!(run(home, false), Vec::<String>::new());
+            has(&run(home, true), "strong root");
+        }
+    }
+
+    #[test]
+    fn a_result_of_several_hidden_arenas_needs_every_one_of_them_protected() {
+        let e = env();
+        // `_7` is created fresh for the call (second operand = the object's own arena `_2`): the result may live in either.
+        // Only `_7` stays rooted when `r1` ends; the result must not be accepted under `_7`'s root.
+        let run = |expire: bool, second_object: bool| {
+            let (first, second) = (ArenaTarget::Fresh(7), ArenaTarget::ObjectArena(Local(12)));
+            let hidden = if second_object { vec![first, second] } else { vec![second, first] };
+            let setup = [create(2), create(7), root(ArenaTarget::Current, 7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 2)].into_iter().chain(object_in(ArenaTarget::Fresh(2))).collect();
+            overwrite(&e, setup, hidden, expire.then_some(StmtKind::RegionExit(R1)).into_iter().collect())
+        };
+        for second_object in [true, false] {
+            assert_eq!(run(false, second_object), Vec::<String>::new());
+            has(&run(true, second_object), "strong root");
+        }
+    }
+
+    /// Two incoming paths put `_12` in `_2` or in `_7`; the call is handed `ObjectArena(_12)` and overwrites `_12`.
+    fn joined(e: &Env, root2: bool, root7: bool, other: Vec<StmtKind>, middle: Vec<StmtKind>) -> Vec<String> {
+        joined_with(e, vec![], root2, root7, other, middle)
+    }
+
+    fn joined_with(e: &Env, first: Vec<ArenaTarget>, root2: bool, root7: bool, other: Vec<StmtKind>, middle: Vec<StmtKind>) -> Vec<String> {
+        let hidden = first.into_iter().chain([ArenaTarget::ObjectArena(Local(12))]).collect();
+        let t = TermKind::Call { callee: "g".into(), args: vec![], hidden, dest: p(12), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None };
+        let head = [StmtKind::RegionEnter(R0), create(2), create(7), StmtKind::RegionEnter(R1)].into_iter().chain(root2.then(|| root(ArenaTarget::Region(R1), 2))).chain(root7.then(|| root(ArenaTarget::Current, 7))).collect();
+        let after = middle.into_iter().chain([SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(12))))]).collect();
+        let mut b = mk(e, vec![(head, branch(1, 2)), (object_in(ArenaTarget::Fresh(2)), go(3)), (other, go(3)), (vec![], t), (after, TermKind::Return)]);
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        with_point_field(&mut b, e.int);
+        state(e, &b)
+    }
+
+    #[test]
+    fn an_arena_with_no_unique_identity_is_protected_when_every_arena_it_may_name_is() {
+        let e = env();
+        let in7 = || object_in(ArenaTarget::Fresh(7));
+        // Both arenas rooted: accepted, with or without the result being used later.
+        assert_eq!(joined(&e, true, true, in7(), vec![]), Vec::<String>::new());
+        // One of them unrooted: rejected at the call.
+        has(&joined(&e, true, false, in7(), vec![]), "not every arena it may name is protected");
+        has(&joined(&e, false, true, in7(), vec![]), "not every arena it may name is protected");
+        // One alternative genuinely unknown (`_12` copied from the never-written `_13`): rejected.
+        has(&joined(&e, true, true, vec![assign(12, 13)], vec![]), "not every arena it may name is protected");
+        // An earlier instance of `_7` (recreated after `_12` was allocated in it) is no alternative the new root protects.
+        has(&joined(&e, true, true, [create(7)].into_iter().chain(in7()).chain([create(7), root(ArenaTarget::Current, 7)]).collect(), vec![]), "not every arena it may name is protected");
+    }
+
+    #[test]
+    fn a_result_from_one_of_several_possible_arenas_is_unprotected_once_either_root_ends() {
+        let e = env();
+        let in7 = || object_in(ArenaTarget::Fresh(7));
+        // The call result is handed back over `_12`: it may live in `_2` (rooted by `r1`) or in `_7` (rooted by the region).
+        assert_eq!(joined(&e, true, true, in7(), vec![]), Vec::<String>::new());
+        has(&joined(&e, true, true, in7(), vec![StmtKind::RegionExit(R1)]), "strong root");
+        // A second, exactly identified operand (the open region) must not stand in for the unresolved one.
+        let lex = || vec![ArenaTarget::Current];
+        assert_eq!(joined_with(&e, lex(), true, true, in7(), vec![]), Vec::<String>::new());
+        has(&joined_with(&e, lex(), true, true, in7(), vec![StmtKind::RegionExit(R1)]), "strong root");
+    }
+
     #[test]
     fn a_reference_read_from_a_field_is_structural_only_for_an_arena_ref() {
         let e = env();
