@@ -34,3 +34,10 @@ Rules:
   CI checks are green on which SHA. Do not write "addressed" without one of those.
 - Run the **whole** `--lib` target before pushing, not a `--lib <filter>`: a layout corpus test that the filter skipped
   is what turned CI red on #354. Re-run the golden targets after any change to comments or prelude source too (spans move).
+
+## Finish what the task lists (no "what I did not do" list)
+
+Never end a report with a list of things left undone that the task asked for or that are still open. If something is
+unfinished, finish it before reporting: write the missing test, run the missing check, settle the open question. Report
+only what is actually done and verified. The one exception is a real blocker (missing access, an ambiguous requirement
+that needs the user's decision); then say what blocks it and ask, instead of listing it as a note.
