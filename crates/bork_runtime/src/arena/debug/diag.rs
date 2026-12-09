@@ -110,6 +110,21 @@ struct Arena {
     created: Location,
 }
 
+// The default Drop would free a long parent chain recursively and overflow the stack (#407).
+impl Drop for Arena {
+    fn drop(&mut self) {
+        let mut next = self.parent.take();
+        while let Some(rc) = next {
+            match Rc::try_unwrap(rc) {
+                // Sole owner: detach its parent first so its own Drop has nothing to recurse into.
+                Ok(mut node) => next = node.parent.take(),
+                // Shared: the remaining owner frees the rest of the chain later.
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 struct Frame {
     name: Rc<str>,
     site: Location,
@@ -689,6 +704,28 @@ mod tests {
                 failure(0x1000, 1, 0).unwrap().current.created.path.as_ptr(),
                 first.path.as_ptr()
             );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn dropping_a_child_keeps_a_shared_parent_and_its_history() {
+        std::thread::spawn(|| {
+            arena_created(1, 0);
+            arena_created(2, 1);
+            let parent = DIAG.with(|d| d.borrow().arenas[&1].clone());
+            let child = DIAG.with(|d| d.borrow_mut().arenas.remove(&2).unwrap());
+            // The parent is shared (map + local + child link), so try_unwrap returns Err.
+            drop(child);
+            assert_eq!(Rc::strong_count(&parent), 2);
+            let mut chain = String::new();
+            let mut a = Some(&parent);
+            while let Some(x) = a {
+                chain += &format!("#{} ", x.id);
+                a = x.parent.as_ref();
+            }
+            assert_eq!(chain, "#1 #0 ");
         })
         .join()
         .unwrap();

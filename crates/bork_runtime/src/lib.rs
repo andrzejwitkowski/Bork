@@ -904,8 +904,6 @@ mod tests {
         });
     }
 
-    // debug-runtime's diag::Arena parent chain (Rc) has its own recursive Drop; not covered here.
-    #[cfg(not(feature = "debug-runtime"))]
     #[test]
     fn long_dead_parent_chain_frees_without_deep_recursion() {
         on_small_stack(|| {
