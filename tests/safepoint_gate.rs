@@ -93,3 +93,24 @@ fn recreating_a_rooted_arena_without_rooting_it_again_is_rejected_before_lowerin
     .expect_err("an unrooted new instance");
     assert!(err.contains("invalid MIR") && err.contains("strong root"), "{err}");
 }
+
+/// A payload read through a holder that lives in a dynamic arena (RFC 0008 8.4 A5, "field/buffer pointers"): accepted only
+/// while the holder is observed and the read stays in the holder's own arena (`contained`); a second class field or an
+/// array element reached through the holder has no per-field proof and is rejected.
+#[test]
+fn payload_reads_through_a_dynamic_holder_are_accepted_only_inside_the_holders_arena() {
+    let head = "class Box {\n    name: String\n}\nclass Node {\n    name: String\n    b: Box\n    xs: [String; 1]\n}\nclass Link {\n    next: ArenaRef<Node>\n}\nfun f(): i32 { return 1 }\nfun main(): i32 {\n    val r: ArenaRef<Node> = Node(\"live\", Box(\"in\"), [\"e\"])\n    var k = 0\n";
+    let link = "    val l: ArenaRef<Link> = Link(r)\n    if val a = l {\n        if val n = a.next {\n            BODY\n        }\n    }\n";
+    let direct = "    if val n = r {\n        BODY\n    }\n";
+    let tail = "    return k\n}\n";
+    let run = |shape: &str, body: &str| emit_source(&format!("{head}{}{tail}", shape.replace("BODY", body)), |_| {});
+    // Accepted: a field of the observed holder, its nested object handle, and a field reached through an `ArenaRef` field.
+    run(direct, "val s = n.name\n k = f()\n println(s)").expect("own field");
+    run(direct, "val b = n.b\n k = f()\n println(b.name)").expect("nested object handle");
+    run(link, "k = f()\n println(n.name)").expect("through an ArenaRef field");
+    // Rejected: provenance of a second class field, an array element, or either reached through a link is not tracked.
+    for (shape, body) in [(direct, "val s = n.b.name\n k = f()\n println(s)"), (direct, "val s = n.xs[0]\n k = f()\n println(s)"), (link, "val s = n.b.name\n k = f()\n println(s)")] {
+        let err = run(shape, body).expect_err(body);
+        assert!(err.contains("no proven protection path"), "{body}: {err}");
+    }
+}
