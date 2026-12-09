@@ -163,7 +163,9 @@ fn a_string_element_is_only_stored_from_storage_that_outlives_the_array() {
     // Sources in the same region and in a longer-lived one are fine, also across a call.
     let accepted = [
         "    val s = concat(\"p\", \"q\")\n    var a = [\"x\", \"y\"]\n    a[1] = move s\n    val k = f()\n    println(a[1])\n    return k\n",
-        "    val outer = [concat(\"s\", \"t\"), \"q\"]\n    var a = [\"x\", \"y\"]\n    {\n        a[1] = outer[0]\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+        "    val outer = [concat(\"s\", \"t\"), \"q\"]\n    {\n        var a = [\"x\", \"y\"]\n        a[1] = outer[0]\n        val k = f()\n        println(a[1])\n    }\n    return f()\n",
+        // `array_lit` copies an observed string into the array's own arena, so it stays valid across a call.
+        "    val r: ArenaRef<Node> = Node(\"live\")\n    var k = 0\n    if val n = r {\n        val a = [n.name]\n        k = f()\n        println(a[0])\n    }\n    return k\n",
     ];
     for body in accepted {
         let source = format!("{head}{body}}}\n");

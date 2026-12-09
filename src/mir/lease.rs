@@ -996,6 +996,12 @@ impl Ctx<'_> {
             TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
             _ => &[],
         };
+        // Every operand is read as it was before the result overwrote its destination (`_r = f(move _r)`).
+        let hidden_ids: Vec<Ident> = hidden.iter().map(|a| self.ident(a, t.region, st)).collect();
+        let arg_reach: Vec<Option<BTreeMap<Local, Root>>> = match &t.kind {
+            TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter(|a| a.place().is_some()).map(|a| self.arg_reach(st, a, t.region)).collect(),
+            _ => Vec::new(),
+        };
         let prev = Self::snap(st, &defs);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
@@ -1024,7 +1030,7 @@ impl Ctx<'_> {
             }
         }
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
-        let mut inputs: Vec<Input> = hidden.iter().map(|a| Input::Arena(self.ident(a, t.region, st))).collect();
+        let mut inputs: Vec<Input> = hidden_ids.iter().map(|i| Input::Arena(*i)).collect();
         if hidden.is_empty() {
             inputs.push(Input::Arena(Ident::Cur(self.eff(t.region))));
         }
@@ -1041,7 +1047,7 @@ impl Ctx<'_> {
                 continue;
             }
             let mut pairs: Option<BTreeMap<Local, Root>> = if aliases_args { None } else { Some(BTreeMap::new()) };
-            let mut join_in = |pairs: &mut Option<BTreeMap<Local, Root>>, add: Option<BTreeMap<Local, Root>>| {
+            let join_in = |pairs: &mut Option<BTreeMap<Local, Root>>, add: Option<BTreeMap<Local, Root>>| {
                 *pairs = match (pairs.take(), add) {
                     (Some(mut m), Some(x)) => {
                         for (n, r) in x {
@@ -1063,22 +1069,8 @@ impl Ctx<'_> {
                 };
                 join_in(&mut pairs, add);
             }
-            if let TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } = &t.kind {
-                for a in args {
-                    let Some(p) = a.place() else { continue };
-                    let Some(ty) = self.place_ty(p) else {
-                        join_in(&mut pairs, None);
-                        continue;
-                    };
-                    let add = if self.tcx.is_managed_ref(ty) {
-                        self.ref_val_pairs(st, a)
-                    } else if !self.tcx.uses_arena_storage(ty) || self.tcx.is_text(ty) {
-                        Some(BTreeMap::new())
-                    } else {
-                        None
-                    };
-                    join_in(&mut pairs, add);
-                }
+            for add in &arg_reach {
+                join_in(&mut pairs, add.clone());
             }
             if let TermKind::CallClosure { callee, .. } = &t.kind {
                 // The closure's environment may hold references too.
@@ -1175,6 +1167,31 @@ impl Ctx<'_> {
             }
         }
         Some(out)
+    }
+
+    /// Where a reference a callee returns may point because of the call argument `a`, as it stands in `st` (before the call
+    /// result is written): a `Ref` by its own target; text and scalars nowhere; an object whose class holds no handle only at
+    /// its own payload, in its own arena (the callee may hand back a reference to it); anything else is unproven.
+    fn arg_reach(&self, st: &S, a: &Operand, region: RegionId) -> Option<BTreeMap<Local, Root>> {
+        let p = a.place()?;
+        let ty = self.place_ty(p)?;
+        if self.tcx.is_managed_ref(ty) {
+            return self.ref_val_pairs(st, a);
+        }
+        if !self.tcx.uses_arena_storage(ty) || self.tcx.is_text(ty) {
+            return Some(BTreeMap::new());
+        }
+        // shortcut: only a bare local of a class with no handle-carrying field; nested objects, arrays, enums stay unproven.
+        let fields = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty)).and_then(|n| self.body.classes.get(&n))?;
+        if !p.is_bare() || self.tcx.is_array(self.tcx.deref_ty(ty)) || fields.iter().any(|f| crate::mir::plan::carries(self.tcx, *f)) {
+            return None;
+        }
+        match self.ident(&ArenaTarget::Home(p.local), region, st) {
+            Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
+            Ident::Old(n) => Some(BTreeMap::from([(n, Root::Old(None))])),
+            Ident::Cur(_) => Some(BTreeMap::new()),
+            Ident::Unknown => None,
+        }
     }
 
     /// Records where the reference now held by the local `dst` points, so an `Observe` of it is judged by its target.
@@ -1429,6 +1446,8 @@ impl Ctx<'_> {
             match self.ident(a, region, st) {
                 Ident::Cur(Own::Dyn(n)) if !self.root_ok(st, &Self::root_state(st, n)) => rep(None, format!("SP: dynamic arena _{} handed to the call has no protected strong root", n.0)),
                 Ident::Old(n) => rep(None, format!("SP: the call is handed an earlier instance of dynamic arena _{} that has no protected strong root", n.0)),
+                // The callee polls while it allocates there: an arena this body cannot identify has no proof of protection.
+                Ident::Unknown => rep(None, "SP: the call is handed an arena whose identity is not provable".to_string()),
                 _ => {}
             }
         }

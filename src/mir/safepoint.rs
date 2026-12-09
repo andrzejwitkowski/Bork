@@ -1222,6 +1222,69 @@ mod tests {
         has(&run(Some(Operand::Copy(p(12))), true), "payload handle _8");
     }
 
+    /// `_15 = g(arg)` then observe `_15`, release, poll, read the payload; `setup` runs first (after `RegionEnter`).
+    fn call_then_observe(e: &Env, setup: Vec<StmtKind>, arg: Option<Operand>, scalar_class: bool) -> Vec<String> {
+        let args: Vec<Operand> = arg.into_iter().collect();
+        let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+        let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
+        let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
+        let mut b = mk(e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]);
+        with_point_field(&mut b, if scalar_class { e.int } else { e.aref });
+        state(e, &b)
+    }
+
+    #[test]
+    fn a_reference_forwarded_into_its_own_local_keeps_its_target() {
+        let e = env();
+        // `_15 = g(move _15)`: the destination is also the argument, so its target must be read from before the call.
+        let run = |rooted: bool| {
+            let setup = [create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).chain([create_aref(15, ArenaTarget::Fresh(2))]).collect();
+            call_then_observe(&e, setup, Some(Operand::Move(p(15))), false)
+        };
+        assert_eq!(run(true), Vec::<String>::new());
+        has(&run(false), "strong root");
+        // An earlier instance of the arena inherits no root of the new one.
+        let setup = vec![create(2), root(ArenaTarget::Current, 2), create_aref(15, ArenaTarget::Fresh(2)), create(2)];
+        has(&call_then_observe(&e, setup, Some(Operand::Move(p(15))), false), "payload handle _8");
+    }
+
+    #[test]
+    fn a_handle_free_object_argument_is_judged_by_its_own_arena() {
+        let e = env();
+        let obj = |arena: ArenaTarget| vec![StmtKind::Alloc { dst: p(12), kind: AllocKind::Object { class: "Point".into() }, arena }, StmtKind::Assign(field0(12), Rvalue::Use(Operand::Const(Const::Int(1))))];
+        let run = |setup: Vec<StmtKind>| call_then_observe(&e, setup, Some(Operand::Copy(p(12))), true);
+        // Lexical object, fresh result in the lexical arena: accepted (the object holds no reference).
+        assert_eq!(run(obj(ArenaTarget::Current)), Vec::<String>::new());
+        // A payload in a rooted dynamic arena stays protected; an unrooted one, or an earlier instance, is rejected.
+        let dynamic = |rooted: bool, recreate: bool| {
+            let mut v = vec![create(2)];
+            v.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
+            v.extend(obj(ArenaTarget::Fresh(2)));
+            v.extend(recreate.then(|| create(2)));
+            v
+        };
+        assert_eq!(run(dynamic(true, false)), Vec::<String>::new());
+        has(&run(dynamic(false, false)), "payload handle _8");
+        has(&run(dynamic(true, true)), "payload handle _8");
+    }
+
+    #[test]
+    fn a_hidden_arena_the_body_cannot_identify_is_not_assumed_protected() {
+        let e = env();
+        // `_12 = g()` is handed the arena of the object `_12` itself, which the call result then overwrites.
+        let run = |setup: Vec<StmtKind>| {
+            let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::ObjectArena(Local(12))], dest: p(12), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+            let s = std::iter::once(StmtKind::RegionEnter(R0)).chain(setup).collect::<Vec<_>>();
+            state(&e, &mk(&e, vec![(s, t), (vec![SP], TermKind::Return)]))
+        };
+        let obj = |arena: ArenaTarget| StmtKind::Alloc { dst: p(12), kind: AllocKind::Object { class: "Point".into() }, arena };
+        // Never allocated here: the arena has no provable identity.
+        has(&run(vec![]), "identity is not provable");
+        // Allocated in a rooted dynamic arena: identified and protected. Unrooted: rejected.
+        assert_eq!(run(vec![create(2), root(ArenaTarget::Current, 2), obj(ArenaTarget::Fresh(2))]), Vec::<String>::new());
+        has(&run(vec![create(2), obj(ArenaTarget::Fresh(2))]), "strong root");
+    }
+
     #[test]
     fn a_reference_read_from_a_field_is_structural_only_for_an_arena_ref() {
         let e = env();
