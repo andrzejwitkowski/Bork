@@ -1635,6 +1635,8 @@ mod tests {
                 blocks_tail.push((vec![SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(18))))], TermKind::Return));
                 after = vec![];
             }
+            // An allocation made in the forwarded object's own arena lives where the object does.
+            "alloc_in_object_arena" => after.extend(object_in(ArenaTarget::ObjectArena(Local(13))).into_iter().map(|k| match k { StmtKind::Alloc { kind, arena, .. } => StmtKind::Alloc { dst: p(18), kind, arena }, StmtKind::Assign(_, r) => StmtKind::Assign(field0(18), r), o => o }).chain([SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(18))))])),
             "borrow" => after.extend([StmtKind::Assign(p(18), Rvalue::Use(Operand::Reborrow(p(13)))), SP, StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(field0(18))))]),
             _ => unreachable!(),
         }
@@ -1668,7 +1670,7 @@ mod tests {
     #[test]
     fn a_forwarded_class_result_is_judged_by_its_payload_whatever_sink_or_instance() {
         let e = env();
-        for use_it in ["direct", "copy", "second_call"] {
+        for use_it in ["direct", "copy", "second_call", "alloc_in_object_arena"] {
             // A lexical result sink with a dynamic forwarded payload: the payload's arena still decides.
             let lex = |expire| forwarded_in(&e, RetOrigin::Unknown, expire, use_it, ArenaTarget::Current, false);
             assert_eq!(lex(false), Vec::<String>::new(), "{use_it}");
@@ -1704,6 +1706,33 @@ mod tests {
         assert_eq!(run(8, false), Vec::<String>::new());
         assert_eq!(run(4, true), Vec::<String>::new());
         has(&run(8, true), "_8 points into dynamic arena _7 that has no protected strong root");
+    }
+
+    #[test]
+    fn a_root_registered_through_a_result_of_unknown_provenance_is_no_protection() {
+        let e = env();
+        // `_13 = g(_4)` (origin `Unknown`, handed the lexical arena); `_4` is an observed payload of unknown target, so `_13`
+        // may live anywhere. The lexical result sink says where `g` was told to allocate, not which arena owns `_13`: a root
+        // registered with `_13` as its owner must not be taken as owned by the lexical arena.
+        let run = |owner: ArenaTarget, known: bool| {
+            let mut s = vec![StmtKind::RegionEnter(R0), create(7)];
+            if known {
+                s.extend(object_in(ArenaTarget::Current).into_iter().map(|k| match k { StmtKind::Alloc { kind, arena, .. } => StmtKind::Alloc { dst: p(4), kind, arena }, o => o }));
+            } else {
+                s.push(observe());
+            }
+            let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![ArenaTarget::Current], dest: p(13), target: Some(BlockId(if known { 1 } else { 3 })), ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown };
+            let after = vec![root(owner, 7), alloc(8, ArenaTarget::Fresh(7)), SP, assign(0, 8)];
+            if known {
+                state(&e, &mk(&e, vec![(s, call), (after, TermKind::Return)]))
+            } else {
+                state(&e, &mk(&e, vec![(s, branch_absent()), (vec![], call), (vec![SP], TermKind::Return), (after, TermKind::Return)]))
+            }
+        };
+        // Unknown provenance: neither `Home` nor `ObjectArena` of the result proves the root.
+        for owner in [ArenaTarget::ObjectArena(Local(13)), ArenaTarget::Home(Local(13))] {
+            has(&run(owner, false), "_8 points into dynamic arena _7");
+        }
     }
 
     #[test]

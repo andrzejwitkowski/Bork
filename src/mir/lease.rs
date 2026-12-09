@@ -697,7 +697,7 @@ impl Ctx<'_> {
             ArenaTarget::Current => Some(self.eff(region)),
             ArenaTarget::Region(r) => Some(self.eff(*r)),
             ArenaTarget::Fresh(n) => Some(Own::Dyn(Local(*n))),
-            ArenaTarget::ObjectArena(l) => st.f.get(l).copied(),
+            ArenaTarget::ObjectArena(l) => Self::owner_fact(st, *l),
             ArenaTarget::Home(_) => None,
             ArenaTarget::ResultSink => Some(Own::Sink),
             ArenaTarget::CallerParent => Some(Own::CallerParent),
@@ -851,7 +851,8 @@ impl Ctx<'_> {
             alts.iter().all(|a| match (&a.pairs, o) {
                 (Some(m), Own::Dyn(n)) => m.keys().all(|k| *k == n),
                 (Some(m), _) => m.is_empty(),
-                (None, _) => true,
+                // Unproven provenance proves no owner: the result sink is where the callee was told to allocate, nothing more.
+                (None, _) => false,
             })
         });
         consistent.then_some(o)
@@ -2085,7 +2086,13 @@ impl Ctx<'_> {
         let mut inputs: Vec<Input> = Vec::new();
         s.kind.walk(&mut |u| match u {
             Use::Arena(a) => {
-                inputs.push(Input::Arena(self.ident(a, region, st)));
+                // No unique identity is not unknown provenance: an object joined from rooted arenas (or forwarded from one)
+                // keeps its alternatives, exactly as for a call's hidden operands.
+                let id = self.ident(a, region, st);
+                inputs.push(match (id, self.arena_alts(st, a)) {
+                    (Ident::Unknown, Some(alts)) => Input::Alts(alts),
+                    _ => Input::Arena(id),
+                });
                 // An allocation in the arena of an object lives wherever that object does.
                 if let ArenaTarget::ObjectArena(l) = a {
                     inputs.push(Input::Local(*l));
