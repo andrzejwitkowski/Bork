@@ -1387,9 +1387,18 @@ mod tests {
     /// into `ObjectArena(_12)`). The root of `_7` ends with `r1` when `expire`; `borrow` marks the result as borrowed from
     /// the argument; `release` drops the pin before the poll.
     fn pinned_arg(e: &Env, shape: u8, expire: bool, borrow: bool, release: bool) -> Vec<String> {
+        pinned_call(e, shape, expire, borrow, release, false)
+    }
+
+    /// `closure`: the call goes through a closure value (`_14`, an unassigned callable-free local standing for it).
+    fn pinned_call(e: &Env, shape: u8, expire: bool, borrow: bool, release: bool, closure: bool) -> Vec<String> {
         let dest = if shape == 0 { 8 } else { 12 };
         let hidden = if shape == 0 { ArenaTarget::Fresh(7) } else { ArenaTarget::ObjectArena(Local(12)) };
-        let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None };
+        let call = if closure {
+            TermKind::CallClosure { callee: Operand::Copy(p(4)), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)) }
+        } else {
+            TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None }
+        };
         let mut head = vec![StmtKind::RegionEnter(R0), create(7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 7)];
         if shape == 1 {
             head.extend([create(2), root(ArenaTarget::Current, 2)]);
@@ -1442,6 +1451,17 @@ mod tests {
         for release in [false, true] {
             has(&pinned_arg(&e, 0, false, true, release), "no proven protection path");
         }
+    }
+
+    #[test]
+    fn a_closure_result_does_not_borrow_protection_from_an_argument_pin() {
+        let e = env();
+        // The closure's environment is an input the body cannot see, so the result is judged by its own result arena (and
+        // the arguments' provenance), never by an argument's pin. (`_14`, the callee, is unassigned in the fixture, so its
+        // own finding is filtered out.)
+        let result = |msgs: Vec<String>| msgs;
+        assert_eq!(result(pinned_call(&e, 0, false, false, false, true)), Vec::<String>::new());
+        has(&result(pinned_call(&e, 0, true, false, false, true)), "that has no protected strong root");
     }
 
     #[test]

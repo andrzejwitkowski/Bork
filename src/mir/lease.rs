@@ -1435,7 +1435,8 @@ impl Ctx<'_> {
             let alts: Pv = match own {
                 // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
                 Some(o) => {
-                    let obs = parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default();
+                    // A call result is built by the callee in that arena: an argument's pin protects the argument's own payload, not it.
+                    let obs = if call { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
                     let mut alt = arena_alt(st, Some(o));
                     // An arena operand that names an earlier instance or cannot be proven overrides what `st.f` says.
                     for x in &arena_override {
