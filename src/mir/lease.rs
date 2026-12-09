@@ -1044,7 +1044,8 @@ impl Ctx<'_> {
         }
         t.kind.walk(&mut |u| inputs.extend(self.local_input(u)));
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
-        self.derive(st, &defs, &inputs, true, aliases_args, &prev, true);
+        let independent = matches!(&t.kind, TermKind::Call { .. }) && !aliases_args;
+        self.derive(st, &defs, &inputs, true, aliases_args, &prev, true, independent);
         self.derive_ref_old(st, &defs, &inputs, &prev);
         // A reference returned by a call may point into an arena the call was given to build it in, **or** at anything an
         // argument can reach (`ret_borrows` is empty for ordinary calls, and a `Ref` argument can be returned or rehomed with
@@ -1366,11 +1367,16 @@ impl Ctx<'_> {
         }
     }
 
+    /// `independent`: a call result that is an owned value (not a closure) of an ordinary call without `ret_borrows` or
+    /// container method: the planner materialises it in an arena the call was given and it neither aliases nor retains an
+    /// argument's payload, so its protection comes from those result arenas alone. An argument's observation pin, root state
+    /// or unknown provenance says nothing about where the result lives and must neither protect nor poison it.
+    ///
     /// `call`: the result of a call is materialised by the callee in an arena it was given (the planner's guarantee), so a
     /// known arena decides even when an argument is unproven; a copy, projection or capture is an alias of what it reads,
     /// so an unproven input makes the result unproven whatever arena `st.f` names.
     #[allow(clippy::too_many_arguments)]
-    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool, from_inputs: bool, prev: &Snap, call: bool) {
+    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], refs_ok: bool, from_inputs: bool, prev: &Snap, call: bool, independent: bool) {
         let arena_alt = |st: &S, o: Option<Own>| match o {
             None => unproven(),
             Some(Own::Dyn(n)) => Alt { pairs: Some(BTreeMap::from([(n, Self::root_state(st, n))])), obs: BTreeSet::new() },
@@ -1389,7 +1395,11 @@ impl Ctx<'_> {
             // Arena operands that name an earlier instance or cannot be proven: they override what `st.f` says.
             let mut arena_override: Vec<Alt> = Vec::new();
             let mut seen: BTreeSet<Local> = BTreeSet::new();
+            let independent = independent && !self.tcx.is_callable(decl.ty);
             for i in inputs {
+                if independent && matches!(i, Input::Local(_) | Input::Unknown) {
+                    continue;
+                }
                 match i {
                     Input::Arena(id) => match (id, own) {
                         (Ident::Cur(o), None) => parts.push(BTreeSet::from([arena_alt(st, Some(*o))])),
@@ -2026,7 +2036,7 @@ impl Ctx<'_> {
         let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
         // A closure environment holds what it captured: a raw pointer captured from an unprotected arena is reached through the
         // closure after a poll, whatever arena the environment itself lives in.
-        self.derive(st, &defs, &inputs, refs_ok, refs_ok, &prev, false);
+        self.derive(st, &defs, &inputs, refs_ok, refs_ok, &prev, false, false);
         self.derive_ref_old(st, &defs, &inputs, &prev);
         // A reference created through an object's arena targets the arena that *object* belongs to: an earlier instance
         // when the object was allocated before the arena local was created again, and nothing provable when that is unknown.

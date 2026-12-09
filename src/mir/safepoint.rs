@@ -1380,6 +1380,70 @@ mod tests {
         has(&joined_with(&e, lex(), true, true, in7(), vec![StmtKind::RegionExit(R1)]), "strong root");
     }
 
+    // --- a call result inherits protection only from what its lifetime depends on (#390) ---
+
+    /// `_4` (an observed payload, target unknown, pinned by `_3`) is passed to a call that writes `_8` (text) or, for `obj`,
+    /// `_12` (an object read through its field). `shape`: `0` one rooted result arena `_7`; `1` two (`_7` and `_2`, joined
+    /// into `ObjectArena(_12)`). The root of `_7` ends with `r1` when `expire`; `borrow` marks the result as borrowed from
+    /// the argument; `release` drops the pin before the poll.
+    fn pinned_arg(e: &Env, shape: u8, expire: bool, borrow: bool, release: bool) -> Vec<String> {
+        let dest = if shape == 0 { 8 } else { 12 };
+        let hidden = if shape == 0 { ArenaTarget::Fresh(7) } else { ArenaTarget::ObjectArena(Local(12)) };
+        let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None };
+        let mut head = vec![StmtKind::RegionEnter(R0), create(7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 7)];
+        if shape == 1 {
+            head.extend([create(2), root(ArenaTarget::Current, 2)]);
+        }
+        head.push(observe());
+        let mut after: Vec<StmtKind> = expire.then_some(StmtKind::RegionExit(R1)).into_iter().collect();
+        after.extend(release.then_some(StmtKind::ObservationRelease(Local(3))));
+        after.push(SP);
+        after.push(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(if shape == 0 { p(8) } else { field0(12) }))));
+        let after = (after, TermKind::Return);
+        let blocks = if shape == 0 {
+            vec![(head, branch_absent()), (vec![], call), (vec![SP], TermKind::Return), after]
+        } else {
+            let to_call = |stmts| (stmts, go(6));
+            vec![
+                (head, branch_absent()),
+                (vec![StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0))))], TermKind::Switch { value: Operand::Copy(p(0)), cases: vec![(1, BlockId(4))], otherwise: BlockId(5) }),
+                (vec![SP], TermKind::Return),
+                after,
+                to_call(object_in(ArenaTarget::Fresh(2))),
+                to_call(object_in(ArenaTarget::Fresh(7))),
+                (vec![], call),
+            ]
+        };
+        let mut b = mk(e, blocks);
+        b.regions.push(RegionInfo { parent: Some(R0), site: RegionSite::Block, arena: 1 });
+        with_point_field(&mut b, e.int);
+        state(e, &b)
+    }
+
+    #[test]
+    fn an_independent_result_does_not_inherit_an_unrelated_arguments_observation_pin() {
+        let e = env();
+        for shape in [0, 1] {
+            // Controls: the result arenas are rooted: accepted, with the pin held or not.
+            assert_eq!(pinned_arg(&e, shape, false, false, false), Vec::<String>::new(), "shape {shape}");
+            assert_eq!(pinned_arg(&e, shape, false, false, true), Vec::<String>::new(), "shape {shape} released");
+            // The result arena's root ends while the argument's pin is still held: the result is unprotected.
+            let msgs = pinned_arg(&e, shape, true, false, false);
+            has(&msgs, "that has no protected strong root");
+            assert!(!msgs.iter().any(|m| m.contains("observation")), "{msgs:?}");
+        }
+    }
+
+    #[test]
+    fn a_borrowed_result_depends_on_its_argument() {
+        let e = env();
+        // `ret_borrows`: the result points into the argument, whose provenance here (an observed payload of unknown target)
+        // cannot be combined with the result arena's: it stays unproven, with the pin held or released.
+        for release in [false, true] {
+            has(&pinned_arg(&e, 0, false, true, release), "no proven protection path");
+        }
+    }
+
     #[test]
     fn a_reference_read_from_a_field_is_structural_only_for_an_arena_ref() {
         let e = env();
