@@ -75,6 +75,10 @@ pub fn emit_module_from<'ctx>(
         .collect::<Result<Callees, Diagnostic>>()?;
     for (function, body) in hir.functions.iter().zip(bodies) {
         let body = body.map_err(mir_error)?;
+        // RFC 0008 8.4: executable lowering never sees a body the safepoint verifier has not accepted.
+        if let Some(e) = crate::mir::safepoint::verify_safepoints(&body, tcx).first() {
+            return Err(codegen_error(format!("internal error: invalid MIR for `{}`: {e}", function.name), None));
+        }
         if !lower::supported(&cx, &callees, function, &body) {
             return Err(codegen_error(
                 format!("internal error: MIR lowering does not cover `{}` (rerun with BORK_MIR_BACKEND_TRACE=1)", function.name),
@@ -617,7 +621,18 @@ mod tests {
             .filter(|function| !function.starts_with("internal void @bork.drop."))
             .collect::<Vec<_>>()
             .join("\ndefine ");
-        for block in ir.split("\n\n") {
+        // A safepoint poll (RFC 0008 8.4) splits a block into `gc.poll` and `gc.done`; the continuation is the same
+        // straight-line code, so it is glued back onto the block that holds the pop.
+        let mut blocks: Vec<String> = Vec::new();
+        for block in ir.split("\n\n").filter(|b| !b.starts_with("gc.poll")) {
+            // LLVM does not keep the continuation next to its predecessor: find the block that branches to it.
+            let owner = block.starts_with("gc.done").then(|| block.split(':').next().unwrap_or_default()).and_then(|name| blocks.iter().position(|b| b.contains(&format!("label %{name}"))));
+            match owner {
+                Some(i) => blocks[i].push_str(block),
+                None => blocks.push(block.to_string()),
+            }
+        }
+        for block in &blocks {
             if block.contains(" ret ") {
                 assert!(
                     block.contains("call void @bork_arena_pop("),

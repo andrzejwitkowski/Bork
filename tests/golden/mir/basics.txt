@@ -43,6 +43,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[1]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -78,6 +79,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -111,6 +113,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -152,6 +155,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -173,6 +177,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 1  // label "total": i32 decl
     storage_live _3
     _4 = 100  // label "big": i64 decl
@@ -190,12 +195,14 @@ fn main (parent=false, sink=false) {
     storage_dead _3
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb3:
     storage_dead _3
     _0 = 1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -213,6 +220,7 @@ fn sub (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -227,6 +235,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnStr("hi")
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -241,6 +250,7 @@ fn main (parent=false, sink=false) {
     _0 = 7
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -256,6 +266,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call f() +current -> bb1
   bb1:
     _3 = call f() +current -> bb2
@@ -267,11 +278,13 @@ fn main (parent=false, sink=false) {
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -285,6 +298,7 @@ fn f (parent=true, sink=false) {
     intrinsic PrintlnInt(7)
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -300,6 +314,7 @@ fn main (parent=false, sink=false) {
     _2 = 3  // label "x": i32 decl
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 

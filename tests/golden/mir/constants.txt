@@ -14,6 +14,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 2  // label "Counter.n": i32 decl owner=current
     _3 = copy _2  // label "c": Counter decl
@@ -28,6 +29,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -44,6 +46,7 @@ fn Counter.bump (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -58,6 +61,7 @@ fn shadow (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -83,6 +87,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call status() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": String decl
@@ -103,6 +108,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _13 = add(copy _9, copy _12)
@@ -111,7 +117,9 @@ fn main (parent=false, sink=false) {
     storage_dead _6
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -129,6 +137,7 @@ fn status (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -145,6 +154,7 @@ fn len (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 

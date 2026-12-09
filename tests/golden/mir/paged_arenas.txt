@@ -78,11 +78,13 @@ fn main (parent=false, sink=false) {
     storage_dead _27
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb8:
     _0 = 1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2087,11 +2089,13 @@ fn main (parent=false, sink=false) {
     storage_dead _884
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _0 = 1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 

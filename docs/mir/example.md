@@ -90,6 +90,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 0  // label "Counter.n": i32 decl owner=current
     _3 = copy _2  // label "c": Counter decl
@@ -110,14 +111,17 @@ fn main (parent=false, sink=false) {
   bb3:
     _6 = add(copy _6, 1)
     _9 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _7
     region_exit r1
+    collection_safepoint
     intrinsic PrintlnInt(copy _4)
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     storage_live _13
@@ -216,6 +220,10 @@ is the terminator that ends a block: value `1` (true) goes to the body, anything
 exit. `break` would be a `goto bb4` and `continue` a `goto bb3`, each preceded by the
 `region_exit`s for any regions they leave.
 
+A `collection_safepoint` (RFC 0008 8.4) marks every place a collection may run: the function entry when it makes
+calls, right after each `region_exit`/`region_reset`, on the one back edge of a loop (the latch), and before `return`.
+The verifier recomputes this placement from the CFG; the builder is not trusted.
+
 ### 3.6 The back edge: `bb3`
 
 ```
@@ -294,6 +302,7 @@ fn bump (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 ```

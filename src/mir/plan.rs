@@ -38,6 +38,8 @@ pub struct ArenaPlan {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryPlan {
     pub allocations: Vec<ArenaPlan>,
+    /// What the result of each callee (by mono instance name) may alias; a name that is absent is `Unknown`.
+    pub result_origins: HashMap<String, RetOrigin>,
 }
 
 impl MemoryPlan {
@@ -71,6 +73,9 @@ struct State {
     /// The caller arena every neutral-MIR site of an allocation targets; `None` when a site targets anything else.
     /// Per body: the caller arena every site that allocates (or, at a call, receives) the node targets, `None` otherwise.
     placed: HashMap<(usize, NodeId), Option<Sink>>,
+    /// Bodies whose returned value has provenance the analysis could not resolve (it may alias an argument or anything
+    /// unfollowable): set by the last `promote_unknown` round, i.e. on the settled state.
+    ret_unresolved: HashSet<usize>,
     /// Hidden-argument ABI of every body, to map a callee's sinks to the arenas a call passes.
     abis: Vec<CallAbi>,
     /// Origins that reached a caller through a callee's result or stores: the builder never hoisted them for the caller.
@@ -1086,9 +1091,11 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     let before = st.size();
     let mut dummy = HashMap::new();
     let mut hits = Origins::new();
+    let mut ret_unres: HashSet<usize> = HashSet::new();
     // Memory locations (owner allocation, field index) that may hold a value of unresolved provenance: a store of an
     // unresolved value taints the field for every alias of the owner. `bad_all`: the owner was unknown, so any owner.
     loop {
+    ret_unres.clear();
     let bad_before = st.bad.len() + st.bad_all.len();
     for (id, body) in bodies.iter().enumerate() {
         let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
@@ -1199,6 +1206,9 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             }
             unresolved.extend(grown);
         }
+        if unresolved.contains(&body.ret) {
+            ret_unres.insert(id);
+        }
         // A write of an unresolved value taints the field it writes, for every alias of the owner: `RefOp::Store` for
         // `Ref` fields, a plain `Assign` through a field projection for object fields (`store_owned`).
         let mut tainted: Vec<(Option<Vec<NodeId>>, u32)> = Vec::new();
@@ -1244,6 +1254,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
         break;
     }
     }
+    st.ret_unresolved = ret_unres;
     st.mark_program(&hits);
     st.size() != before
 }
@@ -1307,7 +1318,25 @@ pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
     }
     // `sites` is a hash map: instances of one generic function share a span, so break the tie by name.
     allocations.sort_by(|a, b| (a.allocation_site.start, &a.class_name).cmp(&(b.allocation_site.start, &b.class_name)));
-    MemoryPlan { allocations }
+    // The result of a callee is `Fresh` only when its return value is resolved: no return path can forward, hold or read an
+    // argument (`promote_unknown`'s flow closure marks every value derived from an argument, a call result or an unfollowable
+    // read unresolved, which includes `return move param`, a conditional mix of fresh and forwarded, a recursive or nested
+    // call result and a closure call). A returned reference or closure keeps its argument dependencies in the verifier.
+    let mut result_origins = HashMap::new();
+    for (id, body) in bodies.iter().enumerate() {
+        let ret_ty = body.locals[body.ret.0 as usize].ty;
+        let unique = st.ids.get(&body.name).copied().flatten() == Some(id);
+        // Resolved is not enough: a returned object may *retain* an argument (`fill(&rw h, move p)` stores it in `h`). Nothing the
+        // returned value reaches may be a parameter's origin. (Checked last: `reach` scans the program-wide edge sets.)
+        if !(unique && !st.ret_unresolved.contains(&id) && !tcx.is_managed_ref(ret_ty) && !tcx.is_callable(ret_ty)) {
+            continue;
+        }
+        let seeds = st.org.get(&(id, body.ret)).cloned().unwrap_or_default();
+        if !(seeds.iter().chain(st.reach(&seeds).iter()).any(|n| st.virt.contains_key(n))) {
+            result_origins.insert(body.name.clone(), RetOrigin::Fresh);
+        }
+    }
+    MemoryPlan { allocations, result_origins }
 }
 
 /// `ArenaNode::id`s of the regions of `body` that need a real `arena_push` (RFC 0006 3.3): the function root, and

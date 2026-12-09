@@ -664,7 +664,7 @@ fn a_ref_into_a_scoped_arena_does_not_leave_the_body_by_call_or_return() {
     let call = lbody(
         &env(),
         vec![[head(), vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]].concat(), vec![]],
-        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return],
     );
     has(&lmsgs(&call), "passed to a call");
     let mut ret = lbody(&env(), vec![[head(), vec![(R1, StmtKind::Assign(p(0), Rvalue::Use(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]].concat()], vec![TermKind::Return]);
@@ -705,7 +705,7 @@ fn create_into(dst: u32, target: u32) -> (RegionId, StmtKind) {
 }
 
 fn call_with(arg: u32) -> TermKind {
-    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None }
+    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(4)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }
 }
 
 /// Two branches make `_1` point into different scoped arenas (`_2` and `_8`); `merge` runs after the join.
@@ -758,7 +758,7 @@ fn a_ref_of_unknown_provenance_is_treated_as_possibly_scoped() {
             ],
             vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
         ],
-        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+        vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return],
     );
     has(&lease_only(&b), "passed to a call");
 }
@@ -779,7 +779,7 @@ fn a_store_keeps_the_scoped_target_of_the_stored_ref() {
 }
 
 fn call_with_next(arg: u32) -> TermKind {
-    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }
+    TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(arg))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }
 }
 
 #[test]
@@ -911,7 +911,7 @@ fn a_call_result_never_overwrites_a_registered_ref_slot() {
             ],
             vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
         ],
-        vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }, TermKind::Return],
+        vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return],
     );
     has(&lmsgs(&b), "overwritten by a call result");
 }
@@ -1033,7 +1033,7 @@ fn captured(use_it: Option<TermKind>) -> Body {
 
 #[test]
 fn a_closure_that_captured_a_scoped_ref_does_not_leave_the_body() {
-    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(6))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(6))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     has(&lmsgs(&captured(Some(call))), "passed to a call");
     has(&lmsgs(&captured(None)), "returned");
 }
@@ -1069,7 +1069,7 @@ fn a_closure_capturing_a_capturing_closure_does_not_leave_the_body() {
     let mut head = closure_head();
     head.push((R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "g".into(), captures: vec![Operand::Copy(p(6))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current })));
     let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
-    let call = TermKind::Call { callee: "h".into(), args: vec![Operand::Copy(p(0))], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    let call = TermKind::Call { callee: "h".into(), args: vec![Operand::Copy(p(0))], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
 }
 
@@ -1079,7 +1079,7 @@ fn a_closure_stored_in_a_field_makes_its_holder_carry_the_captures() {
     head.push((R1, StmtKind::Assign(p(5), Rvalue::Use(Operand::Const(Const::Int(0))))));
     head.push((R1, StmtKind::Assign(Place { local: Local(5), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(p(6))))));
     let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
-    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(5))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None };
+    let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(5))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
 }
 
@@ -1133,7 +1133,7 @@ fn held_closure(tail: TermKind, read_back: bool) -> Body {
 }
 
 fn call_of(arg: Operand) -> TermKind {
-    TermKind::Call { callee: "g".into(), args: vec![arg], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None }
+    TermKind::Call { callee: "g".into(), args: vec![arg], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }
 }
 
 #[test]
@@ -1191,7 +1191,7 @@ fn closure_result(scoped: bool) -> (Env, Body) {
     if scoped {
         head.push((R1, create_scoped(ArenaTarget::Current)));
     }
-    let call = |callee: &str, args: Vec<Operand>, dest: u32, next: u32| TermKind::Call { callee: callee.into(), args, hidden: vec![], dest: p(dest), target: Some(BlockId(next)), ret_borrows: vec![], vec_method: None };
+    let call = |callee: &str, args: Vec<Operand>, dest: u32, next: u32| TermKind::Call { callee: callee.into(), args, hidden: vec![], dest: p(dest), target: Some(BlockId(next)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     let mut b = lbody(
         &e,
         vec![head, vec![], vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]],
@@ -1412,4 +1412,32 @@ fn same_kind_different_target_is_rejected_for_clone_move_and_slot_ops() {
             assert!(!has_mismatch(&ok), "{name} (adaptive = {adaptive}): matching types rejected: {ok:?}");
         }
     }
+}
+
+// --- a returned `Ref` keeps its known carrier arenas when another hidden operand is not identified (#390) ---
+
+/// `_1 = g(Current, ObjectArena(_6))` in r1: `_6` is never allocated, so the second operand names no arena and the result's
+/// carrier is `{Lex(r1)}` plus an unknown one, not just the unknown one. `_10` (a temporary of r0) is cloned from it, then
+/// either dropped before r1 ends (`drop_first`) or still live when r1 ends.
+fn returned_ref_with_unknown_operand(drop_first: bool) -> Body {
+    let e = env();
+    let call = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Current, ArenaTarget::ObjectArena(Local(6))], dest: p(1), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+    let mut tail = vec![(R1, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })), (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))];
+    if drop_first {
+        tail.push((R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(10))))));
+    }
+    tail.extend([(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    if !drop_first {
+        tail.push((R0, StmtKind::Ref(RefOp::Drop(Operand::Move(p(10))))));
+    }
+    let mut b = lbody(&e, vec![vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))], tail], vec![call, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b
+}
+
+#[test]
+fn an_unidentified_hidden_operand_adds_a_carrier_without_erasing_the_known_ones() {
+    has(&lmsgs(&returned_ref_with_unknown_operand(false)), "whose kind it carries");
+    assert!(!lmsgs(&returned_ref_with_unknown_operand(true)).iter().any(|m| m.contains("whose kind it carries")));
 }

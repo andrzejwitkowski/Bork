@@ -12,6 +12,7 @@ mod lease;
 pub mod plan;
 pub mod ref_expiry;
 pub mod print;
+pub mod safepoint;
 pub mod verify;
 
 pub use body::*;

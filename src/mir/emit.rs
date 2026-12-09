@@ -2,7 +2,7 @@
 
 use super::build::{build_program, BuildError};
 use super::print::print_body;
-use super::verify::verify_or_panic;
+use super::safepoint::verify_executable_or_panic;
 use crate::diag::{Diagnostic, Phase, Severity};
 use crate::frontend::CheckResult;
 use crate::mono::monomorphize;
@@ -17,7 +17,7 @@ pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
     let bodies = build_program(&mono, &tcx).map_err(|e| vec![diagnostic(e)])?;
     let mut out = String::new();
     for body in &bodies {
-        verify_or_panic(body, &tcx);
+        verify_executable_or_panic(body, &tcx);
         out.push_str(&print_body(body, &tcx));
         out.push('\n');
     }

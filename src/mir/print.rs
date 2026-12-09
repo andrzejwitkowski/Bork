@@ -139,6 +139,7 @@ fn stmt(k: &StmtKind, tcx: &TyCtx) -> String {
             let a = a.as_ref().map(|a| format!(" in {}", arena(a))).unwrap_or_default();
             format!("{}intrinsic {o:?}({}){a}", dst_prefix(dst), ops(args))
         }
+        StmtKind::CollectionSafepoint => "collection_safepoint".to_string(),
         StmtKind::StorageLive(l) => format!("storage_live _{}", l.0),
         StmtKind::StorageDead(l) => format!("storage_dead _{}", l.0),
     }

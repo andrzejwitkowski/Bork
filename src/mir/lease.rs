@@ -122,6 +122,103 @@ struct Lease {
     carrier: Tg,
 }
 
+/// SP (#390): what keeps a dynamic arena alive for a pointer into it, on the paths that pointer came from.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Root {
+    /// Some path reaches the pointer with no protected root for the arena.
+    Unrooted,
+    /// An earlier instance of the arena (its creating statement ran again): a root of the current instance never protects
+    /// it, and no pointer, observation or reference is accepted on its account. `Some(leaves)`: the end owners that rooted
+    /// *that* instance before it was replaced; they are used only to prove the chain of an arena the instance owns (an
+    /// object read from it names it as owner), never as protection of a payload in it.
+    Old(Option<BTreeSet<Own>>),
+    /// The arena has a strong root whose whole owner chain was proven protected when the pointer was derived. These are
+    /// the chain's end owners (never dynamic: lexical, root, ...): the proof stands exactly while none of them ends
+    /// (`close`). Several only when paths disagree.
+    By(BTreeSet<Own>),
+}
+
+/// SP (#390): something other than the arena that can keep a payload alive while it holds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Pin {
+    /// An observation whose pin or registration is still held. It names the slot, so a new `Observe` into the same
+    /// slot revokes it for every payload an earlier observation produced.
+    Obs(Local),
+}
+
+/// SP (#390): one way a pointer local may have got its value, and what keeps the payload alive on that way.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Alt {
+    /// The dynamic arenas the payload may live in, each with its root on the paths that reached it (none: lexical,
+    /// caller or static storage, which a collection never frees). `None`: the arena is not proven.
+    pairs: Option<BTreeMap<Local, Root>>,
+    /// Observations whose pin keeps the payload alive: any one that is still held protects it.
+    obs: BTreeSet<Pin>,
+}
+
+/// All the ways, one per distinct path (an empty set: not a pointer, or not assigned yet). The pointer is protected
+/// only when every way is: missing provenance is never "safe".
+type Pv = BTreeSet<Alt>;
+
+/// More distinct ways than this collapse to "unproven": a sound loss of precision that bounds the lattice.
+const MAX_ALTS: usize = 8;
+
+fn unproven() -> Alt {
+    Alt { pairs: None, obs: BTreeSet::new() }
+}
+
+fn merge_root(a: Option<&Root>, b: &Root) -> Root {
+    match (a, b) {
+        (None, b) => b.clone(),
+        (Some(Root::By(p)), Root::By(q)) => Root::By(p.union(q).copied().collect()),
+        // Two ways to an earlier instance, or an earlier instance and a current one: the owners both ways rely on.
+        (Some(Root::Old(Some(p))), Root::Old(Some(q)) | Root::By(q)) | (Some(Root::By(p)), Root::Old(Some(q))) => Root::Old(Some(p.union(q).copied().collect())),
+        (Some(Root::Old(_)), _) | (_, Root::Old(_)) => Root::Old(None),
+        _ => Root::Unrooted,
+    }
+}
+
+/// Both of two requirements: the arenas of both; one pin only when both rely on the same observations.
+fn both(a: &Alt, b: &Alt) -> Alt {
+    let pairs = match (&a.pairs, &b.pairs) {
+        (Some(x), Some(y)) => {
+            let mut m = x.clone();
+            for (n, r) in y {
+                let r = merge_root(m.get(n), r);
+                m.insert(*n, r);
+            }
+            Some(m)
+        }
+        _ => None,
+    };
+    Alt { pairs, obs: if a.obs == b.obs { a.obs.clone() } else { BTreeSet::new() } }
+}
+
+fn cap(mut v: Pv) -> Pv {
+    if v.len() > MAX_ALTS {
+        v = BTreeSet::from([unproven()]);
+    }
+    v
+}
+
+fn join_pv(a: &BTreeMap<Local, Pv>, b: &BTreeMap<Local, Pv>) -> BTreeMap<Local, Pv> {
+    let mut out = a.clone();
+    for (l, y) in b {
+        let e = out.entry(*l).or_default();
+        e.extend(y.iter().cloned());
+        *e = cap(std::mem::take(e));
+    }
+    // A pointer given a value on one side only is unassigned on the other path: a use there has no provenance, which is
+    // never "safe" (a live read of it is reported; a local dead at the join is not looked at).
+    for (l, alts) in out.iter_mut() {
+        if !a.contains_key(l) || !b.contains_key(l) {
+            alts.insert(unproven());
+            *alts = cap(std::mem::take(alts));
+        }
+    }
+    out
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 struct S {
     /// Must-owner of an object handle, an `arenaOf` value or a buffer.
@@ -156,6 +253,30 @@ struct S {
     /// Buffer storage already written into a field: a second field (or a copy from a field) would alias it.
     published: BTreeSet<BufKey>,
     inited: BTreeSet<(Local, u32)>,
+    /// SP (#390): for each allocation site, the slots (`slot_key`) of its object not written yet on some path (a
+    /// may-fact, union at joins; a completely written object has no entry). The identity is the site, not a local, so
+    /// every alias shares it. Only stores complete an object: a read, an alias or a call that receives it proves nothing.
+    building: BTreeMap<u32, BTreeSet<u32>>,
+    /// SP (#390): arena instance identity. A fact that names `Own::Dyn(n)` means the *current* instance of `n`; creating `n`
+    /// again moves the facts that named the earlier instance into these shadows (may-facts, never cleared by the new
+    /// instance), so evidence about an earlier instance can never be rebuilt from the roots of a later one.
+    /// `ref_old[r]`: dynamic arenas whose earlier instance the targets of the `Ref` local `r` may still name.
+    ref_old: BTreeMap<Local, BTreeSet<Local>>,
+    /// `(observation slot, arena)`: the slot has a release registration in an earlier instance of that arena, which may
+    /// consume whatever the slot holds when that instance is destroyed.
+    stale_reg: BTreeSet<(Local, Local)>,
+    /// SP (#390): the allocation sites whose object each local may name (may-fact).
+    pts: BTreeMap<Local, BTreeSet<u32>>,
+    /// SP (#390): sites whose possibly unfinished object was stored into another object or captured: reachable through
+    /// that holder whatever happens to the local that built it.
+    esc: BTreeSet<u32>,
+    /// SP (#390): sites allocated again while an earlier object of the site was possibly unfinished: that object is
+    /// never proven complete.
+    stale: BTreeSet<u32>,
+    /// SP (#390): dynamic arenas with a counted strong root from an owner that is still open (must-fact).
+    rooted: BTreeMap<Local, Own>,
+    /// SP (#390): the proven provenance of each pointer local (a missing entry: not a pointer, or not assigned yet).
+    pv: BTreeMap<Local, Pv>,
     /// Arenas that exist on every path to here.
     created: BTreeSet<Own>,
     /// For each arena, the ones that certainly existed before it did.
@@ -181,6 +302,49 @@ fn union_all(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local
     let mut out = a.clone();
     for (l, t) in b {
         out.entry(*l).or_default().extend(t.iter().copied());
+    }
+    out
+}
+
+/// The arena an observation was registered in when it cannot be named: a `stale_reg` entry nothing ever clears.
+const UNKNOWN_ARENA: Local = Local(u32::MAX);
+
+/// Allocation site standing for storage this body does not track (an argument, a call result, a path that never named
+/// the local): a store through a name that may be it completes nothing.
+const UNTRACKED: u32 = u32::MAX;
+
+/// Union of the may-points-to sets; a local named on one side only may be anything on the other.
+fn join_pts(a: &BTreeMap<Local, BTreeSet<u32>>, b: &BTreeMap<Local, BTreeSet<u32>>) -> BTreeMap<Local, BTreeSet<u32>> {
+    let mut out = union_sets_u32(a, b);
+    for (l, set) in out.iter_mut() {
+        if !a.contains_key(l) || !b.contains_key(l) {
+            set.insert(UNTRACKED);
+        }
+    }
+    out
+}
+
+fn union_sets(a: &BTreeMap<Local, BTreeSet<Local>>, b: &BTreeMap<Local, BTreeSet<Local>>) -> BTreeMap<Local, BTreeSet<Local>> {
+    let mut out = a.clone();
+    for (l, t) in b {
+        out.entry(*l).or_default().extend(t.iter().copied());
+    }
+    out
+}
+
+fn union_sets_u32<K: Ord + Copy>(a: &BTreeMap<K, BTreeSet<u32>>, b: &BTreeMap<K, BTreeSet<u32>>) -> BTreeMap<K, BTreeSet<u32>> {
+    let mut out = a.clone();
+    for (l, t) in b {
+        out.entry(*l).or_default().extend(t.iter().copied());
+    }
+    out
+}
+
+/// A root held on one path stays when the other path never created that arena: nothing there can point into it.
+fn join_rooted(a: &S, b: &S) -> BTreeMap<Local, Own> {
+    let mut out = agree(&a.rooted, &b.rooted);
+    for (side, other) in [(a, b), (b, a)] {
+        out.extend(side.rooted.iter().filter(|(n, _)| !other.maybe.contains(&Own::Dyn(**n))).map(|(n, o)| (*n, *o)));
     }
     out
 }
@@ -256,6 +420,14 @@ fn join(a: &S, b: &S) -> S {
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
         published: a.published.union(&b.published).copied().collect(),
         inited: a.inited.union(&b.inited).copied().collect(),
+        building: union_sets_u32(&a.building, &b.building),
+        pts: join_pts(&a.pts, &b.pts),
+        ref_old: union_sets(&a.ref_old, &b.ref_old),
+        stale_reg: a.stale_reg.union(&b.stale_reg).copied().collect(),
+        esc: a.esc.union(&b.esc).copied().collect(),
+        stale: a.stale.union(&b.stale).copied().collect(),
+        rooted: join_rooted(a, b),
+        pv: join_pv(&a.pv, &b.pv),
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
@@ -273,6 +445,8 @@ struct Ctx<'a> {
     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
     /// long block could overflow).
     site_base: Vec<u32>,
+    /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
+    sp: Option<&'a super::safepoint::LivePoints>,
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
@@ -281,6 +455,15 @@ pub(super) fn site_bases(body: &Body) -> Vec<u32> {
 }
 
 pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
+    run(body, tcx, None)
+}
+
+/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call.
+pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints) -> Found {
+    run(body, tcx, Some(live))
+}
+
+fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>) -> Found {
     let mut pushed = BTreeSet::new();
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::RegionEnter(r) = s.kind {
@@ -288,7 +471,7 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
         }
     }
     let site_base = site_bases(body);
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, sp };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -309,8 +492,79 @@ pub(super) fn check(body: &Body, tcx: &TyCtx) -> Found {
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
         }
+        // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
+        if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
+            entry.pv.insert(local, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]));
+        }
     }
     fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join)
+}
+
+/// The SP facts of the locals a statement is about to overwrite: `derive` reads what the statement reads, and a statement
+/// such as `x = copy x` reads the local it writes.
+#[derive(Default)]
+struct Snap {
+    pv: BTreeMap<Local, Pv>,
+    ref_old: BTreeMap<Local, BTreeSet<Local>>,
+}
+
+/// SP (#390): which instance of an arena an operand names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ident {
+    /// The arena as this body's facts name it now.
+    Cur(Own),
+    /// An earlier instance of the dynamic arena `_n` (the object it was read from was allocated before `_n` was created
+    /// again): no root of the current instance protects it.
+    Old(Local),
+    /// Not provable: never the basis of a protection proof.
+    Unknown,
+}
+
+/// What a pointer local's provenance is derived from.
+enum Input {
+    Local(Local),
+    /// A pointer read through a projection that leaves the holder's arena (a second class field, an element): where its
+    /// payload lives is not known, so nothing is derived from the holder.
+    Unknown,
+    Arena(Ident),
+    /// An arena operand with no unique identity whose every feasible arena is named by these alternatives (pre-call state,
+    /// observation pins stripped: a pin protects the operand's own payload, not what the callee builds).
+    Alts(Pv),
+}
+
+/// How a derived pointer relates to the inputs it is derived from; the one place the combinations of "known arena",
+/// "alias of an argument" and "pin inheritance" are decided (`derive`). Input facts that matter per category:
+/// - `Alias`: a copy, projection, pattern bind or intrinsic result. It *is* its inputs: the arena the transfer function
+///   named (`st.f`) places it, an unproven input poisons it, and a pin every input shares still protects it.
+/// - `Capture`: a closure environment. Arena operand and every captured pointer (a `Ref` capture keeps its own target).
+/// - `Bind`: the bindings a `match` terminator introduces. The transfer function names their arena (`st.f`) and that decides
+///   even when the scrutinee read is unproven (the binding is copied into the arena the transfer names); no pin is inherited.
+///   This is the behaviour terminators had before the call-result contract and is kept unchanged.
+/// - `CallDependent`: a call result that may be, hold or point into an argument (`ret_borrows`, container method, a
+///   closure call, a callee whose result origin is `Unknown`). Arena operands and **every** argument's provenance; the
+///   known owner of `st.f` never overrides it.
+/// - `CallFresh`: a call result the callee built itself (`RetOrigin::Fresh`). Only the arenas the call was handed; an
+///   argument's pin, root state or unknown provenance neither protects nor poisons it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Derivation {
+    Alias,
+    Capture,
+    Bind,
+    CallDependent,
+    CallFresh,
+}
+
+impl Derivation {
+    /// A `Ref` input keeps its own target alive and hands no raw pointer to what it is derived into.
+    fn refs_ok(self) -> bool {
+        !matches!(self, Derivation::Alias)
+    }
+
+    /// Whether the transfer function's known arena (`st.f`) places the result: an alias of an argument lives wherever that
+    /// argument does, so it does not.
+    fn arena_decides(self) -> bool {
+        matches!(self, Derivation::Alias | Derivation::Bind | Derivation::CallFresh)
+    }
 }
 
 /// One definition by a statement: the local and what it now holds.
@@ -443,7 +697,7 @@ impl Ctx<'_> {
             ArenaTarget::Current => Some(self.eff(region)),
             ArenaTarget::Region(r) => Some(self.eff(*r)),
             ArenaTarget::Fresh(n) => Some(Own::Dyn(Local(*n))),
-            ArenaTarget::ObjectArena(l) => st.f.get(l).copied(),
+            ArenaTarget::ObjectArena(l) => Self::owner_fact(st, *l),
             ArenaTarget::Home(_) => None,
             ArenaTarget::ResultSink => Some(Own::Sink),
             ArenaTarget::CallerParent => Some(Own::CallerParent),
@@ -493,11 +747,42 @@ impl Ctx<'_> {
         (classes <= 1 && !after_enum).then_some(p.local)
     }
 
+    /// Whether the value `p` names lives in the arena of the local it starts from, so it inherits that local's protection:
+    /// `contained_base` for fields and payloads, and an element of a fixed-size array **local**, whose elements the builder
+    /// materialises into the array's own arena (`array_lit`, `assign_index`). Elements of other containers and of an array
+    /// reached through a field are not covered by any guarantee here: they are unproven, never silently inherited.
+    fn contained(&self, p: &Place) -> bool {
+        let (mut classes, mut after_enum) = (0, false);
+        for (i, pr) in p.proj.iter().enumerate() {
+            match pr {
+                Proj::Deref => {}
+                Proj::Variant(_) | Proj::Some => after_enum = true,
+                Proj::Field(_) if after_enum => after_enum = false,
+                Proj::Field(_) => classes += 1,
+                Proj::Index(_) => {
+                    let prefix = Place { local: p.local, proj: p.proj[..i].to_vec() };
+                    let array = self.place_ty(&prefix).is_some_and(|t| self.tcx.is_array(self.tcx.deref_ty(t)));
+                    // `materialize` copies a `String`, a nullable, an array and a `Vec` into the destination arena but passes a
+                    // class handle (and the handle inside a nullable) through with its own arena, so only the element type
+                    // decides: a `String` element, last in the place, lives in the array's arena. Anything else keeps the
+                    // arena it was stored with, which the array's protection says nothing about.
+                    let string_elem = i + 1 == p.proj.len() && self.place_ty(p).is_some_and(|t| self.tcx.is_string(t));
+                    if classes != 0 || after_enum || !array || !string_elem {
+                        return false;
+                    }
+                }
+            }
+        }
+        classes <= 1 && !after_enum
+    }
+
     /// The object and slot index a `Ref` slot place names: a class field, or a payload field of an enum variant.
     fn slot_key(p: &Place) -> Option<(Local, u32)> {
         match p.proj.as_slice() {
             [Proj::Field(i)] | [Proj::Deref, Proj::Field(i)] => Some((p.local, *i)),
             [Proj::Variant(v)] | [Proj::Deref, Proj::Variant(v)] => Some((p.local, (*v + 1) << 16)),
+            // The payload of a nullable (`Option` variant 0), written by a safe navigation: the slot `Variant(0).Field(0)` names.
+            [Proj::Some] | [Proj::Deref, Proj::Some] => Some((p.local, 1 << 16)),
             [Proj::Variant(v), Proj::Field(i)] | [Proj::Deref, Proj::Variant(v), Proj::Field(i)] => Some((p.local, ((*v + 1) << 16) | *i)),
             // An element of an array literal, at a constant index.
             [Proj::Index(i)] => match **i {
@@ -549,10 +834,28 @@ impl Ctx<'_> {
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena.
     fn read(&self, st: &S, p: &Place) -> Option<Own> {
         if p.is_bare() {
-            st.f.get(&p.local).copied()
+            Self::owner_fact(st, p.local)
         } else {
-            Self::contained_base(p).and_then(|b| st.f.get(&b).copied())
+            Self::contained_base(p).and_then(|b| Self::owner_fact(st, b))
         }
+    }
+
+    /// The arena `st.f` names for `l`, as a *payload owner*: only while the pointer facts of `l` do not contradict it. A call
+    /// result is given its result sink as `st.f` (where the callee was told to allocate, which the lifetime checks use), but
+    /// a forwarded object handle lives where its argument does: when `pv` says `l` may point into a dynamic arena other than
+    /// `st.f`, (or into any when `st.f` is not dynamic), the owner is unknown and every copy, borrow and projection of `l`
+    /// must read `pv`, never `st.f`.
+    fn owner_fact(st: &S, l: Local) -> Option<Own> {
+        let o = st.f.get(&l).copied()?;
+        let consistent = st.pv.get(&l).is_none_or(|alts| {
+            alts.iter().all(|a| match (&a.pairs, o) {
+                (Some(m), Own::Dyn(n)) => m.keys().all(|k| *k == n),
+                (Some(m), _) => m.is_empty(),
+                // Unproven provenance proves no owner: the result sink is where the callee was told to allocate, nothing more.
+                (None, _) => false,
+            })
+        });
+        consistent.then_some(o)
     }
 
     /// The arenas a `Ref` operand may point into. A constant is an absent reference; anything not tracked is unknown.
@@ -668,7 +971,23 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        st.rooted.retain(|_, o| !self.dies_with(*o, r));
+        // A pointer whose arena was rooted by an owner that dies here is no longer protected on those paths.
+        for pv in st.pv.values_mut() {
+            *pv = std::mem::take(pv)
+                .into_iter()
+                .map(|mut alt| {
+                    for root in alt.pairs.iter_mut().flat_map(|m| m.values_mut()) {
+                        if matches!(root, Root::By(os) | Root::Old(Some(os)) if os.iter().any(|o| self.dies_with(*o, r))) {
+                            *root = if matches!(root, Root::Old(_)) { Root::Old(None) } else { Root::Unrooted };
+                        }
+                    }
+                    alt
+                })
+                .collect();
+        }
         st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
+        st.stale_reg.retain(|(_, n)| !self.dies_with(Own::Dyn(*n), r));
         for (l, _) in &st.pending {
             if self.body.local(*l).is_some_and(|d| self.nested(d.region, r)) {
                 rep(Some(si), format!("T1: Clone into `_{}` was never registered for release before its region ends", l.0));
@@ -704,6 +1023,14 @@ impl Ctx<'_> {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
         };
+        // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
+        // caller's values and protocol state. A value handed to the call is sealed (its construction is the callee's).
+        if let Some(sp) = self.sp.filter(|_| t.kind.is_call()) {
+            self.arenas_ok(st, &t.kind, t.region, rep);
+            if let Some(live) = sp.calls.get(&bi) {
+                self.sp_check(st, live, "call", rep, None);
+            }
+        }
         for a in args {
             self.leaves_body(st, a, "passed to a call", rep, None);
         }
@@ -725,6 +1052,17 @@ impl Ctx<'_> {
             TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
             _ => &[],
         };
+        // Every operand is read as it was before the result overwrote its destination (`_r = f(move _r)`).
+        let hidden_ids: Vec<Ident> = hidden.iter().map(|a| self.ident(a, t.region, st)).collect();
+        // The result's owner facts come from the same pre-call identities: an operand that is not exactly identified makes the
+        // owner unknown (never a unique owner from the operands that happen to resolve), and every alternative is kept.
+        let hidden_own: Vec<Option<Own>> = hidden_ids.iter().map(|i| if let Ident::Cur(o) = i { Some(*o) } else { None }).collect();
+        let hidden_alts: Vec<Option<Pv>> = hidden.iter().zip(&hidden_ids).map(|(a, i)| if *i == Ident::Unknown { self.arena_alts(st, a) } else { None }).collect();
+        let arg_reach: Vec<Option<BTreeMap<Local, Root>>> = match &t.kind {
+            TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter(|a| a.place().is_some()).map(|a| self.arg_reach(st, a, t.region)).collect(),
+            _ => Vec::new(),
+        };
+        let prev = Self::snap(st, &defs);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
                 rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
@@ -735,24 +1073,503 @@ impl Ctx<'_> {
             self.kill(st, *d);
             // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
             // was given, so it carries the kind of one of those.
-            let mut c: Tg = hidden.iter().filter_map(|a| self.resolve(a, t.region, st)).collect();
-            if c.is_empty() {
+            let exact = hidden_own.iter().all(Option::is_some);
+            let mut c: Tg = hidden_own.iter().flatten().copied().collect();
+            if hidden.is_empty() {
                 c.insert(self.eff(t.region));
             }
             if self.is_ref_local(*d) {
                 st.refs.insert(*d, unknown());
-                st.carrier.insert(*d, c);
+                // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
+                let mut carrier = c.clone();
+                if !exact {
+                    carrier.extend(unknown());
+                }
+                st.carrier.insert(*d, carrier);
             } else if self.body.local(*d).is_some_and(|l| self.tcx.is_callable(l.ty)) {
                 // No interprocedural proof that a returned closure holds no scoped `Ref` (an object argument may hold one in a
                 // field), so it is treated as possibly capturing any scoped arena of this body.
                 st.caps.insert(*d, unknown());
-            } else if let (1, Some(only), true) = (c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
+            } else if let (true, 1, Some(only), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
             }
         }
+        // What the callee returned lives in an arena the call was given, or is one of its arguments.
+        let mut inputs: Vec<Input> = hidden_ids.iter().zip(hidden_alts).map(|(i, alts)| alts.map_or(Input::Arena(*i), Input::Alts)).collect();
+        if hidden.is_empty() {
+            inputs.push(Input::Arena(Ident::Cur(self.eff(t.region))));
+        }
+        t.kind.walk(&mut |u| inputs.extend(self.local_input(u)));
+        let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
+        // The result origin is evidence from the planner (`RetOrigin`), never guessed from an empty `ret_borrows`.
+        let how = match &t.kind {
+            TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args => Derivation::CallFresh,
+            TermKind::Call { .. } | TermKind::CallClosure { .. } => Derivation::CallDependent,
+            _ => Derivation::Bind,
+        };
+        self.derive(st, &defs, &inputs, how, &prev);
+        self.derive_ref_old(st, &defs, &inputs, &prev);
+        // A reference returned by a call may point into an arena the call was given to build it in, **or** at anything an
+        // argument can reach (`ret_borrows` is empty for ordinary calls, and a `Ref` argument can be returned or rehomed with
+        // its target unchanged). So the target is known only when every argument is a scalar, a text, or a `Ref` whose own
+        // target is known; an object, a closure or an array an argument holds may carry a reference, which is unproven.
+        for d in &defs {
+            if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
+                continue;
+            }
+            let mut pairs: Option<BTreeMap<Local, Root>> = if aliases_args { None } else { Some(BTreeMap::new()) };
+            let join_in = |pairs: &mut Option<BTreeMap<Local, Root>>, add: Option<BTreeMap<Local, Root>>| {
+                *pairs = match (pairs.take(), add) {
+                    (Some(mut m), Some(x)) => {
+                        for (n, r) in x {
+                            let r = merge_root(m.get(&n), &r);
+                            m.insert(n, r);
+                        }
+                        Some(m)
+                    }
+                    _ => None,
+                };
+            };
+            for i in &inputs {
+                let id = match i {
+                    Input::Arena(id) => id,
+                    Input::Alts(alts) => {
+                        for a in alts {
+                            join_in(&mut pairs, a.pairs.clone());
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let add = match id {
+                    Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(*n, Self::root_state(st, *n))])),
+                    Ident::Old(n) => Some(BTreeMap::from([(*n, Root::Old(None))])),
+                    Ident::Cur(_) => Some(BTreeMap::new()),
+                    Ident::Unknown => None,
+                };
+                join_in(&mut pairs, add);
+            }
+            for add in &arg_reach {
+                join_in(&mut pairs, add.clone());
+            }
+            if let TermKind::CallClosure { callee, .. } = &t.kind {
+                // The closure's environment may hold references too.
+                if callee.place().is_some() {
+                    join_in(&mut pairs, None);
+                }
+            }
+            self.set_ref_pv(st, *d, pairs);
+        }
         for d in tdef {
             st.live.insert(d, Lease { target: unknown(), carrier: Tg::new() });
+        }
+    }
+
+    /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1
+    /// window (a clone not yet registered for release), no object under construction, and every local that is used
+    /// afterwards and reaches its payload directly has a *proven* protection path: its observation is still held, or
+    /// everything it may point into is protected (see `derive`). Missing provenance is a finding, never "safe". `Ref`
+    /// handles protect themselves (Strong/Back by their own counted lease, Arena/Borrow structurally) and a Weak needs
+    /// nothing: it never demands a live target.
+    fn sp_check(&self, st: &S, live: &BTreeSet<Local>, what: &str, rep: &mut Report, si: Option<usize>) {
+        for (l, _) in &st.pending {
+            rep(si, format!("SP: T1 window open at the {what}: the clone in _{} is not registered for release", l.0));
+        }
+        // O1 (RFC 5.6): an observation whose slot may already be consumed on one path and still holds its pin on another
+        // is in a transient state: nothing proves whether the next release (or the registry) frees it.
+        for (o, x) in &st.obs {
+            if x.st.contains(&ObsSt::Released) && x.st.iter().any(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_))) {
+                rep(si, format!("SP: observation _{} is released on some paths and still pinned on others at the {what}", o.0));
+            }
+        }
+        // Only an object still used afterwards matters: one that is never named again cannot be seen half-built.
+        // An object stays visible after the local that built it is dead when it was stored into another object, and a
+        // stale one is never proven complete. An unpublished one that no live local names cannot be reached by anything.
+        for (site, missing) in st.building.iter().filter(|(site, _)| st.esc.contains(site) || st.stale.contains(site) || st.pts.iter().any(|(l, ss)| live.contains(l) && ss.contains(site))) {
+            let named: Vec<String> = st.pts.iter().filter(|(l, ss)| live.contains(l) && ss.contains(site)).map(|(l, _)| format!("_{}", l.0)).collect();
+            rep(si, format!("SP: the object allocated at site {site} ({}) may be under construction at the {what} ({} slot(s) unwritten)", if named.is_empty() { "published".to_string() } else { named.join(", ") }, missing.len()));
+        }
+        for site in st.stale.iter().filter(|site| !st.building.contains_key(site) && st.pts.iter().any(|(l, ss)| live.contains(l) && ss.contains(site))) {
+            rep(si, format!("SP: an earlier object allocated at site {site} may still be under construction at the {what}"));
+        }
+        for l in live {
+            let Some(d) = self.body.local(*l) else { continue };
+            if matches!(d.kind, LocalKind::Hidden(_)) || !self.tcx.uses_arena_storage(d.ty) || self.tcx.is_managed_ref(d.ty) {
+                continue;
+            }
+            // Two independent protection paths per way the pointer got its value: an observation pin that is still held,
+            // or every arena the payload may live in being protected.
+            let held = |p: &Pin| self.held(st, p);
+            let Some(alts) = st.pv.get(l).filter(|a| !a.is_empty()) else {
+                rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0));
+                continue;
+            };
+            for alt in alts.iter().filter(|a| !a.obs.iter().any(held)) {
+                match &alt.pairs {
+                    None => match alt.obs.iter().map(|Pin::Obs(o)| o).next() {
+                        Some(o) => rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0)),
+                        None => rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0)),
+                    },
+                    Some(m) => {
+                        for (n, r) in m.iter().filter(|(_, r)| !self.root_ok(st, r)) {
+                            let why = if matches!(r, Root::Old(_)) { "belongs to an earlier instance of the arena and has no strong root" } else { "has no protected strong root" };
+                            rep(si, format!("SP: _{} points into dynamic arena _{} that {why} at the {what}", l.0, n.0));
+                            if let Some(Pin::Obs(o)) = alt.obs.iter().next() {
+                                rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- SP provenance ---
+
+    /// The dynamic arenas a reference value read from `src` may point into, with the identity of each (`Old` stays `Old`).
+    /// A reference held in a **local** is judged by that local's own tracked target (`pv`, filled at `Create`, `Clone`,
+    /// `MoveOut`, `Store`, `Rehome` and copies), never by where the local is declared. A reference read from a **field**
+    /// of an object is, by the structural rule of RFC 0008 8.4, an `ArenaRef`/borrow into the arena of the object that holds
+    /// it or an ancestor of it: it is protected exactly when the holder is, in the same instance. `None`: not provable.
+    fn ref_val_pairs(&self, st: &S, src: &Operand) -> Option<BTreeMap<Local, Root>> {
+        let Some(p) = src.place() else { return Some(BTreeMap::new()) };
+        let alts = st.pv.get(&p.local).filter(|a| !a.is_empty())?;
+        // Only an `ArenaRef` read from a field is structural (same arena or an ancestor of its holder's). An adaptive `Ref`
+        // there may be a Weak/Back handle to a different arena entirely: its target is not the holder's.
+        if !p.is_bare() && !(self.contained(p) && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
+            return None;
+        }
+        let mut out: BTreeMap<Local, Root> = BTreeMap::new();
+        for a in alts {
+            for (n, r) in a.pairs.as_ref()? {
+                let r = merge_root(out.get(n), r);
+                out.insert(*n, r);
+            }
+        }
+        Some(out)
+    }
+
+    /// Where a reference a callee returns may point because of the call argument `a`, as it stands in `st` (before the call
+    /// result is written): a `Ref` by its own target; text and scalars nowhere; an object whose class holds no handle only at
+    /// its own payload, in its own arena (the callee may hand back a reference to it); anything else is unproven.
+    fn arg_reach(&self, st: &S, a: &Operand, region: RegionId) -> Option<BTreeMap<Local, Root>> {
+        let p = a.place()?;
+        let ty = self.place_ty(p)?;
+        if self.tcx.is_managed_ref(ty) {
+            return self.ref_val_pairs(st, a);
+        }
+        if !self.tcx.uses_arena_storage(ty) || self.tcx.is_text(ty) {
+            return Some(BTreeMap::new());
+        }
+        // shortcut: only a bare local of a class with no handle-carrying field; nested objects, arrays, enums stay unproven.
+        let fields = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty)).and_then(|n| self.body.classes.get(&n))?;
+        if !p.is_bare() || self.tcx.is_array(self.tcx.deref_ty(ty)) || fields.iter().any(|f| crate::mir::plan::carries(self.tcx, *f)) {
+            return None;
+        }
+        match self.ident(&ArenaTarget::Home(p.local), region, st) {
+            Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
+            Ident::Old(n) => Some(BTreeMap::from([(n, Root::Old(None))])),
+            Ident::Cur(_) => Some(BTreeMap::new()),
+            Ident::Unknown => None,
+        }
+    }
+
+    /// Records where the reference now held by the local `dst` points, so an `Observe` of it is judged by its target.
+    fn set_ref_pv(&self, st: &mut S, dst: Local, pairs: Option<BTreeMap<Local, Root>>) {
+        st.pv.insert(dst, BTreeSet::from([Alt { pairs, obs: BTreeSet::new() }]));
+    }
+
+    /// The dynamic arenas an adaptive `Ref` with these targets may point into. The static type does not say whether the
+    /// runtime kind is Strong, Back or Weak, so the handle itself proves nothing: only where the target lives.
+    fn target_pairs(&self, st: &S, local: Option<Local>, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
+        let mut out = BTreeMap::new();
+        let old = local.and_then(|l| st.ref_old.get(&l));
+        for o in tg? {
+            match o {
+                Own::Dyn(n) => {
+                    // The target may be an earlier instance of the arena: the roots of the current one say nothing about it.
+                    let r = if old.is_some_and(|x| x.contains(n)) { Root::Old(None) } else { Self::root_state(st, *n) };
+                    let r = merge_root(out.get(n), &r);
+                    out.insert(*n, r);
+                }
+                Own::Empty | Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_) => {}
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether a pin still holds: the observation it names is pinned or registered on every path.
+    fn held(&self, st: &S, p: &Pin) -> bool {
+        match p {
+            // The slot is pinned or registered on every path, **and** every release registration the slot has ever had
+            // (it survives `ObservationRelease` and slot reuse) belongs to an arena that is itself protected, in its
+            // current instance: when that arena is destroyed its registry consumes whatever the slot holds then.
+            Pin::Obs(o) => {
+                st.obs.get(o).is_some_and(|x| !x.st.is_empty() && x.st.iter().all(|s| matches!(s, ObsSt::Pinned | ObsSt::NoPin | ObsSt::Registered(_))))
+                    && st.stale_reg.iter().all(|(slot, _)| slot != o)
+                    && st.cleanup.iter().filter(|(slot, _)| slot == o).all(|(_, a)| match a {
+                        Own::Dyn(n) => self.root_ok(st, &Self::root_state(st, *n)),
+                        _ => true,
+                    })
+            }
+        }
+    }
+
+    /// The arena an operand names **and which instance of it**. `Home(l)` and `ObjectArena(l)` are read from the handle in
+    /// `l` at run time (`arena_target_ptr`), not from the region `l` was declared in, so they inherit the identity of the
+    /// object `l` names: its arena `st.f` says which arena, the provenance `pv` says whether it is still the current
+    /// instance. An object that was allocated before its arena local was created again names an earlier instance.
+    fn ident(&self, a: &ArenaTarget, region: RegionId, st: &S) -> Ident {
+        match a {
+            // `Ref`, text and array values carry no arena of their own: lowering gives them the arena of the region they were
+            // declared in (`ref_homes`, `declare_local`), a static, lexical fact of the body.
+            ArenaTarget::Home(l) if self.body.local(*l).is_some_and(|d| self.tcx.is_managed_ref(d.ty) || self.tcx.is_text(d.ty) || self.tcx.is_array(self.tcx.deref_ty(d.ty))) => {
+                self.body.local(*l).map_or(Ident::Unknown, |d| Ident::Cur(self.eff(d.region)))
+            }
+            ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => match Self::owner_fact(st, *l) {
+                None => Ident::Unknown,
+                Some(Own::Dyn(n)) => match st.pv.get(l).filter(|v| !v.is_empty()) {
+                    Some(v) if v.iter().any(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&n)), Some(Root::Old(_)))) => Ident::Old(n),
+                    // Known only when every way the object got its value names this one arena and no other dynamic arena: an
+                    // object that may live elsewhere (a returned borrow of an argument from another arena) has no provable arena.
+                    Some(v) if v.iter().all(|a| a.pairs.as_ref().is_some_and(|m| m.contains_key(&n) && m.len() == 1)) => Ident::Cur(Own::Dyn(n)),
+                    _ => Ident::Unknown,
+                },
+                Some(o) => Ident::Cur(o),
+            },
+            _ => self.resolve(a, region, st).map_or(Ident::Unknown, Ident::Cur),
+        }
+    }
+
+    /// The one arena that holds a root registered through `owner`, as a link of the root chain: the current arena it names,
+    /// or the end owner when the owner is an object read from an earlier instance (or one of several arenas) whose own
+    /// chain was proven: the registration then lasts as long as that end owner. `None`: not provable, no root is added.
+    fn owner_leaf(&self, st: &S, owner: &ArenaTarget, region: RegionId) -> Option<Own> {
+        if let Ident::Cur(o) = self.ident(owner, region, st) {
+            return Some(o);
+        }
+        let (ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) = owner else { return None };
+        let mut leaves: BTreeSet<Own> = BTreeSet::new();
+        for alt in st.pv.get(l).filter(|v| !v.is_empty())? {
+            let pairs = alt.pairs.as_ref().filter(|m| !m.is_empty())?;
+            for r in pairs.values() {
+                match r {
+                    Root::By(ls) | Root::Old(Some(ls)) => leaves.extend(ls.iter().copied()),
+                    _ => return None,
+                }
+            }
+        }
+        (leaves.len() == 1).then(|| leaves.into_iter().next()).flatten()
+    }
+
+    /// A pointer local a statement reads, as an input of the provenance it derives. Hidden locals (arenas, scopes) carry
+    /// no payload.
+    fn local_input(&self, u: Use<'_>) -> Option<Input> {
+        match u {
+            Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => {
+                // Protection of a holder is not protection of every payload reachable from it: only a read that stays inside
+                // the holder's own arena (`contained_base`) inherits it.
+                // A projected read of a value with no pointer (an `i32` element) carries nothing to derive from.
+                if !p.is_bare() && self.place_ty(p).is_some_and(|t| !self.tcx.uses_arena_storage(t) && !self.tcx.is_managed_ref(t)) {
+                    return None;
+                }
+                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown })
+            }
+            _ => None,
+        }
+    }
+
+    /// The root state of arena `n` for a pointer that flows into it now.
+    fn root_state(st: &S, n: Local) -> Root {
+        Self::chain(st, n, &mut BTreeSet::new()).map_or(Root::Unrooted, Root::By)
+    }
+
+    /// The end owners of the root chain of dynamic arena `n`, when every link is rooted: a dynamic owner needs its own
+    /// root in turn. Facts are read from the state of the path being analysed, so a join cannot mix the links of
+    /// different paths. A cycle of owners has no end owner and protects nothing.
+    fn chain(st: &S, n: Local, seen: &mut BTreeSet<Local>) -> Option<BTreeSet<Own>> {
+        if !seen.insert(n) {
+            return None;
+        }
+        match *st.rooted.get(&n)? {
+            Own::Dyn(m) => Self::chain(st, m, seen),
+            // Only arenas a collection never frees end a chain; an owner this body cannot name (`Foreign`, `AnyScoped`, `Empty`)
+            // proves nothing.
+            o @ (Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)) => Some(BTreeSet::from([o])),
+            _ => None,
+        }
+    }
+
+    /// A pointer local `d` written by a statement lives where its inputs live: what a copy, borrow, field load, slice,
+    /// pattern bind or call result points into is protected exactly when everything it was derived from is. An input
+    /// whose provenance is unknown, or a `Ref`, makes the result unknown. When the arena of the result is known
+    /// (`st.f`, set by the transfer function) that arena decides.
+    fn snap(st: &S, defs: &[Local]) -> Snap {
+        Snap {
+            pv: defs.iter().filter_map(|d| st.pv.get(d).map(|a| (*d, a.clone()))).collect(),
+            ref_old: defs.iter().filter_map(|d| st.ref_old.get(d).map(|a| (*d, a.clone()))).collect(),
+        }
+    }
+
+    /// A `Ref` local defined by a statement inherits which of its target arenas may be earlier instances from the `Ref`
+    /// locals the statement reads (clone, move, store, rehome, copy).
+    fn derive_ref_old(&self, st: &mut S, defs: &[Local], inputs: &[Input], prev: &Snap) {
+        for d in defs {
+            if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
+                continue;
+            }
+            let mut old: BTreeSet<Local> = BTreeSet::new();
+            for i in inputs {
+                if let Input::Local(l) = i {
+                    old.extend(prev.ref_old.get(l).or_else(|| st.ref_old.get(l)).into_iter().flatten().copied());
+                }
+            }
+            if old.is_empty() {
+                st.ref_old.remove(d);
+            } else {
+                st.ref_old.insert(*d, old);
+            }
+        }
+    }
+
+    /// Derives the provenance of `defs` from `inputs` under one [`Derivation`] category.
+    fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], how: Derivation, prev: &Snap) {
+        let arena_alt = |st: &S, o: Option<Own>| match o {
+            None => unproven(),
+            Some(Own::Dyn(n)) => Alt { pairs: Some(BTreeMap::from([(n, Self::root_state(st, n))])), obs: BTreeSet::new() },
+            Some(_) => Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() },
+        };
+        for d in defs {
+            let Some(decl) = self.body.local(*d) else { continue };
+            if matches!(decl.kind, LocalKind::Hidden(_)) || !self.tcx.uses_arena_storage(decl.ty) || self.tcx.is_managed_ref(decl.ty) {
+                continue;
+            }
+            // `from_inputs`: the result may point into an argument whatever arena the call was given (a returned borrow, an
+            // element of a container), so the arena the transfer function derived does not decide.
+            // A callable result is never `CallFresh`: its environment may hold captures.
+            let how = if how == Derivation::CallFresh && self.tcx.is_callable(decl.ty) { Derivation::CallDependent } else { how };
+            let fresh = how == Derivation::CallFresh;
+            let own = st.f.get(d).copied().filter(|_| how.arena_decides());
+            // What each input says on its own: its ways (a pointer), or the arena itself.
+            let mut parts: Vec<Pv> = Vec::new();
+            // Arena operands that name an earlier instance or cannot be proven: they override what `st.f` says.
+            let mut arena_override: Vec<Alt> = Vec::new();
+            let mut seen: BTreeSet<Local> = BTreeSet::new();
+            for i in inputs {
+                if fresh && matches!(i, Input::Local(_) | Input::Unknown) {
+                    continue;
+                }
+                match i {
+                    Input::Arena(id) => match (id, own) {
+                        (Ident::Cur(o), None) => parts.push(BTreeSet::from([arena_alt(st, Some(*o))])),
+                        (Ident::Old(n), _) => {
+                            let alt = Alt { pairs: Some(BTreeMap::from([(*n, Root::Old(None))])), obs: BTreeSet::new() };
+                            arena_override.push(alt.clone());
+                            parts.push(BTreeSet::from([alt]));
+                        }
+                        (Ident::Unknown, _) => {
+                            arena_override.push(unproven());
+                            parts.push(BTreeSet::from([unproven()]));
+                        }
+                        (Ident::Cur(_), Some(_)) => {}
+                    },
+                    Input::Unknown => parts.push(BTreeSet::from([unproven()])),
+                    Input::Alts(alts) => parts.push(alts.clone()),
+                    Input::Local(l) if !seen.insert(*l) => {}
+                    Input::Local(l) => {
+                        let Some(ld) = self.body.local(*l) else { continue };
+                        let is_ref = self.tcx.is_managed_ref(ld.ty);
+                        if matches!(ld.kind, LocalKind::Hidden(_)) || !(self.tcx.uses_arena_storage(ld.ty) || is_ref) {
+                            continue;
+                        }
+                        // A `Ref` argument or capture keeps its own target alive and hands no raw pointer to a callee's result
+                        // or a closure's environment; anywhere else it says nothing about where the result lives.
+                        if is_ref && how.refs_ok() {
+                            continue;
+                        }
+                        parts.push(if is_ref { BTreeSet::from([unproven()]) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
+                    }
+                }
+            }
+            let alts: Pv = match own {
+                // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
+                Some(o) => {
+                    // A call result is built by the callee in that arena: an argument's pin protects the argument's own payload, not it.
+                    let obs = if fresh || how == Derivation::Bind { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
+                    let mut alt = arena_alt(st, Some(o));
+                    // An arena operand that names an earlier instance or cannot be proven overrides what `st.f` says.
+                    for x in &arena_override {
+                        alt = both(&alt, x);
+                    }
+                    // A copy of a handle keeps the root state the handle already had: a handle to an earlier instance of the
+                    // arena stays `Old`, whatever the current instance is rooted by.
+                    if let (Own::Dyn(n), Some(m)) = (o, alt.pairs.as_mut()) {
+                        let carried = parts.iter().flatten().filter_map(|a| a.pairs.as_ref()?.get(&n)).fold(None, |acc: Option<Root>, r| Some(merge_root(acc.as_ref(), r)));
+                        if let Some(r) = carried {
+                            m.insert(n, r);
+                        }
+                    }
+                    let mut out = BTreeSet::from([Alt { obs, ..alt }]);
+                    // Unknown provenance is not made known by an unrelated arena fact: an alias of an unproven input stays so.
+                    if !fresh && how != Derivation::Bind && parts.iter().flatten().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
+                        out.insert(unproven());
+                    }
+                    out
+                }
+                None if parts.is_empty() => BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]),
+                None => parts.into_iter().reduce(|a, b| cap(a.iter().flat_map(|x| b.iter().map(|y| both(x, y))).collect())).unwrap_or_default(),
+            };
+            st.pv.insert(*d, cap(alts));
+        }
+    }
+
+    /// Every dynamic arena a call is handed to allocate its result in must be protected there: the callee polls, and its
+    /// result pointer lives in that arena.
+    fn arenas_ok(&self, st: &S, t: &TermKind, region: RegionId, rep: &mut Report) {
+        let hidden: &[ArenaTarget] = match t {
+            TermKind::Call { hidden, .. } | TermKind::CallClosure { hidden, .. } => hidden,
+            _ => return,
+        };
+        for a in hidden {
+            match self.ident(a, region, st) {
+                Ident::Cur(Own::Dyn(n)) if !self.root_ok(st, &Self::root_state(st, n)) => rep(None, format!("SP: dynamic arena _{} handed to the call has no protected strong root", n.0)),
+                Ident::Old(n) => rep(None, format!("SP: the call is handed an earlier instance of dynamic arena _{} that has no protected strong root", n.0)),
+                // The callee polls while it allocates there: an arena this body cannot identify has no proof of protection.
+                // No unique identity is not unknown protection: every arena the operand may name must be rooted (pv alternatives).
+                Ident::Unknown if !self.arena_alts(st, a).is_some_and(|alts| alts.iter().all(|x| x.pairs.iter().flatten().all(|(_, r)| self.root_ok(st, r)))) => rep(None, "SP: the call is handed an arena whose identity is not provable and not every arena it may name is protected".to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    /// The alternatives for the arena a `Home`/`ObjectArena` operand may name, from the pointer facts of the object: `None`
+    /// unless every way the object got its value names its arenas (a path with unknown provenance has no proof).
+    fn arena_alts(&self, st: &S, a: &ArenaTarget) -> Option<Pv> {
+        let (ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) = a else { return None };
+        let alts = st.pv.get(l).filter(|v| !v.is_empty())?;
+        alts.iter().all(|x| x.pairs.is_some()).then(|| alts.iter().map(|x| Alt { pairs: x.pairs.clone(), obs: BTreeSet::new() }).collect())
+    }
+
+    fn root_ok(&self, _st: &S, r: &Root) -> bool {
+        matches!(r, Root::By(_))
+    }
+
+    /// The slots an allocation leaves unwritten: every field of an object, every payload field of the variant an enum
+    /// slot holds, every element of an array. A string is written by the intrinsic that allocates it.
+    fn alloc_slots(&self, l: Local, kind: &AllocKind) -> BTreeSet<u32> {
+        // A unit field holds nothing, so no store writes it.
+        let unit = self.tcx.prim_id(crate::hir::Prim::Unit);
+        let slots = |name: &str| -> Vec<u32> { self.body.classes.get(name).into_iter().flatten().enumerate().filter(|(_, t)| **t != unit).map(|(i, _)| i as u32).collect() };
+        match kind {
+            AllocKind::Object { class } => slots(class).into_iter().collect(),
+            AllocKind::EnumSlot { enum_name, variant } => slots(&format!("{enum_name}@{variant}")).into_iter().map(|i| ((variant + 1) << 16) | i).collect(),
+            AllocKind::Array => {
+                let len = self.body.local(l).and_then(|d| self.tcx.array_len(d.ty)).unwrap_or(0);
+                (0..len).map(|k| (1 << 30) | k).collect()
+            }
+            AllocKind::String => BTreeSet::new(),
         }
     }
 
@@ -805,6 +1622,10 @@ impl Ctx<'_> {
 
     fn kill(&self, st: &mut S, l: Local) {
         st.fresh.remove(&l);
+        st.pts.remove(&l);
+        st.ref_old.remove(&l);
+        st.pv.remove(&l);
+        st.rooted.remove(&l);
         st.f.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
@@ -935,6 +1756,11 @@ impl Ctx<'_> {
 
     fn stmt(&self, st: &mut S, s: &Statement, site: u32, si: usize, rep: &mut Report) {
         let region = s.region;
+        if let (StmtKind::CollectionSafepoint, Some(sp)) = (&s.kind, self.sp) {
+            if let Some(live) = sp.stmts.get(&site) {
+                self.sp_check(st, live, "safepoint", rep, Some(si));
+            }
+        }
         match &s.kind {
             StmtKind::RegionExit(r) => self.close(st, *r, false, rep, si),
             StmtKind::RegionReset { region: r, .. } => self.close(st, *r, true, rep, si),
@@ -961,6 +1787,8 @@ impl Ctx<'_> {
         let mut registered: Option<(Local, RegionId)> = None;
         let mut obs_edit: Option<(Local, ObsSt, Vec<ObsSt>)> = None;
         let mut registered_obs: Option<(Local, Own)> = None;
+        let mut stale_reg: Vec<(Local, Local)> = Vec::new();
+        let mut rooted_add: Option<(Local, Own)> = None;
         let ref_field = |dst: &Place| !dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_managed_ref(t));
         match &s.kind {
             StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
@@ -977,6 +1805,11 @@ impl Ctx<'_> {
                 let o = self.resolve(owner, region, st);
                 self.counted_order(st, o, Own::Dyn(*arena), "RegisterStrongRoot", rep, Some(si));
                 self.conf(st, o, &targets, "RegisterStrongRoot", false, rep, Some(si));
+                // The root is held by the arena the owner operand names *now*: `Home`/`ObjectArena` are read from the object's
+                // handle, so an owner that is an earlier instance, or cannot be proven, holds no root we can rely on.
+                if let Some(o) = self.owner_leaf(st, owner, region) {
+                    rooted_add = Some((*arena, o));
+                }
             }
             // A field holding a `Ref` is written only by `Store` (acquire, then release): a plain write drops a lease unreleased.
             StmtKind::Assign(dst, Rvalue::Use(op)) if ref_field(dst) => {
@@ -1063,8 +1896,21 @@ impl Ctx<'_> {
                 flag = Some((*absent, *obs));
             }
             StmtKind::ObservationRegister { arena, obs } => match st.obs.get(obs) {
-                Some(o) if o.st == BTreeSet::from([ObsSt::Pinned]) => match self.resolve(arena, region, st) {
-                    None => rep(Some(si), format!("observation _{} is registered in an arena that is not proven", obs.0)),
+                Some(o) if o.st == BTreeSet::from([ObsSt::Pinned]) => match match self.ident(arena, region, st) {
+                    Ident::Cur(a) => Some(a),
+                    // The registry belongs to an earlier instance of the arena: it can consume the pin, and nothing the
+                    // current instance holds protects it.
+                    Ident::Old(n) => {
+                        stale_reg.push((*obs, n));
+                        Some(Own::Dyn(n))
+                    }
+                    Ident::Unknown => None,
+                } {
+                    None => {
+                        rep(Some(si), format!("observation _{} is registered in an arena that is not proven", obs.0));
+                        // Which arena will release the pin is unknown, so it protects nothing (`held`).
+                        stale_reg.push((*obs, UNKNOWN_ARENA));
+                    }
                     Some(a) => {
                         // The registry reads the slot when `a` is destroyed: that must happen before the slot's region ends.
                         let cleans = matches!(a, Own::Lex(_) | Own::Dyn(_)) && o.born.iter().all(|b| self.in_scope(a, *b));
@@ -1077,6 +1923,9 @@ impl Ctx<'_> {
                             }
                         }
                         registered_obs = Some((*obs, a));
+                        // The registration is applied even when the T1/Conf checks above reject it (codegen does not enforce
+                        // them): what protects the payload is then only as good as the arena that will release the pin, which
+                        // `held` and `close` model, never the pin state as if it were not registered.
                         obs_edit = Some((*obs, ObsSt::Registered(a), vec![ObsSt::Pinned]));
                     }
                 },
@@ -1102,8 +1951,103 @@ impl Ctx<'_> {
         for c in tcons {
             st.live.remove(&c);
         }
+        // SP: the slots this statement writes. Only a store completes an object under construction.
+        let mut written: Vec<(Local, u32)> = Vec::new();
+        s.kind.walk(&mut |u| {
+            if let Use::Def(p) = u {
+                written.extend(Self::slot_key(p));
+            }
+        });
+        written.extend(wrote.iter().copied());
+        // A bare copy, move or borrow names the same allocation under another name.
+        let alias_pts = match &s.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && src.is_bare() => {
+                st.pts.get(&src.local).map(|m| (dst.local, m.clone()))
+            }
+            _ => None,
+        };
+        // An unfinished object stored into another object, or captured, is reachable through that holder.
+        let mut published: Vec<Local> = Vec::new();
+        let field_write = {
+            let mut w = false;
+            s.kind.walk(&mut |u| w |= matches!(u, Use::Def(p) if !p.is_bare()));
+            w || matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }) | StmtKind::CopyInto { .. } | StmtKind::Promote { .. })
+        };
+        if field_write {
+            s.kind.walk(&mut |u| published.extend(self.local_input(u).and_then(|i| if let Input::Local(l) = i { Some(l) } else { None })));
+        }
+        for l in published {
+            if let Some(m) = st.pts.get(&l) {
+                st.esc.extend(m.iter().copied());
+            }
+        }
+        let prev = Self::snap(st, &defs);
         for d in &defs {
             self.kill(st, *d);
+        }
+        st.pts.extend(alias_pts);
+        // A store through a name that stands for exactly one allocation completes that slot; with several candidates the
+        // slot may still be unwritten in some of them.
+        for (b, k) in written {
+            if let Some(only) = st.pts.get(&b).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()) {
+                if let Some(m) = st.building.get_mut(&only) {
+                    m.remove(&k);
+                    if m.is_empty() {
+                        st.building.remove(&only);
+                    }
+                }
+            }
+        }
+        if let StmtKind::Alloc { dst, kind, .. } = &s.kind {
+            if dst.is_bare() {
+                if st.building.contains_key(&site) {
+                    st.stale.insert(site);
+                }
+                st.esc.remove(&site);
+                st.pts.insert(dst.local, BTreeSet::from([site]));
+                let missing = self.alloc_slots(dst.local, kind);
+                if missing.is_empty() {
+                    st.building.remove(&site);
+                } else {
+                    st.building.insert(site, missing);
+                }
+            }
+        }
+        if let StmtKind::ArenaCreateDynamic { dst, .. } = &s.kind {
+            // A new instance of the arena: pointers into the previous instance are not protected by its roots.
+            for alts in st.pv.values_mut() {
+                *alts = std::mem::take(alts).into_iter().map(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old(match &*r { Root::By(l) => Some(l.clone()), Root::Old(l) => l.clone(), Root::Unrooted => None }); } a }).collect();
+            }
+            // Roots the earlier instance owned belong to that instance: the new one owns none, so a chain through it must not
+            // be rebuilt out of them.
+            st.rooted.retain(|_, o| *o != Own::Dyn(*dst));
+            // Facts that named the earlier instance move to the shadows (see `S::ref_old`, `S::stale_reg`).
+            let named: Vec<Local> = st.refs.iter().filter(|(_, t)| t.contains(&Own::Dyn(*dst))).map(|(l, _)| *l).collect();
+            for l in named {
+                st.ref_old.entry(l).or_default().insert(*dst);
+            }
+            let regs: Vec<Local> = st.cleanup.iter().filter(|(_, a)| *a == Own::Dyn(*dst)).map(|(o, _)| *o).collect();
+            st.stale_reg.extend(regs.into_iter().map(|o| (o, *dst)));
+        }
+        st.rooted.extend(rooted_add);
+        if rooted_add.is_some() {
+            // A new root can complete the chain of any arena below it (`A` rooted after `B` was rooted by `A`): refresh every
+            // pair still unproven from the current chain, whatever arena the registration named.
+            let unproven_arenas: BTreeSet<Local> = st.pv.values().flatten().flat_map(|a| a.pairs.iter().flat_map(|m| m.iter())).filter(|(_, r)| matches!(r, Root::Unrooted)).map(|(n, _)| *n).collect();
+            let fresh: BTreeMap<Local, BTreeSet<Own>> = unproven_arenas.into_iter().filter_map(|n| match Self::root_state(st, n) { Root::By(l) => Some((n, l)), _ => None }).collect();
+            for pv in st.pv.values_mut() {
+                *pv = std::mem::take(pv)
+                    .into_iter()
+                    .map(|mut alt| {
+                        for (n, root) in alt.pairs.iter_mut().flat_map(|m| m.iter_mut()) {
+                            if let (Root::Unrooted, Some(leaves)) = (&*root, fresh.get(n)) {
+                                *root = Root::By(leaves.clone());
+                            }
+                        }
+                        alt
+                    })
+                    .collect();
+            }
         }
         for g in gens {
             if let Some(o) = g.own {
@@ -1138,6 +2082,84 @@ impl Ctx<'_> {
                 st.deadl.insert(g.local);
             }
             st.published.extend(g.publish);
+        }
+        let mut inputs: Vec<Input> = Vec::new();
+        s.kind.walk(&mut |u| match u {
+            Use::Arena(a) => {
+                // No unique identity is not unknown provenance: an object joined from rooted arenas (or forwarded from one)
+                // keeps its alternatives, exactly as for a call's hidden operands.
+                let id = self.ident(a, region, st);
+                inputs.push(match (id, self.arena_alts(st, a)) {
+                    (Ident::Unknown, Some(alts)) => Input::Alts(alts),
+                    _ => Input::Arena(id),
+                });
+                // An allocation in the arena of an object lives wherever that object does.
+                if let ArenaTarget::ObjectArena(l) = a {
+                    inputs.push(Input::Local(*l));
+                }
+            }
+            u => inputs.extend(self.local_input(u)),
+        });
+        // A statement that names neither a pointer nor an arena (a constant) writes static storage.
+        let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
+        // A closure environment holds what it captured: a raw pointer captured from an unprotected arena is reached through the
+        // closure after a poll, whatever arena the environment itself lives in.
+        self.derive(st, &defs, &inputs, if refs_ok { Derivation::Capture } else { Derivation::Alias }, &prev);
+        self.derive_ref_old(st, &defs, &inputs, &prev);
+        // A reference created through an object's arena targets the arena that *object* belongs to: an earlier instance
+        // when the object was allocated before the arena local was created again, and nothing provable when that is unknown.
+        if let StmtKind::Ref(RefOp::Create { dst, target, .. }) = &s.kind {
+            if dst.is_bare() {
+                match self.ident(target, region, st) {
+                    Ident::Old(n) => {
+                        st.ref_old.entry(dst.local).or_default().insert(n);
+                    }
+                    Ident::Unknown => {
+                        st.refs.insert(dst.local, unknown());
+                    }
+                    Ident::Cur(_) => {}
+                }
+                let pairs = self.target_pairs(st, Some(dst.local), st.refs.get(&dst.local));
+                self.set_ref_pv(st, dst.local, pairs);
+            }
+        }
+        // A reference copied, moved or stored keeps the target of its source; a constant `None` points nowhere.
+        let ref_dst = |d: &Place| d.is_bare() && self.body.local(d.local).is_some_and(|l| self.tcx.is_managed_ref(l.ty));
+        let moved: Option<(Local, Operand)> = match &s.kind {
+            StmtKind::Ref(RefOp::Clone { dst, src }) | StmtKind::Ref(RefOp::Rehome { dst, value: src, .. }) if ref_dst(dst) => Some((dst.local, src.clone())),
+            StmtKind::Ref(RefOp::MoveOut { dst, src }) if ref_dst(dst) => Some((dst.local, Operand::Move(src.clone()))),
+            StmtKind::Ref(RefOp::Store { slot, value, .. }) if ref_dst(slot) => Some((slot.local, value.clone())),
+            StmtKind::Assign(dst, Rvalue::Use(op)) if ref_dst(dst) => Some((dst.local, op.clone())),
+            StmtKind::Move { dst, src } if ref_dst(dst) => Some((dst.local, Operand::Move(src.clone()))),
+            _ => None,
+        };
+        if let Some((d, op)) = moved {
+            // Read the source before the destination was cleared (`x = clone x`).
+            let pairs = match op.place().filter(|p| p.local == d && p.is_bare()) {
+                Some(_) => prev.pv.get(&d).and_then(|a| a.iter().next().and_then(|x| x.pairs.clone())).filter(|_| prev.pv.get(&d).is_some_and(|a| a.len() == 1)),
+                None => self.ref_val_pairs(st, &op),
+            };
+            self.set_ref_pv(st, d, pairs);
+        }
+        if let StmtKind::Observe { obs, object, value, .. } = &s.kind {
+            // A new observation into this slot revokes the pin of every payload an earlier one produced (slot reuse, and
+            // a loop's previous iteration): evidence names the slot, not the payload, so it must not outlive the pin.
+            for alts in st.pv.values_mut() {
+                *alts = std::mem::take(alts).into_iter().map(|mut a| { a.obs.remove(&Pin::Obs(*obs)); a }).collect();
+            }
+            // The pin is one protection path next to where the target lives: the holder's arena for an `ArenaRef`, the
+            // targets for an adaptive `Ref` (which may be Weak: the handle is no protection at all).
+            let local = value.place().filter(|p| p.is_bare()).map(|p| p.local);
+            let ty = local.and_then(|l| self.body.local(l)).map(|d| d.ty);
+            // Both reference kinds are judged by where their *target* lives (`refs`, with `ref_old` for earlier arena
+            // instances), never by where the reference itself is stored: a reference cloned out of a field of a dynamic
+            // object into a lexical temporary still points into the dynamic arena. A reference this body cannot name (a
+            // projected place, an unknown target) has unproven provenance.
+            let via = match ty {
+                Some(t) if self.tcx.is_managed_ref(t) => self.ref_val_pairs(st, value),
+                _ => None,
+            };
+            st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
         }
         // A relocation consumes the storage and every local that names it; a store into a field then revives that field.
         // Locals marked here stay marked: reviving the field does not make an older name for the old storage live.
@@ -1191,6 +2213,7 @@ impl Ctx<'_> {
         }
         st.pending.extend(pend);
         st.cleanup.extend(registered_obs);
+        st.stale_reg.extend(stale_reg);
         for l in aliased {
             st.fresh.remove(&l);
         }
@@ -1439,7 +2462,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body) };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), sp: None };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");

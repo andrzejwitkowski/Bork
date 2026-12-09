@@ -10,6 +10,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _2.0 = 3  // label "Point.x": i32 decl owner=current
     _2.1 = 4  // label "Point.y": i32 decl owner=current
@@ -20,6 +21,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -36,6 +38,7 @@ fn Point.sum (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -51,6 +54,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _2.0 = 5  // label "Point.x": i32 decl owner=current
     _3 = copy _2  // label "p": Point decl
@@ -60,6 +64,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -73,12 +78,14 @@ fn read (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Point.get(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -93,6 +100,7 @@ fn Point.get (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -108,6 +116,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _2.0 = 1  // label "Point.x": i32 decl owner=current
     _3 = copy _2  // label "p": Point decl
@@ -117,6 +126,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3.0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -132,6 +142,7 @@ fn Point.set (parent=true, sink=false) {
     _1.0 = copy _2  // label "Point.x": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -152,6 +163,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Inner" } in current  // label "Inner": Inner
     _2.0 = 7  // label "Inner.n": i32 decl owner=current
     _3 = alloc Object { class: "Outer" } in current  // label "Outer": Outer
@@ -168,6 +180,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -184,6 +197,7 @@ fn Outer.deep (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Inner.get(copy _3) +current -> bb1
   bb1:
@@ -194,6 +208,7 @@ fn Outer.deep (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -208,6 +223,7 @@ fn Inner.get (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -230,6 +246,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=current scoped=true
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -253,6 +270,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _12
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -272,6 +290,7 @@ fn Node.next_value (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = ref_clone copy _1.1
     (_4, _5, _6) = observe copy _3
     ref_drop move _3
@@ -280,6 +299,7 @@ fn Node.next_value (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -294,7 +314,9 @@ fn Node.next_value (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -309,6 +331,7 @@ fn Node.value (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -328,6 +351,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _2.0 = 1  // label "Point.x": i32 decl owner=current
     _2.1 = 2  // label "Point.y": i32 decl owner=current
@@ -343,6 +367,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -359,6 +384,7 @@ fn Point.twice (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Point.sum(copy _3) +current -> bb1
   bb1:
@@ -369,6 +395,7 @@ fn Point.twice (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -388,6 +415,7 @@ fn Point.fact (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = le(copy _2, 1)
     switch copy _4 [ 1 -> bb1, else -> bb2]
   bb1:
@@ -396,6 +424,7 @@ fn Point.fact (parent=true, sink=false) {
     storage_dead _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _6 = borrow _1
@@ -406,6 +435,7 @@ fn Point.fact (parent=true, sink=false) {
     _0 = copy _9
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -422,6 +452,7 @@ fn Point.sum (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -440,6 +471,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Box" } in current  // label "Box": Box
     _2.0 = 3  // label "Box.n": i32 decl owner=current
     _3 = copy _2  // label "a": Box decl
@@ -454,6 +486,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -470,6 +503,7 @@ fn Box.consume (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -482,11 +516,13 @@ fn eatIt<Box> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call Eat@0.eat(move _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -501,6 +537,7 @@ fn Eat@0.eat (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -520,6 +557,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 0  // label "Counter.n": i32 decl owner=current
     _3 = copy _2  // label "c": Counter decl
@@ -535,6 +573,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3.0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -551,6 +590,7 @@ fn Counter.bump (parent=true, sink=false) {
     _1.0 = copy _3  // label "Counter.n": i32 decl owner=object_arena(_1)
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -573,6 +613,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _2.0 = 3  // label "Point.x": i32 decl owner=current
     _3 = copy _2  // label "p": Point decl
@@ -592,6 +633,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _12
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -606,6 +648,7 @@ fn Point.get (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -623,6 +666,7 @@ fn Point.add (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -644,6 +688,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Point" } in current  // label "Point": Point
     _3 = "hel"
     _4 = copy_into _3 in current
@@ -662,6 +707,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _11.1
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -678,6 +724,7 @@ fn Point.label (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -703,6 +750,7 @@ fn Point.moved (parent=true, sink=true) {
     _0 = copy _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -725,6 +773,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "A" } in current  // label "A": A
     _3 = copy _2  // label "a": A decl
     _4 = alloc Object { class: "B" } in current  // label "B": B
@@ -742,6 +791,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _12
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -755,12 +805,14 @@ fn A.total (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call A.size(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -775,6 +827,7 @@ fn B.size (parent=true, sink=false) {
     _0 = 1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -788,6 +841,7 @@ fn size (parent=true, sink=false) {
     _0 = 10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -802,6 +856,7 @@ fn A.size (parent=true, sink=false) {
     _0 = 1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -818,6 +873,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "P" } in current  // label "P": P
     _2.0 = 1  // label "P.x": i32 decl owner=current
     _3 = copy _2  // label "p": P decl
@@ -828,6 +884,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -842,11 +899,13 @@ fn P.apply (parent=true, sink=false) {
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = call_closure copy _3(copy _2) +current -> bb1
   bb1:
     _0 = copy _5
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -863,6 +922,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 

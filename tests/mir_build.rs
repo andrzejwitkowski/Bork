@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bork::frontend::{check, check_with};
 use bork::mir::build::{build_program, BuildError};
-use bork::mir::verify::verify;
+use bork::mir::safepoint::verify_executable as verify;
 use bork::mono::monomorphize;
 
 fn root() -> PathBuf {
@@ -94,6 +94,85 @@ fn call_result_sink_follows_the_assignment_target() {
     let a = text.lines().find_map(|l| l.trim().strip_prefix("let _")?.split(':').next().filter(|_| l.ends_with(" a"))).expect("local `a`");
     let call = text.lines().find(|l| l.contains("= call id(")).expect("call");
     assert!(call.contains(&format!("+current +home(_{a})")), "{text}");
+}
+
+/// A fully initialised constructor temporary is not "under construction" at a later argument's call (#390).
+#[test]
+fn a_finished_constructor_temporary_may_cross_a_later_argument_call() {
+    let source = "class Inner { n: i32 }\nclass Outer {\n    inner: Inner\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer(Inner(7), answer())\n    return x.n\n}\n";
+    emit(source).expect("builds and verifies");
+}
+
+/// Finished enum and array temporaries are complete before a later argument's call (#390).
+#[test]
+fn finished_enum_and_array_temporaries_may_cross_a_later_argument_call() {
+    let enum_source = "enum Choice {\n    Number(n: i32)\n    Other\n}\nclass Outer {\n    c: Choice\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer(Choice.Number(7), answer())\n    return x.n\n}\n";
+    emit(enum_source).expect("enum temporary builds and verifies");
+    let array_source = "class Outer {\n    a: [i32; 1]\n    n: i32\n}\nfun answer(): i32 { return 42 }\nfun main(): i32 {\n    val x = Outer([7], answer())\n    return x.n\n}\n";
+    emit(array_source).expect("array temporary builds and verifies");
+}
+
+/// A safe-navigation result is a finished `Option` before a later call (#390): its payload is a `.some` store.
+#[test]
+fn a_safe_navigation_result_may_cross_a_later_call() {
+    let source = "fun answer(): i32 { return 1 }\nfun main(): i32 {\n    val name: String? = None\n    val n = name?.length\n    val k = answer()\n    return (n ?: 0) + k\n}\n";
+    emit(source).expect("builds and verifies");
+}
+
+/// Valid programs that read a container element, call a function and use the element afterwards (#390): the element
+/// lives in the container's arena (array literal, `assign_index`, `Vec` storage), which is protected across the call.
+#[test]
+fn container_elements_may_cross_a_later_call() {
+    let tail = "fun f(): i32 { return 1 }\nfun main(): i32 {\n";
+    let cases = [
+        // Fixed array of strings, owned element.
+        "    val a = [\"hello\", \"world\"]\n    val s = a[0]\n    val k = f()\n    println(s)\n    return k\n",
+        // Mutable element replacement through the array, then the call.
+        "    var a = [\"hello\", \"world\"]\n    a[1] = concat(\"x\", \"y\")\n    val s = a[1]\n    val k = f()\n    println(s)\n    return k\n",
+        // A borrowed array.
+        "    val a = [\"hello\", \"world\"]\n    val b = &a\n    val s = b[1]\n    val k = f()\n    println(s)\n    return k\n",
+        // Vec element read through `get`.
+        "    var v = Vec::<String>()\n    v.push(\"z\")\n    val s = v.get(0)\n    val k = f()\n    println(s)\n    return k\n",
+    ];
+    for body in cases {
+        let source = format!("{tail}{body}}}\n");
+        if let Err(e) = emit(&source) {
+            panic!("{source}\n{e:?}");
+        }
+    }
+}
+
+/// The SP verifier lets a `String` element read from a fixed array inherit the array's protection (`contained`). That is
+/// sound because `assign_index` only stores a descriptor and the ownership check refuses a value whose bytes live in a
+/// shorter-lived region (or in a dynamic arena reached through an observation): the bytes outlive the array. This pins
+/// that assumption from both sides (#390).
+#[test]
+fn a_string_element_is_only_stored_from_storage_that_outlives_the_array() {
+    let head = "class Node {\n    name: String\n}\nfun f(): i32 { return 1 }\nfun main(): i32 {\n";
+    let rejected = [
+        // The source lives in an inner region.
+        "    var a = [\"x\", \"y\"]\n    {\n        val b = [concat(\"s\", \"t\"), \"q\"]\n        a[1] = b[0]\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+        // The source is read through an observation of an object in another arena.
+        "    val r: ArenaRef<Node> = Node(\"live\")\n    var a = [\"x\", \"y\"]\n    if val n = r {\n        a[1] = n.name\n    }\n    val k = f()\n    println(a[1])\n    return k\n",
+    ];
+    for body in rejected {
+        let source = format!("{head}{body}}}\n");
+        let err = emit(&source).expect_err(&source);
+        assert!(err[0].message.contains("inner region"), "{source}\n{err:?}");
+    }
+    // Sources in the same region and in a longer-lived one are fine, also across a call.
+    let accepted = [
+        "    val s = concat(\"p\", \"q\")\n    var a = [\"x\", \"y\"]\n    a[1] = move s\n    val k = f()\n    println(a[1])\n    return k\n",
+        "    val outer = [concat(\"s\", \"t\"), \"q\"]\n    {\n        var a = [\"x\", \"y\"]\n        a[1] = outer[0]\n        val k = f()\n        println(a[1])\n    }\n    return f()\n",
+        // `array_lit` copies an observed string into the array's own arena, so it stays valid across a call.
+        "    val r: ArenaRef<Node> = Node(\"live\")\n    var k = 0\n    if val n = r {\n        val a = [n.name]\n        k = f()\n        println(a[0])\n    }\n    return k\n",
+    ];
+    for body in accepted {
+        let source = format!("{head}{body}}}\n");
+        if let Err(e) = emit(&source) {
+            panic!("{source}\n{e:?}");
+        }
+    }
 }
 
 fn emit(source: &str) -> Result<String, Vec<bork::diag::Diagnostic>> {
@@ -1058,7 +1137,7 @@ fn a_fresh_object_handed_to_a_call_is_no_longer_provably_fresh() {
         b.blocks.push(tail);
         let next = BlockId(b.blocks.len() as u32 - 1);
         let mut call = template;
-        call.kind = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(Place::local(obj))], hidden: vec![], dest: Place::local(b.ret), target: Some(next), ret_borrows: vec![], vec_method: None };
+        call.kind = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(Place::local(obj))], hidden: vec![], dest: Place::local(b.ret), target: Some(next), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
         b.blocks[bi].term = Some(call);
     });
     assert!(m.iter().any(|m| m.contains("fresh Store") && m.contains("empty slot")), "{m:?}");
@@ -1219,4 +1298,51 @@ fn two_distinct_objects_of_one_arena_do_not_share_a_buffer_across_field_indices(
     let src = "class S {\n    a: Buf<i32>\n    b: Buf<i32>\n}\nfun main(): i32 {\n    unsafe {\n        val x = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val y = S(bufEmpty::<i32>(), bufEmpty::<i32>())\n        val b = y.b\n        x.a = move b\n        return 0\n    }\n}\n";
     let m = source_msgs(src, "main");
     assert!(m.iter().any(|m| m.contains(NO_ALIAS)), "{m:?}");
+}
+
+/// RFC 0008 8.4 placement, from source: nested loops, `continue`, a loop with no allocation, `return` inside a loop,
+/// recursion and a closure call all verify as executable MIR (the verifier recomputes placement from the CFG).
+#[test]
+fn loops_continue_recursion_and_closure_calls_are_safepoint_clean() {
+    let src = r#"
+fun fact(n: i32): i32 {
+    if (n <= 1) { return 1 }
+    return n * fact(n - 1)
+}
+fun main(): i32 {
+    var total = 0
+    var i = 0
+    while (i < 5) {
+        i = i + 1
+        if (i == 2) { continue }
+        var j = 0
+        while (j < 3) {
+            j = j + 1
+            if (j == 2) { continue }
+            total = total + j
+        }
+        if (total > 100) { return total }
+    }
+    val add = { -> total + fact(3) }
+    return add()
+}
+"#;
+    let mut result = check(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let bodies = build_program(&mono, &result.tcx).unwrap();
+    assert!(!bodies.is_empty());
+    for body in &bodies {
+        let errors = verify(body, &result.tcx);
+        assert!(errors.is_empty(), "{}: {errors:?}", body.name);
+        // Removing any one poll from a body that has loops or calls is caught.
+        let polls: Vec<(usize, usize)> = body.blocks.iter().enumerate().flat_map(|(b, k)| k.stmts.iter().enumerate().filter(|(_, s)| s.kind == bork::mir::body::StmtKind::CollectionSafepoint).map(move |(s, _)| (b, s))).collect();
+        assert!(!polls.is_empty(), "`{}` has no safepoint at all", body.name);
+        for (b, s) in polls {
+            let mut cut = body.clone();
+            cut.blocks[b].stmts.remove(s);
+            assert!(!verify(&cut, &result.tcx).is_empty(), "`{}`: dropping the poll at bb{b}[{s}] went unnoticed", body.name);
+        }
+    }
 }

@@ -105,9 +105,11 @@ fn main (parent=false, sink=false) {
   bb1:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -122,6 +124,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _23
     region_exit r2
+    collection_safepoint
     goto bb1
   bb5:
     goto bb4
@@ -136,6 +139,7 @@ fn main (parent=false, sink=false) {
   bb7:
     storage_dead _28
     region_exit r3
+    collection_safepoint
     goto bb4
   bb8:
     goto bb7
@@ -150,6 +154,7 @@ fn main (parent=false, sink=false) {
   bb10:
     storage_dead _33
     region_exit r4
+    collection_safepoint
     goto bb7
   bb11:
     goto bb10
@@ -164,6 +169,7 @@ fn main (parent=false, sink=false) {
   bb13:
     storage_dead _38
     region_exit r5
+    collection_safepoint
     goto bb10
   bb14:
     goto bb13
@@ -177,6 +183,7 @@ fn main (parent=false, sink=false) {
     _2 = copy _46
     storage_dead _43
     region_exit r6
+    collection_safepoint
     goto bb13
 }
 
@@ -279,9 +286,11 @@ fn main (parent=false, sink=false) {
   bb1:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -296,6 +305,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _23
     region_exit r2
+    collection_safepoint
     goto bb2
   bb5:
     observation_register current _25
@@ -323,6 +333,7 @@ fn main (parent=false, sink=false) {
     _2 = copy _42
     storage_dead _23
     region_exit r2
+    collection_safepoint
     goto bb1
 }
 
@@ -378,6 +389,7 @@ fn main (parent=false, sink=false) {
     ref_store _2 owner=home(_2) move _11
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _12 = ref_clone copy _2
     (_13, _14, _15) = observe copy _12
     ref_drop move _12
@@ -386,6 +398,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -400,6 +413,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _16
     region_exit r2
+    collection_safepoint
     goto bb2
   bb5:
     observation_register current _18
@@ -407,7 +421,9 @@ fn main (parent=false, sink=false) {
     storage_dead _16
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -524,6 +540,7 @@ fn main (parent=false, sink=false) {
     ref_store _10.1 owner=object_arena(_10) move _13
     storage_dead _12
     region_exit r1
+    collection_safepoint
     goto bb1
   bb4:
     _15 = lt(copy _14, 20)
@@ -537,6 +554,7 @@ fn main (parent=false, sink=false) {
     ref_drop move _19
     switch copy _22 [ 1 -> bb9, else -> bb10]
   bb6:
+    collection_safepoint
     goto bb4
   bb7:
     storage_dead _16
@@ -560,6 +578,7 @@ fn main (parent=false, sink=false) {
   bb11:
     storage_dead _23
     region_exit r3
+    collection_safepoint
     goto bb9
   bb12:
     observation_register current _25
@@ -571,11 +590,13 @@ fn main (parent=false, sink=false) {
     storage_dead _23
     storage_dead _17
     region_exit r3
+    collection_safepoint
     goto bb6
   bb14:
     storage_dead _23
     storage_dead _17
     region_exit r3
+    collection_safepoint
     goto bb7
   bb15:
     _41 = copy _30  // label "text": String decl
@@ -592,6 +613,7 @@ fn main (parent=false, sink=false) {
     _30 = "missing"
     storage_dead _40
     region_exit r6
+    collection_safepoint
     goto bb15
   bb17:
     region_enter r5
@@ -604,12 +626,14 @@ fn main (parent=false, sink=false) {
   bb18:
     storage_dead _35
     region_exit r5
+    collection_safepoint
     goto bb16
   bb19:
     observation_register current _37
     _30 = copy _38.0
     storage_dead _35
     region_exit r5
+    collection_safepoint
     goto bb15
   bb20:
     _58 = move _43  // label "refs": ArenaRef<Node> decl
@@ -636,6 +660,7 @@ fn main (parent=false, sink=false) {
   bb23:
     storage_dead _48
     region_exit r7
+    collection_safepoint
     goto bb21
   bb24:
     observation_register current _50
@@ -644,11 +669,13 @@ fn main (parent=false, sink=false) {
     _43 = move _54
     storage_dead _48
     region_exit r7
+    collection_safepoint
     goto bb20
   bb25:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb26:
     goto bb25
@@ -663,6 +690,7 @@ fn main (parent=false, sink=false) {
   bb28:
     storage_dead _63
     region_exit r9
+    collection_safepoint
     goto bb26
   bb29:
     observation_register current _65
@@ -671,7 +699,9 @@ fn main (parent=false, sink=false) {
     storage_dead _63
     storage_dead _1
     region_exit r9
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -719,6 +749,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
     ref_store_fresh _2.0 owner=current none  // label "Holder.saved": ArenaRef<Node> decl owner=current
     register_drop current _2.0 RefSlot
@@ -745,6 +776,7 @@ fn main (parent=false, sink=false) {
     ref_store _4 owner=home(_4) move _13
     storage_dead _5
     region_exit r1
+    collection_safepoint
     _14 = ref_clone copy _3.0
     (_15, _16, _17) = observe copy _14
     ref_drop move _14
@@ -753,6 +785,7 @@ fn main (parent=false, sink=false) {
     _0 = 42
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _24
@@ -769,6 +802,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _18
     region_exit r2
+    collection_safepoint
     goto bb2
   bb5:
     (_21, _22, _23) = observe copy _20
@@ -780,7 +814,9 @@ fn main (parent=false, sink=false) {
     storage_dead _18
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb7:
     storage_dead _24
@@ -798,6 +834,7 @@ fn main (parent=false, sink=false) {
   bb10:
     storage_dead _29
     region_exit r4
+    collection_safepoint
     goto bb8
   bb11:
     observation_register current _31
@@ -806,7 +843,9 @@ fn main (parent=false, sink=false) {
     storage_dead _24
     storage_dead _1
     region_exit r4
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -829,6 +868,7 @@ fn clear (parent=true, sink=true) {
     _0 = move _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -907,6 +947,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _16
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -921,6 +962,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _21
     region_exit r1
+    collection_safepoint
     goto bb2
   bb5:
     observation_register current _23
@@ -933,6 +975,7 @@ fn main (parent=false, sink=false) {
     _16 = copy _28.0
     storage_dead _21
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -971,11 +1014,13 @@ fn main (parent=false, sink=false) {
     ref_store _2 owner=home(_2) move _9
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _10 = ref_move_out _2
     _11 = ref_count_weak move _10
     _0 = copy _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1033,6 +1078,7 @@ fn main (parent=false, sink=false) {
     ref_store _2 owner=home(_2) move _11
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _12 = ref_clone copy _2
     (_13, _14, _15) = observe copy _12
     ref_drop move _12
@@ -1041,6 +1087,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -1055,6 +1102,7 @@ fn main (parent=false, sink=false) {
   bb4:
     storage_dead _16
     region_exit r2
+    collection_safepoint
     goto bb1
   bb5:
     goto bb4
@@ -1067,8 +1115,11 @@ fn main (parent=false, sink=false) {
     storage_dead _16
     storage_dead _1
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1081,11 +1132,13 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call take(none) +current -> bb1
   bb1:
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1112,6 +1165,7 @@ fn take (parent=true, sink=false) {
     _0 = 5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -1123,7 +1177,9 @@ fn take (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1154,6 +1210,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -1193,6 +1250,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _20
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1228,6 +1286,7 @@ fn pick (parent=true, sink=false) {
     _0 = copy _14
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _13
@@ -1245,12 +1304,14 @@ fn pick (parent=true, sink=false) {
   bb4:
     storage_dead _8
     region_exit r1
+    collection_safepoint
     goto bb2
   bb5:
     observation_register current _10
     _3 = copy _11.0
     storage_dead _8
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -1298,6 +1359,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make_shared() +current +current -> bb1
   bb1:
     _3 = move _2  // label "shared": ArenaRef<Box> decl
@@ -1315,6 +1377,7 @@ fn main (parent=false, sink=false) {
   bb2:
     storage_dead _5
     region_exit r1
+    collection_safepoint
     region_enter r3
     storage_live _15
     _16 = alloc Object { class: "Box" } in current  // label "Box": Box
@@ -1335,10 +1398,12 @@ fn main (parent=false, sink=false) {
     _4 = copy _14
     storage_dead _12
     region_exit r2
+    collection_safepoint
     goto bb2
   bb5:
     storage_dead _15
     region_exit r3
+    collection_safepoint
     _26 = ref_clone copy _3
     (_27, _28, _29) = observe copy _26
     ref_drop move _26
@@ -1355,11 +1420,13 @@ fn main (parent=false, sink=false) {
     _4 = copy _25
     storage_dead _22
     region_exit r4
+    collection_safepoint
     goto bb5
   bb8:
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb9:
     goto bb8
@@ -1373,7 +1440,9 @@ fn main (parent=false, sink=false) {
     storage_dead _30
     storage_dead _1
     region_exit r5
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1397,6 +1466,7 @@ fn make_shared (parent=true, sink=true) {
     _0 = move _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1465,6 +1535,7 @@ fn main (parent=false, sink=false) {
     _9 = copy _17
     storage_dead _10
     region_exit r1
+    collection_safepoint
     _18 = ref_clone copy _9.0
     _19 = move _18  // label "x": ArenaRef<Node> decl
     register_drop current _19 RefSlot
@@ -1476,6 +1547,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -1487,7 +1559,9 @@ fn main (parent=false, sink=false) {
     storage_dead _24
     storage_dead _1
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1522,6 +1596,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -1561,6 +1636,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1582,6 +1658,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1621,6 +1698,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -1675,6 +1753,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1702,6 +1781,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1719,6 +1799,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "o": Outer decl
@@ -1731,6 +1812,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1768,6 +1850,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1786,6 +1869,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -1797,11 +1881,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -1831,6 +1917,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -1841,6 +1928,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -1902,6 +1990,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1923,6 +2012,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "e": E decl
@@ -1936,6 +2026,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     storage_live _6
@@ -1976,6 +2067,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1994,6 +2086,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -2005,11 +2098,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -2039,6 +2134,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2049,6 +2145,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -2110,6 +2207,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2127,6 +2225,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "b": Box<RA> decl
@@ -2139,6 +2238,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2167,6 +2267,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2185,6 +2286,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -2196,11 +2298,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -2230,6 +2334,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2240,6 +2345,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -2301,6 +2407,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2322,6 +2429,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "P" } in fresh2  // label "P": P
@@ -2341,6 +2449,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2392,6 +2501,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _17
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2407,7 +2517,9 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2426,6 +2538,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -2437,11 +2550,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -2471,6 +2586,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2481,6 +2597,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -2542,6 +2659,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2558,6 +2676,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call find(10) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": RA decl
@@ -2569,6 +2688,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2620,10 +2740,12 @@ fn find (parent=true, sink=true) {
     switch copy _12 [ 1 -> bb5, else -> bb6]
   bb3:
     _10 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _9
     region_exit r1
+    collection_safepoint
     _17 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _17
     _18 = alloc Object { class: "P" } in fresh17  // label "P": P
@@ -2635,6 +2757,7 @@ fn find (parent=true, sink=true) {
     _0 = copy _20
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     region_enter r2
@@ -2649,8 +2772,11 @@ fn find (parent=true, sink=true) {
     storage_dead _9
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb6:
     _16 = add(copy _7, 1)
@@ -2674,6 +2800,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -2685,11 +2812,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -2719,6 +2848,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2729,6 +2859,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -2790,6 +2921,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2806,6 +2938,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call find(10) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": RA decl
@@ -2817,6 +2950,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2870,10 +3004,12 @@ fn find (parent=true, sink=true) {
     switch copy _13 [ 1 -> bb5, else -> bb6]
   bb3:
     _6 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _5
     region_exit r1
+    collection_safepoint
     _18 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _18
     _19 = alloc Object { class: "P" } in fresh18  // label "P": P
@@ -2885,6 +3021,7 @@ fn find (parent=true, sink=true) {
     _0 = copy _21
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     region_enter r2
@@ -2899,8 +3036,11 @@ fn find (parent=true, sink=true) {
     storage_dead _5
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb6:
     _17 = add(copy _3, 1)
@@ -2924,6 +3064,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -2935,11 +3076,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -2969,6 +3112,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -2979,6 +3123,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -3040,6 +3185,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3056,6 +3202,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call find() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": RA decl
@@ -3067,6 +3214,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3132,10 +3280,12 @@ fn find (parent=true, sink=true) {
   bb3:
     _7 = add(copy _7, 1)
     _10 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     region_exit r1
+    collection_safepoint
     _24 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _24
     _25 = alloc Object { class: "P" } in fresh24  // label "P": P
@@ -3147,6 +3297,7 @@ fn find (parent=true, sink=true) {
     _0 = copy _27
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _15 = lt(copy _13, copy _12)
@@ -3158,10 +3309,12 @@ fn find (parent=true, sink=true) {
   bb7:
     _13 = add(copy _13, 1)
     _16 = region_reset r2
+    collection_safepoint
     goto bb5
   bb8:
     storage_dead _14
     region_exit r2
+    collection_safepoint
     storage_dead _11
     goto bb3
   bb9:
@@ -3188,14 +3341,20 @@ fn find (parent=true, sink=true) {
     storage_dead _8
     storage_dead _1
     region_exit r4
+    collection_safepoint
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb12:
     storage_dead _19
     region_exit r3
+    collection_safepoint
     goto bb10
 }
 
@@ -3214,6 +3373,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -3225,11 +3385,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -3259,6 +3421,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -3269,6 +3432,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -3330,6 +3494,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3350,6 +3515,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call mkO() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "o": Outer decl
@@ -3362,6 +3528,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb3:
     goto bb2
@@ -3372,6 +3539,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _7.0)
     storage_dead _9
     region_exit r1
+    collection_safepoint
     goto bb2
 }
 
@@ -3402,6 +3570,7 @@ fn mkO (parent=true, sink=true) {
     _0 = copy _7
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3467,6 +3636,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "P" } in fresh2  // label "P": P
@@ -3515,6 +3685,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _22.0)
     storage_dead _24
     region_exit r1
+    collection_safepoint
     goto bb7
   bb10:
     match _12 {
@@ -3530,6 +3701,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _28.0)
     storage_dead _30
     region_exit r2
+    collection_safepoint
     goto bb10
   bb13:
     _39 = ref_clone copy _15.0
@@ -3553,6 +3725,7 @@ fn main (parent=false, sink=false) {
   bb16:
     storage_dead _32
     region_exit r3
+    collection_safepoint
     goto bb13
   bb17:
     goto bb16
@@ -3563,6 +3736,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _35.0)
     storage_dead _37
     region_exit r4
+    collection_safepoint
     goto bb16
   bb19:
     _44 = ref_clone copy _18.0
@@ -3578,11 +3752,13 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _41.0)
     storage_dead _43
     region_exit r6
+    collection_safepoint
     goto bb19
   bb22:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb23:
     goto bb22
@@ -3593,6 +3769,7 @@ fn main (parent=false, sink=false) {
     intrinsic PrintlnInt(copy _46.0)
     storage_dead _48
     region_exit r7
+    collection_safepoint
     goto bb22
 }
 
@@ -3618,6 +3795,7 @@ fn mk (parent=true, sink=true) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3646,6 +3824,7 @@ fn mkOuter (parent=true, sink=true) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3671,6 +3850,7 @@ fn mkEnum (parent=true, sink=true) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3714,7 +3894,9 @@ fn Holder.mixed (parent=true, sink=true) {
     storage_dead _9
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _12 = ref_clone copy _1.1
@@ -3724,6 +3906,7 @@ fn Holder.mixed (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3742,6 +3925,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -3753,11 +3937,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -3817,6 +4003,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3833,6 +4020,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call wrap(5) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": RA decl
@@ -3844,6 +4032,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3857,6 +4046,7 @@ fn wrap (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call mkRef(copy _1) +current +result_sink -> bb1
   bb1:
     _4 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -3865,6 +4055,7 @@ fn wrap (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3883,6 +4074,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -3894,11 +4086,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -3928,6 +4122,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -3938,6 +4133,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -3962,6 +4158,7 @@ fn mkRef (parent=true, sink=true) {
     _0 = move _6
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4023,6 +4220,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4048,6 +4246,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 7  // label "Counter.base": i32 decl owner=current
     _3 = copy _2  // label "c": Counter decl
@@ -4073,6 +4272,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4107,7 +4307,9 @@ fn Counter.pick (parent=true, sink=true) {
     storage_dead _7
     storage_dead _3
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _9 = alloc Object { class: "P" } in result_sink  // label "P": P
@@ -4117,6 +4319,7 @@ fn Counter.pick (parent=true, sink=true) {
     _0 = copy _10
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4145,6 +4348,7 @@ fn Counter.mkRef (parent=true, sink=true) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4163,6 +4367,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -4174,11 +4379,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -4208,6 +4415,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -4218,6 +4426,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -4279,6 +4488,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4306,6 +4516,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "P" } in fresh2  // label "P": P
@@ -4334,6 +4545,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4354,6 +4566,7 @@ fn Holder.get (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4380,6 +4593,7 @@ fn Holder.fresh (parent=true, sink=true) {
     _0 = copy _6
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4398,6 +4612,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -4409,11 +4624,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -4443,6 +4660,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -4453,6 +4671,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -4514,6 +4733,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4534,6 +4754,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make(true) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "x": RA decl
@@ -4551,6 +4772,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4602,7 +4824,9 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _14 = ref_clone copy _10
@@ -4612,6 +4836,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _15
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4630,6 +4855,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -4641,11 +4867,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -4675,6 +4903,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -4685,6 +4914,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -4746,6 +4976,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4778,6 +5009,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "b": Bag decl
@@ -4797,14 +5029,17 @@ fn main (parent=false, sink=false) {
     _12 = call Vec.get<ArenaRef<P>>(copy _11, copy _6) +current +current -> bb7
   bb5:
     _9 = region_reset r1
+    collection_safepoint
     goto bb3
   bb6:
     storage_dead _8
     region_exit r1
+    collection_safepoint
     intrinsic PrintlnInt(copy _5)
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb7:
     _13 = move _12  // label "got": ArenaRef<P> decl
@@ -4828,6 +5063,7 @@ fn main (parent=false, sink=false) {
     _5 = copy _19
     storage_dead _18
     region_exit r2
+    collection_safepoint
     goto bb8
 }
 
@@ -4854,6 +5090,7 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<ArenaRef<P>>() +current +result_sink -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<ArenaRef<P>> decl
@@ -4876,15 +5113,18 @@ fn make (parent=true, sink=true) {
     _14 = call Vec.push<ArenaRef<P>>(copy _9, move _13) +current -> bb6
   bb4:
     _7 = region_reset r1
+    collection_safepoint
     goto bb2
   bb5:
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _16 = alloc Object { class: "Bag" } in result_sink  // label "Bag": Bag
     _16.0 = copy _3  // label "Bag.items": Vec<ArenaRef<P>> decl owner=result_sink
     _0 = copy _16
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb6:
     _15 = add(copy _4, 1)
@@ -4908,6 +5148,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -4919,11 +5160,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -4982,6 +5225,7 @@ fn Vec.get<ArenaRef<P>> (parent=true, sink=true) {
     _0 = move _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5003,6 +5247,7 @@ fn vecNew<ArenaRef<P>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5042,6 +5287,7 @@ fn Vec.push<ArenaRef<P>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -5096,6 +5342,7 @@ fn Vec.push<ArenaRef<P>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<P>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5157,6 +5404,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5184,6 +5432,7 @@ fn Vec.reserveExact<ArenaRef<P>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<P>>.buf": Buf<ArenaRef<P>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5206,6 +5455,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc EnumSlot { enum_name: "K", variant: 0 } in current  // label "K": K
     _3 = call make(copy _2) +current +current -> bb1
   bb1:
@@ -5225,6 +5475,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5283,7 +5534,9 @@ fn make (parent=true, sink=true) {
     storage_dead _11
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     region_enter r2
@@ -5296,7 +5549,9 @@ fn make (parent=true, sink=true) {
     storage_dead _14
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5315,6 +5570,7 @@ fn spin (parent=true, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "i": i32 decl
     storage_live _4
     goto bb1
@@ -5326,11 +5582,13 @@ fn spin (parent=true, sink=false) {
     _6 = add(copy _2, 7000)
     _7 = call churn(copy _6) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = add(copy _2, 1)
@@ -5360,6 +5618,7 @@ fn show (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -5370,6 +5629,7 @@ fn show (parent=true, sink=false) {
     intrinsic PrintlnInt(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -5431,6 +5691,7 @@ fn churn (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5450,6 +5711,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -5467,6 +5729,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5499,6 +5762,7 @@ fn run (parent=true, sink=false) {
     _0 = 2
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _10
@@ -5506,6 +5770,7 @@ fn run (parent=true, sink=false) {
     storage_dead _10
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb3:
     region_enter r1
@@ -5518,7 +5783,9 @@ fn run (parent=true, sink=false) {
     storage_dead _8
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5533,6 +5800,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = none  // label "r": ArenaRef<Node> decl
     register_drop current _2 RefSlot
     _3 = ref_clone copy _2
@@ -5540,6 +5808,7 @@ fn main (parent=false, sink=false) {
   bb1:
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5572,6 +5841,7 @@ fn run (parent=true, sink=false) {
     intrinsic PrintlnStr("after")
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     region_enter r2
@@ -5581,8 +5851,10 @@ fn run (parent=true, sink=false) {
     intrinsic PrintlnStr("none")
     storage_dead _10
     region_exit r3
+    collection_safepoint
     storage_dead _9
     region_exit r2
+    collection_safepoint
     goto bb1
   bb3:
     region_enter r1
@@ -5591,6 +5863,7 @@ fn run (parent=true, sink=false) {
     intrinsic PrintlnStr(copy _6.0)
     storage_dead _8
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -5605,6 +5878,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = none  // label "dead": ArenaRef<Node> decl
     register_drop current _2 RefSlot
     _3 = ref_clone copy _2
@@ -5613,6 +5887,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5644,6 +5919,7 @@ fn run (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -5658,7 +5934,9 @@ fn run (parent=true, sink=false) {
     storage_dead _8
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5682,6 +5960,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -5712,6 +5991,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5744,6 +6024,7 @@ fn read_parent (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     goto bb1
@@ -5758,6 +6039,7 @@ fn read_parent (parent=true, sink=false) {
   bb4:
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
   bb5:
     goto bb4
@@ -5770,8 +6052,11 @@ fn read_parent (parent=true, sink=false) {
     storage_dead _7
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5794,6 +6079,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -5815,6 +6101,7 @@ fn main (parent=false, sink=false) {
   bb2:
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -5842,6 +6129,7 @@ fn label (parent=true, sink=false) {
   bb1:
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     region_enter r2
@@ -5849,6 +6137,7 @@ fn label (parent=true, sink=false) {
     intrinsic PrintlnStr("none")
     storage_dead _8
     region_exit r2
+    collection_safepoint
     goto bb1
   bb3:
     region_enter r1
@@ -5857,6 +6146,7 @@ fn label (parent=true, sink=false) {
     intrinsic PrintlnStr(copy _5.0)
     storage_dead _7
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 

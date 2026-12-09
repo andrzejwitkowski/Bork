@@ -23,6 +23,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -47,6 +48,7 @@ fn main (parent=false, sink=false) {
     _11 = borrow _3
     _12 = call build(copy _11, 1) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _9
@@ -71,6 +73,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -97,6 +100,7 @@ fn build (parent=true, sink=false) {
     storage_dead _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _6 = "abcdef"  // label "s": String decl
@@ -105,6 +109,7 @@ fn build (parent=true, sink=false) {
     _0 = copy _8
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -142,6 +147,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5[1]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -168,6 +174,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -184,6 +191,7 @@ fn main (parent=false, sink=false) {
     _8 = borrow_rw _3
     _9 = call f(copy _8, 0) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _6
@@ -207,6 +215,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -232,6 +241,7 @@ fn f (parent=true, sink=false) {
     storage_dead _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _6 = len(_1)
@@ -246,6 +256,7 @@ fn f (parent=true, sink=false) {
     _1[0] = 7
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -261,6 +272,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 5
     _2[1] = 6
@@ -273,6 +285,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -299,6 +312,7 @@ fn first (parent=true, sink=false) {
     _0 = copy _1[0]
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -317,6 +331,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 0
@@ -336,6 +351,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[0]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -355,6 +371,7 @@ fn outer (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = 2
     _4 = 0  // label "i": i32 decl
     storage_live _5
@@ -368,11 +385,13 @@ fn outer (parent=true, sink=false) {
     _9 = call bump(copy _8) +current -> bb5
   bb3:
     _4 = add(copy _4, 1)
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     storage_dead _7
@@ -416,6 +435,7 @@ fn bump (parent=true, sink=false) {
     _1[0] = copy _6
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -434,6 +454,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -453,6 +474,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[0]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -469,6 +491,7 @@ fn outer (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     switch copy _2 [ 1 -> bb1, else -> bb2]
   bb1:
     storage_live _4
@@ -477,6 +500,7 @@ fn outer (parent=true, sink=false) {
   bb2:
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb3:
     storage_dead _4
@@ -507,6 +531,7 @@ fn set_head (parent=true, sink=false) {
     _1[0] = copy _2
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -527,6 +552,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -550,6 +576,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -570,6 +597,7 @@ fn outer (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "i": i32 decl
     storage_live _6
     goto bb1
@@ -581,11 +609,13 @@ fn outer (parent=true, sink=false) {
     _8 = borrow_rw _1
     _9 = call inner(copy _8) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _6
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _10 = add(copy _4, 1)
@@ -617,6 +647,7 @@ fn inner (parent=true, sink=false) {
     _1[0] = 7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -639,6 +670,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -664,6 +696,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -686,6 +719,7 @@ fn outer<String> (parent=true, sink=false) {
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = 0  // label "i": i32 decl
     storage_live _7
     goto bb1
@@ -698,11 +732,13 @@ fn outer<String> (parent=true, sink=false) {
     _10 = borrow _2
     _11 = call inner<String>(copy _9, copy _10) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _7
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _12 = add(copy _5, 1)
@@ -735,6 +771,7 @@ fn inner<String> (parent=true, sink=false) {
     _1[0] = 7
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -759,6 +796,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -774,6 +812,7 @@ fn main (parent=false, sink=false) {
     _8 = borrow_rw _3
     _9 = call bump(copy _8) +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _6
@@ -794,6 +833,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[0]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -820,6 +860,7 @@ fn bump (parent=true, sink=false) {
     _1[0] = 9
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -835,6 +876,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 5
     _2[1] = 6
@@ -846,6 +888,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -872,6 +915,7 @@ fn first (parent=true, sink=false) {
     _0 = copy _1[0]
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -887,6 +931,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -897,6 +942,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -913,6 +959,7 @@ fn set_and_read (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = len(_1)
     _4 = ge(0, 0)
     switch copy _4 [ 1 -> bb2, else -> bb1]
@@ -929,6 +976,7 @@ fn set_and_read (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -955,6 +1003,7 @@ fn first (parent=true, sink=false) {
     _0 = copy _1[0]
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -973,6 +1022,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -993,6 +1043,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[1]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1019,6 +1070,7 @@ fn set (parent=true, sink=false) {
     _1[1] = 7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1040,6 +1092,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 0
     _2[1] = 0
@@ -1064,6 +1117,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[0]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1103,6 +1157,7 @@ fn copy_first (parent=true, sink=false) {
     _1[0] = copy _2[0]
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1118,6 +1173,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -1129,6 +1185,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1183,6 +1240,7 @@ fn sum (parent=true, sink=false) {
     _0 = copy _13
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1201,6 +1259,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Array in current
     _2[0] = 1
     _2[1] = 2
@@ -1220,6 +1279,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _3[1]
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1246,6 +1306,7 @@ fn set (parent=true, sink=false) {
     _1[1] = 9
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 

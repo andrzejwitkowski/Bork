@@ -237,6 +237,8 @@ pub enum StmtKind {
     Intrinsic { dst: Option<Place>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaTarget> },
     StorageLive(Local),
     StorageDead(Local),
+    /// RFC 0008 §8.4: the only place a collection may run (`if pending { bork_gc_poll() }`).
+    CollectionSafepoint,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +301,9 @@ pub enum TermKind {
         ret_borrows: Vec<u32>,
         /// The method of the prelude `Vec` this call is (`push`), `None` for every other callee, a user class `Vec` included.
         vec_method: Option<String>,
+        /// What the result may alias, as the allocation planner derived it from the callee's return paths. `Unknown` unless the
+        /// builder copied a `Fresh` from the plan: nothing in the MIR itself proves it (see `RetOrigin`).
+        ret_origin: RetOrigin,
     },
     /// A call through a closure value (RFC 0007); `hidden` as for `Call`.
     CallClosure {
@@ -335,6 +340,20 @@ pub struct RegionInfo {
     pub site: RegionSite,
     /// `ArenaNode::id` of the report region this one was built from.
     pub arena: usize,
+}
+
+/// What the result of a call to a *known* callee may alias (RFC 0008 A5, call-result contract). Derived by
+/// `mir::plan::derive_memory_plan` from the callee's return paths and copied into the call by the builder; every call built
+/// any other way (hand-written MIR, a callee the plan cannot name) is `Unknown`, so the verifier never assumes freshness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RetOrigin {
+    /// The result may be, hold or point into any argument (a forwarded handle, a borrow, a value built from an argument) or
+    /// anything an argument reaches.
+    #[default]
+    Unknown,
+    /// Every return path of the callee yields a value it built itself (or a value that carries no pointer): the result
+    /// neither aliases nor retains an argument's payload, so it lives only in the arenas the call was handed.
+    Fresh,
 }
 
 /// Hidden parameters the function takes (`call_abi.rs` today).
@@ -478,6 +497,7 @@ impl StmtKind {
                 f(Use::Arena(arena));
                 f(Use::Local(*obs));
             }
+            StmtKind::CollectionSafepoint => {}
             StmtKind::ObservationRelease(l) | StmtKind::StorageLive(l) | StmtKind::StorageDead(l) => {
                 f(Use::Local(*l))
             }
@@ -529,6 +549,11 @@ impl TermKind {
             }
             TermKind::Goto(_) | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => {}
         }
+    }
+
+    /// A call to a user function or through a closure: the callee may reach a safepoint before it returns.
+    pub fn is_call(&self) -> bool {
+        matches!(self, TermKind::Call { .. } | TermKind::CallClosure { .. })
     }
 
     pub fn successors(&self) -> Vec<BlockId> {

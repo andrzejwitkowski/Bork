@@ -40,6 +40,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<String>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<String> decl
@@ -56,10 +57,12 @@ fn main (parent=false, sink=false) {
     _10 = call Vec.push<String>(copy _9, "aa") +current -> bb6
   bb4:
     _7 = region_reset r1
+    collection_safepoint
     goto bb2
   bb5:
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _12 = borrow _3
     _13 = call Vec.push<String>(copy _12, "abcdefg") +current -> bb7
   bb6:
@@ -89,17 +92,21 @@ fn main (parent=false, sink=false) {
     _25 = call Iterator@3.next<VecIter<String>,closure#0(String)->bool>(copy _24) +current +current -> bb14
   bb12:
     _22 = region_reset r3
+    collection_safepoint
     goto bb10
   bb13:
     storage_dead _21
     region_exit r3
+    collection_safepoint
     storage_dead _16
     region_exit r2
+    collection_safepoint
     intrinsic PrintlnInt(copy _14)
     intrinsic PrintlnInt(copy _15)
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb14:
     match _25 {
@@ -142,6 +149,7 @@ fn vecNew<String> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -180,6 +188,7 @@ fn Vec.push<String> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -232,6 +241,7 @@ fn Vec.push<String> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<String>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -250,6 +260,7 @@ fn iter<String> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -271,6 +282,7 @@ fn filter<VecIter<String>,closure#0(String)->bool> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -303,6 +315,7 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     region_enter r1
     storage_live _3
     goto bb1
@@ -314,15 +327,18 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     _7 = call Iterator@0.next<String>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _18 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in result_sink  // label "Option<String>": String?
     _19 = copy_into _18 in result_sink
     _0 = copy _19
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _7 {
@@ -347,8 +363,11 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb9:
     switch copy _10 [ 1 -> bb10, else -> bb11]
@@ -366,13 +385,18 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb11:
     storage_dead _9
     region_exit r2
+    collection_safepoint
     goto bb6
 }
 
@@ -400,6 +424,7 @@ fn Vec.reserveExact<String> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<String>.buf": Buf<String> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -425,6 +450,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<String>(copy _3) +current -> bb1
   bb1:
@@ -439,7 +465,9 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _9 = borrow _1.0
@@ -455,6 +483,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     _0 = copy _15
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -469,6 +498,7 @@ fn Vec.len<String> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -522,6 +552,7 @@ fn Vec.get<String> (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -540,6 +571,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -611,6 +643,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<i32>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<i32> decl
@@ -688,12 +721,15 @@ fn main (parent=false, sink=false) {
     _49 = call Iterator@3.next<VecIter<i32>,closure#3(i32)->bool>(copy _48) +current +current -> bb26
   bb24:
     _46 = region_reset r2
+    collection_safepoint
     goto bb22
   bb25:
     storage_dead _45
     region_exit r2
+    collection_safepoint
     storage_dead _40
     region_exit r1
+    collection_safepoint
     intrinsic PrintlnInt(copy _39)
     _54 = 4  // label "base": i32 decl
     _55 = call iter<i32>(move _23) +current +current -> bb30
@@ -724,6 +760,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -745,6 +782,7 @@ fn vecNew<i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -783,6 +821,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -835,6 +874,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<i32>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -853,6 +893,7 @@ fn iter<i32> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -874,6 +915,7 @@ fn map<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -895,6 +937,7 @@ fn filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (parent=tr
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -924,6 +967,7 @@ fn fold<Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>,closu
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = copy _2  // label "acc": i32 decl
     region_enter r1
     storage_live _6
@@ -939,15 +983,19 @@ fn fold<Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>,closu
     _12 = call Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     region_exit r2
+    collection_safepoint
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _0 = copy _5
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _12 {
@@ -989,6 +1037,7 @@ fn filter<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1020,6 +1069,7 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     region_enter r1
     storage_live _3
     goto bb1
@@ -1031,15 +1081,18 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     _7 = call Iterator@0.next<i32>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _17 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
     _18 = copy_into _17 in result_sink
     _0 = copy _18
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _7 {
@@ -1064,8 +1117,11 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb9:
     switch copy _10 [ 1 -> bb10, else -> bb11]
@@ -1082,13 +1138,18 @@ fn Iterator@3.next<VecIter<i32>,closure#3(i32)->bool> (parent=true, sink=true) {
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb11:
     storage_dead _9
     region_exit r2
+    collection_safepoint
     goto bb6
 }
 
@@ -1118,6 +1179,7 @@ fn fold<VecIter<i32>,closure#4(i32,i32)->i32[i32]> (parent=true, sink=false) {
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = copy _2  // label "acc": i32 decl
     region_enter r1
     storage_live _6
@@ -1133,15 +1195,19 @@ fn fold<VecIter<i32>,closure#4(i32,i32)->i32[i32]> (parent=true, sink=false) {
     _12 = call Iterator@0.next<i32>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     region_exit r2
+    collection_safepoint
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _0 = copy _5
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _12 {
@@ -1189,6 +1255,7 @@ fn Vec.reserveExact<i32> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<i32>.buf": Buf<i32> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1220,6 +1287,7 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     region_enter r1
     storage_live _3
     goto bb1
@@ -1231,15 +1299,18 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
     _7 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _17 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
     _18 = copy_into _17 in result_sink
     _0 = copy _18
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _7 {
@@ -1264,8 +1335,11 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb9:
     switch copy _10 [ 1 -> bb10, else -> bb11]
@@ -1282,13 +1356,18 @@ fn Iterator@3.next<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool> (
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb11:
     storage_dead _9
     region_exit r2
+    collection_safepoint
     goto bb6
 }
 
@@ -1313,6 +1392,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<i32>(copy _3) +current -> bb1
   bb1:
@@ -1327,7 +1407,9 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _9 = borrow _1.0
@@ -1342,6 +1424,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     _0 = copy _14
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1365,6 +1448,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Iterator@0.next<i32>(copy _3) +current +result_sink -> bb1
   bb1:
@@ -1387,7 +1471,9 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
@@ -1397,7 +1483,9 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1412,6 +1500,7 @@ fn Vec.len<i32> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1463,6 +1552,7 @@ fn Vec.get<i32> (parent=true, sink=false) {
     _0 = copy _12
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1479,6 +1569,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1495,6 +1586,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1512,6 +1604,7 @@ fn main$closure2 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1528,6 +1621,7 @@ fn main$closure3 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1548,6 +1642,7 @@ fn main$closure4 (parent=true, sink=false) {
     _0 = copy _6
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1597,6 +1692,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<i32>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<i32> decl
@@ -1626,12 +1722,15 @@ fn main (parent=false, sink=false) {
     _18 = call Iterator@0.next<i32>(copy _17) +current +current -> bb10
   bb8:
     _15 = region_reset r2
+    collection_safepoint
     goto bb6
   bb9:
     storage_dead _14
     region_exit r2
+    collection_safepoint
     storage_dead _11
     region_exit r1
+    collection_safepoint
     intrinsic PrintlnInt(copy _10)
     _23 = call vecNew<i32>() +current +current -> bb14
   bb10:
@@ -1676,6 +1775,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1697,6 +1797,7 @@ fn vecNew<i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1735,6 +1836,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -1787,6 +1889,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<i32>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1805,6 +1908,7 @@ fn IntoIter@1.intoIter<i32> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1829,6 +1933,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<i32>(copy _3) +current -> bb1
   bb1:
@@ -1843,7 +1948,9 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _9 = borrow _1.0
@@ -1858,6 +1965,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     _0 = copy _14
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1879,6 +1987,7 @@ fn map<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1908,6 +2017,7 @@ fn fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32> (parent=t
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = copy _2  // label "acc": i32 decl
     region_enter r1
     storage_live _6
@@ -1923,15 +2033,19 @@ fn fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32> (parent=t
     _12 = call Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     region_exit r2
+    collection_safepoint
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _0 = copy _5
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _12 {
@@ -1979,6 +2093,7 @@ fn Vec.reserveExact<i32> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<i32>.buf": Buf<i32> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1993,6 +2108,7 @@ fn Vec.len<i32> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2044,6 +2160,7 @@ fn Vec.get<i32> (parent=true, sink=false) {
     _0 = copy _12
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2067,6 +2184,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Iterator@0.next<i32>(copy _3) +current +result_sink -> bb1
   bb1:
@@ -2089,7 +2207,9 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
@@ -2099,7 +2219,9 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2116,6 +2238,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2133,6 +2256,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2199,6 +2323,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<ArenaRef<Node>>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<ArenaRef<Node>> decl
@@ -2238,12 +2363,15 @@ fn main (parent=false, sink=false) {
     _24 = call Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool>(copy _23) +current +current -> bb10
   bb8:
     _21 = region_reset r2
+    collection_safepoint
     goto bb6
   bb9:
     storage_dead _20
     region_exit r2
+    collection_safepoint
     storage_dead _15
     region_exit r1
+    collection_safepoint
     intrinsic PrintlnInt(copy _14)
     _29 = call vecNew<ArenaRef<Node>>() +current +current -> bb14
   bb10:
@@ -2263,6 +2391,7 @@ fn main (parent=false, sink=false) {
     _14 = copy _27
     storage_dead _26
     region_exit r3
+    collection_safepoint
     goto bb11
   bb13:
     storage_live _28
@@ -2296,16 +2425,20 @@ fn main (parent=false, sink=false) {
     _44 = call Iterator@0.next<ArenaRef<Node>>(copy _43) +current +current -> bb21
   bb19:
     _41 = region_reset r6
+    collection_safepoint
     goto bb17
   bb20:
     storage_dead _40
     region_exit r6
+    collection_safepoint
     storage_dead _37
     region_exit r5
+    collection_safepoint
     intrinsic PrintlnInt(copy _36)
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb21:
     match _44 {
@@ -2324,6 +2457,7 @@ fn main (parent=false, sink=false) {
     _36 = copy _47
     storage_dead _46
     region_exit r7
+    collection_safepoint
     goto bb22
   bb24:
     storage_live _48
@@ -2350,6 +2484,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2389,6 +2524,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -2443,6 +2579,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2461,6 +2598,7 @@ fn iter<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2482,6 +2620,7 @@ fn filter<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (parent=true,
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2512,6 +2651,7 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     region_enter r1
     storage_live _3
     goto bb1
@@ -2523,15 +2663,18 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     _7 = call Iterator@0.next<ArenaRef<Node>>(copy _6) +current +current -> bb5
   bb3:
     _4 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _3
     region_exit r1
+    collection_safepoint
     _17 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _17 Enum("Option<ArenaRef<Node>>")
     _0 = copy _17
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _7 {
@@ -2559,8 +2702,11 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _3
     storage_dead _2
     region_exit r4
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb9:
     switch copy _11 [ 1 -> bb10, else -> bb11]
@@ -2578,13 +2724,18 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _3
     storage_dead _2
     region_exit r3
+    collection_safepoint
     region_exit r2
+    collection_safepoint
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb11:
     storage_dead _9
     region_exit r2
+    collection_safepoint
     goto bb6
 }
 
@@ -2608,6 +2759,7 @@ fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<ArenaRef<Node>>(copy _3) +current -> bb1
   bb1:
@@ -2622,7 +2774,9 @@ fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _8 = borrow _1.0
@@ -2639,6 +2793,7 @@ fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2666,6 +2821,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2680,6 +2836,7 @@ fn Vec.len<ArenaRef<Node>> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2733,6 +2890,7 @@ fn Vec.get<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = move _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2748,6 +2906,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = true
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2770,6 +2929,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<String>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<String> decl
@@ -2791,6 +2951,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2812,6 +2973,7 @@ fn vecNew<String> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2850,6 +3012,7 @@ fn Vec.push<String> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -2902,6 +3065,7 @@ fn Vec.push<String> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<String>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2920,6 +3084,7 @@ fn iter<String> (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2941,6 +3106,7 @@ fn map<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2970,6 +3136,7 @@ fn fold<Map<VecIter<String>,closure#0(String)->i32>,closure#1(i32,i32)->i32> (pa
   bb0:
     storage_live _4
     region_enter r0
+    collection_safepoint
     _5 = copy _2  // label "acc": i32 decl
     region_enter r1
     storage_live _6
@@ -2985,15 +3152,19 @@ fn fold<Map<VecIter<String>,closure#0(String)->i32>,closure#1(i32,i32)->i32> (pa
     _12 = call Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32>(copy _11) +current +current -> bb5
   bb3:
     _9 = region_reset r2
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     region_exit r2
+    collection_safepoint
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _0 = copy _5
     storage_dead _4
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _12 {
@@ -3041,6 +3212,7 @@ fn Vec.reserveExact<String> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<String>.buf": Buf<String> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3064,6 +3236,7 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Iterator@0.next<String>(copy _3) +current +result_sink -> bb1
   bb1:
@@ -3086,7 +3259,9 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
     storage_dead _10
     storage_dead _2
     region_exit r2
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
@@ -3096,7 +3271,9 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3122,6 +3299,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<String>(copy _3) +current -> bb1
   bb1:
@@ -3136,7 +3314,9 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     storage_dead _6
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _9 = borrow _1.0
@@ -3152,6 +3332,7 @@ fn Iterator@0.next<String> (parent=true, sink=true) {
     _0 = copy _15
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3166,6 +3347,7 @@ fn Vec.len<String> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3219,6 +3401,7 @@ fn Vec.get<String> (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3235,6 +3418,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3252,6 +3436,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 

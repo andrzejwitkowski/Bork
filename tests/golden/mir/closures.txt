@@ -11,6 +11,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc EnumSlot { enum_name: "Option<unit>", variant: 1 } in current  // label "Option<unit>": unit?
     _3 = copy _2  // label "a": unit? decl
     _4 = closure main$closure0(copy _3) in current
@@ -20,6 +21,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -44,6 +46,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _4
@@ -70,6 +73,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = closure main$closure0() in current
     _3 = alloc Object { class: "Holder<closure#0(i32)->i32>" } in current  // label "Holder<closure#0(i32)->i32>": Holder<closure#0(i32)->i32>
     _3.0 = copy _2  // label "Holder<closure#0(i32)->i32>.f": closure#0(i32)->i32 decl owner=current
@@ -80,6 +84,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -93,11 +98,13 @@ fn Runner@0.run<closure#0(i32)->i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = call_closure copy _1.0(copy _2) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -114,6 +121,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -146,6 +154,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=current scoped=true
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -178,12 +187,14 @@ fn main (parent=false, sink=false) {
     _10 = copy _19
     storage_dead _11
     region_exit r1
+    collection_safepoint
     _20 = copy _10.0  // label "g": ()->i32 decl
     _21 = call_closure copy _20() +current -> bb1
   bb1:
     _0 = copy _21
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -212,6 +223,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _9
@@ -225,6 +237,7 @@ fn main$closure0 (parent=true, sink=false) {
     _3 = copy _6.0
     storage_dead _8
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -253,6 +266,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _9
@@ -266,6 +280,7 @@ fn main$closure1 (parent=true, sink=false) {
     _3 = copy _6.0
     storage_dead _8
     region_exit r1
+    collection_safepoint
     goto bb1
 }
 
@@ -295,6 +310,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "abcd"  // label "s": String decl
     _3 = move _2
     _4 = copy_into _3 in current
@@ -324,6 +340,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _19
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -336,11 +353,13 @@ fn fire (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1.1(10) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -360,6 +379,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -377,6 +397,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -406,6 +427,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = closure main$closure0() in current
     _3 = alloc Object { class: "Box<i32>" } in current  // label "Box<i32>": Box<i32>
     _3.0 = copy _2  // label "Box<i32>.on": (i32)->i32 decl owner=current
@@ -435,6 +457,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _19
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -455,6 +478,7 @@ fn makeNumber (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -479,6 +503,7 @@ fn makeText (parent=true, sink=true) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -495,6 +520,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -508,6 +534,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = 5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -525,6 +552,7 @@ fn makeNumber$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -544,6 +572,7 @@ fn makeText$closure0 (parent=true, sink=false) {
     _0 = copy _5
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -559,6 +588,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 4  // label "n": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = copy _3  // label "add": (i32)->i32 decl
@@ -568,6 +598,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -585,6 +616,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -599,6 +631,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Counter" } in current  // label "Counter": Counter
     _2.0 = 0  // label "Counter.n": i32 decl owner=current
     _3 = closure main$closure0() in current
@@ -608,6 +641,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -637,6 +671,7 @@ fn sum<Counter,closure#0(i32)->i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "total": i32 decl
     region_enter r1
     storage_live _5
@@ -652,15 +687,19 @@ fn sum<Counter,closure#0(i32)->i32> (parent=true, sink=false) {
     _11 = call Iterator@0.next(copy _10) +current +current -> bb5
   bb3:
     _8 = region_reset r2
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _7
     region_exit r2
+    collection_safepoint
     storage_dead _5
     region_exit r1
+    collection_safepoint
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
   bb5:
     match _11 {
@@ -712,7 +751,9 @@ fn Iterator@0.next (parent=true, sink=true) {
     storage_dead _4
     storage_dead _2
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb2:
     _7 = add(copy _1.0, 1)
@@ -723,6 +764,7 @@ fn Iterator@0.next (parent=true, sink=true) {
     _0 = copy _9
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -737,6 +779,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -753,6 +796,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 3  // label "n": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = call apply<closure#0(i32)->i32[i32]>(4, copy _3) +current -> bb1
@@ -765,6 +809,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -778,11 +823,13 @@ fn apply<closure#0(i32)->i32[i32]> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = call_closure copy _2(copy _1) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -796,11 +843,13 @@ fn apply<closure#1(i32)->i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = call_closure copy _2(copy _1) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -818,6 +867,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -834,6 +884,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -853,6 +904,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "a"  // label "s": String decl
     _3 = closure main$closure0(copy _2) by_ref in current
     _4 = call run<closure#0()->i32[String]>(copy _3) +current -> bb1
@@ -867,6 +919,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _9
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -879,11 +932,13 @@ fn run<closure#0()->i32[String]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -911,6 +966,7 @@ fn clobber (parent=true, sink=false) {
     _0 = copy _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -928,6 +984,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -946,6 +1003,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "a"  // label "s": String decl
     _3 = closure main$closure0(copy _2) by_ref in current
     _4 = call run(copy _3) +current -> bb1
@@ -959,6 +1017,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -971,11 +1030,13 @@ fn run (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1020,13 +1081,16 @@ fn churn (parent=true, sink=false) {
     goto bb3
   bb3:
     _7 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1044,6 +1108,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1058,6 +1123,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "total": i32 decl
     _3 = closure main$closure0(copy _2) by_ref in current
     _4 = call run<closure#0()->i32[i32]>(copy _3) +current -> bb1
@@ -1066,6 +1132,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1080,6 +1147,7 @@ fn run<closure#0()->i32[i32]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _4 = call_closure copy _1() +current -> bb2
@@ -1089,6 +1157,7 @@ fn run<closure#0()->i32[i32]> (parent=true, sink=false) {
     _0 = copy _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1106,6 +1175,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1121,6 +1191,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 1  // label "n": i32 decl
     _3 = closure main$closure0(copy _2) by_ref in current
     _4 = call twice(copy _3) +current -> bb1
@@ -1131,6 +1202,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1144,6 +1216,7 @@ fn twice (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _4 = call_closure copy _1() +current -> bb2
@@ -1151,6 +1224,7 @@ fn twice (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1168,6 +1242,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1183,6 +1258,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Node" } in current  // label "Node": Node
     _2.0 = 7  // label "Node.id": i32 decl owner=current
     _3 = copy _2  // label "n": Node decl
@@ -1192,6 +1268,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1206,6 +1283,7 @@ fn take (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1218,11 +1296,13 @@ fn once<closure#0()->i32[Node]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1235,11 +1315,13 @@ fn main$closure0 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call take(move _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1286,6 +1368,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -1322,6 +1405,7 @@ fn main (parent=false, sink=false) {
     _13 = copy _25
     storage_dead _14
     region_exit r1
+    collection_safepoint
     _26 = ref_clone copy _6
     _27 = ref_count_weak move _26
     _28 = ne(copy _27, copy _12)
@@ -1332,6 +1416,7 @@ fn main (parent=false, sink=false) {
     storage_dead _29
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _30 = ref_clone copy _6
@@ -1344,11 +1429,13 @@ fn main (parent=false, sink=false) {
     storage_dead _33
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb6:
     _0 = copy _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1384,6 +1471,7 @@ fn eat (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _9 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current
@@ -1411,11 +1499,13 @@ fn once<closure#0()->i32[ArenaRef<Node>]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1430,6 +1520,7 @@ fn never<closure#1()->i32[ArenaRef<Node>]> (parent=true, sink=false) {
     _0 = 1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1443,12 +1534,14 @@ fn main$closure0 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = ref_move_out _1
     _4 = call eat(move _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1462,12 +1555,14 @@ fn main$closure1 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = ref_move_out _1
     _4 = call eat(move _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1482,6 +1577,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call outer<i32>(5) +current -> bb1
   bb1:
     _3 = call outer<bool>(true) +current -> bb2
@@ -1490,6 +1586,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1503,12 +1600,14 @@ fn outer<i32> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = closure outer<i32>$closure0(copy _1) in current
     _4 = call apply<closure#0()->i32[i32]>(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1522,12 +1621,14 @@ fn outer<bool> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = closure outer<bool>$closure0(copy _1) in current
     _4 = call apply<closure#0()->i32[bool]>(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1540,11 +1641,13 @@ fn apply<closure#0()->i32[i32]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1557,11 +1660,13 @@ fn apply<closure#0()->i32[bool]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1578,6 +1683,7 @@ fn outer<i32>$closure0 (parent=true, sink=false) {
     _0 = 1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1594,6 +1700,7 @@ fn outer<bool>$closure0 (parent=true, sink=false) {
     _0 = 1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1607,6 +1714,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = closure main$closure0() in current
     _3 = call apply<closure#0(i32)->i32>(copy _2, 3) +current -> bb1
   bb1:
@@ -1614,6 +1722,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1627,11 +1736,13 @@ fn apply<closure#0(i32)->i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = call_closure copy _1(copy _2) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1648,6 +1759,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1661,6 +1773,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = closure main$closure0() in current
     _3 = call apply(copy _2) +current -> bb1
   bb1:
@@ -1668,6 +1781,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1680,11 +1794,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1(1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1701,6 +1817,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1726,6 +1843,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 0  // label "total": i32 decl
     _3 = 0  // label "i": i32 decl
     region_enter r1
@@ -1743,13 +1861,16 @@ fn main (parent=false, sink=false) {
     _12 = call apply(copy _11) +current -> bb5
   bb3:
     _6 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _5
     region_exit r1
+    collection_safepoint
     _0 = copy _2
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _13 = add(copy _2, copy _12)
@@ -1769,11 +1890,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1790,6 +1913,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1813,6 +1937,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 2  // label "k": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = copy _3  // label "f": closure#0()->i32 decl
@@ -1827,12 +1952,14 @@ fn main (parent=false, sink=false) {
     storage_live _9
     _10 = call_closure copy _4() +current -> bb5
   bb3:
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _11 = add(copy _5, copy _10)
@@ -1854,6 +1981,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1870,6 +1998,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 1  // label "n": i32 decl
     _3 = closure main$closure0(copy _2) by_ref in current
     _4 = copy _3  // label "f": closure#0()->i32 decl
@@ -1879,6 +2008,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _6
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1911,6 +2041,7 @@ fn main$closure0 (parent=true, sink=false) {
     goto bb3
   bb3:
     _4 = add(copy _4, 1)
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _5
@@ -1919,6 +2050,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1946,6 +2078,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 2  // label "a": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = copy _3  // label "f": ()->i32 decl
@@ -1966,11 +2099,13 @@ fn main (parent=false, sink=false) {
     _4 = copy _15
     storage_dead _5
     region_exit r1
+    collection_safepoint
     _16 = call_closure copy _4() +current -> bb3
   bb3:
     _0 = copy _16
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -1992,6 +2127,7 @@ fn vecNew<i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2030,6 +2166,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -2082,6 +2219,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<i32>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2133,6 +2271,7 @@ fn Vec.get<i32> (parent=true, sink=false) {
     _0 = copy _12
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2160,6 +2299,7 @@ fn Vec.reserveExact<i32> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<i32>.buf": Buf<i32> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2174,6 +2314,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2190,6 +2331,7 @@ fn main$closure1 (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = len(_1)
     _5 = borrow _2
     _6 = call Vec.get<i32>(copy _5, 0) +current -> bb1
@@ -2198,6 +2340,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2219,6 +2362,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call makeCounter(0) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "next": FnMut()->i32 decl
@@ -2242,6 +2386,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2260,6 +2405,7 @@ fn makeCounter (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2277,6 +2423,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2294,6 +2441,7 @@ fn makeCounter$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2315,6 +2463,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
     _2@0.0 = 3  // label "Option<i32>.Some.value": i32 decl owner=current
     _3 = copy _2  // label "o": i32? decl
@@ -2332,6 +2481,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _11
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2360,6 +2510,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2372,11 +2523,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2402,6 +2555,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _5
@@ -2438,6 +2592,7 @@ fn make$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _5
@@ -2464,6 +2619,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = alloc Object { class: "Node" } in current  // label "Node": Node
     _2.0 = 7  // label "Node.id": i32 decl owner=current
     _3 = copy _2  // label "n": Node decl
@@ -2473,6 +2629,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _5
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2485,11 +2642,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2504,6 +2663,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1.0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2547,6 +2707,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -2574,6 +2735,7 @@ fn main (parent=false, sink=false) {
     _13 = copy _19
     storage_dead _14
     region_exit r1
+    collection_safepoint
     _20 = ne(copy _13, 7)
     switch copy _20 [ 1 -> bb2, else -> bb3]
   bb2:
@@ -2582,6 +2744,7 @@ fn main (parent=false, sink=false) {
     storage_dead _21
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _22 = ref_clone copy _6
@@ -2594,6 +2757,7 @@ fn main (parent=false, sink=false) {
     storage_dead _25
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _26 = ref_clone copy _6
@@ -2606,11 +2770,13 @@ fn main (parent=false, sink=false) {
     storage_dead _29
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb7:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2623,11 +2789,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2662,6 +2830,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _9 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current
@@ -2694,6 +2863,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call makeAdder(3) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "add3": (i32)->i32 decl
@@ -2709,6 +2879,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2725,6 +2896,7 @@ fn makeAdder (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2742,6 +2914,7 @@ fn makeAdder$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2761,6 +2934,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call greeter("bork") +current +current -> bb1
   bb1:
     _3 = copy _2  // label "a": ()->String decl
@@ -2778,6 +2952,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2798,6 +2973,7 @@ fn greeter (parent=true, sink=true) {
     _0 = copy _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2814,6 +2990,7 @@ fn greeter$closure0 (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2830,6 +3007,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make(1) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "f": ()->String decl
@@ -2843,6 +3021,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2867,6 +3046,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2888,6 +3068,7 @@ fn churn (parent=true, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2904,6 +3085,7 @@ fn make$closure0 (parent=true, sink=true) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2918,6 +3100,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make(1) +current +current -> bb1
   bb1:
     _3 = copy _2  // label "f": ()->i32 decl
@@ -2927,6 +3110,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -2951,6 +3135,7 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = 0  // label "total": i32 decl
     _4 = 1000
     _5 = 0  // label "i": i32 decl
@@ -2968,14 +3153,17 @@ fn make (parent=true, sink=true) {
   bb3:
     _5 = add(copy _5, 1)
     _8 = region_reset r1
+    collection_safepoint
     goto bb1
   bb4:
     storage_dead _6
     region_exit r1
+    collection_safepoint
     _14 = closure make$closure1(copy _1, copy _3) in result_sink
     _0 = copy _14
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb5:
     _13 = add(copy _3, copy _12)
@@ -2997,6 +3185,7 @@ fn make$closure0 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3014,6 +3203,7 @@ fn make$closure1 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3061,6 +3251,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "f": ()->i32 decl
@@ -3097,6 +3288,7 @@ fn main (parent=false, sink=false) {
     _17 = copy _25
     storage_dead _18
     region_exit r1
+    collection_safepoint
     _26 = ref_clone copy _10
     _27 = ref_count_weak move _26
     _28 = ne(copy _27, copy _16)
@@ -3107,6 +3299,7 @@ fn main (parent=false, sink=false) {
     storage_dead _29
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb7:
     _30 = ref_clone copy _10
@@ -3119,12 +3312,14 @@ fn main (parent=false, sink=false) {
     storage_dead _33
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb9:
     _34 = add(copy _5, copy _17)
     _0 = copy _34
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3144,6 +3339,7 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = call vecNew<i32>() +current +current -> bb1
   bb1:
     _3 = copy _2  // label "v": Vec<i32> decl
@@ -3159,6 +3355,7 @@ fn make (parent=true, sink=true) {
     _0 = copy _10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3180,6 +3377,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3219,6 +3417,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -3273,6 +3472,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3287,6 +3487,7 @@ fn Vec.len<ArenaRef<Node>> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3299,11 +3500,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3325,6 +3528,7 @@ fn vecNew<i32> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3363,6 +3567,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = 0  // label "cap": i32 decl
     storage_live _5
     _6 = copy _1.0
@@ -3415,6 +3620,7 @@ fn Vec.push<i32> (parent=true, sink=false) {
     _1.1 = copy _24  // label "Vec<i32>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3429,6 +3635,7 @@ fn Vec.len<i32> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3480,6 +3687,7 @@ fn Vec.get<i32> (parent=true, sink=false) {
     _0 = copy _12
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3507,6 +3715,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3534,6 +3743,7 @@ fn Vec.reserveExact<i32> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<i32>.buf": Buf<i32> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3547,12 +3757,14 @@ fn main$closure0 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Vec.len<ArenaRef<Node>>(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3569,6 +3781,7 @@ fn make$closure0 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Vec.len<i32>(copy _3) +current -> bb1
   bb1:
@@ -3579,6 +3792,7 @@ fn make$closure0 (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3599,6 +3813,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = "a"  // label "s": String decl
     _3 = closure main$closure1(copy _2) by_ref in current
     _4 = copy _3  // label "outer": closure#1()->i32 decl
@@ -3614,6 +3829,7 @@ fn main (parent=false, sink=false) {
     _0 = copy _10
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3641,6 +3857,7 @@ fn clobber (parent=true, sink=false) {
     _0 = copy _8
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3658,6 +3875,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = 0
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3672,6 +3890,7 @@ fn main$closure1 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = closure main$closure0(copy _1) by_ref in current
     _4 = copy _3  // label "inner": closure#0()->i32 decl
     _5 = call_closure copy _4() +current -> bb1
@@ -3679,6 +3898,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3694,6 +3914,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 1  // label "n": i32 decl
     _3 = closure main$closure1(copy _2) by_ref in current
     _4 = copy _3  // label "outer": closure#1()->i32 decl
@@ -3704,6 +3925,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3721,6 +3943,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3735,6 +3958,7 @@ fn main$closure1 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = closure main$closure0(copy _1) by_ref in current
     _4 = copy _3  // label "inner": closure#0()->i32 decl
     _5 = call_closure copy _4() +current -> bb1
@@ -3742,6 +3966,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _5
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3800,6 +4025,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -3841,7 +4067,9 @@ fn main (parent=false, sink=false) {
     storage_dead _14
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb3:
     _29 = ref_clone copy _6
@@ -3855,11 +4083,14 @@ fn main (parent=false, sink=false) {
     storage_dead _14
     storage_dead _1
     region_exit r1
+    collection_safepoint
     region_exit r0
+    collection_safepoint
     return
   bb5:
     storage_dead _14
     region_exit r1
+    collection_safepoint
     _33 = ne(copy _13, 7)
     switch copy _33 [ 1 -> bb6, else -> bb7]
   bb6:
@@ -3868,6 +4099,7 @@ fn main (parent=false, sink=false) {
     storage_dead _34
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb7:
     _35 = ref_clone copy _6
@@ -3880,6 +4112,7 @@ fn main (parent=false, sink=false) {
     storage_dead _38
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb9:
     _39 = ref_clone copy _6
@@ -3892,11 +4125,13 @@ fn main (parent=false, sink=false) {
     storage_dead _42
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb11:
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3909,11 +4144,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -3979,6 +4216,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _28
     storage_dead _5
     region_exit r0
+    collection_safepoint
     return
   bb4:
     _20 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current
@@ -4009,6 +4247,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 3  // label "x": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = copy _3  // label "s": closure#0(i32)->i32 decl
@@ -4018,6 +4257,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4041,6 +4281,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _7
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4106,6 +4347,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = arena_create_dynamic parent=root scoped=false
     register_strong_root current <- _2
     _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
@@ -4172,6 +4414,7 @@ fn main (parent=false, sink=false) {
     _13 = copy _44
     storage_dead _14
     region_exit r1
+    collection_safepoint
     _45 = ref_clone copy _6
     _46 = ref_count_weak move _45
     _47 = ne(copy _46, copy _12)
@@ -4182,6 +4425,7 @@ fn main (parent=false, sink=false) {
     storage_dead _48
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb10:
     _49 = ref_clone copy _6
@@ -4194,11 +4438,13 @@ fn main (parent=false, sink=false) {
     storage_dead _52
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
   bb12:
     _0 = copy _13
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4225,6 +4471,7 @@ fn eatl (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
   bb2:
     storage_live _5
@@ -4239,6 +4486,7 @@ fn eatl (parent=true, sink=false) {
     _3 = 1
     storage_dead _6
     region_exit r2
+    collection_safepoint
     goto bb1
 }
 
@@ -4251,11 +4499,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4277,6 +4527,7 @@ fn vecNew<ArenaRef<Node>> (parent=true, sink=true) {
     _0 = copy _4
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4316,6 +4567,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     register_drop current _2 RefSlot
     _4 = 0  // label "cap": i32 decl
     storage_live _5
@@ -4370,6 +4622,7 @@ fn Vec.push<ArenaRef<Node>> (parent=true, sink=false) {
     _1.1 = copy _25  // label "Vec<ArenaRef<Node>>.n": i32 decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4383,12 +4636,14 @@ fn eatv (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1
     _4 = call Vec.len<ArenaRef<Node>>(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4401,11 +4656,13 @@ fn once<closure#1()->i32[Vec<ArenaRef<Node>>]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4419,12 +4676,14 @@ fn eath (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = borrow _1.0
     _4 = call Vec.len<ArenaRef<Node>>(copy _3) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4437,11 +4696,13 @@ fn once<closure#2()->i32[Holder]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4454,11 +4715,13 @@ fn once<closure#3()->i32[Link]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4486,6 +4749,7 @@ fn Vec.reserveExact<ArenaRef<Node>> (parent=true, sink=false) {
     _1.0 = copy _7  // label "Vec<ArenaRef<Node>>.buf": Buf<ArenaRef<Node>> decl owner=object_arena(_1)
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4500,6 +4764,7 @@ fn Vec.len<ArenaRef<Node>> (parent=true, sink=false) {
     _0 = copy _1.1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4512,11 +4777,13 @@ fn main$closure0 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call eatl(copy _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4529,11 +4796,13 @@ fn main$closure1 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call eatv(move _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4546,11 +4815,13 @@ fn main$closure2 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call eath(move _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4563,11 +4834,13 @@ fn main$closure3 (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call eatl(move _1) +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4584,6 +4857,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 3  // label "k": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = call apply(2, copy _3) +current -> bb1
@@ -4596,6 +4870,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4609,11 +4884,13 @@ fn apply (parent=true, sink=false) {
   bb0:
     storage_live _3
     region_enter r0
+    collection_safepoint
     _4 = call_closure copy _2(copy _1) +current -> bb1
   bb1:
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4631,6 +4908,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _4
     storage_dead _3
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4647,6 +4925,7 @@ fn main$closure1 (parent=true, sink=false) {
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4661,6 +4940,7 @@ fn main (parent=false, sink=false) {
   bb0:
     storage_live _1
     region_enter r0
+    collection_safepoint
     _2 = 3  // label "n": i32 decl
     _3 = closure main$closure0(copy _2) in current
     _4 = call call<closure#0()->i32[i32]>(copy _3) +current -> bb1
@@ -4669,6 +4949,7 @@ fn main (parent=false, sink=false) {
     _0 = 0
     storage_dead _1
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4681,11 +4962,13 @@ fn call<closure#0()->i32[i32]> (parent=true, sink=false) {
   bb0:
     storage_live _2
     region_enter r0
+    collection_safepoint
     _3 = call_closure copy _1() +current -> bb1
   bb1:
     _0 = copy _3
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
@@ -4700,6 +4983,7 @@ fn main$closure0 (parent=true, sink=false) {
     _0 = copy _1
     storage_dead _2
     region_exit r0
+    collection_safepoint
     return
 }
 
