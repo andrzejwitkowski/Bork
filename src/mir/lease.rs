@@ -1370,6 +1370,10 @@ impl Ctx<'_> {
             Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => {
                 // Protection of a holder is not protection of every payload reachable from it: only a read that stays inside
                 // the holder's own arena (`contained_base`) inherits it.
+                // A projected read of a value with no pointer (an `i32` element) carries nothing to derive from.
+                if !p.is_bare() && self.place_ty(p).is_some_and(|t| !self.tcx.uses_arena_storage(t) && !self.tcx.is_managed_ref(t)) {
+                    return None;
+                }
                 Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown })
             }
             _ => None,

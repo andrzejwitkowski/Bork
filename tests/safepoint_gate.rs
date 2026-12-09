@@ -114,3 +114,10 @@ fn payload_reads_through_a_dynamic_holder_are_accepted_only_inside_the_holders_a
         assert!(err.contains("no proven protection path"), "{body}: {err}");
     }
 }
+
+/// A scalar argument carries no pointer: reading it through an indexed place must not make a call result unproven.
+#[test]
+fn a_scalar_argument_read_through_an_index_does_not_poison_a_closure_call_result() {
+    let source = "fun f(): i32 { return 1 }\nfun main(): i32 {\n    val g: (i32) -> String = { x -> \"ok\" }\n    val xs = [1, 2]\n    val s = g(xs[0])\n    val k = f()\n    println(s)\n    return k\n}\n";
+    emit_source(source, |_| {}).expect("an integer argument cannot affect the string's lifetime");
+}
