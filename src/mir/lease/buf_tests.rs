@@ -784,3 +784,37 @@ fn a_relocation_whose_source_is_not_a_buffer_local_does_not_panic_and_consumes_t
     assert!(!found.is_empty(), "the owner mismatch is reported: {found:?}");
     assert!(dead(&st, int_local), "the source name is consumed: {:?}", st.bufs);
 }
+
+#[test]
+fn a_store_into_a_field_makes_exactly_that_field_live_again_after_an_unrecorded_relocation() {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 3);
+    let (src, loaded0, loaded1) = (buf_locals(body, &tcx)[0], ex[0], ex[1]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let field = |i| Place { local: Local(1), proj: vec![Proj::Field(i)] };
+    let read = |dst: Local, i| stmt_of(StmtKind::Assign(Place::local(dst), Rvalue::Use(Operand::Copy(field(i)))));
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1), Store::Unrecorded]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    assert!(st.bufs.key_dead(&BufKey::Field(Local(1), 0)) && st.bufs.key_dead(&BufKey::Field(Local(1), 1)));
+    // A fresh buffer stored into field 0: field 0 is live again, field 1 is not.
+    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    run(&cx, &mut st, &read(loaded0, 0), 4);
+    run(&cx, &mut st, &read(loaded1, 1), 5);
+    assert!(!dead(&st, loaded0), "a store into the field replaced the consumed storage: {:?}", st.bufs);
+    assert!(dead(&st, loaded1), "another field is still possibly consumed: {:?}", st.bufs);
+    // The same index of another object is another field: a store into `x.f` does not revive `y.f`.
+    let other_object = Place { local: Local(2), proj: vec![Proj::Field(0)] };
+    let read_other = stmt_of(StmtKind::Assign(Place::local(ex[2]), Rvalue::Use(Operand::Copy(other_object))));
+    run(&cx, &mut st, &read_other, 6);
+    assert!(dead(&st, ex[2]), "{:?}", st.bufs);
+    // A store before the relocation protects nothing.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1), Store::Unrecorded]);
+    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    run(&cx, &mut st, &read(loaded0, 0), 4);
+    assert!(dead(&st, loaded0), "{:?}", st.bufs);
+}

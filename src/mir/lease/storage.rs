@@ -118,6 +118,10 @@ pub(super) struct Bufs {
     /// consumed any field's storage (an unrecorded storage may be a field's, whatever name reached it), and no field key says
     /// which. Every field is then consumed until the end of the body (a store revives only its own index).
     any_field_dead: bool,
+    /// Exact fields (`x.f`, base and index) stored into since `any_field_dead` was set: their storage is a new one, not a
+    /// consumed one. A store into `x.f` says nothing about `y.f`, which may be another object's field. Only meaningful while
+    /// `any_field_dead` holds.
+    revived: BTreeSet<BufKey>,
 }
 
 /// What a relocation consumes, read from the state before the statement.
@@ -211,7 +215,7 @@ impl Bufs {
 
     pub(super) fn key_dead(&self, k: &BufKey) -> bool {
         match k {
-            BufKey::Field(_, i) => self.any_field_dead || self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
+            BufKey::Field(_, i) => (self.any_field_dead && !self.revived.contains(k)) || self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
             BufKey::Site(_) => self.dead.contains(k),
         }
     }
@@ -274,6 +278,13 @@ impl Bufs {
             published: a.published.union(&b.published).copied().collect(),
             born: a.born.union(&b.born).copied().collect(),
             any_field_dead: a.any_field_dead || b.any_field_dead,
+            // A field is safe on the join when it is safe on both paths: with the flag clear every field is safe.
+            revived: match (a.any_field_dead, b.any_field_dead) {
+                (false, false) => BTreeSet::new(),
+                (true, false) => a.revived.clone(),
+                (false, true) => b.revived.clone(),
+                (true, true) => a.revived.intersection(&b.revived).copied().collect(),
+            },
         }
     }
 
@@ -371,7 +382,11 @@ impl Bufs {
                 Store::Earlier(_) => {}
                 // An unrecorded storage, or a parameter's, may be the storage of any field, and a later load names it by the
                 // field's key.
-                Store::Unrecorded | Store::Entry => self.any_field_dead = true,
+                Store::Unrecorded | Store::Entry => {
+                    self.any_field_dead = true;
+                    // A store before this relocation protects nothing: the field's current storage may be the consumed one.
+                    self.revived.clear();
+                }
             }
         }
         for (l, owner) in candidates {
@@ -401,6 +416,10 @@ impl Bufs {
     /// The field-store revival: a store into a field makes its storage live again.
     pub(super) fn revive(&mut self, k: &BufKey) {
         self.dead.remove(k);
+        // A store into `x.f` makes that field's storage a new one, whatever an unrecorded relocation may have consumed before.
+        if matches!(k, BufKey::Field(..)) && self.any_field_dead {
+            self.revived.insert(*k);
+        }
     }
 
     #[cfg(test)]
