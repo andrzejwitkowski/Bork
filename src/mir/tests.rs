@@ -1441,3 +1441,39 @@ fn an_unidentified_hidden_operand_adds_a_carrier_without_erasing_the_known_ones(
     has(&lmsgs(&returned_ref_with_unknown_operand(false)), "whose kind it carries");
     assert!(!lmsgs(&returned_ref_with_unknown_operand(true)).iter().any(|m| m.contains("whose kind it carries")));
 }
+
+#[test]
+fn a_clone_is_a_counted_lease_of_its_lexical_owner_whatever_the_source_was() {
+    // `_1` points into the scoped arena `_2` (parent r1) and is cloned in r0, outside `Scope(r1)`. `Clone` charges the clone to
+    // the lexical owner of the destination as a counted lease (no `Weak`/`Arena` exemption: `clone_same_owner` keeps the
+    // source's kind), so the classification the source had cannot make it acceptable. The owner must lie in `Scope(parent)`.
+    let outside = lbody(
+        &env(),
+        vec![vec![
+            (R0, StmtKind::RegionEnter(R0)),
+            (R0, StmtKind::RegionEnter(R1)),
+            (R1, create_scoped(ArenaTarget::Current)),
+            create_into(1, 2),
+            (R1, exit_r1()),
+            (R0, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+            (R0, StmtKind::RegionExit(R0)),
+        ]],
+        vec![TermKind::Return],
+    );
+    has(&lease_only(&outside), "Conf: Clone");
+    // The same clone made inside the parent's scope is accepted by `Conf`.
+    let inside = lbody(
+        &env(),
+        vec![vec![
+            (R0, StmtKind::RegionEnter(R0)),
+            (R0, StmtKind::RegionEnter(R1)),
+            (R1, create_scoped(ArenaTarget::Current)),
+            create_into(1, 2),
+            (R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })),
+            (R1, exit_r1()),
+            (R0, StmtKind::RegionExit(R0)),
+        ]],
+        vec![TermKind::Return],
+    );
+    assert!(!lease_only(&inside).iter().any(|m| m.contains("Conf: Clone")), "{:?}", lease_only(&inside));
+}
