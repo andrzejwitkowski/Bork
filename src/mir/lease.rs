@@ -1083,7 +1083,7 @@ impl Ctx<'_> {
             return None;
         }
         let key = st.buf_id.get(&r).copied().filter(|k| matches!(k, BufKey::Site(_)))?;
-        if !st.born.contains(&key) || st.may_buf.iter().any(|(l, _)| *l == r) || st.published.contains(&key) || self.is_dead(st, &Place::local(r)) {
+        if !st.born.contains(&key) || st.unk.contains(&r) || st.may_buf.iter().any(|(l, _)| *l == r) || st.published.contains(&key) || self.is_dead(st, &Place::local(r)) {
             return None;
         }
         match Self::owner_fact(st, r)? {
@@ -2042,11 +2042,12 @@ impl Ctx<'_> {
         }
         let key = src.is_bare().then(|| st.buf_id.get(&src.local).copied()).flatten();
         // Positive evidence only: the storage is a recorded allocation, and the local names no other storage on any path.
-        let single = src.is_bare() && !st.may_buf.iter().any(|(l, _)| *l == src.local);
+        let single = src.is_bare() && !st.may_buf.iter().any(|(l, _)| *l == src.local) && !st.unk.contains(&src.local);
         // A join of fresh allocations (`b = alloc A; if c { b = alloc B }`) leaves no single identity but several, and it is
         // still a new unpublished allocation on every path when each alternative is a recorded, unpublished, live `Site`.
         let alts: Vec<BufKey> = if key.is_none() && src.is_bare() { st.may_buf.iter().filter(|(l, _)| *l == src.local).map(|(_, k)| *k).collect() } else { Vec::new() };
-        let all_fresh = !alts.is_empty() && alts.iter().all(|k| matches!(k, BufKey::Site(_)) && st.born.contains(k) && !st.published.contains(k) && !Self::key_dead(st, k));
+        // A possible alternative with no recorded identity (`unk`) is not provably fresh: the recorded keys are only some of them.
+        let all_fresh = !alts.is_empty() && !st.unk.contains(&src.local) && alts.iter().all(|k| matches!(k, BufKey::Site(_)) && st.born.contains(k) && !st.published.contains(k) && !Self::key_dead(st, k));
         match (key, Self::field_key(dst)) {
             (Some(k @ BufKey::Site(_)), Some(f)) if single && st.born.contains(&k) && !st.published.contains(&k) => {
                 gens.push(Gen { local: src.local, buf: Some(f), publish: vec![k], ..Gen::default() });
@@ -3040,6 +3041,10 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
             let mut maybe = st.clone();
             maybe.may_buf.insert((r, BufKey::Site(4)));
             assert_eq!(cx.returned_buf_owner(&maybe), None);
+            // A local that may also name an unrecorded storage is not provably the new allocation.
+            let mut unrecorded = st.clone();
+            unrecorded.unk.insert(r);
+            assert_eq!(cx.returned_buf_owner(&unrecorded), None);
             // Owned by something that is not a parameter's arena, or by nothing proven.
             let mut local = st.clone();
             local.f.insert(r, Own::Dyn(Local(2)));
@@ -3645,5 +3650,67 @@ fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh
         st.unk.insert(src);
         cx.stmt(&mut st, &mv(dst, src), 4, 0, &mut |_, _| {});
         assert!(st.unk.contains(&dst) && st.may_buf.contains(&(dst, BufKey::Site(1))), "{:?} {:?}", st.unk, st.may_buf);
+    }
+
+    #[test]
+    fn a_join_with_a_live_unrecorded_alternative_is_not_published_as_a_new_allocation() {
+        let (k1, k2) = (BufKey::Site(1), BufKey::Site(2));
+        // Every recorded alternative is fresh, but the local may also name a live storage that lost its key.
+        let (st, found) = store_with_alternatives(&[k1, k2], |st| {
+            let l = st.may_buf.iter().next().unwrap().0;
+            st.unk.insert(l);
+        });
+        assert!(found.iter().any(|m| m.contains("not proven to be a new allocation")), "{found:?}");
+        assert!(!st.published.contains(&k1) && !st.published.contains(&k2));
+    }
+
+    #[test]
+    fn a_join_of_a_fresh_buffer_with_a_keyless_one_keeps_the_keyless_alias_under_a_later_grow() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let (alias, dst) = (Local(body.locals.len() as u32), Local(body.locals.len() as u32 + 1));
+        let mut with_extra = body.clone();
+        for _ in 0..2 {
+            with_extra.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        }
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_extra, &tcx, None, &sums);
+        // Both paths hold `alias` keyless; one path gave `src` a fresh recorded buffer, the other left it keyless.
+        let mut fresh_path = grow_state(&[src]);
+        fresh_path.buf_id.insert(src, BufKey::Site(1));
+        fresh_path.born.insert(BufKey::Site(1));
+        let keyless_path = grow_state(&[src]);
+        let mut st = join(&fresh_path, &keyless_path);
+        assert!(st.unk.contains(&src));
+        cx.stmt(&mut st, &grow(dst, src), 3, 0, &mut |_, _| {});
+        assert!(st.deadl.contains(&alias), "the alias that kept the earlier buffer is consumed: {:?}", st.deadl);
+        assert!(!st.deadl.contains(&dst));
+    }
+
+    #[test]
+    fn a_single_identity_does_not_publish_when_an_unrecorded_alternative_is_possible() {
+        let site = BufKey::Site(5);
+        // Directly: one recorded, born, unpublished storage, and `unk`.
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let holder = body.locals.iter().position(|l| crate::mono::class_instance_name(&tcx, tcx.deref_ty(l.ty)).as_deref() == Some("S")).map(|i| Local(i as u32)).unwrap();
+        let buf = buf_locals(body, &tcx)[0];
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let store = stmt_of(StmtKind::Assign(Place { local: holder, proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Move(Place::local(buf)))));
+        for unk in [false, true] {
+            let mut st = s();
+            let owner = cx.eff(RegionId(0));
+            st.f.extend([(holder, owner), (buf, owner)]);
+            st.buf_id.insert(buf, site);
+            st.born.insert(site);
+            if unk {
+                st.unk.insert(buf);
+            }
+            let mut found = Vec::new();
+            cx.stmt(&mut st, &store, 0, 0, &mut |_, m| found.push(m));
+            assert_eq!(found.is_empty(), !unk, "unk = {unk}: {found:?}");
+        }
     }
 }
