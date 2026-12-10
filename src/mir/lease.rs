@@ -255,6 +255,9 @@ struct S {
     /// #434: storage keys that positively name an allocation (`BufAlloc`, `BufGrow`, `SegGrow`, an owned call result). A key
     /// invented for a copy whose source had no identity is never in it: a missing identity is not evidence of a new allocation.
     born: BTreeSet<BufKey>,
+    /// #434: buffer locals that may name a storage with no recorded identity on some path (a join of a recorded storage with
+    /// an unrecorded one, and copies of such a local). The recorded keys of such a local are only some of its alternatives.
+    unk: BTreeSet<Local>,
     inited: BTreeSet<(Local, u32)>,
     /// SP (#390): for each allocation site, the slots (`slot_key`) of its object not written yet on some path (a
     /// may-fact, union at joins; a completely written object has no entry). The identity is the site, not a local, so
@@ -442,6 +445,14 @@ fn join(a: &S, b: &S) -> S {
         // A key is only ever given by the statement that allocates it (one site, one operation), so `born` is a fact about the
         // key, not about a path: it is united, and a path that never reached the site simply has no name with that key.
         born: a.born.union(&b.born).copied().collect(),
+        unk: {
+            let mut unk: BTreeSet<Local> = a.unk.union(&b.unk).copied().collect();
+            let named = |st: &S, l: &Local| st.buf_id.contains_key(l) || st.may_buf.iter().any(|(x, _)| x == l);
+            for (side, other) in [(a, b), (b, a)] {
+                unk.extend(side.buf_id.keys().chain(side.may_buf.iter().map(|(l, _)| l)).filter(|l| !named(other, l)).copied());
+            }
+            unk
+        },
         inited: a.inited.union(&b.inited).copied().collect(),
         building: union_sets_u32(&a.building, &b.building),
         pts: join_pts(&a.pts, &b.pts),
@@ -689,6 +700,8 @@ struct Gen {
     born: bool,
     /// #434: storages the source of a copy may name (it lost its single identity at a join): the copy keeps the obligation.
     may: Vec<BufKey>,
+    /// #434: the source of the copy may also name a storage with no recorded identity.
+    unk: bool,
     /// #434: the allocation site of the object the local now names.
     oid: Option<u32>,
     /// #434: the owner of the class value the local read out of a field.
@@ -1145,6 +1158,7 @@ impl Ctx<'_> {
             st.buf_id.remove(&l);
         }
         st.may_buf.retain(|(l, k)| *k != key || *l == local);
+        st.unk.remove(&local);
         st.buf_id.insert(local, key);
         st.born.insert(key);
         st.dead.remove(&key);
@@ -1958,6 +1972,7 @@ impl Ctx<'_> {
         st.f.remove(&l);
         st.oid.remove(&l);
         st.fv.remove(&l);
+        st.unk.remove(&l);
         st.refs.remove(&l);
         st.carrier.remove(&l);
         st.caps.remove(&l);
@@ -2066,6 +2081,7 @@ impl Ctx<'_> {
                 g.buf = if sp.is_bare() { st.buf_id.get(&sp.local).copied() } else { Self::field_key(sp) };
                 if sp.is_bare() {
                     g.may = st.may_buf.iter().filter(|(l, _)| *l == sp.local).map(|(_, k)| *k).collect();
+                    g.unk = st.unk.contains(&sp.local);
                 }
                 g.dead = self.is_dead(st, sp);
                 gens.push(g);
@@ -2433,8 +2449,19 @@ impl Ctx<'_> {
             st.deadl.extend(aliases);
             // A source that names no recorded storage: its aliases cannot be told apart, so every other buffer local without a
             // recorded storage is treated as possibly sharing it.
-            if keys.is_empty() {
-                let anon: Vec<Local> = self.body.locals.iter().enumerate().filter(|(_, l)| self.is_buf(l.ty)).map(|(i, _)| Local(i as u32)).filter(|l| !st.buf_id.contains_key(l) && !st.may_buf.iter().any(|(m, _)| m == l)).collect();
+            // The same holds for a source that may *also* name an unrecorded storage (`unk`): its recorded keys are only some of
+            // the alternatives. The result of this statement is a new storage and is never one of the anonymous names.
+            let unknown = p.is_bare() && st.unk.contains(&p.local);
+            if keys.is_empty() || unknown {
+                let anon: Vec<Local> = self
+                    .body
+                    .locals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| self.is_buf(l.ty))
+                    .map(|(i, _)| Local(i as u32))
+                    .filter(|l| !defs.contains(l) && (st.unk.contains(l) || (!st.buf_id.contains_key(l) && !st.may_buf.iter().any(|(m, _)| m == l))))
+                    .collect();
                 st.deadl.extend(anon);
             }
             // The source's own name is consumed, unless this statement gives it a new buffer.
@@ -2486,6 +2513,9 @@ impl Ctx<'_> {
                 st.deadl.insert(g.local);
             }
             st.may_buf.extend(g.may.iter().map(|k| (g.local, *k)));
+            if g.unk {
+                st.unk.insert(g.local);
+            }
             if let Some(o) = g.oid {
                 st.oid.insert(g.local, o);
             }
@@ -3539,5 +3569,81 @@ fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh
         cx.block(bi, &mut st, &mut |_, _| {});
         assert_eq!(Ctx::site_of(&st, dest.local), None, "`oid`/`pts` never name a call result: {:?} {:?}", st.oid, st.pts);
         assert!(st.fo.is_empty() && st.fv.is_empty());
+    }
+
+    #[test]
+    fn a_join_of_a_recorded_storage_with_an_unrecorded_one_keeps_the_unknown_alternative() {
+        let (l, k) = (Local(5), BufKey::Site(1));
+        let (mut recorded, unrecorded) = (s(), s());
+        recorded.buf_id.insert(l, k);
+        for m in [join(&recorded, &unrecorded), join(&unrecorded, &recorded)] {
+            assert!(m.may_buf.contains(&(l, k)) && m.unk.contains(&l), "{:?} {:?}", m.may_buf, m.unk);
+        }
+        // Two recorded paths, or none, leave nothing unknown.
+        let mut other = s();
+        other.buf_id.insert(l, BufKey::Site(2));
+        assert!(!join(&recorded, &other).unk.contains(&l) && !join(&unrecorded, &unrecorded.clone()).unk.contains(&l));
+        // The flag follows a copy and ends at a new storage.
+        let mut st = join(&recorded, &unrecorded);
+        Ctx::new_storage(&mut st, l, BufKey::Site(9));
+        assert!(!st.unk.contains(&l));
+    }
+
+    #[test]
+    fn a_relocation_of_a_source_that_may_also_name_an_unrecorded_storage_consumes_the_unrecorded_aliases() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let (anon, extra) = (Local(body.locals.len() as u32), Local(body.locals.len() as u32 + 1));
+        let mut with_extra = body.clone();
+        for _ in 0..2 {
+            with_extra.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        }
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_extra, &tcx, None, &sums);
+        let mut st = grow_state(&[src]);
+        // `src` is recorded on one path and unrecorded on the other; `anon` names no recorded storage at all.
+        st.may_buf.insert((src, BufKey::Site(1)));
+        st.unk.insert(src);
+        cx.stmt(&mut st, &grow(extra, src), 3, 0, &mut |_, _| {});
+        assert!(st.deadl.contains(&anon), "the unrecorded alias may share the storage: {:?}", st.deadl);
+        assert!(!st.deadl.contains(&extra), "the fresh result of the statement is never consumed: {:?}", st.deadl);
+        // With a single recorded storage and nothing unknown, the unrecorded buffers are untouched.
+        let mut known = grow_state(&[src]);
+        known.buf_id.insert(src, BufKey::Site(1));
+        cx.stmt(&mut known, &grow(extra, src), 3, 0, &mut |_, _| {});
+        assert!(!known.deadl.contains(&anon));
+    }
+
+    #[test]
+    fn the_result_of_a_grow_of_an_unrecorded_buffer_is_live() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let dst = Local(body.locals.len() as u32);
+        let mut with_dst = body.clone();
+        with_dst.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_dst, &tcx, None, &sums);
+        let mut st = grow_state(&[src]);
+        cx.stmt(&mut st, &grow(dst, src), 3, 0, &mut |_, _| {});
+        assert!(st.buf_id.contains_key(&dst) && !st.deadl.contains(&dst), "{:?} {:?}", st.buf_id, st.deadl);
+    }
+
+    #[test]
+    fn a_copy_of_a_buffer_that_may_name_an_unrecorded_storage_may_too() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let dst = Local(body.locals.len() as u32);
+        let mut with_dst = body.clone();
+        with_dst.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_dst, &tcx, None, &sums);
+        let mut st = grow_state(&[src]);
+        st.may_buf.insert((src, BufKey::Site(1)));
+        st.unk.insert(src);
+        cx.stmt(&mut st, &mv(dst, src), 4, 0, &mut |_, _| {});
+        assert!(st.unk.contains(&dst) && st.may_buf.contains(&(dst, BufKey::Site(1))), "{:?} {:?}", st.unk, st.may_buf);
     }
 }

@@ -218,3 +218,10 @@ fn a_buffer_alive_from_the_previous_iteration_stays_usable_when_the_site_allocat
 fn a_join_of_two_fresh_allocations_is_a_fresh_allocation_on_every_path() {
     assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var b = bufAlloc::<i32>(arenaOf(this), 2)\n        if (this.n > 0) { b = bufAlloc::<i32>(arenaOf(this), 4) }\n        val selected = move b\n        this.a = move selected\n        return 0\n    }\n"));
 }
+
+#[test]
+fn a_result_saved_from_the_previous_execution_of_a_call_site_stays_usable() {
+    // Both results live in the receiver's arena: the second call does not consume the first.
+    let body = format!("{H0}        var saved = h.fresh(1)\n        var i = 0\n        while (i < 2) {{\n            val r = h.fresh(2)\n            val c = saved.cap()\n            saved = move r\n            i = i + 1\n        }}");
+    assert_clean(&buf_program("", "", &body));
+}
