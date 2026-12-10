@@ -203,36 +203,69 @@ mod tests {
         DropEntry { value: std::ptr::from_ref(o).cast_mut().cast(), drop_fn: noop, kind: GlueKind::Enum, trace: Some(trace_enum) }
     }
 
+    unsafe extern "C" fn drop_enum(object: *mut c_void) {
+        let o = object.cast::<EnumObject>();
+        // SAFETY: the registry passes the registered object; dropping a `None` slot is a no-op.
+        unsafe {
+            crate::refs::bork_ref_drop(&raw mut (*o).a);
+            crate::refs::bork_ref_drop(&raw mut (*o).b);
+        }
+    }
+
     /// Production path (no `debug-runtime` needed): Enum objects registered through `bork_arena_register_glue` and read
     /// back from the real drop registry. A registration that loses the trace pointer fails here, not in the collector.
+    /// The handles are real: created and stored through the runtime protocol (so the ledger, when compiled in, holds
+    /// matching leases) and released by destroying the owner at the end.
     #[test]
     fn enums_registered_through_the_abi_are_enumerated_from_the_real_registry() {
-        use crate::arena::{bork_arena_alloc, bork_arena_create_dynamic, bork_arena_register_glue, registered_leases, registered_trace_fns};
+        use crate::arena::{
+            bork_arena_alloc, bork_arena_create_dynamic, bork_arena_register_glue, bork_arena_release_strong, registered_leases,
+            registered_trace_fns,
+        };
+        use crate::refs::{bork_ref_create, bork_ref_store_take};
         std::thread::spawn(|| {
-            // SAFETY: a fresh dynamic arena owns the objects; trace glue only reads them.
+            // SAFETY: `owner` is created before `target` (a counted lease needs id(owner) < id(target), RFC 0008 I1); the
+            // objects live in `owner`'s payload until it is destroyed at the end.
             unsafe {
-                let arena = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+                let owner = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+                let target = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+                let payload = bork_arena_alloc(target, 8, 8);
                 let mut objects = Vec::new();
-                for tag in [0, 1, 2] {
-                    let o = bork_arena_alloc(arena, std::mem::size_of::<EnumObject>(), 8).cast::<EnumObject>();
-                    o.write(EnumObject::new(tag, 0x100, 0x100));
-                    bork_arena_register_glue(arena, o.cast(), GlueKind::Enum as u32, Some(noop), Some(trace_enum));
+                for tag in [0u32, 1, 2] {
+                    let o = bork_arena_alloc(owner, std::mem::size_of::<EnumObject>(), 8).cast::<EnumObject>();
+                    std::ptr::write_bytes(o.cast::<u8>(), 0, std::mem::size_of::<EnumObject>());
+                    (*o).tag = tag;
+                    // Tag 0 (inactive variant) keeps zeroed `None` slots; tag 1 holds `a`; tag 2 holds `a` and `b`.
+                    if tag >= 1 {
+                        bork_ref_store_take(&raw mut (*o).a, owner, bork_ref_create(owner, target, payload));
+                    }
+                    if tag == 2 {
+                        bork_ref_store_take(&raw mut (*o).b, owner, bork_ref_create(owner, target, payload));
+                    }
+                    bork_arena_register_glue(owner, o.cast(), GlueKind::Enum as u32, Some(drop_enum), Some(trace_enum));
                     objects.push(o);
                 }
                 let (o1, o2) = (objects[1], objects[2]);
-                // Tag 0 (inactive variant) contributes nothing; the others contribute their live slots, in registration order.
-                assert_eq!(
-                    registered_leases(arena),
-                    vec![
-                        Lease::Handle { slot: (&raw const (*o1).a).addr(), target: 0x100 },
-                        Lease::Handle { slot: (&raw const (*o2).a).addr(), target: 0x100 },
-                        Lease::Handle { slot: (&raw const (*o2).b).addr(), target: 0x100 },
-                    ],
-                    "three counted edges to one target stay three"
-                );
-                let fns = registered_trace_fns(arena);
+                let found = registered_leases(owner);
+                assert_eq!(found.len(), 3, "three counted edges to one target stay three: {found:?}");
+                let slots = [(&raw const (*o1).a).addr(), (&raw const (*o2).a).addr(), (&raw const (*o2).b).addr()];
+                for (lease, slot) in found.iter().zip(slots) {
+                    assert_eq!(*lease, Lease::Handle { slot, target: target.addr() }, "exact slot and target identity");
+                }
+                // The ledger (when compiled in) holds the same three leases: TE+ is fatal here, not a teardown counter.
+                #[cfg(feature = "debug-runtime")]
+                crate::arena::verify_trace_all();
+                let fns = registered_trace_fns(owner);
                 assert_eq!(fns.len(), 3);
                 assert!(fns.iter().all(|f| f.map(|f| f as *const () as usize) == Some(trace_enum as *const () as usize)), "registration must keep the trace pointer");
+                // Valid cleanup: destroying the owner runs the drops, which release the three leases; then the target.
+                bork_arena_release_strong(owner);
+                bork_arena_release_strong(target);
+                #[cfg(feature = "debug-runtime")]
+                {
+                    let c = crate::arena::debug::ledger::counters();
+                    assert_eq!((c.ledger_mismatch, c.unmatched_release), (0, 0), "{c:?}");
+                }
             }
         })
         .join()
