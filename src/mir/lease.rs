@@ -1154,8 +1154,10 @@ impl Ctx<'_> {
             .collect();
         // A stale name keeps its (still valid, separate) storage but loses the identity: it can no longer be published, summarised
         // or revived as the new storage. A name whose storage was already consumed stays consumed (`deadl`).
+        // A name that loses one of several alternatives still may hold the value of the lost one: it is `unk`.
         for l in stale {
             st.buf_id.remove(&l);
+            st.unk.insert(l);
         }
         st.may_buf.retain(|(l, k)| *k != key || *l == local);
         st.unk.remove(&local);
@@ -2356,7 +2358,8 @@ impl Ctx<'_> {
         let prev = Self::snap(st, &defs);
         // #434: the storages each relocated buffer may name, read from the state *before* the statement (the result may
         // overwrite its own source, and `kill` and the new allocation's key would then hide the identity being consumed).
-        let consumed: Vec<(Place, BTreeSet<BufKey>)> = dead.iter().map(|p| (p.clone(), self.storages_of(st, p))).collect();
+        // `unk` and the owner are read there too: `kill` clears the source's own `unk` when the statement overwrites it.
+        let consumed: Vec<(Place, BTreeSet<BufKey>, bool, Option<Own>)> = dead.iter().map(|p| (p.clone(), self.storages_of(st, p), p.is_bare() && st.unk.contains(&p.local), self.read(st, region, p))).collect();
         for d in &defs {
             self.kill(st, *d);
         }
@@ -2439,7 +2442,7 @@ impl Ctx<'_> {
         // `buf_id` and `may_buf` records it. It runs before the definitions of the statement are applied: the result of
         // `b = bufGrow(&b, ..)` is a new storage, never the one consumed, and a key the same site allocates again is
         // revived by that allocation (`g.fresh`) and not by anything here.
-        for (p, keys) in &consumed {
+        for (p, keys, unknown, src_owner) in &consumed {
             st.dead.extend(keys.iter().copied());
             let same = |x: &BufKey| keys.iter().any(|k| match (x, k) {
                 (BufKey::Field(_, i), BufKey::Field(_, j)) => i == j,
@@ -2452,8 +2455,7 @@ impl Ctx<'_> {
             // recorded storage is treated as possibly sharing it.
             // The same holds for a source that may *also* name an unrecorded storage (`unk`): its recorded keys are only some of
             // the alternatives. The result of this statement is a new storage and is never one of the anonymous names.
-            let unknown = p.is_bare() && st.unk.contains(&p.local);
-            if keys.is_empty() || unknown {
+            if keys.is_empty() || *unknown {
                 let anon: Vec<Local> = self
                     .body
                     .locals
@@ -2462,6 +2464,12 @@ impl Ctx<'_> {
                     .filter(|(_, l)| self.is_buf(l.ty))
                     .map(|(i, _)| Local(i as u32))
                     .filter(|l| !defs.contains(l) && (st.unk.contains(l) || (!st.buf_id.contains_key(l) && !st.may_buf.iter().any(|(m, _)| m == l))))
+                    // A buffer an arena other than the source's provably owns (or one with no storage at all) is not an alias.
+                    .filter(|l| match (Self::owner_fact(st, *l), src_owner) {
+                        (Some(Own::Empty), _) => false,
+                        (Some(o), Some(so)) => o == *so,
+                        _ => true,
+                    })
                     .collect();
                 st.deadl.extend(anon);
             }
@@ -3712,5 +3720,73 @@ fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh
             cx.stmt(&mut st, &store, 0, 0, &mut |_, m| found.push(m));
             assert_eq!(found.is_empty(), !unk, "unk = {unk}: {found:?}");
         }
+    }
+
+    #[test]
+    fn a_grow_that_overwrites_its_unrecorded_source_still_consumes_the_unrecorded_aliases() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let anon = Local(body.locals.len() as u32);
+        let mut with_anon = body.clone();
+        with_anon.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_anon, &tcx, None, &sums);
+        let mut st = grow_state(&[src]);
+        st.may_buf.insert((src, BufKey::Site(1)));
+        st.unk.insert(src);
+        // `src = bufGrow(&src, ..)`: the result goes to the very local that is read.
+        cx.stmt(&mut st, &grow(src, src), 3, 0, &mut |_, _| {});
+        assert!(st.deadl.contains(&anon), "{:?}", st.deadl);
+        assert!(!st.deadl.contains(&src), "the new result is live");
+    }
+
+    #[test]
+    fn a_name_that_loses_one_of_several_alternatives_to_a_new_allocation_may_still_hold_the_lost_one() {
+        let (l, other) = (Local(5), Local(6));
+        let (k1, k2) = (BufKey::Site(1), BufKey::Site(2));
+        let mut st = s();
+        st.may_buf.extend([(l, k1), (l, k2)]);
+        Ctx::new_storage(&mut st, other, k1);
+        assert!(st.may_buf.contains(&(l, k2)) && !st.may_buf.contains(&(l, k1)));
+        assert!(st.unk.contains(&l), "the value of the lost alternative is still possible");
+        assert!(!st.unk.contains(&other));
+    }
+
+    #[test]
+    fn the_unrecorded_scan_skips_buffers_another_arena_provably_owns() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let (same, other) = (Local(body.locals.len() as u32), Local(body.locals.len() as u32 + 1));
+        let mut with_two = body.clone();
+        for _ in 0..2 {
+            with_two.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        }
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_two, &tcx, None, &sums);
+        let mut st = grow_state(&[src]);
+        st.f.insert(same, Own::Dyn(Local(9)));
+        st.f.insert(other, Own::Dyn(Local(8)));
+        cx.stmt(&mut st, &grow(Local(0), src), 3, 0, &mut |_, _| {});
+        assert!(st.deadl.contains(&same), "same arena, no recorded storage: may alias");
+        assert!(!st.deadl.contains(&other), "another arena owns it: growing `src` cannot relocate it: {:?}", st.deadl);
+    }
+
+    #[test]
+    fn the_unrecorded_scan_skips_an_empty_buffer_that_has_no_storage() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let src = buf_locals(body, &tcx)[0];
+        let empty = Local(body.locals.len() as u32);
+        let mut with_empty = body.clone();
+        with_empty.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let sums = Summaries::default();
+        let cx = make_ctx(&with_empty, &tcx, None, &sums);
+        // The source's owner is not proven (the grow is rejected separately), so the owner rule cannot exclude anything.
+        let mut st = grow_state(&[]);
+        st.f.insert(empty, Own::Empty);
+        cx.stmt(&mut st, &grow(Local(0), src), 3, 0, &mut |_, _| {});
+        assert!(!st.deadl.contains(&empty), "`bufEmpty` has no storage to share: {:?}", st.deadl);
     }
 }
