@@ -395,7 +395,7 @@ fn lmsgs(b: &Body) -> Vec<String> {
 /// The lease analysis alone: some fixtures read through places whose type the verifier cannot resolve (it rejects those
 /// for `Clone`), to check that the analysis treats an untracked source as unknown.
 fn lease_only(b: &Body) -> Vec<String> {
-    super::lease::check(b, &env().tcx).into_iter().map(|(_, _, m)| m).collect()
+    super::lease::check(b, &env().tcx, &super::Summaries::default()).into_iter().map(|(_, _, m)| m).collect()
 }
 
 fn assert_clean(b: &Body) {

@@ -1,0 +1,205 @@
+//! #434 (ADP-M6a.2): what `verify_executable` (structure, Conf, T1, SP) accepts and rejects, at source level. The codegen
+//! gate runs exactly this function, so a program rejected here never reaches LLVM.
+
+use bork::frontend::check_allowing_unsafe;
+use bork::mir::build::build_program;
+use bork::mir::safepoint::verify_executable_with;
+use bork::mir::Summaries;
+use bork::mono::monomorphize;
+
+/// Every finding of `verify_executable` over all bodies of `source`, as `fn name: message`.
+fn findings(source: &str) -> Vec<String> {
+    findings_with(source, |_| {})
+}
+
+/// As `findings`, after `edit` changed the builder's bodies (the planner never produces some shapes, so the verifier's own
+/// line of defence is exercised on MIR edited into them).
+fn findings_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) -> Vec<String> {
+    let mut result = check_allowing_unsafe(source);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+    let mut bodies = build_program(&mono, &result.tcx).expect("builds");
+    bodies.iter_mut().for_each(&edit);
+    let sums = Summaries::of(&bodies, &result.tcx);
+    bodies.iter().flat_map(|b| verify_executable_with(b, &result.tcx, &sums).into_iter().map(move |e| format!("fn {}: {e}", b.name))).collect()
+}
+
+fn assert_clean(source: &str) {
+    assert_eq!(findings(source), Vec::<String>::new());
+}
+
+fn assert_rejected(source: &str, needle: &str) {
+    let f = findings(source);
+    assert!(f.iter().any(|m| m.contains(needle)), "expected a finding containing {needle:?}, got {f:#?}");
+}
+
+const NESTED: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
+fun main(): i32 {\n    var node = Node(42)\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if val (a = parent, b = parent) {\n        a.child.next = node\n        if val live = a.child.next { println(live.value) }\n    }\n    return node.value\n}\n";
+
+#[test]
+fn a_class_field_read_through_an_observed_ref_keeps_the_owner_it_was_stored_with() {
+    assert_clean(NESTED);
+}
+
+const TWO_PARENTS: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
+fun main(): i32 {\n    val outer = Child()\n    var total = 0\n    if (true) {\n        var node = Node(42)\n        val p1: ArenaRef<Parent> = Parent(Child())\n        val p2: ArenaRef<Parent> = Parent(outer)\n        if val (a = p1, b = p2) {\n            a.child.next = node\n            b.child.next = node\n        }\n        total = node.value\n    }\n    return total\n}\n";
+
+/// The planner moves `node` out of the inner region because `p2`'s child lives outside it, so the verifier never sees that
+/// shape from the builder. Edit the plan back: `node`'s arena becomes scoped in the inner region, as if the planner had not.
+fn scope_node(b: &mut bork::mir::Body) {
+    for s in b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
+        if let bork::mir::StmtKind::ArenaCreateDynamic { parent, scoped, .. } = &mut s.kind {
+            if matches!(parent, bork::mir::ArenaTarget::Root) {
+                (*parent, *scoped) = (bork::mir::ArenaTarget::Current, true);
+            }
+        }
+    }
+}
+
+/// Puts the second `Parent` into the arena of the first, so both objects share one arena.
+fn same_arena(b: &mut bork::mir::Body) {
+    let mut first = None;
+    for s in b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
+        if let bork::mir::StmtKind::Alloc { kind: bork::mir::AllocKind::Object { class }, arena, .. } = &mut s.kind {
+            if class == "Parent" {
+                match &first {
+                    None => first = Some(arena.clone()),
+                    Some(a) => *arena = a.clone(),
+                }
+            }
+        }
+    }
+}
+
+fn both(b: &mut bork::mir::Body) {
+    scope_node(b);
+    same_arena(b);
+}
+
+/// The statement indexes (`bbN[i]`) of the findings.
+fn at(f: &[String]) -> Vec<String> {
+    f.iter().map(|m| m.split(": ").nth(1).unwrap().to_string()).collect()
+}
+
+#[test]
+fn two_parents_in_different_arenas_do_not_share_a_field_owner() {
+    // `p1`'s child lives in a scoped arena of the inner region, `p2`'s in the outer region: outside `Scope` of `node`'s
+    // arena. The owner proved for `p1.child` must not be read for `p2.child`.
+    let f = findings_with(TWO_PARENTS, scope_node);
+    assert_eq!(at(&f), ["bb7[5]", "bb7[6]"], "{f:#?}");
+    assert!(f.iter().all(|m| m.contains("Conf")), "{f:#?}");
+}
+
+#[test]
+fn two_parents_in_one_arena_do_not_share_a_field_owner() {
+    // Same shape with both `Parent` objects allocated in one arena: an arena is not an object identity.
+    let f = findings_with(TWO_PARENTS, both);
+    assert_eq!(at(&f), ["bb7[5]", "bb7[6]"], "{f:#?}");
+}
+
+#[test]
+fn the_fact_belongs_to_the_object_whichever_is_used_first() {
+    let reversed = TWO_PARENTS.replace("a.child.next = node\n            b.child.next = node", "b.child.next = node\n            a.child.next = node");
+    let f = findings_with(&reversed, scope_node);
+    assert_eq!(at(&f), ["bb7[2]", "bb7[3]"], "{f:#?}");
+}
+
+#[test]
+fn a_call_drops_every_field_owner_fact() {
+    let src = NESTED.replace("fun main(): i32 {", "fun touch(p: ArenaRef<Parent>) { }\nfun main(): i32 {").replace("if val (a = parent, b = parent) {", "touch(parent)\n    if val (a = parent, b = parent) {");
+    assert_rejected(&src, "Conf: Create");
+}
+
+#[test]
+fn a_site_that_allocates_more_than_once_has_no_object_identity() {
+    let src = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
+fun main(): i32 {\n    var node = Node(42)\n    var i = 0\n    while (i < 2) {\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {\n            a.child.next = node\n        }\n        i = i + 1\n    }\n    return node.value\n}\n";
+    assert_rejected(src, "Conf: Create");
+}
+
+#[test]
+fn a_field_overwritten_through_an_alias_is_read_back_with_its_new_owner() {
+    // `b.child = Child()` replaces the object `a` reads: the fact is updated for the object, not kept stale.
+    let src = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
+fun main(): i32 {\n    var node = Node(42)\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if val (a = parent, b = parent) {\n        b.child = Child()\n        a.child.next = node\n    }\n    return node.value\n}\n";
+    assert_clean(src);
+}
+
+const BUF_HEAD: &str = "class H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }\n}\n\
+class S {\n    buf: Buf<i32>\n    n: i32\n}\n";
+
+#[test]
+fn a_buffer_a_callee_allocated_in_its_receivers_arena_may_be_stored_next_to_that_receiver() {
+    let src = format!("{BUF_HEAD}fun main(): i32 {{\n    unsafe {{\n        val h = H(0)\n        val s = S(h.fresh(2), 0)\n        return s.n\n    }}\n}}\n");
+    assert_clean(&src);
+}
+
+fn buf_program(extra_methods: &str, extra_funs: &str, body: &str) -> String {
+    format!(
+        "class H {{\n    n: i32\n    held: Buf<i32>\n    unsafe fun fresh(cap: i32): Buf<i32> {{\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }}\n{extra_methods}}}\n\
+class S {{\n    buf: Buf<i32>\n    n: i32\n}}\n{extra_funs}fun main(): i32 {{\n    unsafe {{\n{body}\n        return 0\n    }}\n}}\n"
+    )
+}
+
+const NO_OWNER: &str = "without a proof that its owner is that object's arena";
+const NOT_NEW: &str = "is not proven to be a new allocation that no other field holds";
+const H0: &str = "        val h = H(0, bufEmpty::<i32>())\n";
+
+#[test]
+fn a_returned_field_is_not_a_fresh_buffer() {
+    let get = "    unsafe fun get(): Buf<i32> {\n        return this.held\n    }\n";
+    assert_rejected(&buf_program(get, "", &format!("{H0}        val s = S(h.get(), 0)")), NO_OWNER);
+}
+
+#[test]
+fn a_returned_buffer_that_a_grow_relocated_is_not_a_fresh_buffer() {
+    let mk = "    unsafe fun mk(cap: i32): Buf<i32> {\n        val b = bufAlloc::<i32>(arenaOf(this), cap)\n        val c = bufGrow(&b, cap + 4)\n        return b\n    }\n";
+    let f = findings(&buf_program(mk, "", &format!("{H0}        val s = S(h.mk(2), 0)")));
+    assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains(NO_OWNER)), "the caller gets no owner: {f:#?}");
+    assert!(f.iter().any(|m| m.starts_with("fn H.mk") && m.contains("may have been relocated")), "{f:#?}");
+}
+
+#[test]
+fn a_summary_is_not_transitive() {
+    let wrap = "unsafe fun wrap(h: H): Buf<i32> {\n    return h.fresh(2)\n}\n";
+    assert_rejected(&buf_program("", wrap, &format!("{H0}        val s = S(wrap(h), 0)")), NO_OWNER);
+}
+
+#[test]
+fn a_recursive_callee_has_no_summary() {
+    let rec = "    unsafe fun again(cap: i32): Buf<i32> {\n        if (cap > 0) { return this.again(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n";
+    assert_rejected(&buf_program(rec, "", &format!("{H0}        val s = S(h.again(2), 0)")), NO_OWNER);
+}
+
+#[test]
+fn one_result_stored_into_two_objects_is_a_second_publication() {
+    let f = findings(&buf_program("", "", &format!("{H0}        val b = h.fresh(2)\n        val s = S(b, 0)\n        val t = S(b, 0)")));
+    assert!(f.iter().any(|m| m.contains(NOT_NEW)), "{f:#?}");
+}
+
+#[test]
+fn every_call_is_a_new_allocation() {
+    assert_clean(&buf_program("", "", &format!("{H0}        val s = S(h.fresh(2), 0)\n        val t = S(h.fresh(3), 0)")));
+}
+
+#[test]
+fn a_buffer_owned_by_another_arena_than_the_object_that_holds_it_is_rejected() {
+    // `h` lives in the outer region, `s` in the inner one: the buffer is `h`'s arena's, not `s`'s.
+    let body = format!("{H0}        if (true) {{\n            val s = S(h.fresh(2), 0)\n        }}");
+    let f = findings(&buf_program("", "", &body));
+    assert!(f.iter().any(|m| m.contains(NO_OWNER)), "{f:#?}");
+}
+
+#[test]
+fn a_buffer_handed_to_another_function_before_it_is_returned_has_no_summary() {
+    let mk = "    unsafe fun mk(cap: i32): Buf<i32> {\n        val b = bufAlloc::<i32>(arenaOf(this), cap)\n        keep(b)\n        return b\n    }\n";
+    let keep = "unsafe fun keep(b: Buf<i32>) {\n}\n";
+    assert_rejected(&buf_program(mk, keep, &format!("{H0}        val s = S(h.mk(2), 0)")), NO_OWNER);
+}
+
+#[test]
+fn a_call_in_a_loop_allocates_a_new_buffer_every_iteration() {
+    let body = format!("{H0}        val s = S(bufEmpty::<i32>(), 0)\n        var i = 0\n        while (i < 3) {{\n            s.buf = h.fresh(2)\n            i = i + 1\n        }}");
+    assert_clean(&buf_program("", "", &body));
+}

@@ -17,6 +17,7 @@ pub mod verify;
 
 pub use body::*;
 pub use capability::Capability;
+pub use lease::Summaries;
 
 #[cfg(test)]
 mod tests;

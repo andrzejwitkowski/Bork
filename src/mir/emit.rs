@@ -16,8 +16,9 @@ pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
     let mono = monomorphize(hir, &mut tcx, report)?;
     let bodies = build_program(&mono, &tcx).map_err(|e| vec![diagnostic(e)])?;
     let mut out = String::new();
+    let sums = super::Summaries::of(&bodies, &tcx);
     for body in &bodies {
-        verify_executable_or_panic(body, &tcx);
+        verify_executable_or_panic(body, &tcx, &sums);
         out.push_str(&print_body(body, &tcx));
         out.push('\n');
     }

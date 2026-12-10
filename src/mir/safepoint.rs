@@ -17,7 +17,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::body::*;
-use super::verify::{verify, VerifyError};
+use super::verify::VerifyError;
+#[cfg(test)]
+use super::verify::verify;
 use crate::ty::TyCtx;
 
 /// Locals used later, at each point that can collect.
@@ -191,29 +193,36 @@ fn placement(body: &Body) -> Vec<VerifyError> {
     errors
 }
 
-/// The safepoint condition alone (RFC 0008 8.4): placement from the CFG plus the `SP:` findings of the lease pass. This
-/// is what codegen runs on every body before lowering (`verify_safepoints`, not `verify_executable`), so executable
-/// lowering cannot bypass SP. The other lease rules (T1 outside a poll, Conf) are not enforced by codegen on `main`
-/// either; every SP finding therefore has to stand on facts the lease pass tracks without them.
+/// The safepoint condition alone (RFC 0008 8.4): placement from the CFG plus the `SP:` findings of the lease pass. It is
+/// the SP half of [`verify_executable_with`], which codegen runs on every body before lowering (#434).
 pub fn verify_safepoints(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
+    verify_safepoints_with(body, tcx, &super::Summaries::default())
+}
+
+pub fn verify_safepoints_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
     let mut errors = placement(body);
     let live = live_points(body);
-    errors.extend(super::lease::check_sp(body, tcx, &live).into_iter().filter(|(_, _, m)| m.starts_with("SP:")).map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+    errors.extend(super::lease::check_sp(body, tcx, &live, sums).into_iter().filter(|(_, _, m)| m.starts_with("SP:")).map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
     errors
 }
 
 /// [`verify`] plus [`verify_safepoints`], for `--emit-mir` and tests.
 pub fn verify_executable(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
-    let errors = verify(body, tcx);
+    verify_executable_with(body, tcx, &super::Summaries::default())
+}
+
+/// [`verify_executable`] with the program's buffer-result summaries (#434); the codegen gate and `--emit-mir` use this.
+pub fn verify_executable_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+    let errors = super::verify::verify_with(body, tcx, sums);
     if errors.is_empty() {
-        verify_safepoints(body, tcx)
+        verify_safepoints_with(body, tcx, sums)
     } else {
         errors
     }
 }
 
-pub fn verify_executable_or_panic(body: &Body, tcx: &TyCtx) {
-    let errors = verify_executable(body, tcx);
+pub fn verify_executable_or_panic(body: &Body, tcx: &TyCtx, sums: &super::Summaries) {
+    let errors = verify_executable_with(body, tcx, sums);
     if !errors.is_empty() {
         let list: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
         panic!("internal compiler error: invalid MIR for `{}`:\n  {}\n{}", body.name, list.join("\n  "), super::print::print_body(body, tcx));
@@ -342,7 +351,7 @@ mod tests {
 
     fn state(e: &Env, b: &Body) -> Vec<String> {
         let live = live_points(b);
-        super::super::lease::check_sp(b, &e.tcx, &live).into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
+        super::super::lease::check_sp(b, &e.tcx, &live, &super::super::Summaries::default()).into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
     }
 
     fn has(msgs: &[String], needle: &str) {

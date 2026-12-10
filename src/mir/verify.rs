@@ -65,7 +65,12 @@ struct State {
 }
 
 pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, errors: Vec::new() };
+    verify_with(body, tcx, &super::Summaries::default())
+}
+
+/// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
+pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+    let mut v = Verifier { body, tcx, sums, errors: Vec::new() };
     v.run();
     v.errors
 }
@@ -81,6 +86,7 @@ pub fn verify_or_panic(body: &Body, tcx: &TyCtx) {
 struct Verifier<'a> {
     body: &'a Body,
     tcx: &'a TyCtx,
+    sums: &'a super::Summaries,
     errors: Vec<VerifyError>,
 }
 
@@ -140,7 +146,7 @@ impl Verifier<'_> {
             self.check_values();
         }
         if self.errors.is_empty() {
-            for (b, si, m) in super::lease::check(self.body, self.tcx) {
+            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums) {
                 self.err(Some(b), si, m);
             }
         }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bork::frontend::{check, check_with};
 use bork::mir::build::{build_program, BuildError};
-use bork::mir::safepoint::verify_executable as verify;
+use bork::mir::safepoint::{verify_executable as verify, verify_executable_with};
 use bork::mono::monomorphize;
 
 fn root() -> PathBuf {
@@ -45,8 +45,9 @@ fn corpus_builds_and_verifies() {
         let Ok(mono) = monomorphize(&hir, &mut result.tcx, &report) else { continue };
         match build_program(&mono, &result.tcx) {
             Ok(bodies) => {
+                let sums = bork::mir::Summaries::of(&bodies, &result.tcx);
                 for body in &bodies {
-                    for e in verify(body, &result.tcx) {
+                    for e in verify_executable_with(body, &result.tcx, &sums) {
                         failures.push(format!("{rel}: fn {}: {e}", body.name));
                     }
                 }

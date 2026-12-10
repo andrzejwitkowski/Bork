@@ -73,10 +73,13 @@ pub fn emit_module_from<'ctx>(
             Ok((function.name.as_str(), (value, function)))
         })
         .collect::<Result<Callees, Diagnostic>>()?;
+    // RFC 0008 A5 / #434: what each callee's returned buffer is, for the verifier of every caller.
+    let sums = crate::mir::Summaries::of(bodies.iter().filter_map(|b| b.as_ref().ok()), tcx);
     for (function, body) in hir.functions.iter().zip(bodies) {
         let body = body.map_err(mir_error)?;
-        // RFC 0008 8.4: executable lowering never sees a body the safepoint verifier has not accepted.
-        if let Some(e) = crate::mir::safepoint::verify_safepoints(&body, tcx).first() {
+        // RFC 0008 8.4 / A5: executable lowering never sees a body the full verifier (structure, Conf, T1) and the
+        // safepoint verifier have not accepted; the collector (M6) relies on both.
+        if let Some(e) = crate::mir::safepoint::verify_executable_with(&body, tcx, &sums).first() {
             return Err(codegen_error(format!("internal error: invalid MIR for `{}`: {e}", function.name), None));
         }
         if !lower::supported(&cx, &callees, function, &body) {
