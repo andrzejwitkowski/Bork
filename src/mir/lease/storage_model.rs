@@ -77,7 +77,8 @@ struct Conc {
 /// The fixed frame of one trial: where every name and every field lives, and what the abstraction is told about the owners.
 struct Frame {
     name_arena: BTreeMap<Local, u32>,
-    field_arena: [u32; 2],
+    /// The arena of each field of each object: index `base * 2 + field`.
+    field_arena: [u32; 4],
     owner: BTreeMap<Local, Option<Own>>,
 }
 
@@ -129,7 +130,7 @@ fn frame(rng: &mut Rng) -> Frame {
         owner.insert(l, o);
         name_arena.insert(l, a);
     }
-    Frame { name_arena, field_arena: [rng.pick(ARENAS as usize) as u32, rng.pick(ARENAS as usize) as u32], owner }
+    Frame { name_arena, field_arena: [rng.pick(ARENAS as usize) as u32, rng.pick(ARENAS as usize) as u32, rng.pick(ARENAS as usize) as u32, rng.pick(ARENAS as usize) as u32], owner }
 }
 
 fn initial(rng: &mut Rng, fr: &Frame) -> Conc {
@@ -145,7 +146,7 @@ fn initial(rng: &mut Rng, fr: &Frame) -> Conc {
     }
     // Two fields never hold one storage: a buffer is published once (`published`), so the trusted verifier never builds that.
     // A name may share a field's storage (it was loaded from it, or reached it by an untracked path).
-    for f in 0..2u32 {
+    for f in 0..4u32 {
         if rng.chance(2, 3) {
             let fa = fr.field_arena[f as usize];
             let taken: Vec<u32> = c.heap.values().copied().collect();
@@ -198,7 +199,12 @@ fn random_step(rng: &mut Rng) -> Step {
     }
 }
 
-/// `x.f` for some base local `x`: the base is irrelevant concretely (one heap per field index) and must be irrelevant abstractly.
+/// The concrete field `f` of the object `base`: two objects have two fields of the same index.
+fn fid(f: u32, base: u32) -> u32 {
+    base * 2 + f
+}
+
+/// The abstract key of `x.f`, which cannot tell objects of one class apart: the index only.
 fn field_key(f: u32, base: u32) -> BufKey {
     BufKey::Field(Local(90 + base), f)
 }
@@ -232,11 +238,11 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             c.names.insert(*d, s_src);
         }
         Step::LoadField(d, f, base) => {
-            let fa = fr.field_arena[*f as usize];
+            let fa = fr.field_arena[fid(*f, *base) as usize];
             if fa != arena(d) {
                 return false;
             }
-            let s_f = c.field_storage(*f, fa);
+            let s_f = c.field_storage(fid(*f, *base), fa);
             let fact = a.loaded(Some(field_key(*f, *base)));
             a.forget(*d);
             a.set(*d, fact);
@@ -271,20 +277,20 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
                 return false; // rejected by the lease pass
             }
             let s_l = c.names[l];
-            let fa = fr.field_arena[*f as usize];
+            let fa = fr.field_arena[fid(*f, *base) as usize];
             if s_l == EMPTY || c.arena(s_l) != Some(fa) {
                 return false;
             }
             // C2 at the point of use: the abstraction accepted this publication, so the storage must be a new allocation.
             assert!(c.fresh.contains(&s_l) && !c.consumed.contains(&s_l), "the abstraction published {s_l}, which is not a live new allocation");
             a.publish(*l, field_key(*f, *base));
-            c.heap.insert(*f, s_l);
+            c.heap.insert(fid(*f, *base), s_l);
             c.fresh.remove(&s_l);
         }
         Step::StoreFresh(f, base) => {
-            let fa = fr.field_arena[*f as usize];
+            let fa = fr.field_arena[fid(*f, *base) as usize];
             let id = c.new_storage(fa, false);
-            c.heap.insert(*f, id);
+            c.heap.insert(fid(*f, *base), id);
             a.revive(&field_key(*f, *base));
         }
         Step::RelocateName { src, result } => {
@@ -302,13 +308,13 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             relocate(fr, c, a, &source, s_src, &defs, *result);
         }
         Step::RelocateField { field, base, result } => {
-            let fa = fr.field_arena[*field as usize];
+            let fa = fr.field_arena[fid(*field, *base) as usize];
             if let Some(r) = result {
                 if arena(r) != fa {
                     return false;
                 }
             }
-            let s_src = c.field_storage(*field, fa);
+            let s_src = c.field_storage(fid(*field, *base), fa);
             let source = a.source_of(None, Some(field_key(*field, *base)), None);
             let defs: Vec<Local> = result.iter().copied().collect();
             relocate(fr, c, a, &source, s_src, &defs, *result);

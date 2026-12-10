@@ -508,3 +508,33 @@ fn a_stale_name_of_a_consumed_storage_stays_consumed_when_the_key_is_revived_by_
     assert!(b.fact(x).consumed && b.fact(x).alts == BTreeSet::from([Store::Earlier(1)]));
     assert!(!b.name_dead(y), "the new storage is live");
 }
+
+#[test]
+fn the_revived_fields_of_a_possibly_consumed_field_set_are_joined_by_intersection() {
+    let (k0, k1) = (BufKey::Field(Local(5), 0), BufKey::Field(Local(5), 1));
+    let mut a = Bufs::default();
+    a.mark_fields_dead();
+    a.revive(&k0);
+    a.revive(&k1);
+    let mut b = Bufs::default();
+    b.mark_fields_dead();
+    b.revive(&k0);
+    let j = Bufs::join(&a, &b);
+    assert!(!j.key_dead(&k0) && j.key_dead(&k1), "a field is live on the join only when it is live on both paths");
+    // A path where no field was consumed contributes every field as live.
+    let clean = Bufs::default();
+    let j = Bufs::join(&a, &clean);
+    assert!(!j.key_dead(&k0) && !j.key_dead(&k1));
+    let j = Bufs::join(&b, &clean);
+    assert!(!j.key_dead(&k0) && j.key_dead(&k1));
+    assert_eq!(Bufs::join(&a, &b), Bufs::join(&b, &a));
+    // The same index under another base is another object's field.
+    assert!(a.key_dead(&BufKey::Field(Local(6), 0)) && !a.key_dead(&k0));
+    // A storage reached again by an unrecorded relocation forgets what was stored before it.
+    let mut c = Bufs::default();
+    c.mark_fields_dead();
+    c.revive(&k0);
+    let source = c.source_of(None, None, None);
+    c.relocate(&source, &[], &[]);
+    assert!(c.key_dead(&k0));
+}
