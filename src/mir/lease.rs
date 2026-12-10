@@ -23,6 +23,8 @@ use super::body::*;
 mod storage;
 #[cfg(test)]
 mod buf_tests;
+#[cfg(test)]
+mod storage_laws;
 use storage::{Bufs, Fact};
 #[cfg(test)]
 use storage::Store;
