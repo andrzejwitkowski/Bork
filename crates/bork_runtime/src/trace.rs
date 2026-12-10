@@ -203,6 +203,26 @@ mod tests {
         DropEntry { value: std::ptr::from_ref(o).cast_mut().cast(), drop_fn: noop, kind: GlueKind::Enum, trace: Some(trace_enum) }
     }
 
+    /// Synthetic fixture, outside the runtime registry: both slots are populated (counted handles) for every tag, so a
+    /// trace glue that visits an inactive slot reports an extra lease. Tag 0 enumerates nothing, tag 1 only `a`, tag 2
+    /// `a` then `b`.
+    #[test]
+    fn enum_trace_glue_enumerates_exactly_the_active_slots_of_each_tag() {
+        let mut scratch = Vec::new();
+        for (tag, expect_a, expect_b) in [(0u32, false, false), (1, true, false), (2, true, true)] {
+            let o = EnumObject::new(tag, 0x41, 0x42);
+            let found = leases_with(&entry_with_trace(&o), &mut scratch);
+            let mut expected = Vec::new();
+            if expect_a {
+                expected.push(Lease::Handle { slot: (&raw const o.a).addr(), target: 0x41 });
+            }
+            if expect_b {
+                expected.push(Lease::Handle { slot: (&raw const o.b).addr(), target: 0x42 });
+            }
+            assert_eq!(found, expected, "tag {tag}");
+        }
+    }
+
     unsafe extern "C" fn drop_enum(object: *mut c_void) {
         let o = object.cast::<EnumObject>();
         // SAFETY: the registry passes the registered object; dropping a `None` slot is a no-op.
