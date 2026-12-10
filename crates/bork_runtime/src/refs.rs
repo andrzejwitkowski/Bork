@@ -6,8 +6,6 @@ use super::arena::{
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
     weak_upgrade_internal, ArenaState, GlueKind, LeaseOrigin, RefKind,
 };
-#[cfg(feature = "debug-runtime")]
-use super::arena::TraceFn;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,9 +533,9 @@ pub unsafe extern "C" fn bork_ref_equal_ptr(lhs: *const RefHandle, rhs: *const R
 
 /// Header of a `Buf<ArenaRef<T>>`: `{ ptr, cap }`.
 #[repr(C)]
-struct BufHeader {
-    ptr: *mut RefHandle,
-    cap: usize,
+pub(crate) struct BufHeader {
+    pub(crate) ptr: *mut RefHandle,
+    pub(crate) cap: usize,
 }
 
 /// Drop registered on a `Buf<ArenaRef<T>>`: releases every slot. Unwritten and moved-out slots are zeroed `None` handles,
@@ -556,40 +554,27 @@ pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
     }
 }
 
-/// `trace` of a handle slot: a counted (`Strong`/`Back`) handle is one `(slot, target)`; `Weak`, `Arena`, `Borrow` and
-/// `None` are not counted leases. Read-only.
+/// The one classification rule for counted leases: a `Strong`/`Back` handle is `(slot, target)`; `Weak`, `Arena`, `Borrow`
+/// and `None` are not counted. Shared by `bork_trace_ref` (enum trace glue) and `trace::for_each_lease`.
+///
+/// # Safety
+/// `slot` is an initialized handle slot.
+pub(crate) unsafe fn counted_edge(slot: *const RefHandle) -> Option<(usize, usize)> {
+    // SAFETY: Guaranteed by the caller.
+    let handle = unsafe { *slot };
+    matches!(handle.kind, RefKind::Strong | RefKind::Back).then(|| (slot.addr(), handle.control.addr()))
+}
+
+/// `trace` of a handle slot (ABI for generated enum trace glue). Read-only.
 ///
 /// # Safety
 /// `sink` is a `Vec<(usize, usize)>`, `slot` an initialized handle slot.
 #[no_mangle]
 pub unsafe extern "C" fn bork_trace_ref(sink: *mut c_void, slot: *const RefHandle) {
     // SAFETY: Guaranteed by the caller.
-    let (sink, handle) = unsafe { (&mut *sink.cast::<Vec<(usize, usize)>>(), *slot) };
-    if matches!(handle.kind, RefKind::Strong | RefKind::Back) {
-        sink.push((slot.addr(), handle.control.addr()));
-    }
-}
-
-/// Enumerates the counted handles of one registry entry of `kind` into `handles`.
-///
-/// # Safety
-/// `value` is the registered, initialized value of an entry of `kind`; `trace` is its glue (`Enum`).
-#[cfg(feature = "debug-runtime")]
-pub(crate) unsafe fn trace_entry(kind: GlueKind, value: *mut c_void, trace: Option<TraceFn>, handles: &mut Vec<(usize, usize)>) {
-    let sink = std::ptr::from_mut(handles).cast::<c_void>();
-    // SAFETY: Guaranteed by the caller.
-    unsafe {
-        match kind {
-            GlueKind::RefSlot => bork_trace_ref(sink, value.cast()),
-            GlueKind::BufRefs => {
-                let header = &*value.cast::<BufHeader>();
-                for index in 0..header.cap {
-                    bork_trace_ref(sink, header.ptr.add(index));
-                }
-            }
-            GlueKind::Enum => (trace.expect("Enum entry has trace glue"))(value, sink),
-            _ => {}
-        }
+    let sink = unsafe { &mut *sink.cast::<Vec<(usize, usize)>>() };
+    if let Some(edge) = unsafe { counted_edge(slot) } {
+        sink.push(edge);
     }
 }
 

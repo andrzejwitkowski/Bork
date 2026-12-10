@@ -35,6 +35,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --verbose
 
+      - name: Runtime tests with the lease ledger (debug-runtime)
+        run: cargo test -p bork_runtime --features debug-runtime --verbose
+
+      - name: Runtime tests in release (production trace enumeration, no ledger)
+        run: cargo test -p bork_runtime --release --verbose
+
       - name: Programs corpus (frontend)
         run: cargo test programs_corpus_check --verbose
 
