@@ -203,3 +203,18 @@ fn a_call_in_a_loop_allocates_a_new_buffer_every_iteration() {
     let body = format!("{H0}        val s = S(bufEmpty::<i32>(), 0)\n        var i = 0\n        while (i < 3) {{\n            s.buf = h.fresh(2)\n            i = i + 1\n        }}");
     assert_clean(&buf_program("", "", &body));
 }
+
+fn unsafe_method(methods: &str) -> String {
+    format!("class H {{\n    n: i32\n    a: Buf<i32>\n    b: Buf<i32>\n{methods}}}\nfun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>(), bufEmpty::<i32>())\n        return h.run()\n    }}\n}}\n")
+}
+
+#[test]
+fn a_buffer_alive_from_the_previous_iteration_stays_usable_when_the_site_allocates_again() {
+    // `previous` holds the storage of the earlier iteration while `next` is a new one from the same site.
+    assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var previous = bufEmpty::<i32>()\n        var i = 0\n        while (i < 3) {\n            val next = bufAlloc::<i32>(arenaOf(this), 2)\n            val c = previous.cap()\n            previous = move next\n            i = i + 1\n        }\n        return 0\n    }\n"));
+}
+
+#[test]
+fn a_join_of_two_fresh_allocations_is_a_fresh_allocation_on_every_path() {
+    assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var b = bufAlloc::<i32>(arenaOf(this), 2)\n        if (this.n > 0) { b = bufAlloc::<i32>(arenaOf(this), 4) }\n        val selected = move b\n        this.a = move selected\n        return 0\n    }\n"));
+}
