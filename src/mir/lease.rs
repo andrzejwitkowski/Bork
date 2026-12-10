@@ -25,6 +25,8 @@ mod storage;
 mod buf_tests;
 #[cfg(test)]
 mod storage_laws;
+#[cfg(test)]
+mod storage_model;
 use storage::{Bufs, Fact};
 #[cfg(test)]
 use storage::Store;
