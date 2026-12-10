@@ -116,7 +116,6 @@ pub type TraceFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 /// `BufRefs`, and a closure's captures are registered one `RefSlot` each (one entry per counted slot).
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))]
 pub enum GlueKind {
     Opaque = 0,
     RefSlot = 1,
@@ -144,14 +143,15 @@ impl GlueKind {
     }
 }
 
-struct DropEntry {
-    value: *mut c_void,
-    drop_fn: DropFn,
-    // Only the TE+ check reads these, so release entries stay two words.
-    #[cfg(feature = "debug-runtime")]
-    kind: GlueKind,
-    #[cfg(feature = "debug-runtime")]
-    trace: Option<TraceFn>,
+/// One registry entry. `kind` and `trace` are kept in every build: the collector (RFC 0008 §9.3) enumerates leases
+/// through [`crate::trace::for_each_lease`] exactly like the TE+ check does.
+pub(crate) struct DropEntry {
+    pub(crate) value: *mut c_void,
+    pub(crate) drop_fn: DropFn,
+    #[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // read by the collector from M6b on
+    pub(crate) kind: GlueKind,
+    #[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))]
+    pub(crate) trace: Option<TraceFn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -857,15 +857,14 @@ pub(crate) fn verify_live_leases() {
 /// Read-only: no count and no registry entry changes.
 #[cfg(feature = "debug-runtime")]
 fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>, fatal: bool) {
-    let (mut roots, mut handles) = (Vec::new(), Vec::new());
+    let (mut roots, mut handles, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
     for e in drops {
-        match e.kind {
-            GlueKind::StrongRoot => roots.push(e.value.addr()),
-            GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => {}
-            GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum => {
-                // SAFETY: registered values are initialized and live while the entry exists.
-                unsafe { crate::refs::trace_entry(e.kind, e.value, e.trace, &mut handles) }
-            }
+        // SAFETY: registered values are initialized and live while the entry exists.
+        unsafe {
+            crate::trace::for_each_lease(e, &mut scratch, &mut |lease| match lease {
+                crate::trace::Lease::Root { target } => roots.push(target),
+                crate::trace::Lease::Handle { slot, target } => handles.push((slot, target)),
+            })
         }
     }
     debug::ledger::check_enum_with(owner, roots, fatal);
@@ -972,16 +971,12 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
-    #[cfg(not(feature = "debug-runtime"))]
-    let _ = (kind, trace);
     with_control_mut(arena, |control| {
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
         control.drops.push(DropEntry {
             value,
             drop_fn,
-            #[cfg(feature = "debug-runtime")]
             kind,
-            #[cfg(feature = "debug-runtime")]
             trace,
         });
     });

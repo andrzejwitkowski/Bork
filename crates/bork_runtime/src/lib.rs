@@ -2,6 +2,8 @@
 
 mod arena;
 mod refs;
+#[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // the release consumer is the collector (M6b)
+mod trace;
 mod text;
 #[cfg(all(test, feature = "debug-runtime"))]
 mod te_tests;
