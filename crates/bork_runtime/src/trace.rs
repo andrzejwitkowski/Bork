@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 
 use crate::arena::{DropEntry, GlueKind};
-use crate::refs::{bork_trace_ref, BufHeader};
+use crate::refs::{counted_edge, BufHeader, RefHandle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lease {
@@ -18,40 +18,48 @@ pub(crate) enum Lease {
     Root { target: usize },
 }
 
-/// Calls `f` once per counted lease of `entry`. `scratch` is the sink for trace glue; callers reuse it across
+/// Calls `f` once per counted lease of `entry`. Plain slots and buffers are visited in place, with no intermediate
+/// copy; only generated `Enum` trace glue writes into `scratch` (its ABI is a `Vec` sink), which callers reuse across
 /// entries so enumeration allocates nothing per entry.
 ///
 /// # Safety
 /// `entry.value` is the registered, initialized value of an entry of `entry.kind`.
 pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize, usize)>, f: &mut dyn FnMut(Lease)) {
-    scratch.clear();
-    let sink = std::ptr::from_mut(scratch).cast::<c_void>();
+    let mut slot = |slot: *const RefHandle| {
+        // SAFETY: every visited slot is an initialized (possibly `None`) handle.
+        if let Some((slot, target)) = unsafe { counted_edge(slot) } {
+            f(Lease::Handle { slot, target });
+        }
+    };
     // SAFETY: Guaranteed by the caller.
     unsafe {
         match entry.kind {
             GlueKind::StrongRoot => f(Lease::Root { target: entry.value.addr() }),
-            GlueKind::RefSlot => bork_trace_ref(sink, entry.value.cast()),
+            GlueKind::RefSlot => slot(entry.value.cast()),
             GlueKind::BufRefs => {
                 let header = &*entry.value.cast::<BufHeader>();
                 for index in 0..header.cap {
-                    bork_trace_ref(sink, header.ptr.add(index));
+                    slot(header.ptr.add(index));
                 }
             }
-            GlueKind::Enum => (entry.trace.expect("Enum entry has trace glue"))(entry.value, sink),
+            GlueKind::Enum => {
+                scratch.clear();
+                (entry.trace.expect("Enum entry has trace glue"))(entry.value, std::ptr::from_mut(scratch).cast::<c_void>());
+                for &(slot, target) in scratch.iter() {
+                    f(Lease::Handle { slot, target });
+                }
+            }
             // `VecRefs`/`Closure` are reserved and never registered (see `GlueKind`).
             GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => {}
         }
-    }
-    for &(slot, target) in scratch.iter() {
-        f(Lease::Handle { slot, target });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refs::RefHandle;
     use crate::arena::RefKind;
+    use crate::refs::bork_trace_ref;
 
     unsafe extern "C" fn noop(_: *mut c_void) {}
 
@@ -136,5 +144,98 @@ mod tests {
             }
         }
         println!("registration: {:?} for 2M entries", start.elapsed());
+    }
+
+    #[test]
+    fn a_large_buffer_is_enumerated_in_place_and_scratch_is_reused() {
+        let slots: Vec<RefHandle> = (0..1 << 20).map(|i| handle(if i % 2 == 0 { RefKind::Strong } else { RefKind::Weak }, 0x10)).collect();
+        let mut header = crate::refs::BufHeader { ptr: slots.as_ptr().cast_mut(), cap: slots.len() };
+        let (mut count, mut scratch) = (0usize, Vec::new());
+        // SAFETY: the header describes the live `slots` vector.
+        unsafe { for_each_lease(&entry(GlueKind::BufRefs, std::ptr::from_mut(&mut header).cast()), &mut scratch, &mut |_| count += 1) };
+        assert_eq!(count, 1 << 19);
+        assert_eq!(scratch.capacity(), 0, "a buffer must not be copied through the scratch sink");
+
+        // The same scratch serves consecutive Enum entries; each sees only its own leases.
+        let (a, b) = (EnumObject::new(1, 0x31, 0x32), EnumObject::new(2, 0x33, 0x34));
+        let first = leases_with(&entry_with_trace(&a), &mut scratch);
+        let second = leases_with(&entry_with_trace(&b), &mut scratch);
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 2);
+        assert!(scratch.capacity() > 0);
+    }
+
+    fn leases_with(entry: &DropEntry, scratch: &mut Vec<(usize, usize)>) -> Vec<Lease> {
+        let mut out = Vec::new();
+        // SAFETY: the tests build entries over live values.
+        unsafe { for_each_lease(entry, scratch, &mut |l| out.push(l)) };
+        out
+    }
+
+    /// An enum object: tag 0 holds nothing live, 1 holds `a`, 2 holds `a` and `b`. Inactive slots are filled on purpose.
+    #[repr(C)]
+    struct EnumObject {
+        tag: u32,
+        a: RefHandle,
+        b: RefHandle,
+    }
+
+    impl EnumObject {
+        fn new(tag: u32, a: usize, b: usize) -> Self {
+            Self { tag, a: handle(RefKind::Strong, a), b: handle(RefKind::Back, b) }
+        }
+    }
+
+    unsafe extern "C" fn trace_enum(object: *mut c_void, sink: *mut c_void) {
+        let o = object.cast::<EnumObject>();
+        // SAFETY: the registry passes the registered object and a `Vec` sink.
+        unsafe {
+            if (*o).tag >= 1 {
+                bork_trace_ref(sink, &raw const (*o).a);
+            }
+            if (*o).tag == 2 {
+                bork_trace_ref(sink, &raw const (*o).b);
+            }
+        }
+    }
+
+    fn entry_with_trace(o: &EnumObject) -> DropEntry {
+        DropEntry { value: std::ptr::from_ref(o).cast_mut().cast(), drop_fn: noop, kind: GlueKind::Enum, trace: Some(trace_enum) }
+    }
+
+    /// Production path (no `debug-runtime` needed): Enum objects registered through `bork_arena_register_glue` and read
+    /// back from the real drop registry. A registration that loses the trace pointer fails here, not in the collector.
+    #[test]
+    fn enums_registered_through_the_abi_are_enumerated_from_the_real_registry() {
+        use crate::arena::{bork_arena_alloc, bork_arena_create_dynamic, bork_arena_register_glue, registered_leases, registered_trace_fns};
+        std::thread::spawn(|| {
+            // SAFETY: a fresh dynamic arena owns the objects; trace glue only reads them.
+            unsafe {
+                let arena = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+                let mut objects = Vec::new();
+                for tag in [0, 1, 2] {
+                    let o = bork_arena_alloc(arena, std::mem::size_of::<EnumObject>(), 8).cast::<EnumObject>();
+                    o.write(EnumObject::new(tag, 0x100, 0x100));
+                    bork_arena_register_glue(arena, o.cast(), GlueKind::Enum as u32, Some(noop), Some(trace_enum));
+                    objects.push(o);
+                }
+                let (o1, o2) = (objects[1], objects[2]);
+                // Tag 0 (inactive variant) contributes nothing; the others contribute their live slots, in registration order.
+                assert_eq!(
+                    registered_leases(arena),
+                    vec![
+                        Lease::Handle { slot: (&raw const (*o1).a).addr(), target: 0x100 },
+                        Lease::Handle { slot: (&raw const (*o2).a).addr(), target: 0x100 },
+                        Lease::Handle { slot: (&raw const (*o2).b).addr(), target: 0x100 },
+                    ],
+                    "three counted edges to one target stay three"
+                );
+                let fns = registered_trace_fns(arena);
+                assert_eq!(fns.len(), 3);
+                assert!(fns.iter().all(|f| f.map(|f| f as *const () as usize) == Some(trace_enum as *const () as usize)), "registration must keep the trace pointer");
+            }
+        })
+        .join()
+        .unwrap();
     }
 }

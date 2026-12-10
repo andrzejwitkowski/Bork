@@ -554,17 +554,27 @@ pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
     }
 }
 
-/// `trace` of a handle slot: a counted (`Strong`/`Back`) handle is one `(slot, target)`; `Weak`, `Arena`, `Borrow` and
-/// `None` are not counted leases. Read-only.
+/// The one classification rule for counted leases: a `Strong`/`Back` handle is `(slot, target)`; `Weak`, `Arena`, `Borrow`
+/// and `None` are not counted. Shared by `bork_trace_ref` (enum trace glue) and `trace::for_each_lease`.
+///
+/// # Safety
+/// `slot` is an initialized handle slot.
+pub(crate) unsafe fn counted_edge(slot: *const RefHandle) -> Option<(usize, usize)> {
+    // SAFETY: Guaranteed by the caller.
+    let handle = unsafe { *slot };
+    matches!(handle.kind, RefKind::Strong | RefKind::Back).then(|| (slot.addr(), handle.control.addr()))
+}
+
+/// `trace` of a handle slot (ABI for generated enum trace glue). Read-only.
 ///
 /// # Safety
 /// `sink` is a `Vec<(usize, usize)>`, `slot` an initialized handle slot.
 #[no_mangle]
 pub unsafe extern "C" fn bork_trace_ref(sink: *mut c_void, slot: *const RefHandle) {
     // SAFETY: Guaranteed by the caller.
-    let (sink, handle) = unsafe { (&mut *sink.cast::<Vec<(usize, usize)>>(), *slot) };
-    if matches!(handle.kind, RefKind::Strong | RefKind::Back) {
-        sink.push((slot.addr(), handle.control.addr()));
+    let sink = unsafe { &mut *sink.cast::<Vec<(usize, usize)>>() };
+    if let Some(edge) = unsafe { counted_edge(slot) } {
+        sink.push(edge);
     }
 }
 

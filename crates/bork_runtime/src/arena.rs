@@ -871,6 +871,25 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
     debug::ledger::check_handles(owner, handles, fatal);
 }
 
+/// The leases of every entry in `arena`'s real drop registry, in registration order (tests).
+#[cfg(test)]
+pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> {
+    with_control_mut(arena, |c| {
+        let (mut out, mut scratch) = (Vec::new(), Vec::new());
+        for e in &c.drops {
+            // SAFETY: registered values are initialized and live while the entry exists.
+            unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| out.push(l)) };
+        }
+        out
+    })
+}
+
+/// The trace function stored in each registry entry of `arena` (tests).
+#[cfg(test)]
+pub(crate) fn registered_trace_fns(arena: *mut c_void) -> Vec<Option<TraceFn>> {
+    with_control_mut(arena, |c| c.drops.iter().map(|e| e.trace).collect())
+}
+
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
 /// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390); collection itself is M6.
 #[cfg(feature = "debug-runtime")]
