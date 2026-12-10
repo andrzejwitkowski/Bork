@@ -1125,6 +1125,38 @@ impl Ctx<'_> {
         }
     }
 
+    /// The one initialisation of a new storage instance, for every path that allocates (an allocating intrinsic and an owned
+    /// call result): every other name of an earlier storage under the same key (a copy that survived the previous execution of
+    /// the site, whether `buf_id` or `may_buf` records it) is retired as relocated and loses the key; the new storage is live,
+    /// unpublished and recorded as a real allocation.
+    fn new_storage(st: &mut S, local: Local, key: BufKey) {
+        let stale: Vec<Local> = st
+            .buf_id
+            .iter()
+            .filter(|(l, k)| **k == key && **l != local)
+            .map(|(l, _)| *l)
+            .chain(st.may_buf.iter().filter(|(l, k)| *k == key && *l != local).map(|(l, _)| *l))
+            .collect();
+        for l in stale {
+            st.buf_id.remove(&l);
+            st.deadl.insert(l);
+        }
+        st.may_buf.retain(|(l, k)| *k != key || *l == local);
+        st.buf_id.insert(local, key);
+        st.born.insert(key);
+        st.dead.remove(&key);
+        st.published.remove(&key);
+    }
+
+    /// Every storage the buffer a place names may be: the one identity, the alternatives a join kept, or a field's key.
+    fn storages_of(&self, st: &S, p: &Place) -> BTreeSet<BufKey> {
+        if p.is_bare() {
+            st.buf_id.get(&p.local).copied().into_iter().chain(st.may_buf.iter().filter(|(l, _)| *l == p.local).map(|(_, k)| *k)).collect()
+        } else {
+            Self::field_key(p).into_iter().collect()
+        }
+    }
+
     fn pv_consistent(st: &S, l: Local, o: Own) -> bool {
         st.pv.get(&l).is_none_or(|alts| {
             alts.iter().all(|a| match (&a.pairs, o) {
@@ -1363,10 +1395,7 @@ impl Ctx<'_> {
                 // A new allocation of this call: its storage is live and unpublished, in the arena of the argument.
                 let key = BufKey::Site(TERM_SITE + bi as u32);
                 st.f.insert(*d, o);
-                st.buf_id.insert(*d, key);
-                st.born.insert(key);
-                st.dead.remove(&key);
-                st.published.remove(&key);
+                Self::new_storage(st, *d, key);
             }
             // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
             // was given, so it carries the kind of one of those.
@@ -2298,6 +2327,9 @@ impl Ctx<'_> {
             }
         }
         let prev = Self::snap(st, &defs);
+        // #434: the storages each relocated buffer may name, read from the state *before* the statement (the result may
+        // overwrite its own source, and `kill` and the new allocation's key would then hide the identity being consumed).
+        let consumed: Vec<(Place, BTreeSet<BufKey>)> = dead.iter().map(|p| (p.clone(), self.storages_of(st, p))).collect();
         for d in &defs {
             self.kill(st, *d);
         }
@@ -2342,7 +2374,9 @@ impl Ctx<'_> {
             st.fv.retain(|_, o| *o != Own::Dyn(*dst));
             // A buffer's owner names the arena *instance* it was allocated in, and `Own::Dyn(n)` would now read as the new
             // one: the owner of every buffer local in the earlier instance is dropped (an owner is only ever proof).
-            let stale: Vec<Local> = st.f.iter().filter(|(l, o)| **o == Own::Dyn(*dst) && self.body.local(**l).is_some_and(|d| self.is_buf(d.ty))).map(|(l, _)| *l).collect();
+            // The same holds for an `arenaOf` value cached as `f`, and for any local whose owner no pointer fact versions (`pv`):
+            // only objects carry the instance in `pv` (`ident`), so everything else loses its owner here.
+            let stale: Vec<Local> = st.f.iter().filter(|(l, o)| **o == Own::Dyn(*dst) && (self.body.local(**l).is_some_and(|d| self.is_buf(d.ty)) || !st.pv.contains_key(*l))).map(|(l, _)| *l).collect();
             for l in stale {
                 st.f.remove(&l);
             }
@@ -2374,6 +2408,30 @@ impl Ctx<'_> {
                     .collect();
             }
         }
+        // A relocation consumes every storage its source may name and every local that may name any of them, whichever of
+        // `buf_id` and `may_buf` records it. It runs before the definitions of the statement are applied: the result of
+        // `b = bufGrow(&b, ..)` is a new storage, never the one consumed, and a key the same site allocates again is
+        // revived by that allocation (`g.fresh`) and not by anything here.
+        for (p, keys) in &consumed {
+            st.dead.extend(keys.iter().copied());
+            let same = |x: &BufKey| keys.iter().any(|k| match (x, k) {
+                (BufKey::Field(_, i), BufKey::Field(_, j)) => i == j,
+                _ => x == k,
+            });
+            let mut aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a).collect();
+            aliases.extend(st.may_buf.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a));
+            st.deadl.extend(aliases);
+            // A source that names no recorded storage: its aliases cannot be told apart, so every other buffer local without a
+            // recorded storage is treated as possibly sharing it.
+            if keys.is_empty() {
+                let anon: Vec<Local> = self.body.locals.iter().enumerate().filter(|(_, l)| self.is_buf(l.ty)).map(|(i, _)| Local(i as u32)).filter(|l| !st.buf_id.contains_key(l) && !st.may_buf.iter().any(|(m, _)| m == l)).collect();
+                st.deadl.extend(anon);
+            }
+            // The source's own name is consumed, unless this statement gives it a new buffer.
+            if p.is_bare() && !defs.contains(&p.local) {
+                st.deadl.insert(p.local);
+            }
+        }
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
@@ -2401,20 +2459,13 @@ impl Ctx<'_> {
                 // earlier storage is a stale alias. It is marked relocated, so any later use is rejected, and it keeps neither
                 // the key nor the evidence of the new storage (the next instance never revives or transfers theirs).
                 if g.born && g.fresh {
-                    let stale: Vec<Local> = st.buf_id.iter().filter(|(l, k)| **k == b && **l != g.local).map(|(l, _)| *l).chain(st.may_buf.iter().filter(|(l, k)| *k == b && *l != g.local).map(|(l, _)| *l)).collect();
-                    for l in stale {
-                        st.buf_id.remove(&l);
-                        st.deadl.insert(l);
+                    Self::new_storage(st, g.local, b);
+                } else {
+                    st.buf_id.insert(g.local, b);
+                    if g.fresh {
+                        st.dead.remove(&b);
+                        st.published.remove(&b);
                     }
-                    st.may_buf.retain(|(l, k)| *k != b || *l == g.local);
-                }
-                st.buf_id.insert(g.local, b);
-                if g.born {
-                    st.born.insert(b);
-                }
-                if g.fresh {
-                    st.dead.remove(&b);
-                    st.published.remove(&b);
                 }
             }
             if g.dead {
@@ -2506,24 +2557,6 @@ impl Ctx<'_> {
                 _ => None,
             };
             st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
-        }
-        // A relocation consumes the storage and every local that names it; a store into a field then revives that field.
-        // Locals marked here stay marked: reviving the field does not make an older name for the old storage live.
-        for p in dead {
-            let key = if p.is_bare() { st.buf_id.get(&p.local).copied() } else { Self::field_key(&p) };
-            if let Some(k) = key {
-                st.dead.insert(k);
-                let same = |x: &BufKey| match (x, &k) {
-                    (BufKey::Field(_, i), BufKey::Field(_, j)) => i == j,
-                    _ => *x == k,
-                };
-                let mut aliases: Vec<Local> = st.buf_id.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a).collect();
-                aliases.extend(st.may_buf.iter().filter(|(_, x)| same(x)).map(|(a, _)| *a));
-                st.deadl.extend(aliases);
-            }
-            if p.is_bare() {
-                st.deadl.insert(p.local);
-            }
         }
         for k in revive {
             st.dead.remove(&k);
@@ -3274,5 +3307,156 @@ fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(h.fresh
         };
         assert!(!findings(Root::By(BTreeSet::new())).iter().any(|m| m.contains("not proven to be owned by the destination arena")));
         assert!(findings(Root::Old(None)).iter().any(|m| m.contains("not proven to be owned by the destination arena")), "{:?}", findings(Root::Old(None)));
+    }
+
+    fn grow(dst: Local, src: Local) -> Statement {
+        stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(dst)), op: IntrinsicOp::BufGrow, args: vec![Operand::Copy(Place::local(src)), Operand::Const(Const::Int(4))], arena: Some(ArenaTarget::ObjectArena(Local(1))) })
+    }
+
+    /// A state in which `Local(1)` is an object of the current instance of arena `Dyn(9)` that owns every buffer.
+    fn grow_state(bufs: &[Local]) -> S {
+        let mut st = s();
+        st.f.insert(Local(1), Own::Dyn(Local(9)));
+        st.pv.insert(Local(1), alt(Root::By(BTreeSet::new())));
+        for b in bufs {
+            st.f.insert(*b, Own::Dyn(Local(9)));
+        }
+        st
+    }
+
+    #[test]
+    fn a_relocation_consumes_every_storage_the_source_may_name_and_every_alias_of_them() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let extra: Vec<Local> = (0..3).map(|i| Local(body.locals.len() as u32 + i)).collect();
+        let bufs = buf_locals(body, &tcx);
+        let (src, dst) = (bufs[0], bufs[0]);
+        let _ = dst;
+        let (ka, kb) = (BufKey::Site(1), BufKey::Site(2));
+        // `src` lost its identity at a join and may name `ka` or `kb`; one alias names each, one only through its own `may_buf`.
+        let (alias_a, alias_b, alias_m) = (extra[0], extra[1], extra[2]);
+        let mut st = grow_state(&[src]);
+        st.may_buf.extend([(src, ka), (src, kb), (alias_m, ka)]);
+        st.buf_id.extend([(alias_a, ka), (alias_b, kb)]);
+        cx.stmt(&mut st, &grow(Local(0), src), 3, 0, &mut |_, _| {});
+        for l in [src, alias_a, alias_b, alias_m] {
+            assert!(st.deadl.contains(&l), "{l:?} may name consumed storage: {:?}", st.deadl);
+        }
+        assert!(st.dead.contains(&ka) && st.dead.contains(&kb));
+    }
+
+    #[test]
+    fn a_relocation_that_overwrites_its_source_consumes_the_old_storage_and_not_the_new_result() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let src = buf_locals(body, &tcx)[0];
+        let alias = Local(body.locals.len() as u32);
+        // The same site (the grow itself) allocated the storage `src` names: the new result gets that very key again.
+        let key = BufKey::Site(3);
+        let mut st = grow_state(&[src]);
+        st.buf_id.extend([(src, key), (alias, key)]);
+        st.born.insert(key);
+        cx.stmt(&mut st, &grow(src, src), 3, 0, &mut |_, _| {});
+        assert_eq!(st.buf_id.get(&src), Some(&key), "the result names the new storage");
+        assert!(!st.deadl.contains(&src), "the new result is live: {:?}", st.deadl);
+        assert!(!st.dead.contains(&key), "the new storage starts live");
+        assert!(st.deadl.contains(&alias) && !st.buf_id.contains_key(&alias), "the alias of the old storage is retired");
+    }
+
+    #[test]
+    fn a_relocation_of_a_buffer_with_no_recorded_storage_consumes_the_other_unrecorded_buffers() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let src = buf_locals(body, &tcx)[0];
+        let other = Local(body.locals.len() as u32);
+        let mut st = grow_state(&[src]);
+        let mut with_alias = body.clone();
+        with_alias.locals.push(LocalDecl { ty: body.locals[src.0 as usize].ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let cx2 = make_ctx(&with_alias, &tcx, None, &sums);
+        let _ = cx;
+        cx2.stmt(&mut st, &grow(Local(0), src), 3, 0, &mut |_, _| {});
+        assert!(st.deadl.contains(&other), "an anonymous buffer may share the storage: {:?}", st.deadl);
+    }
+
+    #[test]
+    fn a_projected_source_is_tracked_by_its_field_key() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let (alias, field) = (buf_locals(body, &tcx)[0], Place { local: Local(1), proj: vec![Proj::Field(0)] });
+        let key = BufKey::Field(Local(1), 0);
+        let mut st = grow_state(&[alias]);
+        st.f.insert(Local(1), Own::Dyn(Local(9)));
+        st.buf_id.insert(alias, key);
+        let g = stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufGrow, args: vec![Operand::Copy(field), Operand::Const(Const::Int(4))], arena: Some(ArenaTarget::ObjectArena(Local(1))) });
+        cx.stmt(&mut st, &g, 3, 0, &mut |_, _| {});
+        assert!(st.dead.contains(&key) && st.deadl.contains(&alias), "{:?} {:?}", st.dead, st.deadl);
+    }
+
+    #[test]
+    fn an_owned_call_result_retires_the_alias_that_survived_the_previous_execution_of_the_call_site() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let (dest, arg) = (buf_locals(body, &tcx)[0], Local(1));
+        let keep = Local(body.locals.len() as u32);
+        let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]) };
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let bi = body.blocks.iter().position(|b| matches!(&b.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { callee, .. }) if callee == "H.fresh")).unwrap();
+        let key = BufKey::Site(TERM_SITE + bi as u32);
+        // A copy of the previous result is still named, through `buf_id` and through `may_buf`.
+        let mut st = grow_state(&[]);
+        st.f.insert(arg, Own::Dyn(Local(9)));
+        st.buf_id.insert(keep, key);
+        st.born.insert(key);
+        st.published.insert(key);
+        st.dead.insert(key);
+        let kept_m = Local(keep.0 + 1);
+        st.may_buf.insert((kept_m, key));
+        cx.block(bi, &mut st, &mut |_, _| {});
+        assert_eq!(st.buf_id.get(&dest), Some(&key));
+        assert!(!st.buf_id.contains_key(&keep) && st.deadl.contains(&keep), "{:?}", st.buf_id);
+        assert!(st.deadl.contains(&kept_m) && !st.may_buf.iter().any(|(l, k)| *l == kept_m && *k == key));
+        assert!(!st.dead.contains(&key) && !st.published.contains(&key), "the new result starts live and unpublished");
+    }
+
+    #[test]
+    fn a_cached_arena_of_value_does_not_survive_the_re_creation_of_its_arena() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let (handle, object, arena) = (Local(2), Local(3), Local(9));
+        let mut st = s();
+        // `handle` is an `arenaOf` value (no pointer facts), `object` a handle whose instance `pv` tracks.
+        st.f.insert(handle, Own::Dyn(arena));
+        st.f.insert(object, Own::Dyn(arena));
+        st.pv.insert(object, alt(Root::By(BTreeSet::new())));
+        cx.stmt(&mut st, &stmt_of(StmtKind::ArenaCreateDynamic { dst: arena, parent: ArenaTarget::Current, scoped: false }), 0, 0, &mut |_, _| {});
+        assert!(!st.f.contains_key(&handle), "a cached arenaOf value names the earlier instance");
+        assert_eq!(st.f.get(&object), Some(&Own::Dyn(arena)), "an object keeps it: `ident` reads the instance from `pv`");
+    }
+
+    #[test]
+    fn a_relocation_leaves_the_buffers_with_another_recorded_storage_alive() {
+        let (tcx, bodies) = program_bodies(HOLDER);
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let sums = Summaries::default();
+        let cx = make_ctx(body, &tcx, None, &sums);
+        let src = buf_locals(body, &tcx)[0];
+        let (other, joined) = (Local(body.locals.len() as u32), Local(body.locals.len() as u32 + 1));
+        let mut st = grow_state(&[src]);
+        st.buf_id.extend([(src, BufKey::Site(1)), (other, BufKey::Site(2))]);
+        st.may_buf.insert((joined, BufKey::Site(2)));
+        cx.stmt(&mut st, &grow(Local(0), src), 3, 0, &mut |_, _| {});
+        assert!(st.dead.contains(&BufKey::Site(1)) && !st.dead.contains(&BufKey::Site(2)));
+        assert!(st.deadl.contains(&src));
+        assert!(!st.deadl.contains(&other) && !st.deadl.contains(&joined), "unrelated storage stays live: {:?}", st.deadl);
     }
 }
