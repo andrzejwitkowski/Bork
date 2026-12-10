@@ -1,0 +1,410 @@
+//! Buffer-storage facts of the lease pass (#434, RFC 0008 A5): one canonical representation of what storage each buffer
+//! local may name, and every transition on it. Replaces four parallel maps (`buf_id`, `may_buf`, `unk`, `deadl`), whose
+//! combination kept producing the same defect: a recorded key standing for only some of a local's possible storages.
+//!
+//! # Domain
+//!
+//! A buffer local names a **set of possible storages** (`Fact::alts`, never empty) and may be **possibly consumed**
+//! (`Fact::consumed`). A storage alternative is one of:
+//!
+//! - `Known(k)`: the storage of the *newest* instance of the allocation `k` (a `BufAlloc`/`BufGrow`/`SegGrow`/owned call
+//!   site), or the storage of the field `k = Field(x, i)` once it was published into it.
+//! - `Earlier(s)`: a storage of an *older* instance of the site `s`, whose key a newer allocation took (a loop re-executes
+//!   the site while a name still holds the previous iteration's buffer).
+//! - `Empty(s)`: the empty buffer made at the site `s` (`bufEmpty`): no storage at all.
+//! - `Unrecorded`: a storage with no recorded identity. **Never evidence of anything**: it is not an allocation, it is not
+//!   fresh, it is not unpublished.
+//!
+//! A local with no entry is `{Unrecorded}`, not consumed. That is the default of the lattice, so a path on which a local was
+//! never assigned contributes `Unrecorded` at a join and "missing" can never become "known".
+//!
+//! # Order and join
+//!
+//! `Fact` is ordered by `alts` inclusion and `consumed` implication; the join is the union of alternatives and the `or` of
+//! `consumed`. The state is the pointwise join over locals (an absent local read as the default), plus three per-storage
+//! sets joined by union: `dead` (storage consumed), `published` (storage written into a field) and `born` (a key some
+//! allocation really made). The lattice is finite (keys come from statements of the body), so no widening is needed: every
+//! transfer below only ever *adds* alternatives or *replaces* a local's whole fact by one derived from the facts it reads.
+//!
+//! # May-alias
+//!
+//! Two alternatives *may name the same storage* unless one of these proves otherwise:
+//!
+//! - an `Empty` has no storage: it aliases only the same `Empty(s)` (a copy);
+//! - `Known(Site)` and `Earlier(Site)` are made by distinct allocations whenever they differ, and the newest instance is
+//!   never an older one: `Known(Site(a))` vs `Known(Site(b))`, `Earlier(a)` vs `Earlier(b)` alias only for `a == b` (two
+//!   older instances of one site may be one), `Known(Site)` vs `Earlier(_)` never alias;
+//! - `Known(Field(_, i))` aliases `Known(Field(_, j))` exactly for `i == j` (no alias analysis between fields), and never a
+//!   `Known(Site)` or `Earlier` storage: publication renames every name of a site's storage to the field's key, and an older
+//!   instance is never published (publication needs every alternative to be `Known(Site)`);
+//! - `Unrecorded` may alias every alternative that has storage, and another `Unrecorded`. It is excluded only when the owners
+//!   of the two *names* are `provably_disjoint` (different concrete arenas): different abstract owners prove nothing
+//!   (`Own::Param(a)` and `Own::Param(b)` may be one arena).
+//!
+//! # Transitions
+//!
+//! - **allocate** (`BufAlloc`, `BufGrow`, `SegGrow`, owned call result): every other name holding `Known(k)` takes `Earlier(k)`
+//!   instead (it keeps its own, still valid storage) and the new storage is `{Known(k)}`, live, unpublished, born.
+//! - **empty**: `{Empty(s)}`; never `born`.
+//! - **copy / move / borrow** of a name (`copied`): the fact is copied, with `consumed` or-ed with the source's deadness. A copy of a
+//!   field is `{Known(Field)}`; of any other projection `{Unrecorded}`. No key is ever invented.
+//! - **publish** (store into a field `f`): allowed only when every alternative is `Known(Site(k))` with `k` born, unpublished
+//!   and live, and the name is not consumed. Every name holding `Known(k)` takes `Known(f)` and `k` becomes published.
+//! - **relocate** (`BufGrow`/`SegGrow` source): the alternatives of the source are read *before* the statement. Every
+//!   `Known`/`Empty` storage among them becomes dead; every other local that may alias any of them becomes consumed; the
+//!   source's own name becomes consumed unless the statement redefines it. A result is a new allocation and is never one of
+//!   the consumed names.
+//! - **redefine** a local: its fact is dropped (back to the default), and dead marks on fields of the old object are moved to
+//!   a base no local can name.
+//! - **returned summary**: a returned buffer is owned only when its fact is exactly one `Known(Site)` that is born,
+//!   unpublished and live.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{BufKey, Local, Own};
+
+/// One possible storage of a buffer (see the module docs).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum Store {
+    Known(BufKey),
+    Earlier(u32),
+    Empty(u32),
+    Unrecorded,
+}
+
+/// What a buffer local may name: a non-empty set of storages and whether one of them may have been consumed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Fact {
+    pub(super) alts: BTreeSet<Store>,
+    pub(super) consumed: bool,
+}
+
+impl Fact {
+    pub(super) fn unrecorded() -> Fact {
+        Fact { alts: BTreeSet::from([Store::Unrecorded]), consumed: false }
+    }
+
+    pub(super) fn of(s: Store) -> Fact {
+        Fact { alts: BTreeSet::from([s]), consumed: false }
+    }
+
+    fn is_default(&self) -> bool {
+        !self.consumed && self.alts.len() == 1 && self.alts.contains(&Store::Unrecorded)
+    }
+
+    pub(super) fn join(&self, other: &Fact) -> Fact {
+        Fact { alts: self.alts.union(&other.alts).copied().collect(), consumed: self.consumed || other.consumed }
+    }
+}
+
+/// The storage facts of a state. An absent local is `Fact::unrecorded()`.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(super) struct Bufs {
+    names: BTreeMap<Local, Fact>,
+    /// Storage consumed by a relocation (field keys by field index, see `key_dead`).
+    dead: BTreeSet<BufKey>,
+    /// Storage already written into a field.
+    published: BTreeSet<BufKey>,
+    /// Keys some allocation really made: the only evidence of a new allocation.
+    born: BTreeSet<BufKey>,
+}
+
+/// What a relocation consumes, read from the state before the statement.
+#[derive(Clone, Debug)]
+pub(super) struct Source {
+    /// The bare local the statement reads, if the source is one.
+    pub(super) name: Option<Local>,
+    pub(super) alts: BTreeSet<Store>,
+    pub(super) owner: Option<Own>,
+}
+
+/// Whether two abstract owners are provably two different concrete arenas. Different values prove nothing in general:
+/// `Param(a)` and `Param(b)` are the arenas two arguments live in and may be one.
+///
+/// The cases that are proven, each because one side is created by this body (after every pre-existing arena was made) or is
+/// a kind the other can never be:
+/// - `Empty` has no storage.
+/// - `Dyn(n)` is the current instance of the arena `n` created here: distinct from every other `Dyn`, every pushed `Lex`, and
+///   every arena that existed at entry (`Root`, `Sink`, `CallerParent`, `Param`, `Foreign`).
+/// - `Lex(r)` is the arena of a region pushed here: distinct from every other pushed region and every arena that existed at
+///   entry.
+/// Everything else (two `Param`, `Param` vs `Sink`/`CallerParent`/`Root`, `AnyScoped`, equal owners) may be one arena.
+pub(super) fn provably_disjoint(a: Own, b: Own) -> bool {
+    use Own::*;
+    let created_here = |o: Own| matches!(o, Dyn(_) | Lex(_));
+    let existed_at_entry = |o: Own| matches!(o, Root | Sink | CallerParent | Param(_) | Foreign);
+    match (a, b) {
+        (Empty, _) | (_, Empty) => true,
+        (Dyn(x), Dyn(y)) => x != y,
+        (Lex(x), Lex(y)) => x != y,
+        (Dyn(_), Lex(_)) | (Lex(_), Dyn(_)) => true,
+        (x, y) if created_here(x) && existed_at_entry(y) => true,
+        (x, y) if created_here(y) && existed_at_entry(x) => true,
+        _ => false,
+    }
+}
+
+/// Whether two alternatives may name the same storage, ignoring arenas (see the module docs).
+pub(super) fn may_alias(x: Store, y: Store) -> bool {
+    use Store::*;
+    match (x, y) {
+        (Empty(a), Empty(b)) => a == b,
+        (Empty(_), _) | (_, Empty(_)) => false,
+        (Unrecorded, _) | (_, Unrecorded) => true,
+        (Known(BufKey::Site(a)), Known(BufKey::Site(b))) => a == b,
+        (Known(BufKey::Field(_, i)), Known(BufKey::Field(_, j))) => i == j,
+        (Known(_), Known(_)) => false,
+        (Earlier(a), Earlier(b)) => a == b,
+        (Known(_), Earlier(_)) | (Earlier(_), Known(_)) => false,
+    }
+}
+
+impl Bufs {
+    pub(super) fn fact(&self, l: Local) -> Fact {
+        self.names.get(&l).cloned().unwrap_or_else(Fact::unrecorded)
+    }
+
+    pub(super) fn set(&mut self, l: Local, f: Fact) {
+        if f.is_default() {
+            self.names.remove(&l);
+        } else {
+            self.names.insert(l, f);
+        }
+    }
+
+    fn mark_consumed(&mut self, l: Local) {
+        let mut f = self.fact(l);
+        f.consumed = true;
+        self.set(l, f);
+    }
+
+    /// A local is redefined: its fact is dropped.
+    pub(super) fn forget(&mut self, l: Local) {
+        self.names.remove(&l);
+        // A consumed `l.f` may still be reachable through another name of the object, and `l` is about to name another
+        // object, so a later store through `l` must not revive it: the mark moves to a base no local can ever be.
+        let moved: Vec<BufKey> = self.dead.iter().filter(|k| matches!(k, BufKey::Field(b, _) if *b == l)).copied().collect();
+        for k in moved {
+            self.dead.remove(&k);
+            if let BufKey::Field(_, i) = k {
+                self.dead.insert(BufKey::Field(Local(u32::MAX), i));
+            }
+        }
+    }
+
+    // --- queries ---
+
+    pub(super) fn key_dead(&self, k: &BufKey) -> bool {
+        match k {
+            BufKey::Field(_, i) => self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
+            BufKey::Site(_) => self.dead.contains(k),
+        }
+    }
+
+    fn store_dead(&self, s: &Store) -> bool {
+        match s {
+            Store::Known(k) => self.key_dead(k),
+            Store::Empty(site) => self.key_dead(&BufKey::Site(*site)),
+            Store::Earlier(_) | Store::Unrecorded => false,
+        }
+    }
+
+    /// Whether the buffer a local names may have been consumed by a relocation.
+    pub(super) fn name_dead(&self, l: Local) -> bool {
+        let f = self.fact(l);
+        f.consumed || f.alts.iter().any(|s| self.store_dead(s))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_born(&self, k: &BufKey) -> bool {
+        self.born.contains(k)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_published(&self, k: &BufKey) -> bool {
+        self.published.contains(k)
+    }
+
+    /// The single key of a name that is exactly one new, unpublished, live allocation of this body: the only shape a
+    /// summary or a publication accepts. `Unrecorded`, `Earlier`, `Empty` and every extra alternative say no.
+    pub(super) fn single_fresh(&self, l: Local) -> Option<BufKey> {
+        let f = self.fact(l);
+        let mut it = f.alts.iter();
+        let (Some(Store::Known(k @ BufKey::Site(_))), None) = (it.next(), it.next()) else { return None };
+        (self.born.contains(k) && !self.published.contains(k) && !self.name_dead(l)).then_some(*k)
+    }
+
+    /// Whether a name may be written into a field as a new allocation: every alternative is a born, unpublished, live
+    /// `Known(Site)` and the name is not consumed.
+    pub(super) fn publishable(&self, l: Local) -> bool {
+        let f = self.fact(l);
+        !f.alts.is_empty()
+            && !self.name_dead(l)
+            && f.alts.iter().all(|s| matches!(s, Store::Known(k @ BufKey::Site(_)) if self.born.contains(k) && !self.published.contains(k) && !self.key_dead(k)))
+    }
+
+    // --- join ---
+
+    pub(super) fn join(a: &Bufs, b: &Bufs) -> Bufs {
+        let mut names = BTreeMap::new();
+        for l in a.names.keys().chain(b.names.keys()) {
+            let f = a.fact(*l).join(&b.fact(*l));
+            if !f.is_default() {
+                names.insert(*l, f);
+            }
+        }
+        Bufs {
+            names,
+            dead: a.dead.union(&b.dead).copied().collect(),
+            published: a.published.union(&b.published).copied().collect(),
+            born: a.born.union(&b.born).copied().collect(),
+        }
+    }
+
+    // --- transitions ---
+
+    /// A new allocation under `key`: the new storage of `local`. Every other name of an earlier instance keeps its own valid
+    /// storage as `Earlier(key)` (or `Empty`/`Unrecorded` unchanged); none can be published, summarised or revived as the new
+    /// storage.
+    pub(super) fn allocate(&mut self, local: Local, key: BufKey) {
+        let was_dead = self.key_dead(&key);
+        let stale: Vec<Local> = self.names.iter().filter(|(l, f)| **l != local && f.alts.contains(&Store::Known(key))).map(|(l, _)| *l).collect();
+        for l in stale {
+            let mut f = self.fact(l);
+            f.alts.remove(&Store::Known(key));
+            if let BufKey::Site(site) = key {
+                f.alts.insert(Store::Earlier(site));
+            }
+            // The earlier instance's consumption is remembered by the name: the key is about to be revived.
+            f.consumed |= was_dead;
+            self.set(l, f);
+        }
+        self.set(local, Fact::of(Store::Known(key)));
+        self.born.insert(key);
+        self.dead.remove(&key);
+        self.published.remove(&key);
+    }
+
+    /// `bufEmpty` at `site`: no storage. Never evidence of an allocation.
+    pub(super) fn make_empty(&mut self, local: Local, site: u32) {
+        let key = BufKey::Site(site);
+        self.set(local, Fact::of(Store::Empty(site)));
+        self.dead.remove(&key);
+        self.published.remove(&key);
+    }
+
+    /// The fact a copy of the name `src` takes: the same alternatives, consumed when the source may be.
+    pub(super) fn copied(&self, src: Local) -> Fact {
+        let mut f = self.fact(src);
+        f.consumed |= self.name_dead(src);
+        f
+    }
+
+    /// The fact a load from a place takes: a field names its storage by the field's key, any other projection names nothing.
+    pub(super) fn loaded(&self, field: Option<BufKey>) -> Fact {
+        match field {
+            Some(k) => Fact { alts: BTreeSet::from([Store::Known(k)]), consumed: self.key_dead(&k) },
+            None => Fact::unrecorded(),
+        }
+    }
+
+    /// A store into the field `field` of a name for which `publishable` holds: its storage is now the field's.
+    pub(super) fn publish(&mut self, src: Local, field: BufKey) {
+        debug_assert!(self.publishable(src));
+        let keys: Vec<BufKey> = self.fact(src).alts.iter().filter_map(|s| if let Store::Known(k) = s { Some(*k) } else { None }).collect();
+        for l in self.names.keys().copied().collect::<Vec<_>>() {
+            let mut f = self.fact(l);
+            let mut changed = false;
+            for k in &keys {
+                if f.alts.remove(&Store::Known(*k)) {
+                    f.alts.insert(Store::Known(field));
+                    changed = true;
+                }
+            }
+            if changed {
+                self.set(l, f);
+            }
+        }
+        self.published.extend(keys);
+    }
+
+    /// The source of a relocation, read from the current (pre-statement) state.
+    pub(super) fn source_of(&self, name: Option<Local>, field: Option<BufKey>, owner: Option<Own>) -> Source {
+        let alts = match (name, field) {
+            (Some(l), _) => self.fact(l).alts,
+            (None, Some(k)) => BTreeSet::from([Store::Known(k)]),
+            (None, None) => BTreeSet::from([Store::Unrecorded]),
+        };
+        Source { name, alts, owner }
+    }
+
+    /// Consumes `src`: every `Known`/`Empty` storage it may name becomes dead, every candidate that may alias any of its
+    /// alternatives (see `may_alias`, with `provably_disjoint` owners excluding an `Unrecorded` pair) becomes consumed, the
+    /// source's own name included (it must be a candidate). Locals in `skip` are redefined by the statement and are never touched.
+    pub(super) fn relocate(&mut self, src: &Source, candidates: &[(Local, Option<Own>)], skip: &[Local]) {
+        for s in &src.alts {
+            match s {
+                Store::Known(k) => {
+                    self.dead.insert(*k);
+                }
+                Store::Empty(site) => {
+                    self.dead.insert(BufKey::Site(*site));
+                }
+                Store::Earlier(_) | Store::Unrecorded => {}
+            }
+        }
+        for (l, owner) in candidates {
+            if skip.contains(l) {
+                continue;
+            }
+            if self.aliases(*l, *owner, &src.alts, src.owner) {
+                self.mark_consumed(*l);
+            }
+        }
+        // The source's own name is one of the candidates (it names its own storage), so it is consumed above unless the statement
+        // redefines it.
+        debug_assert!(src.name.is_none_or(|n| skip.contains(&n) || candidates.iter().any(|(l, _)| *l == n)), "the source must be a candidate");
+    }
+
+    /// Whether the name `l` may name a storage in `alts` (owners as given).
+    pub(super) fn aliases(&self, l: Local, owner: Option<Own>, alts: &BTreeSet<Store>, alts_owner: Option<Own>) -> bool {
+        let disjoint_owners = matches!((owner, alts_owner), (Some(a), Some(b)) if provably_disjoint(a, b));
+        let f = self.fact(l);
+        f.alts.iter().any(|x| alts.iter().any(|y| may_alias(*x, *y) && !((*x == Store::Unrecorded || *y == Store::Unrecorded) && disjoint_owners)))
+    }
+
+    /// The field-store revival: a store into a field makes its storage live again.
+    pub(super) fn revive(&mut self, k: &BufKey) {
+        self.dead.remove(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_dead(&mut self, k: BufKey) {
+        self.dead.insert(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_published(&mut self, k: BufKey) {
+        self.published.insert(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_born(&mut self, k: BufKey) {
+        self.born.insert(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn unborn(&mut self, k: &BufKey) {
+        self.born.remove(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_dead_key(&self, k: &BufKey) -> bool {
+        self.dead.contains(k)
+    }
+
+    #[cfg(test)]
+    pub(super) fn names(&self) -> Vec<Local> {
+        self.names.keys().copied().collect()
+    }
+}
