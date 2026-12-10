@@ -38,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::storage::{Bufs, Fact};
+use super::storage::{Bufs, Fact, Store};
 use super::{BufKey, Local, Own};
 
 const LOCALS: [Local; 4] = [Local(1), Local(2), Local(3), Local(4)];
@@ -164,6 +164,8 @@ enum Step {
     Copy(Local, Local),
     LoadField(Local, u32, u32),
     LoadOther(Local),
+    /// `d = f(.., s, ..)` for a callee with no summary that returns its argument: an unrecorded name of the argument's storage.
+    CallThrough(Local, Local),
     Publish(Local, u32, u32),
     /// A new allocation stored straight into a field (`this.f = bufAlloc(..)` / `this.f = bufGrow(..)`).
     StoreFresh(u32, u32),
@@ -181,7 +183,8 @@ fn random_step(rng: &mut Rng) -> Step {
         2 => Step::Empty(l, 10 + rng.pick(2) as u32),
         3 | 4 | 5 => Step::Copy(l, m),
         6 | 7 => Step::LoadField(l, rng.pick(2) as u32, base),
-        8 | 9 => Step::LoadOther(l),
+        8 => Step::LoadOther(l),
+        9 => Step::CallThrough(l, m),
         10 => Step::Publish(l, rng.pick(2) as u32, base),
         11 => Step::StoreFresh(rng.pick(2) as u32, base),
         12 | 13 => {
@@ -215,6 +218,9 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             a.make_empty(*l, *site);
         }
         Step::Copy(d, src) => {
+            if a.name_dead(*src) {
+                return false; // the use of a consumed buffer is rejected (`live_buf`)
+            }
             let s_src = c.names[src];
             // `T1` stores a buffer only in the arena that owns it, and a name has one arena: a copy stays inside it.
             if s_src != EMPTY && c.arena(s_src) != Some(arena(d)) {
@@ -239,11 +245,26 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
         Step::LoadOther(d) => {
             // Any storage that is not consumed and lives in the name's arena, or one that existed before the body.
             let here: Vec<u32> = c.arena_of.iter().filter(|(s, ar)| **ar == arena(d) && !c.consumed.contains(s)).map(|(s, _)| *s).collect();
-            let s_new = if !here.is_empty() && c.next % 3 != 0 { here[c.next as usize % here.len()] } else { c.new_storage(arena(d), false) };
+            // An untracked path reaches storages that exist outside the names (pre-existing, or a field's), never a new allocation
+            // that only names hold.
+            let outside: Vec<u32> = here.iter().copied().filter(|s| !c.fresh.contains(s) || c.heap.values().any(|h| h == s)).collect();
+            let s_new = if !outside.is_empty() && c.next % 3 != 0 { outside[c.next as usize % outside.len()] } else { c.new_storage(arena(d), false) };
             let fact = a.loaded(None);
             a.forget(*d);
             a.set(*d, fact);
             c.names.insert(*d, s_new);
+        }
+        Step::CallThrough(d, src) => {
+            if a.name_dead(*src) {
+                return false; // a consumed buffer cannot be handed to a call
+            }
+            let s_src = c.names[src];
+            if s_src != EMPTY && c.arena(s_src) != Some(arena(d)) {
+                return false;
+            }
+            a.forget(*d);
+            a.set(*d, a.loaded(None));
+            c.names.insert(*d, s_src);
         }
         Step::Publish(l, f, base) => {
             if !a.publishable(*l) {
@@ -267,6 +288,9 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             a.revive(&field_key(*f, *base));
         }
         Step::RelocateName { src, result } => {
+            if a.name_dead(*src) {
+                return false; // relocating a consumed buffer is a use of it
+            }
             let s_src = c.names[src];
             if let Some(r) = result {
                 if s_src != EMPTY && c.arena(s_src) != Some(arena(r)) {
@@ -334,11 +358,22 @@ fn check(c: &Conc, a: &Bufs, what: &str) {
     }
 }
 
+/// The abstract state at entry: some names are buffer parameters (`Entry`), the rest are not known at all (`Unrecorded`).
+fn entry_bufs(rng: &mut Rng) -> Bufs {
+    let mut a = Bufs::default();
+    for l in LOCALS {
+        if rng.chance(1, 2) {
+            a.set(l, Fact::of(Store::Entry));
+        }
+    }
+    a
+}
+
 fn trial(seed: u64, steps: usize) {
     let mut rng = Rng(seed);
     let fr = frame(&mut rng);
     let mut c = initial(&mut rng, &fr);
-    let mut a = Bufs::default();
+    let mut a = entry_bufs(&mut rng);
     check(&c, &a, "initial");
     for i in 0..steps {
         let s = random_step(&mut rng);
@@ -366,7 +401,8 @@ fn the_join_of_two_abstract_paths_covers_both_concrete_paths() {
         let fr = frame(&mut rng);
         let start = initial(&mut rng, &fr);
         let (mut ca, mut cb) = (start.clone(), start);
-        let (mut aa, mut ab) = (Bufs::default(), Bufs::default());
+        let start_abs = entry_bufs(&mut rng);
+        let (mut aa, mut ab) = (start_abs.clone(), start_abs);
         for _ in 0..8 {
             for (c, a) in [(&mut ca, &mut aa), (&mut cb, &mut ab)] {
                 let s = random_step(&mut rng);
