@@ -12,6 +12,7 @@
 //! - `Earlier(s)`: a storage of an *older* instance of the site `s`, whose key a newer allocation took (a loop re-executes
 //!   the site while a name still holds the previous iteration's buffer).
 //! - `Empty(s)`: the empty buffer made at the site `s` (`bufEmpty`): no storage at all.
+//! - `Entry`: the storage a buffer parameter named at entry; it predates every allocation of the body.
 //! - `Unrecorded`: a storage with no recorded identity. **Never evidence of anything**: it is not an allocation, it is not
 //!   fresh, it is not unpublished.
 //!
@@ -37,6 +38,8 @@
 //! - `Known(Field(_, i))` aliases `Known(Field(_, j))` exactly for `i == j` (no alias analysis between fields), and never a
 //!   `Known(Site)` or `Earlier` storage: publication renames every name of a site's storage to the field's key, and an older
 //!   instance is never published (publication needs every alternative to be `Known(Site)`);
+//! - `Entry` may alias another `Entry`, an `Unrecorded` or a field's storage, and never a `Known(Site)` or an `Earlier`:
+//!   it existed before the allocation that made those, and the name is never reassigned without a new fact.
 //! - `Unrecorded` may alias every alternative that has storage, and another `Unrecorded`. It is excluded only when the owners
 //!   of the two *names* are `provably_disjoint` (different concrete arenas): different abstract owners prove nothing
 //!   (`Own::Param(a)` and `Own::Param(b)` may be one arena).
@@ -70,6 +73,9 @@ pub(super) enum Store {
     Known(BufKey),
     Earlier(u32),
     Empty(u32),
+    /// The storage a buffer parameter named at entry: it existed before every allocation of the body, so it is never the
+    /// storage of a `Known(Site)` or an `Earlier` instance; it may be a field's storage or another parameter's.
+    Entry,
     Unrecorded,
 }
 
@@ -155,6 +161,10 @@ pub(super) fn may_alias(x: Store, y: Store) -> bool {
     match (x, y) {
         (Empty(a), Empty(b)) => a == b,
         (Empty(_), _) | (_, Empty(_)) => false,
+        // A parameter's storage predates the body: only another parameter, a field or an unrecorded storage may be it.
+        (Entry, Entry) | (Entry, Unrecorded) | (Unrecorded, Entry) => true,
+        (Entry, Known(BufKey::Field(..))) | (Known(BufKey::Field(..)), Entry) => true,
+        (Entry, _) | (_, Entry) => false,
         (Unrecorded, _) | (_, Unrecorded) => true,
         (Known(BufKey::Site(a)), Known(BufKey::Site(b))) => a == b,
         (Known(BufKey::Field(_, i)), Known(BufKey::Field(_, j))) => i == j,
@@ -210,7 +220,7 @@ impl Bufs {
         match s {
             Store::Known(k) => self.key_dead(k),
             Store::Empty(site) => self.key_dead(&BufKey::Site(*site)),
-            Store::Earlier(_) | Store::Unrecorded => false,
+            Store::Earlier(_) | Store::Entry | Store::Unrecorded => false,
         }
     }
 
@@ -359,8 +369,9 @@ impl Bufs {
                 // An older instance is never in a field (publication renames every name of the newest instance, and an older one
                 // is not publishable): its storage is reached only through names, which `aliases` covers.
                 Store::Earlier(_) => {}
-                // An unrecorded storage may be the storage of any field, and a later load names it by the field's key.
-                Store::Unrecorded => self.any_field_dead = true,
+                // An unrecorded storage, or a parameter's, may be the storage of any field, and a later load names it by the
+                // field's key.
+                Store::Unrecorded | Store::Entry => self.any_field_dead = true,
             }
         }
         for (l, owner) in candidates {
@@ -371,9 +382,13 @@ impl Bufs {
                 self.mark_consumed(*l);
             }
         }
-        // The source's own name is one of the candidates (it names its own storage), so it is consumed above unless the statement
-        // redefines it.
-        debug_assert!(src.name.is_none_or(|n| skip.contains(&n) || candidates.iter().any(|(l, _)| *l == n)), "the source must be a candidate");
+        // The source's own name is consumed whether or not it is a candidate (MIR the verifier rejects elsewhere may name a
+        // non-buffer local), unless the statement redefines it.
+        if let Some(n) = src.name {
+            if !skip.contains(&n) {
+                self.mark_consumed(n);
+            }
+        }
     }
 
     /// Whether the name `l` may name a storage in `alts` (owners as given).

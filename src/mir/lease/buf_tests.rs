@@ -736,3 +736,51 @@ fn relocating_a_source_that_may_be_unrecorded_consumes_every_field_until_a_store
     let use_it = stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufCap, args: vec![Operand::Copy(Place::local(loaded))], arena: None });
     assert!(run(&cx, &mut st, &use_it, 5).iter().any(|m| m.contains("relocated")));
 }
+
+#[test]
+fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_not_consume_it() {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 3);
+    let src = buf_locals(body, &tcx)[0];
+    let (param, other_param, unrecorded) = (ex[0], ex[1], ex[2]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1)]);
+    set(&mut st, param, &[Store::Entry]);
+    set(&mut st, other_param, &[Store::Entry]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    assert!(!dead(&st, param) && !dead(&st, other_param), "a parameter is not a storage allocated here: {:?}", st.bufs);
+    // A name with no provenance may still be the allocation (a call result that returned its argument).
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1)]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    assert!(dead(&st, unrecorded), "{:?}", st.bufs);
+    // Growing a parameter's buffer (or an unrecorded one) may consume a field and another parameter's storage.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[Store::Entry]);
+    set(&mut st, other_param, &[Store::Entry]);
+    set(&mut st, param, &[known(2)]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    assert!(dead(&st, other_param) && st.bufs.key_dead(&BufKey::Field(Local(7), 0)), "{:?}", st.bufs);
+    assert!(!dead(&st, param), "a new allocation is not a parameter's storage");
+}
+
+#[test]
+fn a_relocation_whose_source_is_not_a_buffer_local_does_not_panic_and_consumes_the_source() {
+    // MIR the verifier rejects elsewhere may name a non-buffer local as the source of a grow: the candidates are buffer locals,
+    // so the source's own name must be consumed on its own.
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let int_local = Local(body.locals.iter().position(|l| !tcx.is_managed_ref(l.ty) && tcx.buf_elem(l.ty).is_none()).unwrap() as u32);
+    let (b2, ex) = with_bufs(body, &tcx, 1);
+    let cx2 = make_ctx(&b2, &tcx, None, &sums);
+    let _ = cx;
+    let mut st = grow_state(&[]);
+    let found = run(&cx2, &mut st, &grow(ex[0], int_local), 3);
+    assert!(!found.is_empty(), "the owner mismatch is reported: {found:?}");
+    assert!(dead(&st, int_local), "the source name is consumed: {:?}", st.bufs);
+}

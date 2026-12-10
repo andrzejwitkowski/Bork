@@ -225,3 +225,20 @@ fn a_result_saved_from_the_previous_execution_of_a_call_site_stays_usable() {
     let body = format!("{H0}        var saved = h.fresh(1)\n        var i = 0\n        while (i < 2) {{\n            val r = h.fresh(2)\n            val c = saved.cap()\n            saved = move r\n            i = i + 1\n        }}");
     assert_clean(&buf_program("", "", &body));
 }
+
+#[test]
+fn a_buffer_relocated_by_a_grow_cannot_be_passed_to_a_call() {
+    let src = unsafe_method("    unsafe fun run(): i32 {\n        val b = bufAlloc::<i32>(arenaOf(this), 2)\n        val g = bufGrow(&b, 4)\n        return this.take(b)\n    }\n    unsafe fun take(x: Buf<i32>): i32 {\n        return x.cap()\n    }\n");
+    assert_rejected(&src, "is passed to a call but names a buffer whose storage may have been relocated");
+}
+
+#[test]
+fn a_live_buffer_may_be_passed_to_a_call() {
+    assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        val b = bufAlloc::<i32>(arenaOf(this), 2)\n        return this.take(b)\n    }\n    unsafe fun take(x: Buf<i32>): i32 {\n        return x.cap()\n    }\n"));
+}
+
+#[test]
+fn growing_a_fresh_buffer_does_not_consume_an_argument_buffer_that_existed_before_it() {
+    // `incoming` is a parameter: its storage predates `scratch`, so growing `scratch` cannot have relocated it.
+    assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        return this.work(bufAlloc::<i32>(arenaOf(this), 1))\n    }\n    unsafe fun work(incoming: Buf<i32>): i32 {\n        val scratch = bufAlloc::<i32>(arenaOf(this), 1)\n        val grown = bufGrow(&scratch, 2)\n        return incoming.cap()\n    }\n"));
+}

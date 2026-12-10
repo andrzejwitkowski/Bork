@@ -27,9 +27,7 @@ mod buf_tests;
 mod storage_laws;
 #[cfg(test)]
 mod storage_model;
-use storage::{Bufs, Fact};
-#[cfg(test)]
-use storage::Store;
+use storage::{Bufs, Fact, Store};
 use crate::ty::{TyCtx, TyId};
 
 /// Receives `(statement, message)` for each violation; the statement is `None` for the terminator.
@@ -568,6 +566,9 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums
             entry.refs.insert(local, BTreeSet::from([Own::Foreign]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
+        } else {
+            // A buffer parameter names the storage it was handed: a storage that predates every allocation of the body.
+            entry.bufs.set(local, Fact::of(Store::Entry));
         }
         // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
         if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
@@ -1298,6 +1299,12 @@ impl Ctx<'_> {
         }
         for a in args {
             self.leaves_body(st, a, "passed to a call", rep, None);
+            // A buffer handed to a callee is used there: a relocated one is rejected like any other use.
+            if let Some(p) = a.place().filter(|p| self.place_ty(p).is_some_and(|t| self.is_buf(t))) {
+                if self.is_dead(st, p) {
+                    rep(None, format!("T1: `_{}` is passed to a call but names a buffer whose storage may have been relocated by a grow", p.local.0));
+                }
+            }
         }
         if let TermKind::Return = t.kind {
             let owner = self.returned_buf_owner(st);
