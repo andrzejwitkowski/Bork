@@ -679,3 +679,60 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
     // `AnyScoped` may be any scoped arena of this body.
     assert!(!p(Own::Dyn(Local(1)), Own::AnyScoped) && !p(Own::Lex(RegionId(0)), Own::AnyScoped));
 }
+
+#[test]
+fn a_buffer_is_stored_only_into_a_class_field_so_an_untracked_place_never_holds_one() {
+    // The invariant `storage_model.rs` relies on: a buffer that is not empty is written only into a class field (a place with
+    // a proven holder). Any other destination (an enum payload, an array element, a deeper projection) has no holder owner, so
+    // `field_store` refuses it, and a consumed storage can only be reached again through a name or a field key.
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (holder, buf) = holder_and_buf(&tcx, body);
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let owner = cx.eff(RegionId(0));
+    let places = [
+        ("a field", vec![Proj::Field(0)], true),
+        ("an enum payload", vec![Proj::Variant(0), Proj::Field(0)], false),
+        ("a nullable payload", vec![Proj::Some], false),
+        ("an array element", vec![Proj::Index(Box::new(Operand::Const(Const::Int(0))))], false),
+        ("a field of a field", vec![Proj::Field(0), Proj::Field(0)], false),
+    ];
+    for (name, proj, accepted) in places {
+        let mut st = s();
+        st.f.insert(holder, owner);
+        st.f.insert(buf, owner);
+        st.bufs.mark_born(BufKey::Site(5));
+        st.bufs.set(buf, Fact::of(known(5)));
+        let store = stmt_of(StmtKind::Assign(Place { local: holder, proj }, Rvalue::Use(Operand::Move(Place::local(buf)))));
+        let found = run(&cx, &mut st, &store, 0);
+        assert_eq!(found.is_empty(), accepted, "{name}: {found:?}");
+    }
+}
+
+#[test]
+fn relocating_a_source_that_may_be_unrecorded_consumes_every_field_until_a_store_revives_it() {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 2);
+    let (src, loaded) = (buf_locals(body, &tcx)[0], ex[0]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let field = Place { local: Local(1), proj: vec![Proj::Field(0)] };
+    let read_field = stmt_of(StmtKind::Assign(Place::local(loaded), Rvalue::Use(Operand::Copy(field))));
+    // A source with a recorded storage only: a later field load is live.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1)]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    run(&cx, &mut st, &read_field, 4);
+    assert!(!dead(&st, loaded), "a recorded source consumes its own storage only: {:?}", st.bufs);
+    // A source that may also be unrecorded may be any field's storage: the field read is consumed.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1), Store::Unrecorded]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    let found = run(&cx, &mut st, &read_field, 4);
+    assert!(dead(&st, loaded), "{:?} {found:?}", st.bufs);
+    // The next use of that name is then rejected.
+    let use_it = stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufCap, args: vec![Operand::Copy(Place::local(loaded))], arena: None });
+    assert!(run(&cx, &mut st, &use_it, 5).iter().any(|m| m.contains("relocated")));
+}

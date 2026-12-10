@@ -51,7 +51,8 @@
 //! - **publish** (store into a field `f`): allowed only when every alternative is `Known(Site(k))` with `k` born, unpublished
 //!   and live, and the name is not consumed. Every name holding `Known(k)` takes `Known(f)` and `k` becomes published.
 //! - **relocate** (`BufGrow`/`SegGrow` source): the alternatives of the source are read *before* the statement. Every
-//!   `Known`/`Empty` storage among them becomes dead; every other local that may alias any of them becomes consumed; the
+//!   `Known`/`Empty` storage among them becomes dead, and an `Unrecorded` one (which may be any field's storage) makes every
+//!   field key dead (`any_field_dead`); every other local that may alias any of them becomes consumed; the
 //!   source's own name becomes consumed unless the statement redefines it. A result is a new allocation and is never one of
 //!   the consumed names.
 //! - **redefine** a local: its fact is dropped (back to the default), and dead marks on fields of the old object are moved to
@@ -107,6 +108,10 @@ pub(super) struct Bufs {
     published: BTreeSet<BufKey>,
     /// Keys some allocation really made: the only evidence of a new allocation.
     born: BTreeSet<BufKey>,
+    /// Some field's storage may have been consumed: a relocation whose source may name an `Unrecorded` storage may have
+    /// consumed any field's storage (an unrecorded storage may be a field's, whatever name reached it), and no field key says
+    /// which. Every field is then consumed until the end of the body (a store revives only its own index).
+    any_field_dead: bool,
 }
 
 /// What a relocation consumes, read from the state before the statement.
@@ -196,7 +201,7 @@ impl Bufs {
 
     pub(super) fn key_dead(&self, k: &BufKey) -> bool {
         match k {
-            BufKey::Field(_, i) => self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
+            BufKey::Field(_, i) => self.any_field_dead || self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
             BufKey::Site(_) => self.dead.contains(k),
         }
     }
@@ -258,6 +263,7 @@ impl Bufs {
             dead: a.dead.union(&b.dead).copied().collect(),
             published: a.published.union(&b.published).copied().collect(),
             born: a.born.union(&b.born).copied().collect(),
+            any_field_dead: a.any_field_dead || b.any_field_dead,
         }
     }
 
@@ -350,7 +356,11 @@ impl Bufs {
                 Store::Empty(site) => {
                     self.dead.insert(BufKey::Site(*site));
                 }
-                Store::Earlier(_) | Store::Unrecorded => {}
+                // An older instance is never in a field (publication renames every name of the newest instance, and an older one
+                // is not publishable): its storage is reached only through names, which `aliases` covers.
+                Store::Earlier(_) => {}
+                // An unrecorded storage may be the storage of any field, and a later load names it by the field's key.
+                Store::Unrecorded => self.any_field_dead = true,
             }
         }
         for (l, owner) in candidates {
@@ -386,6 +396,11 @@ impl Bufs {
     #[cfg(test)]
     pub(super) fn mark_published(&mut self, k: BufKey) {
         self.published.insert(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_fields_dead(&mut self) {
+        self.any_field_dead = true;
     }
 
     #[cfg(test)]
