@@ -925,11 +925,19 @@ impl Ctx<'_> {
 
     // --- facts ---
 
+    /// The local a buffer place names as a whole: a bare local, or one reached through `Deref` alone, which LLVM lowers to the
+    /// same address and type (`lower.rs`, `Proj::Deref => {}`). The one classification every buffer path uses, so a
+    /// dereference never hides the storage facts of the local; other analyses keep `Place::is_bare`.
+    fn buf_local(&self, p: &Place) -> Option<Local> {
+        let deref_only = p.proj.iter().all(|x| matches!(x, Proj::Deref));
+        (deref_only && (p.is_bare() || self.place_ty(p).is_some_and(|t| self.is_buf(t)))).then_some(p.local)
+    }
+
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena. A buffer's owner is dropped when
     /// its arena is re-created (`stmt`), and the holder of a field must be a current instance (`cur_owner`).
     fn read(&self, st: &S, region: RegionId, p: &Place) -> Option<Own> {
-        if p.is_bare() {
-            Self::owner_fact(st, p.local)
+        if let Some(l) = self.buf_local(p) {
+            Self::owner_fact(st, l)
         } else {
             Self::contained_base(p).and_then(|b| self.cur_owner(st, region, b))
         }
@@ -1085,9 +1093,9 @@ impl Ctx<'_> {
             return None;
         }
         let idx = *self.sums.buf.get(callee)?;
-        let arg = args.get(idx)?.place().filter(|p| p.is_bare())?;
+        let arg = self.buf_local(args.get(idx)?.place()?)?;
         // The argument's arena, as its *current* instance: a handle read before its arena was re-created owns nothing now.
-        self.cur_owner(st, region, arg.local)
+        self.cur_owner(st, region, arg)
     }
 
     /// The arena of the object `l` names, only when it is provably the *current* instance (`Ident::Cur`): an earlier instance
@@ -1925,8 +1933,8 @@ impl Ctx<'_> {
     /// (`a.b.buf`, a deeper projection) has no field key: it is dead as soon as any field may be, because it may be the storage
     /// of one of them.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
-        if p.is_bare() {
-            st.bufs.name_dead(p.local)
+        if let Some(l) = self.buf_local(p) {
+            st.bufs.name_dead(l)
         } else {
             match Self::field_key(p) {
                 Some(k) => st.bufs.key_dead(&k),
@@ -1974,7 +1982,7 @@ impl Ctx<'_> {
         }
         // Positive evidence only: every alternative the local may name is a recorded, unpublished, live new allocation of this
         // body; a missing, older or unrecorded alternative is never a new allocation (`Bufs::publishable`).
-        match (src.is_bare().then_some(src.local), Self::field_key(dst)) {
+        match (self.buf_local(src), Self::field_key(dst)) {
             (Some(l), Some(f)) if st.bufs.publishable(l) => gens.push(Gen { local: l, buf: Some(BufOp::Publish(f)), ..Gen::default() }),
             _ => rep(Some(si), format!("T1: the buffer stored into `{dst:?}` is not proven to be a new allocation that no other field holds")),
         }
@@ -1990,7 +1998,7 @@ impl Ctx<'_> {
             let Some(sp) = src_place else { return };
             self.live_buf(st, sp, rep, si);
             let owner = self.read(st, region, sp);
-            if !dst.is_bare() {
+            if self.buf_local(dst).is_none() {
                 self.field_store(st, region, dst, owner, rep, si);
                 revive.extend(Self::field_key(dst));
                 self.publish(st, sp, dst, owner, rep, si, gens);
@@ -1999,7 +2007,7 @@ impl Ctx<'_> {
                 g.own = owner;
                 // The fact follows the value: a bare source gives its whole fact (alternatives and consumption); a field gives
                 // the field's storage; any other projection names no recorded storage. No key is ever invented.
-                g.buf = Some(BufOp::Set(if sp.is_bare() { st.bufs.copied(sp.local) } else { st.bufs.loaded(Self::field_key(sp)) }));
+                g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(Self::field_key(sp)) }));
                 gens.push(g);
             }
         } else if !dst.is_bare() {
@@ -2273,7 +2281,10 @@ impl Ctx<'_> {
         // overwrite its own source, and the kill below would then hide the identity being consumed.
         let consumed: Vec<storage::Source> = dead
             .iter()
-            .map(|p| st.bufs.source_of(p.is_bare().then_some(p.local), if p.is_bare() { None } else { Self::field_key(p) }, self.read(st, region, p)))
+            .map(|p| {
+                let l = self.buf_local(p);
+                st.bufs.source_of(l, if l.is_some() { None } else { Self::field_key(p) }, self.read(st, region, p))
+            })
             .collect();
         for d in &defs {
             self.kill(st, *d);
@@ -2626,7 +2637,7 @@ impl Ctx<'_> {
                     rep(Some(si), format!("T1: {op:?}: the source buffer is not proven to be owned by the destination arena"));
                 }
                 match a0 {
-                    Some(p) if p.is_bare() || Self::field_key(p).is_some() => dead.push(p.clone()),
+                    Some(p) if self.buf_local(p).is_some() || Self::field_key(p).is_some() => dead.push(p.clone()),
                     _ => rep(Some(si), format!("T1: {op:?} of a buffer reached through a projection that is not one field, so its relocation cannot be tracked")),
                 }
                 (own, buf) = (dest, Some(BufOp::Alloc(BufKey::Site(site))));

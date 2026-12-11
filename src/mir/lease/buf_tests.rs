@@ -908,3 +908,55 @@ fn the_return_terminator_reports_a_returned_buffer_that_a_later_grow_relocated()
     st.bufs.mark_dead(BufKey::Site(4));
     assert!(findings(&mut st).iter().any(|m| m.starts_with("T1:") && m.contains("returned buffer may have been relocated")));
 }
+
+#[test]
+fn a_buffer_reached_through_deref_alone_keeps_the_storage_facts_of_its_local() {
+    // LLVM lowers `Proj::Deref` to the same address and type, so `*b` is the buffer `b` names, not an untracked place.
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 4);
+    let (src, copy, moved, ret, other) = (buf_locals(body, &tcx)[0], ex[0], ex[1], ex[2], ex[3]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let deref = |l: Local| Place { local: l, proj: vec![Proj::Deref] };
+    let int_local = Local(b2.locals.iter().position(|l| tcx.buf_elem(l.ty).is_none()).unwrap() as u32);
+    // The classification: bare and deref-only buffer places name their local; a non-buffer or a field does not.
+    assert_eq!(cx.buf_local(&Place::local(src)), Some(src));
+    assert_eq!(cx.buf_local(&deref(src)), Some(src));
+    assert_eq!(cx.buf_local(&Place { local: src, proj: vec![Proj::Deref, Proj::Deref] }), Some(src));
+    assert_eq!(cx.buf_local(&Place { local: src, proj: vec![Proj::Field(0)] }), None);
+    assert_eq!(cx.buf_local(&Place { local: Local(1), proj: vec![Proj::Deref, Proj::Field(0)] }), None);
+    assert_eq!(cx.buf_local(&deref(int_local)), None, "a deref of a non-buffer is not a buffer place");
+    // Negative: a live buffer read through Deref is live, and the copy takes its fact.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1)]);
+    let load = |dst: Local| stmt_of(StmtKind::Assign(Place::local(dst), Rvalue::Use(Operand::Copy(deref(src)))));
+    assert!(!cx.is_dead(&st, &deref(src)));
+    run(&cx, &mut st, &load(copy), 3);
+    assert!(!dead(&st, copy));
+    assert!(st.bufs.fact(copy).alts.contains(&known(1)), "the copy follows the value: {:?}", st.bufs);
+    // The relocation (a local allocation that is in no field) consumes the name; every deref-only use sees it.
+    run(&cx, &mut st, &grow(ret, src), 4);
+    assert!(dead(&st, src) && cx.is_dead(&st, &deref(src)), "{:?}", st.bufs);
+    let mut found = Vec::new();
+    cx.live_buf(&st, &deref(src), &mut |_, m| found.push(m), 5);
+    assert!(found.iter().any(|m| m.starts_with("T1:")), "{found:?}");
+    run(&cx, &mut st, &load(moved), 6);
+    assert!(dead(&st, moved), "a copy through Deref of a consumed buffer is consumed: {:?}", st.bufs);
+    // Relocating through Deref consumes the same storage as relocating the local.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1)]);
+    let mut by_deref = grow(ret, src);
+    if let StmtKind::Intrinsic { args, .. } = &mut by_deref.kind {
+        args[0] = Operand::Copy(deref(src));
+    }
+    // An earlier copy names the same storage: it is consumed only if the relocation recorded the storage `*src` names.
+    run(&cx, &mut st, &mv(moved, src), 2);
+    set(&mut st, other, &[known(2)]);
+    st.f.insert(src, Own::Param(Local(5)));
+    assert_eq!(cx.read(&st, RegionId(0), &deref(src)), Some(Own::Param(Local(5))), "the owner of `*src` is the owner of `src`");
+    assert_eq!(cx.read(&st, RegionId(0), &deref(int_local)), None);
+    run(&cx, &mut st, &by_deref, 3);
+    assert!(dead(&st, src) && dead(&st, moved), "a grow through `*src` consumes the storage of `src`: {:?}", st.bufs);
+    assert!(!dead(&st, other), "and exactly that storage, not an unrecorded one: {:?}", st.bufs);
+}
