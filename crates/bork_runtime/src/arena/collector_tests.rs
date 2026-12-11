@@ -125,6 +125,131 @@ fn the_gate_flip_seeds_work_and_publishes_the_flag() {
     });
 }
 
+/// E3 alone: an in-flight `Back` handle that is neither stored nor registered, with no counted lease released. It
+/// opens the gate and nothing else happens, so no E1 or E2 can be the reason the work is there: `work == 1` exactly.
+/// (`the_gate_flip_seeds...` above uses `handle()`, which registers a slot and so also produces E2.)
+#[test]
+fn the_gate_flip_alone_seeds_work_and_publishes_the_flag() {
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        assert!(!backward_seen() && !pending() && flag() == 0);
+        let mut in_flight = bork_ref_create_adaptive(b, a, object(a)); // b newer than a: a Back lease, gate opens
+        assert!(backward_seen());
+        assert_eq!(RUNTIME.with(|r| r.borrow().policy.work()), 1, "exactly the E3 seed: no decrement, no internalization happened");
+        assert!(pending());
+        assert_eq!(flag(), 1);
+        settle(); // nothing is garbage: both creator counts are held
+        assert!(alive(a) && alive(b));
+        bork_ref_drop(&mut in_flight);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+/// The cycle `a -Strong-> b -Back-> a`, plus `w` (newer than both) holding a real `Weak` handle on `a` in a registered
+/// slot. Returns `(a, b, w, ab, weak_slot)`; `ab` is the slot holding `a`'s strong handle on `b`.
+unsafe fn cycle_with_weak() -> (*mut c_void, *mut c_void, *mut c_void, *mut RefHandle, *mut RefHandle) {
+    let a = dynamic();
+    let b = dynamic();
+    handle(b, a);
+    let ab = handle(a, b);
+    let w = dynamic();
+    let weak = slot_in(w);
+    bork_ref_store_take(weak, w, bork_ref_create(w, a, object(a))); // non-adaptive, w newer: a Weak handle
+    assert_eq!((*weak).kind, RefKind::Weak);
+    bork_arena_register_ref_drop(w, weak);
+    (a, b, w, ab, weak)
+}
+
+/// A real `Weak` through the production pipeline: observation before collection, a live observation protecting the
+/// cycle, release, collection by an ordinary non-EAGER poll, then `None`, `IsNone`, `Eq` and the control block.
+#[test]
+fn a_weak_handle_to_a_collected_cycle_reads_none_and_releases_its_control_block() {
+    collector_test(TRACING, || unsafe {
+        let baseline = control_count();
+        let (a, b, w, ab, weak) = cycle_with_weak();
+        let objb = (*ab).object;
+        // Successful observation of the Weak while the cycle lives: it upgrades, so it pins `a`.
+        let early = bork_ref_observe(*weak);
+        assert_eq!(early.object, (*weak).object);
+        assert_eq!(early.guard, a, "an upgraded Weak pins its target");
+        bork_ref_release_observation(early);
+        // A live observation of the strong handle protects the whole cycle once its creators are released.
+        let obs = bork_ref_observe(*ab);
+        assert_eq!((obs.object, obs.guard), (objb, b));
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert!(alive(a) && alive(b), "a live observation is a residual root");
+        bork_ref_release_observation(obs);
+        assert_eq!(flag(), 1, "the release is an E1 event");
+        safepoint(); // ordinary, non-EAGER
+        assert!(!alive(a) && !alive(b), "the cycle is collected");
+        // The Weak survives the collection and now reads as None, safely.
+        assert!(bork_ref_is_none(*weak));
+        assert!(bork_ref_is_none_ptr(weak));
+        let o = bork_ref_observe(*weak);
+        assert!(o.object.is_null() && o.guard.is_null(), "observing a dead Weak yields None");
+        bork_ref_release_observation(o); // releasing a None observation is a no-op
+        let none = RefHandle::none();
+        assert!(bork_ref_equal(*weak, none), "a dead Weak equals None");
+        assert!(bork_ref_equal(*weak, *weak));
+        assert!(bork_ref_equal(none, *weak));
+        assert!(control_count() > baseline + 1, "the weak lease keeps a's control block (and w's)");
+        assert!(RUNTIME.with(|r| r.borrow().controls.contains_key(&ArenaId::from_token(a))), "a's control block is still registered");
+        // Releasing the Weak (through w's registry drop) frees the last control block of the cycle.
+        bork_arena_release_strong(w);
+        settle();
+        assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&ArenaId::from_token(a))), "a's control block leaked");
+        assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&ArenaId::from_token(b))), "b's control block leaked");
+        assert_eq!(control_count(), baseline, "no control block is left behind");
+    });
+}
+
+/// Registered observation ownership: the observation lives in a slot owned by `w`; destroying `w` releases it through
+/// the registry (not through the collector, which never touches observations), and that release is what schedules
+/// the collection of the cycle it was protecting. Releasing through the slot first makes the registry drop a no-op (O1).
+#[test]
+fn a_registered_observation_is_released_by_the_registry_and_that_schedules_the_collection() {
+    collector_test(TRACING, || unsafe {
+        let baseline = control_count();
+        let (a, b, w, ab, _weak) = cycle_with_weak();
+        let slot = bork_arena_alloc(w, std::mem::size_of::<RefObservation>(), 8).cast::<RefObservation>();
+        slot.write(bork_ref_observe(*ab));
+        assert_eq!((*slot).guard, b);
+        bork_arena_register_observation_drop(w, slot);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert!(alive(a) && alive(b), "the registered observation pins b from outside the graph");
+        assert!(!pending());
+        bork_arena_release_strong(w); // w dies by counts: its registry releases the observation, then its Weak slot
+        assert_eq!(flag(), 1, "the registry-driven release is an E1 event");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+        assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&ArenaId::from_token(a))), "the registry also released the Weak");
+        assert_eq!(control_count(), baseline);
+    });
+    // O1: an explicit release through the slot consumes it, the later registry drop releases nothing.
+    collector_test(TRACING, || unsafe {
+        let (a, b, w, ab, _weak) = cycle_with_weak();
+        let slot = bork_arena_alloc(w, std::mem::size_of::<RefObservation>(), 8).cast::<RefObservation>();
+        slot.write(bork_ref_observe(*ab));
+        bork_arena_register_observation_drop(w, slot);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        bork_ref_release_observation_ptr(slot);
+        assert!((*slot).guard.is_null(), "the slot was consumed");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+        bork_arena_release_strong(w); // registry drop of the consumed slot: a no-op, not a double release
+    });
+}
+
 #[test]
 fn a_nonzero_decrement_counts_and_a_release_to_zero_does_not() {
     collector_test(TRACING, || unsafe {
@@ -340,8 +465,16 @@ fn work_generated_while_garbage_is_destroyed_is_the_next_batch_not_lost() {
 
 #[test]
 fn a_chain_cycle_is_collected_without_recursion() {
-    // Same sizes as `destroy_tests`: the debug ledger makes every handle expensive.
-    const N: usize = if cfg!(feature = "debug-runtime") { 5_000 } else { 20_000 };
+    // The RFC §11.3 chain case is 10^5 arenas. It runs at full size only on the optimized runtime without the ledger
+    // (`cargo test --release`); the unoptimized build uses 20_000 and the ledger build 5_000 (the same reductions as
+    // `destroy_tests`), because every handle is expensive there. The full size is therefore exercised, not tracked away.
+    const N: usize = if cfg!(feature = "debug-runtime") {
+        5_000
+    } else if cfg!(debug_assertions) {
+        20_000
+    } else {
+        100_000
+    };
     collector_test(TRACING, || unsafe {
         let nodes: Vec<_> = (0..N).map(|_| dynamic()).collect();
         for i in 0..N {
@@ -711,13 +844,15 @@ impl Sim {
 struct World {
     nodes: Vec<*mut c_void>,
     slots: Vec<Option<*mut RefHandle>>,
+    /// The object pointer the TEST allocated for each handle: what an observation must report.
+    objects: Vec<*mut c_void>,
     observations: Vec<Option<(usize, RefObservation)>>,
     sim: Sim,
 }
 
 impl World {
     fn new() -> Self {
-        Self { nodes: Vec::new(), slots: Vec::new(), observations: Vec::new(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], gate: false } }
+        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), observations: Vec::new(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], gate: false } }
     }
 
     unsafe fn new_node(&mut self) {
@@ -728,9 +863,14 @@ impl World {
     }
 
     unsafe fn add_handle(&mut self, from: usize, to: usize) {
-        let slot = handle(self.nodes[from], self.nodes[to]);
+        let (a, t) = (self.nodes[from], self.nodes[to]);
+        let obj = object(t);
+        let slot = slot_in(a);
+        bork_ref_store_take_adaptive(slot, a, bork_ref_create_adaptive(a, t, obj));
+        bork_arena_register_ref_drop(a, slot);
         self.sim.edges.push(Some((from, to, false)));
         self.slots.push(Some(slot));
+        self.objects.push(obj);
         self.sim.gate |= from > to;
     }
 
@@ -739,6 +879,7 @@ impl World {
         self.sim.creator[to] = false;
         self.sim.edges.push(Some((from, to, true)));
         self.slots.push(None);
+        self.objects.push(std::ptr::null_mut());
     }
 
     unsafe fn release_creator(&mut self, i: usize) {
@@ -756,8 +897,15 @@ impl World {
     unsafe fn observe(&mut self, k: usize) {
         let (_, to, _) = self.sim.edges[k].unwrap();
         let o = bork_ref_observe(*self.slots[k].unwrap());
+        // The outcome is checked against the model, not assumed: a live target yields exactly the object the test
+        // allocated and a guard that pins exactly the target arena.
+        assert!(self.sim.exists[to], "observing through a live handle: its target exists");
+        assert_eq!(o.object, self.objects[k], "observation object");
+        assert_eq!(o.guard, self.nodes[to], "observation guard pins the target");
+        let before = self.sim.rc(to);
         self.observations.push(Some((to, o)));
         self.sim.obs[to] += 1;
+        assert_eq!(bork_arena_strong_count(self.nodes[to]), before + 1, "an observation adds exactly one lease");
     }
 
     unsafe fn release_observation(&mut self, j: usize) {

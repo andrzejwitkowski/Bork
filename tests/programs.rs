@@ -381,6 +381,105 @@ mod codegen {
         }
     }
 
+    /// How one run of a compiled program ended: everything the equivalence check compares.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outcome {
+        code: Option<i32>,
+        signal: Option<i32>,
+        stdout: String,
+    }
+
+    fn run_outcome(bin: &Path, debug: bool, collect: bool) -> (Outcome, String) {
+        let mut command = Command::new(bin);
+        collector_env(&mut command, collect).env("BORK_ARENA_STATS", "1");
+        if debug {
+            command.env("BORK_LEASE_AUDIT", "1");
+        } else {
+            command.env_remove("BORK_LEASE_AUDIT");
+        }
+        let run = command.output().expect("run binary");
+        let outcome = Outcome {
+            code: run.status.code(),
+            signal: std::os::unix::process::ExitStatusExt::signal(&run.status),
+            stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
+        };
+        (outcome, String::from_utf8_lossy(&run.stderr).into_owned())
+    }
+
+    /// `polls=P ... collections=C` of the `bork gc stats` line, if the runtime printed one.
+    fn gc_stats(stderr: &str) -> Option<(u64, u64)> {
+        let line = stderr.lines().find(|l| l.starts_with("bork gc stats:"))?;
+        let field = |name: &str| line.split_whitespace().find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=')?.parse::<u64>().ok());
+        Some((field("polls")?, field("collections")?))
+    }
+
+    /// #438: runs every Build program with collection off and with `tracing` + EAGER and compares the COMPLETE outcome:
+    /// termination (exit code or signal), stdout and, on the debug runtime, the whole audit report. It also verifies the
+    /// claim the matrix rests on: the backward gate never opens on this corpus. Evidence, per program:
+    /// - debug: the audit report has `adaptive_backward_leases = 0` and `hidden_backward_leases = 0` (the only way to
+    ///   open the gate is a counted lease from a newer owner to an older target);
+    /// - both runtimes: the runtime's own `bork gc stats` line in the collecting run shows `polls=0 collections=0`
+    ///   (under EAGER every safepoint polls once the gate is open, so any gate opening would show up as polls).
+    /// A program that is expected to abort never reaches teardown: it must end with SIGABRT in BOTH configurations
+    /// and is listed, not audited. If a corpus program ever does open the gate, this test fails and must be rewritten to
+    /// say what is then exercised; it never accepts it silently.
+    fn corpus_equivalence(debug: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug { "bork-programs-equiv-debug" } else { "bork-programs-equiv" });
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        let mut files = Vec::new();
+        collect_bork_files(&programs_root(), &mut files);
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
+        for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+            let bin = scratch.join(path.file_stem().unwrap());
+            let build = build_command(debug).arg(&bin).arg(path).output().expect("spawn bork build");
+            assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
+            let (off, off_err) = run_outcome(&bin, debug, false);
+            let (on, on_err) = run_outcome(&bin, debug, true);
+            assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing+EAGER\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
+            compared += 1;
+            if let Some((polls, collections)) = gc_stats(&on_err) {
+                assert_eq!((polls, collections), (0, 0), "{}: the collector ran on a corpus program: the backward gate opened ({on_err})", path.display());
+                with_stats += 1;
+            }
+            assert!(gc_stats(&off_err).is_none(), "{}: a disabled collector printed gc stats", path.display());
+            if !debug {
+                // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
+                if off.signal.is_some() {
+                    assert_eq!(off.signal, Some(6), "{}: a crash that is not SIGABRT: {off:?}", path.display());
+                    aborted.push(path.display().to_string());
+                }
+                continue;
+            }
+            match (parse_audit_report(&off_err), parse_audit_report(&on_err)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a, b, "{}: audit reports differ", path.display());
+                    for key in ["adaptive_backward_leases", "hidden_backward_leases"] {
+                        assert_eq!(a[key], 0, "{}: {key} > 0: this program opens the backward gate, so the corpus no longer proves 'collection is never exercised'", path.display());
+                    }
+                }
+                (Err(a), Err(b)) if a.starts_with("no audit report") && b.starts_with("no audit report") => {
+                    assert_eq!(off.signal, Some(6), "{}: a program without a report must have aborted (SIGABRT), ended {off:?}", path.display());
+                    aborted.push(path.display().to_string());
+                }
+                (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / on {b:?}", path.display()),
+            }
+        }
+        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts", aborted.len());
+        assert!(compared > 0 && with_stats > 0, "nothing was compared or the collector never reported: the check is dead");
+    }
+
+    #[test]
+    fn programs_corpus_equivalence_between_off_and_tracing_eager() {
+        corpus_equivalence(false);
+    }
+
+    #[test]
+    fn programs_corpus_debug_equivalence_between_off_and_tracing_eager() {
+        corpus_equivalence(true);
+    }
+
     fn run_build_corpus(debug: bool, collect: bool) {
         let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(match (debug, collect) {
             (true, false) => "bork-programs-debug",

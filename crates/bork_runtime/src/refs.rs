@@ -30,7 +30,7 @@ impl RefHandle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefObservation {
     pub object: *mut c_void,
-    guard: *mut c_void,
+    pub(crate) guard: *mut c_void,
 }
 
 impl RefObservation {

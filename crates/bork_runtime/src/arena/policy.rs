@@ -137,6 +137,11 @@ impl TracingT {
     }
 
     #[cfg(test)]
+    pub(super) fn work(&self) -> u64 {
+        self.work
+    }
+
+    #[cfg(test)]
     pub(super) fn membership(&self) -> Option<&Membership> {
         self.members.as_ref()
     }
