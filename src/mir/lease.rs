@@ -929,8 +929,7 @@ impl Ctx<'_> {
     /// same address and type (`lower.rs`, `Proj::Deref => {}`). The one classification every buffer path uses, so a
     /// dereference never hides the storage facts of the local; other analyses keep `Place::is_bare`.
     fn buf_local(&self, p: &Place) -> Option<Local> {
-        let deref_only = p.proj.iter().all(|x| matches!(x, Proj::Deref));
-        (deref_only && (p.is_bare() || self.place_ty(p).is_some_and(|t| self.is_buf(t)))).then_some(p.local)
+        (p.is_deref_only() && (p.is_bare() || self.place_ty(p).is_some_and(|t| self.is_buf(t)))).then_some(p.local)
     }
 
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena. A buffer's owner is dropped when
@@ -1868,8 +1867,9 @@ impl Ctx<'_> {
         let temp = |p: &Place| (p.is_bare() && self.is_ref_temp(p.local)).then_some(p.local);
         match u {
             Use::Def(p) => {
-                if p.is_bare() {
-                    defs.push(p.local);
+                // A whole-buffer definition through `Deref` replaces the local's facts like a bare one: nothing stale survives.
+                if let Some(l) = self.buf_local(p) {
+                    defs.push(l);
                 }
                 tdef.extend(temp(p));
             }

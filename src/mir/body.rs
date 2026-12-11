@@ -90,6 +90,11 @@ impl Place {
     pub fn is_bare(&self) -> bool {
         self.proj.is_empty()
     }
+    /// No projection but `Deref`, which LLVM lowers to the same address and type: for a buffer, the local itself. The
+    /// shared half of the buffer-place classification (`lease::Ctx::buf_local`, `verify`'s buffer operand check).
+    pub fn is_deref_only(&self) -> bool {
+        self.proj.iter().all(|x| matches!(x, Proj::Deref))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

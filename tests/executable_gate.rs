@@ -242,3 +242,99 @@ fn growing_a_fresh_buffer_does_not_consume_an_argument_buffer_that_existed_befor
     // `incoming` is a parameter: its storage predates `scratch`, so growing `scratch` cannot have relocated it.
     assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        return this.work(bufAlloc::<i32>(arenaOf(this), 1))\n    }\n    unsafe fun work(incoming: Buf<i32>): i32 {\n        val scratch = bufAlloc::<i32>(arenaOf(this), 1)\n        val grown = bufGrow(&scratch, 2)\n        return incoming.cap()\n    }\n"));
 }
+
+/// Rewrites every bare use of the locals named in `names` to the same place through `Deref` alone, which LLVM lowers to the
+/// same address and type: the shape of a buffer place the canonical classification must treat as the local itself.
+fn deref_named(names: &'static [&'static str]) -> impl Fn(&mut bork::mir::Body) {
+    use bork::mir::{Operand, Place, Proj, Rvalue, StmtKind, TermKind};
+    move |b| {
+        let hit: Vec<_> = b.locals.iter().enumerate().filter(|(_, l)| l.name.as_deref().is_some_and(|n| names.contains(&n))).map(|(i, _)| bork::mir::Local(i as u32)).collect();
+        let fix = |p: &mut Place| {
+            if p.proj.is_empty() && hit.contains(&p.local) {
+                p.proj.push(Proj::Deref);
+            }
+        };
+        let fix_op = |o: &mut Operand| {
+            if let Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p) = o {
+                fix(p);
+            }
+        };
+        for blk in b.blocks.iter_mut() {
+            for s in blk.stmts.iter_mut() {
+                match &mut s.kind {
+                    StmtKind::Assign(d, Rvalue::Use(o)) => {
+                        fix(d);
+                        fix_op(o);
+                    }
+                    StmtKind::Move { dst, src } => {
+                        fix(dst);
+                        fix(src);
+                    }
+                    StmtKind::Intrinsic { dst, args, .. } => {
+                        dst.iter_mut().for_each(&fix);
+                        args.iter_mut().for_each(&fix_op);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(t) = &mut blk.term {
+                if let TermKind::Call { args, .. } = &mut t.kind {
+                    args.iter_mut().for_each(&fix_op);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_buffer_operand_reached_through_deref_alone_passes_the_full_gate_like_the_bare_local() {
+    // `SlotLoad` on `*b`: the structural check used to reject it as an operand of unknown element type.
+    let src = unsafe_method("    unsafe fun run(): i32 {\n        val b = bufAlloc::<i32>(arenaOf(this), 2)\n        slotStore(&b, 0, 7)\n        return slotLoad(&b, 0)\n    }\n");
+    assert_eq!(findings(&src), Vec::<String>::new());
+    let f = findings_with(&src, deref_named(&["b"]));
+    assert_eq!(f, Vec::<String>::new(), "the same program with `*b` is accepted too");
+}
+
+#[test]
+fn a_relocated_buffer_read_through_deref_alone_is_rejected_by_the_full_gate() {
+    let src = unsafe_method("    unsafe fun run(): i32 {\n        val b = bufAlloc::<i32>(arenaOf(this), 2)\n        val g = bufGrow(&b, 4)\n        return slotLoad(&b, 0)\n    }\n");
+    assert!(findings(&src).iter().any(|m| m.contains("T1")), "bare baseline");
+    let f = findings_with(&src, deref_named(&["b"]));
+    assert!(f.iter().any(|m| m.contains("T1") && m.contains("relocated")), "{f:#?}");
+}
+
+#[test]
+fn a_whole_buffer_definition_through_deref_alone_drops_the_previous_ownership() {
+    // `b` starts as an empty buffer (owned by nothing); `b = move incoming` replaces it with a buffer of unknown owner.
+    let src = unsafe_method("    unsafe fun run(): i32 {\n        return this.work(bufAlloc::<i32>(arenaOf(this), 1))\n    }\n    unsafe fun work(incoming: Buf<i32>): i32 {\n        var b = bufEmpty::<i32>()\n        b = move incoming\n        this.a = move b\n        return 0\n    }\n");
+    let reject = "without a proof that its owner is that object's arena";
+    assert!(findings(&src).iter().any(|m| m.contains(reject)), "bare baseline: {:#?}", findings(&src));
+    let f = findings_with(&src, deref_named(&["b"]));
+    assert!(f.iter().any(|m| m.contains(reject)), "a stale `Empty` owner must not survive `*b = incoming`: {f:#?}");
+}
+
+/// Runs the statement that moves a local twice (the second one reads what the first moved).
+fn move_twice(b: &mut bork::mir::Body) {
+    for blk in b.blocks.iter_mut() {
+        let mut out = Vec::new();
+        for s in blk.stmts.drain(..) {
+            let dup = matches!(&s.kind, bork::mir::StmtKind::Move { .. } | bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Use(bork::mir::Operand::Move(_)))).then(|| s.clone());
+            out.push(s);
+            out.extend(dup);
+        }
+        blk.stmts = out;
+    }
+}
+
+#[test]
+fn a_buffer_moved_through_deref_alone_is_moved() {
+    // The structural init/move pass: `move *b` moves `b`, so a second read is flagged exactly as for the bare local.
+    let src = unsafe_method("    unsafe fun run(): i32 {\n        val b = bufAlloc::<i32>(arenaOf(this), 2)\n        this.a = move b\n        return 0\n    }\n");
+    let flagged = |f: &[String]| f.iter().any(|m| m.contains("read after it was moved"));
+    assert!(flagged(&findings_with(&src, move_twice)), "bare baseline: {:#?}", findings_with(&src, move_twice));
+    let f = findings_with(&src, |b| {
+        deref_named(&["b"])(b);
+        move_twice(b);
+    });
+    assert!(flagged(&f), "{f:#?}");
+}
