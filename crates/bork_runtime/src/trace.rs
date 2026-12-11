@@ -22,8 +22,10 @@ pub(crate) enum Lease {
 /// copy; only generated `Enum` trace glue writes into `scratch` (its ABI is a `Vec` sink), which callers reuse across
 /// entries so enumeration allocates nothing per entry.
 ///
-/// Returns the number of handle slots it looked at, empty and uncounted (`Weak`, `None`) ones included: that is the
-/// scan cost, which `Lease` callbacks alone do not show (a large empty buffer emits nothing).
+/// Returns the number of slots it looked at itself, empty and uncounted (`Weak`, `None`) ones included: that is the
+/// scan cost, which `Lease` callbacks alone do not show (a large empty buffer emits nothing). `Enum` glue is generated
+/// code that inspects its own fields and reports counted ones only, so its scan is not in the return value: callers
+/// account `Enum` entries separately (changing the glue ABI to report visits is not justified for a statistic).
 ///
 /// # Safety
 /// `entry.value` is the registered, initialized value of an entry of `entry.kind`.
@@ -53,8 +55,6 @@ pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize,
             GlueKind::Enum => {
                 scratch.clear();
                 (entry.trace.expect("Enum entry has trace glue"))(entry.value, std::ptr::from_mut(scratch).cast::<c_void>());
-                // The glue reports counted slots only; the ones it skipped are its own cost.
-                visited.set(visited.get() + scratch.len());
                 for &(slot, target) in scratch.iter() {
                     f(Lease::Handle { slot, target });
                 }

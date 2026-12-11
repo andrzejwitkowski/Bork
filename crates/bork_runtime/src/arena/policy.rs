@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
-use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, IN_DESTRUCTION};
+use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, IN_DESTRUCTION};
 use crate::trace::{for_each_lease, Lease};
 
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
@@ -46,8 +46,10 @@ pub(super) struct Stats {
     pub members: usize,
     /// Registry entries scanned.
     pub registry_entries: usize,
-    /// Handle slots the enumeration looked at, empty and uncounted ones included (the scan cost, not the edge count).
+    /// Slots `for_each_lease` inspected itself (`RefSlot`, `BufRefs`, `StrongRoot`), empty and uncounted ones included.
     pub visited_slots: usize,
+    /// `Enum` entries: their glue scans fields we cannot measure, so only the entry count and the emitted edges are known.
+    pub enum_entries: usize,
     /// Edges between members: |E_D|.
     pub edges: usize,
     /// Largest `Enum` scratch capacity (pairs) the enumeration needed.
@@ -56,7 +58,7 @@ pub(super) struct Stats {
 
 #[derive(Debug)]
 pub(super) struct Analysis {
-    /// `S - marked`, ascending by arena id (sorted here, over the garbage only; membership order is unspecified).
+    /// `S - marked`, in unspecified order (membership order); callers that need an order sort it themselves.
     pub garbage: Vec<ArenaId>,
     pub stats: Stats,
 }
@@ -166,15 +168,6 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
     // Every dense index below is `< n`, so this one check makes the later `as u32` casts lossless.
     u32::try_from(n).map_err(|_| PolicyError::IndexOverflow)?;
     let mut stats = Stats { members: n, ..Stats::default() };
-    // Members are unique and each is verified Alive and dynamic below, so equal counts mean the snapshot is complete.
-    #[cfg(feature = "debug-runtime")]
-    {
-        let live = controls.values().filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode)).count();
-        if live != n {
-            return Err(PolicyError::IncompleteSnapshot { members: n, live });
-        }
-    }
-
     // One pass over the registry: the whole edge list. Targets outside the snapshot (lexical, root, dead, destroying)
     // are not internal edges; their leases are simply not subtracted from anything.
     let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(n);
@@ -190,6 +183,7 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         let mut traced = Vec::new();
         for e in &c.drops {
             stats.registry_entries += 1;
+            stats.enum_entries += usize::from(e.kind == GlueKind::Enum);
             // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.
             stats.visited_slots += unsafe {
                 for_each_lease(e, &mut scratch, &mut |lease| {
@@ -211,6 +205,7 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         }
         #[cfg(feature = "debug-runtime")]
         {
+            // Debug-only ledger comparison (hash lookups and sorts per owner), also outside the O(|D| + |E_D|) bound.
             // TE+ (RFC 0008 §11.1): the full owner/slot/target/kind multiset must equal the independent ledger, and the
             // ledger's cardinality per target must equal `strong_count`; `trial >= 0` alone proves neither.
             traced.sort_unstable();
@@ -224,6 +219,15 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         }
     }
     stats.edges = edges.len();
+    // Debug-only registry scan (O(controls)), outside the graph-analysis bound: members are unique and each was verified
+    // Alive and dynamic above, so equal counts mean the snapshot is complete.
+    #[cfg(feature = "debug-runtime")]
+    {
+        let live = controls.values().filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode)).count();
+        if live != n {
+            return Err(PolicyError::IncompleteSnapshot { members: n, live });
+        }
+    }
 
     // trial[n] = rc(n) - internal(n); an over-counting trace is rejected here, before anything else happens.
     let mut internal = vec![0usize; n];
@@ -275,7 +279,6 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
             garbage.push(members.ids[i]);
         }
     }
-    garbage.sort_unstable_by_key(|id| id.as_usize());
     Ok(Analysis { garbage, stats })
 }
 

@@ -590,3 +590,138 @@ fn empty_buffer_slots_are_counted_as_scan_cost() {
         cleanup(&m, &b);
     });
 }
+
+/// Uncounted fields (`None`, `Weak`) of an active `Enum` payload: the glue inspects them, but they are neither edges
+/// nor measurable scan cost, so `visited_slots` must not claim them and `enum_entries` must show the entry.
+#[test]
+fn enum_entries_with_uncounted_fields_are_reported_as_unmeasured_scan() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static INSPECTED: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn noop(_: *mut c_void) {}
+    unsafe extern "C" fn trace(value: *mut c_void, sink: *mut c_void) {
+        for i in 0..2 {
+            INSPECTED.fetch_add(1, Ordering::Relaxed);
+            bork_trace_ref(sink, value.cast::<RefHandle>().add(i));
+        }
+    }
+    run(|| unsafe {
+        let m = model(2, &[(1, 0)], &[0, 1]);
+        let b = build(&m);
+        let before = analyze_now().unwrap().stats;
+        let fields = bork_arena_alloc(b.nodes[0], 2 * SLOT, 8).cast::<RefHandle>();
+        fields.write(RefHandle::none());
+        fields.add(1).write(RefHandle { control: b.nodes[1], object: std::ptr::null_mut(), kind: RefKind::Weak });
+        bork_arena_register_glue(b.nodes[0], fields.cast(), GlueKind::Enum as u32, Some(noop), Some(trace));
+        let after = analyze_now().unwrap().stats;
+        assert!(INSPECTED.load(Ordering::Relaxed) >= 2, "the glue looked at both fields");
+        assert_eq!(after.enum_entries, before.enum_entries + 1);
+        assert_eq!((after.visited_slots, after.edges), (before.visited_slots, before.edges), "no edge, no claimed slot visits");
+        assert_eq!(after.registry_entries, before.registry_entries + 1);
+        cleanup(&m, &b);
+    });
+}
+
+/// Correct trace and ledger, but `strong_count` disagrees with the ledger's cardinality.
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn a_strong_count_that_disagrees_with_the_ledger_is_a_count_mismatch() {
+    run(|| unsafe {
+        let (m, b) = corruption_fixture();
+        let id = ArenaId::from_token(b.nodes[1]);
+        let rc = RUNTIME.with(|r| r.borrow().controls[&id].strong_count);
+        RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = rc + 1);
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::CountMismatch { id: id.as_usize(), rc: rc + 1, ledger: rc });
+        RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = rc);
+        assert!(analyze_now().is_ok());
+        cleanup(&m, &b);
+    });
+}
+
+#[test]
+fn a_stale_or_dead_member_is_rejected_before_anything_else() {
+    run(|| unsafe {
+        let (m, b) = corruption_fixture();
+        let inject = |id: ArenaId| RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().insert(id));
+        let eject = |id: ArenaId| RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(id));
+        // An id the registry never had.
+        let ghost = ArenaId::new(usize::MAX / 2);
+        inject(ghost);
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::StaleMember(ghost.as_usize()));
+        eject(ghost);
+        // A Dead arena whose control a Weak lease keeps in the registry.
+        let (extra, id) = (dynamic(), ArenaId::from_token(b.nodes[0]));
+        let dead = ArenaId::from_token(extra);
+        bork_arena_retain_weak(extra);
+        bork_arena_release_strong(extra);
+        assert_eq!(RUNTIME.with(|r| r.borrow().controls[&dead].state), ArenaState::Dead);
+        inject(dead);
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::StaleMember(dead.as_usize()));
+        eject(dead);
+        bork_arena_release_weak(extra);
+        assert!(analyze_now().is_ok(), "{id:?}");
+        cleanup(&m, &b);
+    });
+}
+
+/// 0 <-> 1 (a backward edge opens the gate), held by nothing the graph can see.
+fn unrooted_cycle() -> (Model, Built) {
+    let m = model(2, &[(0, 1), (1, 0)], &[]);
+    let b = unsafe { build(&m) };
+    (m, b)
+}
+
+#[test]
+fn a_lexical_owner_is_an_external_root() {
+    run(|| unsafe {
+        let (m, b) = unrooted_cycle();
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
+        let lexical = bork_arena_push();
+        let slot = slot_in(lexical);
+        // The lexical arena is newer than its target, so only an adaptive handle (`Back`) is counted.
+        bork_ref_store_take_adaptive(slot, lexical, bork_ref_create_adaptive(lexical, b.nodes[0], object(b.nodes[0])));
+        let held = Model { rooted: [0].into(), ..m.clone() };
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), held.expected_garbage());
+        assert!(analyze_now().unwrap().garbage.is_empty());
+        bork_ref_drop(slot);
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
+        bork_arena_pop(lexical);
+        cleanup(&m, &b);
+    });
+}
+
+#[test]
+fn an_in_flight_counted_handle_is_an_external_root() {
+    run(|| unsafe {
+        let (m, b) = unrooted_cycle();
+        let in_flight = bork_ref_create(b.nodes[0], b.nodes[1], object(b.nodes[1])); // a counted local, not stored anywhere yet
+        let held = Model { rooted: [1].into(), ..m.clone() };
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), held.expected_garbage());
+        assert!(analyze_now().unwrap().garbage.is_empty());
+        bork_ref_drop_value(in_flight);
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
+        cleanup(&m, &b);
+    });
+}
+
+/// `b` (newer) hidden-roots `a` (older): a backward `HiddenRoot` lease that opens the gate and is an internal edge.
+#[test]
+fn hidden_backward_ownership_is_an_internal_edge() {
+    run(|| unsafe {
+        let mut b = Built { nodes: vec![dynamic(), dynamic()], slots: Vec::new() };
+        handle_edge(&mut b, 0, 1); // a -Strong-> b
+        assert!(!backward_seen());
+        bork_arena_root_strong_if_dynamic(b.nodes[1], b.nodes[0]); // b hidden-owns a, backward
+        assert!(backward_seen());
+        for n in &b.nodes {
+            bork_arena_release_strong(*n); // the creators go: only the cycle holds the pair
+        }
+        let m = Model { n: 2, edges: vec![(0, 1, EdgeKind::Handle), (1, 0, EdgeKind::Root)], rooted: BTreeSet::new() };
+        assert_membership_matches_scan();
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
+        assert_eq!(analyze_now().unwrap().garbage.len(), 2);
+        bork_arena_retain_strong(b.nodes[0]); // an outside holder of a keeps the pair alive
+        assert!(analyze_now().unwrap().garbage.is_empty());
+        bork_arena_release_strong(b.nodes[0]);
+        cleanup(&Model::default(), &b);
+    });
+}
