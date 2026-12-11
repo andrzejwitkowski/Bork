@@ -16,6 +16,7 @@ use crate::trace::{for_each_lease, Lease};
 
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // the ledger variants are built only under debug-runtime
 pub(super) enum PolicyError {
     /// The backward gate has not opened, so membership was never initialised: D is not known, not "empty".
     NotInitialized,
@@ -127,11 +128,12 @@ impl CyclePolicy for TracingT {
         if self.members.is_some() {
             return;
         }
+        // Sorted so the member order (and `Analysis::garbage`) is the creation order, not HashMap order.
+        let mut ids: Vec<ArenaId> = controls.iter().filter(|(_, c)| c.state == ArenaState::Alive && is_dynamic(c.mode)).map(|(&id, _)| id).collect();
+        ids.sort_unstable_by_key(|id| id.as_usize());
         let mut m = Membership::default();
-        for (&id, c) in controls {
-            if c.state == ArenaState::Alive && is_dynamic(c.mode) {
-                m.insert(id);
-            }
+        for id in ids {
+            m.insert(id);
         }
         self.members = Some(m);
     }

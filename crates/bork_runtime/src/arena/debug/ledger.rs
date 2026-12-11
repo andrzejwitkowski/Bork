@@ -497,7 +497,6 @@ pub(crate) fn stored_handles(owner: usize) -> Vec<(usize, usize)> {
     v
 }
 
-
 /// Every lease the ledger attributes to `owner` as `(slot, target, kind)`, sorted: the independent side of the full
 /// TE+ comparison (Root and Handle leases, multiplicity preserved). Read-only.
 pub(crate) fn leases_of(owner: usize) -> Vec<(Option<usize>, usize, Kind)> {

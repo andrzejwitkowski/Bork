@@ -847,7 +847,8 @@ fn destroy_control(id: ArenaId) {
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
         control.state = ArenaState::Destroying;
     });
-    // Leaves D at Alive -> Destroying: a destroying arena has taken its drops and is no longer a collection candidate.
+    // Leaves D at Alive -> Destroying. Its drops have not run yet, so its leases still count on other members; that is
+    // why `collect` refuses to run while `IN_DESTRUCTION`.
     RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
     PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
     // A nested release only enqueues; the outermost call drains before returning.

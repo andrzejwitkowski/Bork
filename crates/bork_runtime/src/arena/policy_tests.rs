@@ -106,15 +106,15 @@ unsafe fn build(m: &Model) -> Built {
             EdgeKind::Root => bork_arena_register_strong_root(b.nodes[from], b.nodes[to]),
         }
     }
+    let consumed: BTreeSet<usize> = m.edges.iter().filter(|e| e.2 == EdgeKind::Root).map(|e| e.1).collect();
     for i in 0..m.n {
-        let consumed = m.edges.iter().any(|&(_, to, k)| to == i && k == EdgeKind::Root);
-        if !consumed && !m.rooted.contains(&i) {
+        if !consumed.contains(&i) && !m.rooted.contains(&i) {
             bork_arena_release_strong(b.nodes[i]); // the node must be held by an edge, see the generators
         }
     }
     for &i in &m.rooted {
         // A rooted node keeps its creator count unless the root registration consumed it.
-        if m.edges.iter().any(|&(_, to, k)| to == i && k == EdgeKind::Root) {
+        if consumed.contains(&i) {
             bork_arena_retain_strong(b.nodes[i]);
         }
     }
