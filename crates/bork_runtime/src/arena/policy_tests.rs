@@ -9,24 +9,24 @@ use super::policy::*;
 use super::*;
 use crate::refs::*;
 
-const SLOT: usize = std::mem::size_of::<RefHandle>();
+pub(super) const SLOT: usize = std::mem::size_of::<RefHandle>();
 
-fn run(test: impl FnOnce() + Send + 'static) {
+pub(super) fn run(test: impl FnOnce() + Send + 'static) {
     if let Err(panic) = std::thread::spawn(test).join() {
         std::panic::resume_unwind(panic);
     }
 }
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 }
@@ -69,19 +69,19 @@ struct Built {
 }
 
 /// A freed control is gone from the registry: that is Dead as far as cleanup cares.
-fn alive(arena: *mut c_void) -> bool {
+pub(super) fn alive(arena: *mut c_void) -> bool {
     RUNTIME.with(|r| r.borrow().controls.get(&ArenaId::from_token(arena)).is_some_and(|c| c.state == ArenaState::Alive))
 }
 
-unsafe fn dynamic() -> *mut c_void {
+pub(super) unsafe fn dynamic() -> *mut c_void {
     bork_arena_create_dynamic(std::ptr::null_mut(), 0)
 }
 
-unsafe fn object(arena: *mut c_void) -> *mut c_void {
+pub(super) unsafe fn object(arena: *mut c_void) -> *mut c_void {
     bork_arena_alloc(arena, 8, 8)
 }
 
-unsafe fn slot_in(arena: *mut c_void) -> *mut RefHandle {
+pub(super) unsafe fn slot_in(arena: *mut c_void) -> *mut RefHandle {
     let p = bork_arena_alloc(arena, SLOT, 8).cast::<RefHandle>();
     std::ptr::write_bytes(p.cast::<u8>(), 0, SLOT);
     p
@@ -353,19 +353,19 @@ fn scoped_garbage_is_an_error_and_excluding_it_would_hide_it() {
     });
 }
 
-fn with_drops<R>(owner: *mut c_void, f: impl FnOnce(&mut Vec<DropEntry>) -> R) -> R {
+pub(super) fn with_drops<R>(owner: *mut c_void, f: impl FnOnce(&mut Vec<DropEntry>) -> R) -> R {
     RUNTIME.with(|r| f(&mut r.borrow_mut().controls.get_mut(&ArenaId::from_token(owner)).unwrap().drops))
 }
 
 /// Adds a copy of `owner`'s first entry: an extra trace edge. Undo with `drops.pop()`.
-fn add_extra_edge(owner: *mut c_void) {
+pub(super) fn add_extra_edge(owner: *mut c_void) {
     with_drops(owner, |d| {
         let e = &d[0];
         d.push(DropEntry { value: e.value, drop_fn: e.drop_fn, kind: e.kind, trace: e.trace });
     });
 }
 
-fn remove_extra_edge(owner: *mut c_void) {
+pub(super) fn remove_extra_edge(owner: *mut c_void) {
     with_drops(owner, |d| drop(d.pop()));
 }
 

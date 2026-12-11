@@ -1,1 +1,1163 @@
-//! Collector tests (#438); filled in by the test commit.
+//! Collector tests (#438): the poll pipeline, the pending-event contract, EAGER, domain ownership and the level-B
+//! differential against an independent model.
+//!
+//! The model never reads the production trace, `trial` or analysis output: it keeps its own nodes, edges and external
+//! leases, applies reference counting itself and computes reachability with a plain BFS. Scheduling is asserted through
+//! ordinary non-EAGER safepoints (`safepoint()` replicates the code the compiler emits); `force_collect` is used only
+//! to compare an explicit full collection, never to make a missed scheduling event pass.
+
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
+
+use super::collector::{self, domain_view};
+use super::gc_config::{with_config, GcConfig, GcMode};
+use super::policy::CyclePolicy;
+use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
+use super::*;
+use crate::refs::*;
+
+/// Collection ownership is process-unique, so every test that enables it runs under this lock.
+static COLLECTOR_LOCK: Mutex<()> = Mutex::new(());
+
+const OFF: GcConfig = GcConfig { mode: GcMode::Off, eager: false };
+const TRACING: GcConfig = GcConfig { mode: GcMode::Tracing, eager: false };
+const EAGER: GcConfig = GcConfig { mode: GcMode::Tracing, eager: true };
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    COLLECTOR_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs `f` on a fresh thread (fresh runtime) whose domain has configuration `cfg`.
+fn collector_test(cfg: GcConfig, f: impl FnOnce() + Send + 'static) {
+    let _lock = lock();
+    run(move || with_config(cfg, f));
+}
+
+fn flag() -> u8 {
+    bork_gc_pending.load(Relaxed)
+}
+
+fn pending() -> bool {
+    RUNTIME.with(|r| CyclePolicy::has_pending(&r.borrow().policy))
+}
+
+/// The code the compiler emits at a `CollectionSafepoint`.
+fn safepoint() {
+    if bork_gc_pending.load(Relaxed) != 0 {
+        bork_gc_poll();
+    }
+}
+
+/// Ordinary safepoints until the flag clears (bounded): what a running program does.
+fn settle() {
+    for _ in 0..8 {
+        if flag() == 0 {
+            return;
+        }
+        bork_gc_poll();
+    }
+    assert_eq!(flag(), 0, "pending work did not settle");
+}
+
+/// A counted handle `from -> to` stored in a registered slot of `from`.
+unsafe fn handle(from: *mut c_void, to: *mut c_void) -> *mut RefHandle {
+    let slot = slot_in(from);
+    bork_ref_store_take_adaptive(slot, from, bork_ref_create_adaptive(from, to, object(to)));
+    bork_arena_register_ref_drop(from, slot);
+    slot
+}
+
+/// `a` older, `b` newer; `b -Back-> a` opens the gate; `a`'s creator count is released, `b` keeps its own. A settled
+/// poll finds nothing: `b` is held from outside.
+unsafe fn gated_pair() -> (*mut c_void, *mut c_void) {
+    let a = dynamic();
+    let b = dynamic();
+    handle(b, a);
+    assert!(backward_seen());
+    bork_arena_release_strong(a);
+    settle();
+    assert!(alive(a) && alive(b), "b is held from outside, nothing is garbage");
+    assert!(!pending());
+    (a, b)
+}
+
+/// The E2 counterexample: afterwards `a` and `b` are an unreachable cycle, and no count has changed.
+unsafe fn make_garbage_by_strong_root() -> (*mut c_void, *mut c_void) {
+    let (a, b) = gated_pair();
+    bork_arena_register_strong_root(a, b); // b's creator count becomes a's internal edge
+    (a, b)
+}
+
+// ---- pending-event contract ---------------------------------------------------------------------------------------
+
+#[test]
+fn work_is_zero_before_the_gate_and_the_flag_stays_down() {
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        handle(a, b); // forward edge: no gate
+        bork_arena_release_strong(b);
+        assert!(!backward_seen());
+        assert!(!pending());
+        assert_eq!(flag(), 0);
+        bork_arena_release_strong(a);
+        assert_eq!(flag(), 0);
+    });
+}
+
+#[test]
+fn the_gate_flip_seeds_work_and_publishes_the_flag() {
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        assert_eq!(flag(), 0);
+        handle(b, a);
+        assert!(backward_seen());
+        assert!(pending(), "a cycle among pre-gate arenas produced no events");
+        assert_eq!(flag(), 1);
+        settle();
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+#[test]
+fn a_nonzero_decrement_counts_and_a_release_to_zero_does_not() {
+    collector_test(TRACING, || unsafe {
+        let _pair = gated_pair();
+        let extra = dynamic();
+        settle();
+        bork_arena_retain_strong(extra);
+        assert!(!pending(), "a retain adds a lease, it cannot create garbage");
+        bork_arena_release_strong(extra); // 2 -> 1: nonzero
+        assert!(pending());
+        assert_eq!(flag(), 1);
+        settle();
+        bork_arena_release_strong(extra); // 1 -> 0: destroyed by counts, not a candidate
+        assert!(!alive(extra));
+        assert!(!pending());
+    });
+}
+
+unsafe extern "C" fn no_trace(_: *mut c_void, _: *mut c_void) {}
+unsafe extern "C" fn no_drop(_: *mut c_void) {}
+
+#[test]
+fn registrations_that_internalize_a_lease_count_and_the_others_do_not() {
+    collector_test(TRACING, || unsafe {
+        let (a, _b) = gated_pair();
+        // Opaque traces nothing.
+        bork_arena_register_drop(a, object(a), Some(no_drop));
+        assert!(!pending());
+        assert_eq!(flag(), 0);
+        // Enum and BufRefs carry counted leases.
+        bork_arena_register_glue(a, object(a), GlueKind::Enum as u32, Some(no_drop), Some(no_trace));
+        assert!(pending(), "Enum registration is an internalization point");
+        settle();
+        let ptr = bork_arena_alloc(a, SLOT_BYTES, 8).cast::<RefHandle>();
+        std::ptr::write_bytes(ptr.cast::<u8>(), 0, SLOT_BYTES);
+        let header = bork_arena_alloc(a, std::mem::size_of::<BufHeader>(), 8).cast::<BufHeader>();
+        header.write(BufHeader { ptr, cap: 1 });
+        bork_arena_register_glue(a, header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None);
+        assert!(pending(), "BufRefs registration is an internalization point");
+        settle();
+    });
+}
+
+const SLOT_BYTES: usize = std::mem::size_of::<RefHandle>();
+
+// ---- E2 regression through ordinary, non-EAGER safepoints ---------------------------------------------------------
+
+#[test]
+fn register_strong_root_closes_a_cycle_and_the_next_ordinary_safepoint_collects_it() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = make_garbage_by_strong_root();
+        assert_eq!(flag(), 1, "the transfer must publish pending work");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+        assert_eq!(flag(), 0);
+    });
+}
+
+#[test]
+fn adopting_an_in_flight_handle_into_a_registered_slot_closes_a_cycle_the_same_way() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = gated_pair();
+        let in_flight = bork_ref_create_adaptive(a, b, object(b)); // external lease on b held by a local
+        bork_arena_release_strong(b); // b's creator count goes; the in-flight handle keeps it
+        settle();
+        assert!(alive(a) && alive(b), "the in-flight handle is an external root");
+        let slot = slot_in(a);
+        slot.write(in_flight);
+        bork_arena_register_ref_drop(a, slot); // the local lease becomes a's internal edge: no count changes
+        assert_eq!(flag(), 1, "adoption must publish pending work");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+/// Mutation guard: without the E2 hook the same scenario stays unscheduled. This proves the tests above are not
+/// vacuous (they fail exactly when `register_glue` stops notifying the policy).
+#[test]
+fn without_the_internalize_hook_the_cycle_is_never_scheduled() {
+    collector_test(TRACING, || unsafe {
+        tests_hooks::E2_DISABLED.set(true);
+        let (a, b) = make_garbage_by_strong_root();
+        assert_eq!(flag(), 0);
+        safepoint();
+        assert!(alive(a) && alive(b), "an ordinary safepoint cannot find it");
+        assert_eq!(collector::force_collect(), 2, "only a forced collection finds the cycle");
+        tests_hooks::E2_DISABLED.set(false);
+    });
+}
+
+// ---- fixed cases through the production pipeline ------------------------------------------------------------------
+
+#[test]
+fn a_cycle_rooted_at_one_member_is_live_and_collected_after_the_root_goes() {
+    // c -Back-> a -Strong-> b -Strong-> c, held from outside only at c.
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        let c = dynamic();
+        handle(a, b);
+        handle(b, c);
+        handle(c, a);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert!(alive(a) && alive(b) && alive(c), "c's creator count roots the cycle");
+        assert_eq!(collector::force_collect(), 0);
+        bork_arena_release_strong(c); // the root goes: a dead cycle that counts cannot see
+        assert_eq!(flag(), 1);
+        safepoint();
+        assert!(!alive(a) && !alive(b) && !alive(c));
+    });
+}
+
+#[test]
+fn a_live_observation_roots_a_cycle_until_it_is_released() {
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        handle(b, a);
+        let ab = handle(a, b);
+        bork_arena_release_strong(a);
+        let observation = bork_ref_observe(*ab); // pins b from outside the graph
+        bork_arena_release_strong(b);
+        settle();
+        assert!(alive(a) && alive(b), "an observation is a residual root, not an edge");
+        bork_ref_release_observation(observation);
+        assert_eq!(flag(), 1);
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+#[test]
+fn a_collected_arena_cannot_be_upgraded_from_a_weak_lease() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = make_garbage_by_strong_root();
+        bork_arena_retain_weak(a);
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+        assert!(!bork_arena_weak_upgrade(a), "the weak lease keeps the control block, not the arena");
+        bork_arena_release_weak(a);
+    });
+}
+
+#[test]
+fn a_collection_releases_the_garbage_members_leases_on_survivors() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = gated_pair();
+        let survivor = dynamic(); // newer than both
+        handle(a, survivor);
+        bork_arena_register_strong_root(a, b);
+        settle();
+        assert!(!alive(a) && !alive(b), "the cycle is gone");
+        assert!(alive(survivor), "held by its creator count");
+        assert_eq!(bork_arena_strong_count(survivor), 1, "the garbage member's lease on it was released");
+        bork_arena_release_strong(survivor);
+        assert!(!alive(survivor));
+    });
+}
+
+#[test]
+fn arenas_that_existed_before_the_gate_are_collected_after_it() {
+    collector_test(TRACING, || unsafe {
+        let early: Vec<_> = (0..4).map(|_| dynamic()).collect();
+        handle(early[0], early[1]);
+        handle(early[1], early[2]);
+        handle(early[2], early[3]);
+        handle(early[3], early[0]); // the first backward lease: the gate opens over four existing arenas
+        assert!(backward_seen());
+        for &n in &early {
+            bork_arena_release_strong(n);
+        }
+        settle();
+        assert!(early.iter().all(|&n| !alive(n)));
+    });
+}
+
+#[test]
+fn a_forced_collection_before_the_gate_is_refused_and_a_repeated_one_finds_nothing() {
+    collector_test(TRACING, || unsafe {
+        let a = dynamic();
+        assert_eq!(collector::force_collect(), -1, "before the gate there is nothing to collect");
+        let b = dynamic();
+        handle(b, a);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        settle();
+        assert_eq!(collector::force_collect(), 0);
+        assert_eq!(collector::force_collect(), 0);
+    });
+}
+
+#[test]
+fn work_generated_while_garbage_is_destroyed_is_the_next_batch_not_lost() {
+    collector_test(TRACING, || unsafe {
+        // Garbage cycle {a, b}; `a` also holds a handle on `survivor`, so destroying `a` releases that lease: an E1
+        // event produced by the collection itself.
+        let (a, b) = gated_pair();
+        let survivor = dynamic();
+        handle(a, survivor);
+        bork_arena_register_strong_root(a, b);
+        assert_eq!(flag(), 1);
+        bork_gc_poll(); // collects {a, b}
+        assert!(!alive(a) && !alive(b) && alive(survivor));
+        assert_eq!(flag(), 1, "the drops produced new work: it must survive the poll that caused it");
+        bork_gc_poll();
+        assert_eq!(flag(), 0);
+        bork_arena_release_strong(survivor);
+        assert!(!alive(survivor));
+    });
+}
+
+#[test]
+fn a_chain_cycle_is_collected_without_recursion() {
+    // Same sizes as `destroy_tests`: the debug ledger makes every handle expensive.
+    const N: usize = if cfg!(feature = "debug-runtime") { 5_000 } else { 20_000 };
+    collector_test(TRACING, || unsafe {
+        let nodes: Vec<_> = (0..N).map(|_| dynamic()).collect();
+        for i in 0..N {
+            handle(nodes[i], nodes[(i + 1) % N]);
+        }
+        for &n in &nodes {
+            bork_arena_release_strong(n);
+        }
+        settle();
+        assert!(nodes.iter().all(|&n| !alive(n)));
+    });
+}
+
+// ---- blocked polls consume nothing --------------------------------------------------------------------------------
+
+/// A garbage cycle with the flag up: any poll that is allowed to run would collect it.
+unsafe fn armed() -> (*mut c_void, *mut c_void) {
+    let (a, b) = make_garbage_by_strong_root();
+    assert_eq!(flag(), 1);
+    (a, b)
+}
+
+fn assert_untouched(a: *mut c_void, b: *mut c_void, what: &str) {
+    assert!(alive(a) && alive(b), "{what}: nothing may be destroyed");
+    assert_eq!(flag(), 1, "{what}: the flag must stay up");
+    assert!(pending(), "{what}: the work batch must not be consumed");
+}
+
+#[test]
+fn an_active_shared_borrow_blocks_the_poll() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = armed();
+        let before = collector::stats();
+        RUNTIME.with(|r| {
+            let _shared = r.borrow();
+            bork_gc_poll();
+        });
+        assert_untouched(a, b, "shared borrow");
+        assert_eq!(collector::stats().blocked, before.blocked + 1);
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+#[test]
+fn an_active_exclusive_borrow_blocks_the_poll_and_never_reaches_destroy_set() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = armed();
+        RUNTIME.with(|r| {
+            let _exclusive = r.borrow_mut();
+            bork_gc_poll(); // destroy_set would abort on a held borrow: reaching it would kill this test process
+            assert_eq!(collector::force_collect(), -2);
+        });
+        assert_untouched(a, b, "exclusive borrow");
+    });
+}
+
+#[test]
+fn destruction_in_progress_an_undrained_queue_and_awaiting_children_block_the_poll() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = armed();
+        IN_DESTRUCTION.set(true);
+        bork_gc_poll();
+        assert_eq!(collector::force_collect(), -2);
+        IN_DESTRUCTION.set(false);
+        assert_untouched(a, b, "IN_DESTRUCTION");
+        PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
+        bork_gc_poll();
+        PENDING.with(|q| q.borrow_mut().clear());
+        assert_untouched(a, b, "PENDING");
+        AWAITING.set(1);
+        bork_gc_poll();
+        AWAITING.set(0);
+        assert_untouched(a, b, "AWAITING");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+static REENTRANT_RAN: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn poll_from_drop_glue(_: *mut c_void) {
+    REENTRANT_RAN.store(true, Relaxed);
+    bork_gc_poll(); // a poll inside drop glue: the collector must turn it away
+}
+
+#[test]
+fn a_poll_from_drop_glue_is_turned_away_and_the_pending_work_survives_it() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = armed();
+        let x = dynamic();
+        bork_arena_register_drop(x, object(x), Some(poll_from_drop_glue));
+        REENTRANT_RAN.store(false, Relaxed);
+        let blocked = collector::stats().blocked;
+        bork_arena_release_strong(x); // destroy_control -> run_drops -> the glue polls
+        assert!(REENTRANT_RAN.load(Relaxed));
+        assert!(collector::stats().blocked > blocked, "the reentrant poll was counted as blocked");
+        assert_untouched(a, b, "reentrant poll");
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    });
+}
+
+#[test]
+fn before_the_gate_a_hand_set_flag_is_neither_collected_nor_consumed() {
+    collector_test(TRACING, || unsafe {
+        let _a = dynamic();
+        bork_gc_pending.store(1, Relaxed);
+        let before = collector::stats();
+        bork_gc_poll();
+        assert_eq!(flag(), 1);
+        assert_eq!(collector::stats().collections, before.collections);
+        bork_gc_pending.store(0, Relaxed);
+    });
+}
+
+#[test]
+fn a_domain_without_collection_never_touches_the_flag_and_a_non_owner_thread_never_polls() {
+    collector_test(TRACING, || unsafe {
+        let (a, b) = armed();
+        let other = std::thread::spawn(|| {
+            with_config(OFF, || {
+                let _x = dynamic();
+                let before = collector::stats();
+                bork_gc_poll(); // not the owner: returns before any state is touched
+                assert_eq!(collector::stats(), before);
+                // An Off domain that opens its own gate and forces a collection must not write the global flag.
+                let p = dynamic();
+                let q = dynamic();
+                handle(q, p);
+                handle(p, q);
+                bork_arena_release_strong(p);
+                bork_arena_release_strong(q);
+                assert_eq!(flag(), 1, "the owner's flag is not ours to change");
+                assert_eq!(collector::force_collect(), 2);
+                assert_eq!(flag(), 1, "a forced collection in Off mode left the owner's flag alone");
+                assert_eq!(domain_view(), (0, None));
+            })
+        });
+        other.join().unwrap();
+        assert_untouched(a, b, "other domain");
+    });
+}
+
+#[test]
+fn off_mode_keeps_the_flag_down_and_eager_without_collection_is_a_no_op() {
+    for eager in [false, true] {
+        collector_test(GcConfig { mode: GcMode::Off, eager }, move || unsafe {
+            let a = dynamic();
+            let b = dynamic();
+            handle(b, a); // the gate opens in the policy, but there is no owner
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            assert_eq!(flag(), 0);
+            let before = collector::stats();
+            for _ in 0..5 {
+                safepoint();
+                bork_gc_poll();
+            }
+            assert_eq!(collector::stats(), before, "a disabled domain never reaches the collector");
+            assert_eq!(domain_view(), (0, None));
+        });
+    }
+}
+
+// ---- EAGER ---------------------------------------------------------------------------------------------------------
+
+#[test]
+fn eager_polls_at_every_safepoint_once_the_gate_is_open_and_not_before() {
+    collector_test(EAGER, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        let base = collector::stats().polls;
+        for _ in 0..10 {
+            safepoint();
+        }
+        assert_eq!(collector::stats().polls, base, "before the gate EAGER does not publish");
+        assert_eq!(flag(), 0);
+        handle(b, a);
+        assert_eq!(flag(), 1, "EAGER keeps the flag up once the gate is open");
+        let base = collector::stats().polls;
+        for _ in 0..10 {
+            safepoint();
+        }
+        assert_eq!(collector::stats().polls, base + 10, "every safepoint reaches the poll, with or without pending work");
+        assert_eq!(flag(), 1);
+    });
+}
+
+#[test]
+fn without_eager_the_flag_follows_the_pending_work_only() {
+    collector_test(TRACING, || unsafe {
+        let _pair = gated_pair();
+        let base = collector::stats().polls;
+        for _ in 0..10 {
+            safepoint();
+        }
+        assert_eq!(collector::stats().polls, base, "nothing is pending, so no safepoint polls");
+    });
+}
+
+// ---- domain ownership ----------------------------------------------------------------------------------------------
+
+#[test]
+fn the_thread_mirror_always_agrees_with_the_runtime_state() {
+    collector_test(TRACING, || {
+        let _ = unsafe { dynamic() };
+        let (mirror, domain) = domain_view();
+        assert_ne!(mirror, 0);
+        assert_eq!(Some(mirror), domain);
+        assert_eq!(collector::current_owner(), mirror);
+    });
+    collector_test(OFF, || {
+        let _ = unsafe { dynamic() };
+        assert_eq!(domain_view(), (0, None));
+    });
+}
+
+#[test]
+fn ownership_is_handed_over_between_threads_that_do_not_overlap() {
+    let _lock = lock();
+    for _ in 0..3 {
+        std::thread::spawn(|| {
+            with_config(TRACING, || unsafe {
+                let _ = armed();
+            });
+        })
+        .join()
+        .unwrap();
+        assert_eq!(collector::current_owner(), 0, "the owner released ownership at teardown");
+        assert_eq!(flag(), 0, "and left no stale flag behind");
+    }
+}
+
+/// The deterministic interleaving: the old owner is parked between the two stores of its hand-off, and a second domain
+/// claims ownership and publishes pending work at the earliest moment the code allows. Whatever order the stores have,
+/// the new owner's flag must survive the old owner finishing its teardown. With the stores reversed the late clear erases
+/// it, so this test fails (the mutation check is recorded in the PR).
+#[test]
+fn a_new_owners_pending_work_survives_the_old_owners_teardown() {
+    use std::sync::mpsc::channel;
+    use std::sync::Arc;
+    let _lock = lock();
+    let (reached_tx, reached_rx) = channel::<()>();
+    let (resume_tx, resume_rx) = channel::<()>();
+    let (reached_tx, resume_rx) = (Mutex::new(reached_tx), Mutex::new(resume_rx));
+    let fired = AtomicBool::new(false);
+    *collector::HANDOFF_HOOK.lock().unwrap() = Some(Arc::new(move || {
+        if fired.swap(true, Relaxed) {
+            return; // only the first teardown parks
+        }
+        reached_tx.lock().unwrap().send(()).unwrap();
+        resume_rx.lock().unwrap().recv().unwrap();
+    }));
+    let old = std::thread::spawn(|| {
+        with_config(TRACING, || unsafe {
+            let _ = armed();
+        });
+        // the thread ends here: RuntimeState::drop -> release_domain -> hook
+    });
+    reached_rx.recv().unwrap(); // the old owner is parked between its two stores
+    let released = collector::current_owner() == 0;
+    let publish = |ready: Option<std::sync::mpsc::Sender<()>>, wait: Option<std::sync::mpsc::Receiver<()>>| {
+        std::thread::spawn(move || {
+            with_config(TRACING, || unsafe {
+                let a = dynamic();
+                let b = dynamic();
+                handle(b, a);
+                assert_eq!(flag(), 1, "the new owner published pending work");
+                if let Some(ready) = ready {
+                    ready.send(()).unwrap();
+                }
+                if let Some(wait) = wait {
+                    wait.recv().unwrap();
+                }
+                flag()
+            })
+        })
+    };
+    let seen = if released {
+        // The owner is already published as 0 while the old teardown is still running: claim now, report after it ends.
+        let (up_tx, up_rx) = channel();
+        let (down_tx, down_rx) = channel();
+        let claimant = publish(Some(up_tx), Some(down_rx));
+        up_rx.recv().unwrap();
+        resume_tx.send(()).unwrap();
+        old.join().unwrap();
+        down_tx.send(()).unwrap();
+        claimant.join().unwrap()
+    } else {
+        // The owner is still held, so nobody can claim yet: finish the old teardown, then claim.
+        resume_tx.send(()).unwrap();
+        old.join().unwrap();
+        publish(None, None).join().unwrap()
+    };
+    *collector::HANDOFF_HOOK.lock().unwrap() = None;
+    assert_eq!(seen, 1, "the new owner's pending flag was erased by the old owner's teardown (ownership released first: {released})");
+}
+
+// ---- level B: operation sequences against an independent model -----------------------------------------------------
+
+struct Sim {
+    exists: Vec<bool>,
+    creator: Vec<bool>,
+    obs: Vec<usize>,
+    /// `(from, to, is_root)`.
+    edges: Vec<Option<(usize, usize, bool)>>,
+    gate: bool,
+}
+
+impl Sim {
+    fn rc(&self, i: usize) -> usize {
+        usize::from(self.creator[i]) + self.obs[i] + self.edges.iter().flatten().filter(|e| e.1 == i).count()
+    }
+
+    fn live(&self) -> BTreeSet<usize> {
+        let mut live: BTreeSet<usize> = (0..self.exists.len()).filter(|&i| self.exists[i] && (self.creator[i] || self.obs[i] > 0)).collect();
+        let mut work: Vec<usize> = live.iter().copied().collect();
+        while let Some(v) = work.pop() {
+            for &(from, to, _) in self.edges.iter().flatten() {
+                if from == v && live.insert(to) {
+                    work.push(to);
+                }
+            }
+        }
+        live
+    }
+
+    fn garbage(&self) -> BTreeSet<usize> {
+        let live = self.live();
+        (0..self.exists.len()).filter(|&i| self.exists[i] && !live.contains(&i)).collect()
+    }
+
+    /// Reference-count destruction of `start` and everything its destruction releases down to zero.
+    fn cascade(&mut self, start: usize) {
+        let mut work = vec![start];
+        while let Some(i) = work.pop() {
+            if self.exists[i] && self.rc(i) == 0 {
+                self.exists[i] = false;
+                for e in self.edges.iter_mut() {
+                    if let Some((from, to, _)) = *e {
+                        if from == i {
+                            *e = None;
+                            work.push(to);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A full collection: every existing arena not reachable from an external lease goes, with its edges.
+    fn collect(&mut self) -> usize {
+        let garbage = self.garbage();
+        for &g in &garbage {
+            self.exists[g] = false;
+            for e in self.edges.iter_mut() {
+                if matches!(e, Some((from, _, _)) if *from == g) {
+                    *e = None;
+                }
+            }
+        }
+        garbage.len()
+    }
+}
+
+struct World {
+    nodes: Vec<*mut c_void>,
+    slots: Vec<Option<*mut RefHandle>>,
+    observations: Vec<Option<(usize, RefObservation)>>,
+    sim: Sim,
+}
+
+impl World {
+    fn new() -> Self {
+        Self { nodes: Vec::new(), slots: Vec::new(), observations: Vec::new(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], gate: false } }
+    }
+
+    unsafe fn new_node(&mut self) {
+        self.nodes.push(dynamic());
+        self.sim.exists.push(true);
+        self.sim.creator.push(true);
+        self.sim.obs.push(0);
+    }
+
+    unsafe fn add_handle(&mut self, from: usize, to: usize) {
+        let slot = handle(self.nodes[from], self.nodes[to]);
+        self.sim.edges.push(Some((from, to, false)));
+        self.slots.push(Some(slot));
+        self.sim.gate |= from > to;
+    }
+
+    unsafe fn register_root(&mut self, from: usize, to: usize) {
+        bork_arena_register_strong_root(self.nodes[from], self.nodes[to]);
+        self.sim.creator[to] = false;
+        self.sim.edges.push(Some((from, to, true)));
+        self.slots.push(None);
+    }
+
+    unsafe fn release_creator(&mut self, i: usize) {
+        bork_arena_release_strong(self.nodes[i]);
+        self.sim.creator[i] = false;
+        self.sim.cascade(i);
+    }
+
+    unsafe fn drop_slot(&mut self, k: usize) {
+        bork_ref_drop(self.slots[k].unwrap());
+        let (_, to, _) = self.sim.edges[k].take().unwrap();
+        self.sim.cascade(to);
+    }
+
+    unsafe fn observe(&mut self, k: usize) {
+        let (_, to, _) = self.sim.edges[k].unwrap();
+        let o = bork_ref_observe(*self.slots[k].unwrap());
+        self.observations.push(Some((to, o)));
+        self.sim.obs[to] += 1;
+    }
+
+    unsafe fn release_observation(&mut self, j: usize) {
+        let (to, o) = self.observations[j].take().unwrap();
+        bork_ref_release_observation(o);
+        self.sim.obs[to] -= 1;
+        self.sim.cascade(to);
+    }
+
+    /// Ordinary safepoints until the flag is down: each one collects exactly when the flag is up, and `check` ties the
+    /// flag to existing garbage. Settling matters: later events must not be hidden by work that is still pending.
+    unsafe fn safepoint(&mut self) {
+        for _ in 0..4 {
+            let was_up = flag() == 1;
+            safepoint();
+            if was_up {
+                assert!(self.sim.gate, "the flag is never up before the gate");
+                self.sim.collect();
+            }
+            if flag() == 0 {
+                break;
+            }
+        }
+    }
+
+    unsafe fn force(&mut self) {
+        let r = collector::force_collect();
+        if self.sim.gate {
+            assert_eq!(r, self.sim.collect() as i64, "forced collection count");
+        } else {
+            assert_eq!(r, -1);
+            assert!(self.sim.garbage().is_empty(), "no garbage can exist before the gate");
+        }
+    }
+
+    unsafe fn check(&self, what: &str) {
+        for (i, &node) in self.nodes.iter().enumerate() {
+            assert_eq!(alive(node), self.sim.exists[i], "{what}: node {i} existence");
+            if self.sim.exists[i] {
+                assert_eq!(bork_arena_strong_count(node), self.sim.rc(i), "{what}: node {i} strong count");
+            }
+        }
+        let garbage = self.sim.garbage();
+        if self.sim.gate {
+            if !garbage.is_empty() {
+                assert_eq!(flag(), 1, "{what}: garbage {garbage:?} exists but no pending work is published");
+            }
+        } else {
+            assert!(garbage.is_empty(), "{what}: garbage before the gate");
+        }
+    }
+
+    /// Releases every observation and creator count, then one forced collection for what only a collector can free.
+    unsafe fn tear_down(&mut self, what: &str) {
+        for j in 0..self.observations.len() {
+            if self.observations[j].is_some() {
+                self.release_observation(j);
+                self.check(&format!("{what} teardown obs {j}"));
+            }
+        }
+        for i in 0..self.nodes.len() {
+            if self.sim.exists[i] && self.sim.creator[i] {
+                self.release_creator(i);
+                self.check(&format!("{what} teardown creator {i}"));
+            }
+        }
+        self.force();
+        self.check(&format!("{what} final"));
+        assert!(self.sim.exists.iter().all(|e| !e), "{what}: everything must be gone");
+        RUNTIME.with(|r| {
+            let r = r.borrow();
+            assert!(
+                !r.controls.values().any(|c| c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)),
+                "{what}: arenas leaked"
+            );
+        });
+    }
+
+    fn live_vec(&self) -> Vec<usize> {
+        self.sim.live().into_iter().collect()
+    }
+
+    fn handle_edges_from_live(&self) -> Vec<usize> {
+        let live = self.sim.live();
+        (0..self.sim.edges.len()).filter(|&k| matches!(self.sim.edges[k], Some((f, _, false)) if live.contains(&f))).collect()
+    }
+}
+
+unsafe fn run_sequence(seed: u64, steps: usize) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut w = World::new();
+    for step in 0..steps {
+        let live = w.live_vec();
+        let pick = rng.below(100);
+        let what = format!("seed {seed} step {step} op {pick}");
+        match pick {
+            0..=14 if w.nodes.len() < 12 => w.new_node(),
+            15..=29 if live.len() >= 2 => {
+                let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
+                if from != to {
+                    w.add_handle(from, to);
+                }
+            }
+            // A cycle through 2..=4 live nodes: forward edges in id order and one backward edge closing it.
+            30..=39 if live.len() >= 2 => {
+                let k = 2 + rng.below(3.min(live.len() - 1));
+                let mut ring: Vec<usize> = Vec::new();
+                while ring.len() < k {
+                    let n = live[rng.below(live.len())];
+                    if !ring.contains(&n) {
+                        ring.push(n);
+                    }
+                }
+                ring.sort_unstable();
+                for pair in ring.windows(2) {
+                    w.add_handle(pair[0], pair[1]);
+                }
+                w.add_handle(ring[k - 1], ring[0]);
+            }
+            40..=46 if live.len() >= 2 => {
+                let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
+                if from < to && w.sim.creator[to] {
+                    w.register_root(from, to);
+                }
+            }
+            47..=66 if !live.is_empty() => {
+                let i = live[rng.below(live.len())];
+                if w.sim.creator[i] {
+                    w.release_creator(i);
+                }
+            }
+            67..=72 => {
+                let ks = w.handle_edges_from_live();
+                if !ks.is_empty() {
+                    w.drop_slot(ks[rng.below(ks.len())]);
+                }
+            }
+            73..=76 => {
+                let ks = w.handle_edges_from_live();
+                if !ks.is_empty() {
+                    w.observe(ks[rng.below(ks.len())]);
+                }
+            }
+            77..=81 => {
+                let js: Vec<usize> = (0..w.observations.len()).filter(|&j| w.observations[j].is_some()).collect();
+                if !js.is_empty() {
+                    w.release_observation(js[rng.below(js.len())]);
+                }
+            }
+            82..=93 => w.safepoint(), // settles
+            94..=99 => w.force(),
+            _ => {}
+        }
+        w.check(&what);
+    }
+    // Quiesce through ordinary safepoints only: the pending protocol alone must reach the model's final state.
+    for _ in 0..8 {
+        if flag() == 0 {
+            break;
+        }
+        w.safepoint();
+        w.check(&format!("seed {seed} quiesce"));
+    }
+    assert!(w.sim.garbage().is_empty(), "seed {seed}: pending-driven collection left garbage {:?}", w.sim.garbage());
+    w.tear_down(&format!("seed {seed}"));
+}
+
+#[test]
+fn random_operation_sequences_match_the_independent_model() {
+    let _lock = lock();
+    for seed in 1..=300u64 {
+        run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
+    }
+}
+
+#[test]
+fn under_eager_every_safepoint_leaves_the_model_without_garbage() {
+    let _lock = lock();
+    for seed in 1..=60u64 {
+        run(move || {
+            with_config(EAGER, || unsafe {
+                let mut w = World::new();
+                let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+                for _ in 0..8 {
+                    w.new_node();
+                }
+                for _ in 0..30 {
+                    let live = w.live_vec();
+                    if live.len() >= 2 {
+                        let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
+                        if from != to {
+                            w.add_handle(from, to);
+                        }
+                    }
+                    let live = w.live_vec();
+                    if !live.is_empty() {
+                        let i = live[rng.below(live.len())];
+                        if w.sim.creator[i] {
+                            w.release_creator(i);
+                        }
+                    }
+                    if w.sim.gate {
+                        assert_eq!(flag(), 1, "EAGER keeps the flag up");
+                        w.safepoint();
+                        assert!(w.sim.garbage().is_empty());
+                    }
+                    w.check(&format!("eager seed {seed}"));
+                }
+                w.tear_down(&format!("eager seed {seed}"));
+            })
+        });
+    }
+}
+
+// ---- failures that abort: child processes --------------------------------------------------------------------------
+
+const CHILD_ENV: &str = "BORK_COLLECTOR_CHILD";
+
+fn child(case: &str, envs: &[(&str, &str)], audit: bool) -> std::process::Output {
+    let name = module_path!().split_once("::").unwrap().1.to_owned() + "::child_body";
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"]).env(CHILD_ENV, case);
+    // Never inherit: the result must not depend on the parent's environment.
+    command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER");
+    for (k, v) in envs {
+        command.env(k, v);
+    }
+    if audit {
+        command.env("BORK_LEASE_AUDIT", "1");
+    } else {
+        command.env_remove("BORK_LEASE_AUDIT");
+    }
+    command.output().unwrap()
+}
+
+fn assert_aborts(case: &str, envs: &[(&str, &str)], audit: bool, markers: &[&str]) -> String {
+    let out = child(case, envs, audit);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(out.status.signal(), Some(6), "{case} must die by SIGABRT: {:?}\n{stderr}", out.status);
+    }
+    #[cfg(not(unix))]
+    assert!(!out.status.success(), "{case} must abort\n{stderr}");
+    for m in markers {
+        assert!(stderr.contains(m), "{case}: missing {m:?} in\n{stderr}");
+    }
+    stderr
+}
+
+#[test]
+fn unsupported_configuration_values_abort_at_the_first_runtime_use() {
+    for (gc, eager) in [("rc", None), ("rc-hybrid", None), ("Tracing", None), ("", None), ("tracing", Some("2"))] {
+        let mut envs = vec![("BORK_ADAPTIVE_GC", gc)];
+        if let Some(e) = eager {
+            envs.push(("BORK_ADAPTIVE_GC_EAGER", e));
+        }
+        assert_aborts("config", &envs, false, &["bork: gc config:"]);
+    }
+}
+
+#[test]
+fn a_second_owner_while_the_first_lives_aborts() {
+    assert_aborts("overlap", &[], false, &["bork: gc config:", "single runtime domain"]);
+}
+
+#[test]
+fn a_panic_after_the_work_batch_was_taken_aborts_in_both_entries() {
+    for case in ["panic_poll", "panic_force"] {
+        let stderr = assert_aborts(case, &[], false, &[collector::COLLECTOR_MARKER]);
+        assert!(!stderr.contains("DROP-RAN"), "{case}: nothing may be destroyed after the panic\n{stderr}");
+        assert!(!stderr.contains("SURVIVED"), "{case}: execution continued\n{stderr}");
+    }
+}
+
+unsafe extern "C" fn announce_drop(_: *mut c_void) {
+    eprintln!("DROP-RAN");
+}
+
+#[test]
+fn child_body() {
+    let Ok(case) = std::env::var(CHILD_ENV) else { return };
+    match case.as_str() {
+        "config" => {
+            let _ = unsafe { dynamic() }; // the first runtime use reads the environment
+            eprintln!("config accepted");
+        }
+        "overlap" => {
+            let (up_tx, up_rx) = std::sync::mpsc::channel::<()>();
+            let (down_tx, down_rx) = std::sync::mpsc::channel::<()>();
+            let first = std::thread::spawn(move || {
+                with_config(TRACING, || {
+                    let _ = unsafe { dynamic() };
+                    up_tx.send(()).unwrap();
+                    down_rx.recv().ok();
+                })
+            });
+            up_rx.recv().unwrap();
+            std::thread::spawn(|| {
+                with_config(TRACING, || {
+                    let _ = unsafe { dynamic() };
+                })
+            })
+            .join()
+            .ok();
+            down_tx.send(()).ok();
+            first.join().ok();
+        }
+        "panic_poll" | "panic_force" => with_config(TRACING, || unsafe {
+            let (a, _b) = make_garbage_by_strong_root();
+            bork_arena_register_drop(a, object(a), Some(announce_drop));
+            collector::PANIC_AFTER_TAKE.set(true);
+            if case == "panic_poll" {
+                bork_gc_poll();
+            } else {
+                collector::force_collect();
+            }
+            eprintln!("SURVIVED");
+        }),
+        #[cfg(feature = "debug-runtime")]
+        other => debug_cases(other),
+        #[cfg(not(feature = "debug-runtime"))]
+        other => panic!("unknown case {other}"),
+    }
+}
+
+// ---- debug-runtime: the hard TE+ preflight and the analysis errors abort before any destruction ---------------------
+
+#[cfg(feature = "debug-runtime")]
+use super::policy_tests::{add_extra_edge, with_drops};
+
+/// A garbage cycle that announces its drops, plus the corruption chosen by `case`; then a forced collection.
+#[cfg(feature = "debug-runtime")]
+fn debug_cases(case: &str) {
+    with_config(TRACING, || unsafe {
+        let (a, _b) = make_garbage_by_strong_root();
+        bork_arena_register_drop(a, object(a), Some(announce_drop));
+        match case {
+            // A Lexical or DomainRoot arena is not a member of D: `analyze` never looks at it, the global check must.
+            "lexical_extra_edge" => {
+                let owner = bork_arena_push();
+                let target = dynamic();
+                let slot = slot_in(owner);
+                bork_ref_store_take_adaptive(slot, owner, bork_ref_create_adaptive(owner, target, object(target)));
+                bork_arena_register_ref_drop(owner, slot);
+                add_extra_edge(owner);
+            }
+            // The DomainRoot has no payload and so no slots: give it a trace entry that the ledger knows nothing about.
+            "root_extra_edge" => {
+                let entry = with_drops(a, |d| {
+                    let e = &d[0];
+                    DropEntry { value: e.value, drop_fn: e.drop_fn, kind: e.kind, trace: e.trace }
+                });
+                with_drops(bork_arena_root(), |d| d.push(entry));
+            }
+            // A DynamicScoped arena IS a member of D: the same corruption must be caught inside the snapshot too.
+            "scoped_member_extra_edge" => {
+                let lexical = bork_arena_push();
+                let scoped = bork_arena_create_dynamic(lexical, 1);
+                let free = dynamic();
+                let slot = slot_in(scoped);
+                bork_ref_store_take_adaptive(slot, scoped, bork_ref_create_adaptive(scoped, free, object(free)));
+                bork_arena_register_ref_drop(scoped, slot);
+                add_extra_edge(scoped);
+            }
+            "dynamic_member_extra_edge" => add_extra_edge(a),
+            "scoped_garbage" => {
+                let lexical = bork_arena_push();
+                let free = dynamic();
+                let scoped = bork_arena_create_dynamic(lexical, 1);
+                let slot = slot_in(scoped);
+                bork_ref_store_take_adaptive(slot, scoped, bork_ref_create_adaptive(scoped, free, object(free)));
+                bork_arena_register_ref_drop(scoped, slot);
+                let id = ArenaId::from_token(scoped);
+                RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = 0);
+                debug::ledger::forget(scoped.addr());
+            }
+            other => panic!("unknown debug case {other}"),
+        }
+        collector::force_collect();
+        eprintln!("SURVIVED");
+    });
+}
+
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn ledger_corruption_aborts_before_any_destruction_also_under_lease_audit() {
+    for audit in [false, true] {
+        for case in ["lexical_extra_edge", "root_extra_edge", "scoped_member_extra_edge", "dynamic_member_extra_edge"] {
+            let stderr = assert_aborts(case, &[], audit, &[collector::COLLECTOR_MARKER]);
+            assert!(!stderr.contains("DROP-RAN"), "{case} (audit={audit}): a drop ran before the abort\n{stderr}");
+            assert!(!stderr.contains("SURVIVED"), "{case} (audit={audit}) continued\n{stderr}");
+        }
+    }
+}
+
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn a_scoped_arena_that_would_be_garbage_aborts_the_collection() {
+    let stderr = assert_aborts("scoped_garbage", &[], false, &[collector::COLLECTOR_MARKER, "ScopedGarbage"]);
+    assert!(!stderr.contains("DROP-RAN"), "{stderr}");
+}

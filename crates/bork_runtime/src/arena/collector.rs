@@ -101,6 +101,12 @@ fn run_handoff_hook() {
     }
 }
 
+// Test switch: panic right after `take_work`, to prove the guard aborts instead of unwinding.
+#[cfg(test)]
+thread_local! {
+    pub(super) static PANIC_AFTER_TAKE: Cell<bool> = const { Cell::new(false) };
+}
+
 /// `(mirror, RuntimeState::domain)` of the current thread: the two must always agree.
 #[cfg(test)]
 pub(super) fn domain_view() -> (u64, Option<u64>) {
@@ -203,6 +209,10 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_live_leases();
     }
     RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy));
+    #[cfg(test)]
+    if PANIC_AFTER_TAKE.get() {
+        panic!("test: panic after the work batch was taken");
+    }
     let analysis = match policy::analyze_now() {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
