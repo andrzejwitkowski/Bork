@@ -1,5 +1,10 @@
 #[cfg(feature = "debug-runtime")]
 pub(crate) mod debug;
+// Policy T (RFC 0008 §9.3): membership of the live dynamic arenas and the count-rooted analysis. Analysis only; M6c destroys.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod policy;
+#[cfg(test)]
+mod policy_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -507,9 +512,19 @@ struct RuntimeState {
     controls: HashMap<ArenaId, ArenaControl>,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
+    /// Membership of the live dynamic arenas (RFC 0008 §9.1); lazily initialised when the backward gate opens.
+    policy: policy::ActivePolicy,
 }
 
 impl RuntimeState {
+    /// Sets `backward_seen` and, on the first flip, backfills the policy's membership with the arenas that already exist.
+    fn open_gate(&mut self) {
+        if !self.backward_seen {
+            self.backward_seen = true;
+            policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+        }
+    }
+
     /// `BORK_ARENA_STATS=1`: one line on stderr when the runtime goes away. Sums over every arena the program used; peaks are
     /// per arena, so for a program that fills one arena they are the program's peaks (#364).
     fn report_stats(&self) {
@@ -572,6 +587,7 @@ impl RuntimeState {
             next_arena_id: 2,
             controls,
             backward_seen: false,
+            policy: policy::ActivePolicy::default(),
         }
     }
 
@@ -757,6 +773,7 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
         let payload = runtime.pool.acquire();
         #[cfg(feature = "debug-runtime")]
         debug::diag::arena_created(id.as_usize(), parent.as_usize());
+        policy::CyclePolicy::on_create(&mut runtime.policy, id, mode);
         runtime.controls.insert(
             id,
             ArenaControl {
@@ -830,6 +847,8 @@ fn destroy_control(id: ArenaId) {
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
         control.state = ArenaState::Destroying;
     });
+    // Leaves D at Alive -> Destroying: a destroying arena has taken its drops and is no longer a collection candidate.
+    RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
     PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
     // A nested release only enqueues; the outermost call drains before returning.
     if !IN_DESTRUCTION.replace(true) {
@@ -1128,7 +1147,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                     "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
                 );
                 assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
-                runtime.backward_seen = true;
+                runtime.open_gate();
                 #[cfg(feature = "debug-runtime")]
                 {
                     class = if origin == LeaseOrigin::Back {
