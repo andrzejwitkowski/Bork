@@ -930,7 +930,7 @@ pub(crate) fn registered_trace_fns(arena: *mut c_void) -> Vec<Option<TraceFn>> {
 }
 
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
-/// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390); collection itself is M6.
+/// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390), which collects through `collector` (M6d).
 #[cfg(feature = "debug-runtime")]
 pub(crate) fn verify_trace_all() {
     // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.

@@ -164,7 +164,17 @@ mod codegen {
         command
     }
 
-    fn build_and_run(path: &Path, out_bin: &Path, debug: bool) -> (i32, String, String) {
+    /// Sets or removes BOTH collector variables, never inheriting them from the environment of the test run (#438):
+    /// `collect` runs the program with `BORK_ADAPTIVE_GC=tracing` and `BORK_ADAPTIVE_GC_EAGER=1`.
+    fn collector_env(command: &mut Command, collect: bool) -> &mut Command {
+        if collect {
+            command.env("BORK_ADAPTIVE_GC", "tracing").env("BORK_ADAPTIVE_GC_EAGER", "1")
+        } else {
+            command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER")
+        }
+    }
+
+    fn build_and_run(path: &Path, out_bin: &Path, debug: bool, collect: bool) -> (i32, String, String) {
         let build = build_command(debug)
             .arg(out_bin)
             .arg(path)
@@ -175,7 +185,7 @@ mod codegen {
         if build_code != 0 {
             return (build_code, build_stderr, String::new());
         }
-        let run = Command::new(out_bin).output().expect("run binary");
+        let run = collector_env(&mut Command::new(out_bin), collect).output().expect("run binary");
         let run_code = run.status.code().unwrap_or(1);
         let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
         (run_code, build_stderr, stdout)
@@ -183,12 +193,26 @@ mod codegen {
 
     #[test]
     fn programs_corpus_build_and_build_fail() {
-        run_build_corpus(false);
+        run_build_corpus(false, false);
     }
 
     #[test]
     fn programs_corpus_debug_build_and_build_fail() {
-        run_build_corpus(true);
+        run_build_corpus(true, false);
+    }
+
+    /// #438: the same corpus, same exit codes and stdout, with collection configured (`tracing` + EAGER) on the release
+    /// runtime. Honest scope: no corpus program creates a backward (adaptive) lease, so the gate never opens and no
+    /// collection runs. This proves "configuring the collector changes nothing and aborts nothing", not collection and
+    /// not language-level A5 validation; that waits for executable adaptive `Ref` (see the enabling issue).
+    #[test]
+    fn programs_corpus_build_tracing_eager() {
+        run_build_corpus(false, true);
+    }
+
+    #[test]
+    fn programs_corpus_debug_build_tracing_eager() {
+        run_build_corpus(true, true);
     }
 
     const AUDIT_KEYS: [&str; 13] = [
@@ -268,7 +292,18 @@ mod codegen {
     /// Hidden backward leases are printed as input for decision D3, they do not fail the test.
     #[test]
     fn programs_corpus_lease_audit() {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-programs-audit");
+        lease_audit_corpus(false);
+    }
+
+    /// #438: the audit with collection configured; every run must still print a complete report with the same rules.
+    /// Same honest scope as `programs_corpus_build_tracing_eager`: the gate never opens on this corpus.
+    #[test]
+    fn programs_corpus_lease_audit_tracing_eager() {
+        lease_audit_corpus(true);
+    }
+
+    fn lease_audit_corpus(collect: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if collect { "bork-programs-audit-gc" } else { "bork-programs-audit" });
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).unwrap();
         let mut files = Vec::new();
@@ -285,7 +320,7 @@ mod codegen {
             let bin = scratch.join(path.file_stem().unwrap());
             let build = build_command(true).arg(&bin).arg(path).output().expect("spawn bork build");
             assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
-            let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().expect("run binary");
+            let run = collector_env(Command::new(&bin).env("BORK_LEASE_AUDIT", "1"), collect).output().expect("run binary");
             let stderr = String::from_utf8_lossy(&run.stderr);
             let want_exit = expect.exit.unwrap_or(0);
             // Same mapping as `build_and_run` for the expectation (a signal counts as exit 1), but the way the
@@ -346,11 +381,12 @@ mod codegen {
         }
     }
 
-    fn run_build_corpus(debug: bool) {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug {
-            "bork-programs-debug"
-        } else {
-            "bork-programs"
+    fn run_build_corpus(debug: bool, collect: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(match (debug, collect) {
+            (true, false) => "bork-programs-debug",
+            (false, false) => "bork-programs",
+            (true, true) => "bork-programs-debug-gc",
+            (false, true) => "bork-programs-gc",
         });
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).unwrap();
@@ -365,7 +401,7 @@ mod codegen {
                     let source = fs::read_to_string(&path).unwrap();
                     let expect = parse_directives(&source);
                     let bin = scratch.join(path.file_stem().unwrap());
-                    let (run_code, build_stderr, stdout) = build_and_run(&path, &bin, debug);
+                    let (run_code, build_stderr, stdout) = build_and_run(&path, &bin, debug, collect);
                     assert!(
                         bin.exists(),
                         "{}: build failed:\n{build_stderr}",
