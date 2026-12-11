@@ -853,16 +853,7 @@ fn destroy_control(id: ArenaId) {
     PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
     // A nested release only enqueues; the outermost call drains before returning.
     if !IN_DESTRUCTION.replace(true) {
-        let guard = DrainGuard;
-        drain();
-        let stuck = AWAITING.get() != 0;
-        drop(guard);
-        assert!(!stuck, "scoped dynamic child outlived its parent");
-        // A stable boundary: every drop of this destruction has run. Quadratic in live arenas, so audit mode only.
-        #[cfg(feature = "debug-runtime")]
-        if debug::ledger::audit_enabled() {
-            verify_live_leases();
-        }
+        drain_to_quiescence();
     }
 }
 
@@ -932,22 +923,7 @@ fn drain() {
     while let Some(task) = PENDING.with(|q| q.borrow_mut().pop_front()) {
         match task {
             Task::RunDrops(id, _site) => {
-                let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
-                // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
-                #[cfg(feature = "debug-runtime")]
-                check_trace(id.as_usize(), &drops, true);
-                while let Some(entry) = drops.pop() {
-                    #[cfg(feature = "debug-runtime")]
-                    if entry.kind == GlueKind::StrongRoot {
-                        debug::ledger::release(&[debug::ledger::Kind::Root], Some(id.as_usize()), entry.value.addr());
-                    }
-                    // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
-                    unsafe { (entry.drop_fn)(entry.value) };
-                }
-                // Before the payload is reclaimed: drop glue that leaves a counted lease behind (a trace and a drop that
-                // disagree) would otherwise leave a lease attributed to a destroyed owner.
-                #[cfg(feature = "debug-runtime")]
-                debug::ledger::check_owner_empty(id.as_usize());
+                run_drops(id);
                 #[cfg(feature = "debug-runtime")]
                 debug::diag::retired(id.as_usize(), _site);
                 finalize(id);
@@ -957,12 +933,54 @@ fn drain() {
     }
 }
 
+/// Runs `id`'s registered drops in reverse registration order, with no `RUNTIME` borrow held. Shared by the RC worklist
+/// (`drain`) and `destroy_set`. Does not retire the arena's diagnostics and does not reclaim its payload.
+fn run_drops(id: ArenaId) {
+    let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
+    // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
+    #[cfg(feature = "debug-runtime")]
+    check_trace(id.as_usize(), &drops, true);
+    while let Some(entry) = drops.pop() {
+        #[cfg(feature = "debug-runtime")]
+        if entry.kind == GlueKind::StrongRoot {
+            debug::ledger::release(&[debug::ledger::Kind::Root], Some(id.as_usize()), entry.value.addr());
+        }
+        // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
+        unsafe { (entry.drop_fn)(entry.value) };
+    }
+    // Before the payload is reclaimed: drop glue that leaves a counted lease behind (a trace and a drop that
+    // disagree) would otherwise leave a lease attributed to a destroyed owner.
+    #[cfg(feature = "debug-runtime")]
+    debug::ledger::check_owner_empty(id.as_usize());
+}
+
+/// Takes the payload of a destroyed arena back into the pool and marks it `Dead`; the control block stays.
+fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
+    let payload = control.payload.take().expect("Alive arena has no payload");
+    control.state = ArenaState::Dead;
+    pool.release(payload);
+}
+
+/// Drains the worklist to quiescence. The caller has already set `IN_DESTRUCTION`; the guard clears it on the way out.
+fn drain_to_quiescence() {
+    let guard = DrainGuard;
+    drain();
+    let stuck = AWAITING.get() != 0;
+    drop(guard);
+    assert!(!stuck, "scoped dynamic child outlived its parent");
+    // A stable boundary: every drop of this destruction has run. Quadratic in live arenas, so audit mode only.
+    #[cfg(feature = "debug-runtime")]
+    if debug::ledger::audit_enabled() {
+        verify_live_leases();
+    }
+}
+
 fn finalize(id: ArenaId) {
     let should_free = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let (payload, parent, mode, weak_count) = {
-            let control = runtime
-                .controls
+        let RuntimeState { controls, pool, .. } = &mut *runtime;
+        let (parent, mode, weak_count) = {
+            let control = controls
                 .get_mut(&id)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
             if control.live_scoped_children > 0 {
@@ -977,14 +995,13 @@ fn finalize(id: ArenaId) {
                 control.awaiting_children = false;
                 AWAITING.set(AWAITING.get() - 1);
             }
-            let payload = control.payload.take().expect("Alive arena has no payload");
-            control.state = ArenaState::Dead;
-            (payload, control.parent, control.mode, control.weak_count)
+            let (parent, mode, weak_count) = (control.parent, control.mode, control.weak_count);
+            recycle_payload(control, pool);
+            (parent, mode, weak_count)
         };
         if mode == ArenaMode::DynamicScoped {
             let parent = parent.expect("scoped arena has no parent");
-            let parent_control = runtime
-                .controls
+            let parent_control = controls
                 .get_mut(&parent)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", parent.as_u64()));
             assert!(
@@ -996,7 +1013,6 @@ fn finalize(id: ArenaId) {
                 PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(parent)));
             }
         }
-        runtime.pool.release(payload);
         weak_count == 0
     });
 
