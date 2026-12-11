@@ -11,9 +11,10 @@ use crate::refs::*;
 
 pub(super) const SLOT: usize = std::mem::size_of::<RefHandle>();
 
-pub(super) fn run(test: impl FnOnce() + Send + 'static) {
-    if let Err(panic) = std::thread::spawn(test).join() {
-        std::panic::resume_unwind(panic);
+pub(super) fn run<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+    match std::thread::spawn(test).join() {
+        Ok(v) => v,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 

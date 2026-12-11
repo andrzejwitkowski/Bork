@@ -789,6 +789,10 @@ struct Sim {
     /// Weak handles `(from, to)`: uncounted by construction — no rc, no reachability edge, no root.
     /// The handle dies with its owner and reads `None` once the target arena is gone (by RC or collection).
     weaks: Vec<Option<(usize, usize)>>,
+    /// Weak entries cleared because their owner was destroyed by ordinary RC cascade.
+    rc_owner_weaks_lost: u64,
+    /// Weak entries cleared because their owner was destroyed by collection.
+    collected_owner_weaks_lost: u64,
     gate: bool,
 }
 
@@ -830,8 +834,11 @@ impl Sim {
                     }
                 }
                 for w in self.weaks.iter_mut() {
+                    // The owner arena is being destroyed by counts: its registered Weak drops already ran in
+                    // the runtime, so the World-side slot pointer is stale from here on.
                     if matches!(w, Some((from, _)) if *from == i) {
                         *w = None;
+                        self.rc_owner_weaks_lost += 1;
                     }
                 }
             }
@@ -851,6 +858,7 @@ impl Sim {
             for w in self.weaks.iter_mut() {
                 if matches!(w, Some((from, _)) if *from == g) {
                     *w = None;
+                    self.collected_owner_weaks_lost += 1;
                 }
             }
         }
@@ -864,14 +872,39 @@ struct World {
     /// The object pointer the TEST allocated for each handle: what an observation must report.
     objects: Vec<*mut c_void>,
     /// Weak handles in the same numbering as `edges` (`None` in the strong list): `(slot, object)`.
+    /// Kept in sync with `sim.weaks` by `sync_weak_handles` after every model mutation that can destroy
+    /// an owner by ordinary RC (`cascade`) or by collection (`collect`): an entry is `Some` iff the
+    /// model still has the Weak, which is exactly when the slot storage is still live.
     weak_handles: Vec<Option<(*mut RefHandle, *mut c_void)>>,
     observations: Vec<Option<(usize, RefObservation)>>,
+    stats: WeakStats,
     sim: Sim,
+}
+
+/// Aggregate Level-B Weak coverage (asserted by `random_operation_sequences_match_the_independent_model`).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct WeakStats {
+    created: u64,
+    observed_live: u64,
+    observed_expired: u64,
+    owner_rc_destroyed: u64,
+    owner_collected: u64,
 }
 
 impl World {
     fn new() -> Self {
-        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], gate: false } }
+        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
+    }
+
+    /// Drop every `World` Weak slot whose model entry is gone. The slot storage lives in the owner
+    /// arena; once the model has destroyed that owner (by RC cascade or by collection) the registered
+    /// drop has already run and the pointer is stale. Never dereference a stale slot.
+    fn sync_weak_handles(&mut self) {
+        for (k, slot) in self.weak_handles.iter_mut().enumerate() {
+            if slot.is_some() && self.sim.weaks.get(k).copied().flatten().is_none() {
+                *slot = None;
+            }
+        }
     }
 
     unsafe fn new_node(&mut self) {
@@ -900,6 +933,7 @@ impl World {
     /// (modelled as `obs`), observing it after the target is gone yields the null observation.
     unsafe fn add_weak(&mut self, from: usize, to: usize) {
         assert!(from > to, "a Weak needs a newer owner (non-adaptive classification)");
+        assert!(self.sim.exists[from] && self.sim.exists[to], "add_weak on a dead arena");
         let (a, t) = (self.nodes[from], self.nodes[to]);
         let obj = object(t);
         let slot = slot_in(a);
@@ -911,13 +945,16 @@ impl World {
         self.objects.push(obj);
         self.weak_handles.push(Some((slot, obj)));
         self.sim.weaks.push(Some((from, to)));
+        self.stats.created += 1;
     }
 
     unsafe fn observe_weak(&mut self, k: usize) {
+        self.sync_weak_handles();
         let (slot, obj) = self.weak_handles[k].expect("live weak handle");
         let (_, to) = self.sim.weaks[k].expect("live weak in model");
         let o = bork_ref_observe(*slot);
         if self.sim.exists[to] {
+            self.stats.observed_live += 1;
             assert_eq!(o.object, obj, "weak observation object");
             assert_eq!(o.guard, self.nodes[to], "weak observation pins its target");
             let before = self.sim.rc(to);
@@ -925,13 +962,15 @@ impl World {
             self.sim.obs[to] += 1;
             assert_eq!(bork_arena_strong_count(self.nodes[to]), before + 1, "an upgraded Weak adds exactly one lease");
         } else {
+            self.stats.observed_expired += 1;
             assert!(o.object.is_null() && o.guard.is_null(), "observing a collected Weak yields None");
             bork_ref_release_observation(o);
         }
     }
 
     unsafe fn drop_weak(&mut self, k: usize) {
-        let (slot, _) = self.weak_handles[k].take().expect("live weak handle");
+        self.sync_weak_handles();
+        let (slot, _) = self.weak_handles[k].take().expect("live weak handle (owner alive, model entry present)");
         bork_ref_drop(slot);
         self.sim.weaks[k] = None;
     }
@@ -950,12 +989,14 @@ impl World {
         bork_arena_release_strong(self.nodes[i]);
         self.sim.creator[i] = false;
         self.sim.cascade(i);
+        self.sync_weak_handles();
     }
 
     unsafe fn drop_slot(&mut self, k: usize) {
         bork_ref_drop(self.slots[k].unwrap());
         let (_, to, _) = self.sim.edges[k].take().unwrap();
         self.sim.cascade(to);
+        self.sync_weak_handles();
     }
 
     unsafe fn observe(&mut self, k: usize) {
@@ -977,6 +1018,7 @@ impl World {
         bork_ref_release_observation(o);
         self.sim.obs[to] -= 1;
         self.sim.cascade(to);
+        self.sync_weak_handles();
     }
 
     /// Ordinary safepoints until the flag is down: each one collects exactly when the flag is up, and `check` ties the
@@ -988,6 +1030,7 @@ impl World {
             if was_up {
                 assert!(self.sim.gate, "the flag is never up before the gate");
                 self.sim.collect();
+                self.sync_weak_handles();
             }
             if flag() == 0 {
                 break;
@@ -999,6 +1042,7 @@ impl World {
         let r = collector::force_collect();
         if self.sim.gate {
             assert_eq!(r, self.sim.collect() as i64, "forced collection count");
+            self.sync_weak_handles();
         } else {
             assert_eq!(r, -1);
             assert!(self.sim.garbage().is_empty(), "no garbage can exist before the gate");
@@ -1010,6 +1054,16 @@ impl World {
             assert_eq!(alive(node), self.sim.exists[i], "{what}: node {i} existence");
             if self.sim.exists[i] {
                 assert_eq!(bork_arena_strong_count(node), self.sim.rc(i), "{what}: node {i} strong count");
+            }
+        }
+        // World Weak slots must track model ownership exactly: a stale slot pointer is a use-after-free waiting to happen.
+        assert_eq!(self.weak_handles.len(), self.sim.weaks.len(), "{what}: weak bookkeeping length");
+        for (k, slot) in self.weak_handles.iter().enumerate() {
+            let model = self.sim.weaks[k];
+            assert_eq!(slot.is_some(), model.is_some(), "{what}: weak {k} World/model desync (slot={} model={model:?})", slot.is_some());
+            if let (Some((ptr, _)), Some((from, _))) = (slot, model) {
+                assert!(!ptr.is_null(), "{what}: weak {k} null slot");
+                assert!(self.sim.exists[from], "{what}: weak {k} owner {from} is dead in the model but the slot survived");
             }
         }
         let garbage = self.sim.garbage();
@@ -1031,6 +1085,7 @@ impl World {
             }
         }
         for k in 0..self.weak_handles.len() {
+            self.sync_weak_handles();
             if self.weak_handles[k].is_some() {
                 self.drop_weak(k);
                 self.check(&format!("{what} teardown weak {k}"));
@@ -1069,7 +1124,7 @@ impl World {
     }
 }
 
-unsafe fn run_sequence(seed: u64, steps: usize) {
+unsafe fn run_sequence(seed: u64, steps: usize) -> WeakStats {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new();
     for step in 0..steps {
@@ -1077,17 +1132,16 @@ unsafe fn run_sequence(seed: u64, steps: usize) {
         let pick = rng.below(100);
         let what = format!("seed {seed} step {step} op {pick}");
         match pick {
-            0..=14 if w.nodes.len() < 12 => w.new_node(),
-            // Occasional Weak handles: a newer owner holds a real Weak on an older arena. Weak contributes
-            // no counted edge, so model rc/reachability are unaffected; the observation check below
-            // compares successful vs expired outcomes against the model.
-            10..=13 if live.len() >= 2 => {
+            // Disjoint ranges (the Weak branch must not be shadowed by node creation).
+            0..=9 if w.nodes.len() < 12 => w.new_node(),
+            10..=19 if live.len() >= 2 => {
+                // Real Weak: newer owner -> older arena. No counted edge; observation outcomes compared to model.
                 let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
                 if from > to {
                     w.add_weak(from, to);
                 }
             }
-            15..=29 if live.len() >= 2 => {
+            20..=29 if live.len() >= 2 => {
                 let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
                 if from != to {
                     w.add_handle(from, to);
@@ -1160,15 +1214,114 @@ unsafe fn run_sequence(seed: u64, steps: usize) {
         w.check(&format!("seed {seed} quiesce"));
     }
     assert!(w.sim.garbage().is_empty(), "seed {seed}: pending-driven collection left garbage {:?}", w.sim.garbage());
+    let stats = WeakStats {
+        owner_rc_destroyed: w.sim.rc_owner_weaks_lost,
+        owner_collected: w.sim.collected_owner_weaks_lost,
+        ..w.stats
+    };
     w.tear_down(&format!("seed {seed}"));
+    stats
 }
 
 #[test]
 fn random_operation_sequences_match_the_independent_model() {
     let _lock = lock();
+    let mut total = WeakStats::default();
     for seed in 1..=300u64 {
-        run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
+        let s = run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
+        total.created += s.created;
+        total.observed_live += s.observed_live;
+        total.observed_expired += s.observed_expired;
+        total.owner_rc_destroyed += s.owner_rc_destroyed;
+        total.owner_collected += s.owner_collected;
     }
+    // Aggregate coverage: every Weak transition must actually happen somewhere in the 300 seeds.
+    assert!(total.created > 0, "no Weak was ever created in 300 seeds: {total:?}");
+    assert!(total.observed_live > 0, "no successful Weak observation in 300 seeds: {total:?}");
+    assert!(total.observed_expired > 0, "no expired Weak observation in 300 seeds: {total:?}");
+    assert!(total.owner_rc_destroyed > 0, "no Weak owner destroyed by ordinary RC in 300 seeds: {total:?}");
+    assert!(total.owner_collected > 0, "no Weak owner destroyed by collection in 300 seeds: {total:?}");
+    eprintln!("level-B Weak coverage over 300 seeds: {total:?}");
+}
+
+/// Deterministic regression (r4890487043/r4890488464): a Weak owner destroyed by ordinary RC must leave
+/// no stale World slot for `tear_down`/`drop_weak` to dereference. The registered drop already ran.
+#[test]
+fn weak_owner_destroyed_by_rc_leaves_no_stale_slot_for_teardown() {
+    collector_test(TRACING, || unsafe {
+        let mut w = World::new();
+        w.new_node(); // 0: older target
+        w.new_node(); // 1: newer Weak owner
+        w.add_weak(1, 0);
+        w.check("weak rc-owner setup");
+        assert!(w.weak_handles[0].is_some() && w.sim.weaks[0].is_some());
+        // Destroy the owner by ordinary RC only (its creator count is its last lease).
+        w.release_creator(1);
+        w.check("weak rc-owner destroyed");
+        assert!(w.weak_handles[0].is_none(), "stale Weak slot survived RC owner destruction");
+        assert!(w.sim.weaks[0].is_none());
+        assert_eq!(w.sim.rc_owner_weaks_lost, 1);
+        w.tear_down("weak rc-owner");
+        assert!(w.sim.exists.iter().all(|e| !e));
+    });
+}
+
+/// Deterministic regression: a Weak owner destroyed by collection must leave no stale World slot.
+/// The owner is part of an unreachable cycle; the Weak points at a rooted survivor.
+#[test]
+fn weak_owner_destroyed_by_collection_leaves_no_stale_slot_for_teardown() {
+    collector_test(TRACING, || unsafe {
+        let mut w = World::new();
+        w.new_node(); // 0: rooted survivor (keeps creator)
+        w.new_node(); // 1: cycle member
+        w.new_node(); // 2: cycle member, Weak owner (newer than 0)
+        w.add_handle(2, 1);
+        w.add_handle(1, 2); // backward edge opens the gate
+        w.add_weak(2, 0);
+        w.check("weak collected-owner setup");
+        assert!(w.weak_handles[2].is_some());
+        w.release_creator(1);
+        w.release_creator(2);
+        w.check("weak collected-owner garbage");
+        w.force();
+        w.check("weak collected-owner collected");
+        assert!(!w.sim.exists[1] && !w.sim.exists[2] && w.sim.exists[0]);
+        assert!(w.weak_handles[2].is_none(), "stale Weak slot survived collection of its owner");
+        assert!(w.sim.weaks[2].is_none());
+        assert!(w.sim.collected_owner_weaks_lost >= 1, "collection path did not clear the Weak entry");
+        // Expired observation is impossible through a dead owner slot (must not dereference it);
+        // teardown must stay safe from here.
+        w.tear_down("weak collected-owner");
+        assert!(w.sim.exists.iter().all(|e| !e));
+    });
+}
+
+/// Deterministic Weak lifecycle through the model: create, observe live, collect target, observe expired.
+#[test]
+fn weak_observe_live_then_expired_through_the_model() {
+    collector_test(TRACING, || unsafe {
+        let mut w = World::new();
+        w.new_node(); // 0 target (older)
+        w.new_node(); // 1 owner (newer)
+        w.new_node(); // 2 cycle partner for the target
+        w.add_handle(2, 0);
+        w.add_handle(0, 2); // cycle 0<->2, gate opens on the backward edge
+        w.add_weak(1, 0);
+        w.observe_weak(2);
+        assert_eq!(w.stats.observed_live, 1);
+        assert_eq!(w.sim.obs[0], 1);
+        w.release_observation(w.observations.len() - 1);
+        w.release_creator(0);
+        w.release_creator(2);
+        w.check("weak lifecycle garbage");
+        w.force();
+        w.check("weak lifecycle collected");
+        assert!(!w.sim.exists[0]);
+        // Owner 1 is alive (creator held): the Weak slot is live, the target is gone -> expired observation.
+        w.observe_weak(2);
+        assert_eq!(w.stats.observed_expired, 1);
+        w.tear_down("weak lifecycle");
+    });
 }
 
 #[test]
