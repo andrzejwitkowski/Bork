@@ -26,7 +26,7 @@ pub(crate) enum LeaseClass {
 }
 
 /// How a lease was acquired, which decides how it is released.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Kind {
     /// The creator's count of a new dynamic arena; moves to the owner at `RegisterStrongRoot`.
     Initial,
@@ -497,3 +497,18 @@ pub(crate) fn stored_handles(owner: usize) -> Vec<(usize, usize)> {
     v
 }
 
+/// Every lease the ledger attributes to `owner` as `(slot, target, kind)`, sorted: the independent side of the full
+/// TE+ comparison (Root and Handle leases, multiplicity preserved). Read-only.
+pub(crate) fn leases_of(owner: usize) -> Vec<(Option<usize>, usize, Kind)> {
+    let mut v: Vec<_> = LEDGER.with(|l| {
+        let l = l.borrow();
+        l.by_owner.get(&owner).map(|ids| ids.iter().map(|id| &l.leases[id]).map(|x| (x.slot, x.target, x.kind)).collect()).unwrap_or_default()
+    });
+    v.sort_unstable();
+    v
+}
+
+/// Number of counted leases the ledger holds on `target` (must equal its `strong_count`).
+pub(crate) fn cardinality(target: usize) -> usize {
+    LEDGER.with(|l| l.borrow().by_target.get(&target).map_or(0, Vec::len))
+}
