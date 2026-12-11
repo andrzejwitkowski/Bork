@@ -5,8 +5,13 @@ pub(crate) mod debug;
 pub(crate) mod policy;
 #[cfg(test)]
 mod policy_tests;
-// RFC 0008 §10.2: transactional destruction of a garbage set. Reached only from tests until the collector is wired (M6d).
-#[cfg_attr(not(test), allow(dead_code))]
+// Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
+mod gc_config;
+// Collector activation: domain ownership, pending publication, the poll pipeline (#438).
+mod collector;
+#[cfg(test)]
+mod collector_tests;
+// RFC 0008 §10.2: transactional destruction of a garbage set; called by the collector (#438).
 mod destroy_set;
 #[cfg(test)]
 mod destroy_tests;
@@ -519,6 +524,10 @@ struct RuntimeState {
     backward_seen: bool,
     /// Membership of the live dynamic arenas (RFC 0008 §9.1); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
+    /// Effective collector configuration of this domain, fixed at construction (#438).
+    config: gc_config::GcConfig,
+    /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
+    domain: Option<u64>,
 }
 
 impl RuntimeState {
@@ -545,6 +554,10 @@ impl RuntimeState {
             peak_footprint += a.peak_footprint;
         }
         eprintln!("bork arena stats: arenas={n} allocated_bytes={allocated} peak_live_bytes={peak_live} peak_footprint_bytes={peak_footprint}");
+        if self.config.mode != gc_config::GcMode::Off {
+            let c = collector::stats();
+            eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
+        }
     }
 }
 
@@ -562,6 +575,10 @@ impl Drop for RuntimeState {
         }
         #[cfg(feature = "debug-runtime")]
         debug::invalidate();
+        // Last: after this store another domain may own collection and publish its own pending work.
+        if let Some(id) = self.domain {
+            collector::release_domain(id);
+        }
     }
 }
 
@@ -587,12 +604,16 @@ impl RuntimeState {
         );
         #[cfg(feature = "debug-runtime")]
         debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
+        let config = gc_config::config();
+        let domain = collector::claim_domain(config);
         Self {
             pool: ArenaPool::default(),
             next_arena_id: 2,
             controls,
             backward_seen: false,
             policy: policy::ActivePolicy::default(),
+            config,
+            domain,
         }
     }
 
@@ -810,15 +831,16 @@ enum Task {
 }
 
 /// RFC 0008 §8.4: generated code loads this at every `CollectionSafepoint` and calls `bork_gc_poll` when set.
-/// Nothing sets it until the collector (M6); the poll never clears it, so pending work is never lost.
+/// Written only by the one domain that owns collection (`collector::sync_pending`); stays 0 while collection is off.
 #[no_mangle]
 pub static bork_gc_pending: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Safepoint entry. A stub until M6: it consumes no work and touches no `RuntimeState` borrow, so it is safe at any
-/// safepoint, including one reached from a drop during destruction. A real collection must also check `IN_DESTRUCTION`
-/// and never run inside `bork_arena_pop`/`bork_arena_reset`.
+/// Safepoint entry (RFC 0008 §8.4, §9.1). Collects only when this thread's domain owns collection, the backward gate is
+/// open and the runtime is in a stable state; otherwise it returns without consuming pending work. See `collector`.
 #[no_mangle]
-pub extern "C" fn bork_gc_poll() {}
+pub extern "C" fn bork_gc_poll() {
+    collector::poll();
+}
 
 thread_local! {
     // Separate from RUNTIME: drops run with no RUNTIME borrow and re-enter destroy_control.
@@ -908,7 +930,7 @@ pub(crate) fn registered_trace_fns(arena: *mut c_void) -> Vec<Option<TraceFn>> {
 }
 
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
-/// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390); collection itself is M6.
+/// entry: it also covers cycles that never reach destruction through RC. Safepoints call `bork_gc_poll` (#390), which collects through `collector` (M6d).
 #[cfg(feature = "debug-runtime")]
 pub(crate) fn verify_trace_all() {
     // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.
@@ -1041,6 +1063,27 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             trace,
         });
     });
+    // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
+    // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
+    // `Observation` is a residual root and `Opaque` traces nothing: registering them cannot make anything unreachable.
+    if matches!(kind, GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum) {
+        #[cfg(test)]
+        if tests_hooks::E2_DISABLED.get() {
+            return;
+        }
+        RUNTIME.with(|runtime| {
+            policy::CyclePolicy::on_internalize(&mut runtime.borrow_mut().policy, id_from_token(arena));
+        });
+        collector::sync_pending();
+    }
+}
+
+/// Test-only switches used by mutation checks: they prove that a regression test fails when a hook is removed.
+#[cfg(test)]
+pub(crate) mod tests_hooks {
+    thread_local! {
+        pub(crate) static E2_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 }
 
 /// `Opaque` registration: nothing is traced for it.
@@ -1195,6 +1238,8 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
             }
         }
     });
+    // E3: the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
+    collector::sync_pending();
     #[cfg(feature = "debug-runtime")]
     {
         class
@@ -1394,14 +1439,22 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
     let id = id_from_token(arena);
     let destroy = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
+        let runtime = &mut *runtime;
         let control = runtime
             .controls
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert!(control.strong_count > 0, "arena strong_count underflow");
         control.strong_count -= 1;
-        control.strong_count == 0 && control.state == ArenaState::Alive
+        let alive = control.state == ArenaState::Alive;
+        let destroy = control.strong_count == 0 && alive;
+        if control.strong_count > 0 && alive {
+            // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
+            policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+        }
+        destroy
     });
+    collector::sync_pending();
     if destroy {
         destroy_control(id);
     }
@@ -1606,15 +1659,6 @@ pub unsafe extern "C" fn bork_arena_free(arena: *mut c_void, ptr: *mut c_void, s
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_poll_stub_keeps_pending_work() {
-        use std::sync::atomic::Ordering::Relaxed;
-        bork_gc_pending.store(1, Relaxed);
-        bork_gc_poll();
-        assert_eq!(bork_gc_pending.load(Relaxed), 1, "the stub must not consume work it did not process");
-        bork_gc_pending.store(0, Relaxed);
-    }
 
     fn fill(ptr: *mut u8, n: usize, v: u8) {
         unsafe { std::ptr::write_bytes(ptr, v, n) };

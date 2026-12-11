@@ -164,7 +164,17 @@ mod codegen {
         command
     }
 
-    fn build_and_run(path: &Path, out_bin: &Path, debug: bool) -> (i32, String, String) {
+    /// Sets or removes BOTH collector variables, never inheriting them from the environment of the test run (#438):
+    /// `collect` runs the program with `BORK_ADAPTIVE_GC=tracing` and `BORK_ADAPTIVE_GC_EAGER=1`.
+    fn collector_env(command: &mut Command, collect: bool) -> &mut Command {
+        if collect {
+            command.env("BORK_ADAPTIVE_GC", "tracing").env("BORK_ADAPTIVE_GC_EAGER", "1")
+        } else {
+            command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER")
+        }
+    }
+
+    fn build_and_run(path: &Path, out_bin: &Path, debug: bool, collect: bool) -> (i32, String, String) {
         let build = build_command(debug)
             .arg(out_bin)
             .arg(path)
@@ -175,7 +185,7 @@ mod codegen {
         if build_code != 0 {
             return (build_code, build_stderr, String::new());
         }
-        let run = Command::new(out_bin).output().expect("run binary");
+        let run = collector_env(&mut Command::new(out_bin), collect).output().expect("run binary");
         let run_code = run.status.code().unwrap_or(1);
         let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
         (run_code, build_stderr, stdout)
@@ -183,12 +193,26 @@ mod codegen {
 
     #[test]
     fn programs_corpus_build_and_build_fail() {
-        run_build_corpus(false);
+        run_build_corpus(false, false);
     }
 
     #[test]
     fn programs_corpus_debug_build_and_build_fail() {
-        run_build_corpus(true);
+        run_build_corpus(true, false);
+    }
+
+    /// #438: the same corpus, same exit codes and stdout, with collection configured (`tracing` + EAGER) on the release
+    /// runtime. Honest scope: no corpus program creates a backward (adaptive) lease, so the gate never opens and no
+    /// collection runs. This proves "configuring the collector changes nothing and aborts nothing", not collection and
+    /// not language-level A5 validation; that waits for executable adaptive `Ref` (see the enabling issue).
+    #[test]
+    fn programs_corpus_build_tracing_eager() {
+        run_build_corpus(false, true);
+    }
+
+    #[test]
+    fn programs_corpus_debug_build_tracing_eager() {
+        run_build_corpus(true, true);
     }
 
     const AUDIT_KEYS: [&str; 13] = [
@@ -268,7 +292,18 @@ mod codegen {
     /// Hidden backward leases are printed as input for decision D3, they do not fail the test.
     #[test]
     fn programs_corpus_lease_audit() {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-programs-audit");
+        lease_audit_corpus(false);
+    }
+
+    /// #438: the audit with collection configured; every run must still print a complete report with the same rules.
+    /// Same honest scope as `programs_corpus_build_tracing_eager`: the gate never opens on this corpus.
+    #[test]
+    fn programs_corpus_lease_audit_tracing_eager() {
+        lease_audit_corpus(true);
+    }
+
+    fn lease_audit_corpus(collect: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if collect { "bork-programs-audit-gc" } else { "bork-programs-audit" });
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).unwrap();
         let mut files = Vec::new();
@@ -285,7 +320,7 @@ mod codegen {
             let bin = scratch.join(path.file_stem().unwrap());
             let build = build_command(true).arg(&bin).arg(path).output().expect("spawn bork build");
             assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
-            let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().expect("run binary");
+            let run = collector_env(Command::new(&bin).env("BORK_LEASE_AUDIT", "1"), collect).output().expect("run binary");
             let stderr = String::from_utf8_lossy(&run.stderr);
             let want_exit = expect.exit.unwrap_or(0);
             // Same mapping as `build_and_run` for the expectation (a signal counts as exit 1), but the way the
@@ -346,11 +381,171 @@ mod codegen {
         }
     }
 
-    fn run_build_corpus(debug: bool) {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug {
-            "bork-programs-debug"
+    /// How one run of a compiled program ended: everything the equivalence check compares.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outcome {
+        code: Option<i32>,
+        signal: Option<i32>,
+        stdout: String,
+    }
+
+    fn run_outcome(bin: &Path, debug: bool, collect: bool) -> (Outcome, String) {
+        let mut command = Command::new(bin);
+        collector_env(&mut command, collect).env("BORK_ARENA_STATS", "1");
+        if debug {
+            command.env("BORK_LEASE_AUDIT", "1");
         } else {
-            "bork-programs"
+            command.env_remove("BORK_LEASE_AUDIT");
+        }
+        let run = command.output().expect("run binary");
+        let outcome = Outcome {
+            code: run.status.code(),
+            signal: std::os::unix::process::ExitStatusExt::signal(&run.status),
+            stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
+        };
+        (outcome, String::from_utf8_lossy(&run.stderr).into_owned())
+    }
+
+    /// The `bork gc stats` line of a collecting run, distinguished from its absence: a missing line is only
+    /// legitimate when the run never reached teardown (see `corpus_equivalence`); a present line missing or
+    /// garbling a field is malformed and fails.
+    #[derive(Debug, PartialEq)]
+    struct GcStats {
+        polls: u64,
+        blocked: u64,
+        collections: u64,
+        arenas_destroyed: u64,
+        backward_seen: u64,
+    }
+    impl GcStats {
+        fn is_zero_collector(&self) -> bool {
+            self.polls == 0 && self.blocked == 0 && self.collections == 0 && self.arenas_destroyed == 0 && self.backward_seen == 0
+        }
+    }
+    fn gc_stats(stderr: &str) -> Result<Option<GcStats>, String> {
+        let mut lines = stderr.lines().filter(|l| l.starts_with("bork gc stats:"));
+        let Some(line) = lines.next() else { return Ok(None) };
+        if lines.next().is_some() {
+            return Err("more than one gc stats line".into());
+        }
+        let field = |name: &str| -> Result<u64, String> {
+            line.split_whitespace()
+                .filter_map(|kv| kv.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
+                .next()
+                .ok_or_else(|| format!("gc stats line is missing `{name}`: {line}"))?
+                .parse::<u64>()
+                .map_err(|e| format!("gc stats `{name}`: {e}: {line}"))
+        };
+        Ok(Some(GcStats {
+            polls: field("polls")?,
+            blocked: field("blocked")?,
+            collections: field("collections")?,
+            arenas_destroyed: field("arenas_destroyed")?,
+            backward_seen: field("backward_seen")?,
+        }))
+    }
+
+    #[test]
+    fn gc_stats_distinguishes_missing_from_malformed() {
+        let good = "bork gc stats: polls=3 blocked=1 collections=2 arenas_destroyed=5 backward_seen=1\n";
+        let s = gc_stats(good).unwrap().unwrap();
+        assert_eq!((s.polls, s.collections, s.backward_seen), (3, 2, 1));
+        assert!(gc_stats("").unwrap().is_none(), "absent, not malformed");
+        assert!(gc_stats("bork gc stats: polls=1 blocked=0 collections=0 arenas_destroyed=0\n").is_err(), "truncated line is malformed");
+        assert!(gc_stats("bork gc stats: polls=x blocked=0 collections=0 arenas_destroyed=0 backward_seen=0\n").is_err());
+        assert!(gc_stats(&format!("{good}{good}")).is_err(), "repeated line");
+    }
+
+    /// #438: runs every Build program with collection off and with `tracing` + EAGER and compares the COMPLETE outcome:
+    /// termination (exit code or signal), stdout and, on the debug runtime, the whole audit report. It also verifies the
+    /// claim the matrix rests on: the backward gate never opens on this corpus. Evidence, per program:
+    /// - debug: the audit report has `adaptive_backward_leases = 0` and `hidden_backward_leases = 0` (the only way to
+    ///   open the gate is a counted lease from a newer owner to an older target);
+    /// - both runtimes: the runtime's own `bork gc stats` line in the collecting run IS REQUIRED for every run that
+    ///   reaches teardown, reports `backward_seen=0`, and shows zero collector activity. Missing stats are legitimate
+    ///   ONLY when the run never reaches teardown (an expected SIGABRT, on which `report_stats` never runs, or the
+    ///   debug corpus's own "no audit report" case); a present but malformed line always fails. A disabled collector
+    ///   must print no gc stats line at all.
+    /// A program that is expected to abort never reaches teardown: it must end with SIGABRT in BOTH configurations
+    /// and is listed, not audited. If a corpus program ever does open the gate, this test fails and must be rewritten to
+    /// say what is then exercised; it never accepts it silently.
+    fn corpus_equivalence(debug: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug { "bork-programs-equiv-debug" } else { "bork-programs-equiv" });
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        let mut files = Vec::new();
+        collect_bork_files(&programs_root(), &mut files);
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
+        for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+            let bin = scratch.join(path.file_stem().unwrap());
+            let build = build_command(debug).arg(&bin).arg(path).output().expect("spawn bork build");
+            assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
+            let (off, off_err) = run_outcome(&bin, debug, false);
+            let (on, on_err) = run_outcome(&bin, debug, true);
+            assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing+EAGER\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
+            compared += 1;
+            let on_stats = gc_stats(&on_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let off_stats = gc_stats(&off_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(off_stats.is_none(), "{}: a disabled collector printed gc stats", path.display());
+            let stats_required = off.signal.is_none(); // SIGABRT runs never reach `report_stats`
+            match on_stats {
+                Some(stats) => {
+                    assert!(
+                        stats.is_zero_collector(),
+                        "{}: the collector ran on a corpus program: backward_seen={}, polls={}, collections={}, arenas_destroyed={}\n{on_err}",
+                        path.display(), stats.backward_seen, stats.polls, stats.collections, stats.arenas_destroyed
+                    );
+                    with_stats += 1;
+                }
+                None => assert!(
+                    !stats_required,
+                    "{}: collecting run reached teardown without a gc stats line (expected-SIGABRT programs are the only exception)\n{on_err}",
+                    path.display()
+                ),
+            }
+            if !debug {
+                // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
+                if off.signal.is_some() {
+                    assert_eq!(off.signal, Some(6), "{}: a crash that is not SIGABRT: {off:?}", path.display());
+                    aborted.push(path.display().to_string());
+                }
+                continue;
+            }
+            match (parse_audit_report(&off_err), parse_audit_report(&on_err)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a, b, "{}: audit reports differ", path.display());
+                    for key in ["adaptive_backward_leases", "hidden_backward_leases"] {
+                        assert_eq!(a[key], 0, "{}: {key} > 0: this program opens the backward gate, so the corpus no longer proves 'collection is never exercised'", path.display());
+                    }
+                }
+                (Err(a), Err(b)) if a.starts_with("no audit report") && b.starts_with("no audit report") => {
+                    assert_eq!(off.signal, Some(6), "{}: a program without a report must have aborted (SIGABRT), ended {off:?}", path.display());
+                    aborted.push(path.display().to_string());
+                }
+                (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / on {b:?}", path.display()),
+            }
+        }
+        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts", aborted.len());
+        assert!(compared > 0 && with_stats > 0, "nothing was compared or the collector never reported: the check is dead");
+    }
+
+    #[test]
+    fn programs_corpus_equivalence_between_off_and_tracing_eager() {
+        corpus_equivalence(false);
+    }
+
+    #[test]
+    fn programs_corpus_debug_equivalence_between_off_and_tracing_eager() {
+        corpus_equivalence(true);
+    }
+
+    fn run_build_corpus(debug: bool, collect: bool) {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(match (debug, collect) {
+            (true, false) => "bork-programs-debug",
+            (false, false) => "bork-programs",
+            (true, true) => "bork-programs-debug-gc",
+            (false, true) => "bork-programs-gc",
         });
         let _ = fs::remove_dir_all(&scratch);
         fs::create_dir_all(&scratch).unwrap();
@@ -365,7 +560,7 @@ mod codegen {
                     let source = fs::read_to_string(&path).unwrap();
                     let expect = parse_directives(&source);
                     let bin = scratch.join(path.file_stem().unwrap());
-                    let (run_code, build_stderr, stdout) = build_and_run(&path, &bin, debug);
+                    let (run_code, build_stderr, stdout) = build_and_run(&path, &bin, debug, collect);
                     assert!(
                         bin.exists(),
                         "{}: build failed:\n{build_stderr}",

@@ -2,7 +2,7 @@
 //!
 //! Input contract: `g` must be garbage computed by `policy.collect` from the current stable snapshot, with no mutator
 //! activity in between. Validation checks identity, state and mode only; it does not prove the set is unreachable.
-//! Nothing outside tests calls this until the collector is wired (M6d).
+//! The collector (`collector::collect_once`, M6d) is the only production caller.
 //!
 //! Phases: 0 detach every member from the policy; 1 mark `Destroying` and metadata-pin (`weak_count += 1`) every member;
 //! 2 run all drops; 3 verify; 4 recycle payloads (control blocks survive on the pins); 5 unpin, then drain the external
