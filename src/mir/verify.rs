@@ -65,7 +65,12 @@ struct State {
 }
 
 pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, errors: Vec::new() };
+    verify_with(body, tcx, &super::Summaries::default())
+}
+
+/// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
+pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+    let mut v = Verifier { body, tcx, sums, errors: Vec::new() };
     v.run();
     v.errors
 }
@@ -81,6 +86,7 @@ pub fn verify_or_panic(body: &Body, tcx: &TyCtx) {
 struct Verifier<'a> {
     body: &'a Body,
     tcx: &'a TyCtx,
+    sums: &'a super::Summaries,
     errors: Vec<VerifyError>,
 }
 
@@ -140,7 +146,7 @@ impl Verifier<'_> {
             self.check_values();
         }
         if self.errors.is_empty() {
-            for (b, si, m) in super::lease::check(self.body, self.tcx) {
+            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums) {
                 self.err(Some(b), si, m);
             }
         }
@@ -204,6 +210,11 @@ impl Verifier<'_> {
         }
     }
 
+    /// A buffer local reached through `Deref` alone: the same storage as the bare local (see `Place::is_deref_only`).
+    fn is_buf_deref(&self, p: &Place) -> bool {
+        p.is_deref_only() && self.body.local(p.local).is_some_and(|d| self.tcx.buf_elem(d.ty).or_else(|| self.tcx.segbuf_elem(d.ty)).is_some())
+    }
+
     /// One statement or terminator: reads are checked against `st` before its definitions apply (the order `walk`
     /// reports). Returns the violations and advances `st`.
     fn apply_values<'b>(&self, st: &mut ValueState, walk: impl FnOnce(&mut dyn FnMut(Use<'b>))) -> Vec<String> {
@@ -233,11 +244,11 @@ impl Verifier<'_> {
             Use::Read(p) | Use::Op(Operand::Copy(p) | Operand::Reborrow(p)) => read(st, p, &mut errors),
             Use::Consume(p) | Use::Op(Operand::Move(p)) => {
                 read(st, p, &mut errors);
-                if p.is_bare() {
+                if p.is_bare() || self.is_buf_deref(p) {
                     moves.push(p.local);
                 }
             }
-            Use::Def(p) if p.is_bare() => defs.push(p.local),
+            Use::Def(p) if p.is_bare() || self.is_buf_deref(p) => defs.push(p.local),
             // A store into `a.f` / `a[i]` needs `a` (and `i`) to be there; it does not initialise `a`.
             Use::Def(p) => read(st, p, &mut errors),
             Use::Local(l) => defs.push(l),
@@ -469,7 +480,7 @@ impl Verifier<'_> {
                 problem = Some(format!("a Ref handle is copied into `{dst:?}` without `Store`"));
             }
             StmtKind::Intrinsic { dst, op, args, arena } => {
-                let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare()).and_then(|p| self.body.local(p.local));
+                let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare() || self.is_buf_deref(p)).and_then(|p| self.body.local(p.local));
                 let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));
                 let ref_elem = elem.is_some_and(|e| self.tcx.is_managed_ref(e));
                 problem = match op {
