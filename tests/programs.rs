@@ -406,11 +406,54 @@ mod codegen {
         (outcome, String::from_utf8_lossy(&run.stderr).into_owned())
     }
 
-    /// `polls=P ... collections=C` of the `bork gc stats` line, if the runtime printed one.
-    fn gc_stats(stderr: &str) -> Option<(u64, u64)> {
-        let line = stderr.lines().find(|l| l.starts_with("bork gc stats:"))?;
-        let field = |name: &str| line.split_whitespace().find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=')?.parse::<u64>().ok());
-        Some((field("polls")?, field("collections")?))
+    /// The `bork gc stats` line of a collecting run, distinguished from its absence: a missing line is only
+    /// legitimate when the run never reached teardown (see `corpus_equivalence`); a present line missing or
+    /// garbling a field is malformed and fails.
+    #[derive(Debug, PartialEq)]
+    struct GcStats {
+        polls: u64,
+        blocked: u64,
+        collections: u64,
+        arenas_destroyed: u64,
+        backward_seen: u64,
+    }
+    impl GcStats {
+        fn is_zero_collector(&self) -> bool {
+            self.polls == 0 && self.blocked == 0 && self.collections == 0 && self.arenas_destroyed == 0 && self.backward_seen == 0
+        }
+    }
+    fn gc_stats(stderr: &str) -> Result<Option<GcStats>, String> {
+        let mut lines = stderr.lines().filter(|l| l.starts_with("bork gc stats:"));
+        let Some(line) = lines.next() else { return Ok(None) };
+        if lines.next().is_some() {
+            return Err("more than one gc stats line".into());
+        }
+        let field = |name: &str| -> Result<u64, String> {
+            line.split_whitespace()
+                .filter_map(|kv| kv.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
+                .next()
+                .ok_or_else(|| format!("gc stats line is missing `{name}`: {line}"))?
+                .parse::<u64>()
+                .map_err(|e| format!("gc stats `{name}`: {e}: {line}"))
+        };
+        Ok(Some(GcStats {
+            polls: field("polls")?,
+            blocked: field("blocked")?,
+            collections: field("collections")?,
+            arenas_destroyed: field("arenas_destroyed")?,
+            backward_seen: field("backward_seen")?,
+        }))
+    }
+
+    #[test]
+    fn gc_stats_distinguishes_missing_from_malformed() {
+        let good = "bork gc stats: polls=3 blocked=1 collections=2 arenas_destroyed=5 backward_seen=1\n";
+        let s = gc_stats(good).unwrap().unwrap();
+        assert_eq!((s.polls, s.collections, s.backward_seen), (3, 2, 1));
+        assert!(gc_stats("").unwrap().is_none(), "absent, not malformed");
+        assert!(gc_stats("bork gc stats: polls=1 blocked=0 collections=0 arenas_destroyed=0\n").is_err(), "truncated line is malformed");
+        assert!(gc_stats("bork gc stats: polls=x blocked=0 collections=0 arenas_destroyed=0 backward_seen=0\n").is_err());
+        assert!(gc_stats(&format!("{good}{good}")).is_err(), "repeated line");
     }
 
     /// #438: runs every Build program with collection off and with `tracing` + EAGER and compares the COMPLETE outcome:
@@ -418,8 +461,11 @@ mod codegen {
     /// claim the matrix rests on: the backward gate never opens on this corpus. Evidence, per program:
     /// - debug: the audit report has `adaptive_backward_leases = 0` and `hidden_backward_leases = 0` (the only way to
     ///   open the gate is a counted lease from a newer owner to an older target);
-    /// - both runtimes: the runtime's own `bork gc stats` line in the collecting run shows `polls=0 collections=0`
-    ///   (under EAGER every safepoint polls once the gate is open, so any gate opening would show up as polls).
+    /// - both runtimes: the runtime's own `bork gc stats` line in the collecting run IS REQUIRED for every run that
+    ///   reaches teardown, reports `backward_seen=0`, and shows zero collector activity. Missing stats are legitimate
+    ///   ONLY when the run never reaches teardown (an expected SIGABRT, on which `report_stats` never runs, or the
+    ///   debug corpus's own "no audit report" case); a present but malformed line always fails. A disabled collector
+    ///   must print no gc stats line at all.
     /// A program that is expected to abort never reaches teardown: it must end with SIGABRT in BOTH configurations
     /// and is listed, not audited. If a corpus program ever does open the gate, this test fails and must be rewritten to
     /// say what is then exercised; it never accepts it silently.
@@ -439,11 +485,25 @@ mod codegen {
             let (on, on_err) = run_outcome(&bin, debug, true);
             assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing+EAGER\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
             compared += 1;
-            if let Some((polls, collections)) = gc_stats(&on_err) {
-                assert_eq!((polls, collections), (0, 0), "{}: the collector ran on a corpus program: the backward gate opened ({on_err})", path.display());
-                with_stats += 1;
+            let on_stats = gc_stats(&on_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let off_stats = gc_stats(&off_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(off_stats.is_none(), "{}: a disabled collector printed gc stats", path.display());
+            let stats_required = off.signal.is_none(); // SIGABRT runs never reach `report_stats`
+            match on_stats {
+                Some(stats) => {
+                    assert!(
+                        stats.is_zero_collector(),
+                        "{}: the collector ran on a corpus program: backward_seen={}, polls={}, collections={}, arenas_destroyed={}\n{on_err}",
+                        path.display(), stats.backward_seen, stats.polls, stats.collections, stats.arenas_destroyed
+                    );
+                    with_stats += 1;
+                }
+                None => assert!(
+                    !stats_required,
+                    "{}: collecting run reached teardown without a gc stats line (expected-SIGABRT programs are the only exception)\n{on_err}",
+                    path.display()
+                ),
             }
-            assert!(gc_stats(&off_err).is_none(), "{}: a disabled collector printed gc stats", path.display());
             if !debug {
                 // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
                 if off.signal.is_some() {

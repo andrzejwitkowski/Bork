@@ -556,7 +556,7 @@ impl RuntimeState {
         eprintln!("bork arena stats: arenas={n} allocated_bytes={allocated} peak_live_bytes={peak_live} peak_footprint_bytes={peak_footprint}");
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
-            eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={}", c.polls, c.blocked, c.collections, c.arenas_destroyed);
+            eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
         }
     }
 }

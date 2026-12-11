@@ -1,4 +1,5 @@
 mod link;
+pub use link::link_executable;
 pub mod llvm;
 
 use std::path::Path;
