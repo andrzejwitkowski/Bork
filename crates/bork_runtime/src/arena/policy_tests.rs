@@ -139,10 +139,6 @@ fn garbage_nodes(b: &Built, a: &Analysis) -> BTreeSet<usize> {
     a.garbage.iter().map(|id| b.nodes.iter().position(|n| n.addr() == id.as_usize()).expect("garbage is a node")).collect()
 }
 
-fn analyze() -> Result<Analysis, PolicyError> {
-    analyze_now()
-}
-
 /// Everything an analysis must not touch.
 type Fingerprint = (Vec<(usize, usize, usize, ArenaState, usize)>, bool);
 
@@ -175,8 +171,8 @@ fn check(m: &Model, expect: &[usize]) {
         let b = build(&m);
         assert_membership_matches_scan();
         let before = fingerprint();
-        let first = analyze().expect("consistent graph");
-        let second = analyze().expect("consistent graph");
+        let first = analyze_now().expect("consistent graph");
+        let second = analyze_now().expect("consistent graph");
         assert_eq!(fingerprint(), before, "analysis must not touch the runtime");
         assert_eq!(garbage_nodes(&b, &first), expect.iter().copied().collect(), "named expectation");
         assert_eq!(garbage_nodes(&b, &first), m.expected_garbage(), "independent oracle");
@@ -227,13 +223,6 @@ fn garbage_may_point_at_surviving_arenas() {
 }
 
 #[test]
-fn a_raw_external_lease_roots_the_arena() {
-    // `retain_strong` stands for a temporary or an observation held by code outside the graph.
-    let m = model(2, &[(0, 1), (1, 0)], &[1]);
-    check(&m, &[]);
-}
-
-#[test]
 fn an_observation_is_a_residual_not_an_edge() {
     run(|| unsafe {
         let m = model(2, &[(0, 1), (1, 0)], &[]);
@@ -241,10 +230,10 @@ fn an_observation_is_a_residual_not_an_edge() {
         let observation = bork_ref_observe(*b.slots[0].1); // pins 1 from outside the graph
         let mut rooted = m.clone();
         rooted.rooted.insert(1);
-        assert_eq!(garbage_nodes(&b, &analyze().unwrap()), rooted.expected_garbage());
-        assert!(garbage_nodes(&b, &analyze().unwrap()).is_empty());
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), rooted.expected_garbage());
+        assert!(garbage_nodes(&b, &analyze_now().unwrap()).is_empty());
         bork_ref_release_observation(observation);
-        assert_eq!(garbage_nodes(&b, &analyze().unwrap()), m.expected_garbage());
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
         cleanup(&m, &b);
     });
 }
@@ -254,30 +243,26 @@ fn analysis_before_the_gate_opens_is_refused_and_membership_is_backfilled() {
     run(|| unsafe {
         let m = model(3, &[], &[0, 1, 2]);
         let b = build(&m);
-        assert_eq!(analyze().unwrap_err(), PolicyError::NotInitialized, "an uninitialised D is not an empty snapshot");
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::NotInitialized, "an uninitialised D is not an empty snapshot");
         // Forward edges never open the gate.
         let mut b = b;
         handle_edge(&mut b, 0, 1);
-        assert_eq!(analyze().unwrap_err(), PolicyError::NotInitialized);
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::NotInitialized);
         // The first backward lease does, and the three arenas created before it are members.
         handle_edge(&mut b, 2, 0);
         assert!(backward_seen());
         assert_membership_matches_scan();
-        assert_eq!(analyze().unwrap().stats.members, 3);
+        assert_eq!(analyze_now().unwrap().stats.members, 3);
         let late = dynamic(); // created after the gate: tracked from creation
         assert_membership_matches_scan();
-        assert_eq!(analyze().unwrap().stats.members, 4);
+        assert_eq!(analyze_now().unwrap().stats.members, 4);
         bork_arena_release_strong(late);
         assert_membership_matches_scan();
         for i in 0..3 {
             bork_arena_release_strong(b.nodes[i]);
         }
         assert_membership_matches_scan();
-        for &(owner, slot) in &b.slots {
-            if alive(b.nodes[owner]) {
-                bork_ref_drop(slot);
-            }
-        }
+        cleanup(&Model::default(), &b);
     });
 }
 
@@ -290,10 +275,10 @@ fn dead_arenas_kept_by_a_weak_lease_leave_membership_at_destruction() {
         bork_arena_release_strong(b.nodes[1]); // destroyed: Dead, but its control stays for the weak lease
         assert_eq!(bork_arena_state(b.nodes[1]), ArenaState::Dead);
         assert_membership_matches_scan();
-        let a = analyze().unwrap();
+        let a = analyze_now().unwrap();
         assert_eq!(a.stats.members, 2);
         assert!(a.garbage.is_empty());
-        assert_eq!(analyze().unwrap().stats, a.stats, "a stale id does not change a repeated analysis");
+        assert_eq!(analyze_now().unwrap().stats, a.stats, "a stale id does not change a repeated analysis");
         bork_arena_release_weak(b.nodes[1]);
         assert_membership_matches_scan();
         cleanup(&Model { rooted: [0, 2].into(), ..m }, &b);
@@ -305,7 +290,7 @@ fn analysis_is_refused_while_a_destruction_drains() {
     run(|| unsafe {
         let b = build(&model(2, &[(1, 0)], &[0, 1]));
         IN_DESTRUCTION.set(true);
-        let r = analyze();
+        let r = analyze_now();
         IN_DESTRUCTION.set(false);
         assert_eq!(r.unwrap_err(), PolicyError::InDestruction);
         cleanup(&model(2, &[(1, 0)], &[0, 1]), &b);
@@ -324,8 +309,8 @@ fn a_scoped_arena_in_the_snapshot_is_live_while_its_scope_holds_it() {
         bork_ref_store_take_adaptive(slot, scoped, bork_ref_create_adaptive(scoped, free, object(free)));
         bork_arena_register_ref_drop(scoped, slot);
         assert_membership_matches_scan();
-        assert!(analyze().unwrap().garbage.is_empty());
-        assert_eq!(analyze().unwrap().stats.members, 2);
+        assert!(analyze_now().unwrap().garbage.is_empty());
+        assert_eq!(analyze_now().unwrap().stats.members, 2);
         bork_ref_drop(slot);
         bork_arena_release_strong(free);
         bork_arena_release_strong(scoped);
@@ -349,10 +334,10 @@ fn scoped_garbage_is_an_error_and_excluding_it_would_hide_it() {
         RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = 0);
         #[cfg(feature = "debug-runtime")]
         debug::ledger::forget(scoped.addr());
-        assert_eq!(analyze().unwrap_err(), PolicyError::ScopedGarbage(id.as_usize()));
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::ScopedGarbage(id.as_usize()));
         // Mutation: a snapshot without scoped arenas reports success, which is exactly what must never happen.
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(id));
-        assert!(analyze().is_ok(), "mutated snapshot hides the scoped garbage");
+        assert!(analyze_now().is_ok(), "mutated snapshot hides the scoped garbage");
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().insert(id));
         // Restore, then clean up through the ABI.
         RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = 1);
@@ -365,36 +350,29 @@ fn scoped_garbage_is_an_error_and_excluding_it_would_hide_it() {
     });
 }
 
-/// A registry entry duplicating `owner`'s first entry (an extra trace edge) or removing it (a missing one).
-unsafe fn corrupt_registry(owner: *mut c_void, how: &str) -> Option<DropEntry> {
-    let id = ArenaId::from_token(owner);
-    RUNTIME.with(|r| {
-        let mut r = r.borrow_mut();
-        let drops = &mut r.controls.get_mut(&id).unwrap().drops;
-        match how {
-            "extra" => {
-                let e = &drops[0];
-                drops.push(DropEntry { value: e.value, drop_fn: e.drop_fn, kind: e.kind, trace: e.trace });
-                None
-            }
-            _ => Some(drops.remove(0)),
-        }
-    })
+fn with_drops<R>(owner: *mut c_void, f: impl FnOnce(&mut Vec<DropEntry>) -> R) -> R {
+    RUNTIME.with(|r| f(&mut r.borrow_mut().controls.get_mut(&ArenaId::from_token(owner)).unwrap().drops))
 }
 
-fn restore_registry(owner: *mut c_void, how: &str, removed: Option<DropEntry>) {
-    let id = ArenaId::from_token(owner);
-    RUNTIME.with(|r| {
-        let mut r = r.borrow_mut();
-        let drops = &mut r.controls.get_mut(&id).unwrap().drops;
-        match removed {
-            Some(e) => drops.insert(0, e),
-            None => {
-                assert_eq!(how, "extra");
-                drops.pop();
-            }
-        }
+/// Adds a copy of `owner`'s first entry: an extra trace edge. Undo with `drops.pop()`.
+fn add_extra_edge(owner: *mut c_void) {
+    with_drops(owner, |d| {
+        let e = &d[0];
+        d.push(DropEntry { value: e.value, drop_fn: e.drop_fn, kind: e.kind, trace: e.trace });
     });
+}
+
+fn remove_extra_edge(owner: *mut c_void) {
+    with_drops(owner, |d| drop(d.pop()));
+}
+
+/// Removes `owner`'s first entry: a missing trace edge. Undo with `restore_first_edge`.
+fn take_first_edge(owner: *mut c_void) -> DropEntry {
+    with_drops(owner, |d| d.remove(0))
+}
+
+fn restore_first_edge(owner: *mut c_void, e: DropEntry) {
+    with_drops(owner, |d| d.insert(0, e));
 }
 
 /// 0 -> 1 (one handle), 1 -> 0 back, everything rooted so counts stay large.
@@ -408,16 +386,16 @@ fn corruption_fixture() -> (Model, Built) {
 fn an_extra_trace_edge_is_rejected_without_underflow() {
     run(|| unsafe {
         let (m, b) = corruption_fixture();
-        let baseline = analyze().unwrap();
+        let baseline = analyze_now().unwrap();
         // rc(1) = creator + 1 handle; one duplicate keeps internal <= rc, so only TE+ can notice it.
-        let removed = corrupt_registry(b.nodes[0], "extra");
-        let r = analyze();
+        add_extra_edge(b.nodes[0]);
+        let r = analyze_now();
         #[cfg(feature = "debug-runtime")]
         assert_eq!(r.unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
         #[cfg(not(feature = "debug-runtime"))]
         assert!(r.is_ok(), "without a ledger an over-count that stays below rc cannot be seen: {r:?}");
-        restore_registry(b.nodes[0], "extra", removed);
-        assert_eq!(analyze().unwrap().stats, baseline.stats);
+        remove_extra_edge(b.nodes[0]);
+        assert_eq!(analyze_now().unwrap().stats, baseline.stats);
         cleanup(&m, &b);
     });
 }
@@ -428,13 +406,13 @@ fn an_over_counting_trace_is_rejected_before_any_subtraction_underflows() {
         // 1 is held only by the edge from 0 (creator released), so a duplicate of that edge makes internal > rc.
         let m = model(2, &[(0, 1), (1, 0)], &[0]);
         let b = build(&m);
-        let removed = corrupt_registry(b.nodes[0], "extra");
-        let e = analyze().unwrap_err();
+        add_extra_edge(b.nodes[0]);
+        let e = analyze_now().unwrap_err();
         #[cfg(feature = "debug-runtime")]
         assert_eq!(e, PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
         #[cfg(not(feature = "debug-runtime"))]
         assert_eq!(e, PolicyError::Inconsistent { id: b.nodes[1].addr(), rc: 1, internal: 2 });
-        restore_registry(b.nodes[0], "extra", removed);
+        remove_extra_edge(b.nodes[0]);
         cleanup(&m, &b);
     });
 }
@@ -444,10 +422,10 @@ fn an_over_counting_trace_is_rejected_before_any_subtraction_underflows() {
 fn a_missing_trace_edge_is_rejected_by_the_ledger() {
     run(|| unsafe {
         let (m, b) = corruption_fixture();
-        let removed = corrupt_registry(b.nodes[0], "missing");
-        assert_eq!(analyze().unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
-        restore_registry(b.nodes[0], "missing", removed);
-        assert!(analyze().is_ok());
+        let removed = take_first_edge(b.nodes[0]);
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
+        restore_first_edge(b.nodes[0], removed);
+        assert!(analyze_now().is_ok());
         cleanup(&m, &b);
     });
 }
@@ -460,22 +438,21 @@ fn mutated_inputs_disagree_with_the_oracle() {
         let m = model(3, &[(0, 1), (1, 2), (2, 0)], &[]);
         let b = build(&m);
         let truth = m.expected_garbage();
-        assert_eq!(garbage_nodes(&b, &analyze().unwrap()), truth);
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), truth);
         // Omitted edge: the target looks externally held, the cycle survives.
-        let removed = corrupt_registry(b.nodes[0], "missing");
-        assert_ne!(garbage_nodes(&b, &analyze().unwrap()), truth, "omitted edge");
-        restore_registry(b.nodes[0], "missing", removed);
+        let removed = take_first_edge(b.nodes[0]);
+        assert_ne!(garbage_nodes(&b, &analyze_now().unwrap()), truth, "omitted edge");
+        restore_first_edge(b.nodes[0], removed);
         // Duplicate edge: over-counting is an error, not a silently wrong garbage set.
-        let removed = corrupt_registry(b.nodes[0], "extra");
-        assert!(analyze().is_err(), "duplicate edge");
-        restore_registry(b.nodes[0], "extra", removed);
-        // Missing hidden root: the same omission through a StrongRoot entry.
+        add_extra_edge(b.nodes[0]);
+        assert!(analyze_now().is_err(), "duplicate edge");
+        remove_extra_edge(b.nodes[0]);
         // Incomplete backfill: a pre-gate arena missing from D hides its edges.
         let id = ArenaId::from_token(b.nodes[1]);
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(id));
-        assert_ne!(garbage_nodes(&b, &analyze().unwrap()), truth, "incomplete membership");
+        assert_ne!(garbage_nodes(&b, &analyze_now().unwrap()), truth, "incomplete membership");
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().insert(id));
-        assert_eq!(garbage_nodes(&b, &analyze().unwrap()), truth);
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), truth);
         cleanup(&m, &b);
     });
 }
@@ -486,16 +463,16 @@ fn a_missing_strong_root_entry_changes_the_verdict() {
         let mut m = model(2, &[(1, 0)], &[]);
         m.edges.push((0, 1, EdgeKind::Root));
         let b = build(&m);
-        assert_eq!(garbage_nodes(&b, &analyze().unwrap()), m.expected_garbage());
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
         let id = ArenaId::from_token(b.nodes[0]);
         let pos = RUNTIME.with(|r| r.borrow().controls[&id].drops.iter().position(|e| e.kind == GlueKind::StrongRoot).unwrap());
         let e = RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops.remove(pos));
         #[cfg(not(feature = "debug-runtime"))]
-        assert_ne!(garbage_nodes(&b, &analyze().unwrap()), m.expected_garbage(), "omitted StrongRoot");
+        assert_ne!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage(), "omitted StrongRoot");
         #[cfg(feature = "debug-runtime")]
-        assert_eq!(analyze().unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
         RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops.insert(pos, e));
-        assert!(analyze().is_ok());
+        assert!(analyze_now().is_ok());
         cleanup(&m, &b);
     });
 }
@@ -540,7 +517,7 @@ fn seeded_graphs_match_the_independent_oracle() {
         let expected = m.expected_garbage();
         let r = std::thread::spawn(move || unsafe {
             let b = build(&m);
-            let got = match analyze() {
+            let got = match analyze_now() {
                 Ok(a) => Ok(garbage_nodes(&b, &a)),
                 Err(e) => Err(e),
             };
@@ -580,12 +557,12 @@ fn a_deep_chain_is_analysed_without_recursion() {
         edges.push((n - 1, 0));
         let m = model(n, &edges, &[]);
         let b = build(&m);
-        let a = analyze().unwrap();
+        let a = analyze_now().unwrap();
         assert_eq!(a.garbage.len(), n);
         assert_eq!((a.stats.members, a.stats.registry_entries, a.stats.visited_slots, a.stats.edges), (n, n, n, n));
         // A rooted tail keeps the whole ring live.
         bork_arena_retain_strong(b.nodes[n / 2]);
-        assert!(analyze().unwrap().garbage.is_empty());
+        assert!(analyze_now().unwrap().garbage.is_empty());
         bork_arena_release_strong(b.nodes[n / 2]);
         cleanup(&m, &b);
     });
