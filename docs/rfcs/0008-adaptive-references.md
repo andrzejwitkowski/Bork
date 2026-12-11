@@ -681,6 +681,8 @@ drain():
 
 The metadata pin from phase 1 is an implementation mechanism. It is **not** a semantic Weak reference: it is not observable by the program (`weakCount` is not called during destruction, because drop glue contains no user code), it is always accounted for, and it is recorded in the ledger as a separate class.
 
+**Implementation note (#437).** `Draining` is `ArenaState::Destroying`; `AwaitingChildren` is the `awaiting_children` flag plus the `AWAITING` counter. `destroy_set(G)` (`arena/destroy_set.rs`) is reachable only from tests until M6d, and requires `G` to be garbage computed from the current stable snapshot with no mutator activity in between: validation checks identity, state and mode only, it does not prove unreachability. Entry order: empty set (no-op, no transaction) → no active `RUNTIME` borrow → `IN_DESTRUCTION`/`PENDING`/`AWAITING` (both fatal, so a re-entrant call aborts whatever ids it passes) → identity validation (`Err`, no mutation). An external target that reaches zero during phase 2 already becomes `Destroying` and leaves the policy then; only its drops are deferred to phase 5. Failure policy: validation errors return `Err`; a violated entry precondition aborts with a marker; any failure after phase 0 aborts through a transaction guard that stays armed until the external drain and the hard checks succeed (the hard checks, including TE+ of the members, hold under `BORK_LEASE_AUDIT=1`); a panic inside a drop aborts at the `extern "C"` boundary. Pins are a separate pin store in the debug ledger, outside lease cardinality; in release builds the accounting is the balanced `checked_add` / `release_weak_id`.
+
 **Invariants D1–D4:**
 
 - D1: the payload is reclaimed only after all drops of its arena;
