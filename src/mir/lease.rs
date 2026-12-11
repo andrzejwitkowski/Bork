@@ -1307,6 +1307,7 @@ impl Ctx<'_> {
             }
         }
         if let TermKind::Return = t.kind {
+            self.check_returned_buf(st, rep);
             let owner = self.returned_buf_owner(st);
             self.ret_buf.borrow_mut().insert(bi, owner);
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
@@ -1920,12 +1921,25 @@ impl Ctx<'_> {
         // Nothing here revives it; only a store into a field does.
     }
 
-    /// Whether the buffer a place names may have been consumed by a relocation.
+    /// Whether the buffer a place names may have been consumed by a relocation. A place that is no single field of a local
+    /// (`a.b.buf`, a deeper projection) has no field key: it is dead as soon as any field may be, because it may be the storage
+    /// of one of them.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
         if p.is_bare() {
             st.bufs.name_dead(p.local)
         } else {
-            Self::field_key(p).is_some_and(|k| st.bufs.key_dead(&k))
+            match Self::field_key(p) {
+                Some(k) => st.bufs.key_dead(&k),
+                None => st.bufs.some_field_dead(),
+            }
+        }
+    }
+
+    /// A buffer returned to the caller must not be a relocated one: the result slot may hold an alias made before a later grow.
+    fn check_returned_buf(&self, st: &S, rep: &mut Report) {
+        let r = self.body.ret;
+        if self.body.local(r).is_some_and(|l| self.is_buf(l.ty)) && st.bufs.name_dead(r) {
+            rep(None, "T1: the returned buffer may have been relocated by a grow".to_string());
         }
     }
 

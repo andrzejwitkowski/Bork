@@ -72,6 +72,8 @@ struct Conc {
     fresh: BTreeSet<u32>,
     arena_of: BTreeMap<u32, u32>,
     next: u32,
+    /// The object each base slot (`x` in `x.f`) names now; a reassignment of the base changes it.
+    obj: [u32; 2],
 }
 
 /// The fixed frame of one trial: where every name and every field lives, and what the abstraction is told about the owners.
@@ -134,7 +136,7 @@ fn frame(rng: &mut Rng) -> Frame {
 }
 
 fn initial(rng: &mut Rng, fr: &Frame) -> Conc {
-    let mut c = Conc { names: BTreeMap::new(), heap: BTreeMap::new(), consumed: BTreeSet::new(), fresh: BTreeSet::new(), arena_of: BTreeMap::new(), next: 0 };
+    let mut c = Conc { names: BTreeMap::new(), heap: BTreeMap::new(), consumed: BTreeSet::new(), fresh: BTreeSet::new(), arena_of: BTreeMap::new(), next: 0, obj: [0, 1] };
     // Storages that existed before the body: shared between names and fields at random.
     let mut pool: Vec<u32> = Vec::new();
     for l in LOCALS {
@@ -173,13 +175,15 @@ enum Step {
     RelocateName { src: Local, result: Option<Local> },
     RelocateField { field: u32, base: u32, result: Option<Local> },
     Forget(Local),
+    /// `x = y` for the base slots: `x` names the object `y` names. The abstraction sees a redefinition of the base.
+    Rebase(u32, u32),
 }
 
 fn random_step(rng: &mut Rng) -> Step {
     let l = LOCALS[rng.pick(4)];
     let m = LOCALS[rng.pick(4)];
     let base = rng.pick(2) as u32;
-    match rng.pick(15) {
+    match rng.pick(16) {
         0 | 1 => Step::Allocate(l, 1 + rng.pick(3) as u32),
         2 => Step::Empty(l, 10 + rng.pick(2) as u32),
         3 | 4 | 5 => Step::Copy(l, m),
@@ -195,13 +199,14 @@ fn random_step(rng: &mut Rng) -> Step {
                 Step::RelocateName { src: l, result: rng.chance(2, 3).then_some(if rng.chance(1, 2) { l } else { m }) }
             }
         }
-        _ => Step::Forget(l),
+        14 => Step::Forget(l),
+        _ => Step::Rebase(base, rng.pick(2) as u32),
     }
 }
 
-/// The concrete field `f` of the object `base`: two objects have two fields of the same index.
-fn fid(f: u32, base: u32) -> u32 {
-    base * 2 + f
+/// The concrete field `f` of the object `obj`: two objects have two fields of the same index.
+fn fid(f: u32, obj: u32) -> u32 {
+    obj * 2 + f
 }
 
 /// The abstract key of `x.f`, which cannot tell objects of one class apart: the index only.
@@ -238,11 +243,11 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             c.names.insert(*d, s_src);
         }
         Step::LoadField(d, f, base) => {
-            let fa = fr.field_arena[fid(*f, *base) as usize];
+            let fa = fr.field_arena[fid(*f, c.obj[*base as usize]) as usize];
             if fa != arena(d) {
                 return false;
             }
-            let s_f = c.field_storage(fid(*f, *base), fa);
+            let s_f = c.field_storage(fid(*f, c.obj[*base as usize]), fa);
             let fact = a.loaded(Some(field_key(*f, *base)));
             a.forget(*d);
             a.set(*d, fact);
@@ -277,20 +282,20 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
                 return false; // rejected by the lease pass
             }
             let s_l = c.names[l];
-            let fa = fr.field_arena[fid(*f, *base) as usize];
+            let fa = fr.field_arena[fid(*f, c.obj[*base as usize]) as usize];
             if s_l == EMPTY || c.arena(s_l) != Some(fa) {
                 return false;
             }
             // C2 at the point of use: the abstraction accepted this publication, so the storage must be a new allocation.
             assert!(c.fresh.contains(&s_l) && !c.consumed.contains(&s_l), "the abstraction published {s_l}, which is not a live new allocation");
             a.publish(*l, field_key(*f, *base));
-            c.heap.insert(fid(*f, *base), s_l);
+            c.heap.insert(fid(*f, c.obj[*base as usize]), s_l);
             c.fresh.remove(&s_l);
         }
         Step::StoreFresh(f, base) => {
-            let fa = fr.field_arena[fid(*f, *base) as usize];
+            let fa = fr.field_arena[fid(*f, c.obj[*base as usize]) as usize];
             let id = c.new_storage(fa, false);
-            c.heap.insert(fid(*f, *base), id);
+            c.heap.insert(fid(*f, c.obj[*base as usize]), id);
             a.revive(&field_key(*f, *base));
         }
         Step::RelocateName { src, result } => {
@@ -308,16 +313,20 @@ fn step(fr: &Frame, c: &mut Conc, a: &mut Bufs, s: &Step) -> bool {
             relocate(fr, c, a, &source, s_src, &defs, *result);
         }
         Step::RelocateField { field, base, result } => {
-            let fa = fr.field_arena[fid(*field, *base) as usize];
+            let fa = fr.field_arena[fid(*field, c.obj[*base as usize]) as usize];
             if let Some(r) = result {
                 if arena(r) != fa {
                     return false;
                 }
             }
-            let s_src = c.field_storage(fid(*field, *base), fa);
+            let s_src = c.field_storage(fid(*field, c.obj[*base as usize]), fa);
             let source = a.source_of(None, Some(field_key(*field, *base)), None);
             let defs: Vec<Local> = result.iter().copied().collect();
             relocate(fr, c, a, &source, s_src, &defs, *result);
+        }
+        Step::Rebase(x, y) => {
+            c.obj[*x as usize] = c.obj[*y as usize];
+            a.forget(Local(90 + *x));
         }
         Step::Forget(l) => {
             a.forget(*l);
@@ -360,6 +369,20 @@ fn check(c: &Conc, a: &Bufs, what: &str) {
         // C2
         if a.publishable(l) || a.single_fresh(l).is_some() {
             assert!(c.fresh.contains(&s) && !c.consumed.contains(&s), "{what}: {l:?} is publishable/single_fresh but holds {s}, which is not a live new allocation: {:?}", a.fact(l));
+        }
+    }
+    check_fields(c, a, what);
+}
+
+/// C3: a field whose concrete storage was consumed is dead under the key of every base slot that names its object.
+fn check_fields(c: &Conc, a: &Bufs, what: &str) {
+    for slot in 0..2u32 {
+        for f in 0..2u32 {
+            if let Some(s) = c.heap.get(&fid(f, c.obj[slot as usize])) {
+                if c.consumed.contains(s) {
+                    assert!(a.key_dead(&field_key(f, slot)), "{what}: field {f} of slot {slot} holds the consumed storage {s} but the abstraction says it is live: {a:?}");
+                }
+            }
         }
     }
 }

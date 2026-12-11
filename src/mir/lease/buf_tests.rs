@@ -818,3 +818,93 @@ fn a_store_into_a_field_makes_exactly_that_field_live_again_after_an_unrecorded_
     run(&cx, &mut st, &read(loaded0, 0), 4);
     assert!(dead(&st, loaded0), "{:?}", st.bufs);
 }
+
+#[test]
+fn a_buffer_reached_through_a_nested_projection_is_dead_when_any_field_may_be() {
+    // `a.b.buf` has no single-field key; it may be the storage of any field that was relocated.
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let nested = Place { local: Local(1), proj: vec![Proj::Field(0), Proj::Field(0)] };
+    let mut st = s();
+    assert!(!cx.is_dead(&st, &nested));
+    st.bufs.mark_dead(BufKey::Site(3));
+    assert!(!cx.is_dead(&st, &nested), "an allocation that is not in a field says nothing");
+    st.bufs.mark_dead(BufKey::Field(Local(7), 1));
+    assert!(cx.is_dead(&st, &nested));
+    let mut st = s();
+    st.bufs.mark_fields_dead();
+    assert!(cx.is_dead(&st, &nested));
+    // A single field keeps its own key.
+    let direct = Place { local: Local(1), proj: vec![Proj::Field(0)] };
+    let mut st = s();
+    st.bufs.mark_dead(BufKey::Field(Local(7), 1));
+    assert!(!cx.is_dead(&st, &direct) && cx.is_dead(&st, &Place { local: Local(1), proj: vec![Proj::Field(1)] }));
+}
+
+#[test]
+fn a_returned_buffer_whose_slot_holds_a_relocated_alias_is_rejected() {
+    with_returned_buf(|cx| {
+        let r = cx.body.ret;
+        let check = |st: &S| {
+            let mut found = Vec::new();
+            cx.check_returned_buf(st, &mut |_, m| found.push(m));
+            found
+        };
+        let mut st = s();
+        assert!(check(&st).is_empty());
+        // The slot was assigned an alias of a buffer that a later grow consumed.
+        st.bufs.set(r, Fact::of(known(4)));
+        st.bufs.mark_dead(BufKey::Site(4));
+        assert!(check(&st).iter().any(|m| m.contains("returned buffer may have been relocated")));
+        let mut st = s();
+        st.bufs.set(r, Fact { consumed: true, ..fact(&[Store::Unrecorded]) });
+        assert_eq!(check(&st).len(), 1);
+    });
+}
+
+#[test]
+fn a_revived_field_is_dead_again_when_its_base_names_another_object() {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 2);
+    let (src, loaded) = (buf_locals(body, &tcx)[0], ex[0]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let field = |l: u32| Place { local: Local(l), proj: vec![Proj::Field(0)] };
+    let read_x = stmt_of(StmtKind::Assign(Place::local(loaded), Rvalue::Use(Operand::Copy(field(1)))));
+    // Two objects: `x` (Local 1) and `y` (Local 2). An unrecorded relocation may have consumed any field.
+    let mut st = grow_state(&[src]);
+    set(&mut st, src, &[known(1), Store::Unrecorded]);
+    run(&cx, &mut st, &grow(Local(0), src), 3);
+    // A fresh buffer stored into `x.buf` revives it: `x.buf` reads live.
+    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    run(&cx, &mut st, &read_x, 4);
+    assert!(!dead(&st, loaded), "{:?}", st.bufs);
+    // `x = y`: `x` now names the object whose field was not stored to, so the proof is gone.
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(Local(1)), Rvalue::Use(Operand::Copy(Place::local(Local(2)))))), 5);
+    run(&cx, &mut st, &read_x, 6);
+    assert!(dead(&st, loaded), "the revival belonged to the previous object: {:?}", st.bufs);
+}
+
+#[test]
+fn the_return_terminator_reports_a_returned_buffer_that_a_later_grow_relocated() {
+    let (tcx, bodies) = program_bodies(WRAPPED);
+    let mut body = bodies.iter().find(|b| b.name == "H.fresh").unwrap().clone();
+    let bi = body.blocks.iter().position(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::Return))).unwrap();
+    body.blocks[bi].stmts.clear();
+    let sums = Summaries::default();
+    let cx = make_ctx(&body, &tcx, None, &sums);
+    let findings = |st: &mut S| {
+        let mut found = Vec::new();
+        cx.block(bi, st, &mut |_, m| found.push(m));
+        found
+    };
+    let mut st = s();
+    assert!(findings(&mut st).iter().all(|m| !m.contains("returned buffer")));
+    // The result slot holds an alias made before a grow consumed its storage.
+    st.bufs.set(body.ret, Fact::of(known(4)));
+    st.bufs.mark_dead(BufKey::Site(4));
+    assert!(findings(&mut st).iter().any(|m| m.starts_with("T1:") && m.contains("returned buffer may have been relocated")));
+}

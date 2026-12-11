@@ -209,6 +209,8 @@ impl Bufs {
                 self.dead.insert(BufKey::Field(Local(u32::MAX), i));
             }
         }
+        // A revival is evidence about the object `l` named, not about the one it names next.
+        self.revived.retain(|k| !matches!(k, BufKey::Field(b, _) if *b == l));
     }
 
     // --- queries ---
@@ -232,6 +234,11 @@ impl Bufs {
     pub(super) fn name_dead(&self, l: Local) -> bool {
         let f = self.fact(l);
         f.consumed || f.alts.iter().any(|s| self.store_dead(s))
+    }
+
+    /// Whether some field's storage may have been consumed: a buffer reached through a path with no single-field key may be it.
+    pub(super) fn some_field_dead(&self) -> bool {
+        self.any_field_dead || self.dead.iter().any(|k| matches!(k, BufKey::Field(..)))
     }
 
     #[cfg(test)]
