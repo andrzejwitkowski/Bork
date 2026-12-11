@@ -78,6 +78,9 @@ struct Ledger {
     by_owner: HashMap<usize, Vec<u64>>,
     by_slot: BTreeMap<usize, u64>,
     counters: Counters,
+    /// Metadata pins of `destroy_set` (RFC 0008 §10.2 phase 1), per target. A class of their own: they are weak-count
+    /// increments, never strong leases, so no lease map above and no cardinality check sees them.
+    pins: HashMap<usize, usize>,
 }
 
 impl Ledger {
@@ -160,6 +163,56 @@ fn unindex(map: &mut HashMap<usize, Vec<u64>>, key: usize, id: u64) {
 
 thread_local! {
     static LEDGER: RefCell<Ledger> = RefCell::new(Ledger::default());
+    /// Set while a `destroy_set` transaction runs: mismatches abort even under `BORK_LEASE_AUDIT=1`.
+    static HARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, every `fatal` ledger mismatch panics regardless of audit mode (collector transaction invariants).
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+pub(crate) struct HardScope(bool);
+
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+impl HardScope {
+    pub(crate) fn enter() -> Self {
+        Self(HARD.replace(true))
+    }
+}
+
+impl Drop for HardScope {
+    fn drop(&mut self) {
+        HARD.set(self.0);
+    }
+}
+
+/// Records one metadata pin on `target` (a `destroy_set` member).
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+pub(crate) fn pin(target: usize) {
+    LEDGER.with(|l| *l.borrow_mut().pins.entry(target).or_default() += 1);
+}
+
+/// Removes one metadata pin; an unpin without a pin is a transaction bug and always panics.
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+pub(crate) fn unpin(target: usize) {
+    LEDGER.with(|l| {
+        let mut l = l.borrow_mut();
+        let n = l.pins.get_mut(&target).unwrap_or_else(|| panic!("unpin of arena {target} without a metadata pin"));
+        *n -= 1;
+        if *n == 0 {
+            l.pins.remove(&target);
+        }
+    });
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+pub(crate) fn pins_outstanding() -> usize {
+    LEDGER.with(|l| l.borrow().pins.values().sum())
+}
+
+/// Hard (audit-independent) form of `check_owner_empty`: no `Root`/`Handle` lease may remain owned by `owner`.
+#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+pub(crate) fn verify_owner_empty_hard(owner: usize) {
+    let left = LEDGER.with(|l| l.borrow().by_owner.get(&owner).map_or(0, Vec::len));
+    assert!(left == 0, "destroy_set: arena {owner} still owns {left} lease(s) after its drops");
 }
 
 /// Registers the ledger's TLS destructor. Called while `RUNTIME` initializes, so the ledger is destroyed after
@@ -271,7 +324,7 @@ pub(crate) fn transfer(from: usize, to: usize) {
 /// panic in a TLS destructor would abort the process and only the counter is kept.
 fn mismatch(msg: String, fatal: bool, field: impl FnOnce(&mut Counters) -> &mut u64) {
     bump(|c| *field(c) += 1);
-    if audit_enabled() {
+    if audit_enabled() && !HARD.get() {
         eprintln!("BORK_LEASE_AUDIT mismatch: {msg}");
     } else if fatal {
         panic!("{msg}");

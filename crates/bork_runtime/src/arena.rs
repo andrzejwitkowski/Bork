@@ -5,6 +5,11 @@ pub(crate) mod debug;
 pub(crate) mod policy;
 #[cfg(test)]
 mod policy_tests;
+// RFC 0008 §10.2: transactional destruction of a garbage set. Reached only from tests until the collector is wired (M6d).
+#[cfg_attr(not(test), allow(dead_code))]
+mod destroy_set;
+#[cfg(test)]
+mod destroy_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -860,6 +865,7 @@ fn destroy_control(id: ArenaId) {
 /// Checks ledger cardinality against `strong_count` for every arena (RFC 0008 §11.1). Call at stable boundaries.
 #[cfg(feature = "debug-runtime")]
 pub(crate) fn verify_live_leases() {
+    assert_eq!(debug::ledger::pins_outstanding(), 0, "metadata pins outstanding at a stable boundary");
     let snapshot = RUNTIME.with(|runtime| runtime.borrow().live_strong_counts());
     debug::ledger::verify_live(&snapshot, true);
 }
