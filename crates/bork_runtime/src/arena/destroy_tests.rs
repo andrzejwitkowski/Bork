@@ -500,7 +500,7 @@ fn child_body() {
                 let _ = destroy_set(&[id_from_token(a)]);
             }
             #[cfg(feature = "debug-runtime")]
-            "forged_root" | "forged_handle" | "forged_cardinality" | "forged_pin" => {
+            "forged_root" | "forged_handle" | "forged_cardinality" | "forged_pin" | "forged_bystander" => {
                 use debug::ledger::{forge, pin, Kind};
                 let nodes = ring(3);
                 let (a, b) = (nodes[0].addr(), nodes[1].addr());
@@ -508,6 +508,11 @@ fn child_body() {
                     "forged_root" => forge(Kind::Root, Some(a), b),
                     "forged_handle" => forge(Kind::Handle, Some(a), b),
                     "forged_cardinality" => forge(Kind::Retain, None, a),
+                    "forged_bystander" => {
+                        // Outside G, still holding its creator count: only the check after the external drain sees it.
+                        let bystander = plain();
+                        forge(Kind::Retain, None, bystander.addr());
+                    }
                     _ => pin(a),
                 }
                 let _ = destroy_set(&ids(&nodes));
@@ -544,11 +549,25 @@ fn pin_overflow_aborts() {
     assert!(stderr.contains("weak_count overflow"), "{stderr}");
 }
 
+/// Each forged inconsistency is caught by a specific check, with and without audit mode. `forged_handle` dies inside the
+/// TE+ enumeration of the member (a forged handle has no slot) and `forged_root` in its TE+ comparison, so no case
+/// reaches `verify_owner_empty_hard`: it is a backstop for a lease attributed to a member after its own drops ran,
+/// which TE+ cannot see; it is deliberately not given a faked case.
 #[cfg(feature = "debug-runtime")]
 #[test]
 fn hard_checks_abort_with_and_without_audit() {
-    for case in ["forged_root", "forged_handle", "forged_cardinality", "forged_pin"] {
-        assert_aborts(case, true, Some(ABORT_MARKER));
-        assert_aborts(case, false, Some(ABORT_MARKER));
+    let cases = [
+        ("forged_root", "TE+: Enum("),
+        ("forged_handle", "stored"),
+        ("forged_cardinality", "ledger still counts leases"),
+        ("forged_pin", "unbalanced metadata pins"),
+        // Outside G: only the ledger check after the external drain sees it (phase 3 looks at members only).
+        ("forged_bystander", "ledger holds 2 leases, strong_count is 1"),
+    ];
+    for (case, text) in cases {
+        for audit in [true, false] {
+            let stderr = assert_aborts(case, audit, Some(ABORT_MARKER));
+            assert!(stderr.contains(text), "{case} audit={audit}: expected {text:?} in\n{stderr}");
+        }
     }
 }
