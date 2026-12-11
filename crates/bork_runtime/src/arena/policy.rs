@@ -24,6 +24,9 @@ pub(super) enum PolicyError {
     InDestruction,
     /// A member that is not an Alive dynamic arena (membership is out of sync with the registry).
     StaleMember(usize),
+    /// Debug: a live dynamic arena is missing from the snapshot (a backfill or `on_create` gap). Its edges would be
+    /// invisible and its counts would look like external roots.
+    IncompleteSnapshot { members: usize, live: usize },
     /// More members than a dense `u32` index can address.
     IndexOverflow,
     /// The trace reports more internal edges onto `id` than it has counted leases.
@@ -43,7 +46,7 @@ pub(super) struct Stats {
     pub members: usize,
     /// Registry entries scanned.
     pub registry_entries: usize,
-    /// Counted leases (slots) the enumeration visited, including ones that target outside the snapshot.
+    /// Handle slots the enumeration looked at, empty and uncounted ones included (the scan cost, not the edge count).
     pub visited_slots: usize,
     /// Edges between members: |E_D|.
     pub edges: usize,
@@ -164,6 +167,14 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
     // Every dense index below is `< n`, so this one check makes the later `as u32` casts lossless.
     u32::try_from(n).map_err(|_| PolicyError::IndexOverflow)?;
     let mut stats = Stats { members: n, ..Stats::default() };
+    // Members are unique and each is verified Alive and dynamic below, so equal counts mean the snapshot is complete.
+    #[cfg(feature = "debug-runtime")]
+    {
+        let live = controls.values().filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode)).count();
+        if live != n {
+            return Err(PolicyError::IncompleteSnapshot { members: n, live });
+        }
+    }
 
     // One pass over the registry: the whole edge list. Targets outside the snapshot (lexical, root, dead, destroying)
     // are not internal edges; their leases are simply not subtracted from anything.
@@ -181,9 +192,8 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         for e in &c.drops {
             stats.registry_entries += 1;
             // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.
-            unsafe {
+            stats.visited_slots += unsafe {
                 for_each_lease(e, &mut scratch, &mut |lease| {
-                    stats.visited_slots += 1;
                     let (target, _slot) = match lease {
                         Lease::Handle { slot, target } => (target, Some(slot)),
                         Lease::Root { target } => (target, None),

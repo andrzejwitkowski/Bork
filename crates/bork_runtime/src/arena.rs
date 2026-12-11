@@ -884,7 +884,7 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
             crate::trace::for_each_lease(e, &mut scratch, &mut |lease| match lease {
                 crate::trace::Lease::Root { target } => roots.push(target),
                 crate::trace::Lease::Handle { slot, target } => handles.push((slot, target)),
-            })
+            });
         }
     }
     debug::ledger::check_enum_with(owner, roots, fatal);

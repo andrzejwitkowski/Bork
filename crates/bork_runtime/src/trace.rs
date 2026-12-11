@@ -22,10 +22,15 @@ pub(crate) enum Lease {
 /// copy; only generated `Enum` trace glue writes into `scratch` (its ABI is a `Vec` sink), which callers reuse across
 /// entries so enumeration allocates nothing per entry.
 ///
+/// Returns the number of handle slots it looked at, empty and uncounted (`Weak`, `None`) ones included: that is the
+/// scan cost, which `Lease` callbacks alone do not show (a large empty buffer emits nothing).
+///
 /// # Safety
 /// `entry.value` is the registered, initialized value of an entry of `entry.kind`.
-pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize, usize)>, f: &mut dyn FnMut(Lease)) {
+pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize, usize)>, f: &mut dyn FnMut(Lease)) -> usize {
+    let visited = std::cell::Cell::new(0usize);
     let mut slot = |slot: *const RefHandle| {
+        visited.set(visited.get() + 1);
         // SAFETY: every visited slot is an initialized (possibly `None`) handle.
         if let Some((slot, target)) = unsafe { counted_edge(slot) } {
             f(Lease::Handle { slot, target });
@@ -34,7 +39,10 @@ pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize,
     // SAFETY: Guaranteed by the caller.
     unsafe {
         match entry.kind {
-            GlueKind::StrongRoot => f(Lease::Root { target: entry.value.addr() }),
+            GlueKind::StrongRoot => {
+                visited.set(visited.get() + 1);
+                f(Lease::Root { target: entry.value.addr() })
+            }
             GlueKind::RefSlot => slot(entry.value.cast()),
             GlueKind::BufRefs => {
                 let header = &*entry.value.cast::<BufHeader>();
@@ -45,6 +53,8 @@ pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize,
             GlueKind::Enum => {
                 scratch.clear();
                 (entry.trace.expect("Enum entry has trace glue"))(entry.value, std::ptr::from_mut(scratch).cast::<c_void>());
+                // The glue reports counted slots only; the ones it skipped are its own cost.
+                visited.set(visited.get() + scratch.len());
                 for &(slot, target) in scratch.iter() {
                     f(Lease::Handle { slot, target });
                 }
@@ -53,6 +63,7 @@ pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize,
             GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => {}
         }
     }
+    visited.get()
 }
 
 #[cfg(test)]

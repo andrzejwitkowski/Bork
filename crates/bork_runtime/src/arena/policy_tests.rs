@@ -337,7 +337,10 @@ fn scoped_garbage_is_an_error_and_excluding_it_would_hide_it() {
         assert_eq!(analyze_now().unwrap_err(), PolicyError::ScopedGarbage(id.as_usize()));
         // Mutation: a snapshot without scoped arenas reports success, which is exactly what must never happen.
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(id));
-        assert!(analyze_now().is_ok(), "mutated snapshot hides the scoped garbage");
+        #[cfg(feature = "debug-runtime")]
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::IncompleteSnapshot { members: 1, live: 2 });
+        #[cfg(not(feature = "debug-runtime"))]
+        assert!(analyze_now().is_ok(), "without the registry scan a snapshot missing the scoped arena hides it");
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().insert(id));
         // Restore, then clean up through the ABI.
         RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().strong_count = 1);
@@ -564,6 +567,26 @@ fn a_deep_chain_is_analysed_without_recursion() {
         bork_arena_retain_strong(b.nodes[n / 2]);
         assert!(analyze_now().unwrap().garbage.is_empty());
         bork_arena_release_strong(b.nodes[n / 2]);
+        cleanup(&m, &b);
+    });
+}
+
+/// A large buffer of empty slots emits no edge but costs a scan proportional to its capacity.
+#[test]
+fn empty_buffer_slots_are_counted_as_scan_cost() {
+    run(|| unsafe {
+        let m = model(2, &[(1, 0)], &[0, 1]);
+        let b = build(&m);
+        let before = analyze_now().unwrap().stats;
+        let cap = 1000;
+        let ptr = bork_arena_alloc(b.nodes[0], cap * SLOT, 8).cast::<RefHandle>();
+        std::ptr::write_bytes(ptr.cast::<u8>(), 0, cap * SLOT);
+        let header = bork_arena_alloc(b.nodes[0], std::mem::size_of::<BufHeader>(), 8).cast::<BufHeader>();
+        header.write(BufHeader { ptr, cap });
+        bork_arena_register_glue(b.nodes[0], header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None);
+        let after = analyze_now().unwrap().stats;
+        assert_eq!(after.visited_slots, before.visited_slots + cap);
+        assert_eq!((after.edges, after.registry_entries), (before.edges, before.registry_entries + 1));
         cleanup(&m, &b);
     });
 }
