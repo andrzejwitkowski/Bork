@@ -56,7 +56,7 @@ pub(super) struct Stats {
 
 #[derive(Debug)]
 pub(super) struct Analysis {
-    /// `S - marked`, in membership order.
+    /// `S - marked`, ascending by arena id (sorted here, over the garbage only; membership order is unspecified).
     pub garbage: Vec<ArenaId>,
     pub stats: Stats,
 }
@@ -131,12 +131,11 @@ impl CyclePolicy for TracingT {
         if self.members.is_some() {
             return;
         }
-        // Sorted so the member order (and `Analysis::garbage`) is the creation order, not HashMap order.
-        let mut ids: Vec<ArenaId> = controls.iter().filter(|(_, c)| c.state == ArenaState::Alive && is_dynamic(c.mode)).map(|(&id, _)| id).collect();
-        ids.sort_unstable_by_key(|id| id.as_usize());
         let mut m = Membership::default();
-        for id in ids {
-            m.insert(id);
+        for (&id, c) in controls {
+            if c.state == ArenaState::Alive && is_dynamic(c.mode) {
+                m.insert(id);
+            }
         }
         self.members = Some(m);
     }
@@ -276,6 +275,7 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
             garbage.push(members.ids[i]);
         }
     }
+    garbage.sort_unstable_by_key(|id| id.as_usize());
     Ok(Analysis { garbage, stats })
 }
 
