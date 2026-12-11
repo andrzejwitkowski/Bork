@@ -591,15 +591,19 @@ fn empty_buffer_slots_are_counted_as_scan_cost() {
     });
 }
 
-/// Uncounted fields (`None`, `Weak`) of an active `Enum` payload: the glue inspects them, but they are neither edges
-/// nor measurable scan cost, so `visited_slots` must not claim them and `enum_entries` must show the entry.
+/// An active `Enum` payload with uncounted fields (`None`, `Weak`) and one real counted `Strong` handle to a member. The
+/// glue inspects all three, but only the counted one is an edge, and `visited_slots` must not claim any of them: an
+/// `Enum`'s scan is unmeasured (`enum_entries`), and folding the glue's emitted leases (`scratch.len()`) into
+/// `visited_slots` would make this test fail on the `Strong` field.
 #[test]
-fn enum_entries_with_uncounted_fields_are_reported_as_unmeasured_scan() {
+fn enum_entries_are_unmeasured_scan_and_only_counted_fields_are_edges() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static INSPECTED: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn noop(_: *mut c_void) {}
+    unsafe extern "C" fn drop_enum(value: *mut c_void) {
+        bork_ref_drop(value.cast::<RefHandle>().add(2)); // releases the counted field, as generated drop glue does
+    }
     unsafe extern "C" fn trace(value: *mut c_void, sink: *mut c_void) {
-        for i in 0..2 {
+        for i in 0..3 {
             INSPECTED.fetch_add(1, Ordering::Relaxed);
             bork_trace_ref(sink, value.cast::<RefHandle>().add(i));
         }
@@ -608,15 +612,45 @@ fn enum_entries_with_uncounted_fields_are_reported_as_unmeasured_scan() {
         let m = model(2, &[(1, 0)], &[0, 1]);
         let b = build(&m);
         let before = analyze_now().unwrap().stats;
-        let fields = bork_arena_alloc(b.nodes[0], 2 * SLOT, 8).cast::<RefHandle>();
+        let fields = bork_arena_alloc(b.nodes[0], 3 * SLOT, 8).cast::<RefHandle>();
         fields.write(RefHandle::none());
         fields.add(1).write(RefHandle { control: b.nodes[1], object: std::ptr::null_mut(), kind: RefKind::Weak });
-        bork_arena_register_glue(b.nodes[0], fields.cast(), GlueKind::Enum as u32, Some(noop), Some(trace));
+        fields.add(2).write(RefHandle::none());
+        // The counted field goes through the real store protocol, so the ledger binds it to the owner and slot.
+        bork_ref_store_take_adaptive(fields.add(2), b.nodes[0], bork_ref_create_adaptive(b.nodes[0], b.nodes[1], object(b.nodes[1])));
+        bork_arena_register_glue(b.nodes[0], fields.cast(), GlueKind::Enum as u32, Some(drop_enum), Some(trace));
         let after = analyze_now().unwrap().stats;
-        assert!(INSPECTED.load(Ordering::Relaxed) >= 2, "the glue looked at both fields");
+        assert!(INSPECTED.load(Ordering::Relaxed) >= 3, "the glue looked at all three fields");
         assert_eq!(after.enum_entries, before.enum_entries + 1);
-        assert_eq!((after.visited_slots, after.edges), (before.visited_slots, before.edges), "no edge, no claimed slot visits");
+        assert_eq!(after.edges, before.edges + 1, "the Strong field is one internal edge");
+        assert_eq!(after.visited_slots, before.visited_slots, "an Enum's scan is not claimed as visited slots");
         assert_eq!(after.registry_entries, before.registry_entries + 1);
+        cleanup(&m, &b);
+    });
+}
+
+/// A registered live observation on a dynamic member pins its target from outside the graph: a residual count, never an
+/// internal edge, and the full TE+ comparison still holds (the pin has no ledger owner and the entry enumerates nothing).
+#[test]
+fn a_registered_live_observation_is_a_residual_not_an_edge() {
+    run(|| unsafe {
+        let (m, b) = unrooted_cycle();
+        let before = analyze_now().unwrap();
+        assert_eq!(garbage_nodes(&b, &before), m.expected_garbage());
+        // Observe the handle `0 -> 1` and register the observation slot in member 0, as codegen does for a live block.
+        let slot = b.slots.iter().find(|(o, _)| *o == 0).unwrap().1;
+        let obs = bork_arena_alloc(b.nodes[0], std::mem::size_of::<RefObservation>(), 8).cast::<RefObservation>();
+        obs.write(bork_ref_observe(*slot));
+        bork_arena_register_observation_drop(b.nodes[0], obs);
+        let held = Model { rooted: [1].into(), ..m.clone() };
+        let after = analyze_now().unwrap();
+        assert_eq!(garbage_nodes(&b, &after), held.expected_garbage());
+        assert!(after.garbage.is_empty(), "the pinned target and everything it reaches stay live");
+        assert_eq!(after.stats.edges, before.stats.edges, "the observation is not an internal edge");
+        assert_eq!(after.stats.registry_entries, before.stats.registry_entries + 1);
+        assert_eq!(after.stats.visited_slots, before.stats.visited_slots, "an Observation entry enumerates nothing");
+        bork_ref_release_observation_ptr(obs);
+        assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
         cleanup(&m, &b);
     });
 }
