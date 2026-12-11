@@ -464,15 +464,51 @@ fn child(case: &str, audit: bool) -> std::process::Output {
     command.output().unwrap()
 }
 
+/// Unix: exactly SIGABRT. Elsewhere `abort()` has no signal, so any unsuccessful exit counts.
+fn assert_abnormal_exit(status: std::process::ExitStatus, what: &str, stderr: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(6), "{what} must die by SIGABRT: {status:?}\n{stderr}");
+    }
+    #[cfg(not(unix))]
+    assert!(!status.success(), "{what} must abort: {status:?}\n{stderr}");
+}
+
 fn assert_aborts(case: &str, audit: bool, marker: Option<&str>) -> String {
-    use std::os::unix::process::ExitStatusExt;
     let out = child(case, audit);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert_eq!(out.status.signal(), Some(6), "{case} must die by SIGABRT: {:?}\n{stderr}", out.status);
+    assert_abnormal_exit(out.status, case, &stderr);
     if let Some(marker) = marker {
         assert!(stderr.contains(marker), "{case}: missing {marker:?} in\n{stderr}");
     }
     stderr
+}
+
+#[cfg(feature = "debug-runtime")]
+static TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "debug-runtime")]
+static OWNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A raw release of a count the ledger never recorded (a bystander holds only its creator count, which a raw release
+/// does match, so release it once before: the second one is unmatched).
+#[cfg(feature = "debug-runtime")]
+extern "C" fn release_raw_unowned(value: *mut c_void) {
+    debug::ledger::release_raw(value.addr());
+    debug::ledger::release_raw(value.addr());
+}
+
+/// A handle drop that is bound to no slot and matches no in-flight lease.
+#[cfg(feature = "debug-runtime")]
+extern "C" fn release_handle_unbound(value: *mut c_void) {
+    debug::ledger::release_handle(None, value.addr());
+}
+
+/// A lease owned by a member whose own drops already ran: invisible to the per-owner TE+ checks of `run_drops`.
+#[cfg(feature = "debug-runtime")]
+extern "C" fn acquire_lease_for_earlier_member(value: *mut c_void) {
+    use std::sync::atomic::Ordering::SeqCst;
+    debug::ledger::forge(debug::ledger::Kind::Root, Some(OWNER.load(SeqCst)), value.addr());
 }
 
 #[test]
@@ -488,6 +524,19 @@ fn child_body() {
                     let _ = destroy_set(&[target]);
                 });
                 let _ = destroy_set(&ids(&nodes));
+            }
+            "reentrant_empty" => {
+                let nodes = ring(2);
+                set_hook(|_| {
+                    let _ = destroy_set(&[]);
+                });
+                let _ = destroy_set(&ids(&nodes));
+            }
+            "borrowed_empty" => {
+                RUNTIME.with(|r| {
+                    let _borrow = r.borrow_mut();
+                    let _ = destroy_set(&[]);
+                });
             }
             "unclosed" => {
                 let a = plain(); // still holds its creator count
@@ -505,6 +554,21 @@ fn child_body() {
                 let a = plain();
                 set_weak_count_for_test(id_from_token(a), usize::MAX);
                 let _ = destroy_set(&[id_from_token(a)]);
+            }
+            #[cfg(feature = "debug-runtime")]
+            "unmatched_raw" | "unmatched_handle" | "late_owned_lease" => {
+                let nodes = ring(2);
+                let bystander = plain(); // still holds its creator count
+                TARGET.store(bystander.addr(), std::sync::atomic::Ordering::SeqCst);
+                OWNER.store(nodes[0].addr(), std::sync::atomic::Ordering::SeqCst);
+                let drop_fn = match case.as_str() {
+                    "unmatched_raw" => release_raw_unowned,
+                    "unmatched_handle" => release_handle_unbound,
+                    _ => acquire_lease_for_earlier_member,
+                };
+                // The ring's drops run in registration order of the members; the hook member is the second one.
+                bork_arena_register_drop(nodes[1], bystander, Some(drop_fn));
+                let _ = destroy_set(&ids(&nodes));
             }
             #[cfg(feature = "debug-runtime")]
             "forged_root" | "forged_handle" | "forged_cardinality" | "forged_pin" | "forged_bystander" => {
@@ -556,10 +620,39 @@ fn pin_overflow_aborts() {
     assert!(stderr.contains("weak_count overflow"), "{stderr}");
 }
 
+#[test]
+fn empty_set_still_checks_preconditions() {
+    assert_aborts("reentrant_empty", false, Some(FATAL_MARKER));
+    let stderr = assert_aborts("borrowed_empty", false, Some(FATAL_MARKER));
+    assert!(stderr.contains("RUNTIME is borrowed"), "{stderr}");
+}
+
+/// While a transaction runs, a release that matches no lease is fatal whatever the audit mode.
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn unmatched_releases_are_fatal_inside_the_transaction() {
+    for (case, text) in [("unmatched_raw", "unmatched release of [Retain, Initial]"), ("unmatched_handle", "unmatched release of Handle")] {
+        for audit in [true, false] {
+            let stderr = assert_aborts(case, audit, None);
+            assert!(stderr.contains(&format!("destroy_set: {text}")), "{case} audit={audit}:\n{stderr}");
+        }
+    }
+}
+
+/// `verify_owner_empty_hard` (phase 3): a lease that appears after its owner's drops ran is not seen by the TE+ checks
+/// of `run_drops`, so only this backstop reports it.
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn late_owned_lease_reaches_the_phase3_backstop() {
+    for audit in [true, false] {
+        let stderr = assert_aborts("late_owned_lease", audit, Some(ABORT_MARKER));
+        assert!(stderr.contains("still owns 1 lease(s) after its drops"), "audit={audit}:\n{stderr}");
+    }
+}
+
 /// Each forged inconsistency is caught by a specific check, with and without audit mode. `forged_handle` dies inside the
-/// TE+ enumeration of the member (a forged handle has no slot) and `forged_root` in its TE+ comparison, so no case
-/// reaches `verify_owner_empty_hard`: it is a backstop for a lease attributed to a member after its own drops ran,
-/// which TE+ cannot see; it is deliberately not given a faked case.
+/// TE+ enumeration of the member (a forged handle has no slot) and `forged_root` in its TE+ comparison; the phase-3
+/// backstop `verify_owner_empty_hard` has its own case, `late_owned_lease_reaches_the_phase3_backstop`.
 #[cfg(feature = "debug-runtime")]
 #[test]
 fn hard_checks_abort_with_and_without_audit() {

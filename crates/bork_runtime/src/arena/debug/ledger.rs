@@ -223,6 +223,22 @@ pub(crate) fn touch() {
     LEDGER.with(|_| {});
 }
 
+/// Audit-mode "report, don't abort" behaviour, switched off while a `destroy_set` transaction runs.
+pub(crate) fn audit_reports() -> bool {
+    audit_enabled() && !HARD.get()
+}
+
+/// A release that matched no lease. Counted by the caller; inside a `destroy_set` transaction it is fatal whatever
+/// the audit mode (a collector transaction validates every release), otherwise audit mode prints it.
+fn unmatched(msg: String) {
+    if HARD.get() {
+        panic!("destroy_set: {msg}");
+    }
+    if audit_enabled() {
+        eprintln!("BORK_LEASE_AUDIT {msg}");
+    }
+}
+
 pub(crate) fn audit_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BORK_LEASE_AUDIT").is_some_and(|v| v == "1"))
@@ -296,8 +312,8 @@ pub(crate) fn release(kinds: &[Kind], owner: Option<usize>, target: usize) {
         }
         id.is_some()
     });
-    if !found && audit_enabled() {
-        eprintln!("BORK_LEASE_AUDIT unmatched release of {kinds:?} on {target}");
+    if !found {
+        unmatched(format!("unmatched release of {kinds:?} on {target}"));
     }
 }
 
@@ -326,7 +342,7 @@ pub(crate) fn transfer(from: usize, to: usize) {
 /// panic in a TLS destructor would abort the process and only the counter is kept.
 fn mismatch(msg: String, fatal: bool, field: impl FnOnce(&mut Counters) -> &mut u64) {
     bump(|c| *field(c) += 1);
-    if audit_enabled() && !HARD.get() {
+    if audit_reports() {
         eprintln!("BORK_LEASE_AUDIT mismatch: {msg}");
     } else if fatal {
         panic!("{msg}");
@@ -473,8 +489,8 @@ pub(crate) fn release_handle(slot: Option<usize>, target: usize) {
         }
         id.is_some()
     });
-    if !found && audit_enabled() {
-        eprintln!("BORK_LEASE_AUDIT unmatched release of Handle on {target} (slot {slot:?})");
+    if !found {
+        unmatched(format!("unmatched release of Handle on {target} (slot {slot:?})"));
     }
 }
 

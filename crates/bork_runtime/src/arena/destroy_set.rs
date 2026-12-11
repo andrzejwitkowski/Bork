@@ -85,19 +85,20 @@ fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
     })
 }
 
-/// Destroys `g`; drops run in slice order. An empty `g` is a no-op that never enters a transaction.
+/// Destroys `g`; drops run in slice order.
 ///
-/// Entry order: empty → borrow check (fatal) → `IN_DESTRUCTION`/`PENDING`/`AWAITING` (fatal, so a re-entrant call from a
-/// drop aborts whatever ids it passes) → `validate` (`Err`, no mutation) → transaction.
+/// Entry order: borrow check (fatal) → `IN_DESTRUCTION`/`PENDING`/`AWAITING` (fatal, so a re-entrant call from a drop
+/// aborts whatever ids it passes, an empty set included) → empty set (`Ok`, no-op: it never enters a transaction) →
+/// `validate` (`Err`, no mutation) → transaction.
 pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
-    if g.is_empty() {
-        return Ok(());
-    }
     if RUNTIME.with(|runtime| runtime.try_borrow_mut().is_err()) {
         fatal_abort("RUNTIME is borrowed");
     }
     if IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
         fatal_abort("not a stable, non-reentrant state");
+    }
+    if g.is_empty() {
+        return Ok(()); // a valid stable state, but nothing to destroy: no flag, no guard
     }
     validate(g)?;
 

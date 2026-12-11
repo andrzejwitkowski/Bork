@@ -1133,7 +1133,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
     let owner = id_from_token(owner);
     // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
     #[cfg(feature = "debug-runtime")]
-    let audit = debug::ledger::audit_enabled();
+    let audit = debug::ledger::audit_reports();
     #[cfg(feature = "debug-runtime")]
     let mut class = debug::ledger::LeaseClass::External;
     RUNTIME.with(|runtime| {
