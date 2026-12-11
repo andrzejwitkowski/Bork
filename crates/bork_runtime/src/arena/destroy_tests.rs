@@ -19,10 +19,12 @@ fn run(test: impl FnOnce() + Send + 'static) {
     }
 }
 
+type Hook = Box<dyn FnMut(usize)>;
+
 thread_local! {
     /// Arena ids (`as_usize`) in the order their logging drop ran.
     static LOG: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    static HOOK: RefCell<Option<Box<dyn FnMut(usize)>>> = const { RefCell::new(None) };
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     /// Hooks run inside `extern "C"` drops, where a panic would abort the whole test binary: they record instead.
     static PROBLEMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -50,6 +52,11 @@ fn set_hook(hook: impl FnMut(usize) + 'static) {
 
 fn log() -> Vec<usize> {
     LOG.with(|l| l.borrow().clone())
+}
+
+/// Forces `weak_count` of `id` (pin-overflow regression).
+fn set_weak_count_for_test(id: ArenaId, n: usize) {
+    with_control_mut(id.token(), |c| c.weak_count = n);
 }
 
 const SLOT: usize = std::mem::size_of::<RefHandle>();

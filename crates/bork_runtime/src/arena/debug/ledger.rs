@@ -167,11 +167,13 @@ thread_local! {
     static HARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Transaction support below (`HardScope`, pins, hard checks) is called only from `destroy_set`, i.e. from tests until M6d.
+///
 /// While alive, every `fatal` ledger mismatch panics regardless of audit mode (collector transaction invariants).
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct HardScope(bool);
 
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 impl HardScope {
     pub(crate) fn enter() -> Self {
         Self(HARD.replace(true))
@@ -185,13 +187,13 @@ impl Drop for HardScope {
 }
 
 /// Records one metadata pin on `target` (a `destroy_set` member).
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pin(target: usize) {
     LEDGER.with(|l| *l.borrow_mut().pins.entry(target).or_default() += 1);
 }
 
 /// Removes one metadata pin; an unpin without a pin is a transaction bug and always panics.
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn unpin(target: usize) {
     LEDGER.with(|l| {
         let mut l = l.borrow_mut();
@@ -203,13 +205,13 @@ pub(crate) fn unpin(target: usize) {
     });
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pins_outstanding() -> usize {
     LEDGER.with(|l| l.borrow().pins.values().sum())
 }
 
 /// Hard (audit-independent) form of `check_owner_empty`: no `Root`/`Handle` lease may remain owned by `owner`.
-#[cfg_attr(not(test), allow(dead_code))] // transaction support: called only from `destroy_set` (tests until M6d)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn verify_owner_empty_hard(owner: usize) {
     let left = LEDGER.with(|l| l.borrow().by_owner.get(&owner).map_or(0, Vec::len));
     assert!(left == 0, "destroy_set: arena {owner} still owns {left} lease(s) after its drops");

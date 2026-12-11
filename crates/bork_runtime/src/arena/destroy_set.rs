@@ -59,19 +59,11 @@ impl Drop for TransactionGuard {
     }
 }
 
-#[cfg(feature = "debug-runtime")]
-fn current_site() -> Site {
-    debug::diag::current_location()
-}
-
-#[cfg(not(feature = "debug-runtime"))]
-fn current_site() -> Site {}
-
 /// Identity, state and mode checks, in slice order; the first error wins. Reads `controls` only, never panics on an
-/// unknown id (`with_control*` would).
+/// unknown id (`with_control*` would). The caller has already ruled out an active `RUNTIME` borrow.
 fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
     RUNTIME.with(|runtime| {
-        let Ok(runtime) = runtime.try_borrow() else { fatal_abort("RUNTIME is borrowed") };
+        let runtime = runtime.borrow();
         let mut seen = HashSet::new();
         for &id in g {
             let n = id.as_usize();
@@ -93,7 +85,7 @@ fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
     })
 }
 
-/// Destroys `g` in slice order of drops. An empty `g` is a no-op that never enters a transaction.
+/// Destroys `g`; drops run in slice order. An empty `g` is a no-op that never enters a transaction.
 ///
 /// Entry order: empty → borrow check (fatal) → `IN_DESTRUCTION`/`PENDING`/`AWAITING` (fatal, so a re-entrant call from a
 /// drop aborts whatever ids it passes) → `validate` (`Err`, no mutation) → transaction.
@@ -124,11 +116,13 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     });
 
     // Phase 1: every member is pinned before any drop runs (D2).
+    #[cfg(feature = "debug-runtime")]
     let mut sites = Vec::with_capacity(g.len());
     for &id in g {
         #[cfg(feature = "debug-runtime")]
         debug::remove_owner(id.as_usize());
-        sites.push(current_site());
+        #[cfg(feature = "debug-runtime")]
+        sites.push(debug::diag::current_location());
         with_control_mut(id.token(), |c| {
             c.weak_count = c.weak_count.checked_add(1).expect("arena weak_count overflow");
             c.state = ArenaState::Destroying;
@@ -159,14 +153,16 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     }
 
     // Phase 4: payloads back to the pool; control blocks stay alive on the pins.
-    for (&id, _site) in g.iter().zip(sites) {
+    for &id in g {
         RUNTIME.with(|runtime| {
             let mut runtime = runtime.borrow_mut();
             let RuntimeState { controls, pool, .. } = &mut *runtime;
             recycle_payload(controls.get_mut(&id).expect("destroy_set member vanished"), pool);
         });
-        #[cfg(feature = "debug-runtime")]
-        debug::diag::retired(id.as_usize(), _site);
+    }
+    #[cfg(feature = "debug-runtime")]
+    for (&id, site) in g.iter().zip(sites) {
+        debug::diag::retired(id.as_usize(), site);
     }
 
     // Phase 5: unpin (may free control blocks), then the deferred external work.
@@ -183,10 +179,4 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     verify_live_leases();
     guard.commit();
     Ok(())
-}
-
-/// Test hook: forces `weak_count` of `id` (pin-overflow regression).
-#[cfg(test)]
-pub(super) fn set_weak_count_for_test(id: ArenaId, n: usize) {
-    with_control_mut(id.token(), |c| c.weak_count = n);
 }
