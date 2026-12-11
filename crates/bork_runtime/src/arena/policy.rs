@@ -1,7 +1,7 @@
 //! Policy T (RFC 0008 §9.3, issue #436): membership of the live dynamic arenas D and the count-rooted graph analysis.
 //!
 //! Analysis only. Nothing here changes a reference count, the registry or the arena graph, and nothing is dropped:
-//! destroying the garbage set is M6c, and `bork_gc_poll` stays a stub. The analysis reads the counted leases through
+//! destroying the garbage set is `destroy_set` (M6c); the collector (M6d) drives both. The analysis reads the counted leases through
 //! the one production enumeration (`crate::trace::for_each_lease`), so it sees exactly what the TE+ check sees.
 //!
 //! `trial[n] = rc(n) - internal(n)` (edges from the snapshot onto `n`, multiplicity preserved). Arenas with
@@ -70,6 +70,16 @@ pub(super) trait CyclePolicy {
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode);
     /// `id` leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
     fn on_destroy(&mut self, id: ArenaId);
+    /// A counted lease on `id` was released and `id` is still Alive: some arena may have become unreachable (event E1).
+    fn on_decrement_nonzero(&mut self, id: ArenaId);
+    /// An external lease became an internal edge of `owner` without any count changing: a creator count consumed by
+    /// `register_strong_root`, an in-flight handle adopted by a registered slot, a registered `Buf`/`Enum` (event E2).
+    fn on_internalize(&mut self, owner: ArenaId);
+    /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
+    fn has_pending(&self) -> bool;
+    /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
+    /// passed; work generated while the batch is destroyed accumulates into the next one.
+    fn take_work(&mut self) -> u64;
     /// Read-only analysis of the frozen snapshot.
     fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError>;
 }
@@ -114,9 +124,18 @@ impl Membership {
 #[derive(Default)]
 pub(super) struct TracingT {
     members: Option<Membership>,
+    /// Events since the last `take_work`. Counted only after the gate: before it nothing can be a dead cycle (§7.2).
+    work: u64,
 }
 
 impl TracingT {
+    fn note_event(&mut self) {
+        if self.members.is_some() {
+            // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
+            self.work = self.work.checked_add(1).expect("collector work overflow");
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn membership(&self) -> Option<&Membership> {
         self.members.as_ref()
@@ -140,6 +159,9 @@ impl CyclePolicy for TracingT {
             }
         }
         self.members = Some(m);
+        // The lease that flipped the gate may itself close a cycle among arenas that existed before it (event E3); they
+        // produced no events while the gate was off.
+        self.work = 1;
     }
 
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode) {
@@ -152,6 +174,22 @@ impl CyclePolicy for TracingT {
         if let Some(m) = self.members.as_mut() {
             m.remove(id);
         }
+    }
+
+    fn on_decrement_nonzero(&mut self, _id: ArenaId) {
+        self.note_event();
+    }
+
+    fn on_internalize(&mut self, _owner: ArenaId) {
+        self.note_event();
+    }
+
+    fn has_pending(&self) -> bool {
+        self.members.is_some() && self.work > 0
+    }
+
+    fn take_work(&mut self) -> u64 {
+        std::mem::take(&mut self.work)
     }
 
     fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError> {

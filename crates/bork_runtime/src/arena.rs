@@ -5,6 +5,8 @@ pub(crate) mod debug;
 pub(crate) mod policy;
 #[cfg(test)]
 mod policy_tests;
+// Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
+mod gc_config;
 // RFC 0008 §10.2: transactional destruction of a garbage set. Reached only from tests until the collector is wired (M6d).
 #[cfg_attr(not(test), allow(dead_code))]
 mod destroy_set;
@@ -519,6 +521,8 @@ struct RuntimeState {
     backward_seen: bool,
     /// Membership of the live dynamic arenas (RFC 0008 §9.1); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
+    /// Effective collector configuration of this domain, fixed at construction (#438).
+    config: gc_config::GcConfig,
 }
 
 impl RuntimeState {
@@ -593,6 +597,7 @@ impl RuntimeState {
             controls,
             backward_seen: false,
             policy: policy::ActivePolicy::default(),
+            config: gc_config::config(),
         }
     }
 
@@ -1041,6 +1046,26 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             trace,
         });
     });
+    // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
+    // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
+    // `Observation` is a residual root and `Opaque` traces nothing: registering them cannot make anything unreachable.
+    if matches!(kind, GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum) {
+        #[cfg(test)]
+        if tests_hooks::E2_DISABLED.get() {
+            return;
+        }
+        RUNTIME.with(|runtime| {
+            policy::CyclePolicy::on_internalize(&mut runtime.borrow_mut().policy, id_from_token(arena));
+        });
+    }
+}
+
+/// Test-only switches used by mutation checks: they prove that a regression test fails when a hook is removed.
+#[cfg(test)]
+pub(crate) mod tests_hooks {
+    thread_local! {
+        pub(crate) static E2_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 }
 
 /// `Opaque` registration: nothing is traced for it.
@@ -1394,13 +1419,20 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
     let id = id_from_token(arena);
     let destroy = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
+        let runtime = &mut *runtime;
         let control = runtime
             .controls
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert!(control.strong_count > 0, "arena strong_count underflow");
         control.strong_count -= 1;
-        control.strong_count == 0 && control.state == ArenaState::Alive
+        let alive = control.state == ArenaState::Alive;
+        let destroy = control.strong_count == 0 && alive;
+        if control.strong_count > 0 && alive {
+            // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
+            policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+        }
+        destroy
     });
     if destroy {
         destroy_control(id);
