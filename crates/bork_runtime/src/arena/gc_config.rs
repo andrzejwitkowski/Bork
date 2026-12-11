@@ -19,6 +19,7 @@ pub(super) struct GcConfig {
 }
 
 impl GcConfig {
+    #[cfg(test)]
     pub(super) const OFF: GcConfig = GcConfig { mode: GcMode::Off, eager: false };
 }
 
