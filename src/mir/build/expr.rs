@@ -64,12 +64,16 @@ impl<'a> FnBuilder<'a> {
             }
             HirExprKind::Match { scrutinee, arms } => self.match_expr(e, scrutinee, arms),
             HirExprKind::RefCreate(inner) => self.ref_create(e, inner),
-            // Unreachable through the gate (`check_no_adaptive_ref`); only the planner input lowers them.
-            HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) if self.planner() => {
+            // Unreachable through the gate (`check_no_adaptive_ref`) except for the planner and the #443 opt-in.
+            // A conversion re-creates the handle in the sink arena with the destination's kind (`Rehome`: `None` and an
+            // expired `Weak` give `None`, a live `Weak` is upgraded under a pin), never a `Clone` across types.
+            HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) if self.lowers_adaptive() => {
                 let src = self.expr(inner)?;
                 let dst = self.temp(e.ty);
-                self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src }), span, Some(e.id));
-                Ok(Operand::Copy(Place::local(dst)))
+                let owner = self.sink.clone();
+                let adaptive = self.tcx.is_adap_ref(e.ty);
+                self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: src, adaptive }), span, Some(e.id));
+                Ok(Operand::Move(Place::local(dst)))
             }
             HirExprKind::ArenaToRef(_) | HirExprKind::RefToArena(_) => Err(BuildError::unsupported(Capability::AdaptiveRef, span)),
             HirExprKind::PresenceMatch { bindings, some_block, none_block } => self.presence(e, bindings, some_block, none_block.as_ref()),

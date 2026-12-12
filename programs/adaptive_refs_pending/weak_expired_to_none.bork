@@ -1,0 +1,27 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: a genuinely EXPIRED Weak converts to None. `child` survives through `saved`; its plain back-edge to
+// `parent` is dead once the block ends (same shape as programs/build/arena_refs/expired_weak_back_edge.bork). The direct
+// read of the same field proves the Weak really expired; the converted Ref must agree.
+// EXPECTED: stdout "0\n0\n", exit 0. No backward lease.
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+}
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(1, None)
+        val child = Node(2, parent)
+        saved = child
+    }
+    var direct = 7
+    var converted = 7
+    if val c = saved {
+        direct = if val p = c.parent { 1 } else { 0 }
+        val w: Ref<Node> = c.parent
+        converted = if val p = w { 1 } else { 0 }
+    }
+    println(direct)
+    println(converted)
+    return direct * 10 + converted
+}

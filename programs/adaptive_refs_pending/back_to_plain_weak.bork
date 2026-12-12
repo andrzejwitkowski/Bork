@@ -1,0 +1,24 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3 / 3.4(d): a Back lease (c.parent: Ref to the older p, counted) converts to a plain ArenaRef, which is
+// a Weak: it adds no strong count. strongCount stays at the one Back lease, weakCount is the one plain handle.
+// EXPECTED: stdout "1\n1\n", exit 1; a backward lease exists (gate opens).
+class Node {
+    id: i32
+    parent: Ref<Node>
+}
+fun main(): i32 {
+    var keep: ArenaRef<Node> = None
+    {
+        val p = Node(1, None)
+        val c = Node(2, p)
+        keep = c
+    }
+    var before = 7
+    if val c = keep {
+        val plain: ArenaRef<Node> = c.parent
+        before = if val x = plain { x.id } else { 0 }
+        println(strongCount(plain))
+        println(weakCount(plain))
+    }
+    return before
+}

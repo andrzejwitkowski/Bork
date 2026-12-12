@@ -1,0 +1,24 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: a None source converts to None; a live ArenaRef converted in the callee and returned stays live (this is NOT an expired Weak: see weak_expired_to_none).
+// EXPECTED: exit 6 (0 + 5 + 1), lease audit ledger-consistent, outstanding=0.
+class Node { id: i32 }
+
+fun idOf(r: Ref<Node>): i32 {
+    return if val n = r { n.id } else { 0 }
+}
+
+fun absent(): ArenaRef<Node> {
+    return None
+}
+
+fun live(): ArenaRef<Node> {
+    val n = Node(5)
+    val a: ArenaRef<Node> = n
+    return a
+}
+
+fun main(): i32 {
+    val e: Ref<Node> = absent()
+    val w: Ref<Node> = live()
+    return idOf(e) + idOf(w) + 1
+}

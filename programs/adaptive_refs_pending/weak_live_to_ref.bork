@@ -1,0 +1,26 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: a LIVE Weak (child.parent, a plain back-edge to the older parent) converts to a Ref: rehome upgrades it under
+// a temporary pin and re-creates it as a counted lease, here a Back lease (newer child -> older parent). Phase 2 is what a
+// plain Weak cannot do: after the block ends the parent has no other owner, so only the converted `held` keeps it alive.
+// The twin with `held: ArenaRef<Node>` (see cli::weak_live_to_ref_would_fail_with_a_plain_weak) reads None (exit 100).
+// EXPECTED: stdout "1\n", exit 1. A backward lease exists (gate opens).
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+    held: Ref<Node>
+}
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(1, None, None)
+        val child = Node(2, parent, None)
+        child.held = child.parent
+        saved = child
+    }
+    var after = 7
+    if val c = saved {
+        after = if val p = c.held { p.id } else { 100 }
+    }
+    println(after)
+    return after
+}

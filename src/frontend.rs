@@ -155,7 +155,7 @@ fn ref_expiry_warnings(hir: &HirProgram, report: &ArenaReport, tcx: &TyCtx) -> V
     let mut tcx = tcx.clone();
     let Ok(mono) = crate::mono::specialise_for_analysis(hir, &mut tcx, report) else { return Vec::new() };
     let Ok(results) = build_function_results_neutral(&mono, &tcx) else { return Vec::new() };
-    let mut found: Vec<_> = results.iter().flatten().flat_map(ref_expiry::check).collect();
+    let mut found: Vec<_> = results.iter().flatten().flat_map(|b| ref_expiry::check(b, &tcx)).collect();
     found.sort_by_key(|(span, message)| (span.start, span.end, message.clone()));
     found.dedup();
     found

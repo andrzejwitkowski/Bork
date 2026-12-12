@@ -246,6 +246,51 @@ mod tests {
         }
     }
 
+    const CONVERT: &str = "class Node { id: i32 }\nfun widen(a: ArenaRef<Node>): Ref<Node> { val r: Ref<Node> = a\n return r }\nfun narrow(r: Ref<Node>): ArenaRef<Node> { val a: ArenaRef<Node> = r\n return a }\nfun main() { val n = Node(1)\n val a: ArenaRef<Node> = n\n val r = widen(a)\n val b = narrow(r) }\n";
+
+    /// A conversion rehomes with the destination's flavour (#443): `ArenaRef -> Ref` calls the adaptive entrypoint, and the
+    /// body of `narrow` (`Ref -> ArenaRef`) the ordinary one.
+    #[test]
+    fn conversions_pick_the_rehome_symbol_of_the_destination_type() {
+        let ir = planner_ir(CONVERT);
+        let body = |name: &str| {
+            let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains(name))).unwrap_or_else(|| panic!("no function {name}:\n{ir}"));
+            ir[start..][..ir[start..].find("\n}\n").expect("end")].to_owned()
+        };
+        assert!(body("widen").contains("@bork_ref_rehome_adaptive_out("), "{}", body("widen"));
+        assert!(body("narrow").contains("@bork_ref_rehome_out("), "{}", body("narrow"));
+        assert!(!body("narrow").contains("@bork_ref_rehome_adaptive_out("), "{}", body("narrow"));
+    }
+
+    /// `bork build` emission runs the full executable verifier on opt-in adaptive bodies (#443, `verify_executable_with`
+    /// in `emit_module_from`): the clean bodies emit, the same bodies with a `Rehome` whose `adaptive` flag disagrees with
+    /// its slot type are rejected as `invalid MIR`, not just by a direct verifier call.
+    #[test]
+    fn emission_verifies_opt_in_adaptive_bodies() {
+        let emit = |edit: bool| {
+            let checked = check(CONVERT);
+            let (mono, tcx) = monomorphized(&checked);
+            let mut bodies: Vec<_> = crate::mir::build::build_function_results_with(&mono, &tcx, true).expect("opt-in builds");
+            if edit {
+                let mut flipped = 0;
+                for body in bodies.iter_mut().flatten().filter(|b| b.name == "widen") {
+                    for stmt in body.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
+                        if let crate::mir::StmtKind::Ref(crate::mir::RefOp::Rehome { adaptive, .. }) = &mut stmt.kind {
+                            *adaptive = !*adaptive;
+                            flipped += 1;
+                        }
+                    }
+                }
+                assert!(flipped > 0);
+            }
+            let context = Context::create();
+            emit_module_from(&context, &mono, &tcx, None, bodies).map(|m| m.print_to_string().to_string())
+        };
+        assert!(emit(false).is_ok());
+        let err = emit(true).expect_err("an inconsistent Rehome must not emit");
+        assert!(err.message.contains("internal error: invalid MIR for `widen`"), "{}", err.message);
+    }
+
     /// The body of `block` (`enum.copy.<n>`) of the function whose `define` line contains `function`.
     fn enum_copy_blocks(ir: &str, function: &str) -> Vec<String> {
         let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains(function))).expect("function");

@@ -1,0 +1,37 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: every conversion between ArenaRef and Ref lowers to Rehome (returned, field-derived, round trip).
+// EXPECTED: exit 28 (7 + 7 + 7 + 7), lease audit ledger-consistent, outstanding=0.
+class Node { id: i32 }
+class Holder { r: ArenaRef<Node> }
+
+fun widen(a: ArenaRef<Node>): Ref<Node> {
+    val r: Ref<Node> = a
+    return r
+}
+
+fun narrow(r: Ref<Node>): ArenaRef<Node> {
+    val a: ArenaRef<Node> = r
+    return a
+}
+
+fun idOf(r: Ref<Node>): i32 {
+    return if val n = r { n.id } else { 0 }
+}
+
+fun fromField(h: Holder): Ref<Node> {
+    val r: Ref<Node> = h.r
+    return r
+}
+
+fun main(): i32 {
+    val n = Node(7)
+    val a: ArenaRef<Node> = n
+    val r = widen(a)
+    val back = narrow(r)
+    val h = Holder(a)
+    val r2 = fromField(h)
+    val none: Ref<Node> = widen(back)
+    var sum = idOf(r) + idOf(r2) + idOf(none)
+    if val b = back { sum = sum + b.id } else { sum = sum + 100 }
+    return sum
+}
