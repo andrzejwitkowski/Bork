@@ -114,12 +114,16 @@ Arenas
 == programs/adaptive_refs_pending/weak_live_to_ref.bork
 Arenas
 └── fun main
-    ├── parent [Local]
-    ├── child [Local]
-    ├── w [Local]
-    ├── IfValSome
-    │   └── p [Borrow ← presence guard]
-    └── IfValNone
+    ├── saved [Local]
+    ├── after [Local]
+    ├── Block
+    │   ├── parent [Local]
+    │   └── child [Local]
+    └── IfValSome
+        ├── c [Borrow ← presence guard]
+        ├── IfValSome
+        │   └── p [Borrow ← presence guard]
+        └── IfValNone
 == programs/build/arena_refs/cache_manager_graph.bork
 Arenas
 └── fun main

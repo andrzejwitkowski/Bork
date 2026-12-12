@@ -11,9 +11,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::body::*;
 use crate::span::Span;
+use crate::ty::TyCtx;
 
 /// `(span of the assignment that outlives the Ref, message)`.
-pub fn check(body: &Body) -> Vec<(Span, String)> {
+pub fn check(body: &Body, tcx: &TyCtx) -> Vec<(Span, String)> {
     let mut found = Vec::new();
     // A temp copy of a named `Ref` is the same handle.
     let mut alias: HashMap<Local, Local> = HashMap::new();
@@ -37,14 +38,17 @@ pub fn check(body: &Body) -> Vec<(Span, String)> {
                         alias.insert(dst.local, src);
                     }
                 }
-                StmtKind::Ref(RefOp::Store { slot, value, .. }) => {
+                // An adaptive store keeps a counted lease on its target (Strong forward, Back backward): the field does not
+                // expire when the block ends, so only a plain (`ArenaRef`) store can be predicted to read `None`.
+                StmtKind::Ref(RefOp::Store { slot, value, adaptive: false, .. }) => {
                     if let Some(v) = bare(value) {
                         held.entry(slot.local).or_default().insert(origin(&alias, v));
                     }
                 }
                 // A closure owns the `Ref`s it captures; storing it in a field makes the object hold them.
                 StmtKind::Assign(dst, Rvalue::Closure { captures, owned_refs, .. }) if dst.is_bare() => {
-                    let refs = captures.iter().zip(owned_refs).filter(|(_, owned)| **owned).filter_map(|(c, _)| bare(c));
+                    // An adaptive capture is a counted lease, so it does not expire with its block either.
+                    let refs = captures.iter().zip(owned_refs).filter(|(_, owned)| **owned).filter_map(|(c, _)| bare(c)).filter(|l| !body.local(*l).is_some_and(|d| tcx.is_adap_ref(d.ty)));
                     held.entry(dst.local).or_default().extend(refs.map(|r| origin(&alias, r)));
                 }
                 // `h = obj` and `h.f = obj` alike: the holder named `h` now stores the object's Refs.

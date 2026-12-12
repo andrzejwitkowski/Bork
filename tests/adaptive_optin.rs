@@ -176,15 +176,24 @@ mod cli {
         stderr: String,
     }
 
+    /// The collector configurations of RFC 0008 3.5: off, pending-driven tracing (polls collect once the gate has opened),
+    /// and tracing with every safepoint collecting (`EAGER`).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Collector {
+        Off,
+        Pending,
+        Eager,
+    }
+
     /// Runs `bin` with the collector state, the audit and the stats given explicitly, never inherited.
-    fn run(bin: &Path, debug: bool, collect: bool) -> Run {
+    fn run(bin: &Path, debug: bool, collector: Collector) -> Run {
         let mut command = Command::new(bin);
         command.env("BORK_ARENA_STATS", "1");
-        if collect {
-            command.env("BORK_ADAPTIVE_GC", "tracing").env("BORK_ADAPTIVE_GC_EAGER", "1");
-        } else {
-            command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER");
-        }
+        match collector {
+            Collector::Off => command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER"),
+            Collector::Pending => command.env("BORK_ADAPTIVE_GC", "tracing").env_remove("BORK_ADAPTIVE_GC_EAGER"),
+            Collector::Eager => command.env("BORK_ADAPTIVE_GC", "tracing").env("BORK_ADAPTIVE_GC_EAGER", "1"),
+        };
         if debug {
             command.env("BORK_LEASE_AUDIT", "1");
         } else {
@@ -207,7 +216,7 @@ mod cli {
     const ROWS: &[Row] = &[
         Row { fixture: "conversion_matrix.bork", exit: 28, stdout: "", backward: false },
         Row { fixture: "conversion_none_and_returned_live.bork", exit: 6, stdout: "", backward: false },
-        Row { fixture: "weak_live_to_ref.bork", exit: 1, stdout: "", backward: false },
+        Row { fixture: "weak_live_to_ref.bork", exit: 1, stdout: "1\n", backward: true },
         Row { fixture: "weak_expired_to_none.bork", exit: 0, stdout: "0\n0\n", backward: false },
         Row { fixture: "back_to_plain_weak.bork", exit: 1, stdout: "1\n1\n", backward: true },
         Row { fixture: "ref_to_arenaref_shortens_life.bork", exit: 10, stdout: "1\n0\n", backward: true },
@@ -220,12 +229,12 @@ mod cli {
             for debug in [false, true] {
                 let (built, bin) = build(row.fixture, debug, true);
                 assert!(built.status.success(), "{}: build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
-                for collect in [false, true] {
-                    let cfg = format!("{} (debug={debug}, collector={collect})", row.fixture);
-                    let r = run(&bin, debug, collect);
+                for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
+                    let cfg = format!("{} (debug={debug}, collector={collector:?})", row.fixture);
+                    let r = run(&bin, debug, collector);
                     assert_eq!((r.code, r.stdout.as_str()), (Some(row.exit), row.stdout), "{cfg}\n{}", r.stderr);
                     let stats = gc_stats(&r.stderr).unwrap_or_else(|e| panic!("{cfg}: {e}"));
-                    if collect {
+                    if collector != Collector::Off {
                         let stats = stats.unwrap_or_else(|| panic!("{cfg}: no gc stats line\n{}", r.stderr));
                         assert_eq!(stats.backward_seen, u64::from(row.backward), "{cfg}: {stats:?}");
                         if !row.backward {
@@ -243,6 +252,20 @@ mod cli {
                 }
             }
         }
+    }
+
+    /// The discriminating phase of `weak_live_to_ref`: the same program with a plain `ArenaRef` slot (no conversion, a Weak that
+    /// expires with the block) reads None, so exit 1 above proves the converted handle really holds a counted lease.
+    #[test]
+    fn weak_live_to_ref_would_fail_with_a_plain_weak() {
+        let source = std::fs::read_to_string(fixture("weak_live_to_ref.bork")).unwrap().replace("held: Ref<Node>", "held: ArenaRef<Node>");
+        let path = scratch("weak_live_twin.bork");
+        std::fs::write(&path, source).unwrap();
+        let bin = scratch("weak_live_twin");
+        let out = Command::new(bork()).env_remove("BORK_EXPERIMENTAL_ADAPTIVE_REF").arg("build").arg("-o").arg(&bin).arg(&path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let r = run(&bin, false, Collector::Off);
+        assert_eq!((r.code, r.stdout.as_str()), (Some(100), "100\n"), "{}", r.stderr);
     }
 
     /// The release gate stays closed without the opt-in, for every adaptive fixture, with the capability diagnostic.

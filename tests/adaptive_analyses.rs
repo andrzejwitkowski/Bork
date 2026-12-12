@@ -28,21 +28,31 @@ fn corpus(sub: &str) -> Vec<PathBuf> {
     files
 }
 
-/// An unused `Ref<__Probe>` local at the top of every function whose `{` ends its header line.
-fn taint(source: &str) -> String {
-    let mut out = String::new();
+/// Every function whose header ends in `{` gets an unused `Ref<__Probe>` local. Returns the program, the number of probes
+/// inserted and the number of `fun` headers seen, so a test can require that the taint really reached the functions.
+fn taint(source: &str) -> (String, usize, usize) {
+    let (mut out, mut inserted, mut headers) = (String::new(), 0, 0);
     for line in source.lines() {
-        out.push_str(line);
-        out.push('\n');
         let t = line.trim_start();
-        if (t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ")) && line.trim_end().ends_with('{') {
-            out.push_str("    val __probe: Ref<__Probe> = None\n");
+        let header = t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ");
+        headers += usize::from(header);
+        // The first `{` of a function header opens its body (a header holds no other brace): one-line functions included.
+        match line.split_once('{').filter(|_| header) {
+            Some((head, rest)) => {
+                out.push_str(&format!("{head}{{\n    val __probe: Ref<__Probe> = None\n{rest}\n"));
+                inserted += 1;
+            }
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
         }
     }
     out.push_str("class __Probe { x: i32 }\n");
-    out
+    (out, inserted, headers)
 }
 
+/// Diagnostics of `severity` as a sorted list WITH duplicates: how many times each is reported matters.
 fn messages(source: &str, sev: Severity) -> Vec<String> {
     let result = check(source);
     let mut found: Vec<String> = result.diagnostics.iter().chain(&result.warnings).filter(|d| d.severity == sev).map(|d| d.message.clone()).collect();
@@ -50,24 +60,28 @@ fn messages(source: &str, sev: Severity) -> Vec<String> {
     found
 }
 
+/// Every program that reports a diagnostic of `severity` reports exactly the same multiset once every function mentions an
+/// adaptive `Ref`; at least `at_least` programs are compared, and the taint reached at least 90% of the `fun` headers.
 fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
-    let (mut compared, mut lost) = (0, Vec::new());
+    let (mut compared, mut diffs) = (0, Vec::new());
+    let (mut inserted, mut headers) = (0, 0);
     for path in dirs.iter().flat_map(|d| corpus(d)) {
         let source = fs::read_to_string(&path).unwrap();
         let base = messages(&source, severity.clone());
         if base.is_empty() {
             continue;
         }
-        let tainted = messages(&taint(&source), severity.clone());
+        let (tainted, i, h) = taint(&source);
+        (inserted, headers) = (inserted + i, headers + h);
         compared += 1;
-        for m in &base {
-            if !tainted.contains(m) {
-                lost.push(format!("{}: `{m}`", path.display()));
-            }
+        let after = messages(&tainted, severity.clone());
+        if after != base {
+            diffs.push(format!("{}:\n  plain   {base:?}\n  tainted {after:?}", path.display()));
         }
     }
-    assert!(lost.is_empty(), "diagnostics lost once every function mentions an adaptive Ref:\n{}", lost.join("\n"));
+    assert!(diffs.is_empty(), "diagnostics changed once every function mentions an adaptive Ref:\n{}", diffs.join("\n"));
     assert!(compared >= at_least, "only {compared} programs compared; the corpus moved");
+    assert!(inserted * 10 >= headers * 9, "the taint reached {inserted} of {headers} function headers");
 }
 
 #[test]
@@ -77,7 +91,16 @@ fn error_diagnostics_of_check_fail_survive_an_adaptive_local_in_every_function()
 
 #[test]
 fn ref_expiry_warnings_survive_an_adaptive_local_in_every_function() {
-    assert_kept(&["check", "build", "check_fail"], Severity::Warning, 1);
+    assert_kept(&["check", "build", "check_fail"], Severity::Warning, 2);
+}
+
+/// The taint itself: it inserts a probe in a function, and the probe is an adaptive `Ref` the checker accepts.
+#[test]
+fn the_taint_inserts_a_checked_adaptive_local() {
+    let (tainted, inserted, headers) = taint("fun main(): i32 {\n    return 0\n}\n");
+    assert_eq!((inserted, headers), (1, 1));
+    assert!(tainted.contains("val __probe: Ref<__Probe> = None"));
+    assert!(check(&tainted).is_ok(), "{:?}", check(&tainted).diagnostics);
 }
 
 /// Neutral and lifetime builds lower every adaptive program of the adaptive corpora: a silent `Err(_)` in `check` would
@@ -97,4 +120,29 @@ fn adaptive_programs_build_in_the_lifetime_modes() {
         built += 1;
     }
     assert!(built >= 3, "{built}");
+}
+
+/// `ref_expiry` predicts an expired field only for a plain `ArenaRef` store. The same program with an adaptive `Ref` field
+/// holds a counted lease, so it must not warn (PR #445 review); the `ArenaRef` original still warns.
+#[test]
+fn ref_expiry_warns_for_arena_ref_fields_only() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/arena_refs/ref_field_assigned_from_inner_scope.bork");
+    let plain = fs::read_to_string(path).unwrap();
+    let expired = |m: &String| m.contains("is freed at the end of its block");
+    assert!(messages(&plain, Severity::Warning).iter().any(expired), "the ArenaRef program must keep its warning");
+    let adaptive = plain.replace("ArenaRef<Node>", "Ref<Node>");
+    let found = messages(&adaptive, Severity::Warning);
+    assert!(!found.iter().any(expired), "a counted adaptive field does not expire: {found:?}");
+}
+
+/// The closure-capture twin: a `move` closure capturing a plain `ArenaRef`, stored in a field of an outer object, is warned
+/// about; the same program with an adaptive `Ref` capture holds a counted lease and is not.
+#[test]
+fn ref_expiry_warns_for_arena_ref_closure_captures_only() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/closures/closure_field_ref_outer_block.bork");
+    let plain = fs::read_to_string(path).unwrap();
+    let expired = |m: &String| m.contains("is freed at the end of its block");
+    assert_eq!(messages(&plain, Severity::Warning).iter().filter(|m| expired(m)).count(), 1, "the ArenaRef program must keep its single warning");
+    let found = messages(&plain.replace("ArenaRef<Node>", "Ref<Node>"), Severity::Warning);
+    assert!(!found.iter().any(expired), "an adaptive capture does not expire: {found:?}");
 }
