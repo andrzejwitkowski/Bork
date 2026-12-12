@@ -34,7 +34,8 @@ fn taint(source: &str) -> (String, usize, usize) {
     let (mut out, mut inserted, mut headers) = (String::new(), 0, 0);
     for line in source.lines() {
         let t = line.trim_start();
-        let header = t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ");
+        // A header that opens a body: brace-less trait items declare no function body and are not counted.
+        let header = (t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ")) && line.contains('{');
         headers += usize::from(header);
         // The first `{` of a function header opens its body (a header holds no other brace): one-line functions included.
         match line.split_once('{').filter(|_| header) {
@@ -50,6 +51,18 @@ fn taint(source: &str) -> (String, usize, usize) {
     }
     out.push_str("class __Probe { x: i32 }\n");
     (out, inserted, headers)
+}
+
+/// The program checks clean AND its neutral (lifetime-analysis) MIR builds for every function, so the analyses the
+/// assertions below rely on really ran on it (`ref_expiry_warnings` returns no warnings when either step fails).
+fn assert_analysed(source: &str) {
+    let mut result = check(source);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = bork::mono::monomorphize_unchecked(&hir, &mut result.tcx, &report).expect("monomorphizes");
+    for r in bork::mir::build::build_function_results_neutral(&mono, &result.tcx).expect("neutral MIR builds") {
+        r.expect("every function builds in the lifetime mode");
+    }
 }
 
 /// Diagnostics of `severity` as a sorted list WITH duplicates: how many times each is reported matters.
@@ -131,6 +144,8 @@ fn ref_expiry_warns_for_arena_ref_fields_only() {
     let expired = |m: &String| m.contains("is freed at the end of its block");
     assert!(messages(&plain, Severity::Warning).iter().any(expired), "the ArenaRef program must keep its warning");
     let adaptive = plain.replace("ArenaRef<Node>", "Ref<Node>");
+    assert_analysed(&plain);
+    assert_analysed(&adaptive);
     let found = messages(&adaptive, Severity::Warning);
     assert!(!found.iter().any(expired), "a counted adaptive field does not expire: {found:?}");
 }
@@ -143,6 +158,9 @@ fn ref_expiry_warns_for_arena_ref_closure_captures_only() {
     let plain = fs::read_to_string(path).unwrap();
     let expired = |m: &String| m.contains("is freed at the end of its block");
     assert_eq!(messages(&plain, Severity::Warning).iter().filter(|m| expired(m)).count(), 1, "the ArenaRef program must keep its single warning");
-    let found = messages(&plain.replace("ArenaRef<Node>", "Ref<Node>"), Severity::Warning);
+    let adaptive = plain.replace("ArenaRef<Node>", "Ref<Node>");
+    assert_analysed(&plain);
+    assert_analysed(&adaptive);
+    let found = messages(&adaptive, Severity::Warning);
     assert!(!found.iter().any(expired), "an adaptive capture does not expire: {found:?}");
 }
