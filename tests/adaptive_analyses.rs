@@ -28,21 +28,16 @@ fn corpus(sub: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Every function whose header ends in `{` gets an unused `Ref<__Probe>` local. Returns the program, the number of probes
-/// inserted and the number of `fun` headers seen, so a test can require that the taint really reached the functions.
-fn taint(source: &str) -> (String, usize, usize) {
-    let (mut out, mut inserted, mut headers) = (String::new(), 0, 0);
+/// Every function header whose line holds its `{` gets an unused `Ref<__Probe>` local (one-line functions included).
+/// How far this really reaches is measured on the checked program, not on this text: see `the_taint_reaches_the_functions`.
+fn taint(source: &str) -> String {
+    let mut out = String::new();
     for line in source.lines() {
         let t = line.trim_start();
-        // A header that opens a body: brace-less trait items declare no function body and are not counted.
-        let header = (t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ")) && line.contains('{');
-        headers += usize::from(header);
-        // The first `{` of a function header opens its body (a header holds no other brace): one-line functions included.
+        let header = t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ");
+        // The first `{` of a function header opens its body (a header holds no other brace).
         match line.split_once('{').filter(|_| header) {
-            Some((head, rest)) => {
-                out.push_str(&format!("{head}{{\n    val __probe: Ref<__Probe> = None\n{rest}\n"));
-                inserted += 1;
-            }
+            Some((head, rest)) => out.push_str(&format!("{head}{{\n    val __probe: Ref<__Probe> = None\n{rest}\n")),
             None => {
                 out.push_str(line);
                 out.push('\n');
@@ -50,7 +45,37 @@ fn taint(source: &str) -> (String, usize, usize) {
         }
     }
     out.push_str("class __Probe { x: i32 }\n");
-    (out, inserted, headers)
+    out
+}
+
+/// `(user functions, user functions that mention an adaptive Ref)` of a program that checks clean, from its HIR. A user
+/// function is one whose simple name is declared with `fun` in `source` (prelude functions such as `Vec.push` are HIR
+/// functions too and must not dilute the measurement).
+fn taint_reach(source: &str) -> (usize, usize) {
+    let mut result = check(source);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let hir = result.hir.take().unwrap();
+    let tcx = result.tcx;
+    let declared: std::collections::HashSet<&str> = source
+        .lines()
+        .filter_map(|l| l.trim_start().split_once("fun ").filter(|(pre, _)| pre.is_empty() || pre.trim() == "private" || pre.trim() == "unsafe").map(|(_, rest)| rest))
+        .filter_map(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next())
+        .collect();
+    let simple = |name: &str| name.rsplit('.').next().unwrap().split('<').next().unwrap().to_owned();
+    let user: Vec<_> = hir.functions.iter().filter(|f| f.env_params.is_none() && declared.contains(simple(&f.name).as_str())).collect();
+    let touched = user
+        .iter()
+        .filter(|f| {
+            let mut body = f.body.clone();
+            let mut found = false;
+            bork::hir::resolve_types(&mut body, &mut |ty| {
+                found |= tcx.is_adap_ref(ty);
+                ty
+            });
+            found
+        })
+        .count();
+    (user.len(), touched)
 }
 
 /// The program checks clean AND its neutral (lifetime-analysis) MIR builds for every function, so the analyses the
@@ -74,18 +99,16 @@ fn messages(source: &str, sev: Severity) -> Vec<String> {
 }
 
 /// Every program that reports a diagnostic of `severity` reports exactly the same multiset once every function mentions an
-/// adaptive `Ref`; at least `at_least` programs are compared, and the taint reached at least 90% of the `fun` headers.
+/// adaptive `Ref`; at least `at_least` programs are compared.
 fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
     let (mut compared, mut diffs) = (0, Vec::new());
-    let (mut inserted, mut headers) = (0, 0);
     for path in dirs.iter().flat_map(|d| corpus(d)) {
         let source = fs::read_to_string(&path).unwrap();
         let base = messages(&source, severity.clone());
         if base.is_empty() {
             continue;
         }
-        let (tainted, i, h) = taint(&source);
-        (inserted, headers) = (inserted + i, headers + h);
+        let tainted = taint(&source);
         compared += 1;
         let after = messages(&tainted, severity.clone());
         if after != base {
@@ -94,7 +117,6 @@ fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
     }
     assert!(diffs.is_empty(), "diagnostics changed once every function mentions an adaptive Ref:\n{}", diffs.join("\n"));
     assert!(compared >= at_least, "only {compared} programs compared; the corpus moved");
-    assert!(inserted * 10 >= headers * 9, "the taint reached {inserted} of {headers} function headers");
 }
 
 #[test]
@@ -107,13 +129,23 @@ fn ref_expiry_warnings_survive_an_adaptive_local_in_every_function() {
     assert_kept(&["check", "build", "check_fail"], Severity::Warning, 2);
 }
 
-/// The taint itself: it inserts a probe in a function, and the probe is an adaptive `Ref` the checker accepts.
+/// The taint reaches the functions, measured on the checked HIR (not on text) of every `build` and `check` program that
+/// still checks clean once tainted (`check_fail` programs have no HIR). At least 90% of the user functions must mention
+/// the adaptive probe, and the measurement itself is exercised on a program where it must be 100%.
 #[test]
-fn the_taint_inserts_a_checked_adaptive_local() {
-    let (tainted, inserted, headers) = taint("fun main(): i32 {\n    return 0\n}\n");
-    assert_eq!((inserted, headers), (1, 1));
-    assert!(tainted.contains("val __probe: Ref<__Probe> = None"));
-    assert!(check(&tainted).is_ok(), "{:?}", check(&tainted).diagnostics);
+fn the_taint_reaches_the_functions() {
+    assert_eq!(taint_reach(&taint("fun a(): i32 { return 1 }\nfun main(): i32 {\n    return a()\n}\n")), (2, 2));
+    let (mut total, mut touched, mut programs) = (0, 0, 0);
+    for path in ["build", "check"].into_iter().flat_map(corpus) {
+        let tainted = taint(&fs::read_to_string(&path).unwrap());
+        if !check(&tainted).is_ok() {
+            continue;
+        }
+        let (t, k) = taint_reach(&tainted);
+        (total, touched, programs) = (total + t, touched + k, programs + 1);
+    }
+    assert!(programs >= 100, "only {programs} programs measured");
+    assert!(touched * 10 >= total * 9, "the taint reached {touched} of {total} user functions");
 }
 
 /// Neutral and lifetime builds lower every adaptive program of the adaptive corpora: a silent `Err(_)` in `check` would
