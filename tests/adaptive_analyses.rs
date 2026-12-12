@@ -28,51 +28,38 @@ fn corpus(sub: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Gives every function body an unused `Ref<__Probe>` as its first statement. A `fun` keyword (anywhere in a line, so
-/// `impl T for P { fun eq(..) { .. } }` too) arms the next `{`, also on a later line (multi-line parameter lists); a
-/// brace-less trait item is disarmed by the next `fun` or `}`. `//` comments are not scanned.
+/// All function bodies of the parsed program: functions, class methods and impl methods.
+fn bodies(program: &bork::Program) -> Vec<&bork::Function> {
+    program.functions.iter().chain(program.classes.iter().flat_map(|c| &c.methods)).chain(program.impls.iter().flat_map(|i| &i.methods)).collect()
+}
+
+/// Gives every function body an unused `Ref<__Probe>` as its first statement, inserted right after the body's real `{`
+/// (its span in the parsed program), so tabs, strings, comments and multi-line headers cannot confuse it. A source that does
+/// not parse is returned unchanged.
 fn taint(source: &str) -> String {
-    let probe = "{\n    val __probe: Ref<__Probe> = None\n";
-    let (mut out, mut armed) = (String::new(), false);
-    for line in source.lines() {
-        let (code, comment) = line.split_once("//").map_or((line, ""), |(c, rest)| (c, rest));
-        let bytes = code.as_bytes();
-        for (i, c) in code.char_indices() {
-            let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-            if code[i..].starts_with("fun ") && word_start {
-                armed = true;
-            }
-            match c {
-                '{' if armed => {
-                    out.push_str(probe);
-                    armed = false;
-                }
-                '}' => {
-                    armed = false;
-                    out.push(c);
-                }
-                _ => out.push(c),
-            }
-        }
-        if !comment.is_empty() || line.contains("//") {
-            out.push_str("//");
-            out.push_str(comment);
-        }
-        out.push('\n');
+    let Ok(program) = bork::parse(source) else { return source.to_owned() };
+    let mut opens: Vec<usize> = bodies(&program)
+        .iter()
+        .map(|f| {
+            let at = f.body.span.expect("a parsed body has a span").start;
+            assert_eq!(&source[at..=at], "{", "body span of `{}` does not start at its brace", f.name);
+            at + 1
+        })
+        .collect();
+    opens.sort_unstable();
+    opens.dedup();
+    let mut out = source.to_owned();
+    for at in opens.into_iter().rev() {
+        out.insert_str(at, "\n    val __probe: Ref<__Probe> = None\n");
     }
-    out.push_str("class __Probe { x: i32 }\n");
+    out.push_str("\nclass __Probe { x: i32 }\n");
     out
 }
 
 /// `(function bodies, bodies whose first statement is the probe)` of the PARSED program (no prelude, no type check, so it
-/// applies to `check_fail` programs too): functions, class methods and impl methods.
+/// applies to `check_fail` programs too).
 fn probe_reach(program: &bork::Program) -> (usize, usize) {
-    let all: Vec<&bork::Function> = program
-        .functions
-        .iter()
-        .chain(program.classes.iter().flat_map(|c| &c.methods))
-        .chain(program.impls.iter().flat_map(|i| &i.methods))
-        .collect();
+    let all = bodies(program);
     let probed = all.iter().filter(|f| matches!(f.body.stmts.first(), Some(bork::Stmt::VarDecl { name, .. }) if name == "__probe")).count();
     (all.len(), probed)
 }
@@ -141,7 +128,7 @@ fn ref_expiry_warnings_survive_an_adaptive_local_in_every_function() {
 /// multi-line parameter lists, brace-less trait items, class methods, and a comment holding `fun`.
 #[test]
 fn the_taint_reaches_every_function_shape() {
-    let source = "trait Area { fun area(): f64\n fun scaled(k: f64): f64 }\nclass P { v: i32\n fun get(): i32 { return v } }\nimpl Area for P { fun area(): f64 { return 1.0 }\n fun scaled(k: f64): f64 { return k } }\nfun add(a: i32,\n    b: i32): i32 {\n    return a + b\n}\n// fun commented() {\nfun main(): i32 { return add(1, 2) }\n";
+    let source = "trait Area { fun area(): f64\n fun scaled(k: f64): f64 }\nclass P { v: i32\n fun get(): i32 { return v } }\nimpl Area for P { fun area(): f64 { return 1.0 }\n fun scaled(k: f64): f64 { return k } }\nfun add(a: i32,\n    b: i32): i32 {\n    return a + b\n}\n// fun commented() {\nfun\tmain(): i32 { val label = \"fun {\"\n return add(1, 2) }\n";
     let tainted = taint(source);
     let parsed = bork::parse(&tainted).unwrap_or_else(|e| panic!("{e:?}\n{tainted}"));
     assert_eq!(probe_reach(&parsed), (5, 5), "{tainted}");
@@ -194,4 +181,26 @@ fn ref_expiry_warns_for_arena_ref_closure_captures_only() {
     assert_analysed(&adaptive);
     let found = messages(&adaptive, Severity::Warning);
     assert!(!found.iter().any(expired), "an adaptive capture does not expire: {found:?}");
+}
+
+/// The clean corpora: every `build`/`check` program, tainted, still checks clean with the same warnings, and its tainted
+/// lifetime-mode MIR builds (so the adaptive probe really went through the analyses, not around them).
+#[test]
+fn tainted_clean_programs_still_check_and_build() {
+    let (mut programs, mut skipped) = (0, 0);
+    for path in ["build", "check"].into_iter().flat_map(corpus) {
+        let source = fs::read_to_string(&path).unwrap();
+        // The probe is `= None`: a program that declares its own `None` (an enum variant, a class) shadows it.
+        if source.contains("None(") || source.contains("None {") || path.ends_with("user_names_shadow_none.bork") {
+            skipped += 1;
+            continue;
+        }
+        let tainted = taint(&source);
+        assert_eq!(messages(&tainted, Severity::Warning), messages(&source, Severity::Warning), "{}", path.display());
+        let result = check(&tainted);
+        assert!(result.is_ok(), "{}: {:?}", path.display(), result.diagnostics);
+        assert_analysed(&tainted);
+        programs += 1;
+    }
+    assert!(programs >= 100 && skipped == 6, "{programs} programs, {skipped} skipped (the programs that declare their own `None`)");
 }
