@@ -187,20 +187,24 @@ fn ref_expiry_warns_for_arena_ref_closure_captures_only() {
 /// lifetime-mode MIR builds (so the adaptive probe really went through the analyses, not around them).
 #[test]
 fn tainted_clean_programs_still_check_and_build() {
-    let (mut programs, mut skipped) = (0, 0);
+    // The probe is `= None`: a program that declares its own `None` shadows it and the probe is then ill-typed. Those
+    // programs are the explicit list below; any other program whose tainted form stops checking fails the test.
+    const SHADOWS_NONE: &[&str] = &["user_names_shadow_none.bork"];
+    let (mut programs, mut shadowed) = (0, Vec::new());
     for path in ["build", "check"].into_iter().flat_map(corpus) {
         let source = fs::read_to_string(&path).unwrap();
-        // The probe is `= None`: a program that declares its own `None` (an enum variant, a class) shadows it.
-        if source.contains("None(") || source.contains("None {") || path.ends_with("user_names_shadow_none.bork") {
-            skipped += 1;
+        let tainted = taint(&source);
+        let result = check(&tainted);
+        if SHADOWS_NONE.iter().any(|n| path.ends_with(n)) {
+            assert!(!result.is_ok(), "{}: no longer shadows the probe; drop it from the list", path.display());
+            shadowed.push(path);
             continue;
         }
-        let tainted = taint(&source);
-        assert_eq!(messages(&tainted, Severity::Warning), messages(&source, Severity::Warning), "{}", path.display());
-        let result = check(&tainted);
         assert!(result.is_ok(), "{}: {:?}", path.display(), result.diagnostics);
+        assert_eq!(messages(&tainted, Severity::Warning), messages(&source, Severity::Warning), "{}", path.display());
         assert_analysed(&tainted);
         programs += 1;
     }
-    assert!(programs >= 100 && skipped == 6, "{programs} programs, {skipped} skipped (the programs that declare their own `None`)");
+    assert_eq!(shadowed.len(), SHADOWS_NONE.len(), "{shadowed:?}");
+    assert!(programs >= 400, "only {programs} programs");
 }
