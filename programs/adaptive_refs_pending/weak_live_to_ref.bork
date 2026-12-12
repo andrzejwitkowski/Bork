@@ -1,0 +1,14 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: a LIVE Weak (child.parent, a plain back-edge to a parent that is still alive) converts to a Ref:
+// rehome upgrades it under a temporary pin, so the Ref observes the parent.
+// EXPECTED: exit 1 (the parent's id). No backward lease.
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+}
+fun main(): i32 {
+    val parent = Node(1, None)
+    val child = Node(2, parent)
+    val w: Ref<Node> = child.parent
+    return if val p = w { p.id } else { 100 }
+}

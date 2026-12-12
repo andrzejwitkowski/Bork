@@ -1,12 +1,12 @@
 //! #443 opt-in executable path for adaptive `Ref<T>` (`BORK_EXPERIMENTAL_ADAPTIVE_REF=1`, removed with the public
 //! activation). The variable lifts only the `AdaptiveRef` capability gate: the MIR verifiers still run on the result.
 //! Conversions lower to `RefOp::Rehome` typed by the destination (RFC 0008 3.3), in planner and executable MIR alike.
+//! The tests that run built programs need the `codegen` feature (the `bork build` CLI) and live in `mod cli`.
 
 use bork::frontend::check;
 use bork::mir::build::{build_function_results_with, build_program_for_planner};
+use bork::mir::plan::{ArenaClass, LifetimeDomain};
 use bork::mir::print::print_body;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn mono_of(source: &str) -> (bork::mono::Mono, bork::ty::TyCtx) {
     let mut result = check(source);
@@ -54,83 +54,228 @@ fn conversions_lower_to_rehome_typed_by_the_destination() {
     }
 }
 
-/// A returned, a field-derived and a generic-instance conversion keep the planner's placement: the field read is a
-/// `ref_clone` of the field place (the unresolved-read rule of `promote_unknown`), and `Rehome` only sees its temporary.
-#[test]
-fn field_derived_conversion_reads_the_field_through_a_clone() {
-    let src = "class Node { id: i32 }\nclass Holder { r: ArenaRef<Node> }\nfun fromField(h: Holder): Ref<Node> { val r: Ref<Node> = h.r\n return r }\nfun id<T>(x: T): T { return x }\nfun main() { val n = Node(1)\n val a: ArenaRef<Node> = n\n val h = Holder(a)\n val r = fromField(h)\n val g: Ref<Node> = id(a) }\n";
-    let (mono, tcx) = mono_of(src);
-    let mir = texts(build_function_results_with(&mono, &tcx, true).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
-    let f = function_text(&mir, "fromField");
-    assert!(f.contains("ref_clone copy _1.0"), "{f}");
-    assert!(f.contains("ref_rehome_adaptive owner=current move"), "the rehome consumes its temporary:\n{f}");
-    let plan: Vec<_> = mono.memory_plan.allocations.iter().filter(|a| a.class_name == "Node").collect();
-    assert!(!plan.is_empty() && plan.iter().all(|a| a.lifetime_domain == bork::mir::plan::LifetimeDomain::Program), "{plan:?}");
-}
 
-fn bork() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_bork"))
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name)
-}
-
-/// Builds with the opt-in (`debug` = `-g` runtime) and runs with the lease audit; returns exit code and stderr.
-fn build_and_run(fixture: &str, debug: bool) -> (i32, String) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(fixture);
-    let bin = scratch(&format!("{fixture}{}", if debug { "-g" } else { "" }));
-    let mut build = Command::new(bork());
-    build.env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").arg("build");
-    if debug {
-        build.arg("-g");
+/// Every conversion `Rehome` (source and destination are different handle types) consumes the temporary that the line
+/// before it cloned from the source place: the planner's unresolved-read rule on `Clone` therefore sees the read, and the
+/// `Rehome` never reads a place directly. Returns `(rehome line, previous line)` for each conversion in `function`.
+fn conversion_rehomes(function: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = function.lines().map(str::trim).collect();
+    let ty_of = |local: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("let {local}: "))).map(|t| t.split(" [").next().unwrap().to_owned());
+    let mut found = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some((dst, rest)) = line.split_once(" = ref_rehome") else { continue };
+        let Some(src) = rest.split("move ").nth(1).map(|s| s.split_whitespace().next().unwrap().to_owned()) else { continue };
+        let (Some(d), Some(s)) = (ty_of(dst), ty_of(&src)) else { continue };
+        if d.starts_with("Ref<") != s.starts_with("Ref<") {
+            found.push((line.to_string(), lines[i - 1].to_string()));
+            assert!(lines[i - 1].starts_with(&format!("{src} = ref_clone copy ")), "conversion `{line}` does not follow a clone of its source: `{}`", lines[i - 1]);
+        }
     }
-    let out = build.arg("-o").arg(&bin).arg(&path).output().unwrap();
-    assert!(out.status.success(), "{fixture}: build failed:\n{}", String::from_utf8_lossy(&out.stderr));
-    let run = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().unwrap();
-    (run.status.code().unwrap_or(-1), String::from_utf8_lossy(&run.stderr).into_owned())
+    found
 }
 
-fn assert_ledger_clean(stderr: &str) {
-    let report = stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).unwrap_or_else(|| panic!("no audit report:\n{stderr}"));
-    for field in ["ledger_mismatch=0", "unmatched_release=0", "live_mismatch=0", "invariant_aborts=0", "outstanding=0", "unowned_handles=0"] {
-        assert!(report.contains(field), "{field} missing in {report}");
+fn both_modes(source: &str) -> (Vec<String>, Vec<String>, bork::mono::Mono) {
+    let (mono, tcx) = mono_of(source);
+    let executable = texts(build_function_results_with(&mono, &tcx, true).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
+    let planner = texts(build_program_for_planner(&mono, &tcx).unwrap(), &tcx);
+    (executable, planner, mono)
+}
+
+type Plan = Vec<(String, ArenaClass, LifetimeDomain)>;
+
+fn plan_of(mono: &bork::mono::Mono) -> Plan {
+    mono.memory_plan.allocations.iter().map(|a| (a.class_name.clone(), a.class, a.lifetime_domain)).collect()
+}
+
+/// One conversion path per program and one class per program, so a shared allocation cannot let one publication path hide
+/// a regression of another. `program(kind)` is the same program with the converted handle typed `Ref` or `ArenaRef`.
+/// Pins: `function` holds exactly `rehomes` conversion `Rehome`s, in the planner and in the executable build alike, each
+/// after a `ref_clone` of its source; the class placement is exactly `expected`, and equals the `ArenaRef` twin's (a
+/// conversion must not change where anything is allocated).
+fn assert_path(program: &dyn Fn(&str) -> String, function: &str, rehomes: usize, expected: Plan) {
+    let (executable, planner, mono) = both_modes(&program("Ref"));
+    for (mode, mir) in [("executable", &executable), ("planner", &planner)] {
+        let found = conversion_rehomes(&function_text(mir, function));
+        assert_eq!(found.len(), rehomes, "{mode}: conversions in {function}: {found:?}");
+    }
+    assert_eq!(plan_of(&mono), expected);
+    let (twin, _) = mono_of(&program("ArenaRef"));
+    assert_eq!(plan_of(&twin), expected, "the ArenaRef twin is placed differently");
+}
+
+/// A scoped value converted and published into an outer slot.
+#[test]
+fn returned_conversion_placement() {
+    let program = |k: &str| format!("class Ret {{ id: i32 }}\nfun widen(a: ArenaRef<Ret>): {k}<Ret> {{ val r: {k}<Ret> = a\n return r }}\nfun main() {{ var keep: {k}<Ret> = None\n {{ val n = Ret(1)\n val a: ArenaRef<Ret> = n\n keep = widen(a) }}\n }}\n");
+    assert_path(&program, "widen", 1, vec![("Ret".into(), ArenaClass::Dynamic, LifetimeDomain::Program)]);
+}
+
+/// The holder is read through a clone of its field, so the unresolved-read rule of `promote_unknown` sees that read and
+/// the holder (which only the field read touches) stays scoped. A regression that lets the `Rehome` read the field
+/// directly would promote `Holder` to the program lifetime.
+#[test]
+fn field_derived_conversion_placement() {
+    let program = |k: &str| format!("class Fld {{ id: i32 }}\nclass Holder {{ r: ArenaRef<Fld> }}\nfun fromField(h: Holder): {k}<Fld> {{ val r: {k}<Fld> = h.r\n return r }}\nfun main() {{ var keep: {k}<Fld> = None\n {{ val n = Fld(1)\n val a: ArenaRef<Fld> = n\n val h = Holder(a)\n keep = fromField(h) }}\n }}\n");
+    let (executable, _, _) = both_modes(&program("Ref"));
+    assert!(function_text(&executable, "fromField").contains("ref_clone copy _1.0"));
+    assert_path(&program, "fromField", 1, vec![("Fld".into(), ArenaClass::Dynamic, LifetimeDomain::Program), ("Holder".into(), ArenaClass::Lexical, LifetimeDomain::LexicalScope(2))]);
+}
+
+/// An actual conversion inside a monomorphized generic function: `lift<Gen>` is its own instance with its own `Rehome`.
+#[test]
+fn generic_instance_conversion_placement() {
+    let program = |k: &str| format!("class Gen {{ id: i32 }}\nfun lift<T>(a: ArenaRef<T>): {k}<T> {{ val r: {k}<T> = a\n return r }}\nfun main() {{ var keep: {k}<Gen> = None\n {{ val n = Gen(1)\n val a: ArenaRef<Gen> = n\n keep = lift(a) }}\n }}\n");
+    let (executable, _, _) = both_modes(&program("Ref"));
+    assert!(executable.iter().any(|t| t.starts_with("fn lift<Gen> ")), "no `lift<Gen>` instance in {:?}", executable.iter().map(|t| t.lines().next().unwrap()).collect::<Vec<_>>());
+    assert_path(&program, "lift<Gen>", 1, vec![("Gen".into(), ArenaClass::Dynamic, LifetimeDomain::Program)]);
+}
+
+#[cfg(feature = "codegen")]
+mod common;
+
+/// Built programs: `bork build` with the opt-in, run on the release and the debug (`-g`) runtime, each with the collector
+/// off and with `tracing` + EAGER. Every environment variable that changes behaviour is set or removed explicitly.
+#[cfg(feature = "codegen")]
+mod cli {
+    use super::common::{gc_stats, parse_audit_report};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn bork() -> PathBuf {
+        PathBuf::from(env!("CARGO_BIN_EXE_bork"))
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(name)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn build(name: &str, debug: bool, opt_in: bool) -> (std::process::Output, PathBuf) {
+        let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
+        let mut command = Command::new(bork());
+        if opt_in {
+            command.env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1");
+        } else {
+            command.env_remove("BORK_EXPERIMENTAL_ADAPTIVE_REF");
+        }
+        command.arg("build");
+        if debug {
+            command.arg("-g");
+        }
+        (command.arg("-o").arg(&bin).arg(fixture(name)).output().unwrap(), bin)
+    }
+
+    struct Run {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    }
+
+    /// Runs `bin` with the collector state, the audit and the stats given explicitly, never inherited.
+    fn run(bin: &Path, debug: bool, collect: bool) -> Run {
+        let mut command = Command::new(bin);
+        command.env("BORK_ARENA_STATS", "1");
+        if collect {
+            command.env("BORK_ADAPTIVE_GC", "tracing").env("BORK_ADAPTIVE_GC_EAGER", "1");
+        } else {
+            command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER");
+        }
+        if debug {
+            command.env("BORK_LEASE_AUDIT", "1");
+        } else {
+            command.env_remove("BORK_LEASE_AUDIT");
+        }
+        let out = command.output().unwrap();
+        Run { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
+    }
+
+    /// The expected outcome of one fixture; the same row holds in every configuration (RFC 0008 3.5.6: nothing here
+    /// depends on when an unrooted cycle is collected, because none of these programs builds one).
+    struct Row {
+        fixture: &'static str,
+        exit: i32,
+        stdout: &'static str,
+        /// A backward (counted) lease exists: the debug audit counts it and the collector's gate opens.
+        backward: bool,
+    }
+
+    const ROWS: &[Row] = &[
+        Row { fixture: "conversion_matrix.bork", exit: 28, stdout: "", backward: false },
+        Row { fixture: "conversion_none_and_returned_live.bork", exit: 6, stdout: "", backward: false },
+        Row { fixture: "weak_live_to_ref.bork", exit: 1, stdout: "", backward: false },
+        Row { fixture: "weak_expired_to_none.bork", exit: 0, stdout: "0\n0\n", backward: false },
+        Row { fixture: "back_to_plain_weak.bork", exit: 1, stdout: "1\n1\n", backward: true },
+        Row { fixture: "ref_to_arenaref_shortens_life.bork", exit: 10, stdout: "1\n0\n", backward: true },
+        Row { fixture: "repeated_conversions.bork", exit: 0, stdout: "600\n", backward: false },
+    ];
+
+    #[test]
+    fn opt_in_fixtures_match_their_rows_in_every_configuration() {
+        for row in ROWS {
+            for debug in [false, true] {
+                let (built, bin) = build(row.fixture, debug, true);
+                assert!(built.status.success(), "{}: build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
+                for collect in [false, true] {
+                    let cfg = format!("{} (debug={debug}, collector={collect})", row.fixture);
+                    let r = run(&bin, debug, collect);
+                    assert_eq!((r.code, r.stdout.as_str()), (Some(row.exit), row.stdout), "{cfg}\n{}", r.stderr);
+                    let stats = gc_stats(&r.stderr).unwrap_or_else(|e| panic!("{cfg}: {e}"));
+                    if collect {
+                        let stats = stats.unwrap_or_else(|| panic!("{cfg}: no gc stats line\n{}", r.stderr));
+                        assert_eq!(stats.backward_seen, u64::from(row.backward), "{cfg}: {stats:?}");
+                        if !row.backward {
+                            assert!(stats.is_zero_collector(), "{cfg}: the collector ran without a backward lease: {stats:?}");
+                        }
+                    } else {
+                        assert!(stats.is_none(), "{cfg}: a disabled collector printed gc stats");
+                    }
+                    if debug {
+                        // The strict parser: one complete report, every violation counter 0 (ledger, release, live, aborts).
+                        let audit = parse_audit_report(&r.stderr).unwrap_or_else(|e| panic!("{cfg}: {e}\n{}", r.stderr));
+                        assert_eq!(audit["outstanding"], 0, "{cfg}: {audit:?}");
+                        assert_eq!(audit["adaptive_backward_leases"] > 0, row.backward, "{cfg}: {audit:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The release gate stays closed without the opt-in, for every adaptive fixture, with the capability diagnostic.
+    #[test]
+    fn without_the_opt_in_every_fixture_is_rejected() {
+        for row in ROWS {
+            let (out, _) = build(row.fixture, false, false);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && stderr.contains("adaptive `Ref<T>` is not supported"), "{}: {stderr}", row.fixture);
+        }
+    }
+
+    /// Task 6: an invalid program stays rejected by `check` AND by the opt-in build, not by the build alone.
+    #[test]
+    fn an_escape_error_is_rejected_by_check_and_by_the_opt_in_build() {
+        let base = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/check_fail/option/return_some_loop_local.bork")).unwrap();
+        let tainted = base.replace("fun make(): A? {", "fun make(unused: Ref<P>): A? {").replace("show(make())", "show(make(None))");
+        let path = scratch("tainted_escape.bork");
+        std::fs::write(&path, tainted).unwrap();
+        let checked = Command::new(bork()).arg(&path).output().unwrap();
+        assert!(!checked.status.success() && String::from_utf8_lossy(&checked.stderr).contains("declared inside a loop"), "{}", String::from_utf8_lossy(&checked.stderr));
+        let built = Command::new(bork()).env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").arg("build").arg("-o").arg(scratch("tainted_escape")).arg(&path).output().unwrap();
+        assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains("declared inside a loop"), "{}", String::from_utf8_lossy(&built.stderr));
     }
 }
 
-/// Each fixture's expectation is its own row: exit code, and (debug runtime) a ledger-consistent audit, so a
-/// converted handle's source temporary is released exactly once (a double or missing release breaks the ledger).
+/// #443 / #446: a function that mentions an adaptive `Ref<T>` keeps its escape diagnostics (it used to lose them).
 #[test]
-fn opt_in_conversions_run_with_exactly_once_release() {
-    for (fixture, exit) in [("conversion_matrix.bork", 28), ("conversion_none_and_escape.bork", 6)] {
-        let (code, _) = build_and_run(fixture, false);
-        assert_eq!(code, exit, "{fixture} (release)");
-        let (code, stderr) = build_and_run(fixture, true);
-        assert_eq!(code, exit, "{fixture} (debug)\n{stderr}");
-        assert_ledger_clean(&stderr);
-    }
-}
-
-#[test]
-fn without_the_opt_in_the_binary_still_rejects_adaptive_ref() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending/conversion_matrix.bork");
-    let out = Command::new(bork()).env_remove("BORK_EXPERIMENTAL_ADAPTIVE_REF").arg("build").arg("-o").arg(scratch("rejected")).arg(&path).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("adaptive `Ref<T>` is not supported"), "{}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// Task 6 audit (#443): the lifetime analyses of `check` (`AdaptiveTaint`, `Mode::Lifetimes`) silently skip every function
-/// that mentions an adaptive `Ref<T>`, so an escape error that the same function reports without it disappears, and the
-/// opt-in build then accepts it (the debug runtime aborts with an invalid handle access). The opt-in does not cause this
-/// (it only affects the executable build), but it is a soundness gap that must close before the public activation.
-#[test]
-#[ignore = "known gap: lifetime analyses skip functions touching Ref<T> (#386); blocks the public activation (Part 5)"]
 fn escape_diagnostics_survive_an_adaptive_ref_in_the_same_function() {
-    let base = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/check_fail/option/return_some_loop_local.bork")).unwrap();
+    let base = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/check_fail/option/return_some_loop_local.bork")).unwrap();
     let plain = check(&base);
     assert!(plain.diagnostics.iter().any(|d| d.message.contains("declared inside a loop")), "{:?}", plain.diagnostics);
     let tainted = check(&base.replace("fun make(): A? {", "fun make(unused: Ref<P>): A? {").replace("show(make())", "show(make(None))"));
     assert!(tainted.diagnostics.iter().any(|d| d.message.contains("declared inside a loop")), "the escape error vanished: {:?}", tainted.diagnostics);
 }
+

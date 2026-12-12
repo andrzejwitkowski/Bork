@@ -1,3 +1,125 @@
+== programs/adaptive_refs_pending/back_to_plain_weak.bork
+Arenas
+└── fun main
+    ├── keep [Local]
+    ├── before [Local]
+    ├── Block
+    │   ├── p [Local]
+    │   └── c [Local]
+    └── IfValSome
+        ├── c [Borrow ← presence guard]
+        ├── plain [Local]
+        ├── IfValSome
+        │   └── x [Borrow ← presence guard]
+        └── IfValNone
+== programs/adaptive_refs_pending/conversion_matrix.bork
+Arenas
+├── fun widen
+│   ├── a [Local]
+│   └── r [Local]
+├── fun narrow
+│   ├── r [Local]
+│   └── a [Local]
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── n [Borrow ← presence guard]
+│   └── IfValNone
+├── fun fromField
+│   ├── h [Local]
+│   └── r [Local]
+└── fun main
+    ├── n [Local]
+    ├── a [Local]
+    ├── r [Local]
+    ├── back [Local]
+    ├── h [Local]
+    ├── r2 [Local]
+    ├── none [Local]
+    ├── sum [Local]
+    ├── IfValSome
+    │   ├── b [Borrow ← presence guard]
+    │   └── sum [Copy]
+    └── IfValNone
+        └── sum [Copy]
+== programs/adaptive_refs_pending/conversion_none_and_returned_live.bork
+Arenas
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── n [Borrow ← presence guard]
+│   └── IfValNone
+├── fun absent
+├── fun live
+│   ├── n [Local]
+│   └── a [Local]
+└── fun main
+    ├── e [Local]
+    └── w [Local]
+== programs/adaptive_refs_pending/ref_to_arenaref_shortens_life.bork
+Arenas
+└── fun main
+    ├── keep [Local]
+    ├── held [Local]
+    ├── released [Local]
+    ├── Block
+    │   ├── p [Local]
+    │   └── c [Local]
+    └── IfValSome
+        ├── c [Borrow ← presence guard]
+        ├── plain [Local]
+        ├── IfValSome
+        │   └── x [Borrow ← presence guard]
+        ├── IfValNone
+        ├── IfValSome
+        │   └── x [Borrow ← presence guard]
+        └── IfValNone
+== programs/adaptive_refs_pending/repeated_conversions.bork
+Arenas
+└── fun main
+    ├── n [Local]
+    ├── a [Local]
+    ├── sum [Local]
+    ├── i [Local]
+    ├── WhileLoop
+    │   ├── r [Local]
+    │   ├── b [Local]
+    │   ├── r2 [Local]
+    │   ├── a [Shared ← fun main]
+    │   ├── sum [Copy]
+    │   ├── i [Copy]
+    │   ├── IfValSome
+    │   │   └── x [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── IfThen
+    └── IfElse
+== programs/adaptive_refs_pending/weak_expired_to_none.bork
+Arenas
+└── fun main
+    ├── saved [Local]
+    ├── direct [Local]
+    ├── converted [Local]
+    ├── Block
+    │   ├── parent [Local]
+    │   └── child [Local]
+    └── IfValSome
+        ├── c [Borrow ← presence guard]
+        ├── w [Local]
+        ├── IfValSome
+        │   └── p [Borrow ← presence guard]
+        ├── IfValNone
+        ├── IfValSome
+        │   └── p [Borrow ← presence guard]
+        └── IfValNone
+== programs/adaptive_refs_pending/weak_live_to_ref.bork
+Arenas
+└── fun main
+    ├── parent [Local]
+    ├── child [Local]
+    ├── w [Local]
+    ├── IfValSome
+    │   └── p [Borrow ← presence guard]
+    └── IfValNone
 == programs/build/arena_refs/cache_manager_graph.bork
 Arenas
 └── fun main

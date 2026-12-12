@@ -1,0 +1,21 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: 200 round trips ArenaRef -> Ref -> ArenaRef -> Ref in a loop. Every conversion clones its source into a
+// temporary and rehomes it once, so the temporaries must be released exactly once: the lease audit stays ledger-clean
+// with outstanding=0, and the arena does not grow with the iteration count.
+// EXPECTED: stdout "600\n", exit 0. No backward lease.
+class Node { id: i32 }
+fun main(): i32 {
+    val n = Node(3)
+    val a: ArenaRef<Node> = n
+    var sum = 0
+    var i = 0
+    while (i < 200) {
+        val r: Ref<Node> = a
+        val b: ArenaRef<Node> = r
+        val r2: Ref<Node> = b
+        sum = sum + (if val x = r2 { x.id } else { 1000 })
+        i = i + 1
+    }
+    println(sum)
+    return if (sum == 600) { 0 } else { 1 }
+}

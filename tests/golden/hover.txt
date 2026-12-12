@@ -1,3 +1,10 @@
+programs/adaptive_refs_pending/back_to_plain_weak.bork: hits=108 hash=33f7c79b2ffc0e12
+programs/adaptive_refs_pending/conversion_matrix.bork: hits=64 hash=abd0f7b6cf2244ba
+programs/adaptive_refs_pending/conversion_none_and_returned_live.bork: hits=12 hash=cea3c9d1fa700e2d
+programs/adaptive_refs_pending/ref_to_arenaref_shortens_life.bork: hits=86 hash=e68ad810d97cd1ea
+programs/adaptive_refs_pending/repeated_conversions.bork: hits=37 hash=2097f2c2df8cea89
+programs/adaptive_refs_pending/weak_expired_to_none.bork: hits=100 hash=6568925dfb58e15a
+programs/adaptive_refs_pending/weak_live_to_ref.bork: hits=26 hash=c029db7b71594773
 programs/build/arena_refs/cache_manager_graph.bork: hits=177 hash=636a44cabfacbd3e
 programs/build/arena_refs/chained_cache_manager_graph.bork: hits=177 hash=e8b1e0d0772023b4
 programs/build/arena_refs/chained_expired_weak.bork: hits=74 hash=b070d5f950c97af9

@@ -1,0 +1,27 @@
+// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3: Ref -> ArenaRef may shorten life. The Back lease keeps p alive; the plain handle made from it does
+// not. After the only Back lease is dropped (c.parent = None) the plain handle reads None.
+// EXPECTED: stdout "1\n0\n", exit 10; a backward lease exists (gate opens).
+class Node {
+    id: i32
+    parent: Ref<Node>
+}
+fun main(): i32 {
+    var keep: ArenaRef<Node> = None
+    {
+        val p = Node(1, None)
+        val c = Node(2, p)
+        keep = c
+    }
+    var held = 7
+    var released = 7
+    if val c = keep {
+        val plain: ArenaRef<Node> = c.parent
+        held = if val x = plain { x.id } else { 0 }
+        c.parent = None
+        released = if val x = plain { x.id } else { 0 }
+    }
+    println(held)
+    println(released)
+    return held * 10 + released
+}
