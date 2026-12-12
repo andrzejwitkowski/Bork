@@ -28,54 +28,53 @@ fn corpus(sub: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Every function header whose line holds its `{` gets an unused `Ref<__Probe>` local (one-line functions included).
-/// How far this really reaches is measured on the checked program, not on this text: see `the_taint_reaches_the_functions`.
+/// Gives every function body an unused `Ref<__Probe>` as its first statement. A `fun` keyword (anywhere in a line, so
+/// `impl T for P { fun eq(..) { .. } }` too) arms the next `{`, also on a later line (multi-line parameter lists); a
+/// brace-less trait item is disarmed by the next `fun` or `}`. `//` comments are not scanned.
 fn taint(source: &str) -> String {
-    let mut out = String::new();
+    let probe = "{\n    val __probe: Ref<__Probe> = None\n";
+    let (mut out, mut armed) = (String::new(), false);
     for line in source.lines() {
-        let t = line.trim_start();
-        let header = t.starts_with("fun ") || t.starts_with("private fun ") || t.starts_with("unsafe fun ");
-        // The first `{` of a function header opens its body (a header holds no other brace).
-        match line.split_once('{').filter(|_| header) {
-            Some((head, rest)) => out.push_str(&format!("{head}{{\n    val __probe: Ref<__Probe> = None\n{rest}\n")),
-            None => {
-                out.push_str(line);
-                out.push('\n');
+        let (code, comment) = line.split_once("//").map_or((line, ""), |(c, rest)| (c, rest));
+        let bytes = code.as_bytes();
+        for (i, c) in code.char_indices() {
+            let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if code[i..].starts_with("fun ") && word_start {
+                armed = true;
+            }
+            match c {
+                '{' if armed => {
+                    out.push_str(probe);
+                    armed = false;
+                }
+                '}' => {
+                    armed = false;
+                    out.push(c);
+                }
+                _ => out.push(c),
             }
         }
+        if !comment.is_empty() || line.contains("//") {
+            out.push_str("//");
+            out.push_str(comment);
+        }
+        out.push('\n');
     }
     out.push_str("class __Probe { x: i32 }\n");
     out
 }
 
-/// `(user functions, user functions that mention an adaptive Ref)` of a program that checks clean, from its HIR. A user
-/// function is one whose simple name is declared with `fun` in `source` (prelude functions such as `Vec.push` are HIR
-/// functions too and must not dilute the measurement).
-fn taint_reach(source: &str) -> (usize, usize) {
-    let mut result = check(source);
-    assert!(result.is_ok(), "{:?}", result.diagnostics);
-    let hir = result.hir.take().unwrap();
-    let tcx = result.tcx;
-    let declared: std::collections::HashSet<&str> = source
-        .lines()
-        .filter_map(|l| l.trim_start().split_once("fun ").filter(|(pre, _)| pre.is_empty() || pre.trim() == "private" || pre.trim() == "unsafe").map(|(_, rest)| rest))
-        .filter_map(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next())
-        .collect();
-    let simple = |name: &str| name.rsplit('.').next().unwrap().split('<').next().unwrap().to_owned();
-    let user: Vec<_> = hir.functions.iter().filter(|f| f.env_params.is_none() && declared.contains(simple(&f.name).as_str())).collect();
-    let touched = user
+/// `(function bodies, bodies whose first statement is the probe)` of the PARSED program (no prelude, no type check, so it
+/// applies to `check_fail` programs too): functions, class methods and impl methods.
+fn probe_reach(program: &bork::Program) -> (usize, usize) {
+    let all: Vec<&bork::Function> = program
+        .functions
         .iter()
-        .filter(|f| {
-            let mut body = f.body.clone();
-            let mut found = false;
-            bork::hir::resolve_types(&mut body, &mut |ty| {
-                found |= tcx.is_adap_ref(ty);
-                ty
-            });
-            found
-        })
-        .count();
-    (user.len(), touched)
+        .chain(program.classes.iter().flat_map(|c| &c.methods))
+        .chain(program.impls.iter().flat_map(|i| &i.methods))
+        .collect();
+    let probed = all.iter().filter(|f| matches!(f.body.stmts.first(), Some(bork::Stmt::VarDecl { name, .. }) if name == "__probe")).count();
+    (all.len(), probed)
 }
 
 /// The program checks clean AND its neutral (lifetime-analysis) MIR builds for every function, so the analyses the
@@ -101,7 +100,7 @@ fn messages(source: &str, sev: Severity) -> Vec<String> {
 /// Every program that reports a diagnostic of `severity` reports exactly the same multiset once every function mentions an
 /// adaptive `Ref`; at least `at_least` programs are compared.
 fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
-    let (mut compared, mut diffs) = (0, Vec::new());
+    let (mut compared, mut diffs, mut bodies) = (0, Vec::new(), 0);
     for path in dirs.iter().flat_map(|d| corpus(d)) {
         let source = fs::read_to_string(&path).unwrap();
         let base = messages(&source, severity.clone());
@@ -109,6 +108,14 @@ fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
             continue;
         }
         let tainted = taint(&source);
+        // Exact, per compared file: every function body of the parsed program carries the probe.
+        if let Ok(parsed) = bork::parse(&tainted) {
+            let (total, probed) = probe_reach(&parsed);
+            assert_eq!(probed, total, "{}: the taint missed {} of {total} function bodies", path.display(), total - probed);
+            bodies += total;
+        } else {
+            assert!(bork::parse(&source).is_err(), "{}: the taint broke parsing", path.display());
+        }
         compared += 1;
         let after = messages(&tainted, severity.clone());
         if after != base {
@@ -117,6 +124,7 @@ fn assert_kept(dirs: &[&str], severity: Severity, at_least: usize) {
     }
     assert!(diffs.is_empty(), "diagnostics changed once every function mentions an adaptive Ref:\n{}", diffs.join("\n"));
     assert!(compared >= at_least, "only {compared} programs compared; the corpus moved");
+    assert!(bodies >= compared, "only {bodies} function bodies tainted");
 }
 
 #[test]
@@ -129,23 +137,14 @@ fn ref_expiry_warnings_survive_an_adaptive_local_in_every_function() {
     assert_kept(&["check", "build", "check_fail"], Severity::Warning, 2);
 }
 
-/// The taint reaches the functions, measured on the checked HIR (not on text) of every `build` and `check` program that
-/// still checks clean once tainted (`check_fail` programs have no HIR). At least 90% of the user functions must mention
-/// the adaptive probe, and the measurement itself is exercised on a program where it must be 100%.
+/// The taint itself, on the shapes that defeat a line-based edit: one-line bodies, `impl .. { fun .. }` on one line,
+/// multi-line parameter lists, brace-less trait items, class methods, and a comment holding `fun`.
 #[test]
-fn the_taint_reaches_the_functions() {
-    assert_eq!(taint_reach(&taint("fun a(): i32 { return 1 }\nfun main(): i32 {\n    return a()\n}\n")), (2, 2));
-    let (mut total, mut touched, mut programs) = (0, 0, 0);
-    for path in ["build", "check"].into_iter().flat_map(corpus) {
-        let tainted = taint(&fs::read_to_string(&path).unwrap());
-        if !check(&tainted).is_ok() {
-            continue;
-        }
-        let (t, k) = taint_reach(&tainted);
-        (total, touched, programs) = (total + t, touched + k, programs + 1);
-    }
-    assert!(programs >= 100, "only {programs} programs measured");
-    assert!(touched * 10 >= total * 9, "the taint reached {touched} of {total} user functions");
+fn the_taint_reaches_every_function_shape() {
+    let source = "trait Area { fun area(): f64\n fun scaled(k: f64): f64 }\nclass P { v: i32\n fun get(): i32 { return v } }\nimpl Area for P { fun area(): f64 { return 1.0 }\n fun scaled(k: f64): f64 { return k } }\nfun add(a: i32,\n    b: i32): i32 {\n    return a + b\n}\n// fun commented() {\nfun main(): i32 { return add(1, 2) }\n";
+    let tainted = taint(source);
+    let parsed = bork::parse(&tainted).unwrap_or_else(|e| panic!("{e:?}\n{tainted}"));
+    assert_eq!(probe_reach(&parsed), (5, 5), "{tainted}");
 }
 
 /// Neutral and lifetime builds lower every adaptive program of the adaptive corpora: a silent `Err(_)` in `check` would
