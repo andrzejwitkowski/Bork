@@ -344,6 +344,10 @@ mod cli {
         Row { retained_off: true, collected: Some((220, "2\n2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("enum_payload_ref_cycle.bork", 222, "2\n2\n2\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("closure_captures_ref_cycle.bork", 22, "2\n2\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("generic_ref_field.bork", 22, "2\n2\n", true) },
+        // Task 5: promotion of an inner-scope value into a Ref slot (P1', verdict in the #443 plan), and independent observations.
+        row("scoped_publication_attempt.bork", 77, "7\n7\n", false),
+        // Task 5: two observation pins active at once, released independently.
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n0\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("two_observations_independent.bork", 0, "2\n2\n2\n1\n1\n", true) },
     ];
 
     #[test]

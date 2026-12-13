@@ -1,0 +1,76 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 5.6 (O1): two observation pins (outer on cycle 1, inner on cycle 2) are active at once while BOTH cycles lose their roots and collecting
+// polls run. The inner pin is released first; the outer one still reads its survivor afterwards (c) and is released itself. Then both
+// cycles are reclaimed (d, e = 0). a, b, c are the reads; d, e the witnesses after both releases.
+// LANGUAGE LIMIT: a pin lives to the end of its lexical block, so releasing the OUTER observation while the inner one is still active is not
+// expressible in Bork; renaming variables does not reverse lifetime order. Only inner-first release is covered here (MIR/runtime
+// coverage of other orders stays in the runtime tests).
+// EXPECTED: Off "2\n2\n2\n1\n1\n" exit 0 (both retained); Pending/Eager "2\n2\n2\n0\n0\n" exit 0.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    val h1 = Holder(None)
+    val h2 = Holder(None)
+    var w1: ArenaRef<Node> = None
+    var w2: ArenaRef<Node> = None
+    {
+        val r1 = make()
+        h1.slot = r1
+        val p1 = watch(r1)
+        w1 = p1
+        val r2 = make()
+        h2.slot = r2
+        val p2 = watch(r2)
+        w2 = p2
+    }
+    var a = 7
+    var b = 7
+    var c = 7
+    if val x = w1 {
+        if val xa = x.child {
+            h1.slot = None
+            h2.slot = None
+            if val y = w2 {
+                if val yb = y.child {
+                    spin()
+                    a = xa.id
+                    b = yb.id
+                }
+            }
+            spin()
+            c = xa.id
+        }
+    }
+    spin()
+    var d = 7
+    if val x = w1 { d = if val xa = x.child { 1 } else { 0 } }
+    var e = 7
+    if val y = w2 { e = if val yb = y.child { 1 } else { 0 } }
+    println(a)
+    println(b)
+    println(c)
+    println(d)
+    println(e)
+    return 0
+}
