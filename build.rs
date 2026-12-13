@@ -18,10 +18,9 @@ fn main() {
 fn build_runtime(debug: bool) {
     let source = PathBuf::from("crates/bork_runtime/src/lib.rs");
     println!("cargo:rerun-if-changed={}", source.display());
-    println!("cargo:rerun-if-changed=crates/bork_runtime/src/arena.rs");
-    println!("cargo:rerun-if-changed=crates/bork_runtime/src/refs.rs");
-    println!("cargo:rerun-if-changed=crates/bork_runtime/src/text.rs");
-    println!("cargo:rerun-if-changed=crates/bork_runtime/src/arena/debug");
+    // The whole source tree: cargo scans a directory recursively, so no module (trace.rs, arena/collector.rs, ...) can be forgotten
+    // and leave a stale runtime archive linked into `bork build` programs.
+    println!("cargo:rerun-if-changed=crates/bork_runtime/src");
     let filename = if debug {
         "libbork_runtime_debug.a"
     } else {

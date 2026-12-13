@@ -1,0 +1,41 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// The Weak upgrade (`if val`) in a loop guard, rooted variant: the cycle is still held by h.slot. Bounded loop, also with the collector Off.
+// Each successful guard pins the cycle only until the end of its body, so an observation never outlives the poll that could collect it.
+// EXPECTED (all collectors): "4\n" exit 4: the upgrade succeeded in all 4 guards.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun main(): i32 {
+    val h = Holder(None)
+    {
+        val root = make()
+        h.slot = root
+    }
+    val probe = watch(h.slot)
+    var ok = 0
+    var i = 0
+    while (i < 4) {
+        if val x = probe.child {
+            ok = ok + 1
+        }
+        i = i + 1
+    }
+    println(ok)
+    return ok
+}

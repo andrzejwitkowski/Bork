@@ -63,10 +63,12 @@ pub fn gc_stats(stderr: &str) -> Result<Option<GcStats>, String> {
         return Err("more than one gc stats line".into());
     }
     let field = |name: &str| -> Result<u64, String> {
-        line.split_whitespace()
-            .filter_map(|kv| kv.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
-            .next()
-            .ok_or_else(|| format!("gc stats line is missing `{name}`: {line}"))?
+        let mut values = line.split_whitespace().filter_map(|kv| kv.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')));
+        let value = values.next().ok_or_else(|| format!("gc stats line is missing `{name}`: {line}"))?;
+        if values.next().is_some() {
+            return Err(format!("gc stats line repeats `{name}`: {line}"));
+        }
+        value
             .parse::<u64>()
             .map_err(|e| format!("gc stats `{name}`: {e}: {line}"))
     };

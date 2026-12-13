@@ -1,0 +1,104 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 5.6 (O1): two observation pins (outer on cycle 1, inner on cycle 2) are active at once while BOTH cycles have lost their roots.
+// The inner pin is released first (end of its guard); a collecting poll then reclaims cycle 2 (`innerGone`) while the OUTER pin still reads
+// its survivor (`c`) and is released itself afterwards. A third cycle is observed inside `early`, which RETURNS from inside the guards:
+// the root is dropped inside the guards and the early-exit path must release the pins too, so the cycle is reclaimed afterwards (`earlyGone`) and the debug audit has no unmatched pin.
+// LANGUAGE LIMIT: a pin lives to the end of its lexical block, so releasing the OUTER observation while the inner one is still active is not
+// expressible in Bork (renaming variables does not reverse lifetime order); only inner-first release is covered. Other orders keep their
+// MIR/runtime coverage in the runtime tests.
+// Lines printed: a, b (reads under both pins), c (outer read after the inner release), innerGone, outerGone (cycle 1 after the OUTER pin is
+// released too), early, earlyGone.
+// EXPECTED: Off "2\n2\n2\n0\n0\n2\n0\n" exit 0 (everything retained); Pending/Eager "2\n2\n2\n1\n1\n2\n1\n" exit 0.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun early(w: ArenaRef<Node>, h: &Holder): i32 {
+    if val pr = w {
+        if val x = pr.child {
+            h.slot = None
+            return x.id
+        }
+    }
+    return 0
+}
+fun gone(w: ArenaRef<Node>): i32 {
+    if val pr = w {
+        return if val x = pr.child { 0 } else { 1 }
+    }
+    return 7
+}
+fun main(): i32 {
+    val h1 = Holder(None)
+    val h2 = Holder(None)
+    val h3 = Holder(None)
+    var w1: ArenaRef<Node> = None
+    var w2: ArenaRef<Node> = None
+    var w3: ArenaRef<Node> = None
+    {
+        val r1 = make()
+        h1.slot = r1
+        val p1 = watch(r1)
+        w1 = p1
+        val r2 = make()
+        h2.slot = r2
+        val p2 = watch(r2)
+        w2 = p2
+        val r3 = make()
+        h3.slot = r3
+        val p3 = watch(r3)
+        w3 = p3
+    }
+    spin()
+    h1.slot = None
+    h2.slot = None
+    var a = 7
+    var b = 7
+    var c = 7
+    var innerGone = 7
+    if val x = w1 {
+        if val xa = x.child {
+            if val y = w2 {
+                if val yb = y.child {
+                    spin()
+                    a = xa.id
+                    b = yb.id
+                }
+            }
+            spin()
+            innerGone = gone(w2)
+            c = xa.id
+        }
+    }
+    val outerGone = gone(w1)
+    val e = early(w3, &h3)
+    spin()
+    val earlyGone = gone(w3)
+    println(a)
+    println(b)
+    println(c)
+    println(innerGone)
+    println(outerGone)
+    println(e)
+    println(earlyGone)
+    return 0
+}

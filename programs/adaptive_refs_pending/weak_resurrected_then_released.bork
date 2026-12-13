@@ -1,0 +1,65 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RESURRECTION (RFC 0008 3.5 items 3-4): the LAST independent root (`h.slot`) is removed BEFORE the Weak is observed, with no collecting
+// safepoint in between (the drop is followed directly by the guards: region entry has no poll). The cycle is therefore already unreachable
+// but not yet collected when the upgrade runs; the upgrade succeeds and the observation pin makes it reachable again. The pin spans three
+// collecting latch polls (a real collection with the pin active; the object is read afterwards: `seen`), is released at the end of its
+// guard, and the following polls reclaim the cycle (`after`).
+// EXPECTED: Off "2\n2\n" exit 22 (retained); Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var probe: ArenaRef<Node> = None
+    {
+        val root = make()
+        h.slot = root
+        val pr = watch(root)
+        probe = pr
+    }
+    spin()
+    h.slot = None
+    var seen = 7
+    if val pr = probe {
+        if val x = pr.child {
+            var i = 0
+            while (i < 3) {
+                i = i + 1
+            }
+            seen = x.id
+        }
+        var j = 0
+        while (j < 3) {
+            j = j + 1
+        }
+    }
+    var after = 7
+    if val pr = probe {
+        after = if val y = pr.child { y.id } else { 0 }
+    }
+    println(seen)
+    println(after)
+    return seen * 10 + after
+}

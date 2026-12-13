@@ -150,13 +150,15 @@ mod cli {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin");
+        // One directory per test invocation (test name + process id): parallel tests that build the same fixture never share a binary.
+        let thread = std::thread::current();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
 
     fn build(name: &str, debug: bool, opt_in: bool) -> (std::process::Output, PathBuf) {
-        let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
+        let bin = scratch(&format!("{name}{}{}", if debug { "-g" } else { "" }, if opt_in { "-optin" } else { "-public" }));
         let mut command = Command::new(bork());
         if opt_in {
             command.env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1");
@@ -203,56 +205,228 @@ mod cli {
         Run { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
     }
 
-    /// The expected outcome of one fixture; the same row holds in every configuration (RFC 0008 3.5.6: nothing here
-    /// depends on when an unrooted cycle is collected, because none of these programs builds one).
+    /// One fixture's expectations. `expected` turns it into the outcome for one (build, collector) configuration; the
+    /// lease classes are separate because the gate opens on either (`attribute_lease`), so a row that only says "backward" cannot
+    /// tell an adaptive lease from a hidden-root one.
     struct Row {
         fixture: &'static str,
         exit: i32,
         stdout: &'static str,
-        /// A backward (counted) lease exists: the debug audit counts it and the collector's gate opens.
-        backward: bool,
+        /// The public build (no opt-in) succeeds; false = the adaptive capability diagnostic.
+        public_ok: bool,
+        /// `Some(diagnostic)`: a documented blocker (e.g. #440 precision); the opt-in build must fail with it, and the row is not a pass.
+        blocked: Option<&'static str>,
+        /// The debug audit counts adaptive / hidden backward leases (the gate opens on either).
+        adaptive: bool,
+        hidden: bool,
+        /// `Some(b)`: `ordered_leases > 0` is `b` (a forward counted edge, or its absence); `None` = not asserted.
+        ordered: Option<bool>,
+        /// Minimum `collections` / `arenas_destroyed` in (Pending, Eager); (0, 0) = no collection evidence required.
+        min_collections: (u64, u64),
+        min_destroyed: (u64, u64),
+        /// A cycle is deliberately kept alive with the collector Off: `outstanding` must stay positive there (never an exact count,
+        /// it is `leases.len()` and depends on arena grouping and temporaries). Drained elsewhere.
+        retained_off: bool,
+        /// Pending/Eager outcome when it differs from Off's `exit`/`stdout` (the collector reclaimed what Off retained).
+        collected: Option<(i32, &'static str)>,
+    }
+
+    const fn row(fixture: &'static str, exit: i32, stdout: &'static str, adaptive: bool) -> Row {
+        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false, collected: None }
+    }
+
+    struct StatsExpect {
+        gate_open: bool,
+        min_collections: u64,
+        min_destroyed: u64,
+    }
+
+    struct AuditExpect {
+        adaptive: bool,
+        hidden: bool,
+        ordered: Option<bool>,
+        /// `true`: `outstanding == 0`; `false`: `outstanding > 0`.
+        drained: bool,
+    }
+
+    struct Expected {
+        exit: i32,
+        stdout: &'static str,
+        stats: Option<StatsExpect>,
+        audit: Option<AuditExpect>,
+    }
+
+    impl Row {
+        fn expected(&self, debug: bool, mode: Collector) -> Expected {
+            let (min_collections, min_destroyed) = match mode {
+                Collector::Off => (0, 0),
+                Collector::Pending => (self.min_collections.0, self.min_destroyed.0),
+                Collector::Eager => (self.min_collections.1, self.min_destroyed.1),
+            };
+            let (exit, stdout) = match (mode, self.collected) {
+                (Collector::Off, _) | (_, None) => (self.exit, self.stdout),
+                (_, Some(collected)) => collected,
+            };
+            Expected {
+                exit,
+                stdout,
+                stats: (mode != Collector::Off).then_some(StatsExpect { gate_open: self.adaptive || self.hidden, min_collections, min_destroyed }),
+                audit: debug.then_some(AuditExpect { adaptive: self.adaptive, hidden: self.hidden, ordered: self.ordered, drained: !(self.retained_off && mode == Collector::Off) }),
+            }
+        }
+    }
+
+    /// Compares one run with its expectation; every mismatch names the counter.
+    fn verify(want: &Expected, r: &Run) -> Result<(), String> {
+        if (r.code, r.stdout.as_str()) != (Some(want.exit), want.stdout) {
+            return Err(format!("exit/stdout {:?}/{:?}, expected {}/{:?}\n{}", r.code, r.stdout, want.exit, want.stdout, r.stderr));
+        }
+        match (&want.stats, gc_stats(&r.stderr)?) {
+            (None, None) => {}
+            (None, Some(s)) => return Err(format!("a disabled collector printed gc stats: {s:?}")),
+            (Some(_), None) => return Err(format!("no gc stats line\n{}", r.stderr)),
+            (Some(w), Some(s)) => {
+                if s.backward_seen != u64::from(w.gate_open) {
+                    return Err(format!("backward_seen: {s:?}"));
+                }
+                if !w.gate_open && !s.is_zero_collector() {
+                    return Err(format!("the collector ran without a backward lease: {s:?}"));
+                }
+                if s.collections < w.min_collections || s.arenas_destroyed < w.min_destroyed {
+                    return Err(format!("collection evidence below {}/{}: {s:?}", w.min_collections, w.min_destroyed));
+                }
+            }
+        }
+        if let Some(w) = &want.audit {
+            // The strict parser: one complete report, every violation counter 0 (ledger, release, live, aborts, unowned).
+            let audit = parse_audit_report(&r.stderr).map_err(|e| format!("{e}\n{}", r.stderr))?;
+            if (audit["adaptive_backward_leases"] > 0, audit["hidden_backward_leases"] > 0) != (w.adaptive, w.hidden) {
+                return Err(format!("lease classes (adaptive, hidden) expected {:?}: {audit:?}", (w.adaptive, w.hidden)));
+            }
+            if let Some(ordered) = w.ordered {
+                if (audit["ordered_leases"] > 0) != ordered {
+                    return Err(format!("ordered_leases, positive expected {ordered}: {audit:?}"));
+                }
+            }
+            if (audit["outstanding"] == 0) != w.drained {
+                return Err(format!("outstanding, drained expected {}: {audit:?}", w.drained));
+            }
+        }
+        Ok(())
     }
 
     const ROWS: &[Row] = &[
-        Row { fixture: "conversion_matrix.bork", exit: 28, stdout: "", backward: false },
-        Row { fixture: "conversion_none_and_returned_live.bork", exit: 6, stdout: "", backward: false },
-        Row { fixture: "weak_live_to_ref.bork", exit: 1, stdout: "1\n", backward: true },
-        Row { fixture: "weak_expired_to_none.bork", exit: 0, stdout: "0\n0\n", backward: false },
-        Row { fixture: "back_to_plain_weak.bork", exit: 1, stdout: "1\n1\n", backward: true },
-        Row { fixture: "ref_to_arenaref_shortens_life.bork", exit: 10, stdout: "1\n0\n", backward: true },
-        Row { fixture: "repeated_conversions.bork", exit: 0, stdout: "600\n", backward: false },
+        row("conversion_matrix.bork", 28, "", false),
+        row("conversion_none_and_returned_live.bork", 6, "", false),
+        row("weak_live_to_ref.bork", 1, "1\n", true),
+        row("weak_expired_to_none.bork", 0, "0\n0\n", false),
+        row("back_to_plain_weak.bork", 1, "1\n1\n", true),
+        row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
+        row("repeated_conversions.bork", 0, "600\n", false),
+        // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
+        Row { retained_off: true, min_collections: (1, 1), ..row("s34a_holder_keeps_parent.bork", 1, "1\n", true) },
+        Row { public_ok: true, ..row("s34c_plain_no_adoption.bork", 0, "0\n", false) },
+        row("none_ref.bork", 0, "0\n", false),
+        Row { ordered: Some(true), ..row("forward_strong_ref.bork", 1, "1\n", false) },
+        Row { ordered: Some(false), ..row("structural_ref.bork", 1, "1\n", false) },
+        row("strong_to_ref_extends.bork", 10, "1\n0\n", true),
+        // Task 3: Off retains the unreachable cycle, tracing reclaims it; the Weak witness sees the difference.
+        Row { retained_off: true, collected: Some((0, "0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("s34b_unrooted_cycle.bork", 2, "2\n", true) },
+        Row { retained_off: true, collected: Some((0, "1\n2\n3\n0\n0\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 0, "1\n2\n3\n1\n2\n3\n", true) },
+        Row { retained_off: true, collected: Some((127, "10111\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_resurrected_then_released.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_pin_protects_cycle.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((0, "0\n1\n0\n0\n1\n1\n1\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 0, "0\n0\n0\n0\n0\n0\n0\n", true) },
+        Row { retained_off: true, min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_rooted.bork", 4, "4\n", true) },
+        Row { retained_off: true, collected: Some((1, "1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_unrooted.bork", 4, "4\n", true) },
+        // Task 4: the only counted path runs through a container, an enum payload, a closure capture or a generic instance.
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("buf_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("container_in_unreachable_graph.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((220, "2\n2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("enum_payload_ref_cycle.bork", 222, "2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("closure_captures_ref_cycle.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("generic_ref_field.bork", 22, "2\n2\n", true) },
+        // Task 5: promotion of an inner-scope value into a Ref slot (P1', verdict in the #443 plan), and independent observations.
+        row("scoped_publication_attempt.bork", 77, "7\n7\n", false),
+        // Task 5: two observation pins active at once, released independently.
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n0\n2\n0\n", true) },
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("two_observations_same_cycle.bork", 0, "2\n2\n2\n0\n0\n", true) },
     ];
 
     #[test]
+    fn every_pending_fixture_has_one_row() {
+        let mut on_disk: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".bork"))
+            .collect();
+        let mut rows: Vec<String> = ROWS.iter().map(|r| r.fixture.to_string()).collect();
+        on_disk.sort();
+        rows.sort();
+        let mut unique = rows.clone();
+        unique.dedup();
+        assert_eq!(unique, rows, "duplicate row names");
+        assert_eq!(on_disk, rows, "fixtures and rows differ");
+    }
+
+    /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly which rows detect it.
+    #[test]
     fn opt_in_fixtures_match_their_rows_in_every_configuration() {
+        let mut failures = Vec::new();
+        let mut report = Vec::new();
         for row in ROWS {
             for debug in [false, true] {
-                let (built, bin) = build(row.fixture, debug, true);
-                assert!(built.status.success(), "{}: build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
-                for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
-                    let cfg = format!("{} (debug={debug}, collector={collector:?})", row.fixture);
-                    let r = run(&bin, debug, collector);
-                    assert_eq!((r.code, r.stdout.as_str()), (Some(row.exit), row.stdout), "{cfg}\n{}", r.stderr);
-                    let stats = gc_stats(&r.stderr).unwrap_or_else(|e| panic!("{cfg}: {e}"));
-                    if collector != Collector::Off {
-                        let stats = stats.unwrap_or_else(|| panic!("{cfg}: no gc stats line\n{}", r.stderr));
-                        assert_eq!(stats.backward_seen, u64::from(row.backward), "{cfg}: {stats:?}");
-                        if !row.backward {
-                            assert!(stats.is_zero_collector(), "{cfg}: the collector ran without a backward lease: {stats:?}");
+                // A plain control builds and behaves identically without the opt-in (the public path, gate untouched).
+                for opt_in in if row.public_ok { vec![true, false] } else { vec![true] } {
+                    let (built, bin) = build(row.fixture, debug, opt_in);
+                    if let Some(diagnostic) = row.blocked {
+                        // A documented blocker: the build must fail with it. It is reported here as not passed, never as a pass.
+                        if built.status.success() || !String::from_utf8_lossy(&built.stderr).contains(diagnostic) {
+                            failures.push(format!("{}: blocker changed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
                         }
-                    } else {
-                        assert!(stats.is_none(), "{cfg}: a disabled collector printed gc stats");
+                        continue;
                     }
-                    if debug {
-                        // The strict parser: one complete report, every violation counter 0 (ledger, release, live, aborts).
-                        let audit = parse_audit_report(&r.stderr).unwrap_or_else(|e| panic!("{cfg}: {e}\n{}", r.stderr));
-                        assert_eq!(audit["outstanding"], 0, "{cfg}: {audit:?}");
-                        assert_eq!(audit["adaptive_backward_leases"] > 0, row.backward, "{cfg}: {audit:?}");
+                    if !built.status.success() {
+                        failures.push(format!("{} (debug={debug}, opt_in={opt_in}): build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
+                        continue;
+                    }
+                    for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
+                        let r = run(&bin, debug, collector);
+                        let gc = r.stderr.lines().find(|l| l.starts_with("bork gc stats:")).map_or("-".to_string(), |l| l.trim_start_matches("bork gc stats: ").to_string());
+                        let audit = r.stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).map_or("-".to_string(), |l| l.trim_start_matches("BORK_LEASE_AUDIT ").to_string());
+                        report.push(format!("| {} | {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, if opt_in { "opt-in" } else { "public" }, collector, built.status.code().unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
+                        if let Err(e) = verify(&row.expected(debug, collector), &r) {
+                            failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture));
+                        }
                     }
                 }
             }
         }
+        assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
+        // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_447_REPORT names a file.
+        if let Some(path) = std::env::var_os("BORK_447_REPORT") {
+            let sha = std::env::var("BORK_447_SHA").unwrap_or_else(|_| "unknown".into());
+            let head = format!("# #447 matrix execution report\n\nTested SHA: `{sha}`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n");
+            std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
+        }
     }
+
+    /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
+    /// a wrong drained expectation. (No fixture has a hidden lease yet; the swapped row is checked against the adaptive one.)
+    #[test]
+    fn a_swapped_lease_class_is_detected() {
+        let adaptive = ROWS.iter().find(|r| r.fixture == "weak_live_to_ref.bork").unwrap();
+        let (_, bin) = build(adaptive.fixture, true, true);
+        let r = run(&bin, true, Collector::Pending);
+        verify(&adaptive.expected(true, Collector::Pending), &r).unwrap();
+        let swapped = Row { adaptive: false, hidden: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, false) };
+        let err = verify(&swapped.expected(true, Collector::Pending), &r).unwrap_err();
+        assert!(err.contains("lease classes") && err.contains("adaptive_backward_leases"), "{err}");
+        let undrained = Row { retained_off: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, true) };
+        assert!(verify(&undrained.expected(true, Collector::Off), &run(&bin, true, Collector::Off)).unwrap_err().contains("outstanding"));
+    }
+
 
     /// The discriminating phase of `weak_live_to_ref`: the same program with a plain `ArenaRef` slot (no conversion, a Weak that
     /// expires with the block) reads None, so exit 1 above proves the converted handle really holds a counted lease.
@@ -274,7 +448,11 @@ mod cli {
         for row in ROWS {
             let (out, _) = build(row.fixture, false, false);
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(!out.status.success() && stderr.contains("adaptive `Ref<T>` is not supported"), "{}: {stderr}", row.fixture);
+            if row.public_ok {
+                assert!(out.status.success(), "{}: a plain control must build without the opt-in: {stderr}", row.fixture);
+            } else {
+                assert!(!out.status.success() && stderr.contains("adaptive `Ref<T>` is not supported"), "{}: {stderr}", row.fixture);
+            }
         }
     }
 

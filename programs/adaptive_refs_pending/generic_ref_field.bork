@@ -1,0 +1,55 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// Monomorphized generics: the generic CLASS `Cell<T>` (T = Ref<Node>) is the ONLY counted path to the cycle, and the generic FUNCTION
+// `keep<T>` (a second instantiation) returns it. Every construction handle lives in `build`'s frame and is released when it returns,
+// before any collecting poll of `main`; `main` keeps only the Cell and an outside Weak witness.
+// EXPECTED: Off "2\n2\n" exit 22; Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+class Cell<T> {
+    value: T
+}
+fun keep<T>(c: Cell<T>): Cell<T> {
+    return c
+}
+fun build(): Cell<Ref<Node>> {
+    val root = make()
+    val strong: Ref<Node> = root
+    return keep(Cell(strong))
+}
+fun main(): i32 {
+    var probe: ArenaRef<Node> = None
+    var held = 7
+    {
+        val cell = build()
+        val pr = watch(cell.value)
+        probe = pr
+        spin()
+        held = read(probe)
+    }
+    spin()
+    val after = read(probe)
+    println(held)
+    println(after)
+    return held * 10 + after
+}
