@@ -107,24 +107,30 @@ Arenas
 │   ├── IfValSome
 │   │   └── y [Borrow ← presence guard]
 │   └── IfValNone
+├── fun build
+│   ├── root [Local]
+│   ├── captured [Local]
+│   └── Closure (move)
+│       └── captured [Moved ← fun build]
 └── fun main
-    ├── w [Local]
+    ├── probe [Local]
     ├── called [Local]
     ├── after [Local]
     └── Block
-        ├── root [Local]
-        ├── captured [Local]
-        ├── pr [Local]
-        ├── f [Local]
-        └── Closure
-            └── captured [Shared ← Block]
+        ├── t [Local]
+        └── pr [Local]
 == programs/adaptive_refs_pending/container_in_unreachable_graph.bork
 Arenas
 ├── fun make
 │   ├── o1 [Local]
 │   ├── o2 [Local]
 │   ├── w1 [Local]
-│   └── w2 [Local]
+│   ├── w2 [Local]
+│   ├── k [Local]
+│   └── WhileLoop
+│       ├── o1 [Borrow ← fun make]
+│       ├── o2 [Borrow ← fun make]
+│       └── k [Copy]
 ├── fun watch
 │   └── w [Local]
 ├── fun spin
@@ -344,16 +350,17 @@ Arenas
 │   └── IfValNone
 ├── fun keep
 │   └── c [Local]
+├── fun build
+│   ├── root [Local]
+│   └── strong [Local]
 └── fun main
-    ├── w [Local]
+    ├── probe [Local]
     ├── held [Local]
     ├── after [Local]
     └── Block
-        ├── root [Local]
-        ├── strong [Local]
         ├── cell [Local]
         ├── pr [Local]
-        └── w [Shared ← fun main]
+        └── probe [Shared ← fun main]
 == programs/adaptive_refs_pending/none_ref.bork
 Arenas
 └── fun main
@@ -407,34 +414,47 @@ Arenas
 │   └── c [Local]
 ├── fun watch
 │   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun backOf
+│   ├── w [Local]
+│   ├── r [Local]
+│   └── IfValSome
+│       └── x [Borrow ← presence guard]
+├── fun fwdOf
+│   ├── w [Local]
+│   ├── r [Local]
+│   └── IfValSome
+│       └── x [Borrow ← presence guard]
+├── fun idOf
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
 └── fun main
     ├── h [Local]
-    ├── probe [Local]
-    ├── i [Local]
-    ├── held [Local]
-    ├── j [Local]
-    ├── after [Local]
-    ├── Block
-    │   ├── root [Local]
-    │   ├── pr [Local]
-    │   └── h [Shared ← fun main]
-    ├── WhileLoop
-    │   └── i [Copy]
-    ├── IfValSome
-    │   ├── c [Borrow ← presence guard]
-    │   ├── IfValSome
-    │   │   ├── a [Borrow ← presence guard]
-    │   │   ├── IfValSome
-    │   │   │   └── b [Borrow ← presence guard]
-    │   │   └── IfValNone
-    │   └── IfValNone
-    ├── WhileLoop
-    │   └── j [Copy]
-    └── IfValSome
-        ├── pr [Borrow ← presence guard]
-        ├── IfValSome
-        │   └── x [Borrow ← presence guard]
-        └── IfValNone
+    ├── wa [Local]
+    ├── wb [Local]
+    ├── wc [Local]
+    ├── ia [Local]
+    ├── ib [Local]
+    ├── ic [Local]
+    ├── ja [Local]
+    ├── jb [Local]
+    ├── jc [Local]
+    └── Block
+        ├── root [Local]
+        ├── pc [Local]
+        ├── a [Local]
+        ├── pa [Local]
+        ├── b [Local]
+        ├── pb [Local]
+        └── h [Shared ← fun main]
 == programs/adaptive_refs_pending/s34a_holder_keeps_parent.bork
 Arenas
 └── fun main
@@ -658,45 +678,54 @@ Arenas
 │   ├── i [Local]
 │   └── WhileLoop
 │       └── i [Copy]
+├── fun early
+│   ├── w [Local]
+│   ├── h [Borrow ← call site]
+│   └── IfValSome
+│       ├── pr [Borrow ← presence guard]
+│       └── IfValSome
+│           ├── x [Borrow ← presence guard]
+│           └── h [Shared ← fun early]
+├── fun gone
+│   ├── w [Local]
+│   └── IfValSome
+│       ├── pr [Borrow ← presence guard]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
 └── fun main
     ├── h1 [Local]
     ├── h2 [Local]
+    ├── h3 [Local]
     ├── w1 [Local]
     ├── w2 [Local]
+    ├── w3 [Local]
     ├── a [Local]
     ├── b [Local]
     ├── c [Local]
-    ├── d [Local]
+    ├── innerGone [Local]
     ├── e [Local]
+    ├── earlyGone [Local]
     ├── Block
     │   ├── r1 [Local]
     │   ├── p1 [Local]
     │   ├── r2 [Local]
     │   ├── p2 [Local]
+    │   ├── r3 [Local]
+    │   ├── p3 [Local]
     │   ├── h1 [Shared ← fun main]
-    │   └── h2 [Shared ← fun main]
-    ├── IfValSome
-    │   ├── x [Borrow ← presence guard]
-    │   └── IfValSome
-    │       ├── xa [Borrow ← presence guard]
-    │       ├── h1 [Shared ← fun main]
-    │       ├── h2 [Shared ← fun main]
-    │       ├── w2 [Shared ← fun main]
-    │       └── IfValSome
-    │           ├── y [Borrow ← presence guard]
-    │           └── IfValSome
-    │               ├── yb [Borrow ← presence guard]
-    │               └── xa [Shared ← IfValSome]
-    ├── IfValSome
-    │   ├── x [Borrow ← presence guard]
-    │   ├── IfValSome
-    │   │   └── xa [Borrow ← presence guard]
-    │   └── IfValNone
+    │   ├── h2 [Shared ← fun main]
+    │   └── h3 [Shared ← fun main]
     └── IfValSome
-        ├── y [Borrow ← presence guard]
-        ├── IfValSome
-        │   └── yb [Borrow ← presence guard]
-        └── IfValNone
+        ├── x [Borrow ← presence guard]
+        └── IfValSome
+            ├── xa [Borrow ← presence guard]
+            ├── w2 [Shared ← fun main]
+            └── IfValSome
+                ├── y [Borrow ← presence guard]
+                └── IfValSome
+                    ├── yb [Borrow ← presence guard]
+                    └── xa [Shared ← IfValSome]
 == programs/adaptive_refs_pending/vec_holds_ref_cycle.bork
 Arenas
 ├── fun make
@@ -848,29 +877,29 @@ Arenas
 │   └── c [Local]
 ├── fun watch
 │   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun bit
+│   ├── a [Local]
+│   ├── b [Local]
+│   ├── IfThen
+│   └── IfElse
+├── fun isNone
+│   ├── a [Local]
+│   ├── IfThen
+│   └── IfElse
 └── fun main
     ├── hx [Local]
     ├── hy [Local]
     ├── px [Local]
     ├── py [Local]
-    ├── trace [Local]
-    ├── i [Local]
-    ├── j [Local]
-    ├── Block
-    │   ├── rx [Local]
-    │   ├── ry [Local]
-    │   ├── hx [Shared ← fun main]
-    │   └── hy [Shared ← fun main]
-    ├── IfThen
-    │   └── trace [Copy]
-    ├── WhileLoop
-    │   └── i [Copy]
-    ├── IfThen
-    │   └── trace [Copy]
-    ├── WhileLoop
-    │   └── j [Copy]
-    └── IfThen
-        └── trace [Copy]
+    └── Block
+        ├── rx [Local]
+        ├── ry [Local]
+        ├── hx [Shared ← fun main]
+        └── hy [Shared ← fun main]
 == programs/adaptive_refs_pending/weak_expired_to_none.bork
 Arenas
 └── fun main
@@ -902,7 +931,7 @@ Arenas
         ├── IfValSome
         │   └── p [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/weak_resurrected_then_released.bork
+== programs/adaptive_refs_pending/weak_pin_protects_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -925,6 +954,41 @@ Arenas
     │   │   ├── x [Borrow ← presence guard]
     │   │   ├── i [Local]
     │   │   ├── h [Shared ← fun main]
+    │   │   └── WhileLoop
+    │   │       └── i [Copy]
+    │   └── WhileLoop
+    │       └── j [Copy]
+    └── IfValSome
+        ├── pr [Borrow ← presence guard]
+        ├── IfValSome
+        │   └── y [Borrow ← presence guard]
+        └── IfValNone
+== programs/adaptive_refs_pending/weak_resurrected_then_released.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+└── fun main
+    ├── h [Local]
+    ├── probe [Local]
+    ├── seen [Local]
+    ├── after [Local]
+    ├── Block
+    │   ├── root [Local]
+    │   ├── pr [Local]
+    │   └── h [Shared ← fun main]
+    ├── IfValSome
+    │   ├── pr [Borrow ← presence guard]
+    │   ├── j [Local]
+    │   ├── IfValSome
+    │   │   ├── x [Borrow ← presence guard]
+    │   │   ├── i [Local]
     │   │   └── WhileLoop
     │   │       └── i [Copy]
     │   └── WhileLoop
