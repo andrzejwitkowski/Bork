@@ -225,10 +225,12 @@ mod cli {
         /// A cycle is deliberately kept alive with the collector Off: `outstanding` must stay positive there (never an exact count,
         /// it is `leases.len()` and depends on arena grouping and temporaries). Drained elsewhere.
         retained_off: bool,
+        /// Pending/Eager outcome when it differs from Off's `exit`/`stdout` (the collector reclaimed what Off retained).
+        collected: Option<(i32, &'static str)>,
     }
 
     const fn row(fixture: &'static str, exit: i32, stdout: &'static str, adaptive: bool) -> Row {
-        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false }
+        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false, collected: None }
     }
 
     struct StatsExpect {
@@ -259,9 +261,13 @@ mod cli {
                 Collector::Pending => (self.min_collections.0, self.min_destroyed.0),
                 Collector::Eager => (self.min_collections.1, self.min_destroyed.1),
             };
+            let (exit, stdout) = match (mode, self.collected) {
+                (Collector::Off, _) | (_, None) => (self.exit, self.stdout),
+                (_, Some(collected)) => collected,
+            };
             Expected {
-                exit: self.exit,
-                stdout: self.stdout,
+                exit,
+                stdout,
                 stats: (mode != Collector::Off).then_some(StatsExpect { gate_open: self.adaptive || self.hidden, min_collections, min_destroyed }),
                 audit: debug.then_some(AuditExpect { adaptive: self.adaptive, hidden: self.hidden, ordered: self.ordered, drained: !(self.retained_off && mode == Collector::Off) }),
             }
@@ -322,6 +328,14 @@ mod cli {
         Row { ordered: Some(true), ..row("forward_strong_ref.bork", 1, "1\n", false) },
         Row { ordered: Some(false), ..row("structural_ref.bork", 1, "1\n", false) },
         row("strong_to_ref_extends.bork", 10, "1\n0\n", true),
+        // Task 3: Off retains the unreachable cycle, tracing reclaims it; the Weak witness sees the difference.
+        Row { retained_off: true, collected: Some((0, "0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("s34b_unrooted_cycle.bork", 2, "2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 23, "2\n3\n", true) },
+        Row { retained_off: true, collected: Some((127, "10111\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_resurrected_then_released.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((233, "1001\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 232, "1000\n", true) },
+        Row { retained_off: true, min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_rooted.bork", 4, "4\n", true) },
+        Row { retained_off: true, collected: Some((1, "1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_unrooted.bork", 4, "4\n", true) },
     ];
 
     #[test]

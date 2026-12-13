@@ -1,0 +1,60 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.5 item 5 (Eq): two Weak witnesses to distinct cycles are unequal while both live, unequal when exactly one is None
+// (mixed), and equal once both expired. Digits after the leading 1: live/live, one expired, both expired (1 = equal).
+// EXPECTED: Off "1000\n" exit 232; Pending/Eager "1001\n" exit 233.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun main(): i32 {
+    val hx = Holder(None)
+    val hy = Holder(None)
+    {
+        val rx = make()
+        hx.slot = rx
+        val ry = make()
+        hy.slot = ry
+    }
+    val px = watch(hx.slot)
+    val py = watch(hy.slot)
+    var trace = 1
+    trace = trace * 10
+    if (px.child == py.child) {
+        trace = trace + 1
+    }
+    hx.slot = None
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+    trace = trace * 10
+    if (px.child == py.child) {
+        trace = trace + 1
+    }
+    hy.slot = None
+    var j = 0
+    while (j < 3) {
+        j = j + 1
+    }
+    trace = trace * 10
+    if (px.child == py.child) {
+        trace = trace + 1
+    }
+    println(trace)
+    return trace
+}

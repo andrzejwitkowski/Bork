@@ -1,0 +1,54 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// A -> B -> C -> A: two counted forward edges and one Back lease; only C is held from outside (`h.slot`).
+// While held, collecting polls must keep A and B reachable through C (read b.id through c.parent.child). After the holder is dropped the
+// whole cycle is reclaimed (the witness on C turns None); with the collector Off it is retained.
+// EXPECTED: Off "2\n3\n" exit 23; Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    back: Ref<Node>
+    fwd: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+fun make3(): ArenaRef<Node> {
+    val a = Node(1, None, None)
+    val b = Node(2, None, None)
+    val c = Node(3, a, None)
+    a.fwd = b
+    b.fwd = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var probe: ArenaRef<Node> = None
+    {
+        val root = make3()
+        h.slot = root
+        val pr = watch(root)
+        probe = pr
+    }
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+    var held = 7
+    if val c = h.slot {
+        held = if val a = c.back { if val b = a.fwd { b.id } else { 0 } } else { 0 }
+    }
+    h.slot = None
+    var j = 0
+    while (j < 3) {
+        j = j + 1
+    }
+    var after = 7
+    if val pr = probe {
+        after = if val x = pr.fwd { x.id } else { 0 }
+    }
+    println(held)
+    println(after)
+    return held * 10 + after
+}
