@@ -217,6 +217,8 @@ mod cli {
         /// The debug audit counts adaptive / hidden backward leases (the gate opens on either).
         adaptive: bool,
         hidden: bool,
+        /// `Some(b)`: `ordered_leases > 0` is `b` (a forward counted edge, or its absence); `None` = not asserted.
+        ordered: Option<bool>,
         /// Minimum `collections` / `arenas_destroyed` in (Pending, Eager); (0, 0) = no collection evidence required.
         min_collections: (u64, u64),
         min_destroyed: (u64, u64),
@@ -226,7 +228,7 @@ mod cli {
     }
 
     const fn row(fixture: &'static str, exit: i32, stdout: &'static str, adaptive: bool) -> Row {
-        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false }
+        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false }
     }
 
     struct StatsExpect {
@@ -238,6 +240,7 @@ mod cli {
     struct AuditExpect {
         adaptive: bool,
         hidden: bool,
+        ordered: Option<bool>,
         /// `true`: `outstanding == 0`; `false`: `outstanding > 0`.
         drained: bool,
     }
@@ -260,7 +263,7 @@ mod cli {
                 exit: self.exit,
                 stdout: self.stdout,
                 stats: (mode != Collector::Off).then_some(StatsExpect { gate_open: self.adaptive || self.hidden, min_collections, min_destroyed }),
-                audit: debug.then_some(AuditExpect { adaptive: self.adaptive, hidden: self.hidden, drained: !(self.retained_off && mode == Collector::Off) }),
+                audit: debug.then_some(AuditExpect { adaptive: self.adaptive, hidden: self.hidden, ordered: self.ordered, drained: !(self.retained_off && mode == Collector::Off) }),
             }
         }
     }
@@ -292,6 +295,11 @@ mod cli {
             if (audit["adaptive_backward_leases"] > 0, audit["hidden_backward_leases"] > 0) != (w.adaptive, w.hidden) {
                 return Err(format!("lease classes (adaptive, hidden) expected {:?}: {audit:?}", (w.adaptive, w.hidden)));
             }
+            if let Some(ordered) = w.ordered {
+                if (audit["ordered_leases"] > 0) != ordered {
+                    return Err(format!("ordered_leases, positive expected {ordered}: {audit:?}"));
+                }
+            }
             if (audit["outstanding"] == 0) != w.drained {
                 return Err(format!("outstanding, drained expected {}: {audit:?}", w.drained));
             }
@@ -307,6 +315,13 @@ mod cli {
         row("back_to_plain_weak.bork", 1, "1\n1\n", true),
         row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
         row("repeated_conversions.bork", 0, "600\n", false),
+        // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
+        Row { retained_off: true, min_collections: (1, 1), ..row("s34a_holder_keeps_parent.bork", 1, "1\n", true) },
+        Row { public_ok: true, ..row("s34c_plain_no_adoption.bork", 0, "0\n", false) },
+        row("none_ref.bork", 0, "0\n", false),
+        Row { ordered: Some(true), ..row("forward_strong_ref.bork", 1, "1\n", false) },
+        Row { ordered: Some(false), ..row("structural_ref.bork", 1, "1\n", false) },
+        row("strong_to_ref_extends.bork", 10, "1\n0\n", true),
     ];
 
     #[test]
@@ -329,7 +344,9 @@ mod cli {
     fn opt_in_fixtures_match_their_rows_in_every_configuration() {
         for row in ROWS {
             for debug in [false, true] {
-                let (built, bin) = build(row.fixture, debug, true);
+                // A plain control builds and behaves identically without the opt-in (the public path, gate untouched).
+                for opt_in in if row.public_ok { vec![true, false] } else { vec![true] } {
+                let (built, bin) = build(row.fixture, debug, opt_in);
                 if let Some(diagnostic) = row.blocked {
                     // A documented blocker: the build must fail with it. It is reported here as not passed, never as a pass.
                     assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains(diagnostic), "{}: blocker changed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
@@ -339,8 +356,9 @@ mod cli {
                 for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
                     let r = run(&bin, debug, collector);
                     if let Err(e) = verify(&row.expected(debug, collector), &r) {
-                        panic!("{} (debug={debug}, collector={collector:?}): {e}", row.fixture);
+                        panic!("{} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture);
                     }
+                }
                 }
             }
         }

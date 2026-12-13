@@ -1,0 +1,25 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.4(a): an independent holder (`keep`) keeps the cycle p <-> c alive after the block that built it; c.parent is a
+// counted Back lease to the older p. The paired plain control is s34c_plain_no_adoption (same holder lifetime, no adoption).
+// EXPECTED: stdout "1\n", exit 1. Adaptive backward lease exists (gate opens). With the collector Off the p <-> c cycle is
+// retained to the end (outstanding > 0); with tracing it is reclaimed once `keep` is gone.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun main(): i32 {
+    var keep: ArenaRef<Node> = None
+    {
+        val p = Node(1, None, None)
+        val c = Node(2, p, None)
+        p.child = c
+        keep = c
+    }
+    var r = 7
+    if val c = keep {
+        r = if val p = c.parent { p.id } else { 0 }
+    }
+    println(r)
+    return r
+}

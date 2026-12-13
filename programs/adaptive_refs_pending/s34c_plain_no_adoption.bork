@@ -1,0 +1,22 @@
+// WHAT THIS TESTS (#447; builds WITHOUT the opt-in: no `Ref<T>` appears)
+// RFC 0008 3.4(c): a plain ArenaRef does not activate adoption. Same holder lifetime as s34a_holder_keeps_parent, but q.parent
+// is a Weak, so p is gone after the block.
+// EXPECTED: stdout "0\n", exit 0. No lease of either backward class; the collector's gate stays closed.
+class Plain {
+    id: i32
+    parent: ArenaRef<Plain>
+}
+fun main(): i32 {
+    var keep: ArenaRef<Plain> = None
+    {
+        val p = Plain(1, None)
+        val q = Plain(2, p)
+        keep = q
+    }
+    var r = 7
+    if val q = keep {
+        r = if val p = q.parent { p.id } else { 0 }
+    }
+    println(r)
+    return r
+}

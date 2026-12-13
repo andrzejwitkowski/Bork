@@ -1,0 +1,19 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 5.2: a counted FORWARD edge. `a` is older than the fresh result of make(), so id(owner) < id(target): a Strong
+// (Ordered) lease, not a Back one. Ordered leases are positive, both backward classes are zero, and the gate stays closed.
+// EXPECTED: stdout "1\n", exit 1.
+class Node {
+    id: i32
+    next: Ref<Node>
+}
+fun make(id: i32): Node {
+    return Node(id, None)
+}
+fun main(): i32 {
+    val a = Node(0, None)
+    a.next = make(1)
+    var r = 7
+    r = if val n = a.next { n.id } else { 0 }
+    println(r)
+    return r
+}
