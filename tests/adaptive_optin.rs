@@ -350,7 +350,7 @@ mod cli {
         // Task 5: promotion of an inner-scope value into a Ref slot (P1', verdict in the #443 plan), and independent observations.
         row("scoped_publication_attempt.bork", 77, "7\n7\n", false),
         // Task 5: two observation pins active at once, released independently.
-        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n2\n0\n", true) },
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n0\n2\n0\n", true) },
     ];
 
     #[test]
@@ -392,7 +392,7 @@ mod cli {
                     for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
                         let r = run(&bin, debug, collector);
                         if let Err(e) = verify(&row.expected(debug, collector), &r) {
-                            failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {}", row.fixture, e.lines().next().unwrap_or("")));
+                            failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture));
                         }
                     }
                 }

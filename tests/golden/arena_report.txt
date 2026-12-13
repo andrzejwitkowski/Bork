@@ -409,9 +409,9 @@ Arenas
 == programs/adaptive_refs_pending/rooted_cycle_abc.bork
 Arenas
 ├── fun make3
-│   ├── a [Local]
 │   ├── b [Local]
-│   └── c [Local]
+│   ├── c [Local]
+│   └── a [Local]
 ├── fun watch
 │   └── w [Local]
 ├── fun spin
@@ -704,6 +704,7 @@ Arenas
     ├── b [Local]
     ├── c [Local]
     ├── innerGone [Local]
+    ├── outerGone [Local]
     ├── e [Local]
     ├── earlyGone [Local]
     ├── Block

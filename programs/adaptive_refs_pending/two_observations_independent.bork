@@ -6,8 +6,9 @@
 // LANGUAGE LIMIT: a pin lives to the end of its lexical block, so releasing the OUTER observation while the inner one is still active is not
 // expressible in Bork (renaming variables does not reverse lifetime order); only inner-first release is covered. Other orders keep their
 // MIR/runtime coverage in the runtime tests.
-// Lines printed: a, b (reads under both pins), c (outer read after the inner release), innerGone, early, earlyGone.
-// EXPECTED: Off "2\n2\n2\n0\n2\n0\n" exit 0 (everything retained); Pending/Eager "2\n2\n2\n1\n2\n1\n" exit 0.
+// Lines printed: a, b (reads under both pins), c (outer read after the inner release), innerGone, outerGone (cycle 1 after the OUTER pin is
+// released too), early, earlyGone.
+// EXPECTED: Off "2\n2\n2\n0\n0\n2\n0\n" exit 0 (everything retained); Pending/Eager "2\n2\n2\n1\n1\n2\n1\n" exit 0.
 class Node {
     id: i32
     parent: Ref<Node>
@@ -88,6 +89,7 @@ fun main(): i32 {
             c = xa.id
         }
     }
+    val outerGone = gone(w1)
     val e = early(w3, &h3)
     spin()
     val earlyGone = gone(w3)
@@ -95,6 +97,7 @@ fun main(): i32 {
     println(b)
     println(c)
     println(innerGone)
+    println(outerGone)
     println(e)
     println(earlyGone)
     return 0

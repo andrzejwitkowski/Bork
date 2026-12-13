@@ -3,7 +3,9 @@
 // outside Weak witness created after the cycle (the witness arena is newer, so its edge is uncounted):
 //   1. cycle A is stored at slot 0, then the buffer grows past its capacity (five more pushes grow the Buf 4 -> 8); after the construction block and collecting polls A is
 //      still reachable through the Stack (the Buf-backed internal prelude container) alone (read 2);
-//   2. pop everything and push the replacement: A loses its last edge and is reclaimed by the next polls (read 0), the replacement B survives (read 2);
+//   2. pop everything, then push the replacement. `pop` only decrements `n` and COPIES the slot out (`SlotLoad`: the slot keeps its handle, verified
+//      in the executable MIR). A's handle is released by the OVERWRITE: `push` stores into slot 0 (`n == 0` again) with `SlotStore`, which releases the old
+//      value. Then A loses its last edge and is reclaimed by the next polls (read 0), the replacement B survives (read 2);
 //   3. the Stack (the Buf-backed internal prelude container) is released with the end of its block: B is reclaimed (read 0).
 // Digits printed: A after growth, A after the overwrite, B after the overwrite, B after the release. Collector Off retains every cycle.
 // EXPECTED: Off "2\n2\n2\n2\n" exit 2222 mod 256 = 174; Pending/Eager "2\n0\n2\n0\n" exit 2020 mod 256 = 228.

@@ -201,20 +201,26 @@ fn pin_phase_polls(name: &str) -> (Vec<String>, usize) {
     (mir, bb)
 }
 
-/// One program per phase through emission-level mutation: keeping only the pin-active latch poll proves a REAL collection ran while the
-/// pin was held (collections>0, nothing destroyed, the object is still read through the pin); the unmutated program proves the collection
-/// after the release reclaims it. Observed (not instrumented): the pending-driven run polls at every latch visit (3), not once: the RFC
-/// counts a collection's own drops as E1 events. A reached safepoint does not imply pending work: Off and a gate-closed run never poll.
+/// One program per phase through emission-level mutation. Variants: full, `pinned-only` (only the pin-active latch poll of `main`) and
+/// `callee-only` (no poll of `main`; the callee polls of `make`/`watch`/`spin` are untouched). pinned - callee-only is exactly the number
+/// of collections run by the pin-active latch: 3 under EAGER (every visit), 1 pending-driven (the batch seeded by the root drop).
+/// A reached safepoint does not imply pending work: Off and a gate-closed run never poll.
 fn pin_phases(name: &str, label: &str) {
     let (_, latch_bb) = pin_phase_polls(name);
     let pinned = build(name, Keep::Only(vec![latch_bb]), &format!("{label}-pinned-only"));
+    // Baseline: every poll of `main` erased; what remains are the callee polls (`make`, `watch`, `spin`, ...), identical in all variants
+    // because only `main` is mutated. The difference to the pinned variant is exactly the pin-active latch polls of `main`.
+    let base = build(name, Keep::Only(vec![]), &format!("{label}-callee-only"));
     let full = build(name, Keep::All, &format!("{label}-full"));
     for collector in ["pending", "eager"] {
-        let o = run(&pinned, collector);
+        let (o, b, f) = (run(&pinned, collector), run(&base, collector), run(&full, collector));
         assert_eq!((o.code, o.stdout.as_str()), (22, "2\n2\n"), "{collector}: the pinned object stays readable and alive");
-        assert_eq!((o.blocked, o.destroyed), (0, 0), "{collector}: a real collection with the pin active destroys nothing, blocked=0");
-        assert!(o.collections >= 3 && o.polls == o.collections, "{collector}: at least the 3 pin-active latch polls collected: {} polls", o.polls);
-        let f = run(&full, collector);
+        assert_eq!((o.blocked, o.destroyed, b.blocked), (0, 0, 0), "{collector}: a real collection with the pin active destroys nothing, blocked=0");
+        assert_eq!(o.polls, o.collections, "{collector}: every executed poll collected");
+        // The pin spans 3 latch visits. EAGER polls every visit (3 real collections). Pending polls once: the root drop (E1) seeded one batch,
+        // the first latch poll consumes it (a real collection with the pin active) and nothing re-seeds work while the cycle stays pinned.
+        let want = if collector == "eager" { 3 } else { 1 };
+        assert_eq!((o.polls - b.polls, o.collections - b.collections), (want, want), "{collector}: pinned {} / callee-only {} polls", o.polls, b.polls);
         assert_eq!((f.code, f.stdout.as_str(), f.blocked, f.destroyed), (20, "2\n0\n", 0, 2), "{collector}: after the release the cycle is reclaimed");
         assert!(f.collections > o.collections, "{collector}: collections after the release come on top ({} vs {})", f.collections, o.collections);
     }
@@ -333,4 +339,20 @@ fn scoped_publication_is_promoted_into_its_own_arena_before_the_block_exits() {
     let rehome = alloc + mir[alloc..].iter().position(|l| l.contains("ref_rehome_adaptive owner=object_arena(")).expect("the promoting rehome");
     let exit = at(&mir, "region_exit r1", alloc);
     assert!(alloc < rehome && rehome < exit, "promotion happens before the inner block exits");
+}
+
+/// The Stack fixture releases its first cycle by OVERWRITE, not by pop: `pop` copies the slot out with `SlotLoad` and only lowers `n`
+/// (the slot keeps its handle); `push` then stores into slot 0 with `SlotStore`, which releases the old value.
+#[test]
+fn stack_pop_copies_the_slot_and_push_overwrites_it() {
+    let text = main_mir_text("buf_holds_ref_cycle.bork");
+    let body = |name: &str| {
+        let start = text.find(&format!("fn {name} ")).unwrap_or_else(|| panic!("no fn {name}"));
+        text[start..start + text[start..].find("\n}\n").unwrap()].to_string()
+    };
+    let pop = body("Stack.pop<Ref<Node>>");
+    assert!(pop.contains("intrinsic SlotLoad(") && !pop.contains("SlotDrop") && !pop.contains("SlotTake"), "pop must not release the slot");
+    assert!(pop.contains("Stack<Ref<Node>>.n"), "pop lowers n");
+    let push = body("Stack.push<Ref<Node>>");
+    assert!(push.contains("intrinsic SlotStore("), "push stores into the slot (releasing the old value)");
 }
