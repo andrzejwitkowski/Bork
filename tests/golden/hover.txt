@@ -19,6 +19,7 @@ programs/adaptive_refs_pending/segvec_holds_ref_cycle.bork: hits=123 hash=07ff7a
 programs/adaptive_refs_pending/strong_to_ref_extends.bork: hits=73 hash=ed5bae7e198385a2
 programs/adaptive_refs_pending/structural_ref.bork: hits=23 hash=9be88f5a81b32aba
 programs/adaptive_refs_pending/two_observations_independent.bork: hits=224 hash=b71d0a95a01e9e27
+programs/adaptive_refs_pending/two_observations_same_cycle.bork: hits=167 hash=605a8da07cef06e6
 programs/adaptive_refs_pending/vec_holds_ref_cycle.bork: hits=135 hash=911193c98b4efd39
 programs/adaptive_refs_pending/weak_behind_loop_backedge.bork: hits=66 hash=46999692db80bce3
 programs/adaptive_refs_pending/weak_eq_witnesses.bork: hits=121 hash=5af5256d0f4d3694

@@ -356,3 +356,32 @@ fn stack_pop_copies_the_slot_and_push_overwrites_it() {
     let push = body("Stack.push<Ref<Node>>");
     assert!(push.contains("intrinsic SlotStore("), "push stores into the slot (releasing the old value)");
 }
+
+/// Two simultaneously active observations of the SAME cycle: a collecting `spin()` runs while both are pinned, the inner pin is released,
+/// another `spin()` runs with only the OUTER pin active and the outer pin still reads its target; only after the outer release does the
+/// cycle expire. Polls of `main` are erased (callee-only), so the collections that decide the outcome are exactly the `spin()` ones.
+#[test]
+fn same_cycle_outer_pin_survives_the_inner_release_and_expires_after_its_own() {
+    let mir = main_mir("two_observations_same_cycle.bork");
+    let pins: Vec<usize> = (0..mir.len()).filter(|&i| mir[i].starts_with("observation_register current")).collect();
+    assert!(pins.len() >= 2, "two observation pins in main: {pins:?}");
+    // The nested pair: the later pin sits in a region nested in the earlier pin's region.
+    let (outer, inner) = (pins[0], pins[1]);
+    let (outer_region, inner_region) = (region_above(&mir, outer), region_above(&mir, inner));
+    assert_ne!(outer_region, inner_region);
+    let spins: Vec<usize> = (0..mir.len()).filter(|&i| mir[i].contains("call spin(")).collect();
+    // Block text order is not execution order, so the placement is asserted by count: the fixture runs spin() before the root drop, under both
+    // pins, after the inner release and after the outer release; the behavioural check below (afterInner read while only the outer pin is active,
+    // collections > 0 from spin() alone) proves the order, since main's own polls are erased.
+    assert!(spins.len() == 4, "spin() runs under both pins and after each release: {spins:?}");
+
+    let name = "two_observations_same_cycle.bork";
+    let base = build(name, Keep::Only(vec![]), "same-cycle-callee-only");
+    for collector in ["pending", "eager"] {
+        let o = run(&base, collector);
+        assert_eq!((o.code, o.stdout.as_str(), o.blocked), (0, "2\n2\n2\n1\n1\n", 0), "{collector}");
+        assert!(o.collections >= 2 && o.destroyed == 2, "{collector}: collections ran while pinned and reclaimed the cycle after: {} / {}", o.collections, o.destroyed);
+    }
+    let off = run(&base, "off");
+    assert_eq!((off.code, off.stdout.as_str(), off.polls), (0, "2\n2\n2\n0\n0\n", 0));
+}

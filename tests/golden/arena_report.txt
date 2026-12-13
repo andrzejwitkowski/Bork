@@ -727,6 +727,48 @@ Arenas
                 └── IfValSome
                     ├── yb [Borrow ← presence guard]
                     └── xa [Shared ← IfValSome]
+== programs/adaptive_refs_pending/two_observations_same_cycle.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun gone
+│   ├── w [Local]
+│   └── IfValSome
+│       ├── pr [Borrow ← presence guard]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
+└── fun main
+    ├── h [Local]
+    ├── wa [Local]
+    ├── wb [Local]
+    ├── a [Local]
+    ├── b [Local]
+    ├── afterInner [Local]
+    ├── expiredA [Local]
+    ├── expiredB [Local]
+    ├── Block
+    │   ├── root [Local]
+    │   ├── pa [Local]
+    │   ├── pb [Local]
+    │   └── h [Shared ← fun main]
+    └── IfValSome
+        ├── x [Borrow ← presence guard]
+        └── IfValSome
+            ├── xa [Borrow ← presence guard]
+            ├── wb [Shared ← fun main]
+            └── IfValSome
+                ├── y [Borrow ← presence guard]
+                └── IfValSome
+                    ├── yb [Borrow ← presence guard]
+                    └── xa [Shared ← IfValSome]
 == programs/adaptive_refs_pending/vec_holds_ref_cycle.bork
 Arenas
 ├── fun make

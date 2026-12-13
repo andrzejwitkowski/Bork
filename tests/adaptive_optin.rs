@@ -351,6 +351,7 @@ mod cli {
         row("scoped_publication_attempt.bork", 77, "7\n7\n", false),
         // Task 5: two observation pins active at once, released independently.
         Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n0\n2\n0\n", true) },
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("two_observations_same_cycle.bork", 0, "2\n2\n2\n0\n0\n", true) },
     ];
 
     #[test]
@@ -373,6 +374,7 @@ mod cli {
     #[test]
     fn opt_in_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
+        let mut report = Vec::new();
         for row in ROWS {
             for debug in [false, true] {
                 // A plain control builds and behaves identically without the opt-in (the public path, gate untouched).
@@ -391,6 +393,9 @@ mod cli {
                     }
                     for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
                         let r = run(&bin, debug, collector);
+                        let gc = r.stderr.lines().find(|l| l.starts_with("bork gc stats:")).map_or("-".to_string(), |l| l.trim_start_matches("bork gc stats: ").to_string());
+                        let audit = r.stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).map_or("-".to_string(), |l| l.trim_start_matches("BORK_LEASE_AUDIT ").to_string());
+                        report.push(format!("| {} | {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, if opt_in { "opt-in" } else { "public" }, collector, built.status.code().unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
                         if let Err(e) = verify(&row.expected(debug, collector), &r) {
                             failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture));
                         }
@@ -399,6 +404,12 @@ mod cli {
             }
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
+        // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_447_REPORT names a file.
+        if let Some(path) = std::env::var_os("BORK_447_REPORT") {
+            let sha = std::env::var("BORK_447_SHA").unwrap_or_else(|_| "unknown".into());
+            let head = format!("# #447 matrix execution report\n\nTested SHA: `{sha}`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n");
+            std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
+        }
     }
 
     /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
