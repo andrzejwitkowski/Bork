@@ -1,6 +1,9 @@
 // WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
-// A closure captures `Ref<Node>`: the captured handle is the only counted path to the cycle. While the closure lives the cycle is
-// reachable (it is called after collecting polls); once the closure's block ends it is reclaimed.
+// A closure captures `Ref<Node>`: the captured handle in the closure environment is the ONLY counted path to the cycle p <-> c.
+// Every construction handle (`root`, `captured`) lives in `build`'s frame and is released when it returns, BEFORE any collecting poll of
+// `main`; `main` only keeps the Task (the holder) and an outside Weak witness (a newer arena, uncounted). The Task's own `node` field is an
+// ArenaRef to an OLDER arena, i.e. a Weak, so it does not retain the cycle either.
+// Phases: the closure is called after collecting polls (reachable through the environment alone); its block ends; the cycle is reclaimed.
 // EXPECTED: Off "2\n2\n" exit 22; Pending/Eager "2\n0\n" exit 20.
 class Node {
     id: i32
@@ -25,23 +28,30 @@ fun spin() {
 fun read(w: ArenaRef<Node>): i32 {
     return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
 }
+class Task {
+    run: () -> i32
+    node: ArenaRef<Node>
+}
 fun idOf(r: Ref<Node>): i32 {
     return if val y = r { y.id } else { 0 }
 }
+fun build(): Task {
+    val root = make()
+    val captured: Ref<Node> = root
+    return Task(move (captured) { -> idOf(captured) }, root)
+}
 fun main(): i32 {
-    var w: ArenaRef<Node> = None
+    var probe: ArenaRef<Node> = None
     var called = 7
     {
-        val root = make()
-        val captured: Ref<Node> = root
-        val pr = watch(root)
-        w = pr
-        val f = { -> idOf(captured) }
+        val t = build()
+        val pr = watch(t.node)
+        probe = pr
         spin()
-        called = f()
+        called = t.run()
     }
     spin()
-    val after = read(w)
+    val after = read(probe)
     println(called)
     println(after)
     return called * 10 + after

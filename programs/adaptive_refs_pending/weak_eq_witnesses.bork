@@ -1,7 +1,8 @@
 // WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
-// RFC 0008 3.5 item 5 (Eq): two Weak witnesses to distinct cycles are unequal while both live, unequal when exactly one is None
-// (mixed), and equal once both expired. Digits after the leading 1: live/live, one expired, both expired (1 = equal).
-// EXPECTED: Off "1000\n" exit 232; Pending/Eager "1001\n" exit 233.
+// RFC 0008 3.5 item 5 (Eq): two Weak witnesses to distinct cycles. The STATE of each witness is printed independently of the equality, so
+// a mixed expired/live state is proved by the reads, not inferred from `==` giving false.
+// Lines: eq(live,live); then after cycle X lost its root: xNone, yNone, eq (mixed: unequal); then after Y lost its root: xNone, yNone, eq.
+// EXPECTED: Off "0\n0\n0\n0\n0\n0\n0\n" exit 0 (nothing expires); Pending/Eager "0\n1\n0\n0\n1\n1\n1\n" exit 0 (mixed: x None, y live, unequal; then both None, equal).
 class Node {
     id: i32
     parent: Ref<Node>
@@ -10,16 +11,26 @@ class Node {
 class Holder {
     slot: Ref<Node>
 }
-// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
 fun make(): ArenaRef<Node> {
     val p = Node(1, None, None)
     val c = Node(2, p, None)
     p.child = c
     return c
 }
-// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
 fun watch(w: ArenaRef<Node>): Node {
     return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun bit(a: ArenaRef<Node>, b: ArenaRef<Node>): i32 {
+    return if (a == b) { 1 } else { 0 }
+}
+fun isNone(a: ArenaRef<Node>): i32 {
+    return if (a == None) { 1 } else { 0 }
 }
 fun main(): i32 {
     val hx = Holder(None)
@@ -32,29 +43,16 @@ fun main(): i32 {
     }
     val px = watch(hx.slot)
     val py = watch(hy.slot)
-    var trace = 1
-    trace = trace * 10
-    if (px.child == py.child) {
-        trace = trace + 1
-    }
+    println(bit(px.child, py.child))
     hx.slot = None
-    var i = 0
-    while (i < 3) {
-        i = i + 1
-    }
-    trace = trace * 10
-    if (px.child == py.child) {
-        trace = trace + 1
-    }
+    spin()
+    println(isNone(px.child))
+    println(isNone(py.child))
+    println(bit(px.child, py.child))
     hy.slot = None
-    var j = 0
-    while (j < 3) {
-        j = j + 1
-    }
-    trace = trace * 10
-    if (px.child == py.child) {
-        trace = trace + 1
-    }
-    println(trace)
-    return trace
+    spin()
+    println(isNone(px.child))
+    println(isNone(py.child))
+    println(bit(px.child, py.child))
+    return 0
 }

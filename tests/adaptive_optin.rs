@@ -150,7 +150,9 @@ mod cli {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin");
+        // One directory per test invocation (test name + process id): parallel tests that build the same fixture never share a binary.
+        let thread = std::thread::current();
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
@@ -330,10 +332,11 @@ mod cli {
         row("strong_to_ref_extends.bork", 10, "1\n0\n", true),
         // Task 3: Off retains the unreachable cycle, tracing reclaims it; the Weak witness sees the difference.
         Row { retained_off: true, collected: Some((0, "0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("s34b_unrooted_cycle.bork", 2, "2\n", true) },
-        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 23, "2\n3\n", true) },
+        Row { retained_off: true, collected: Some((0, "1\n2\n3\n0\n0\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 0, "1\n2\n3\n1\n2\n3\n", true) },
         Row { retained_off: true, collected: Some((127, "10111\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_resurrected_then_released.bork", 22, "2\n2\n", true) },
-        Row { retained_off: true, collected: Some((233, "1001\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 232, "1000\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_pin_protects_cycle.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((0, "0\n1\n0\n0\n1\n1\n1\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 0, "0\n0\n0\n0\n0\n0\n0\n", true) },
         Row { retained_off: true, min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_rooted.bork", 4, "4\n", true) },
         Row { retained_off: true, collected: Some((1, "1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_unrooted.bork", 4, "4\n", true) },
         // Task 4: the only counted path runs through a container, an enum payload, a closure capture or a generic instance.
@@ -347,7 +350,7 @@ mod cli {
         // Task 5: promotion of an inner-scope value into a Ref slot (P1', verdict in the #443 plan), and independent observations.
         row("scoped_publication_attempt.bork", 77, "7\n7\n", false),
         // Task 5: two observation pins active at once, released independently.
-        Row { retained_off: true, collected: Some((0, "2\n2\n2\n0\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("two_observations_independent.bork", 0, "2\n2\n2\n1\n1\n", true) },
+        Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n2\n0\n", true) },
     ];
 
     #[test]
@@ -366,28 +369,36 @@ mod cli {
         assert_eq!(on_disk, rows, "fixtures and rows differ");
     }
 
+    /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly which rows detect it.
     #[test]
     fn opt_in_fixtures_match_their_rows_in_every_configuration() {
+        let mut failures = Vec::new();
         for row in ROWS {
             for debug in [false, true] {
                 // A plain control builds and behaves identically without the opt-in (the public path, gate untouched).
                 for opt_in in if row.public_ok { vec![true, false] } else { vec![true] } {
-                let (built, bin) = build(row.fixture, debug, opt_in);
-                if let Some(diagnostic) = row.blocked {
-                    // A documented blocker: the build must fail with it. It is reported here as not passed, never as a pass.
-                    assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains(diagnostic), "{}: blocker changed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
-                    continue;
-                }
-                assert!(built.status.success(), "{}: build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr));
-                for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
-                    let r = run(&bin, debug, collector);
-                    if let Err(e) = verify(&row.expected(debug, collector), &r) {
-                        panic!("{} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture);
+                    let (built, bin) = build(row.fixture, debug, opt_in);
+                    if let Some(diagnostic) = row.blocked {
+                        // A documented blocker: the build must fail with it. It is reported here as not passed, never as a pass.
+                        if built.status.success() || !String::from_utf8_lossy(&built.stderr).contains(diagnostic) {
+                            failures.push(format!("{}: blocker changed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
+                        }
+                        continue;
                     }
-                }
+                    if !built.status.success() {
+                        failures.push(format!("{} (debug={debug}, opt_in={opt_in}): build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
+                        continue;
+                    }
+                    for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
+                        let r = run(&bin, debug, collector);
+                        if let Err(e) = verify(&row.expected(debug, collector), &r) {
+                            failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {}", row.fixture, e.lines().next().unwrap_or("")));
+                        }
+                    }
                 }
             }
         }
+        assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
     }
 
     /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
@@ -404,6 +415,7 @@ mod cli {
         let undrained = Row { retained_off: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, true) };
         assert!(verify(&undrained.expected(true, Collector::Off), &run(&bin, true, Collector::Off)).unwrap_err().contains("outstanding"));
     }
+
 
     /// The discriminating phase of `weak_live_to_ref`: the same program with a plain `ArenaRef` slot (no conversion, a Weak that
     /// expires with the block) reads None, so exit 1 above proves the converted handle really holds a counted lease.

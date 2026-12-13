@@ -20,6 +20,13 @@ fun make(): ArenaRef<Owner> {
     var o2 = Owner(2, Vec::<Ref<Owner>>())
     val w1: ArenaRef<Owner> = o1
     val w2: ArenaRef<Owner> = o2
+    // Five empty slots first: the buffer grows 0 -> 4 -> 8 BEFORE the cycle edge is stored, so the edge lives in a grown, populated buffer.
+    var k = 0
+    while (k < 5) {
+        o1.items.push(None)
+        o2.items.push(None)
+        k = k + 1
+    }
     o1.items.push(w2)
     o2.items.push(w1)
     return o2

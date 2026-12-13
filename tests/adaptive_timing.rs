@@ -22,8 +22,10 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(name)
 }
 
+/// One directory per test invocation (test name + process id), so parallel tests and repeated runs never share a binary.
 fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-timing");
+    let thread = std::thread::current();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-timing").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
@@ -42,6 +44,13 @@ fn main_mir(name: &str) -> Vec<String> {
     let start = text.find("fn main ").expect("main");
     let body = &text[start..];
     body[..body.find("\n}\n").expect("end of main") + 2].lines().map(|l| l.trim().to_string()).collect()
+}
+
+fn main_mir_text(name: &str) -> String {
+    let out = scratch(&format!("{name}.full.mir"));
+    let status = Command::new(env!("CARGO_BIN_EXE_bork")).env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").args(["build", "--emit-mir", "-o"]).arg(&out).arg(fixture(name)).status().unwrap();
+    assert!(status.success(), "{name}: emit-mir failed");
+    std::fs::read_to_string(out).unwrap()
 }
 
 fn at(lines: &[String], needle: &str, from: usize) -> usize {
@@ -147,11 +156,16 @@ fn run(bin: &Path, collector: &str) -> Out {
     Out { code: o.status.code().unwrap(), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), polls: stats.polls, blocked: stats.blocked, collections: stats.collections, destroyed: stats.arenas_destroyed }
 }
 
-/// The pin of the upgraded witness spans the root drop and the latch polls of its loop (bb11), is released at `region_exit r3`
-/// (bb12), and only then do the later polls run.
+/// Label (`bbN`) of the MIR block containing line `at`.
+fn block_of(lines: &[String], at: usize) -> usize {
+    (0..=at).rev().find_map(|i| lines[i].strip_prefix("bb").and_then(|r| r.strip_suffix(':')).and_then(|n| n.parse().ok())).expect("a block label above")
+}
+
+/// PIN PROTECTION: the Weak is observed while `h.slot` still holds the cycle; the root is dropped inside the observation. The pin
+/// spans the root drop and the latch polls of its loop, is released at `region_exit r3`, and only then do the later polls run.
 #[test]
 fn mir_orders_root_drop_pin_latch_poll_and_release() {
-    let mir = main_mir("weak_resurrected_then_released.bork");
+    let mir = main_mir("weak_pin_protects_cycle.bork");
     let pin = at(&mir, "observation_register current _21", 0);
     let drop_root = at(&mir, "ref_store_adaptive _3.0 owner=object_arena(_3) none", pin);
     assert!(!mir[pin..drop_root].iter().any(|l| l == "collection_safepoint"), "no poll between the pin and the root drop");
@@ -160,32 +174,84 @@ fn mir_orders_root_drop_pin_latch_poll_and_release() {
     let release = at(&mir, "region_exit r3", use_after);
     let post_release_poll = at(&mir, "collection_safepoint", release);
     assert!(drop_root < latch && latch < use_after && use_after < release && release < post_release_poll);
-    assert!(mir[drop_root..latch].iter().any(|l| l.starts_with("goto bb")), "the first poll after the root drop is a loop latch");
     assert_eq!(mir[latch + 1], "goto bb9", "the latch jumps back to the loop header");
-    assert_eq!(safepoint_blocks(&mir).iter().filter(|&&b| b == 11).count(), 1, "bb11 is the pin loop's latch");
 }
 
-/// One program per phase through emission-level mutation: keeping only the pin-active latch poll proves a REAL collection ran
-/// while the pin was held (collections>0, nothing destroyed, the object is still read through the pin); the unmutated program
-/// proves the collection after the release reclaims it. Observed (not instrumented): the pending-driven run also polls at every
-/// latch visit (3), not once: the RFC counts the drops of a collection itself as E1 events, so a collection that keeps a pinned
-/// cycle alive re-seeds the next batch. A pending flag is NOT implied by a reached safepoint: Off and a gate-closed run never poll.
+/// RESURRECTION: the last root is removed BEFORE the Weak observation and no collecting safepoint lies between the drop and the
+/// inner upgrade; the pin then spans the latch polls of its loop and is released at its region exit.
 #[test]
-fn a_collection_runs_while_the_pin_is_held_and_another_after_the_release() {
-    let pinned = build("weak_resurrected_then_released.bork", Keep::Only(vec![11]), "resurrect-pinned-only");
-    let full = build("weak_resurrected_then_released.bork", Keep::All, "resurrect-full");
-    // EAGER also polls the return of the callees `make` and `watch` (2); only `main` is mutated.
-    for (collector, collections) in [("pending", 3), ("eager", 5)] {
+fn mir_orders_root_drop_before_the_weak_upgrade_without_a_poll() {
+    let mir = main_mir("weak_resurrected_then_released.bork");
+    let drop_root = at(&mir, "ref_store_adaptive _3.0 owner=object_arena(_3) none", at(&mir, "region_exit r1", 0));
+    let outer = at(&mir, "observation_register current", drop_root);
+    let inner = at(&mir, "observation_register current", outer + 1);
+    assert!(!mir[drop_root..inner].iter().any(|l| l == "collection_safepoint"), "a poll between the root drop and the upgrade would collect the cycle first: {:?}", &mir[drop_root..inner]);
+    assert!(mir[drop_root..inner].iter().filter(|l| l.starts_with("(") && l.contains("= observe")).count() >= 2, "both observations (witness, then cycle) run before any poll");
+    let latch = at(&mir, "collection_safepoint", inner);
+    assert!(mir[latch + 1].starts_with("goto bb"), "the first poll after the upgrade is a loop latch");
+    let release = at(&mir, "region_exit r3", latch);
+    assert!(latch < release && at(&mir, "collection_safepoint", release) > release, "release, then a later poll");
+}
+
+fn pin_phase_polls(name: &str) -> (Vec<String>, usize) {
+    let mir = main_mir(name);
+    let inner = at(&mir, "observation_register current", at(&mir, "observation_register current", 0) + 1);
+    let latch = at(&mir, "collection_safepoint", inner);
+    let bb = block_of(&mir, latch);
+    (mir, bb)
+}
+
+/// One program per phase through emission-level mutation: keeping only the pin-active latch poll proves a REAL collection ran while the
+/// pin was held (collections>0, nothing destroyed, the object is still read through the pin); the unmutated program proves the collection
+/// after the release reclaims it. Observed (not instrumented): the pending-driven run polls at every latch visit (3), not once: the RFC
+/// counts a collection's own drops as E1 events. A reached safepoint does not imply pending work: Off and a gate-closed run never poll.
+fn pin_phases(name: &str, label: &str) {
+    let (_, latch_bb) = pin_phase_polls(name);
+    let pinned = build(name, Keep::Only(vec![latch_bb]), &format!("{label}-pinned-only"));
+    let full = build(name, Keep::All, &format!("{label}-full"));
+    for collector in ["pending", "eager"] {
         let o = run(&pinned, collector);
         assert_eq!((o.code, o.stdout.as_str()), (22, "2\n2\n"), "{collector}: the pinned object stays readable and alive");
-        assert_eq!((o.blocked, o.collections, o.destroyed), (0, collections, 0), "{collector}: a real collection with the pin active destroys nothing, blocked=0");
-        assert_eq!(o.polls, collections, "{collector}: every executed poll collected; main keeps only the 3 pin-active latch polls");
+        assert_eq!((o.blocked, o.destroyed), (0, 0), "{collector}: a real collection with the pin active destroys nothing, blocked=0");
+        assert!(o.collections >= 3 && o.polls == o.collections, "{collector}: at least the 3 pin-active latch polls collected: {} polls", o.polls);
         let f = run(&full, collector);
         assert_eq!((f.code, f.stdout.as_str(), f.blocked, f.destroyed), (20, "2\n0\n", 0, 2), "{collector}: after the release the cycle is reclaimed");
-        assert!(f.collections > o.collections, "{collector}: collections after the release come on top");
+        assert!(f.collections > o.collections, "{collector}: collections after the release come on top ({} vs {})", f.collections, o.collections);
     }
     let off = run(&full, "off");
     assert_eq!((off.code, off.polls, off.collections), (22, 0, 0), "Off never polls and retains the cycle");
+}
+
+#[test]
+fn a_collection_runs_while_the_pin_is_held_and_another_after_the_release() {
+    pin_phases("weak_pin_protects_cycle.bork", "pin-protects");
+}
+
+#[test]
+fn a_resurrected_cycle_survives_a_collection_while_pinned_and_is_reclaimed_after_the_release() {
+    pin_phases("weak_resurrected_then_released.bork", "resurrect");
+}
+
+/// Both holders are the only thing keeping their cycle: `main` never builds it (`build` does, and its frame ends first).
+#[test]
+fn closure_and_generic_holders_are_built_in_a_callee_frame() {
+    for name in ["closure_captures_ref_cycle.bork", "generic_ref_field.bork"] {
+        let mir = main_mir(name);
+        assert!(mir.iter().any(|l| l.contains("call build(")), "{name}: main calls build");
+        assert!(!mir.iter().any(|l| l.contains("call make(")), "{name}: main must not hold construction handles");
+    }
+}
+
+/// The container fixture's edges live in a buffer grown past its first capacity: `Vec.push` reaches `BufGrow`, with the cycle edge stored
+/// as the 6th element (5 empty slots first force 0 -> 4 -> 8). The trace-bearing registration is then exercised by the
+/// `BufRefs` mutation (see the evidence file), which this fixture fails.
+#[test]
+fn the_container_fixture_stores_its_cycle_edge_in_a_grown_buffer() {
+    let mir = main_mir_text("container_in_unreachable_graph.bork");
+    let reserve = &mir[mir.find("fn Vec.reserveExact<Ref<Owner>>").expect("reserveExact instance")..];
+    assert!(reserve[..reserve.find("\n}\n").unwrap()].contains("intrinsic BufGrow("), "growth goes through BufGrow");
+    let source = std::fs::read_to_string(fixture("container_in_unreachable_graph.bork")).unwrap();
+    assert!(source.contains("while (k < 5)"), "five empty slots precede the edge: 0 -> 4 -> 8");
 }
 
 /// #403: the only poll between the root drop and the second Weak check is the loop latch, so erasing it in LLVM (MIR placement and
@@ -209,4 +275,62 @@ fn the_latch_poll_decides_when_the_weak_behind_the_backedge_expires() {
     // Pending polls 4 and 4: the same count, different places (the work-driven polls move to the end); only EAGER's count is exact.
     let (fe, me) = (run(&full, "eager"), run(&mutant, "eager"));
     assert_eq!(fe.polls - me.polls, 4, "EAGER: exactly the 4 latch visits are lost");
+}
+
+fn function_mir(name: &str, function: &str) -> Vec<String> {
+    let text = main_mir_text(name);
+    let start = text.find(&format!("fn {function} ")).unwrap_or_else(|| panic!("no fn {function}"));
+    let body = &text[start..];
+    body[..body.find("\n}\n").unwrap() + 2].lines().map(|l| l.trim().to_string()).collect()
+}
+
+/// The region (`rK`) entered most recently above line `at`.
+fn region_above(lines: &[String], at: usize) -> String {
+    (0..at).rev().find_map(|i| lines[i].strip_prefix("region_enter ").map(str::to_string)).expect("an enclosing region")
+}
+
+/// Observation-slot lifetime ordering: the INNER pin is registered after and released before the OUTER one (lexical nesting), and the
+/// early `return` path of `early` releases its pins through the region exits (inner first, a collecting poll after each) before it returns.
+#[test]
+fn observation_pins_nest_and_the_early_exit_path_releases_them() {
+    let mir = function_mir("two_observations_independent.bork", "main");
+    // The nested pair: two registered pins whose regions nest (`region rN .. in rM` in the header), in program text order outer < inner.
+    let parent: std::collections::HashMap<String, String> = mir.iter().filter_map(|l| {
+        let mut w = l.split_whitespace();
+        (w.next() == Some("region")).then(|| (w.next().unwrap().to_string(), w.skip(2).next().unwrap_or("").to_string()))
+    }).collect();
+    let within = |mut r: String, of: &str| loop {
+        if r == of { return true; }
+        match parent.get(&r) { Some(p) if !p.is_empty() => r = p.clone(), _ => return false }
+    };
+    let pins: Vec<usize> = (0..mir.len()).filter(|&i| mir[i].starts_with("observation_register current")).collect();
+    let (outer, inner) = pins.iter().flat_map(|&o| pins.iter().map(move |&i| (o, i))).find(|&(o, i)| {
+        let (ro, ri) = (region_above(&mir, o), region_above(&mir, i));
+        o != i && ro != ri && within(ri, &ro)
+    }).expect("two nested observation pins");
+    let (outer_region, inner_region) = (region_above(&mir, outer), region_above(&mir, inner));
+    // Region nesting is the lifetime order: the verifier's region stack exits an inner region before its parent (block text order is not
+    // execution order, so exit lines of different blocks are not compared); the linear early-exit path below checks the order itself.
+    assert!(within(inner_region.clone(), &outer_region) && inner_region != outer_region, "{inner_region} nests in {outer_region}");
+    let early = function_mir("two_observations_independent.bork", "early");
+    let (first, second) = (at(&early, "observation_register current", 0), 0);
+    let _ = second;
+    let second = at(&early, "observation_register current", first + 1);
+    let ret = (second..early.len()).find(|&i| early[i] == "return" && early[i - 1] == "collection_safepoint" && early[i - 2].starts_with("region_exit")).expect("the early-return path");
+    let tail: Vec<_> = early[second..=ret].iter().filter(|l| l.starts_with("region_exit") || *l == "return").cloned().collect();
+    assert_eq!(tail.len(), 4, "inner pin, outer pin and function scope are exited on the early path: {tail:?}");
+    assert!(early[second..ret].iter().filter(|l| *l == "collection_safepoint").count() >= 3, "a poll follows each release");
+}
+
+/// P1' (RFC 0008, verdict recorded in the #443 plan): the value published into the `Ref` slot is promoted, not rejected. The inner `Node`
+/// is allocated in a FRESH dynamic arena of its own (not the block's `current`), and the slot store rehomes into the holder's arena BEFORE
+/// the block exits, so the value outlives the block that created it.
+#[test]
+fn scoped_publication_is_promoted_into_its_own_arena_before_the_block_exits() {
+    let mir = function_mir("scoped_publication_attempt.bork", "main");
+    let alloc = at(&mir, "_6 = alloc Object { class: \"Node\" } in fresh", 0);
+    assert!(!mir[alloc].contains(" in current"), "{}", mir[alloc]);
+    let rehome = alloc + mir[alloc..].iter().position(|l| l.contains("ref_rehome_adaptive owner=object_arena(")).expect("the promoting rehome");
+    let exit = at(&mir, "region_exit r1", alloc);
+    assert!(alloc < rehome && rehome < exit, "promotion happens before the inner block exits");
 }

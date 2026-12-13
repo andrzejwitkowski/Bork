@@ -1,8 +1,11 @@
 // WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
-// A -> B -> C -> A: two counted forward edges and one Back lease; only C is held from outside (`h.slot`).
-// While held, collecting polls must keep A and B reachable through C (read b.id through c.parent.child). After the holder is dropped the
-// whole cycle is reclaimed (the witness on C turns None); with the collector Off it is retained.
-// EXPECTED: Off "2\n3\n" exit 23; Pending/Eager "2\n0\n" exit 20.
+// A -> B -> C -> A: A.fwd = B and B.fwd = C are counted forward edges, C.back = A is a counted Back lease. Only C is held from outside
+// (`h.slot`); the topology is therefore described relative to the surviving root C: C -> A (back), A -> B, B -> C. Each of the three nodes has
+// its OWN Weak witness (a newer arena), obtained through the cycle from C.
+// Phase 1 (rooted, across collecting polls): the witnesses of A, B and C read their ids (1, 2, 3). Phase 2: the holder drops C and polls run:
+// all three witnesses expire together (the cycle is reclaimed as one), with the collector Off all three stay readable.
+// Lines: ids of the A, B, C witnesses while rooted; then after the holder is gone.
+// EXPECTED: Off "1\n2\n3\n1\n2\n3\n" exit 0; Pending/Eager "1\n2\n3\n0\n0\n0\n" exit 0.
 class Node {
     id: i32
     back: Ref<Node>
@@ -22,33 +25,60 @@ fun make3(): ArenaRef<Node> {
 fun watch(w: ArenaRef<Node>): Node {
     return Node(99, None, w)
 }
-fun main(): i32 {
-    val h = Holder(None)
-    var probe: ArenaRef<Node> = None
-    {
-        val root = make3()
-        h.slot = root
-        val pr = watch(root)
-        probe = pr
-    }
+fun spin() {
     var i = 0
     while (i < 3) {
         i = i + 1
     }
-    var held = 7
-    if val c = h.slot {
-        held = if val a = c.back { if val b = a.fwd { b.id } else { 0 } } else { 0 }
+}
+fun backOf(w: ArenaRef<Node>): ArenaRef<Node> {
+    var r: ArenaRef<Node> = None
+    if val x = w {
+        r = x.back
     }
+    return r
+}
+fun fwdOf(w: ArenaRef<Node>): ArenaRef<Node> {
+    var r: ArenaRef<Node> = None
+    if val x = w {
+        r = x.fwd
+    }
+    return r
+}
+fun idOf(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.fwd { y.id } else { 0 } } else { 0 }
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var wc: ArenaRef<Node> = None
+    {
+        val root = make3()
+        h.slot = root
+        val pc = watch(root)
+        wc = pc
+        val a = backOf(root)
+        val pa = watch(a)
+        wa = pa
+        val b = fwdOf(a)
+        val pb = watch(b)
+        wb = pb
+    }
+    spin()
+    val ia = idOf(wa)
+    val ib = idOf(wb)
+    val ic = idOf(wc)
     h.slot = None
-    var j = 0
-    while (j < 3) {
-        j = j + 1
-    }
-    var after = 7
-    if val pr = probe {
-        after = if val x = pr.fwd { x.id } else { 0 }
-    }
-    println(held)
-    println(after)
-    return held * 10 + after
+    spin()
+    val ja = idOf(wa)
+    val jb = idOf(wb)
+    val jc = idOf(wc)
+    println(ia)
+    println(ib)
+    println(ic)
+    println(ja)
+    println(jb)
+    println(jc)
+    return 0
 }
