@@ -1,0 +1,59 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// The containers themselves belong to the unreachable graph: o1.items holds o2 (forward Strong) and o2.items holds o1 (Back), so the cycle is
+// closed ONLY through the two buffers. Nothing clears a slot and nothing is rooted: the collector must follow the buffer edges (trace
+// registration / internal-edge accounting) to see the cycle as garbage. A rooted twin keeps the same graph alive through `h.slot`.
+// Phase 1 (rooted): reads through the holder succeed across collecting polls. Phase 2: the holder drops the cycle, it is unreachable.
+// EXPECTED: Off "2\n2\n" exit 22 (retained); Pending/Eager "2\n0\n" exit 20.
+class Owner {
+    id: i32
+    items: Vec<Ref<Owner>>
+}
+class Holder {
+    slot: Ref<Owner>
+}
+class Probe {
+    id: i32
+    target: ArenaRef<Owner>
+}
+fun make(): ArenaRef<Owner> {
+    var o1 = Owner(1, Vec::<Ref<Owner>>())
+    var o2 = Owner(2, Vec::<Ref<Owner>>())
+    val w1: ArenaRef<Owner> = o1
+    val w2: ArenaRef<Owner> = o2
+    o1.items.push(w2)
+    o2.items.push(w1)
+    return o2
+}
+fun watch(w: ArenaRef<Owner>): Probe {
+    return Probe(99, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var probe: ArenaRef<Probe> = None
+    {
+        val root = make()
+        h.slot = root
+        val pr = watch(root)
+        probe = pr
+    }
+    spin()
+    var held = 7
+    if val p = probe {
+        held = if val o = p.target { o.id } else { 0 }
+    }
+    h.slot = None
+    spin()
+    var after = 7
+    if val p = probe {
+        after = if val o = p.target { o.id } else { 0 }
+    }
+    println(held)
+    println(after)
+    return held * 10 + after
+}

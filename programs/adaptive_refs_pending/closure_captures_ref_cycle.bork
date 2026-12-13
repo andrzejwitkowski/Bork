@@ -1,0 +1,48 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// A closure captures `Ref<Node>`: the captured handle is the only counted path to the cycle. While the closure lives the cycle is
+// reachable (it is called after collecting polls); once the closure's block ends it is reclaimed.
+// EXPECTED: Off "2\n2\n" exit 22; Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+fun idOf(r: Ref<Node>): i32 {
+    return if val y = r { y.id } else { 0 }
+}
+fun main(): i32 {
+    var w: ArenaRef<Node> = None
+    var called = 7
+    {
+        val root = make()
+        val captured: Ref<Node> = root
+        val pr = watch(root)
+        w = pr
+        val f = { -> idOf(captured) }
+        spin()
+        called = f()
+    }
+    spin()
+    val after = read(w)
+    println(called)
+    println(after)
+    return called * 10 + after
+}

@@ -336,6 +336,14 @@ mod cli {
         Row { retained_off: true, collected: Some((233, "1001\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 232, "1000\n", true) },
         Row { retained_off: true, min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_rooted.bork", 4, "4\n", true) },
         Row { retained_off: true, collected: Some((1, "1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_unrooted.bork", 4, "4\n", true) },
+        // Task 4: the only counted path runs through a container, an enum payload, a closure capture or a generic instance.
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("buf_holds_ref_cycle.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("container_in_unreachable_graph.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((220, "2\n2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("enum_payload_ref_cycle.bork", 222, "2\n2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("closure_captures_ref_cycle.bork", 22, "2\n2\n", true) },
+        Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("generic_ref_field.bork", 22, "2\n2\n", true) },
     ];
 
     #[test]

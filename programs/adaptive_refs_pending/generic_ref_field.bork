@@ -1,0 +1,51 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// Monomorphized generics: a generic CLASS `Cell<T>` holding `Ref<Node>` as T and a generic FUNCTION `keep<T>` returning it are both
+// instantiated; the Cell is the only counted path to the cycle. Reachable while the cell lives, reclaimed with it.
+// EXPECTED: Off "2\n2\n" exit 22; Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+class Cell<T> {
+    value: T
+}
+fun keep<T>(c: Cell<T>): Cell<T> {
+    return c
+}
+fun main(): i32 {
+    var w: ArenaRef<Node> = None
+    var held = 7
+    {
+        val root = make()
+        val strong: Ref<Node> = root
+        val cell = keep(Cell(strong))
+        val pr = watch(root)
+        w = pr
+        spin()
+        held = read(w)
+    }
+    spin()
+    val after = read(w)
+    println(held)
+    println(after)
+    return held * 10 + after
+}

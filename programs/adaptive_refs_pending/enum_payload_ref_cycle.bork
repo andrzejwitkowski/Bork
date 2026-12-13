@@ -1,0 +1,60 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3 (move): an enum payload `Ref<Node>` is the ONLY counted path to the cycle p <-> c. The variant is built into `kept`, then
+// moved into `moved` (the source is cleared by the move). The cycle stays reachable while the holder lives and is reclaimed once it is
+// gone. A COPY of such an enum is not expressible: it is not Copy (`kept` is not Copy; move it), so only move is covered.
+// Digits printed: before the move, while the moved holder lives, after the last holder is gone.
+// EXPECTED: Off "2\n2\n2\n" exit 222 mod 256 = 222; Pending/Eager "2\n2\n0\n" exit 220.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+enum Slot {
+    Empty,
+    Held(node: Ref<Node>),
+}
+fun main(): i32 {
+    var w: ArenaRef<Node> = None
+    var r1 = 7
+    var r2 = 7
+    {
+        var kept = Slot.Empty
+        {
+            val root = make()
+            val pr = watch(root)
+            w = pr
+            kept = Slot.Held(root)
+        }
+        spin()
+        r1 = read(w)
+        {
+            val moved = move kept
+            spin()
+            r2 = read(w)
+        }
+    }
+    spin()
+    val r3 = read(w)
+    println(r1)
+    println(r2)
+    println(r3)
+    return r1 * 100 + r2 * 10 + r3
+}

@@ -1,0 +1,72 @@
+// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// RFC 0008 3.3 (push to a container) / 5.5: the SegVec is the ONLY counted path to the cycle p <-> c (Back lease c.parent). Phases, each with an
+// outside Weak witness created after the cycle (the witness arena is newer, so its edge is uncounted):
+//   1. cycle A is stored at slot 0, then the buffer grows past its capacity (40 pushes force further segments); after the construction block and collecting polls A is
+//      still reachable through the SegVec alone (read 2);
+//   2. overwrite slot 0 with `set`: A loses its last edge and is reclaimed by the next polls (read 0), the replacement B survives (read 2);
+//   3. the SegVec is released with the end of its block: B is reclaimed (read 0).
+// Digits printed: A after growth, A after the overwrite, B after the overwrite, B after the release. Collector Off retains every cycle.
+// EXPECTED: Off "2\n2\n2\n2\n" exit 2222 mod 256 = 174; Pending/Eager "2\n0\n2\n0\n" exit 2020 mod 256 = 228.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+fun main(): i32 {
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var a1 = 7
+    var a2 = 7
+    var b2 = 7
+    var b3 = 7
+    {
+        var c = SegVec::<Ref<Node>>()
+        {
+            val ra = make()
+            c.push(ra)
+            val pa = watch(ra)
+            wa = pa
+        }
+        var k = 0
+        while (k < 40) {
+            c.push(None)
+            k = k + 1
+        }
+        spin()
+        a1 = read(wa)
+        {
+            val rb = make()
+            c.set(0, rb)
+            val pb = watch(rb)
+            wb = pb
+        }
+        spin()
+        a2 = read(wa)
+        b2 = read(wb)
+    }
+    spin()
+    b3 = read(wb)
+    println(a1)
+    println(a2)
+    println(b2)
+    println(b3)
+    return a1 * 1000 + a2 * 100 + b2 * 10 + b3
+}
