@@ -340,13 +340,14 @@ impl<'a> FnBuilder<'a> {
         let span = span_of(e);
         let result = self.temp(e.ty);
         let (some_b, none_b, end) = (self.new_block(), self.new_block(), self.new_block());
-        let mut managed_lhs = None;
         if self.tcx.is_managed_ref(lhs.ty) {
             let l = self.expr(lhs)?;
-            managed_lhs = Some(l.clone());
             let is_none = self.temp(self.bool_ty);
             self.stmt(StmtKind::Ref(RefOp::IsNone { dst: Place::local(is_none), value: super::refs::as_copy(&l) }), span, Some(e.id));
             self.terminate(TermKind::Switch { value: Operand::Copy(Place::local(is_none)), cases: vec![(1, none_b)], otherwise: some_b }, span, Some(e.id));
+            // The None path owns `l` too (an expired Weak still pins arena metadata): release it before the fallback.
+            self.cur = none_b;
+            self.stmt(StmtKind::Ref(RefOp::Drop(l.clone())), span, Some(e.id));
             self.cur = some_b;
             self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(l)), span, Some(e.id));
         } else {
@@ -358,10 +359,6 @@ impl<'a> FnBuilder<'a> {
         }
         self.goto(end, span);
         self.cur = none_b;
-        if let Some(l) = managed_lhs {
-            // The None path owns `l` too (an expired Weak still pins arena metadata): release it before the fallback.
-            self.stmt(StmtKind::Ref(RefOp::Drop(l)), span, Some(e.id));
-        }
         let r = self.expr(rhs)?;
         self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(r)), span, Some(e.id));
         self.goto(end, span);
