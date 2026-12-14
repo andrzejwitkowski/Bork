@@ -239,6 +239,12 @@ fn every_call_is_a_new_allocation() {
 }
 
 #[test]
+fn two_call_results_alive_at_once_are_two_allocations() {
+    // #440 Task 7 (H-439-8 killer): the second call must not make the first, still unpublished, result an earlier instance.
+    assert_clean(&buf_program("", "", &format!("{H0}        val a = h.fresh(2)\n        val b = h.fresh(3)\n        val s = S(a, 0)\n        val t = S(b, 0)")));
+}
+
+#[test]
 fn a_buffer_owned_by_another_arena_than_the_object_that_holds_it_is_rejected() {
     // `h` lives in the outer region, `s` in the inner one: the buffer is `h`'s arena's, not `s`'s.
     let body = format!("{H0}        if (true) {{\n            val s = S(h.fresh(2), 0)\n        }}");

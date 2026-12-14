@@ -625,3 +625,15 @@ fn nested_revive_is_a_noop() {
     c.revive(&nested);
     assert!(c.key_dead(&nested), "nor is its dead mark removed");
 }
+
+/// #440 Task 7 (H-439-1 killer): a published key is no allocation, even while a name still holds it. `publish` renames every
+/// holder to the field, so no transfer reaches this state today; the `published` guard is what keeps it so.
+#[test]
+fn a_published_key_is_neither_single_fresh_nor_publishable() {
+    let (l, k) = (Local(1), BufKey::Site(5));
+    let mut b = Bufs::default();
+    b.allocate(l, k);
+    assert!(b.single_fresh(l) == Some(k) && b.publishable(l), "a new, unpublished allocation is fresh");
+    b.mark_published(k);
+    assert!(b.single_fresh(l).is_none() && !b.publishable(l), "a published key is no allocation");
+}
