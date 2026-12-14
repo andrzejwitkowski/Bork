@@ -1245,8 +1245,8 @@ Arenas
     │   └── child [Local]
     └── IfValSome
         ├── lc [Borrow ← presence guard]
-        ├── c [Shared ← fun main]
-        └── spare [Shared ← fun main]
+        ├── spare [Shared ← fun main]
+        └── c [Shared ← fun main]
 == programs/build/arena_refs/expired_weak_back_edge.bork
 Arenas
 └── fun main

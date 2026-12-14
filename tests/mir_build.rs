@@ -1379,3 +1379,22 @@ fn elvis_on_ref_observes_then_consumes_once_per_path() {
     body.blocks[none_b].stmts.remove(0);
     assert!(!verify(&body, &tcx).is_empty());
 }
+
+/// `lc.parent ?: spare` on a Weak field (#452 review): `IsNone` observes a clone of the field itself, with no `Rehome` in between
+/// (a `Rehome` would turn an expired Weak into None before the observation).
+#[test]
+fn elvis_on_weak_field_observes_the_field_clone_without_rehome() {
+    use bork::mir::body::{Operand, RefOp, StmtKind};
+    let src = "class Node {\n    id: i32\n    parent: ArenaRef<Node>\n}\nfun f(lc: Node, spare: ArenaRef<Node>): i32 {\n    val r = lc.parent ?: spare\n    return 0\n}\nfun main(): i32 {\n    val p: ArenaRef<Node> = Node(1, None)\n    return f(Node(2, p), p)\n}\n";
+    let mut result = bork::frontend::check_allowing_unsafe(src);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let body = build_program(&mono, &result.tcx).expect("builds").into_iter().find(|b| b.name == "f").unwrap();
+    assert!(verify(&body, &result.tcx).is_empty());
+    let stmts: Vec<_> = body.blocks.iter().flat_map(|b| b.stmts.iter().map(|s| &s.kind)).collect();
+    let Some(Operand::Copy(l)) = stmts.iter().find_map(|k| match k { StmtKind::Ref(RefOp::IsNone { value, .. }) => Some(value.clone()), _ => None }) else { panic!("IsNone reads a copy") };
+    let cloned_from_field = stmts.iter().any(|k| matches!(k, StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(f) }) if *dst == l && !f.proj.is_empty()));
+    assert!(cloned_from_field, "IsNone's operand is a clone of the field");
+    assert!(!stmts.iter().any(|k| matches!(k, StmtKind::Ref(RefOp::Rehome { .. }))), "no Rehome before the observation");
+}

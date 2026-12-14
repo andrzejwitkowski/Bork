@@ -37,7 +37,7 @@ programs/build/arena_refs/chained_loop_cleanup.bork: hits=73 hash=37fa18e617baef
 programs/build/arena_refs/chained_partial_cleanup.bork: hits=104 hash=6869b344d5f501f7
 programs/build/arena_refs/chained_three_bindings_value.bork: hits=22 hash=553e0a112c7c96eb
 programs/build/arena_refs/count_of_last_reference.bork: hits=31 hash=639ff507fe3ef3ff
-programs/build/arena_refs/elvis_weak.bork: hits=183 hash=3366f2e9da646750
+programs/build/arena_refs/elvis_weak.bork: hits=193 hash=31feeb41559a8186
 programs/build/arena_refs/expired_weak_back_edge.bork: hits=74 hash=fd8071cc4a5deaf3
 programs/build/arena_refs/none_arg_to_ref_param.bork: hits=4 hash=8854a7d9e034031f
 programs/build/arena_refs/presence_int_result.bork: hits=40 hash=82656693586d95e6

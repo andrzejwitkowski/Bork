@@ -1070,22 +1070,27 @@ fn main (parent=false, sink=false) {
   let _41: unit [Hidden(DebugScope)]
   let _42: ArenaRef<Node> [Temp]
   let _43: ArenaRef<Node> [Temp]
-  let _44: ArenaRef<Node> [Temp]
-  let _45: bool [Temp]
-  let _46: ArenaRef<Node> [Temp]
+  let _44: bool [Temp]
+  let _45: ArenaRef<Node> [Temp]
+  let _46: i32 [Temp]
   let _47: ArenaRef<Node> [Temp]
-  let _48: i32 [Temp]
+  let _48: ArenaRef<Node> [Temp]
   let _49: ArenaRef<Node> [Temp]
-  let _50: ArenaRef<Node> [Temp]
+  let _50: bool [Temp]
   let _51: ArenaRef<Node> [Temp]
-  let _52: bool [Temp]
-  let _53: ArenaRef<Node> [Temp]
+  let _52: ArenaRef<Node> [Temp]
+  let _53: i32 [Temp]
   let _54: ArenaRef<Node> [Temp]
   let _55: ArenaRef<Node> [Temp]
-  let _56: bool [Temp]
-  let _57: ArenaRef<Node> [Temp]
+  let _56: ArenaRef<Node> [Temp]
+  let _57: bool [Temp]
   let _58: ArenaRef<Node> [Temp]
-  let _59: i32 [Temp]
+  let _59: ArenaRef<Node> [Temp]
+  let _60: ArenaRef<Node> [Temp]
+  let _61: bool [Temp]
+  let _62: ArenaRef<Node> [Temp]
+  let _63: ArenaRef<Node> [Temp]
+  let _64: i32 [Temp]
   region r0 Block
   region r1 Block in r0
   region r2 PresenceSome in r0
@@ -1185,8 +1190,8 @@ fn main (parent=false, sink=false) {
     ref_drop move _37
     switch copy _40 [ 1 -> bb14, else -> bb15]
   bb13:
-    _50 = ref_clone copy _12
-    _51 = call src(copy _3, move _50) +current +current -> bb25
+    _55 = ref_clone copy _12
+    _56 = call src(copy _3, move _55) +current +current -> bb29
   bb14:
     goto bb13
   bb15:
@@ -1194,59 +1199,74 @@ fn main (parent=false, sink=false) {
     storage_live _41
     observation_register current _38
     _43 = ref_clone copy _39.1
-    _44 = call src(copy _3, move _43) +current +current -> bb19
+    _44 = ref_is_none copy _43
+    switch copy _44 [ 1 -> bb17, else -> bb16]
   bb16:
-    _42 = move _44
+    _42 = move _43
     goto bb18
   bb17:
-    ref_drop move _44
-    _46 = ref_clone copy _7
-    _47 = call fb(copy _3, move _46) +current +current -> bb20
-  bb18:
-    _48 = call pickId(move _42) +current -> bb21
-  bb19:
-    _45 = ref_is_none copy _44
-    switch copy _45 [ 1 -> bb17, else -> bb16]
-  bb20:
-    _42 = move _47
+    ref_drop move _43
+    _45 = ref_clone copy _7
+    _42 = move _45
     goto bb18
+  bb18:
+    _46 = call pickId(move _42) +current -> bb19
+  bb19:
+    intrinsic PrintlnInt(copy _46)
+    _48 = ref_clone copy _39.1
+    _49 = call src(copy _3, move _48) +current +current -> bb23
+  bb20:
+    _47 = move _49
+    goto bb22
   bb21:
-    intrinsic PrintlnInt(copy _48)
+    ref_drop move _49
+    _51 = ref_clone copy _7
+    _52 = call fb(copy _3, move _51) +current +current -> bb24
+  bb22:
+    _53 = call pickId(move _47) +current -> bb25
+  bb23:
+    _50 = ref_is_none copy _49
+    switch copy _50 [ 1 -> bb21, else -> bb20]
+  bb24:
+    _47 = move _52
+    goto bb22
+  bb25:
+    intrinsic PrintlnInt(copy _53)
     intrinsic PrintlnInt(copy _3.0)
     storage_dead _41
     region_exit r2
     collection_safepoint
     goto bb13
-  bb22:
-    _49 = move _51
-    goto bb24
-  bb23:
-    ref_drop move _51
-    _54 = ref_clone copy _12
-    _55 = call src(copy _3, move _54) +current +current -> bb29
-  bb24:
-    _59 = call pickId(move _49) +current -> bb31
-  bb25:
-    _52 = ref_is_none copy _51
-    switch copy _52 [ 1 -> bb23, else -> bb22]
   bb26:
-    _53 = move _55
+    _54 = move _56
     goto bb28
   bb27:
-    ref_drop move _55
-    _57 = ref_clone copy _7
-    _58 = call fb(copy _3, move _57) +current +current -> bb30
+    ref_drop move _56
+    _59 = ref_clone copy _12
+    _60 = call src(copy _3, move _59) +current +current -> bb33
   bb28:
-    _49 = move _53
-    goto bb24
+    _64 = call pickId(move _54) +current -> bb35
   bb29:
-    _56 = ref_is_none copy _55
-    switch copy _56 [ 1 -> bb27, else -> bb26]
+    _57 = ref_is_none copy _56
+    switch copy _57 [ 1 -> bb27, else -> bb26]
   bb30:
-    _53 = move _58
-    goto bb28
+    _58 = move _60
+    goto bb32
   bb31:
-    intrinsic PrintlnInt(copy _59)
+    ref_drop move _60
+    _62 = ref_clone copy _7
+    _63 = call fb(copy _3, move _62) +current +current -> bb34
+  bb32:
+    _54 = move _58
+    goto bb28
+  bb33:
+    _61 = ref_is_none copy _60
+    switch copy _61 [ 1 -> bb31, else -> bb30]
+  bb34:
+    _58 = move _63
+    goto bb32
+  bb35:
+    intrinsic PrintlnInt(copy _64)
     intrinsic PrintlnInt(copy _3.0)
     _0 = 0
     storage_dead _1

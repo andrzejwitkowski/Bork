@@ -1,5 +1,5 @@
 // exit: 0
-// stdout: 1\n1\n7\n102\n7\n203\n7\n305\n
+// stdout: 1\n1\n7\n102\n7\n7\n203\n7\n305\n
 // `ArenaRef ?: fallback` (#452): live, explicit None, and expired Weak left operands. `src` counts +1 per evaluation of the left operand
 // (it must run exactly once), `fb` counts +100 per evaluation of the fallback (only when the left operand is absent).
 class Node {
@@ -39,6 +39,8 @@ fun main(): i32 {
     println(pickId(src(c, none) ?: fb(c, spare)))
     println(c.n)
     if val lc = saved {
+        // direct: the expired Weak field is observed by `IsNone` itself (no `src` return, so no Rehome in between)
+        println(pickId(lc.parent ?: spare))
         println(pickId(src(c, lc.parent) ?: fb(c, spare)))
         println(c.n)
     }
