@@ -8,7 +8,9 @@
 //! (`Fact::consumed`). A storage alternative is one of:
 //!
 //! - `Known(k)`: the storage of the *newest* instance of the allocation `k` (a `BufAlloc`/`BufGrow`/`SegGrow`/owned call
-//!   site), or the storage of the field `k = Field(x, i)` once it was published into it.
+//!   site), or the storage of the field `k = Field { .. }` once it was published into it (#440 case 4: a field key carries
+//!   the conservative alias class `(declaring monomorphized class, terminal field index)` and the exact place `(base, path,
+//!   nested)`; only the alias class decides storage relations).
 //! - `Earlier(s)`: a storage of an *older* instance of the site `s`, whose key a newer allocation took (a loop re-executes
 //!   the site while a name still holds the previous iteration's buffer).
 //! - `Empty(s)`: the empty buffer made at the site `s` (`bufEmpty`): no storage at all.
@@ -35,7 +37,8 @@
 //! - `Known(Site)` and `Earlier(Site)` are made by distinct allocations whenever they differ, and the newest instance is
 //!   never an older one: `Known(Site(a))` vs `Known(Site(b))`, `Earlier(a)` vs `Earlier(b)` alias only for `a == b` (two
 //!   older instances of one site may be one), `Known(Site)` vs `Earlier(_)` never alias;
-//! - `Known(Field(_, i))` aliases `Known(Field(_, j))` exactly for `i == j` (no alias analysis between fields), and never a
+//! - `Known(Field)` aliases another `Known(Field)` exactly for one alias class (no alias analysis between fields of one
+//!   class: bases and access paths never prove disjointness; another class or index is another storage), and never a
 //!   `Known(Site)` or `Earlier` storage: publication renames every name of a site's storage to the field's key, and an older
 //!   instance is never published (publication needs every alternative to be `Known(Site)`);
 //! - `Entry` may alias another `Entry`, an `Unrecorded` or a field's storage, and never a `Known(Site)` or an `Earlier`:
@@ -60,6 +63,10 @@
 //!   the consumed names.
 //! - **redefine** a local: its fact is dropped (back to the default), and dead marks on fields of the old object are moved to
 //!   a base no local can name.
+//! - **revive** (store into a single-step field after `any_field_dead`): the exact place is `revived`, which only shields
+//!   `any_field_dead`; a same-class relocation mark always wins. The lease pass drops every revival on a projected write,
+//!   `CopyInto`/`Promote` or a call that may write fields (`invalidate_revived_fields`), and a base's revivals on its
+//!   redefinition or consumption; nested places are never revived.
 //! - **returned summary**: a returned buffer is owned only when its fact is exactly one `Known(Site)` that is born,
 //!   unpublished and live.
 
@@ -108,7 +115,7 @@ impl Fact {
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(super) struct Bufs {
     names: BTreeMap<Local, Fact>,
-    /// Storage consumed by a relocation (field keys by field index, see `key_dead`).
+    /// Storage consumed by a relocation (field keys by alias class, see `key_dead`).
     dead: BTreeSet<BufKey>,
     /// Storage already written into a field.
     published: BTreeSet<BufKey>,
@@ -118,9 +125,9 @@ pub(super) struct Bufs {
     /// consumed any field's storage (an unrecorded storage may be a field's, whatever name reached it), and no field key says
     /// which. Every field is then consumed until the end of the body (a store revives only its own index).
     any_field_dead: bool,
-    /// Exact fields (`x.f`, base and index) stored into since `any_field_dead` was set: their storage is a new one, not a
-    /// consumed one. A store into `x.f` says nothing about `y.f`, which may be another object's field. Only meaningful while
-    /// `any_field_dead` holds.
+    /// Exact single-step fields (`x.f`: base, alias class, path) stored into since `any_field_dead` was set: their storage is a
+    /// new one, not a consumed one. A store into `x.f` says nothing about `y.f`, which may be another object's field. Only
+    /// meaningful while `any_field_dead` holds, and never against an explicit relocation mark of the same alias class.
     revived: BTreeSet<BufKey>,
 }
 
@@ -167,11 +174,11 @@ pub(super) fn may_alias(x: Store, y: Store) -> bool {
         (Empty(_), _) | (_, Empty(_)) => false,
         // A parameter's storage predates the body: only another parameter, a field or an unrecorded storage may be it.
         (Entry, Entry) | (Entry, Unrecorded) | (Unrecorded, Entry) => true,
-        (Entry, Known(BufKey::Field(..))) | (Known(BufKey::Field(..)), Entry) => true,
+        (Entry, Known(BufKey::Field { .. })) | (Known(BufKey::Field { .. }), Entry) => true,
         (Entry, _) | (_, Entry) => false,
         (Unrecorded, _) | (_, Unrecorded) => true,
         (Known(BufKey::Site(a)), Known(BufKey::Site(b))) => a == b,
-        (Known(BufKey::Field(_, i)), Known(BufKey::Field(_, j))) => i == j,
+        (Known(BufKey::Field { class: a, .. }), Known(BufKey::Field { class: b, .. })) => a == b,
         (Known(_), Known(_)) => false,
         (Earlier(a), Earlier(b)) => a == b,
         (Known(_), Earlier(_)) | (Earlier(_), Known(_)) => false,
@@ -202,22 +209,33 @@ impl Bufs {
         self.names.remove(&l);
         // A consumed `l.f` may still be reachable through another name of the object, and `l` is about to name another
         // object, so a later store through `l` must not revive it: the mark moves to a base no local can ever be.
-        let moved: Vec<BufKey> = self.dead.iter().filter(|k| matches!(k, BufKey::Field(b, _) if *b == l)).copied().collect();
+        let moved: Vec<BufKey> = self.dead.iter().filter(|k| matches!(k, BufKey::Field { base, .. } if *base == l)).copied().collect();
         for k in moved {
             self.dead.remove(&k);
-            if let BufKey::Field(_, i) = k {
-                self.dead.insert(BufKey::Field(Local(u32::MAX), i));
+            if let BufKey::Field { class, path, nested, .. } = k {
+                self.dead.insert(BufKey::Field { base: Local(u32::MAX), class, path, nested });
             }
         }
-        // A revival is evidence about the object `l` named, not about the one it names next.
-        self.revived.retain(|k| !matches!(k, BufKey::Field(b, _) if *b == l));
+        self.drop_revived_of(l);
+    }
+
+    /// A revival is evidence about the object `l` named, not about the one it names next (or another name moved it to).
+    pub(super) fn drop_revived_of(&mut self, l: Local) {
+        self.revived.retain(|k| !matches!(k, BufKey::Field { base, .. } if *base == l));
+    }
+
+    /// A statement or call that may change what a field place names (a projected write, `CopyInto`/`Promote`, a call that may
+    /// write fields): no revival survives it.
+    pub(super) fn invalidate_revived_fields(&mut self) {
+        self.revived.clear();
     }
 
     // --- queries ---
 
     pub(super) fn key_dead(&self, k: &BufKey) -> bool {
         match k {
-            BufKey::Field(_, i) => (self.any_field_dead && !self.revived.contains(k)) || self.dead.iter().any(|d| matches!(d, BufKey::Field(_, j) if j == i)),
+            // An explicit relocation mark of the alias class always wins; `revived` only shields `any_field_dead`.
+            BufKey::Field { class, .. } => self.dead.iter().any(|d| matches!(d, BufKey::Field { class: c, .. } if c == class)) || (self.any_field_dead && !self.revived.contains(k)),
             BufKey::Site(_) => self.dead.contains(k),
         }
     }
@@ -238,7 +256,7 @@ impl Bufs {
 
     /// Whether some field's storage may have been consumed: a buffer reached through a path with no single-field key may be it.
     pub(super) fn some_field_dead(&self) -> bool {
-        self.any_field_dead || self.dead.iter().any(|k| matches!(k, BufKey::Field(..)))
+        self.any_field_dead || self.dead.iter().any(|k| matches!(k, BufKey::Field { .. }))
     }
 
     #[cfg(test)]
@@ -380,6 +398,10 @@ impl Bufs {
             match s {
                 Store::Known(k) => {
                     self.dead.insert(*k);
+                    // A store into a place of this class before the relocation protects nothing.
+                    if let BufKey::Field { class, .. } = k {
+                        self.revived.retain(|r| !matches!(r, BufKey::Field { class: c, .. } if c == class));
+                    }
                 }
                 Store::Empty(site) => {
                     self.dead.insert(BufKey::Site(*site));
@@ -420,11 +442,15 @@ impl Bufs {
         f.alts.iter().any(|x| alts.iter().any(|y| may_alias(*x, *y) && !((*x == Store::Unrecorded || *y == Store::Unrecorded) && disjoint_owners)))
     }
 
-    /// The field-store revival: a store into a field makes its storage live again.
+    /// The field-store revival: a store into a single-step field makes its exact storage live again (its own exact dead mark
+    /// only). A nested place is never revived.
     pub(super) fn revive(&mut self, k: &BufKey) {
+        if matches!(k, BufKey::Field { nested: true, .. }) {
+            return;
+        }
         self.dead.remove(k);
         // A store into `x.f` makes that field's storage a new one, whatever an unrecorded relocation may have consumed before.
-        if matches!(k, BufKey::Field(..)) && self.any_field_dead {
+        if matches!(k, BufKey::Field { .. }) && self.any_field_dead {
             self.revived.insert(*k);
         }
     }
@@ -452,6 +478,11 @@ impl Bufs {
     #[cfg(test)]
     pub(super) fn unborn(&mut self, k: &BufKey) {
         self.born.remove(k);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_revived(&self, k: &BufKey) -> bool {
+        self.revived.contains(k)
     }
 
     #[cfg(test)]

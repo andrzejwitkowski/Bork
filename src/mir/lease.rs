@@ -97,11 +97,16 @@ fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
 }
 
-/// A buffer's storage identity: the allocation that made it, or the field `x.f` it was loaded from.
+/// A buffer's storage identity: the allocation that made it (`Site`), or the field it was loaded from (`Field`, #440 case 4).
+/// `class` is the interned conservative storage alias class `(declaring monomorphized class of the terminal field, terminal
+/// field index)`: two field storages may alias iff their `class` is equal (bases and access paths never prove disjointness).
+/// `path` is the interned full class-qualified access path, `base` the root local, and `nested` is true when the place has
+/// more than one class-field step. `base`/`path`/`nested` are exact bookkeeping only (`revived`, `forget`); nested places are
+/// never revived.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum BufKey {
     Site(u32),
-    Field(Local, u32),
+    Field { base: Local, class: u32, path: u32, nested: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -460,6 +465,11 @@ struct Ctx<'a> {
     ret_buf: std::cell::RefCell<BTreeMap<usize, Option<Local>>>,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
     sp: Option<&'a super::safepoint::LivePoints>,
+    /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
+    /// path -> id; (terminal class id, terminal field index) -> alias class id.
+    classes: std::cell::RefCell<BTreeMap<String, u32>>,
+    paths: std::cell::RefCell<BTreeMap<Vec<u32>, u32>>,
+    aliases: std::cell::RefCell<BTreeMap<(u32, u32), u32>>,
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
@@ -748,7 +758,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), sp };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -1094,12 +1104,43 @@ impl Ctx<'_> {
         }
     }
 
-    /// The storage key of the field `x.f`, for a buffer-typed place.
-    fn field_key(p: &Place) -> Option<BufKey> {
-        match (Self::field_base(p), p.proj.last()) {
-            (Some(b), Some(Proj::Field(i))) => Some(BufKey::Field(b, *i)),
-            _ => None,
+    fn intern<K: Ord>(map: &std::cell::RefCell<BTreeMap<K, u32>>, k: K) -> u32 {
+        let mut m = map.borrow_mut();
+        let n = m.len() as u32;
+        *m.entry(k).or_insert(n)
+    }
+
+    /// The storage key of a field place: the exact full path, base and nested flag for bookkeeping, and the terminal
+    /// (declaring class, index) alias class for storage relations. Task 4 caps at one class-field step (Task 5 lifts it).
+    fn field_key(&self, p: &Place) -> Option<BufKey> {
+        let mut ty = self.body.local(p.local)?.ty;
+        let mut sig: Vec<u32> = Vec::new();
+        let mut terminal: Option<(u32, u32)> = None;
+        for pr in &p.proj {
+            match pr {
+                Proj::Deref => {}
+                Proj::Field(i) => {
+                    if !sig.is_empty() {
+                        return None; // #440 Task 5 removes this cap
+                    }
+                    let class = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
+                    let class_id = Self::intern(&self.classes, class.clone());
+                    ty = *self.body.classes.get(&class)?.get(*i as usize)?;
+                    sig.extend([class_id, *i]);
+                    terminal = Some((class_id, *i));
+                }
+                _ => return None,
+            }
         }
+        let (tc, ti) = terminal?;
+        let nested = sig.len() > 2;
+        Some(BufKey::Field { base: p.local, class: Self::intern(&self.aliases, (tc, ti)), path: Self::intern(&self.paths, sig), nested })
+    }
+
+    /// The exact key a store revives: single class-field steps only, so a holder/prefix replacement can never leave a stale
+    /// nested revival.
+    fn revive_key(&self, p: &Place) -> Option<BufKey> {
+        self.field_key(p).filter(|k| matches!(k, BufKey::Field { nested: false, .. }))
     }
 
     /// Whether a value of `ty` holds a raw `Buf` that a bitwise copy would share with another arena. Walks the field
@@ -1524,6 +1565,10 @@ impl Ctx<'_> {
                     rep(None, format!("T1: `_{}` is passed to a call but names a buffer whose storage may have been relocated by a grow", p.local.0));
                 }
             }
+        }
+        // #440 case 4: a callee that may write fields may replace what a revived place names; its arguments were read before.
+        if !term_preserves_fields(&t.kind, self.sums) {
+            st.bufs.invalidate_revived_fields();
         }
         if let TermKind::Return = t.kind {
             self.check_returned_buf(st, rep);
@@ -2148,7 +2193,7 @@ impl Ctx<'_> {
         if let Some(l) = self.buf_local(p) {
             st.bufs.name_dead(l)
         } else {
-            match Self::field_key(p) {
+            match self.field_key(p) {
                 Some(k) => st.bufs.key_dead(&k),
                 None => st.bufs.some_field_dead(),
             }
@@ -2194,7 +2239,7 @@ impl Ctx<'_> {
         }
         // Positive evidence only: every alternative the local may name is a recorded, unpublished, live new allocation of this
         // body; a missing, older or unrecorded alternative is never a new allocation (`Bufs::publishable`).
-        match (self.buf_local(src), Self::field_key(dst)) {
+        match (self.buf_local(src), self.field_key(dst)) {
             (Some(l), Some(f)) if st.bufs.publishable(l) => gens.push(Gen { local: l, buf: Some(BufOp::Publish(f)), ..Gen::default() }),
             _ => rep(Some(si), format!("T1: the buffer stored into `{dst:?}` is not proven to be a new allocation that no other field holds")),
         }
@@ -2212,14 +2257,14 @@ impl Ctx<'_> {
             let owner = self.read(st, region, sp);
             if self.buf_local(dst).is_none() {
                 self.field_store(st, region, dst, owner, rep, si);
-                revive.extend(Self::field_key(dst));
+                revive.extend(self.revive_key(dst));
                 self.publish(st, sp, dst, owner, rep, si, gens);
             } else {
                 let mut g = Gen::new(dst.local);
                 g.own = owner;
                 // The fact follows the value: a bare source gives its whole fact (alternatives and consumption); a field gives
                 // the field's storage; any other projection names no recorded storage. No key is ever invented.
-                g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(Self::field_key(sp)) }));
+                g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(self.field_key(sp)) }));
                 gens.push(g);
             }
         } else if !dst.is_bare() {
@@ -2496,7 +2541,7 @@ impl Ctx<'_> {
             .iter()
             .map(|p| {
                 let l = self.buf_local(p);
-                st.bufs.source_of(l, if l.is_some() { None } else { Self::field_key(p) }, self.read(st, region, p))
+                st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
             })
             .collect();
         for d in &defs {
@@ -2700,6 +2745,22 @@ impl Ctx<'_> {
             };
             st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
         }
+        // #440 case 4: a projected write (through any alias of a holder) or `CopyInto`/`Promote` may change what a field place
+        // names, so no revival survives it; a consumed bare local takes its own revivals along. The statement's own store then
+        // revives its exact single-step place again.
+        let mut drop_all = matches!(&s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
+        let mut consumed_bases: Vec<Local> = Vec::new();
+        s.kind.walk(&mut |u| match u {
+            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all = true,
+            Use::Consume(p) => consumed_bases.push(p.local),
+            _ => {}
+        });
+        if drop_all {
+            st.bufs.invalidate_revived_fields();
+        }
+        for l in consumed_bases {
+            st.bufs.drop_revived_of(l);
+        }
         for k in revive {
             st.bufs.revive(&k);
         }
@@ -2852,7 +2913,7 @@ impl Ctx<'_> {
                     rep(Some(si), format!("T1: {op:?}: the source buffer is not proven to be owned by the destination arena"));
                 }
                 match a0 {
-                    Some(p) if self.buf_local(p).is_some() || Self::field_key(p).is_some() => dead.push(p.clone()),
+                    Some(p) if self.buf_local(p).is_some() || self.field_key(p).is_some() => dead.push(p.clone()),
                     _ => rep(Some(si), format!("T1: {op:?} of a buffer reached through a projection that is not one field, so its relocation cannot be tracked")),
                 }
                 (own, buf) = (dest, Some(BufOp::Alloc(BufKey::Site(site))));
@@ -2876,7 +2937,7 @@ impl Ctx<'_> {
             gens.push(Gen { local: d.local, own, tg, carrier, buf, ..Gen::default() });
         } else if self.place_ty(d).is_some_and(|t| self.is_buf(t)) {
             self.field_store(st, region, d, own, rep, si);
-            revive.extend(Self::field_key(d));
+            revive.extend(self.revive_key(d));
         }
     }
 
@@ -2987,7 +3048,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -3071,7 +3132,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);

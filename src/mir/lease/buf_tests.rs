@@ -66,6 +66,11 @@ fn alt(root: Root) -> Pv {
     BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(9), root)])), obs: BTreeSet::new() }])
 }
 
+/// A single-step field key of alias class `class` under `base` (lattice-level tests; real places use `cx.field_key`).
+fn fkey(base: u32, class: u32) -> BufKey {
+    BufKey::Field { base: Local(base), class, path: class, nested: false }
+}
+
 fn known(n: u32) -> Store {
     Store::Known(BufKey::Site(n))
 }
@@ -129,11 +134,11 @@ fn a_returned_buffer_is_owned_only_when_exactly_one_new_unpublished_unconsumed_a
         assert_eq!(variant(&|v| v.bufs.mark_dead(key)), None, "consumed storage");
         assert_eq!(variant(&|v| v.bufs.set(r, Fact { consumed: true, ..fact(&[Store::Known(key)]) })), None, "consumed name");
         // Every extra alternative, whatever it is, may be something else than the new allocation.
-        for extra in [Store::Unrecorded, Store::Earlier(3), Store::Empty(1), known(4), Store::Known(BufKey::Field(Local(1), 0))] {
+        for extra in [Store::Unrecorded, Store::Earlier(3), Store::Empty(1), known(4), Store::Known(fkey(1, 0))] {
             assert_eq!(variant(&|v| v.bufs.set(r, fact(&[Store::Known(key), extra]))), None, "{extra:?}");
         }
         // A field's storage is never a new allocation.
-        assert_eq!(variant(&|v| v.bufs.set(r, Fact::of(Store::Known(BufKey::Field(Local(1), 0))))), None);
+        assert_eq!(variant(&|v| v.bufs.set(r, Fact::of(Store::Known(fkey(1, 0))))), None);
         // The owner must be a parameter's arena, proven, and consistent with the pointer facts.
         assert_eq!(variant(&|v| { v.f.insert(r, Own::Dyn(Local(2))); }), None);
         assert_eq!(variant(&|v| { v.f.remove(&r); }), None);
@@ -324,7 +329,7 @@ fn a_copy_of_a_buffer_that_lost_its_identity_at_a_join_keeps_every_alternative_a
     let sums = Summaries::default();
     let cx = make_ctx(&b2, &tcx, None, &sums);
     // Published into a field on one path, still the allocation on the other.
-    let (alloc, field) = (BufKey::Site(1), BufKey::Field(Local(1), 0));
+    let (alloc, field) = (BufKey::Site(1), fkey(1, 0));
     let mut st = s();
     st.bufs.mark_born(alloc);
     st.bufs.mark_published(alloc);
@@ -398,6 +403,12 @@ fn an_owned_call_result_gives_the_names_of_the_previous_execution_of_the_site_an
 
 // --- publication ---
 
+/// Two `S` objects of `HOLDER`'s `main` (`s` and the constructor temporary): real holders for class-qualified field keys.
+fn two_holders(tcx: &crate::ty::TyCtx, body: &Body) -> (Local, Local) {
+    let s: Vec<Local> = body.locals.iter().enumerate().filter(|(_, l)| crate::mono::class_instance_name(tcx, tcx.deref_ty(l.ty)).as_deref() == Some("S")).map(|(i, _)| Local(i as u32)).collect();
+    (s[s.len() - 1], s[0])
+}
+
 fn holder_and_buf(tcx: &crate::ty::TyCtx, body: &Body) -> (Local, Local) {
     let holder = body.locals.iter().position(|l| crate::mono::class_instance_name(tcx, tcx.deref_ty(l.ty)).as_deref() == Some("S")).map(|i| Local(i as u32)).unwrap();
     (holder, buf_locals(body, tcx)[0])
@@ -432,7 +443,7 @@ fn only_a_recorded_unpublished_allocation_is_published_into_a_field() {
     let (st, buf, found) = store_with(&[known(5)], |_, _| {});
     assert_eq!(found, Vec::<String>::new());
     assert!(st.bufs.is_published(&BufKey::Site(5)));
-    assert_eq!(st.bufs.fact(buf).alts, BTreeSet::from([Store::Known(BufKey::Field(Local(0).max(Local(1)), 0))]).into_iter().map(|_| *st.bufs.fact(buf).alts.iter().next().unwrap()).collect(), "renamed to the field's storage");
+    assert!(matches!(st.bufs.fact(buf).alts.iter().collect::<Vec<_>>().as_slice(), [Store::Known(BufKey::Field { nested: false, .. })]), "renamed to the field's storage: {:?}", st.bufs);
     let (_, _, found) = store_with(&[known(5)], |st, _| st.bufs.unborn(&BufKey::Site(5)));
     assert!(found.iter().any(|m| m.contains(NOT_NEW)), "an unrecorded key is not an allocation: {found:?}");
 }
@@ -449,7 +460,7 @@ fn a_join_of_fresh_allocations_is_published_only_when_every_alternative_is_a_fre
         ("consumed storage", vec![known(1), known(2)], Box::new(|st, _| st.bufs.mark_dead(BufKey::Site(2)))),
         ("consumed name", vec![known(1), known(2)], Box::new(|st, b| st.bufs.set(b, Fact { consumed: true, ..fact(&[known(1), known(2)]) }))),
         ("not born", vec![known(1), known(2)], Box::new(|st, _| st.bufs.unborn(&BufKey::Site(2)))),
-        ("a field", vec![known(1), Store::Known(BufKey::Field(Local(1), 0))], Box::new(|_, _| {})),
+        ("a field", vec![known(1), Store::Known(fkey(1, 0))], Box::new(|_, _| {})),
         ("an unrecorded alternative", vec![known(1), known(2), Store::Unrecorded], Box::new(|_, _| {})),
         ("an older instance", vec![known(1), Store::Earlier(1)], Box::new(|_, _| {})),
         ("an empty buffer", vec![known(1), Store::Empty(3)], Box::new(|_, _| {})),
@@ -587,11 +598,12 @@ fn a_projected_source_is_tracked_by_its_field_key() {
     let (alias, other) = (ex[0], ex[1]);
     let sums = Summaries::default();
     let cx = make_ctx(&b2, &tcx, None, &sums);
-    let key = BufKey::Field(Local(1), 0);
-    let mut st = grow_state(&[alias, other]);
-    set(&mut st, alias, &[Store::Known(BufKey::Field(Local(7), 0))]);
+    let (x, y) = two_holders(&tcx, body);
+    let key = cx.field_key(&Place { local: x, proj: vec![Proj::Field(0)] }).unwrap();
+    let mut st = grow_state(&[alias, other, x]);
+    set(&mut st, alias, &[Store::Known(cx.field_key(&Place { local: y, proj: vec![Proj::Field(0)] }).unwrap())]);
     set(&mut st, other, &[known(4)]);
-    let g = stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufGrow, args: vec![Operand::Copy(Place { local: Local(1), proj: vec![Proj::Field(0)] }), Operand::Const(Const::Int(4))], arena: Some(ArenaTarget::ObjectArena(Local(1))) });
+    let g = stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufGrow, args: vec![Operand::Copy(Place { local: x, proj: vec![Proj::Field(0)] }), Operand::Const(Const::Int(4))], arena: Some(ArenaTarget::ObjectArena(Local(1))) });
     run(&cx, &mut st, &g, 3);
     assert!(st.bufs.is_dead_key(&key) && dead(&st, alias), "a field is the same storage under every base: {:?}", st.bufs);
     assert!(!dead(&st, other));
@@ -819,7 +831,7 @@ fn relocating_a_source_that_may_be_unrecorded_consumes_every_field_until_a_store
     let (src, loaded) = (buf_locals(body, &tcx)[0], ex[0]);
     let sums = Summaries::default();
     let cx = make_ctx(&b2, &tcx, None, &sums);
-    let field = Place { local: Local(1), proj: vec![Proj::Field(0)] };
+    let field = Place { local: two_holders(&tcx, body).0, proj: vec![Proj::Field(0)] };
     let read_field = stmt_of(StmtKind::Assign(Place::local(loaded), Rvalue::Use(Operand::Copy(field))));
     // A source with a recorded storage only: a later field load is live.
     let mut st = grow_state(&[src]);
@@ -864,7 +876,7 @@ fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_n
     set(&mut st, other_param, &[Store::Entry]);
     set(&mut st, param, &[known(2)]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
-    assert!(dead(&st, other_param) && st.bufs.key_dead(&BufKey::Field(Local(7), 0)), "{:?}", st.bufs);
+    assert!(dead(&st, other_param) && st.bufs.key_dead(&fkey(7, 0)), "{:?}", st.bufs);
     assert!(!dead(&st, param), "a new allocation is not a parameter's storage");
 }
 
@@ -894,27 +906,29 @@ fn a_store_into_a_field_makes_exactly_that_field_live_again_after_an_unrecorded_
     let (src, loaded0, loaded1) = (buf_locals(body, &tcx)[0], ex[0], ex[1]);
     let sums = Summaries::default();
     let cx = make_ctx(&b2, &tcx, None, &sums);
-    let field = |i| Place { local: Local(1), proj: vec![Proj::Field(i)] };
+    let (x, y) = two_holders(&tcx, body);
+    let field = |i| Place { local: x, proj: vec![Proj::Field(i)] };
     let read = |dst: Local, i| stmt_of(StmtKind::Assign(Place::local(dst), Rvalue::Use(Operand::Copy(field(i)))));
+    let key = |i| cx.field_key(&field(i)).unwrap();
     let mut st = grow_state(&[src]);
     set(&mut st, src, &[known(1), Store::Unrecorded]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
-    assert!(st.bufs.key_dead(&BufKey::Field(Local(1), 0)) && st.bufs.key_dead(&BufKey::Field(Local(1), 1)));
+    assert!(st.bufs.key_dead(&key(0)) && st.bufs.key_dead(&key(1)));
     // A fresh buffer stored into field 0: field 0 is live again, field 1 is not.
-    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    st.bufs.revive(&key(0));
     run(&cx, &mut st, &read(loaded0, 0), 4);
     run(&cx, &mut st, &read(loaded1, 1), 5);
     assert!(!dead(&st, loaded0), "a store into the field replaced the consumed storage: {:?}", st.bufs);
     assert!(dead(&st, loaded1), "another field is still possibly consumed: {:?}", st.bufs);
     // The same index of another object is another field: a store into `x.f` does not revive `y.f`.
-    let other_object = Place { local: Local(2), proj: vec![Proj::Field(0)] };
+    let other_object = Place { local: y, proj: vec![Proj::Field(0)] };
     let read_other = stmt_of(StmtKind::Assign(Place::local(ex[2]), Rvalue::Use(Operand::Copy(other_object))));
     run(&cx, &mut st, &read_other, 6);
     assert!(dead(&st, ex[2]), "{:?}", st.bufs);
     // A store before the relocation protects nothing.
     let mut st = grow_state(&[src]);
     set(&mut st, src, &[known(1), Store::Unrecorded]);
-    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    st.bufs.revive(&key(0));
     run(&cx, &mut st, &grow(Local(0), src), 3);
     run(&cx, &mut st, &read(loaded0, 0), 4);
     assert!(dead(&st, loaded0), "{:?}", st.bufs);
@@ -927,21 +941,23 @@ fn a_buffer_reached_through_a_nested_projection_is_dead_when_any_field_may_be() 
     let body = bodies.iter().find(|b| b.name == "main").unwrap();
     let sums = Summaries::default();
     let cx = make_ctx(body, &tcx, None, &sums);
-    let nested = Place { local: Local(1), proj: vec![Proj::Field(0), Proj::Field(0)] };
+    let (x, y) = two_holders(&tcx, body);
+    let other_class_field = cx.field_key(&Place { local: y, proj: vec![Proj::Field(1)] }).unwrap();
+    let nested = Place { local: x, proj: vec![Proj::Field(0), Proj::Field(0)] };
     let mut st = s();
     assert!(!cx.is_dead(&st, &nested));
     st.bufs.mark_dead(BufKey::Site(3));
     assert!(!cx.is_dead(&st, &nested), "an allocation that is not in a field says nothing");
-    st.bufs.mark_dead(BufKey::Field(Local(7), 1));
+    st.bufs.mark_dead(other_class_field);
     assert!(cx.is_dead(&st, &nested));
     let mut st = s();
     st.bufs.mark_fields_dead();
     assert!(cx.is_dead(&st, &nested));
     // A single field keeps its own key.
-    let direct = Place { local: Local(1), proj: vec![Proj::Field(0)] };
+    let direct = Place { local: x, proj: vec![Proj::Field(0)] };
     let mut st = s();
-    st.bufs.mark_dead(BufKey::Field(Local(7), 1));
-    assert!(!cx.is_dead(&st, &direct) && cx.is_dead(&st, &Place { local: Local(1), proj: vec![Proj::Field(1)] }));
+    st.bufs.mark_dead(other_class_field);
+    assert!(!cx.is_dead(&st, &direct) && cx.is_dead(&st, &Place { local: x, proj: vec![Proj::Field(1)] }));
 }
 
 #[test]
@@ -973,18 +989,19 @@ fn a_revived_field_is_dead_again_when_its_base_names_another_object() {
     let (src, loaded) = (buf_locals(body, &tcx)[0], ex[0]);
     let sums = Summaries::default();
     let cx = make_ctx(&b2, &tcx, None, &sums);
-    let field = |l: u32| Place { local: Local(l), proj: vec![Proj::Field(0)] };
-    let read_x = stmt_of(StmtKind::Assign(Place::local(loaded), Rvalue::Use(Operand::Copy(field(1)))));
-    // Two objects: `x` (Local 1) and `y` (Local 2). An unrecorded relocation may have consumed any field.
+    let (x, y) = two_holders(&tcx, body);
+    let field = |l: Local| Place { local: l, proj: vec![Proj::Field(0)] };
+    let read_x = stmt_of(StmtKind::Assign(Place::local(loaded), Rvalue::Use(Operand::Copy(field(x)))));
+    // Two objects: `x` and `y`. An unrecorded relocation may have consumed any field.
     let mut st = grow_state(&[src]);
     set(&mut st, src, &[known(1), Store::Unrecorded]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
     // A fresh buffer stored into `x.buf` revives it: `x.buf` reads live.
-    st.bufs.revive(&BufKey::Field(Local(1), 0));
+    st.bufs.revive(&cx.field_key(&field(x)).unwrap());
     run(&cx, &mut st, &read_x, 4);
     assert!(!dead(&st, loaded), "{:?}", st.bufs);
     // `x = y`: `x` now names the object whose field was not stored to, so the proof is gone.
-    run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(Local(1)), Rvalue::Use(Operand::Copy(Place::local(Local(2)))))), 5);
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place::local(y))))), 5);
     run(&cx, &mut st, &read_x, 6);
     assert!(dead(&st, loaded), "the revival belonged to the previous object: {:?}", st.bufs);
 }
@@ -1462,4 +1479,240 @@ fn adversarial_old_alias_across_repeated_allocations() {
     assert_eq!(use_saved(forged), Vec::<String>::new(), "identity is the only thing that differs");
     let f = use_saved(after);
     assert!(f.iter().any(|m| m.contains("Conf: Create")), "{f:?}");
+}
+
+// --- #440 case 4: class-qualified field keys (alias class vs exact single-step place) ---
+
+const CLASSED: &str = "class Child {\n    buf: Buf<i32>\n}\nclass H {\n    n: i32\n    scratch: Buf<i32>\n    child: Child\n    other: Child\n\
+    unsafe fun touch(): i32 {\n        return this.n\n    }\n    unsafe fun run(): i32 {\n        val c = this.child\n        val y = this\n        val t = this.touch()\n        return y.n + c.buf.cap() + t\n    }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()), Child(bufEmpty::<i32>()))\n        return h.run()\n    }\n}\n";
+
+/// `H.run` of `CLASSED` with `n` buffer temporaries; `this`, the `Child` local `c` and the `H` alias `y`.
+struct Classed {
+    tcx: crate::ty::TyCtx,
+    body: Body,
+    bufs: Vec<Local>,
+    c: Local,
+    y: Local,
+}
+
+fn classed(n: u32) -> Classed {
+    let (tcx, bodies) = program_bodies(CLASSED);
+    let run_body = bodies.into_iter().find(|b| b.name == "H.run").unwrap();
+    let named = |name: &str| Local(run_body.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap() as u32);
+    let (c, y) = (named("c"), named("y"));
+    let (body, bufs) = with_bufs_of(&run_body, &tcx, n);
+    Classed { tcx, body, bufs, c, y }
+}
+
+/// `with_bufs` for a body that has no buffer local of its own: the type comes from a `Buf<i32>` field.
+fn with_bufs_of(body: &Body, tcx: &crate::ty::TyCtx, n: u32) -> (Body, Vec<Local>) {
+    let ty = place_ty(body, tcx, &field_of(Local(1), 1)).unwrap();
+    let mut b = body.clone();
+    let first = b.locals.len() as u32;
+    for _ in 0..n {
+        b.locals.push(LocalDecl { ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+    }
+    (b, (first..first + n).map(Local).collect())
+}
+
+fn field_of(l: Local, i: u32) -> Place {
+    Place { local: l, proj: vec![Proj::Field(i)] }
+}
+
+const THIS: Local = Local(1);
+const SCRATCH: u32 = 1;
+const CHILD: u32 = 2;
+
+/// `dst = src` (projected destination: a field write).
+fn assign(dst: Place, src: Place) -> Statement {
+    stmt_of(StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src))))
+}
+
+/// Stores the fresh allocation `site` (named by `buf`) into `dst`: the statement revives `dst`'s exact single-step place.
+fn store_fresh(cx: &Ctx<'_>, st: &mut S, buf: Local, site: u32, dst: Place) {
+    st.bufs.mark_born(BufKey::Site(site));
+    st.bufs.set(buf, Fact::of(known(site)));
+    run(cx, st, &stmt_of(StmtKind::Assign(dst, Rvalue::Use(Operand::Move(Place::local(buf))))), 40 + site);
+}
+
+/// An `any_field_dead` state after which `this.scratch` was stored into: its exact place is revived.
+fn revived_scratch(cx: &Ctx<'_>, k: &Classed) -> S {
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    store_fresh(cx, &mut st, k.bufs[0], 5, field_of(THIS, SCRATCH));
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a single-step store revives its exact place: {:?}", st.bufs);
+    st
+}
+
+#[test]
+fn a_store_revives_only_its_exact_single_step_place() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let st = revived_scratch(&cx, &k);
+    let nested = Place { local: THIS, proj: vec![Proj::Field(CHILD), Proj::Field(0)] };
+    assert_eq!(cx.revive_key(&nested), None, "a nested place has no revivable key");
+    assert!(cx.is_dead(&st, &nested), "a nested path stays dead");
+    assert!(cx.is_dead(&st, &field_of(k.y, SCRATCH)), "the same field of another base stays dead");
+    assert!(cx.is_dead(&st, &field_of(k.c, 0)), "another class's field stays dead");
+    assert!(cx.is_dead(&st, &field_of(THIS, CHILD)), "another field of the same object stays dead");
+}
+
+#[test]
+fn prefix_replacement_invalidates_revived_field() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let mut st = revived_scratch(&cx, &k);
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    // Unrelated scalar and bare-copy definitions keep the revival.
+    run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
+    assert!(st.bufs.is_revived(&key), "a bare copy of the holder writes no field: {:?}", st.bufs);
+    // `this.child = c`: a projected class-field write, no redefinition of `this`.
+    run(&cx, &mut st, &assign(field_of(THIS, CHILD), Place::local(k.c)), 7);
+    assert!(!st.bufs.is_revived(&key) && cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a holder write drops the revival: {:?}", st.bufs);
+    // A fresh store into `this.scratch` revives it again.
+    store_fresh(&cx, &mut st, k.bufs[1], 6, field_of(THIS, SCRATCH));
+    assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &field_of(THIS, SCRATCH)));
+}
+
+#[test]
+fn alias_mediated_holder_write_invalidates_revived_field() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let mut st = revived_scratch(&cx, &k);
+    run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
+    // `y.child = c` writes the object `this` names through its alias.
+    run(&cx, &mut st, &assign(field_of(k.y, CHILD), Place::local(k.c)), 7);
+    assert!(cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a write through an alias of the holder drops the revival: {:?}", st.bufs);
+}
+
+/// `H.run` with the block of the `touch` call emptied of statements, and that block's index.
+fn call_block(k: &Classed) -> (Body, usize) {
+    let mut body = k.body.clone();
+    let bi = body.blocks.iter().position(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { callee, .. }) if callee == "H.touch")).unwrap();
+    body.blocks[bi].stmts.clear();
+    (body, bi)
+}
+
+#[test]
+fn call_mediated_replacement_invalidates_revived_field() {
+    let k = classed(2);
+    let (body, bi) = call_block(&k);
+    for (preserving, kept) in [(BTreeSet::new(), false), (BTreeSet::from(["H.touch".to_string()]), true)] {
+        let sums = Summaries { field_preserving: preserving, ..Summaries::default() };
+        let cx = make_ctx(&body, &k.tcx, None, &sums);
+        let mut st = revived_scratch(&cx, &k);
+        cx.block(bi, &mut st, &mut |_, _| {});
+        assert_eq!(!cx.is_dead(&st, &field_of(THIS, SCRATCH)), kept, "a call that may write fields drops the revival, a field-preserving one keeps it: {:?}", st.bufs);
+    }
+}
+
+#[test]
+fn join_drops_revived_fact_when_only_one_path_keeps_it() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let kept = revived_scratch(&cx, &k);
+    let mut dropped = kept.clone();
+    run(&cx, &mut dropped, &assign(field_of(THIS, CHILD), Place::local(k.c)), 7);
+    let scratch = field_of(THIS, SCRATCH);
+    assert!(cx.is_dead(&join(&kept, &dropped), &scratch) && cx.is_dead(&join(&dropped, &kept), &scratch), "live on one path only");
+    assert!(!cx.is_dead(&join(&kept, &kept.clone()), &scratch), "kept on both paths");
+}
+
+#[test]
+fn explicit_relocation_mark_overrides_a_revived_exact_key() {
+    let k = classed(3);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    // Unrecorded relocation, then a grow of a local loaded from `y.scratch` (the alias class of `this.scratch`), then a fresh
+    // store into `this.scratch`: the explicit mark still wins over the exact revival.
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    let loaded = k.bufs[1];
+    run(&cx, &mut st, &assign(Place::local(loaded), field_of(k.y, SCRATCH)), 3);
+    run(&cx, &mut st, &grow(k.bufs[2], loaded), 4);
+    store_fresh(&cx, &mut st, k.bufs[0], 5, field_of(THIS, SCRATCH));
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    assert!(st.bufs.is_revived(&key), "the store revived its exact place: {:?}", st.bufs);
+    assert!(cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a same-alias-class relocation mark beats the revival: {:?}", st.bufs);
+    // A grow of a local loaded from the same alias class after the revival drops it.
+    let mut st = revived_scratch(&cx, &k);
+    run(&cx, &mut st, &assign(Place::local(loaded), field_of(k.y, SCRATCH)), 6);
+    run(&cx, &mut st, &grow(k.bufs[2], loaded), 7);
+    assert!(!st.bufs.is_revived(&key) && cx.is_dead(&st, &field_of(THIS, SCRATCH)), "{:?}", st.bufs);
+}
+
+#[test]
+fn growing_a_local_loaded_from_a_field_consumes_locals_of_its_alias_class_only() {
+    let k = classed(4);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (lx, ly, lc) = (k.bufs[0], k.bufs[1], k.bufs[2]);
+    let mut st = grow_state(&k.bufs);
+    run(&cx, &mut st, &assign(Place::local(lx), field_of(THIS, SCRATCH)), 1);
+    run(&cx, &mut st, &assign(Place::local(ly), field_of(k.y, SCRATCH)), 2);
+    run(&cx, &mut st, &assign(Place::local(lc), field_of(k.c, 0)), 3);
+    let kx = cx.field_key(&field_of(THIS, SCRATCH)).unwrap();
+    let kc = cx.field_key(&field_of(k.c, 0)).unwrap();
+    // `H.scratch` and `Child.buf` share index 1 vs 0 here but are told apart by class, not index.
+    assert!(matches!((kx, kc), (BufKey::Field { class: a, .. }, BufKey::Field { class: b, .. }) if a != b));
+    run(&cx, &mut st, &grow(k.bufs[3], lx), 4);
+    assert!(dead(&st, ly), "`y.scratch` may be `this.scratch`: {:?}", st.bufs);
+    assert!(!dead(&st, lc) && !cx.is_dead(&st, &field_of(k.c, 0)), "`Child.buf` is another alias class: {:?}", st.bufs);
+}
+
+#[test]
+fn holder_replacement_after_relocation_stays_conservative() {
+    let k = classed(3);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let mut st = grow_state(&k.bufs);
+    // A grow of a local loaded from `c.buf` consumes `Child.buf`.
+    run(&cx, &mut st, &assign(Place::local(k.bufs[0]), field_of(k.c, 0)), 1);
+    run(&cx, &mut st, &grow(k.bufs[1], k.bufs[0]), 2);
+    let kc = cx.field_key(&field_of(k.c, 0)).unwrap();
+    assert!(st.bufs.is_dead_key(&kc));
+    // `c = this.other`: `c` names another `Child`, which may be the consumed one.
+    run(&cx, &mut st, &assign(Place::local(k.c), field_of(THIS, 3)), 3);
+    let BufKey::Field { class, path, nested, .. } = kc else { unreachable!() };
+    assert!(!st.bufs.is_dead_key(&kc) && st.bufs.is_dead_key(&BufKey::Field { base: Local(u32::MAX), class, path, nested }), "the mark moves off the old base, alias class kept: {:?}", st.bufs);
+    assert!(cx.is_dead(&st, &field_of(k.c, 0)), "the new holder's field stays dead");
+    // A revival belongs to the old object: redefining its base drops it.
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    store_fresh(&cx, &mut st, k.bufs[2], 5, field_of(k.c, 0));
+    assert!(!cx.is_dead(&st, &field_of(k.c, 0)));
+    run(&cx, &mut st, &assign(Place::local(k.c), field_of(THIS, 3)), 6);
+    assert!(!st.bufs.is_revived(&kc) && cx.is_dead(&st, &field_of(k.c, 0)), "{:?}", st.bufs);
+}
+
+#[test]
+fn unknown_projections_and_unknown_storage_keep_the_conservative_fallback() {
+    let k = classed(1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let unknown = [
+        Place { local: THIS, proj: vec![Proj::Variant(0), Proj::Field(0)] },
+        Place { local: THIS, proj: vec![Proj::Some] },
+        Place { local: k.bufs[0], proj: vec![Proj::Index(Box::new(Operand::Const(Const::Int(0))))] },
+    ];
+    let kc = cx.field_key(&field_of(k.c, 0)).unwrap();
+    let states: Vec<(&str, S, bool)> = vec![
+        ("clean", s(), false),
+        ("any field", { let mut st = s(); st.bufs.mark_fields_dead(); st }, true),
+        ("a recorded field class", { let mut st = s(); st.bufs.mark_dead(kc); st }, true),
+        ("an allocation", { let mut st = s(); st.bufs.mark_dead(BufKey::Site(3)); st }, false),
+    ];
+    for p in &unknown {
+        assert_eq!(cx.field_key(p), None, "{p:?}");
+        for (name, st, dead_expected) in &states {
+            assert_eq!(cx.is_dead(st, p), *dead_expected, "{name}: {p:?}");
+            assert_eq!(cx.is_dead(st, p), st.bufs.some_field_dead(), "{name}: {p:?}");
+        }
+    }
 }

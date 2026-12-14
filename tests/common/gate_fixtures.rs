@@ -111,3 +111,28 @@ pub fn case2_loop_site() -> String {
 pub fn case2_after_loop() -> String {
     format!("{NESTED_CLASSES}fun main(): i32 {{\n    var node = Node(42)\n    var escaped: ArenaRef<Parent> = Parent(Child())\n    var i = 0\n    while (i < 2) {{\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {{\n            a.child.next = node\n        }}\n        escaped = parent\n        i = i + 1\n    }}\n    if val (x = escaped) {{\n        x.child.next = node\n    }}\n    return node.value\n}}\n")
 }
+
+/// #440 case 4: `H.run` grows a local loaded from `this.buf`, then hands `other.buf` (`read` true: reads its capacity) on.
+fn case4(other_class: &str, read: bool) -> String {
+    let other = if other_class == "Other" { "class Other {\n    n: i32\n    buf: Buf<i32>\n}\n" } else { "" };
+    let (arg, decl) = if other_class == "Other" { ("o", "        val o = Other(0, bufEmpty::<i32>())\n") } else { ("h", "") };
+    let tail = if read { "other.buf.cap()" } else { "this.take(other.buf)" };
+    format!(
+        "{other}class H {{\n    n: i32\n    buf: Buf<i32>\n    unsafe fun take(x: Buf<i32>): i32 {{\n        return x.cap()\n    }}\n    unsafe fun run(other: {other_class}): i32 {{\n        this.buf = bufAlloc::<i32>(arenaOf(this), 1)\n        val local = this.buf\n        val grown = bufGrow(&local, 2)\n        return {tail}\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>())\n{decl}        return h.run({arg})\n    }}\n}}\n"
+    )
+}
+
+/// `Other.buf` has the index of `H.buf` but is another class's field: growing `this.buf` does not consume it.
+pub fn case4_other_class() -> String {
+    case4("Other", false)
+}
+
+pub fn case4_other_class_read() -> String {
+    case4("Other", true)
+}
+
+/// `other` is an `H` (here `h` itself): `other.buf` may be the grown `this.buf`.
+pub fn case4_same_class_alias() -> String {
+    case4("H", false)
+}

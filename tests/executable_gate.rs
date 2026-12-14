@@ -393,3 +393,18 @@ fn a_buffer_moved_through_deref_alone_is_moved() {
     });
     assert!(flagged(&f), "{f:#?}");
 }
+
+#[test]
+fn a_grown_field_of_one_class_does_not_consume_a_same_index_field_of_another_class() {
+    assert_clean(&gate_fixtures::case4_other_class());
+}
+
+#[test]
+fn a_same_index_field_of_another_class_can_be_read_after_a_grow() {
+    assert_clean(&gate_fixtures::case4_other_class_read());
+}
+
+#[test]
+fn a_grown_field_of_the_same_class_still_rejects_a_same_index_field_through_an_alias() {
+    assert_rejected(&gate_fixtures::case4_same_class_alias(), "is passed to a call but names a buffer whose storage may have been relocated");
+}

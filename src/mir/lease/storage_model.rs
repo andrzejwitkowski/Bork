@@ -30,6 +30,8 @@
 //!
 //! Two fields never hold one storage: a buffer is published once, and `publish` refuses a published or a not-new storage.
 //!
+//! One class: every object has the two fields of one class, so a field's alias class is its index (#440 case 4).
+//!
 //! The second assumption is tested in `buf_tests.rs`:
 //!
 //! A load from an untracked place never yields a storage that was already consumed. A buffer is stored only into a class field
@@ -209,9 +211,10 @@ fn fid(f: u32, obj: u32) -> u32 {
     obj * 2 + f
 }
 
-/// The abstract key of `x.f`, which cannot tell objects of one class apart: the index only.
+/// The abstract key of `x.f`. The model has one class, so the alias class `(class, f)` is the index `f`: the two fields stay
+/// two alias classes, and objects of the class cannot be told apart (#440 case 4).
 fn field_key(f: u32, base: u32) -> BufKey {
-    BufKey::Field(Local(90 + base), f)
+    BufKey::Field { base: Local(90 + base), class: f, path: f, nested: false }
 }
 
 /// Applies one step to both states. Returns false when the step is infeasible in the concrete execution or is rejected by the

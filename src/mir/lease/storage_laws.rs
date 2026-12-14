@@ -6,8 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::storage::{may_alias, provably_disjoint, Bufs, Fact, Source, Store};
 use super::{BufKey, Local, Own};
 
-const FIELD: BufKey = BufKey::Field(Local(90), 0);
-const FIELD2: BufKey = BufKey::Field(Local(90), 1);
+/// A field key of alias class `class` (#440 case 4).
+const fn fk(base: u32, class: u32, path: u32, nested: bool) -> BufKey {
+    BufKey::Field { base: Local(base), class, path, nested }
+}
+
+// Different fields: different alias classes.
+const FIELD: BufKey = fk(90, 0, 0, false);
+const FIELD2: BufKey = fk(90, 1, 1, false);
 
 /// The alternatives of the exhaustive universe: every kind of storage, two sites.
 fn universe() -> Vec<Store> {
@@ -171,7 +177,7 @@ fn the_alias_relation_is_symmetric_reflexive_on_storage_and_never_lets_an_empty_
     assert!(!may_alias(s1, Store::Earlier(1)), "the newest instance is not an older one");
     assert!(!may_alias(Store::Earlier(1), Store::Earlier(2)) && may_alias(Store::Earlier(1), Store::Earlier(1)));
     assert!(!may_alias(s1, Store::Known(FIELD)), "an unpublished allocation is in no field");
-    assert!(may_alias(Store::Known(FIELD), Store::Known(BufKey::Field(Local(7), 0))), "a field is one storage under every base");
+    assert!(may_alias(Store::Known(FIELD), Store::Known(fk(7, 0, 5, false))), "a field is one storage under every base");
     assert!(!may_alias(Store::Known(FIELD), Store::Known(FIELD2)));
     // A parameter's storage predates every allocation of the body: it is never the newest or an older instance of a site, and
     // it may be another parameter's, an unrecorded one or a field's.
@@ -364,7 +370,7 @@ fn invariants(before: &Bufs, after: &Bufs, op: &Op, owners: &BTreeMap<Local, Opt
                 // The oracle, in terms of the documented rules and not of `may_alias`.
                 let shares = name.alts.iter().any(|x| source.alts.iter().any(|y| match (x, y) {
                     (Store::Known(BufKey::Site(a)), Store::Known(BufKey::Site(b))) => a == b,
-                    (Store::Known(BufKey::Field(_, i)), Store::Known(BufKey::Field(_, j))) => i == j,
+                    (Store::Known(BufKey::Field { class: i, .. }), Store::Known(BufKey::Field { class: j, .. })) => i == j,
                     (Store::Earlier(a), Store::Earlier(b)) | (Store::Empty(a), Store::Empty(b)) => a == b,
                     _ => false,
                 }));
@@ -464,9 +470,9 @@ fn _source_type(_: &Source) {}
 #[test]
 fn a_field_is_consumed_under_every_base_and_only_by_its_index() {
     let mut b = Bufs::default();
-    b.mark_dead(BufKey::Field(Local(5), 0));
-    assert!(b.key_dead(&BufKey::Field(Local(6), 0)), "`x.f` and `y.f` may be one storage");
-    assert!(!b.key_dead(&BufKey::Field(Local(5), 1)));
+    b.mark_dead(fk(5, 0, 0, false));
+    assert!(b.key_dead(&fk(6, 0, 0, false)), "`x.f` and `y.f` may be one storage");
+    assert!(!b.key_dead(&fk(5, 1, 1, false)));
     assert!(!b.key_dead(&BufKey::Site(0)));
 }
 
@@ -511,7 +517,7 @@ fn a_stale_name_of_a_consumed_storage_stays_consumed_when_the_key_is_revived_by_
 
 #[test]
 fn the_revived_fields_of_a_possibly_consumed_field_set_are_joined_by_intersection() {
-    let (k0, k1) = (BufKey::Field(Local(5), 0), BufKey::Field(Local(5), 1));
+    let (k0, k1) = (fk(5, 0, 0, false), fk(5, 1, 1, false));
     let mut a = Bufs::default();
     a.mark_fields_dead();
     a.revive(&k0);
@@ -529,7 +535,7 @@ fn the_revived_fields_of_a_possibly_consumed_field_set_are_joined_by_intersectio
     assert!(!j.key_dead(&k0) && j.key_dead(&k1));
     assert_eq!(Bufs::join(&a, &b), Bufs::join(&b, &a));
     // The same index under another base is another object's field.
-    assert!(a.key_dead(&BufKey::Field(Local(6), 0)) && !a.key_dead(&k0));
+    assert!(a.key_dead(&fk(6, 0, 0, false)) && !a.key_dead(&k0));
     // A storage reached again by an unrecorded relocation forgets what was stored before it.
     let mut c = Bufs::default();
     c.mark_fields_dead();
@@ -537,4 +543,85 @@ fn the_revived_fields_of_a_possibly_consumed_field_set_are_joined_by_intersectio
     let source = c.source_of(None, None, None);
     c.relocate(&source, &[], &[]);
     assert!(c.key_dead(&k0));
+}
+
+// --- #440 case 4: alias class vs exact path ---
+
+#[test]
+fn fields_of_different_alias_classes_never_alias() {
+    // `H.buf` and `Other.buf` share the index but not the declaring class: two alias classes.
+    for (a, b) in [(fk(1, 0, 0, false), fk(1, 1, 1, false)), (fk(1, 0, 0, false), fk(2, 1, 0, false)), (fk(1, 3, 7, true), fk(1, 4, 7, true))] {
+        assert!(!may_alias(Store::Known(a), Store::Known(b)), "{a:?} {b:?}");
+        let mut st = Bufs::default();
+        st.mark_dead(a);
+        assert!(!st.key_dead(&b), "a relocation of {a:?} does not consume {b:?}");
+    }
+}
+
+#[test]
+fn fields_of_the_same_alias_class_may_alias_under_any_base_and_path() {
+    let k = fk(1, 2, 0, false);
+    for other in [fk(1, 2, 0, false), fk(9, 2, 0, false), fk(1, 2, 4, true), fk(u32::MAX, 2, 5, true)] {
+        assert!(may_alias(Store::Known(k), Store::Known(other)) && may_alias(Store::Known(other), Store::Known(k)), "{other:?}");
+        let mut st = Bufs::default();
+        st.mark_dead(other);
+        assert!(st.key_dead(&k), "a relocation of {other:?} consumes {k:?}");
+    }
+}
+
+#[test]
+fn relocation_dead_marks_match_by_alias_class_and_override_revived() {
+    let (x, y) = (fk(1, 0, 0, false), fk(2, 0, 0, false));
+    let mut b = Bufs::default();
+    b.mark_fields_dead();
+    b.revive(&x);
+    assert!(!b.key_dead(&x) && b.key_dead(&y), "the revival shields only the exact place from `any_field_dead`");
+    // An explicit relocation mark of the alias class beats the revival.
+    b.mark_dead(y);
+    assert!(b.key_dead(&x), "explicit relocation wins over `revived`");
+    // `relocate` of a same-class field drops the revival as well.
+    let mut c = Bufs::default();
+    c.mark_fields_dead();
+    c.revive(&x);
+    let source = c.source_of(None, Some(y), None);
+    c.relocate(&source, &[], &[]);
+    assert!(c.key_dead(&x));
+    // A relocation of another class leaves it alone.
+    let mut d = Bufs::default();
+    d.mark_fields_dead();
+    d.revive(&x);
+    let source = d.source_of(None, Some(fk(2, 1, 1, false)), None);
+    d.relocate(&source, &[], &[]);
+    assert!(!d.key_dead(&x));
+}
+
+#[test]
+fn revived_intersection_is_exact() {
+    // Same alias class, other base or path: other exact places.
+    let (x, other_base, other_path) = (fk(1, 0, 0, false), fk(2, 0, 0, false), fk(1, 0, 3, false));
+    let mut a = Bufs::default();
+    a.mark_fields_dead();
+    a.revive(&x);
+    let mut b = Bufs::default();
+    b.mark_fields_dead();
+    b.revive(&other_base);
+    b.revive(&other_path);
+    let j = Bufs::join(&a, &b);
+    assert!(j.key_dead(&x) && j.key_dead(&other_base) && j.key_dead(&other_path), "no exact place is revived on both paths: {j:?}");
+    b.revive(&x);
+    let j = Bufs::join(&a, &b);
+    assert!(!j.key_dead(&x) && j.key_dead(&other_base), "only the exact place revived on both paths survives: {j:?}");
+}
+
+#[test]
+fn nested_revive_is_a_noop() {
+    let nested = fk(1, 0, 4, true);
+    let mut b = Bufs::default();
+    b.mark_fields_dead();
+    b.revive(&nested);
+    assert!(b.key_dead(&nested), "a nested place is never revived");
+    let mut c = Bufs::default();
+    c.mark_dead(nested);
+    c.revive(&nested);
+    assert!(c.key_dead(&nested), "nor is its dead mark removed");
 }
