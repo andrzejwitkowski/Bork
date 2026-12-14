@@ -477,28 +477,106 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
 
 /// What a callee's returned `Buf` is, for its callers (#434). Only a buffer the callee allocated itself, never published,
 /// consumed or handed to anything else, in the arena of one of its own arguments is `Owned`; everything else is `Unknown`
-/// and a call result keeps having no owner. Not transitive: a callee that returns another call's buffer is `Unknown`.
+/// and a call result keeps having no owner. Transitive through acyclic calls (callees are summarised first); recursion is `Unknown`.
 #[derive(Clone, Default, Debug)]
 pub struct Summaries {
     /// Callee name -> index (among its arguments) of the argument whose arena holds the returned buffer.
     buf: BTreeMap<String, usize>,
 }
 
+/// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
+fn calls_in_body(body: &Body) -> Vec<&str> {
+    body.blocks
+        .iter()
+        .filter_map(|b| b.term.as_ref())
+        .filter_map(|t| match &t.kind {
+            TermKind::Call { callee, .. } => Some(callee.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// SCCs of the unique-name call graph, callees before callers. Iterative (explicit stacks): call chains are as deep as
+/// the program, the compiler's own stack is not.
+fn callee_first_sccs(unique: &BTreeMap<&str, &Body>) -> Vec<Vec<String>> {
+    let names: Vec<&str> = unique.keys().copied().collect();
+    let index: BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let mut adj = vec![Vec::new(); names.len()];
+    let mut radj = vec![Vec::new(); names.len()];
+    for (i, n) in names.iter().enumerate() {
+        for c in calls_in_body(unique[n]) {
+            if let Some(&j) = index.get(c) {
+                adj[i].push(j);
+                radj[j].push(i);
+            }
+        }
+    }
+    // Kosaraju, pass 1: DFS finish order on the call edges.
+    let mut seen = vec![false; names.len()];
+    let mut finish = Vec::with_capacity(names.len());
+    for root in 0..names.len() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while let Some(&mut (n, ref mut next)) = stack.last_mut() {
+            if let Some(&m) = adj[n].get(*next) {
+                *next += 1;
+                if !seen[m] {
+                    seen[m] = true;
+                    stack.push((m, 0));
+                }
+            } else {
+                finish.push(n);
+                stack.pop();
+            }
+        }
+    }
+    // Pass 2: DFS on the reversed edges in reverse finish order; each tree is one SCC. Components come out callers
+    // first (sources of the condensation), so they are reversed at the end.
+    let mut done = vec![false; names.len()];
+    let mut comps = Vec::new();
+    for &root in finish.iter().rev() {
+        if done[root] {
+            continue;
+        }
+        done[root] = true;
+        let (mut comp, mut stack) = (Vec::new(), vec![root]);
+        while let Some(n) = stack.pop() {
+            comp.push(names[n].to_string());
+            for &m in &radj[n] {
+                if !done[m] {
+                    done[m] = true;
+                    stack.push(m);
+                }
+            }
+        }
+        comps.push(comp);
+    }
+    comps.reverse();
+    comps
+}
+
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
         let bodies: Vec<&Body> = bodies.into_iter().collect();
-        let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for b in &bodies {
-            *names.entry(b.name.as_str()).or_default() += 1;
+            *counts.entry(b.name.as_str()).or_default() += 1;
         }
-        let none = Summaries::default();
-        let mut buf = BTreeMap::new();
-        for b in bodies.iter().filter(|b| names[b.name.as_str()] == 1) {
-            if let Some(i) = buf_summary(b, tcx, &none) {
-                buf.insert(b.name.clone(), i);
+        let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
+        let mut sums = Summaries::default();
+        for scc in callee_first_sccs(&unique) {
+            let name = scc[0].as_str();
+            if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
+                continue; // recursion is unknown
+            }
+            if let Some(i) = buf_summary(unique[name], tcx, &sums) {
+                sums.buf.insert(name.to_string(), i);
             }
         }
-        Summaries { buf }
+        sums
     }
 }
 

@@ -1,6 +1,9 @@
 //! #434 (ADP-M6a.2): what `verify_executable` (structure, Conf, T1, SP) accepts and rejects, at source level. The codegen
 //! gate runs exactly this function, so a program rejected here never reaches LLVM.
 
+mod common;
+
+use common::gate_fixtures;
 use bork::frontend::check_allowing_unsafe;
 use bork::mir::build::build_program;
 use bork::mir::safepoint::verify_executable_with;
@@ -161,9 +164,26 @@ fn a_returned_buffer_that_a_grow_relocated_is_not_a_fresh_buffer() {
 }
 
 #[test]
-fn a_summary_is_not_transitive() {
-    let wrap = "unsafe fun wrap(h: H): Buf<i32> {\n    return h.fresh(2)\n}\n";
-    assert_rejected(&buf_program("", wrap, &format!("{H0}        val s = S(wrap(h), 0)")), NO_OWNER);
+fn a_summary_through_a_wrapper_is_transitive() {
+    // #440 case 3 (was `a_summary_is_not_transitive`): `wrap` returns the buffer `H.fresh` allocated in `h`'s arena.
+    assert_clean(&gate_fixtures::case3_wrapper());
+}
+
+#[test]
+fn mutually_recursive_callees_have_no_summary() {
+    assert_rejected(&gate_fixtures::case3_mutual_recursion(), NO_OWNER);
+}
+
+#[test]
+fn a_multi_return_body_with_one_unproven_return_has_no_summary() {
+    // Acyclic: one return proven (own fresh allocation), the other an unknown owner.
+    assert_rejected(&gate_fixtures::case3_mixed_returns(), NO_OWNER);
+}
+
+#[test]
+fn a_multi_return_body_with_different_parameter_owners_has_no_summary() {
+    // Acyclic: both returns proven but owned by different parameter arenas (a vs b).
+    assert_rejected(&gate_fixtures::case3_conflicting_owners(), NO_OWNER);
 }
 
 #[test]

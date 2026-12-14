@@ -141,17 +141,58 @@ fn a_returned_buffer_is_owned_only_when_exactly_one_new_unpublished_unconsumed_a
     });
 }
 
+const MULTI_WRAP: &str = "class H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }\n}\n\
+unsafe fun wrap(h: H): Buf<i32> {\n    return h.fresh(2)\n}\n\
+unsafe fun wrap1(k: i32, h: H): Buf<i32> {\n    return h.fresh(k)\n}\n\
+unsafe fun chain(h: H, extra: i32): Buf<i32> {\n    return wrap1(extra, h)\n}\n\
+unsafe fun maybe(h: H, n: i32): Buf<i32> {\n    if (n > 0) { return h.fresh(2) }\n    return bufEmpty::<i32>()\n}\n\
+unsafe fun pick(a: H, b: H, flag: bool): Buf<i32> {\n    if (flag) { return a.fresh(1) }\n    return b.fresh(2)\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val k = H(0)\n        val a = wrap(h)\n        val b = chain(h, 3)\n        val c = maybe(h, 1)\n        val d = pick(h, k, true)\n        return 0\n    }\n}\n";
+
+fn named(s: &Summaries) -> BTreeMap<&str, usize> {
+    s.buf.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+}
+
 #[test]
-fn a_summary_names_the_argument_whose_arena_holds_the_buffer_and_is_never_transitive() {
-    let (tcx, bodies) = program_bodies(WRAPPED);
-    fn named(s: &Summaries) -> Vec<(&str, usize)> {
-        s.buf.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+fn summaries_bottom_out_through_multiple_wrappers_and_permuted_arguments() {
+    // Bodies: H.fresh (arg0 = receiver), wrap(h) -> h.fresh(2) (arg0), wrap1(k, h) -> h.fresh(k) (arg1),
+    // chain(h, extra) -> wrap1(extra, h) (arg0, forwarded through inner index 1), maybe/pick as in the gate fixtures.
+    let (tcx, bodies) = program_bodies(MULTI_WRAP);
+    let names: Vec<&str> = bodies.iter().map(|b| b.name.as_str()).collect();
+    for want in ["H.fresh", "wrap", "wrap1", "chain", "maybe", "pick", "main"] {
+        assert!(names.contains(&want), "fixture body {want} unreachable after monomorphization: {names:?}");
     }
-    assert_eq!(named(&Summaries::of(&bodies, &tcx)), [("H.fresh", 0)]);
-    // Whatever the order of the bodies, `wrap` (which returns another call's buffer) has none.
+    let sums = Summaries::of(&bodies, &tcx);
+    let named = named(&sums);
+    assert_eq!(named.get("H.fresh"), Some(&0));
+    assert_eq!(named.get("wrap"), Some(&0));
+    assert_eq!(named.get("wrap1"), Some(&1), "h is argument index 1 in wrap1(k, h)");
+    assert_eq!(named.get("chain"), Some(&0), "forwarded through inner index 1 to chain's arg 0 (h)");
+    assert!(!named.contains_key("maybe"), "mixed proven/unknown returns get no summary");
+    assert!(!named.contains_key("pick"), "two proven returns with different parameter owners get no summary");
     let mut reversed = bodies.clone();
     reversed.reverse();
-    assert_eq!(named(&Summaries::of(&reversed, &tcx)), [("H.fresh", 0)]);
+    let rev = Summaries::of(&reversed, &tcx);
+    assert_eq!(rev.buf, sums.buf, "body order must not change summaries");
+}
+
+#[test]
+fn a_three_level_wrapper_chain_summarises_callees_first() {
+    let (tcx, bodies) = program_bodies(MULTI_WRAP);
+    // chain -> wrap1 -> H.fresh: processing callers before callees would leave `chain` without a summary.
+    assert_eq!(named(&Summaries::of(&bodies, &tcx)).get("chain"), Some(&0));
+}
+
+#[test]
+fn the_mixed_return_fixture_reaches_the_all_return_ownership_check_not_buf_leaves() {
+    let (tcx, bodies) = program_bodies(MULTI_WRAP);
+    for name in ["maybe", "pick"] {
+        let body = bodies.iter().find(|b| b.name == name).unwrap();
+        let sums = Summaries::default();
+        assert!(!make_ctx(body, &tcx, None, &sums).buf_leaves(body), "{name} must not be rejected by buf_leaves");
+        assert!(super::run(body, &tcx, None, &sums).0.is_empty(), "{name} must not be rejected by the verifier");
+        assert!(buf_summary(body, &tcx, &sums).is_none(), "{name}");
+    }
 }
 
 #[test]
