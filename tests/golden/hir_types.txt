@@ -129,6 +129,7 @@ programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.capacity(this: &Vec<T
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/adaptive_refs/weak_behind_loop_backedge.bork::make() -> ArenaRef<Node>
 programs/build/adaptive_refs/weak_behind_loop_backedge.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork::pickId(r: ArenaRef<Node>) -> i32
 programs/build/adaptive_refs/weak_behind_loop_backedge.bork::main() -> i32
 programs/build/adaptive_refs/weak_eq_witnesses.bork::make() -> ArenaRef<Node>
 programs/build/adaptive_refs/weak_eq_witnesses.bork::watch(w: ArenaRef<Node>) -> Node

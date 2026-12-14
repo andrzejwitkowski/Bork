@@ -254,28 +254,41 @@ fn the_container_fixture_stores_its_cycle_edge_in_a_grown_buffer() {
 }
 
 /// #403: the only poll between the root drop and the second Weak check is the loop latch, so erasing it in LLVM (MIR placement and
-/// verification untouched) keeps the witness alive in every iteration: the observed trace changes from 10111 to 10000.
+/// verification untouched) keeps the witness alive in every iteration: the observed trace changes from 10111 to 10000. The loop body
+/// contains only the Eq check; independent post-loop `ref_eq`, `observe` (if val) and `ref_is_none` reads of the same Weak sit after
+/// the latch poll and clone the Weak field directly (no Rehome normalization before them).
 #[test]
 fn the_latch_poll_decides_when_the_weak_behind_the_backedge_expires() {
     let mir = main_mir("weak_behind_loop_backedge.bork");
-    let latches: Vec<_> = (0..mir.len()).filter(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb")).collect();
-    assert_eq!(latches.len(), 1, "exactly one latch poll: {mir:?}");
+    let loop_header = block_of(&mir, mir.iter().position(|l| l.contains("= lt(")).expect("loop header condition"));
+    let latches: Vec<_> = (0..mir.len()).filter(|&i| mir[i] == "collection_safepoint" && mir[i + 1] == format!("goto bb{loop_header}")).collect();
+    assert_eq!(latches.len(), 1, "exactly one poll jumping back to the loop header bb{loop_header}: {mir:?}");
     let latch_bb: usize = (0..=latches[0]).rev().find_map(|i| mir[i].strip_prefix("bb").and_then(|r| r.strip_suffix(':')).and_then(|n| n.parse().ok())).unwrap();
-    let drop_root = at(&mir, "ref_store_adaptive _3.0 owner=object_arena(_3) none", 0);
+    let drop_root = (0..latches[0]).rev().find(|&i| mir[i].contains("ref_store_adaptive") && mir[i].ends_with("none")).expect("root drop before the latch");
     assert!(!mir[drop_root..latches[0]].iter().any(|l| l == "collection_safepoint"), "no poll between the root drop and the latch");
+    // Executable MIR ordering: drop -> latch poll -> post-loop Eq -> post-loop if val (observe) -> post-loop IsNone (elvis).
+    // No observation guard is inside the loop, and no conversion/Rehome sits between the latch and the observations.
+    let find_after = |needle: &str| (latches[0] + 1..mir.len()).find(|&i| mir[i].contains(needle)).unwrap_or_else(|| panic!("`{needle}` not found after the latch: {mir:?}"));
+    let obs_eq = find_after("ref_eq");
+    let obs_ifval = find_after("= observe copy");
+    let obs_isnone = find_after("ref_is_none");
+    assert!(latches[0] < obs_eq && obs_eq < obs_ifval && obs_ifval < obs_isnone, "post-loop observations must follow the latch poll (latch {}, eq {}, if-val {}, is_none {})", latches[0], obs_eq, obs_ifval, obs_isnone);
+    assert!(!mir[..latches[0]].iter().any(|l| l.contains("observe ") || l.contains("ref_is_none")), "no if val/IsNone observation inside the loop body, only the Eq check: {:?}", &mir[..latches[0]]);
+    assert!(!mir[latches[0]..].iter().any(|l| l.contains("ref_rehome")), "post-loop observations must read the Weak field directly, without Rehome normalization: {:?}", &mir[latches[0]..]);
     let full = build("weak_behind_loop_backedge.bork", Keep::All, "backedge-full");
     let mutant = build("weak_behind_loop_backedge.bork", Keep::Without(vec![latch_bb]), "backedge-no-latch");
     for collector in ["pending", "eager"] {
         let f = run(&full, collector);
         let m = run(&mutant, collector);
-        assert_eq!((f.code, f.stdout.as_str(), f.blocked), (127, "10111\n", 0), "{collector}");
-        assert_eq!((m.code, m.stdout.as_str(), m.blocked), (16, "10000\n", 0), "{collector}: without the latch poll nothing collects before the end");
+        assert_eq!((f.code, f.stdout.as_str(), f.blocked), (127, "10111\n1\n0\n7\n", 0), "{collector}: latch collects; Eq/if-val/IsNone all see the expired Weak");
+        assert_eq!((m.code, m.stdout.as_str(), m.blocked), (16, "10000\n0\n2\n7\n", 0), "{collector}: without the latch poll the loop checks and both direct reads see the live Weak");
     }
-    // Pending polls 4 and 4: the same count, different places (the work-driven polls move to the end); EAGER loses exactly the 4 latch visits.
+    // EAGER 10 -> 7: four latch visits disappear; the live Weak in the mutant takes the `if val` payload branch whose
+    // `RegionExit` adds one poll (the expired Weak in the full run skips that branch).
     let (fe, me) = (run(&full, "eager"), run(&mutant, "eager"));
-    assert_eq!((fe.polls, me.polls), (8, 4), "EAGER: 8 -> 4, exactly the 4 latch visits are lost");
+    assert_eq!((fe.polls, me.polls), (10, 7), "EAGER: 10 -> 7 (4 latch visits lost, 1 post-if-val poll gained while live)");
     let (fp, mp) = (run(&full, "pending"), run(&mutant, "pending"));
-    assert_eq!((fp.polls, mp.polls), (4, 4), "Pending: 4 -> 4, the same count in different places");
+    assert_eq!((fp.polls, mp.polls), (7, 7), "Pending: 7 -> 7, the same count in different places");
 }
 
 /// #448: exact aggregated poll counts of the five Weak programs (baselines of the #452 report, re-measured on the current code) with the
@@ -284,7 +297,7 @@ fn the_latch_poll_decides_when_the_weak_behind_the_backedge_expires() {
 fn weak_programs_have_exact_poll_counts_and_outcomes() {
     // (program, pending polls, eager polls, pending (exit, stdout), eager (exit, stdout))
     let table: [(&str, u64, u64, (i32, &str)); 5] = [
-        ("weak_behind_loop_backedge.bork", 4, 8, (127, "10111\n")),
+        ("weak_behind_loop_backedge.bork", 7, 10, (127, "10111\n1\n0\n7\n")),
         ("weak_pin_protects_cycle.bork", 7, 13, (20, "2\n0\n")),
         ("weak_resurrected_then_released.bork", 7, 17, (20, "2\n0\n")),
         ("weak_upgrade_in_guard_rooted.bork", 8, 12, (4, "4\n")),

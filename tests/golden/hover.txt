@@ -23,7 +23,7 @@ programs/build/adaptive_refs/structural_ref.bork: hits=23 hash=09ae30e2ada3b0eb
 programs/build/adaptive_refs/two_observations_independent.bork: hits=224 hash=af685bd979665601
 programs/build/adaptive_refs/two_observations_same_cycle.bork: hits=167 hash=b499f23aefe448a4
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork: hits=135 hash=217956baa39c264d
-programs/build/adaptive_refs/weak_behind_loop_backedge.bork: hits=66 hash=10524478c4a7bdf2
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: hits=129 hash=916e528dd6205b62
 programs/build/adaptive_refs/weak_eq_witnesses.bork: hits=190 hash=7a0a2f90a0c9a8a5
 programs/build/adaptive_refs/weak_expired_to_none.bork: hits=100 hash=c7b7a629c1b5c0e3
 programs/build/adaptive_refs/weak_live_to_ref.bork: hits=69 hash=d1dc052f1cca5f17

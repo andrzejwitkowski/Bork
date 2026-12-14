@@ -919,20 +919,30 @@ Arenas
 │   └── c [Local]
 ├── fun watch
 │   └── w [Local]
+├── fun pickId
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
 └── fun main
+    ├── spare [Local]
     ├── h [Local]
     ├── probe [Local]
     ├── trace [Local]
     ├── i [Local]
+    ├── seen [Local]
     ├── Block
     │   ├── root [Local]
     │   └── h [Shared ← fun main]
-    └── WhileLoop
-        ├── trace [Copy]
-        ├── probe [Shared ← fun main]
-        ├── i [Copy]
-        └── IfThen
-            └── trace [Copy]
+    ├── WhileLoop
+    │   ├── trace [Copy]
+    │   ├── probe [Shared ← fun main]
+    │   ├── i [Copy]
+    │   └── IfThen
+    │       └── trace [Copy]
+    ├── IfThen
+    ├── IfElse
+    └── IfValSome
+        └── n [Borrow ← presence guard]
 == programs/build/adaptive_refs/weak_eq_witnesses.bork
 Arenas
 ├── fun make

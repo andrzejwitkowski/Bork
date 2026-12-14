@@ -6488,94 +6488,176 @@ fn Vec.reserveExact<Ref<Node>> (parent=true, sink=false) {
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
   let _1: unit [Hidden(DebugScope)]
-  let _2: Holder [Temp]
-  let _3: Holder [Val] h
-  let _4: unit [Hidden(DebugScope)]
-  let _5: ArenaRef<Node> [Temp]
-  let _6: ArenaRef<Node> [Val] root
-  let _7: ArenaRef<Node> [Temp]
-  let _8: Ref<Node> [Temp]
-  let _9: Ref<Node> [Temp]
-  let _10: ArenaRef<Node> [Temp]
-  let _11: Node [Temp]
-  let _12: Node [Val] probe
-  let _13: i32 [Var] trace
-  let _14: i32 [Var] i
-  let _15: bool [Temp]
-  let _16: unit [Hidden(DebugScope)]
-  let _17: unit [Hidden(DebugScope)]
-  let _18: i32 [Temp]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Node [Temp]
+  let _4: ArenaRef<Node> [Temp]
+  let _5: ArenaRef<Node> [Val] spare
+  let _6: Holder [Temp]
+  let _7: Holder [Val] h
+  let _8: unit [Hidden(DebugScope)]
+  let _9: ArenaRef<Node> [Temp]
+  let _10: ArenaRef<Node> [Val] root
+  let _11: ArenaRef<Node> [Temp]
+  let _12: Ref<Node> [Temp]
+  let _13: Ref<Node> [Temp]
+  let _14: ArenaRef<Node> [Temp]
+  let _15: Node [Temp]
+  let _16: Node [Val] probe
+  let _17: i32 [Var] trace
+  let _18: i32 [Var] i
   let _19: bool [Temp]
-  let _20: ArenaRef<Node> [Temp]
+  let _20: unit [Hidden(DebugScope)]
   let _21: unit [Hidden(DebugScope)]
   let _22: i32 [Temp]
-  let _23: i32 [Temp]
+  let _23: bool [Temp]
+  let _24: ArenaRef<Node> [Temp]
+  let _25: unit [Hidden(DebugScope)]
+  let _26: i32 [Temp]
+  let _27: i32 [Temp]
+  let _28: bool [Temp]
+  let _29: ArenaRef<Node> [Temp]
+  let _30: i32 [Temp]
+  let _31: unit [Hidden(DebugScope)]
+  let _32: unit [Hidden(DebugScope)]
+  let _33: i32 [Var] seen
+  let _34: ArenaRef<Node> [Temp]
+  let _35: unit [Temp]
+  let _36: &Node [Val]
+  let _37: bool [Temp]
+  let _38: unit [Hidden(DebugScope)]
+  let _39: ArenaRef<Node> [Temp]
+  let _40: ArenaRef<Node> [Temp]
+  let _41: bool [Temp]
+  let _42: ArenaRef<Node> [Temp]
+  let _43: i32 [Temp]
   region r0 Block
   region r1 Block in r0
   region r2 While in r0
   region r3 IfThen in r2
+  region r4 IfThen in r0
+  region r5 IfElse in r0
+  region r6 PresenceSome in r0
   bb0:
     storage_live _1
     region_enter r0
     collection_safepoint
-    _2 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
-    ref_store_fresh_adaptive _2.0 owner=current none  // label "Holder.slot": Ref<Node> decl owner=current
-    register_drop current _2.0 RefSlot
-    _3 = copy _2  // label "h": Holder decl
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+    _3.0 = 7  // label "Node.id": i32 decl owner=fresh2
+    ref_store_fresh_adaptive _3.1 owner=fresh2 none  // label "Node.parent": Ref<Node> decl owner=fresh2
+    register_drop fresh2 _3.1 RefSlot
+    ref_store_fresh _3.2 owner=fresh2 none  // label "Node.child": ArenaRef<Node> decl owner=fresh2
+    register_drop fresh2 _3.2 RefSlot
+    _4 = ref_create source=current target=object_arena(_3) copy _3
+    _5 = move _4  // label "spare": ArenaRef<Node> decl
+    register_drop current _5 RefSlot
+    _6 = alloc Object { class: "Holder" } in current  // label "Holder": Holder
+    ref_store_fresh_adaptive _6.0 owner=current none  // label "Holder.slot": Ref<Node> decl owner=current
+    register_drop current _6.0 RefSlot
+    _7 = copy _6  // label "h": Holder decl
     region_enter r1
-    storage_live _4
-    _5 = call make() +current +current -> bb1
+    storage_live _8
+    _9 = call make() +current +current -> bb1
   bb1:
-    _6 = move _5  // label "root": ArenaRef<Node> decl
-    register_drop current _6 RefSlot
-    _7 = ref_clone copy _6
-    _8 = ref_rehome_adaptive owner=object_arena(_3) move _7
-    ref_store_adaptive _3.0 owner=object_arena(_3) move _8
-    storage_dead _4
+    _10 = move _9  // label "root": ArenaRef<Node> decl
+    register_drop current _10 RefSlot
+    _11 = ref_clone copy _10
+    _12 = ref_rehome_adaptive owner=object_arena(_7) move _11
+    ref_store_adaptive _7.0 owner=object_arena(_7) move _12
+    storage_dead _8
     region_exit r1
     collection_safepoint
-    _9 = ref_clone copy _3.0
-    _10 = ref_rehome owner=current move _9
-    _11 = call watch(move _10) +current +current -> bb2
+    _13 = ref_clone copy _7.0
+    _14 = ref_rehome owner=current move _13
+    _15 = call watch(move _14) +current +current -> bb2
   bb2:
-    _12 = copy _11  // label "probe": Node decl
-    _13 = 1  // label "trace": i32 decl
-    _14 = 0  // label "i": i32 decl
-    ref_store_adaptive _3.0 owner=object_arena(_3) none
-    storage_live _16
+    _16 = copy _15  // label "probe": Node decl
+    _17 = 1  // label "trace": i32 decl
+    _18 = 0  // label "i": i32 decl
+    ref_store_adaptive _7.0 owner=object_arena(_7) none
+    storage_live _20
     goto bb3
   bb3:
-    _15 = lt(copy _14, 4)
-    switch copy _15 [ 1 -> bb4, else -> bb6]
+    _19 = lt(copy _18, 4)
+    switch copy _19 [ 1 -> bb4, else -> bb6]
   bb4:
-    storage_live _17
-    _18 = mul(copy _13, 10)
-    _13 = copy _18
-    _20 = ref_clone copy _12.2
-    _19 = ref_eq move _20, none
-    switch copy _19 [ 1 -> bb7, else -> bb8]
+    storage_live _21
+    _22 = mul(copy _17, 10)
+    _17 = copy _22
+    _24 = ref_clone copy _16.2
+    _23 = ref_eq move _24, none
+    switch copy _23 [ 1 -> bb7, else -> bb8]
   bb5:
     collection_safepoint
     goto bb3
   bb6:
-    storage_dead _16
-    intrinsic PrintlnInt(copy _13)
-    _0 = copy _13
+    storage_dead _20
+    intrinsic PrintlnInt(copy _17)
+    _29 = ref_clone copy _16.2
+    _28 = ref_eq move _29, none
+    switch copy _28 [ 1 -> bb9, else -> bb10]
+  bb7:
+    storage_live _25
+    _26 = add(copy _17, 1)
+    _17 = copy _26
+    storage_dead _25
+    goto bb8
+  bb8:
+    _27 = add(copy _18, 1)
+    _18 = copy _27
+    storage_dead _21
+    goto bb5
+  bb9:
+    storage_live _31
+    _30 = 1
+    storage_dead _31
+    goto bb11
+  bb10:
+    storage_live _32
+    _30 = 0
+    storage_dead _32
+    goto bb11
+  bb11:
+    intrinsic PrintlnInt(copy _30)
+    _33 = 0  // label "seen": i32 decl
+    _34 = ref_clone copy _16.2
+    (_35, _36, _37) = observe copy _34
+    ref_drop move _34
+    switch copy _37 [ 1 -> bb13, else -> bb14]
+  bb12:
+    intrinsic PrintlnInt(copy _33)
+    _40 = ref_clone copy _16.2
+    _41 = ref_is_none copy _40
+    switch copy _41 [ 1 -> bb16, else -> bb15]
+  bb13:
+    goto bb12
+  bb14:
+    region_enter r6
+    storage_live _38
+    observation_register current _35
+    _33 = copy _36.0
+    storage_dead _38
+    region_exit r6
+    collection_safepoint
+    goto bb12
+  bb15:
+    _39 = move _40
+    goto bb17
+  bb16:
+    ref_drop move _40
+    _42 = ref_clone copy _5
+    _39 = move _42
+    goto bb17
+  bb17:
+    _43 = call pickId(move _39) +current -> bb18
+  bb18:
+    intrinsic PrintlnInt(copy _43)
+    _0 = copy _17
     storage_dead _1
     region_exit r0
     collection_safepoint
     return
-  bb7:
-    storage_live _21
-    _22 = add(copy _13, 1)
-    _13 = copy _22
-    storage_dead _21
-    goto bb8
-  bb8:
-    _23 = add(copy _14, 1)
-    _14 = copy _23
-    storage_dead _17
-    goto bb5
 }
 
 fn make (parent=true, sink=true) {
@@ -6648,6 +6730,49 @@ fn watch (parent=true, sink=true) {
     register_drop fresh3 _5.2 RefSlot
     _0 = copy _5
     storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn pickId (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<Node> [Temp]
+  let _4: unit [Temp]
+  let _5: &Node [Val]
+  let _6: bool [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: i32 [Temp]
+  region r0 Block
+  region r1 PresenceSome in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _3 = ref_clone copy _1
+    (_4, _5, _6) = observe copy _3
+    ref_drop move _3
+    switch copy _6 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _8 = sub(0, 1)
+    _0 = copy _8
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _7
+    observation_register current _4
+    _0 = copy _5.0
+    storage_dead _7
+    storage_dead _2
+    region_exit r1
+    collection_safepoint
     region_exit r0
     collection_safepoint
     return

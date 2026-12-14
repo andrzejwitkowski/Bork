@@ -348,7 +348,7 @@ mod cli {
         // Task 3: Off retains the unreachable cycle, tracing reclaims it; the Weak witness sees the difference.
         Row { retained_off: true, collected: Some((0, "0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("s34b_unrooted_cycle.bork", 2, "2\n", true) },
         Row { retained_off: true, collected: Some((0, "1\n2\n3\n0\n0\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 0, "1\n2\n3\n1\n2\n3\n", true) },
-        Row { retained_off: true, collected: Some((127, "10111\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n", true) },
+        Row { retained_off: true, collected: Some((127, "10111\n1\n0\n7\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n0\n2\n2\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_resurrected_then_released.bork", 22, "2\n2\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_pin_protects_cycle.bork", 22, "2\n2\n", true) },
         Row { retained_off: true, collected: Some((0, "0\n1\n0\n0\n7\n2\n1\n1\n1\n7\n7\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 0, "0\n0\n0\n0\n2\n2\n0\n0\n0\n2\n2\n", true) },

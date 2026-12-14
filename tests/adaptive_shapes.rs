@@ -92,13 +92,19 @@ fun main(): i32 {
 
 const GENERIC_INSTANCE: &str = r#"class Node { id: i32 }
 class Box<T> { value: T }
+fun lift<T>(a: ArenaRef<T>): Ref<T> {
+    val r: Ref<T> = a
+    return r
+}
 fun keep<T>(x: T): T { return x }
 fun idOf(r: Ref<Node>): i32 {
     if val x = r { return x.id }
     return 0
 }
 fun main(): i32 {
-    val r: Ref<Node> = Node(7)
+    val n = Node(7)
+    val a: ArenaRef<Node> = n
+    val r: Ref<Node> = lift(a)
     val b = Box(r)
     val kept = keep(b)
     println(idOf(kept.value))

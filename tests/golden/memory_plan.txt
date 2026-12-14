@@ -71,10 +71,11 @@ programs/build/adaptive_refs/vec_holds_ref_cycle.bork: 1102..1106 Node Dynamic P
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork: 1134..1138 Node Dynamic Program
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork: 1230..1234 Node Dynamic Program
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork: 3685..3688 Vec<Ref<Node>> Dynamic Program
-programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 795..799 Node Dynamic Program
-programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 827..831 Node Dynamic Program
-programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1018..1022 Node Dynamic Program
-programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1068..1074 Holder Lexical LexicalScope(2)
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1424..1428 Node Dynamic Program
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1456..1460 Node Dynamic Program
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1647..1651 Node Dynamic Program
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1911..1915 Node Dynamic Program
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork: 1943..1949 Holder Lexical LexicalScope(4)
 programs/build/adaptive_refs/weak_eq_witnesses.bork: 917..921 Node Dynamic Program
 programs/build/adaptive_refs/weak_eq_witnesses.bork: 949..953 Node Dynamic Program
 programs/build/adaptive_refs/weak_eq_witnesses.bork: 1045..1049 Node Dynamic Program
