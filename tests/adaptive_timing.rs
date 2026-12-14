@@ -410,6 +410,44 @@ fn same_cycle_outer_pin_survives_the_inner_release_and_expires_after_its_own() {
     assert_eq!((off.code, off.stdout.as_str(), off.polls), (0, "2\n2\n2\n0\n0\n", 0));
 }
 
+/// Successor blocks of every block of a printed MIR body (every `bbN` named by its last line).
+fn block_successors(mir: &[String]) -> std::collections::BTreeMap<usize, Vec<usize>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut cur = None;
+    for l in mir {
+        if let Some(n) = l.strip_prefix("bb").and_then(|r| r.strip_suffix(':')).and_then(|n| n.parse().ok()) {
+            cur = Some(n);
+            out.insert(n, Vec::new());
+        } else if let (Some(c), true) = (cur, l.starts_with("goto bb") || l.starts_with("switch ") || l.contains("-> bb")) {
+            let mut v = Vec::new();
+            for w in l.split(|ch: char| !ch.is_ascii_alphanumeric()).filter_map(|w| w.strip_prefix("bb").and_then(|n| n.parse::<usize>().ok())) {
+                v.push(w);
+            }
+            out.insert(c, v);
+        }
+    }
+    out
+}
+
+/// Edges (from, to) whose target is on the DFS stack from bb0.
+fn dfs_back_edges(succs: &std::collections::BTreeMap<usize, Vec<usize>>) -> Vec<(usize, usize)> {
+    fn go(n: usize, succs: &std::collections::BTreeMap<usize, Vec<usize>>, stack: &mut Vec<usize>, done: &mut std::collections::BTreeSet<usize>, out: &mut Vec<(usize, usize)>) {
+        stack.push(n);
+        for &t in succs.get(&n).into_iter().flatten() {
+            if stack.contains(&t) {
+                out.push((n, t));
+            } else if !done.contains(&t) {
+                go(t, succs, stack, done, out);
+            }
+        }
+        stack.pop();
+        done.insert(n);
+    }
+    let mut out = Vec::new();
+    go(0, succs, &mut Vec::new(), &mut std::collections::BTreeSet::new(), &mut out);
+    out
+}
+
 /// The upgrade, the end of the observation's life (RegionExit), the poll right after it and the loop latch, in order, for both guard fixtures;
 /// then which generated poll the expiry belongs to, by keeping or erasing single polls of `main` in LLVM (MIR and its verification untouched).
 /// Exact `polls` per variant (pending, eager): `callee-only` = the polls of `make`/`watch`, identical in every variant.
@@ -429,9 +467,28 @@ fn guard_fixtures_order_the_upgrade_the_release_and_the_polls_and_name_the_colle
         let exit = at(&mir, "region_exit", reg);
         assert_eq!(mir[exit + 1], "collection_safepoint", "{name}: the observation's region exit is followed by a safepoint");
         assert!(!mir[reg..exit].iter().any(|l| l == "collection_safepoint"), "{name}: no poll while the observation is pinned");
-        let latch = (0..mir.len()).find(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb")).expect("the loop latch poll");
+        // The latch poll is a poll in a block whose `goto` is a DFS BACK edge of the block graph from bb0 (its target is still on the stack: the
+        // loop header). Block numbers are not execution order, so a numeric comparison would also accept `bb9 -> bb7`.
+        let succs = block_successors(&mir);
+        let back_edges = dfs_back_edges(&succs);
+        let backedges: Vec<usize> = (0..mir.len())
+            .filter(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb") && back_edges.contains(&(block_of(&mir, i), mir[i + 1]["goto bb".len()..].parse::<usize>().unwrap())))
+            .collect();
+        assert_eq!(backedges.len(), 1, "{name}: exactly one poll sits on a loop back edge: {backedges:?}");
+        let latch = backedges[0];
         assert_ne!(latch, exit + 1, "{name}: the latch poll is another poll than the post-exit one");
         let (exit_bb, latch_bb) = (block_of(&mir, exit + 1), block_of(&mir, latch));
+        // Execution order: from the post-exit poll the chain of unconditional jumps reaches the latch block, so the exit poll runs first.
+        let mut cur = exit_bb;
+        for _ in 0..mir.len() {
+            if cur == latch_bb {
+                break;
+            }
+            let start = mir.iter().position(|l| *l == format!("bb{cur}:")).expect("block label");
+            let end = (start + 1..mir.len()).find(|&i| mir[i].starts_with("bb") && mir[i].ends_with(':')).unwrap_or(mir.len());
+            cur = mir[start..end].iter().rev().find_map(|l| l.strip_prefix("goto bb").and_then(|n| n.parse().ok())).unwrap_or_else(|| panic!("{name}: bb{cur} does not continue by goto toward the latch"));
+        }
+        assert_eq!(cur, latch_bb, "{name}: the post-RegionExit poll (bb{exit_bb}) reaches the latch poll (bb{latch_bb}) by unconditional jumps");
         let label = name.trim_end_matches(".bork");
         for (tag, pending, eager, (code, stdout), destroyed) in counts {
             let keep = match tag {
