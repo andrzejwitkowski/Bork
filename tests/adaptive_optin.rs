@@ -309,6 +309,9 @@ mod cli {
                 if !w.gate_open && !s.is_zero_collector() {
                     return Err(format!("the collector ran without a backward lease: {s:?}"));
                 }
+                if s.polls != s.collections {
+                    return Err(format!("polls != collections (every executed poll of a successful run collects): {s:?}"));
+                }
                 if s.blocked != 0 {
                     return Err(format!("blocked != 0 (a collection was refused while a root was held): {s:?}"));
                 }
@@ -435,6 +438,18 @@ mod cli {
 
     /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
     /// a wrong drained expectation. (No fixture has a hidden lease yet; the swapped row is checked against the adaptive one.)
+    /// The counter invariants are live: a stats line with `polls != collections`, or with `blocked > 0`, is rejected.
+    #[test]
+    fn inconsistent_gc_counters_are_rejected() {
+        let ok = Expected { exit: 0, stdout: "", stats: Some(StatsExpect { gate_open: true, min_collections: 0, min_destroyed: 0 }), audit: None };
+        let run_with = |stats: &str| Run { code: Some(0), stdout: String::new(), stderr: format!("bork gc stats: {stats}\n") };
+        verify(&ok, &run_with("polls=3 blocked=0 collections=3 arenas_destroyed=0 backward_seen=1")).expect("consistent counters pass");
+        let polls = verify(&ok, &run_with("polls=3 blocked=0 collections=2 arenas_destroyed=0 backward_seen=1")).unwrap_err();
+        assert!(polls.contains("polls != collections"), "{polls}");
+        let blocked = verify(&ok, &run_with("polls=3 blocked=1 collections=3 arenas_destroyed=0 backward_seen=1")).unwrap_err();
+        assert!(blocked.contains("blocked != 0"), "{blocked}");
+    }
+
     #[test]
     fn a_swapped_lease_class_is_detected() {
         let adaptive = ROWS.iter().find(|r| r.fixture == "weak_live_to_ref.bork").unwrap();

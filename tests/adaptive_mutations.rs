@@ -165,3 +165,38 @@ fn sp_safepoint_between_clone_and_register_drop_is_rejected() {
         ("main".into(), b, i + 1)
     });
 }
+
+/// T1, Ref write across a safepoint in the relocation context (Task 12). Right after `BufGrow` in `Stack.push`, a fresh clone of the pushed
+/// `Ref` is stored into a buffer with a collecting safepoint between the clone and the store. The safepoint alone is legal (the temporary
+/// clone is protected and a poll does not move storage), so the clean control stores into the GROWN buffer and is accepted; the mutant
+/// differs ONLY in the destination: the pre-grow buffer, whose storage `BufGrow` relocated, which is a real T1 violation.
+#[test]
+fn t1_ref_write_through_the_relocated_buffer_across_a_safepoint_is_rejected() {
+    assert_mutation("buf_holds_ref_cycle.bork", "T1:", "may have been relocated by a grow", &|bodies, stale| {
+        let push = body(bodies, "Stack.push<Ref<Node>>");
+        let (b, i) = find(push, |k| matches!(k, StmtKind::Intrinsic { op, .. } if format!("{op:?}") == "BufGrow"));
+        let StmtKind::Intrinsic { dst: Some(grown), args, .. } = push.blocks[b].stmts[i].kind.clone() else { panic!("BufGrow has a destination") };
+        let Operand::Reborrow(old) = args[0].clone() else { panic!("BufGrow reborrows the old buffer") };
+        let (cb, ci) = find(push, |k| matches!(k, StmtKind::Ref(RefOp::Clone { .. })));
+        let StmtKind::Ref(RefOp::Clone { dst, src }) = push.blocks[cb].stmts[ci].kind.clone() else { unreachable!() };
+        let (sb, si) = find(push, |k| matches!(k, StmtKind::Intrinsic { op, .. } if format!("{op:?}") == "SlotStore"));
+        let StmtKind::Intrinsic { op, arena, .. } = push.blocks[sb].stmts[si].kind.clone() else { unreachable!() };
+        // A fresh temporary typed like the existing clone temporary.
+        let decl = push.locals[dst.local.0 as usize].clone();
+        let tmp = bork::mir::Local(push.locals.len() as u32);
+        push.locals.push(decl);
+        let template = push.blocks[b].stmts[i].clone();
+        let target = if stale { old } else { grown.clone() };
+        let at = i + 3;
+        let store = StmtKind::Intrinsic { op, args: vec![Operand::Reborrow(target), Operand::Const(bork::mir::Const::Int(0)) /* index: the verifier checks storage identity, not bounds */, Operand::Move(bork::mir::Place::local(tmp))], dst: None, arena };
+        let stmts = [
+            StmtKind::Ref(RefOp::Clone { dst: bork::mir::Place::local(tmp), src }),
+            StmtKind::CollectionSafepoint,
+            store,
+        ];
+        for (k, kind) in stmts.into_iter().enumerate() {
+            push.blocks[b].stmts.insert(i + 1 + k, stmt_like(&template, kind));
+        }
+        ("Stack.push<Ref<Node>>".into(), b, at)
+    });
+}

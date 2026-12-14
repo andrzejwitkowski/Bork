@@ -409,3 +409,95 @@ fn same_cycle_outer_pin_survives_the_inner_release_and_expires_after_its_own() {
     let off = run(&base, "off");
     assert_eq!((off.code, off.stdout.as_str(), off.polls), (0, "2\n2\n2\n0\n0\n", 0));
 }
+
+/// #448 Task 3: the generated polls of a `weak_upgrade_in_guard` fixture: (block of the post-RegionExit poll, block of the latch poll).
+fn guard_polls(name: &str) -> (Vec<String>, usize, usize) {
+    let mir = main_mir(name);
+    let reg = at(&mir, "observation_register current", 0);
+    let exit = at(&mir, "region_exit", reg);
+    assert_eq!(mir[exit + 1], "collection_safepoint", "{name}: the observation's region exit is followed by a safepoint");
+    let latch = (0..mir.len()).find(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb")).expect("the loop latch poll");
+    assert!(latch != exit + 1, "{name}: the latch poll is a different poll from the post-exit one");
+    // The pin is released before the poll that follows it: no statement between the register and the exit is a safepoint.
+    assert!(!mir[reg..exit].iter().any(|l| l == "collection_safepoint"), "{name}: no poll while the observation is pinned");
+    (mir.clone(), block_of(&mir, exit + 1), block_of(&mir, latch))
+}
+
+/// The upgrade, the end of the observation's life (RegionExit), the poll right after it and the loop latch, in order, for both guard fixtures;
+/// then which generated poll the expiry belongs to, by keeping or erasing single polls of `main` in LLVM (MIR and its verification untouched).
+/// Exact `polls` per variant (pending, eager): `callee-only` = the polls of `make`/`watch`, identical in every variant.
+#[test]
+fn guard_fixtures_order_the_upgrade_the_release_and_the_polls_and_name_the_collecting_poll() {
+    // (fixture, [variant, pending polls, eager polls, (code, stdout), arenas destroyed]); the rooted cycle is only reclaimed at the end of `main`.
+    type Variant = (&'static str, u64, u64, (i32, &'static str), u64);
+    let table: [(&str, [Variant; 6]); 2] = [
+        ("weak_upgrade_in_guard_rooted.bork", [("full", 8, 12, (4, "4\n"), 2), ("no-exit-poll", 8, 8, (4, "4\n"), 2), ("no-latch-poll", 8, 8, (4, "4\n"), 2), ("callee-only", 2, 2, (4, "4\n"), 0), ("only-exit", 6, 6, (4, "4\n"), 0), ("only-latch", 6, 6, (4, "4\n"), 0)]),
+        ("weak_upgrade_in_guard_unrooted.bork", [("full", 4, 9, (1, "1\n"), 2), ("no-exit-poll", 4, 8, (1, "1\n"), 2), ("no-latch-poll", 4, 5, (1, "1\n"), 2), ("callee-only", 2, 2, (4, "4\n"), 0), ("only-exit", 3, 3, (1, "1\n"), 2), ("only-latch", 3, 6, (1, "1\n"), 2)]),
+    ];
+    for (name, counts) in table {
+        let mir = main_mir(name);
+        // Order: upgrade (`observe`) -> pin (`observation_register`) -> region exit -> the poll right after it -> ... -> latch poll (`goto`).
+        let upgrade = mir.iter().position(|l| l.contains("= observe ")).expect("the upgrade");
+        let reg = at(&mir, "observation_register current", upgrade);
+        let exit = at(&mir, "region_exit", reg);
+        assert_eq!(mir[exit + 1], "collection_safepoint", "{name}: the observation's region exit is followed by a safepoint");
+        assert!(!mir[reg..exit].iter().any(|l| l == "collection_safepoint"), "{name}: no poll while the observation is pinned");
+        let latch = (0..mir.len()).find(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb")).expect("the loop latch poll");
+        assert_ne!(latch, exit + 1, "{name}: the latch poll is another poll than the post-exit one");
+        let (exit_bb, latch_bb) = (block_of(&mir, exit + 1), block_of(&mir, latch));
+        let label = name.trim_end_matches(".bork");
+        for (tag, pending, eager, (code, stdout), destroyed) in counts {
+            let keep = match tag {
+                "full" => Keep::All,
+                "no-exit-poll" => Keep::Without(vec![exit_bb]),
+                "no-latch-poll" => Keep::Without(vec![latch_bb]),
+                "callee-only" => Keep::Only(vec![]),
+                "only-exit" => Keep::Only(vec![exit_bb]),
+                _ => Keep::Only(vec![latch_bb]),
+            };
+            let bin = build(name, keep, &format!("{label}-{tag}"));
+            for (collector, polls) in [("pending", pending), ("eager", eager)] {
+                let o = run(&bin, collector);
+                assert_eq!((o.polls, o.collections, o.blocked), (polls, polls, 0), "{name} {tag} {collector}: polls");
+                assert_eq!((o.code, o.stdout.as_str(), o.destroyed), (code, stdout, destroyed), "{name} {tag} {collector}");
+            }
+        }
+        // Attribution (unrooted): `only-exit` and `only-latch` each reclaim the cycle (stdout 1, 2 arenas), `callee-only` does not (stdout 4).
+        // The post-RegionExit poll is the FIRST poll of `main` after the root drop (no safepoint lies on bb2 -> loop header -> guard -> exit),
+        // so in the full program it is the poll that collects; the latch poll is redundant for expiry (`no-latch-poll` is identical in outcome)
+        // and only adds visits. Rooted: nothing is reclaimed before the end whichever polls run, the upgrade succeeds in all 4 guards.
+    }
+}
+
+/// #448: exact attribution of the two pin-phase fixtures (`pin_phases` above is unchanged). Per fixture and collector: polls of the `full`,
+/// `pinned-only` (main keeps only the pin-active latch poll) and `callee-only` (no poll of `main`) builds, and the observable outcome of each.
+///
+/// Why the subtraction `pinned-only - callee-only` is valid: the three builds share one MIR and differ only in which `bork_gc_poll` calls of
+/// `main` survive in LLVM, so the callee polls (`make`, `watch`, `spin`) are the same code in all of them; `callee-only` and `pinned-only`
+/// also end identically (same exit code, stdout, nothing destroyed, `blocked == 0`), so no later program path differs between them. The
+/// event E1 that seeds Pending work is the root drop `ref_store_adaptive _3.0 .. none` (the last counted root of the cycle is released);
+/// it precedes the pin-active latch poll, which is why the pending-driven run executes exactly 1 extra (collecting) poll there while EAGER
+/// executes one per latch visit (3). The numbers are asserted, not inferred from totals.
+#[test]
+fn pin_phase_counts_are_exact_per_variant_and_mode() {
+    // (fixture, [(collector, full, pinned-only, callee-only)])
+    let table = [
+        ("weak_pin_protects_cycle.bork", "pin-exact", [("pending", 7, 3, 2), ("eager", 13, 5, 2)]),
+        ("weak_resurrected_then_released.bork", "resurrect-exact", [("pending", 7, 4, 3), ("eager", 17, 9, 6)]),
+    ];
+    for (name, label, rows) in table {
+        let (_, latch_bb) = pin_phase_polls(name);
+        let pinned = build(name, Keep::Only(vec![latch_bb]), &format!("{label}-pinned-only"));
+        let base = build(name, Keep::Only(vec![]), &format!("{label}-callee-only"));
+        let full = build(name, Keep::All, &format!("{label}-full"));
+        for (collector, f, p, b) in rows {
+            let (of, op, ob) = (run(&full, collector), run(&pinned, collector), run(&base, collector));
+            assert_eq!((of.polls, op.polls, ob.polls), (f, p, b), "{name} {collector}: full / pinned-only / callee-only polls");
+            assert_eq!((of.collections, op.collections, ob.collections), (f, p, b), "{name} {collector}: every executed poll collected");
+            // Equivalent observable path and destruction outcome of the two controlled variants; the full build differs only after the release.
+            assert_eq!((op.code, op.stdout.as_str(), op.destroyed, op.blocked), (ob.code, ob.stdout.as_str(), ob.destroyed, ob.blocked), "{name} {collector}");
+            assert_eq!((op.code, op.stdout.as_str(), op.destroyed, op.blocked), (22, "2\n2\n", 0, 0), "{name} {collector}");
+            assert_eq!((of.code, of.stdout.as_str(), of.destroyed, of.blocked), (20, "2\n0\n", 2, 0), "{name} {collector}");
+        }
+    }
+}
