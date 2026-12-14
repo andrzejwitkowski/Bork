@@ -262,15 +262,15 @@ mod tests {
         assert!(!body("narrow").contains("@bork_ref_rehome_adaptive_out("), "{}", body("narrow"));
     }
 
-    /// `bork build` emission runs the full executable verifier on opt-in adaptive bodies (#443, `verify_executable_with`
+    /// `bork build` emission runs the full executable verifier on adaptive bodies (#443, `verify_executable_with`
     /// in `emit_module_from`): the clean bodies emit, the same bodies with a `Rehome` whose `adaptive` flag disagrees with
     /// its slot type are rejected as `invalid MIR`, not just by a direct verifier call.
     #[test]
-    fn emission_verifies_opt_in_adaptive_bodies() {
+    fn emission_verifies_adaptive_bodies() {
         let emit = |edit: bool| {
             let checked = check(CONVERT);
             let (mono, tcx) = monomorphized(&checked);
-            let mut bodies: Vec<_> = crate::mir::build::build_function_results_with(&mono, &tcx, true).expect("opt-in builds");
+            let mut bodies: Vec<_> = crate::mir::build::build_function_results(&mono, &tcx).expect("builds");
             if edit {
                 let mut flipped = 0;
                 for body in bodies.iter_mut().flatten().filter(|b| b.name == "widen") {

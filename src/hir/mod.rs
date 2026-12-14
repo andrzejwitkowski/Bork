@@ -367,7 +367,8 @@ pub enum HirExprKind {
     Some(Box<HirExpr>),
     RefCreate(Box<HirExpr>),
     /// `ArenaRef<T>` -> `Ref<T>` (RFC 0008 section 3.3): the source stays a plain handle, the result is a counted lease.
-    /// A semantic conversion, not a copy: the planner and MIR must see it. No lowering yet (#386 is front-end only).
+    /// A semantic conversion, not a copy: the planner and MIR must see it. Lowered as `RefOp::Rehome` by the planner and
+    /// the executable builder.
     ArenaToRef(Box<HirExpr>),
     /// `Ref<T>` -> `ArenaRef<T>`: the result is classified like a plain `ArenaRef`, so it may be Weak.
     RefToArena(Box<HirExpr>),
