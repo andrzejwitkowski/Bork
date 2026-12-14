@@ -1,6 +1,6 @@
 # #447 matrix execution report
 
-Tested SHA: `01a57ce`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).
+Tested SHA: `3bac31e`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).
 
 Columns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).
 
