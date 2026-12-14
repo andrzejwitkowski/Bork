@@ -195,6 +195,66 @@ fn the_mixed_return_fixture_reaches_the_all_return_ownership_check_not_buf_leave
     }
 }
 
+const EFFECT_SUMMARY_PROGRAM: &str = "class H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }\n}\nclass S {\n    buf: Buf<i32>\n    n: i32\n}\nclass Box { n: i32 }\n\
+unsafe fun wrap(h: H): Buf<i32> {\n    return h.fresh(2)\n}\n\
+fun touch(p: H) {\n    val b = Box(0)\n    b.n = 1\n}\n\
+fun relay(p: H) {\n    touch(p)\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val s = S(wrap(h), 0)\n        relay(h)\n        return 0\n    }\n}\n";
+
+#[test]
+fn the_effect_summary_marks_only_field_preserving_callees() {
+    let (tcx, bodies) = program_bodies(EFFECT_SUMMARY_PROGRAM);
+    let names: Vec<&str> = bodies.iter().map(|b| b.name.as_str()).collect();
+    for want in ["H.fresh", "wrap", "touch", "relay", "main"] {
+        assert!(names.contains(&want), "fixture body {want} not reachable from main: {names:?}");
+    }
+    let sums = Summaries::of(&bodies, &tcx);
+    assert!(sums.preserves_field_owners("H.fresh"), "fresh allocation in the receiver arena only");
+    assert!(sums.preserves_field_owners("wrap"), "forwards a preserving callee");
+    assert!(!sums.preserves_field_owners("touch"), "writes a class field of a fresh Box");
+    assert!(!sums.preserves_field_owners("relay"), "calls an effectful callee");
+    assert!(!sums.preserves_field_owners("main"), "calls an effectful callee (relay)");
+    assert!(!sums.preserves_field_owners("unknown"), "a callee without a body is not preserving");
+}
+
+#[test]
+fn body_classifier_rejects_projected_moves_and_projected_call_destinations() {
+    let (_, bodies) = program_bodies("class H { n: i32 }\nfun touch(p: H) { }\nfun main(): i32 {\n    val h = H(0)\n    touch(h)\n    return 0\n}\n");
+    let touch = bodies.iter().find(|b| b.name == "touch").unwrap();
+    let p = touch.locals.iter().position(|l| l.kind == LocalKind::Arg).map(|i| Local(i as u32)).unwrap();
+    let field = Place { local: p, proj: vec![Proj::Field(0)] };
+    let sums = Summaries { field_preserving: BTreeSet::from(["empty".to_string()]), ..Summaries::default() };
+    assert!(body_preserves_field_owners(touch, &sums), "the empty body is preserving");
+    // `touch` with `stmt` prepended and its `Return` turned into a call of `empty` (then return).
+    let edit = |stmt: Option<StmtKind>, args: Vec<Operand>, dest: Place| {
+        let mut b = touch.clone();
+        let ret = b.blocks.iter().position(|k| matches!(k.term.as_ref().map(|t| &t.kind), Some(TermKind::Return))).unwrap();
+        let next = BlockId(b.blocks.len() as u32);
+        let mut tail = b.blocks[ret].clone();
+        tail.stmts.clear();
+        b.blocks.push(tail);
+        let call = TermKind::Call { callee: "empty".into(), args, hidden: vec![], dest, target: Some(next), ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown };
+        b.blocks[ret].term.as_mut().unwrap().kind = call;
+        if let Some(k) = stmt {
+            b.blocks[0].stmts.insert(0, stmt_of(k));
+        }
+        body_preserves_field_owners(&b, &sums)
+    };
+    let ret = Place::local(touch.ret);
+    assert!(edit(None, vec![Operand::Copy(Place::local(p)), Operand::Copy(field.clone())], ret.clone()), "control: bare dest, reading args");
+    let print = StmtKind::Intrinsic { dst: None, op: IntrinsicOp::PrintlnInt, args: vec![Operand::Move(field.clone())], arena: None };
+    assert!(!edit(Some(print), vec![], ret.clone()), "an intrinsic moving out of a field");
+    let clone = StmtKind::Ref(RefOp::Clone { dst: ret.clone(), src: Operand::Move(field.clone()) });
+    assert!(!edit(Some(clone), vec![], ret.clone()), "a RefOp moving out of a field");
+    assert!(!edit(None, vec![Operand::Move(field.clone())], ret.clone()), "a call argument moved out of a field");
+    assert!(!edit(None, vec![], field.clone()), "a call result written into a field, even from a preserving callee");
+    // The caller's transfer has no belt: the shared predicate alone must reject a field moved into a preserving callee.
+    let call = |args: Vec<Operand>, dest: Place| TermKind::Call { callee: "empty".into(), args, hidden: vec![], dest, target: None, ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown };
+    assert!(term_preserves_fields(&call(vec![Operand::Copy(field.clone())], ret.clone()), &sums), "control: the caller keeps field owners");
+    assert!(!term_preserves_fields(&call(vec![Operand::Move(field.clone())], ret), &sums), "the caller keeps no field owner across a call that moves out of a field");
+    assert!(!term_preserves_fields(&call(vec![], field), &sums), "the caller keeps no field owner across a call whose result is written into a field");
+}
+
 #[test]
 fn a_name_that_two_bodies_share_gets_no_summary() {
     let (tcx, mut bodies) = program_bodies(WRAPPED);
@@ -237,7 +297,7 @@ fn a_call_result_takes_the_owner_of_the_current_instance_of_the_argument_arena_o
     let (tcx, bodies) = program_bodies(HOLDER);
     let body = bodies.iter().find(|b| b.name == "main").unwrap();
     let (arg, dest) = (Local(1), buf_locals(body, &tcx)[0]);
-    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]) };
+    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]), ..Summaries::default() };
     let cx = make_ctx(body, &tcx, None, &sums);
     let call = TermKind::Call { callee: "H.fresh".into(), args: vec![Operand::Copy(Place::local(arg))], hidden: vec![], dest: Place::local(dest), target: None, ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     let mut st = s();
@@ -316,7 +376,7 @@ fn an_owned_call_result_gives_the_names_of_the_previous_execution_of_the_site_an
     let (b2, ex) = with_bufs(body, &tcx, 3);
     let (dest, arg) = (buf_locals(body, &tcx)[0], Local(1));
     let (keep, kept_m, consumed) = (ex[0], ex[1], ex[2]);
-    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]) };
+    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]), ..Summaries::default() };
     let cx = make_ctx(&b2, &tcx, None, &sums);
     let bi = body.blocks.iter().position(|b| matches!(&b.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { callee, .. }) if callee == "H.fresh")).unwrap();
     let site = TERM_SITE + bi as u32;

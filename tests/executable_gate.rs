@@ -37,8 +37,7 @@ fn assert_rejected(source: &str, needle: &str) {
     assert!(f.iter().any(|m| m.contains(needle)), "expected a finding containing {needle:?}, got {f:#?}");
 }
 
-const NESTED: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
-fun main(): i32 {\n    var node = Node(42)\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if val (a = parent, b = parent) {\n        a.child.next = node\n        if val live = a.child.next { println(live.value) }\n    }\n    return node.value\n}\n";
+const NESTED: &str = gate_fixtures::NESTED;
 
 #[test]
 fn a_class_field_read_through_an_observed_ref_keeps_the_owner_it_was_stored_with() {
@@ -109,8 +108,45 @@ fn the_fact_belongs_to_the_object_whichever_is_used_first() {
 }
 
 #[test]
-fn a_call_drops_every_field_owner_fact() {
-    let src = NESTED.replace("fun main(): i32 {", "fun touch(p: ArenaRef<Parent>) { }\nfun main(): i32 {").replace("if val (a = parent, b = parent) {", "touch(parent)\n    if val (a = parent, b = parent) {");
+fn a_call_that_writes_no_class_field_keeps_every_field_owner_fact() {
+    // #440 case 1 (was `a_call_drops_every_field_owner_fact`): the empty `touch` proves no class-field write.
+    assert!(gate_fixtures::body_names(&gate_fixtures::case1_pure_call()).iter().any(|n| n == "touch"), "helper body must be reachable/verified");
+    assert_clean(&gate_fixtures::case1_pure_call());
+}
+
+#[test]
+fn a_call_that_writes_a_field_of_an_object_reachable_from_its_argument_drops_every_field_owner_fact() {
+    // Policy negative: the callee mutates a caller-reachable Parent i32 field (`x.n = 1`) through its argument.
+    let callee = gate_fixtures::case1_argument_write_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_argument_write(), "Conf: Create");
+}
+
+#[test]
+fn a_call_that_replaces_the_class_valued_field_used_by_the_conf_proof_drops_the_field_owner_fact() {
+    // Actual field-owner invalidation: the callee overwrites the class-valued `child` field used by the caller's Conf proof.
+    let callee = gate_fixtures::case1_argument_write_child_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_argument_write_child(), "Conf: Create");
+}
+
+#[test]
+fn a_call_that_writes_a_field_of_a_fresh_object_drops_every_field_owner_fact() {
+    // Policy negative (conservative per-callee summary): the callee writes a field of a fresh Box it allocates itself.
+    let callee = gate_fixtures::case1_fresh_write_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_fresh_write(), "Conf: Create");
+}
+
+#[test]
+fn a_call_through_a_wrapper_that_writes_a_field_drops_every_field_owner_fact() {
+    // `relay` has no local write; it is not preserving only because its callee `touch` writes through the argument.
+    assert_clean(&gate_fixtures::case1_argument_write_callee_only());
+    let src = gate_fixtures::case1_wrapper_argument_write();
+    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"), "wrapper body reachable");
     assert_rejected(&src, "Conf: Create");
 }
 

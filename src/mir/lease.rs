@@ -482,6 +482,8 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
 pub struct Summaries {
     /// Callee name -> index (among its arguments) of the argument whose arena holds the returned buffer.
     buf: BTreeMap<String, usize>,
+    /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
+    field_preserving: BTreeSet<String>,
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -572,12 +574,138 @@ impl Summaries {
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
                 continue; // recursion is unknown
             }
+            if body_preserves_field_owners(unique[name], &sums) {
+                sums.field_preserving.insert(name.to_string());
+            }
             if let Some(i) = buf_summary(unique[name], tcx, &sums) {
                 sums.buf.insert(name.to_string(), i);
             }
         }
         sums
     }
+
+    /// Whether `callee`'s summary proves it writes no class field (#440 case 1); unknown callees do not.
+    pub fn preserves_field_owners(&self, callee: &str) -> bool {
+        self.field_preserving.contains(callee)
+    }
+}
+
+// #440 case 1 audit table: an exhaustive allowlist (no wildcard, so a new MIR variant fails to compile until classified).
+// preserve: StorageLive/Dead (local lifetime); RegionEnter/Exit/Reset (this body's own regions: a callee cannot exit or reset
+// a caller region, the caller's own region events clear `fo`); ArenaCreateDynamic (callee-local arena); ObservationRegister/
+// Release, RegisterStrongRoot (arena metadata, no class-field slot); CollectionSafepoint (poll); Observe of a preserving
+// operand; RegisterDrop/Alloc/Move/Assign/Ref ops/intrinsics on bare places with preserving operands; read-only intrinsics.
+// effect: any projected destination, consumed or moved place (a field write or a move out of a field); `&rw` of a projected
+// place; CopyInto/Promote; Rvalue::Closure (captures not audited); SlotStore/SlotTake/SlotDrop/BufGrow/SegGrow;
+// CallClosure; a Call to a callee absent from `field_preserving` (unknown, external, duplicate, recursive).
+
+/// Reading is preserving; moving out of a projected place mutates the field or slot it names.
+fn operand_preserves(op: &Operand) -> bool {
+    match op {
+        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => true,
+        Operand::Move(p) => p.is_bare(),
+    }
+}
+
+fn rvalue_preserves_fields(r: &Rvalue) -> bool {
+    match r {
+        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_preserves(a),
+        Rvalue::Binary(_, a, b) => operand_preserves(a) && operand_preserves(b),
+        Rvalue::Len(_) => true,
+        Rvalue::Slice { base, lo, hi } => operand_preserves(base) && operand_preserves(lo) && operand_preserves(hi),
+        Rvalue::Closure { .. } => false,
+    }
+}
+
+fn ref_op_preserves_fields(op: &RefOp) -> bool {
+    match op {
+        RefOp::Create { dst, object, .. } => dst.is_bare() && operand_preserves(object),
+        RefOp::Clone { dst, src } => dst.is_bare() && operand_preserves(src),
+        RefOp::Rehome { dst, value, .. } => dst.is_bare() && operand_preserves(value),
+        RefOp::Store { slot, value, .. } => slot.is_bare() && operand_preserves(value),
+        RefOp::MoveOut { dst, src } => dst.is_bare() && src.is_bare(),
+        RefOp::Drop(v) => v.place().is_none_or(Place::is_bare),
+        RefOp::Eq { dst, lhs, rhs } => dst.is_bare() && operand_preserves(lhs) && operand_preserves(rhs),
+        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => dst.is_bare() && operand_preserves(value),
+    }
+}
+
+fn intrinsic_preserves_fields(op: IntrinsicOp) -> bool {
+    match op {
+        IntrinsicOp::PrintInt
+        | IntrinsicOp::PrintlnInt
+        | IntrinsicOp::PrintStr
+        | IntrinsicOp::PrintlnStr
+        | IntrinsicOp::StringEq
+        | IntrinsicOp::Utf8Valid
+        | IntrinsicOp::StrongCount
+        | IntrinsicOp::WeakCount
+        | IntrinsicOp::BufAlloc
+        | IntrinsicOp::BufEmpty
+        | IntrinsicOp::BufCap
+        | IntrinsicOp::SlotLoad
+        | IntrinsicOp::SlotView
+        | IntrinsicOp::SlotViewRw
+        | IntrinsicOp::ArenaOf
+        | IntrinsicOp::StringFromUtf8
+        | IntrinsicOp::Concat => true,
+        IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow => false,
+    }
+}
+
+fn stmt_preserves_fields(s: &StmtKind) -> bool {
+    match s {
+        StmtKind::StorageLive(_)
+        | StmtKind::StorageDead(_)
+        | StmtKind::RegionEnter(_)
+        | StmtKind::RegionExit(_)
+        | StmtKind::RegionReset { .. }
+        | StmtKind::ArenaCreateDynamic { .. }
+        | StmtKind::ObservationRegister { .. }
+        | StmtKind::ObservationRelease(_)
+        | StmtKind::RegisterStrongRoot { .. }
+        | StmtKind::CollectionSafepoint => true,
+        StmtKind::Observe { value, .. } => operand_preserves(value),
+        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place.is_bare(),
+        StmtKind::Borrow { dst, src, rw } => dst.is_bare() && (!*rw || src.is_bare()),
+        StmtKind::Move { dst, src } => dst.is_bare() && src.is_bare(),
+        StmtKind::Assign(dst, r) => dst.is_bare() && rvalue_preserves_fields(r),
+        StmtKind::Ref(op) => ref_op_preserves_fields(op),
+        StmtKind::Intrinsic { dst, op, args, .. } => dst.as_ref().is_none_or(Place::is_bare) && intrinsic_preserves_fields(*op) && args.iter().all(operand_preserves),
+        StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => false,
+    }
+}
+
+/// Whether a terminator keeps every class field as it was: a `Call` only to a `field_preserving` callee, with preserving
+/// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
+/// summary and the caller's transfer, so the two cannot disagree.
+fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
+    match t {
+        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => true,
+        TermKind::Call { callee, args, dest, .. } => dest.is_bare() && sums.preserves_field_owners(callee) && args.iter().all(operand_preserves),
+        TermKind::CallClosure { .. } => false,
+    }
+}
+
+/// Whole-body fail-closed audit (#440 case 1): every statement and terminator on the allowlist, and (belt) no `Def`,
+/// `Consume` or `Move` operand names a projected place.
+fn body_preserves_field_owners(body: &Body, sums: &Summaries) -> bool {
+    let mut clean = true;
+    let mut belt = |u: Use<'_>| {
+        if matches!(u, Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare()) {
+            clean = false;
+        }
+    };
+    for b in &body.blocks {
+        for s in &b.stmts {
+            s.kind.walk(&mut belt);
+        }
+        if let Some(t) = &b.term {
+            t.kind.walk(&mut belt);
+        }
+    }
+    clean
+        && body.blocks.iter().all(|b| b.stmts.iter().all(|s| stmt_preserves_fields(&s.kind)) && b.term.as_ref().is_none_or(|t| term_preserves_fields(&t.kind, sums)))
 }
 
 fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
@@ -1370,8 +1498,9 @@ impl Ctx<'_> {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
         };
-        // A callee may write any field of any object it can reach: no field-owner fact survives a call.
-        if t.kind.is_call() {
+        // A callee may write any field of any object it can reach: no field-owner fact survives a call, unless the callee's
+        // whole body is proven to write no class field (#440 case 1, fail closed).
+        if !term_preserves_fields(&t.kind, self.sums) {
             st.fo.clear();
         }
         // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
