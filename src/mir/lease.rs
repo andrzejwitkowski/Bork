@@ -2745,13 +2745,13 @@ impl Ctx<'_> {
             };
             st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
         }
-        // #440 case 4: a projected write (through any alias of a holder) or `CopyInto`/`Promote` may change what a field place
-        // names, so no revival survives it; a consumed bare local takes its own revivals along. The statement's own store then
-        // revives its exact single-step place again.
+        // #440 case 4: a projected write (through any alias of a holder) of a value that may hold a buffer, or `CopyInto`/
+        // `Promote`, may change what a field place names, so no revival survives it; a scalar field write cannot. A consumed
+        // bare local takes its own revivals along. The statement's own store then revives its exact single-step place again.
         let mut drop_all = matches!(&s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
         let mut consumed_bases: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| match u {
-            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all = true,
+            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all |= self.place_ty(p).is_none_or(|t| self.holds_buf(t)),
             Use::Consume(p) => consumed_bases.push(p.local),
             _ => {}
         });

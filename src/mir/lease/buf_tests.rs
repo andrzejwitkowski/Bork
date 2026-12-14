@@ -1570,6 +1570,9 @@ fn prefix_replacement_invalidates_revived_field() {
     // Unrelated scalar and bare-copy definitions keep the revival.
     run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
     assert!(st.bufs.is_revived(&key), "a bare copy of the holder writes no field: {:?}", st.bufs);
+    // `this.n = 1`: a scalar field write cannot change what a buffer field names.
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(field_of(THIS, 0), Rvalue::Use(Operand::Const(Const::Int(1))))), 6);
+    assert!(st.bufs.is_revived(&key), "a scalar field write keeps the revival: {:?}", st.bufs);
     // `this.child = c`: a projected class-field write, no redefinition of `this`.
     run(&cx, &mut st, &assign(field_of(THIS, CHILD), Place::local(k.c)), 7);
     assert!(!st.bufs.is_revived(&key) && cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a holder write drops the revival: {:?}", st.bufs);
