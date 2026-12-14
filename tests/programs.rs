@@ -354,9 +354,17 @@ mod codegen {
         stdout: String,
     }
 
-    fn run_outcome(bin: &Path, debug: bool, collect: bool) -> (Outcome, String) {
+    /// `mode`: "off", "pending" (`tracing`, polls collect only once work is pending) or "eager" (`tracing` + EAGER). Both variables are
+    /// always set or removed explicitly.
+    fn run_outcome(bin: &Path, debug: bool, mode: &str) -> (Outcome, String) {
         let mut command = Command::new(bin);
-        collector_env(&mut command, collect).env("BORK_ARENA_STATS", "1");
+        match mode {
+            "off" => collector_env(&mut command, false),
+            "eager" => collector_env(&mut command, true),
+            "pending" => command.env("BORK_ADAPTIVE_GC", "tracing").env_remove("BORK_ADAPTIVE_GC_EAGER"),
+            other => panic!("unknown collector mode {other}"),
+        };
+        command.env("BORK_ARENA_STATS", "1");
         if debug {
             command.env("BORK_LEASE_AUDIT", "1");
         } else {
@@ -382,7 +390,7 @@ mod codegen {
         assert!(gc_stats(&format!("{good}{good}")).is_err(), "repeated line");
     }
 
-    /// #438: runs every Build program with collection off and with `tracing` + EAGER and compares the COMPLETE outcome:
+    /// #438/#448: runs every Build program with collection off, pending-driven `tracing` and `tracing` + EAGER and compares the COMPLETE outcome:
     /// termination (exit code or signal), stdout and, on the debug runtime, the whole audit report. It also verifies the
     /// claim the matrix rests on: the backward gate never opens on this corpus. Evidence, per program:
     /// - debug: the audit report has `adaptive_backward_leases = 0` and `hidden_backward_leases = 0` (the only way to
@@ -407,29 +415,33 @@ mod codegen {
             let bin = scratch.join(path.file_stem().unwrap());
             let build = build_command(debug).arg(&bin).arg(path).output().expect("spawn bork build");
             assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
-            let (off, off_err) = run_outcome(&bin, debug, false);
-            let (on, on_err) = run_outcome(&bin, debug, true);
-            assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing+EAGER\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
-            compared += 1;
-            let on_stats = gc_stats(&on_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let (off, off_err) = run_outcome(&bin, debug, "off");
             let off_stats = gc_stats(&off_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert!(off_stats.is_none(), "{}: a disabled collector printed gc stats", path.display());
             let stats_required = off.signal.is_none(); // SIGABRT runs never reach `report_stats`
-            match on_stats {
-                Some(stats) => {
-                    assert!(
-                        stats.is_zero_collector(),
-                        "{}: the collector ran on a corpus program: backward_seen={}, polls={}, collections={}, arenas_destroyed={}\n{on_err}",
-                        path.display(), stats.backward_seen, stats.polls, stats.collections, stats.arenas_destroyed
-                    );
-                    with_stats += 1;
+            let mut audits = Vec::new();
+            for mode in ["pending", "eager"] {
+                let (on, on_err) = run_outcome(&bin, debug, mode);
+                assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing ({mode})\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
+                let on_stats = gc_stats(&on_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                match on_stats {
+                    Some(stats) => {
+                        assert!(
+                            stats.is_zero_collector(),
+                            "{}: the collector ran on a corpus program ({mode}): backward_seen={}, polls={}, collections={}, arenas_destroyed={}\n{on_err}",
+                            path.display(), stats.backward_seen, stats.polls, stats.collections, stats.arenas_destroyed
+                        );
+                        with_stats += 1;
+                    }
+                    None => assert!(
+                        !stats_required,
+                        "{}: collecting run ({mode}) reached teardown without a gc stats line (expected-SIGABRT programs are the only exception)\n{on_err}",
+                        path.display()
+                    ),
                 }
-                None => assert!(
-                    !stats_required,
-                    "{}: collecting run reached teardown without a gc stats line (expected-SIGABRT programs are the only exception)\n{on_err}",
-                    path.display()
-                ),
+                audits.push((mode, on_err));
             }
+            compared += 1;
             if !debug {
                 // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
                 if off.signal.is_some() {
@@ -438,18 +450,22 @@ mod codegen {
                 }
                 continue;
             }
-            match (parse_audit_report(&off_err), parse_audit_report(&on_err)) {
+            for (mode, on_err) in &audits {
+            match (parse_audit_report(&off_err), parse_audit_report(on_err)) {
                 (Ok(a), Ok(b)) => {
-                    assert_eq!(a, b, "{}: audit reports differ", path.display());
+                    assert_eq!(a, b, "{}: audit reports differ (off vs {mode})", path.display());
                     for key in ["adaptive_backward_leases", "hidden_backward_leases"] {
                         assert_eq!(a[key], 0, "{}: {key} > 0: this program opens the backward gate, so the corpus no longer proves 'collection is never exercised'", path.display());
                     }
                 }
                 (Err(a), Err(b)) if a.starts_with("no audit report") && b.starts_with("no audit report") => {
                     assert_eq!(off.signal, Some(6), "{}: a program without a report must have aborted (SIGABRT), ended {off:?}", path.display());
-                    aborted.push(path.display().to_string());
+                    if !aborted.contains(&path.display().to_string()) {
+                        aborted.push(path.display().to_string());
+                    }
                 }
-                (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / on {b:?}", path.display()),
+                (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / {mode} {b:?}", path.display()),
+            }
             }
         }
         println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts", aborted.len());
@@ -457,12 +473,12 @@ mod codegen {
     }
 
     #[test]
-    fn programs_corpus_equivalence_between_off_and_tracing_eager() {
+    fn programs_corpus_equivalence_between_off_pending_and_eager() {
         corpus_equivalence(false);
     }
 
     #[test]
-    fn programs_corpus_debug_equivalence_between_off_and_tracing_eager() {
+    fn programs_corpus_debug_equivalence_between_off_pending_and_eager() {
         corpus_equivalence(true);
     }
 

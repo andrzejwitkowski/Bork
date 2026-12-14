@@ -278,9 +278,33 @@ fn the_latch_poll_decides_when_the_weak_behind_the_backedge_expires() {
         assert_eq!((f.code, f.stdout.as_str(), f.blocked), (127, "10111\n", 0), "{collector}");
         assert_eq!((m.code, m.stdout.as_str(), m.blocked), (16, "10000\n", 0), "{collector}: without the latch poll nothing collects before the end");
     }
-    // Pending polls 4 and 4: the same count, different places (the work-driven polls move to the end); only EAGER's count is exact.
+    // Pending polls 4 and 4: the same count, different places (the work-driven polls move to the end); EAGER loses exactly the 4 latch visits.
     let (fe, me) = (run(&full, "eager"), run(&mutant, "eager"));
-    assert_eq!(fe.polls - me.polls, 4, "EAGER: exactly the 4 latch visits are lost");
+    assert_eq!((fe.polls, me.polls), (8, 4), "EAGER: 8 -> 4, exactly the 4 latch visits are lost");
+    let (fp, mp) = (run(&full, "pending"), run(&mutant, "pending"));
+    assert_eq!((fp.polls, mp.polls), (4, 4), "Pending: 4 -> 4, the same count in different places");
+}
+
+/// #448: exact aggregated poll counts of the five Weak programs (baselines of the #452 report, re-measured on the current code) with the
+/// observed outcome that each count accompanies. `blocked` is 0 everywhere. These are `polls` of the real executable, not performance data.
+#[test]
+fn weak_programs_have_exact_poll_counts_and_outcomes() {
+    // (program, pending polls, eager polls, pending (exit, stdout), eager (exit, stdout))
+    let table: [(&str, u64, u64, (i32, &str)); 5] = [
+        ("weak_behind_loop_backedge.bork", 4, 8, (127, "10111\n")),
+        ("weak_pin_protects_cycle.bork", 7, 13, (20, "2\n0\n")),
+        ("weak_resurrected_then_released.bork", 7, 17, (20, "2\n0\n")),
+        ("weak_upgrade_in_guard_rooted.bork", 8, 12, (4, "4\n")),
+        ("weak_upgrade_in_guard_unrooted.bork", 4, 9, (1, "1\n")),
+    ];
+    for (name, pending, eager, (code, stdout)) in table {
+        let bin = build(name, Keep::All, &format!("exact-{name}"));
+        for (collector, want) in [("pending", pending), ("eager", eager)] {
+            let o = run(&bin, collector);
+            assert_eq!((o.code, o.stdout.as_str(), o.blocked), (code, stdout, 0), "{name} {collector}");
+            assert_eq!(o.polls, want, "{name} {collector}: polls");
+        }
+    }
 }
 
 fn function_mir(name: &str, function: &str) -> Vec<String> {

@@ -309,6 +309,9 @@ mod cli {
                 if !w.gate_open && !s.is_zero_collector() {
                     return Err(format!("the collector ran without a backward lease: {s:?}"));
                 }
+                if s.blocked != 0 {
+                    return Err(format!("blocked != 0 (a collection was refused while a root was held): {s:?}"));
+                }
                 if s.collections < w.min_collections || s.arenas_destroyed < w.min_destroyed {
                     return Err(format!("collection evidence below {}/{}: {s:?}", w.min_collections, w.min_destroyed));
                 }
@@ -423,9 +426,9 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_447_REPORT names a file.
-        if let Some(path) = std::env::var_os("BORK_447_REPORT") {
-            let sha = std::env::var("BORK_447_SHA").unwrap_or_else(|_| "unknown".into());
-            let head = format!("# #447 matrix execution report\n\nTested SHA: `{sha}`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n");
+        if let Some(path) = std::env::var_os("BORK_448_REPORT").or_else(|| std::env::var_os("BORK_447_REPORT")) {
+            let sha = std::env::var("BORK_448_SHA").or_else(|_| std::env::var("BORK_447_SHA")).unwrap_or_else(|_| "unknown".into());
+            let head = format!("# #448 matrix execution report ({} configurations)\n\nTested SHA: `{sha}`. Command: `BORK_448_REPORT=<file> BORK_448_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n", report.len());
             std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
         }
     }
