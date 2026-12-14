@@ -1347,3 +1347,27 @@ fun main(): i32 {
         }
     }
 }
+
+/// `ArenaRef ?: fallback` (#452): `IsNone` observes without consuming; the Some arm moves the temporary, the None arm drops it once before the fallback runs.
+const ELVIS_SNIPPET: &str = "class Node {\n    id: i32\n}\nfun main(): i32 {\n    val a: ArenaRef<Node> = Node(1)\n    val b: ArenaRef<Node> = Node(2)\n    val r = a ?: b\n    return 0\n}\n";
+
+#[test]
+fn elvis_on_ref_observes_then_consumes_once_per_path() {
+    use bork::mir::body::{RefOp, StmtKind, TermKind};
+    let mut result = bork::frontend::check_allowing_unsafe(ELVIS_SNIPPET);
+    assert!(result.is_ok(), "{:?}", result.diagnostics);
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    let mono = monomorphize(&hir, &mut result.tcx, &report).unwrap();
+    let mut body = build_program(&mono, &result.tcx).expect("elvis snippet builds").into_iter().find(|b| b.name == "main").unwrap();
+    let tcx = result.tcx;
+    assert!(verify(&body, &tcx).is_empty());
+    let (blk, _) = body.blocks.iter().enumerate().find(|(_, b)| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Ref(RefOp::IsNone { .. })))).expect("IsNone present");
+    let TermKind::Switch { cases, otherwise, .. } = &body.blocks[blk].term.as_ref().unwrap().kind else { panic!("IsNone block ends in a switch") };
+    let (none_b, some_b) = (cases[0].1, otherwise.clone());
+    let drops = |b: usize| body.blocks[b].stmts.iter().filter(|s| matches!(s.kind, StmtKind::Ref(RefOp::Drop(_)))).count();
+    assert_eq!((drops(none_b.0 as usize), drops(some_b.0 as usize)), (1, 0));
+    assert!(matches!(body.blocks[none_b.0 as usize].stmts[0].kind, StmtKind::Ref(RefOp::Drop(_))), "drop precedes the fallback");
+    // mutation: without the None-path drop the verifier must object
+    body.blocks[none_b.0 as usize].stmts.remove(0);
+    assert!(!verify(&body, &tcx).is_empty());
+}

@@ -1,0 +1,43 @@
+// exit: 0
+// stdout: 1\n0\n7\n1\n7\n2\n7\n2\n
+// `ArenaRef ?: fallback` (#452): live, explicit None, and expired Weak left operands; the fallback runs lazily (counter).
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+}
+class Counter {
+    n: i32
+}
+fun pickId(r: ArenaRef<Node>): i32 {
+    if val x = r {
+        return x.id
+    }
+    return 0 - 1
+}
+fun fb(c: Counter, spare: ArenaRef<Node>): ArenaRef<Node> {
+    c.n = c.n + 1
+    return spare
+}
+fun main(): i32 {
+    val c = Counter(0)
+    val spare: ArenaRef<Node> = Node(7, None)
+    val live: ArenaRef<Node> = Node(1, None)
+    val none: ArenaRef<Node> = None
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(5, None)
+        val child = Node(2, parent)
+        saved = child
+    }
+    println(pickId(live ?: fb(c, spare)))
+    println(c.n)
+    println(pickId(none ?: fb(c, spare)))
+    println(c.n)
+    if val lc = saved {
+        println(pickId(lc.parent ?: fb(c, spare)))
+        println(c.n)
+    }
+    println(pickId(none ?: (none ?: spare)))
+    println(c.n)
+    return 0
+}
