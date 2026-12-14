@@ -1,8 +1,8 @@
 //! Generated-safepoint integration (#438 review r4888717628): the backward gate is opened through the
 //! runtime ABI (`bork_arena_root_strong_if_dynamic` on a hidden backward lease) and the poll counts come
 //! from LLVM-generated `CollectionSafepoint` lowering in a real linked executable, not from a hand-written
-//! `safepoint()` replica. `Capability::AdaptiveRef` stays gated: the harness program uses no adaptive `Ref`;
-//! it loops calling a helper so the MIR contains entry, backedge and return polls.
+//! `safepoint()` replica. The harness program uses no adaptive `Ref`; adaptive programs are covered by tests/adaptive_refs.rs.
+//! It loops calling a helper so the MIR contains entry, backedge and return polls.
 #![cfg(feature = "codegen")]
 
 use std::fs;

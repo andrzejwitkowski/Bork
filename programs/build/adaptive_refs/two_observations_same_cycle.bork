@@ -1,0 +1,77 @@
+// WHAT THIS TESTS (#447, public executable path)
+// RFC 0008 5.6 (O1): two simultaneously active, independent observations of the SAME cycle (outer through witness wa, inner through witness wb,
+// both reaching the node c of one cycle). The root is dropped first, so only the pins keep the cycle. The inner pin is released (end of its
+// guard) and a collecting poll runs: the cycle must survive because the OUTER pin is still active and still reads its target (`afterInner`).
+// Then the outer pin is released and the next polls reclaim the cycle: both witnesses expire (`expiredA`, `expiredB`).
+// LANGUAGE LIMIT: a pin lives to the end of its lexical block, so only inner-first release is expressible.
+// Lines: both reads under the two pins, afterInner (outer read after the inner release and a poll), expiredA, expiredB (1 = None).
+// EXPECTED: Off "2\n2\n2\n0\n0\n" exit 0 (cycle retained); Pending/Eager "2\n2\n2\n1\n1\n" exit 0.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun gone(w: ArenaRef<Node>): i32 {
+    if val pr = w {
+        return if val x = pr.child { 0 } else { 1 }
+    }
+    return 7
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    {
+        val root = make()
+        h.slot = root
+        val pa = watch(root)
+        wa = pa
+        val pb = watch(root)
+        wb = pb
+    }
+    spin()
+    h.slot = None
+    var a = 7
+    var b = 7
+    var afterInner = 7
+    if val x = wa {
+        if val xa = x.child {
+            if val y = wb {
+                if val yb = y.child {
+                    spin()
+                    a = xa.id
+                    b = yb.id
+                }
+            }
+            spin()
+            afterInner = xa.id
+        }
+    }
+    spin()
+    val expiredA = gone(wa)
+    val expiredB = gone(wb)
+    println(a)
+    println(b)
+    println(afterInner)
+    println(expiredA)
+    println(expiredB)
+    return 0
+}

@@ -1,0 +1,84 @@
+// WHAT THIS TESTS (#447, public executable path)
+// The #443 topology: A -Back-> B -Strong-> C -Strong-> A, rooted ONLY at C (`h.slot`). Arena creation order is B < C < A, so A.back = B is a
+// counted Back lease (newer A -> older B) built in A's constructor, and B.fwd = C, C.fwd = A are counted forward (Strong) leases.
+// Each node has its OWN Weak witness (a newer arena), reached through the root: wc from C, wa through C.fwd, wb through A.back.
+// Phase 1 (rooted, across collecting polls): the witnesses of A, B, C read ids 1, 2, 3. Phase 2: the holder drops C and polls run: all three
+// witnesses expire together (the cycle is reclaimed as one); with the collector Off all three stay readable.
+// Lines: ids of the A, B, C witnesses while rooted; then after the holder is gone.
+// EXPECTED: Off "1\n2\n3\n1\n2\n3\n" exit 0; Pending/Eager "1\n2\n3\n0\n0\n0\n" exit 0.
+class Node {
+    id: i32
+    back: Ref<Node>
+    fwd: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+fun make3(): ArenaRef<Node> {
+    val b = Node(2, None, None)
+    val c = Node(3, None, None)
+    val a = Node(1, b, None)
+    b.fwd = c
+    c.fwd = a
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun backOf(w: ArenaRef<Node>): ArenaRef<Node> {
+    var r: ArenaRef<Node> = None
+    if val x = w {
+        r = x.back
+    }
+    return r
+}
+fun fwdOf(w: ArenaRef<Node>): ArenaRef<Node> {
+    var r: ArenaRef<Node> = None
+    if val x = w {
+        r = x.fwd
+    }
+    return r
+}
+fun idOf(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.fwd { y.id } else { 0 } } else { 0 }
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var wc: ArenaRef<Node> = None
+    {
+        val root = make3()
+        h.slot = root
+        val pc = watch(root)
+        wc = pc
+        val a = fwdOf(root)
+        val pa = watch(a)
+        wa = pa
+        val b = backOf(a)
+        val pb = watch(b)
+        wb = pb
+    }
+    spin()
+    val ia = idOf(wa)
+    val ib = idOf(wb)
+    val ic = idOf(wc)
+    h.slot = None
+    spin()
+    val ja = idOf(wa)
+    val jb = idOf(wb)
+    val jc = idOf(wc)
+    println(ia)
+    println(ib)
+    println(ic)
+    println(ja)
+    println(jb)
+    println(jc)
+    return 0
+}

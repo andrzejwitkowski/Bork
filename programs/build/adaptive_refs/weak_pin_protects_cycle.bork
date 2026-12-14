@@ -1,0 +1,57 @@
+// WHAT THIS TESTS (#447, public executable path)
+// PIN PROTECTION (not resurrection: the cycle is still rooted when the Weak is observed; see weak_resurrected_then_released for that).
+// RFC 0008 5.6: a successful Weak upgrade while `h.slot` still holds the cycle, then the root is dropped inside the observation: the pin alone keeps it reachable.
+// The pin spans the drop of the only root and three collecting latch polls (the object is read afterwards: `seen`), is released at
+// the end of the `if`, and the following polls reclaim the cycle (`after`).
+// EXPECTED: Off "2\n2\n" exit 22; Pending/Eager "2\n0\n" exit 20.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun main(): i32 {
+    val h = Holder(None)
+    var probe: ArenaRef<Node> = None
+    {
+        val root = make()
+        h.slot = root
+        val pr = watch(root)
+        probe = pr
+    }
+    var seen = 7
+    if val pr = probe {
+        if val x = pr.child {
+            h.slot = None
+            var i = 0
+            while (i < 3) {
+                i = i + 1
+            }
+            seen = x.id
+        }
+        var j = 0
+        while (j < 3) {
+            j = j + 1
+        }
+    }
+    var after = 7
+    if val pr = probe {
+        after = if val y = pr.child { y.id } else { 0 }
+    }
+    println(seen)
+    println(after)
+    return seen * 10 + after
+}

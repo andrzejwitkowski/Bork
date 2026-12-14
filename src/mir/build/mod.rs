@@ -70,18 +70,7 @@ pub fn build_program_neutral(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Body>> {
 
 /// One result per function, in `mono.hir.functions` order, so the MIR backend can fall back per function.
 pub fn build_function_results(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Res<Body>>> {
-    build_function_results_with(mono, tcx, adaptive_ref_opt_in())
-}
-
-/// Temporary (#443, removed with the public activation): `BORK_EXPERIMENTAL_ADAPTIVE_REF=1` lets an executable build
-/// mention adaptive `Ref<T>`. It lifts only the `AdaptiveRef` capability gate; the MIR verifiers still run on the result.
-fn adaptive_ref_opt_in() -> bool {
-    std::env::var_os("BORK_EXPERIMENTAL_ADAPTIVE_REF").is_some_and(|v| v == "1")
-}
-
-/// [`build_function_results`] with the opt-in given explicitly (in-process tests must not race on the environment).
-pub fn build_function_results_with(mono: &Mono, tcx: &TyCtx, adaptive_opt_in: bool) -> Res<Vec<Res<Body>>> {
-    build_each(mono, tcx, if adaptive_opt_in { Mode::PlanOptIn } else { Mode::Plan })
+    build_each(mono, tcx, Mode::Plan)
 }
 
 /// One result per function, built as [`build_program_neutral`] does: every region is entered and every allocation goes
@@ -94,8 +83,8 @@ pub fn build_function_results_neutral(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Res<B
 }
 
 /// [`build_program_neutral`] for the allocation planner only (RFC 0008 P1'/P3, #387): adaptive `Ref<T>` is lowered, so
-/// the planner sees where a value is published into one. Never executable: `Mode::Plan` still rejects `Ref<T>`
-/// (`check_no_adaptive_ref`), and `ArenaToRef` / `RefToArena` become `RefOp::Rehome` into the destination handle type.
+/// the planner sees where a value is published into one. `ArenaToRef` / `RefToArena` become `RefOp::Rehome` into the
+/// destination handle type, the same lowering the executable path uses.
 pub fn build_program_for_planner(mono: &Mono, tcx: &TyCtx) -> Res<Vec<Body>> {
     build_each(mono, tcx, Mode::Planner)?.into_iter().collect()
 }
@@ -135,43 +124,6 @@ fn check_signatures(mono: &Mono, tcx: &TyCtx) -> Res<()> {
     Ok(())
 }
 
-/// Adaptive `Ref<T>` is accepted by the front end only (#386). Anything that would put one into executable code is
-/// rejected here, before MIR would apply `ArenaRef` runtime semantics to it: class fields, enum payloads, signatures, and
-/// every type inside a body (locals, closure parameters and captures, instances of generics, `Vec`/`Buf` elements).
-fn check_no_adaptive_ref(mono: &Mono, tcx: &TyCtx) -> Res<()> {
-    fn mentions(tcx: &TyCtx, ty: TyId) -> bool {
-        let data = tcx.data(ty);
-        matches!(data, crate::ty::TyData::AdapRef(_)) || data.children().into_iter().any(|child| mentions(tcx, child))
-    }
-    let reject = |span: Span| Err(BuildError::unsupported(Capability::AdaptiveRef, span));
-    for class in &mono.hir.classes {
-        if let Some(field) = class.fields.iter().find(|f| mentions(tcx, f.ty)) {
-            return reject(field.span);
-        }
-    }
-    for field in mono.hir.enums.iter().flat_map(|e| &e.variants).flat_map(|v| &v.fields) {
-        if mentions(tcx, field.ty) {
-            return reject(field.span);
-        }
-    }
-    for f in &mono.hir.functions {
-        if f.params.iter().any(|p| mentions(tcx, p.ty)) || mentions(tcx, f.return_ty) {
-            return reject(f.name_span);
-        }
-        // `resolve_types` takes `&mut`; scan a copy rather than add a second traversal.
-        let mut body = f.body.clone();
-        let mut found = false;
-        crate::hir::resolve_types(&mut body, &mut |ty| {
-            found |= mentions(tcx, ty);
-            ty
-        });
-        if found {
-            return reject(f.name_span);
-        }
-    }
-    Ok(())
-}
-
 /// Whether `ty` holds an array of `unit` anywhere inside it.
 fn has_unit_elem(tcx: &TyCtx, ty: TyId) -> bool {
     let unit = tcx.prim_id(Prim::Unit);
@@ -180,11 +132,8 @@ fn has_unit_elem(tcx: &TyCtx, ty: TyId) -> bool {
 
 fn build_each(mono: &Mono, tcx: &TyCtx, mode: Mode) -> Res<Vec<Res<Body>>> {
     check_signatures(mono, tcx)?;
-    // The default executable path rejects the whole program. Every other mode lowers adaptive `Ref<T>`, the lifetime
-    // analyses of `check` included: skipping the functions that touch one hid their escape errors (#443).
-    if mode == Mode::Plan {
-        check_no_adaptive_ref(mono, tcx)?;
-    }
+    // Every mode lowers adaptive `Ref<T>` the same way (the lifetime analyses of `check` included: skipping the
+    // functions that touch one used to hide their escape errors, #443/#446).
     let functions = &mono.hir.functions;
     let roots = &mono.report.roots;
     if functions.len() != roots.len() {
@@ -213,8 +162,6 @@ struct Open {
 enum Mode {
     /// The plan's allocation classes and the `codegen_push` flags (what `bork build` lowers).
     Plan,
-    /// [`Mode::Plan`] without the `AdaptiveRef` capability gate (#443 opt-in); lowers conversions like `Planner`.
-    PlanOptIn,
     /// Ignore the plan: every region entered, every allocation to the sink (input of the plan's own analyses).
     Neutral,
     /// [`Mode::Neutral`] for lifetime analyses (`check`).
@@ -599,12 +546,7 @@ impl<'a> FnBuilder<'a> {
 
     /// Built without the memory plan (see [`build_program_neutral`]).
     pub(super) fn neutral(&self) -> bool {
-        !matches!(self.mode, Mode::Plan | Mode::PlanOptIn)
-    }
-
-    /// Whether `ArenaToRef` / `RefToArena` lower (planner input and the #443 opt-in executable path).
-    pub(super) fn lowers_adaptive(&self) -> bool {
-        self.mode != Mode::Plan
+        !matches!(self.mode, Mode::Plan)
     }
 
     /// Built for the lifetime analysis (see [`build_function_results_neutral`]).

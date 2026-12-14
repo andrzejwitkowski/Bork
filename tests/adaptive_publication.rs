@@ -1,5 +1,5 @@
 //! RFC 0008 planner rules P1' (`AdaptivePublication`) and P3 (scoped escape), #387. Source -> frontend -> planner.
-//! The executable path stays gated: `Ref<T>` never reaches `Mode::Plan` (last test).
+//! Since #450 the executable path accepts adaptive `Ref<T>` too: `executable_path_accepts_adaptive_ref` pins the public build.
 
 use bork::frontend::check;
 use bork::mir::plan::{derive_memory_plan, ArenaClass, LifetimeDomain, MemoryPlan};
@@ -108,10 +108,12 @@ fn plan_does_not_depend_on_body_order() {
 }
 
 #[test]
-fn executable_path_still_rejects_adaptive_ref() {
+fn executable_path_accepts_adaptive_ref() {
     let (mono, tcx) = mono_of(&format!("{NODE}fun main() {{ val n = Node(1)\n val a: ArenaRef<Node> = n\n val r: Ref<Node> = a }}"));
-    let err = bork::mir::build::build_program(&mono, &tcx).unwrap_err();
-    assert!(format!("{err:?}").contains("AdaptiveRef"), "{err:?}");
+    let bodies = bork::mir::build::build_program(&mono, &tcx).expect("the executable build lowers adaptive Ref<T>");
+    let main = bodies.iter().find(|b| b.name == "main").expect("main");
+    let text = bork::mir::print::print_body(main, &tcx);
+    assert!(text.contains("ref_rehome_adaptive owner=current"), "widen must rehome with the destination's kind:\n{text}");
 }
 
 #[test]

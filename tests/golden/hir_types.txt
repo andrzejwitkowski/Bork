@@ -1,3 +1,158 @@
+programs/build/adaptive_refs/back_to_plain_weak.bork::main() -> i32
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::newStack() -> Stack<T0>
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::Stack.push(this: &Stack<T0>, v: T0) -> unit
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::Stack.get(this: &Stack<T0>, i: i32) -> T0
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::Stack.pop(this: &Stack<T0>) -> T0
+programs/build/adaptive_refs/buf_holds_ref_cycle.bork::Stack.len(this: &Stack<T0>) -> i32
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::build() -> Task
+programs/build/adaptive_refs/closure_captures_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::make() -> ArenaRef<Owner>
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::watch(w: ArenaRef<Owner>) -> Probe
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::spin() -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::main() -> i32
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/container_in_unreachable_graph.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/adaptive_refs/conversion_matrix.bork::widen(a: ArenaRef<Node>) -> Ref<Node>
+programs/build/adaptive_refs/conversion_matrix.bork::narrow(r: Ref<Node>) -> ArenaRef<Node>
+programs/build/adaptive_refs/conversion_matrix.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/conversion_matrix.bork::fromField(h: Holder) -> Ref<Node>
+programs/build/adaptive_refs/conversion_matrix.bork::main() -> i32
+programs/build/adaptive_refs/conversion_none_and_returned_live.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/conversion_none_and_returned_live.bork::absent() -> ArenaRef<Node>
+programs/build/adaptive_refs/conversion_none_and_returned_live.bork::live() -> ArenaRef<Node>
+programs/build/adaptive_refs/conversion_none_and_returned_live.bork::main() -> i32
+programs/build/adaptive_refs/elvis_ref.bork::pick(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/elvis_ref.bork::src(c: Counter, r: Ref<Node>) -> Ref<Node>
+programs/build/adaptive_refs/elvis_ref.bork::fb(c: Counter, spare: Ref<Node>) -> Ref<Node>
+programs/build/adaptive_refs/elvis_ref.bork::main() -> i32
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/forward_strong_ref.bork::make(id: i32) -> Node
+programs/build/adaptive_refs/forward_strong_ref.bork::main() -> i32
+programs/build/adaptive_refs/generic_ref_field.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/generic_ref_field.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/generic_ref_field.bork::spin() -> unit
+programs/build/adaptive_refs/generic_ref_field.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/generic_ref_field.bork::keep(c: Cell<T0>) -> Cell<T0>
+programs/build/adaptive_refs/generic_ref_field.bork::build() -> Cell<Ref<Node>>
+programs/build/adaptive_refs/generic_ref_field.bork::main() -> i32
+programs/build/adaptive_refs/none_ref.bork::main() -> i32
+programs/build/adaptive_refs/not_lowered.bork::main() -> i32
+programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork::main() -> i32
+programs/build/adaptive_refs/repeated_conversions.bork::main() -> i32
+programs/build/adaptive_refs/rooted_cycle_abc.bork::make3() -> ArenaRef<Node>
+programs/build/adaptive_refs/rooted_cycle_abc.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/rooted_cycle_abc.bork::spin() -> unit
+programs/build/adaptive_refs/rooted_cycle_abc.bork::backOf(w: ArenaRef<Node>) -> ArenaRef<Node>
+programs/build/adaptive_refs/rooted_cycle_abc.bork::fwdOf(w: ArenaRef<Node>) -> ArenaRef<Node>
+programs/build/adaptive_refs/rooted_cycle_abc.bork::idOf(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/rooted_cycle_abc.bork::main() -> i32
+programs/build/adaptive_refs/s34a_holder_keeps_parent.bork::main() -> i32
+programs/build/adaptive_refs/s34b_unrooted_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/s34b_unrooted_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/s34b_unrooted_cycle.bork::main() -> i32
+programs/build/adaptive_refs/s34c_plain_no_adoption.bork::main() -> i32
+programs/build/adaptive_refs/scoped_publication_attempt.bork::spin() -> unit
+programs/build/adaptive_refs/scoped_publication_attempt.bork::main() -> i32
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::segVecNew() -> SegVec<T0>
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/strong_to_ref_extends.bork::main() -> i32
+programs/build/adaptive_refs/structural_ref.bork::main() -> i32
+programs/build/adaptive_refs/two_observations_independent.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/two_observations_independent.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/two_observations_independent.bork::spin() -> unit
+programs/build/adaptive_refs/two_observations_independent.bork::early(w: ArenaRef<Node>, h: &Holder) -> i32
+programs/build/adaptive_refs/two_observations_independent.bork::gone(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/two_observations_independent.bork::main() -> i32
+programs/build/adaptive_refs/two_observations_same_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/two_observations_same_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/two_observations_same_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/two_observations_same_cycle.bork::gone(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/two_observations_same_cycle.bork::main() -> i32
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::spin() -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_holds_ref_cycle.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork::pickId(r: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/weak_behind_loop_backedge.bork::main() -> i32
+programs/build/adaptive_refs/weak_eq_witnesses.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_eq_witnesses.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_eq_witnesses.bork::spin() -> unit
+programs/build/adaptive_refs/weak_eq_witnesses.bork::bit(a: ArenaRef<Node>, b: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/weak_eq_witnesses.bork::isNone(a: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/weak_eq_witnesses.bork::pickId(r: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/weak_eq_witnesses.bork::main() -> i32
+programs/build/adaptive_refs/weak_expired_to_none.bork::main() -> i32
+programs/build/adaptive_refs/weak_live_to_ref.bork::main() -> i32
+programs/build/adaptive_refs/weak_pin_protects_cycle.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_pin_protects_cycle.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_pin_protects_cycle.bork::main() -> i32
+programs/build/adaptive_refs/weak_resurrected_then_released.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_resurrected_then_released.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_resurrected_then_released.bork::spin() -> unit
+programs/build/adaptive_refs/weak_resurrected_then_released.bork::main() -> i32
+programs/build/adaptive_refs/weak_upgrade_in_guard_rooted.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_upgrade_in_guard_rooted.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_upgrade_in_guard_rooted.bork::main() -> i32
+programs/build/adaptive_refs/weak_upgrade_in_guard_unrooted.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/weak_upgrade_in_guard_unrooted.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/weak_upgrade_in_guard_unrooted.bork::main() -> i32
 programs/build/arena_refs/cache_manager_graph.bork::main() -> i32
 programs/build/arena_refs/chained_cache_manager_graph.bork::main() -> i32
 programs/build/arena_refs/chained_expired_weak.bork::main() -> i32

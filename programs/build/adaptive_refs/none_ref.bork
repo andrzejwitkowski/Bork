@@ -1,0 +1,14 @@
+// WHAT THIS TESTS (#447, public executable path)
+// A `Ref<T>` slot that holds None: a genuine no-gate control. No lease exists, so neither backward class is positive.
+// EXPECTED: stdout "0\n", exit 0. Gate closed (collector stats all zero).
+class Node {
+    id: i32
+    next: Ref<Node>
+}
+fun main(): i32 {
+    val a = Node(1, None)
+    var r = 7
+    r = if val n = a.next { n.id } else { 0 }
+    println(r)
+    return r
+}

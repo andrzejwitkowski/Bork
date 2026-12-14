@@ -1,0 +1,64 @@
+// WHAT THIS TESTS (#447/#450, public executable path)
+// #403: a Weak read WITHOUT upgrading, behind a real loop backedge. The cycle is held only by `h.slot`; it is dropped in straight-line
+// code just before the loop (no safepoint between), so the only poll between the drop and the second check is the loop latch.
+// The loop body checks `probe.child == None` (Eq) only; the additional observations run AFTER the controlled loop (never inside it,
+// so no RegionExit safepoint is inserted into the loop body and the latch attribution is untouched):
+//   - Eq again after the loop (0 live / 1 expired)      -> `ref_eq` on a clone of the Weak field;
+//   - direct `if val` on `probe.child` (2 live / 0 gone) -> `observe` of the field clone, no conversion;
+//   - direct `probe.child ?: spare` (2 live / 7 expired) -> `ref_is_none` on the field clone, fallback spare id 7.
+// These read the Weak field directly; no `Rehome`/conversion normalizes an expired Weak to None first.
+// Lines after the leading trace: post-loop Eq, post-loop if-val read, post-loop IsNone/elvis pick.
+// EXPECTED: Off "10000\n0\n2\n2\n" exit 16; Pending/Eager "10111\n1\n0\n7\n" exit 127.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+// IsNone/elvis pick: a live Weak returns the target's id (2), an expired Weak selects the spare (id 7).
+fun pickId(r: ArenaRef<Node>): i32 {
+    if val n = r { return n.id }
+    return 0 - 1
+}
+fun main(): i32 {
+    val spare: ArenaRef<Node> = Node(7, None, None)
+    val h = Holder(None)
+    {
+        val root = make()
+        h.slot = root
+    }
+    val probe = watch(h.slot)
+    var trace = 1
+    var i = 0
+    h.slot = None
+    while (i < 4) {
+        trace = trace * 10
+        if (probe.child == None) {
+            trace = trace + 1
+        }
+        i = i + 1
+    }
+    println(trace)
+    // Post-loop observations of the same Weak (after the collecting latch, no safepoint inside the loop was added).
+    println(if (probe.child == None) { 1 } else { 0 })
+    var seen = 0
+    if val n = probe.child {
+        seen = n.id
+    }
+    println(seen)
+    println(pickId(probe.child ?: spare))
+    return trace
+}

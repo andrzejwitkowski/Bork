@@ -1,0 +1,44 @@
+// WHAT THIS TESTS (#447, public executable path)
+// The Weak upgrade (`if val`) in a loop guard, unrooted variant: the cycle is dropped just before the loop. Bounded loop, also with the collector Off.
+// Each successful guard pins the cycle only until the end of its body, so an observation never outlives the poll that could collect it.
+// EXPECTED: Off "4\n" exit 4 (cycle retained, upgrades keep succeeding); Pending/Eager "1\n" exit 1 (the first guard runs before
+// the first collecting poll, the later ones fail). That poll is the one right after the guard body's region exit (the pin is released
+// before it); the loop latch poll is not needed for the expiry (#448: erasing it in LLVM leaves the outcome unchanged).
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Holder {
+    slot: Ref<Node>
+}
+// Builds the cycle p <-> c (p.child: counted forward edge, c.parent: counted Back lease) and returns c.
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+// A Weak witness: created AFTER the cycle (newer arena), so its `child` is an uncounted Weak.
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun main(): i32 {
+    val h = Holder(None)
+    {
+        val root = make()
+        h.slot = root
+    }
+    val probe = watch(h.slot)
+    var ok = 0
+    var i = 0
+    h.slot = None
+    while (i < 4) {
+        if val x = probe.child {
+            ok = ok + 1
+        }
+        i = i + 1
+    }
+    println(ok)
+    return ok
+}

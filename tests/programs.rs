@@ -95,6 +95,45 @@ fn bork_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_bork"))
 }
 
+/// Adaptive `Ref<T>` fixtures live in `programs/build/adaptive_refs/` and are covered cell-by-cell by the
+/// dedicated matrix harness (`tests/adaptive_refs.rs`): they open the backward gate by design and their
+/// exit/stdout depend on the collector configuration, so the legacy strict-equivalence assertions below
+/// must not see them.
+fn in_adaptive_dir(path: &Path) -> bool {
+    path.strip_prefix(programs_root().join("build/adaptive_refs")).is_ok()
+}
+
+/// The legacy build corpus paths recorded at #450 activation (`tests/legacy_build_corpus.txt`). Update the snapshot
+/// deliberately, with recorded evidence, when a legacy fixture is added or removed; the adaptive fixtures are excluded
+/// here and validated by `tests/adaptive_refs.rs`.
+fn recorded_legacy_paths() -> Vec<String> {
+    include_str!("legacy_build_corpus.txt").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+/// #450 corpus partition: legacy and adaptive sets are disjoint, their union is the complete public build corpus, and
+/// the legacy set equals the recorded snapshot (the adaptive set has 33 fixtures, one row each in tests/adaptive_refs.rs).
+#[test]
+fn adaptive_fixtures_partition_the_build_corpus() {
+    let mut files = Vec::new();
+    collect_bork_files(&programs_root(), &mut files);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rel = |path: &Path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+    let mut all: Vec<String> = files.iter().filter(|(suite, _)| *suite == Suite::Build).map(|(_, p)| rel(p)).collect();
+    let mut legacy: Vec<String> = files.iter().filter(|(suite, p)| *suite == Suite::Build && !in_adaptive_dir(p)).map(|(_, p)| rel(p)).collect();
+    let mut adaptive: Vec<String> = files.iter().filter(|(suite, p)| *suite == Suite::Build && in_adaptive_dir(p)).map(|(_, p)| rel(p)).collect();
+    all.sort();
+    legacy.sort();
+    adaptive.sort();
+    assert_eq!(adaptive.len(), 33, "programs/build/adaptive_refs must hold the 33 adaptive fixtures: {adaptive:?}");
+    let overlap: Vec<&String> = legacy.iter().filter(|p| adaptive.contains(p)).collect();
+    assert!(overlap.is_empty(), "legacy and adaptive fixture sets overlap: {overlap:?}");
+    let mut union: Vec<String> = legacy.iter().chain(adaptive.iter()).cloned().collect();
+    union.sort();
+    assert_eq!(union, all, "legacy ∪ adaptive must cover the complete public build corpus");
+    assert_eq!(legacy, recorded_legacy_paths(), "legacy build fixture set drifted; update tests/legacy_build_corpus.txt with recorded evidence");
+    println!("build corpus partition: {} legacy + {} adaptive = {}", legacy.len(), adaptive.len(), all.len());
+}
+
 fn run_check(path: &Path) -> (i32, String) {
     let out = Command::new(bork_exe())
         .arg(path)
@@ -273,6 +312,9 @@ mod codegen {
         fs::create_dir_all(&scratch).unwrap();
         let mut files = Vec::new();
         collect_bork_files(&programs_root(), &mut files);
+        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
+        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
+        files.retain(|(_, p)| !in_adaptive_dir(p));
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let mut totals = std::collections::BTreeMap::<String, u64>::new();
         let mut audited = 0usize;
@@ -409,6 +451,9 @@ mod codegen {
         fs::create_dir_all(&scratch).unwrap();
         let mut files = Vec::new();
         collect_bork_files(&programs_root(), &mut files);
+        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
+        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
+        files.retain(|(_, p)| !in_adaptive_dir(p));
         files.sort_by(|a, b| a.1.cmp(&b.1));
         let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
@@ -468,8 +513,9 @@ mod codegen {
             }
             }
         }
-        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts", aborted.len());
+        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts ({adaptive} adaptive fixtures skipped: see tests/adaptive_refs.rs)", aborted.len());
         assert!(compared > 0 && with_stats > 0, "nothing was compared or the collector never reported: the check is dead");
+        assert_eq!(compared, recorded_legacy_paths().len(), "every recorded legacy build fixture must be compared");
     }
 
     #[test]
@@ -494,6 +540,9 @@ mod codegen {
 
         let mut files = Vec::new();
         collect_bork_files(&programs_root(), &mut files);
+        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
+        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
+        files.retain(|(_, p)| !in_adaptive_dir(p));
         files.sort_by(|a, b| a.1.cmp(&b.1));
 
         for (suite, path) in files {

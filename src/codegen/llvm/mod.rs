@@ -197,8 +197,9 @@ mod tests {
         module.print_to_string().to_string()
     }
 
-    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered). It never reaches the executable path: `build_bodies` rejects
-    /// `Ref<T>`, so these bodies are handed to `emit_module_from` directly to test flag propagation through lowering (#388).
+    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered), handed to `emit_module_from` directly to test flag
+    /// propagation through lowering (#388). The executable path lowers the same conversions and is exercised by
+    /// `tests/adaptive_shapes.rs`.
     fn planner_ir(source: &str) -> String {
         planner_ir_with(source, None)
     }
@@ -262,15 +263,15 @@ mod tests {
         assert!(!body("narrow").contains("@bork_ref_rehome_adaptive_out("), "{}", body("narrow"));
     }
 
-    /// `bork build` emission runs the full executable verifier on opt-in adaptive bodies (#443, `verify_executable_with`
+    /// `bork build` emission runs the full executable verifier on adaptive bodies (#443, `verify_executable_with`
     /// in `emit_module_from`): the clean bodies emit, the same bodies with a `Rehome` whose `adaptive` flag disagrees with
     /// its slot type are rejected as `invalid MIR`, not just by a direct verifier call.
     #[test]
-    fn emission_verifies_opt_in_adaptive_bodies() {
+    fn emission_verifies_adaptive_bodies() {
         let emit = |edit: bool| {
             let checked = check(CONVERT);
             let (mono, tcx) = monomorphized(&checked);
-            let mut bodies: Vec<_> = crate::mir::build::build_function_results_with(&mono, &tcx, true).expect("opt-in builds");
+            let mut bodies: Vec<_> = crate::mir::build::build_function_results(&mono, &tcx).expect("builds");
             if edit {
                 let mut flipped = 0;
                 for body in bodies.iter_mut().flatten().filter(|b| b.name == "widen") {

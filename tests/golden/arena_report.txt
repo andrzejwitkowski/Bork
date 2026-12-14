@@ -1,4 +1,4 @@
-== programs/adaptive_refs_pending/back_to_plain_weak.bork
+== programs/build/adaptive_refs/back_to_plain_weak.bork
 Arenas
 └── fun main
     ├── keep [Local]
@@ -12,7 +12,7 @@ Arenas
         ├── IfValSome
         │   └── x [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/buf_holds_ref_cycle.bork
+== programs/build/adaptive_refs/buf_holds_ref_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -83,7 +83,7 @@ Arenas
 │   └── IfThen
 └── fun Stack.len
     └── this [Borrow ← call site]
-== programs/adaptive_refs_pending/closure_captures_ref_cycle.bork
+== programs/build/adaptive_refs/closure_captures_ref_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -119,7 +119,7 @@ Arenas
     └── Block
         ├── t [Local]
         └── pr [Local]
-== programs/adaptive_refs_pending/container_in_unreachable_graph.bork
+== programs/build/adaptive_refs/container_in_unreachable_graph.bork
 Arenas
 ├── fun make
 │   ├── o1 [Local]
@@ -241,7 +241,7 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
-== programs/adaptive_refs_pending/conversion_matrix.bork
+== programs/build/adaptive_refs/conversion_matrix.bork
 Arenas
 ├── fun widen
 │   ├── a [Local]
@@ -271,7 +271,7 @@ Arenas
     │   └── sum [Copy]
     └── IfValNone
         └── sum [Copy]
-== programs/adaptive_refs_pending/conversion_none_and_returned_live.bork
+== programs/build/adaptive_refs/conversion_none_and_returned_live.bork
 Arenas
 ├── fun idOf
 │   ├── r [Local]
@@ -285,7 +285,7 @@ Arenas
 └── fun main
     ├── e [Local]
     └── w [Local]
-== programs/adaptive_refs_pending/elvis_ref.bork
+== programs/build/adaptive_refs/elvis_ref.bork
 Arenas
 ├── fun pick
 │   ├── r [Local]
@@ -301,7 +301,7 @@ Arenas
     ├── c [Local]
     ├── spare [Local]
     └── h [Local]
-== programs/adaptive_refs_pending/enum_payload_ref_cycle.bork
+== programs/build/adaptive_refs/enum_payload_ref_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -335,7 +335,7 @@ Arenas
             ├── moved [Local]
             ├── kept [Moved ← Block]
             └── w [Shared ← fun main]
-== programs/adaptive_refs_pending/forward_strong_ref.bork
+== programs/build/adaptive_refs/forward_strong_ref.bork
 Arenas
 ├── fun make
 │   └── id [Local]
@@ -345,7 +345,7 @@ Arenas
     ├── IfValSome
     │   └── n [Borrow ← presence guard]
     └── IfValNone
-== programs/adaptive_refs_pending/generic_ref_field.bork
+== programs/build/adaptive_refs/generic_ref_field.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -377,7 +377,7 @@ Arenas
         ├── cell [Local]
         ├── pr [Local]
         └── probe [Shared ← fun main]
-== programs/adaptive_refs_pending/none_ref.bork
+== programs/build/adaptive_refs/none_ref.bork
 Arenas
 └── fun main
     ├── a [Local]
@@ -385,7 +385,11 @@ Arenas
     ├── IfValSome
     │   └── n [Borrow ← presence guard]
     └── IfValNone
-== programs/adaptive_refs_pending/ref_to_arenaref_shortens_life.bork
+== programs/build/adaptive_refs/not_lowered.bork
+Arenas
+└── fun main
+    └── r [Local]
+== programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork
 Arenas
 └── fun main
     ├── keep [Local]
@@ -403,7 +407,7 @@ Arenas
         ├── IfValSome
         │   └── x [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/repeated_conversions.bork
+== programs/build/adaptive_refs/repeated_conversions.bork
 Arenas
 └── fun main
     ├── n [Local]
@@ -422,7 +426,7 @@ Arenas
     │   └── IfValNone
     ├── IfThen
     └── IfElse
-== programs/adaptive_refs_pending/rooted_cycle_abc.bork
+== programs/build/adaptive_refs/rooted_cycle_abc.bork
 Arenas
 ├── fun make3
 │   ├── b [Local]
@@ -471,7 +475,7 @@ Arenas
         ├── b [Local]
         ├── pb [Local]
         └── h [Shared ← fun main]
-== programs/adaptive_refs_pending/s34a_holder_keeps_parent.bork
+== programs/build/adaptive_refs/s34a_holder_keeps_parent.bork
 Arenas
 └── fun main
     ├── keep [Local]
@@ -484,7 +488,7 @@ Arenas
         ├── IfValSome
         │   └── p [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/s34b_unrooted_cycle.bork
+== programs/build/adaptive_refs/s34b_unrooted_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -505,7 +509,7 @@ Arenas
         ├── IfValSome
         │   └── x [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/s34c_plain_no_adoption.bork
+== programs/build/adaptive_refs/s34c_plain_no_adoption.bork
 Arenas
 └── fun main
     ├── keep [Local]
@@ -518,7 +522,7 @@ Arenas
         ├── IfValSome
         │   └── p [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/scoped_publication_attempt.bork
+== programs/build/adaptive_refs/scoped_publication_attempt.bork
 Arenas
 ├── fun spin
 │   ├── i [Local]
@@ -538,7 +542,7 @@ Arenas
     ├── IfValSome
     │   └── x [Borrow ← presence guard]
     └── IfValNone
-== programs/adaptive_refs_pending/segvec_holds_ref_cycle.bork
+== programs/build/adaptive_refs/segvec_holds_ref_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -655,7 +659,7 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun SegVec.clear]
             └── i [Copy]
-== programs/adaptive_refs_pending/strong_to_ref_extends.bork
+== programs/build/adaptive_refs/strong_to_ref_extends.bork
 Arenas
 └── fun main
     ├── keep [Local]
@@ -673,7 +677,7 @@ Arenas
         ├── IfValSome
         │   └── x [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/structural_ref.bork
+== programs/build/adaptive_refs/structural_ref.bork
 Arenas
 └── fun main
     ├── a [Local]
@@ -683,7 +687,7 @@ Arenas
     ├── IfValSome
     │   └── n [Borrow ← presence guard]
     └── IfValNone
-== programs/adaptive_refs_pending/two_observations_independent.bork
+== programs/build/adaptive_refs/two_observations_independent.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -743,7 +747,7 @@ Arenas
                 └── IfValSome
                     ├── yb [Borrow ← presence guard]
                     └── xa [Shared ← IfValSome]
-== programs/adaptive_refs_pending/two_observations_same_cycle.bork
+== programs/build/adaptive_refs/two_observations_same_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -785,7 +789,7 @@ Arenas
                 └── IfValSome
                     ├── yb [Borrow ← presence guard]
                     └── xa [Shared ← IfValSome]
-== programs/adaptive_refs_pending/vec_holds_ref_cycle.bork
+== programs/build/adaptive_refs/vec_holds_ref_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -908,28 +912,38 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
-== programs/adaptive_refs_pending/weak_behind_loop_backedge.bork
+== programs/build/adaptive_refs/weak_behind_loop_backedge.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
 │   └── c [Local]
 ├── fun watch
 │   └── w [Local]
+├── fun pickId
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
 └── fun main
+    ├── spare [Local]
     ├── h [Local]
     ├── probe [Local]
     ├── trace [Local]
     ├── i [Local]
+    ├── seen [Local]
     ├── Block
     │   ├── root [Local]
     │   └── h [Shared ← fun main]
-    └── WhileLoop
-        ├── trace [Copy]
-        ├── probe [Shared ← fun main]
-        ├── i [Copy]
-        └── IfThen
-            └── trace [Copy]
-== programs/adaptive_refs_pending/weak_eq_witnesses.bork
+    ├── WhileLoop
+    │   ├── trace [Copy]
+    │   ├── probe [Shared ← fun main]
+    │   ├── i [Copy]
+    │   └── IfThen
+    │       └── trace [Copy]
+    ├── IfThen
+    ├── IfElse
+    └── IfValSome
+        └── n [Borrow ← presence guard]
+== programs/build/adaptive_refs/weak_eq_witnesses.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -964,7 +978,7 @@ Arenas
         ├── ry [Local]
         ├── hx [Shared ← fun main]
         └── hy [Shared ← fun main]
-== programs/adaptive_refs_pending/weak_expired_to_none.bork
+== programs/build/adaptive_refs/weak_expired_to_none.bork
 Arenas
 └── fun main
     ├── saved [Local]
@@ -982,7 +996,7 @@ Arenas
         ├── IfValSome
         │   └── p [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/weak_live_to_ref.bork
+== programs/build/adaptive_refs/weak_live_to_ref.bork
 Arenas
 └── fun main
     ├── saved [Local]
@@ -995,7 +1009,7 @@ Arenas
         ├── IfValSome
         │   └── p [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/weak_pin_protects_cycle.bork
+== programs/build/adaptive_refs/weak_pin_protects_cycle.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -1027,7 +1041,7 @@ Arenas
         ├── IfValSome
         │   └── y [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/weak_resurrected_then_released.bork
+== programs/build/adaptive_refs/weak_resurrected_then_released.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -1062,7 +1076,7 @@ Arenas
         ├── IfValSome
         │   └── y [Borrow ← presence guard]
         └── IfValNone
-== programs/adaptive_refs_pending/weak_upgrade_in_guard_rooted.bork
+== programs/build/adaptive_refs/weak_upgrade_in_guard_rooted.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -1083,7 +1097,7 @@ Arenas
         └── IfValSome
             ├── x [Borrow ← presence guard]
             └── ok [Copy]
-== programs/adaptive_refs_pending/weak_upgrade_in_guard_unrooted.bork
+== programs/build/adaptive_refs/weak_upgrade_in_guard_unrooted.bork
 Arenas
 ├── fun make
 │   ├── p [Local]
@@ -20574,10 +20588,6 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
-== programs/build_fail/adaptive_refs/not_lowered.bork
-Arenas
-└── fun main
-    └── r [Local]
 == programs/build_fail/borrow/store_ref_into_borrowed_array.bork
 Ownership Error [131..144] storing a `String`, array or `ArenaRef` into a borrowed array would allocate it in this function's arena, which is freed on return; build the value where the array lives (the caller) and pass it in
 Arenas

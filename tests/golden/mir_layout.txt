@@ -1,3 +1,92 @@
+== programs/build/adaptive_refs/back_to_plain_weak.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/buf_holds_ref_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Stack<Ref<Node>> size=24 align=8 fields=[0, 16]
+== programs/build/adaptive_refs/closure_captures_ref_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Task size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/container_in_unreachable_graph.bork
+class Owner size=24 align=8 fields=[0, 8]
+class Holder size=24 align=8 fields=[0]
+class Probe size=32 align=8 fields=[0, 8]
+class Vec<Ref<Owner>> size=24 align=8 fields=[0, 16]
+== programs/build/adaptive_refs/conversion_matrix.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/conversion_none_and_returned_live.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/elvis_ref.bork
+class Node size=4 align=4 fields=[0]
+class Counter size=4 align=4 fields=[0]
+class Holder size=48 align=8 fields=[0, 24]
+== programs/build/adaptive_refs/enum_payload_ref_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+enum Slot size=32 align=8 variants=[[0], [0, 8]]
+== programs/build/adaptive_refs/forward_strong_ref.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/generic_ref_field.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Cell<Ref<Node>> size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/none_ref.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/not_lowered.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/repeated_conversions.bork
+class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/rooted_cycle_abc.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/s34a_holder_keeps_parent.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+== programs/build/adaptive_refs/s34b_unrooted_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/s34c_plain_no_adoption.bork
+class Plain size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/scoped_publication_attempt.bork
+class Node size=4 align=4 fields=[0]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/segvec_holds_ref_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class SegVec<Ref<Node>> size=24 align=8 fields=[0, 16]
+== programs/build/adaptive_refs/strong_to_ref_extends.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+== programs/build/adaptive_refs/structural_ref.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/two_observations_independent.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/two_observations_same_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/vec_holds_ref_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Vec<Ref<Node>> size=24 align=8 fields=[0, 16]
+== programs/build/adaptive_refs/weak_behind_loop_backedge.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/weak_eq_witnesses.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/weak_expired_to_none.bork
+class Node size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/weak_live_to_ref.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+== programs/build/adaptive_refs/weak_pin_protects_cycle.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/weak_resurrected_then_released.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/weak_upgrade_in_guard_rooted.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/weak_upgrade_in_guard_unrooted.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Holder size=24 align=8 fields=[0]
 == programs/build/arena_refs/cache_manager_graph.bork
 class Node size=56 align=8 fields=[0, 4, 8, 32]
 class CacheManager size=48 align=8 fields=[0, 24]

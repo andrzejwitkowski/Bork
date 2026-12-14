@@ -1,4 +1,4 @@
-//! Adaptive `Ref<T>` (RFC 0008 sections 3.1-3.3): the front end only. `ArenaRef<T>` keeps its own tests in `arena_ref.rs`.
+//! Adaptive `Ref<T>` (RFC 0008 sections 3.1-3.3): front-end typing, conversions and the codegen gate. `ArenaRef<T>` keeps its own tests in `arena_ref.rs`.
 
 use crate::hir::{HirExprKind, HirStmt};
 use crate::ty::TyData;
@@ -152,13 +152,17 @@ fn ref_is_a_reserved_word_again() {
 }
 
 fn gate_messages(source: &str) -> Vec<String> {
-    let result = crate::frontend::check(source);
+    let mut result = crate::frontend::check(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    crate::codegen_gate::gate(&result.hir.unwrap(), &result.report.unwrap(), &result.tcx).into_iter().map(|d| d.message).collect()
+    let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+    // `gate` returns no diagnostics when monomorphization fails; assert success explicitly so an empty
+    // message list really means "the gate accepts this shape".
+    crate::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphization must succeed for an accepted shape");
+    crate::codegen_gate::gate(&hir, &report, &result.tcx).into_iter().map(|d| d.message).collect()
 }
 
 #[test]
-fn codegen_gate_rejects_adaptive_ref_wherever_it_hides() {
+fn codegen_gate_accepts_adaptive_ref_shapes() {
     let decl = "class Node {\n    id: i32\n}\n";
     for (what, source) in [
         ("a local", format!("{decl}fun main() {{\n    val r: Ref<Node> = None\n}}\n")),
@@ -171,7 +175,7 @@ fn codegen_gate_rejects_adaptive_ref_wherever_it_hides() {
         ("a conversion", format!("{decl}fun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    val r: Ref<Node> = a\n}}\n")),
     ] {
         let messages = gate_messages(&source);
-        assert!(messages.iter().any(|m| m.contains("adaptive `Ref<T>` is not supported by codegen yet")), "{what}: {messages:?}");
+        assert!(messages.is_empty(), "{what}: {messages:?}");
     }
 }
 
@@ -353,13 +357,13 @@ fn codegen_gate_sees_transient_conversion_expressions() {
     let messages = gate_messages(&format!(
         "{GEN}fun id<T>(x: T): T {{ return x }}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    id::<Ref<Node>>(a)\n}}\n"
     ));
-    assert!(messages.iter().any(|m| m.contains("adaptive `Ref<T>`")), "{messages:?}");
+    assert!(messages.is_empty(), "{messages:?}");
 }
 
 #[test]
 fn analyses_still_report_arena_ref_errors_next_to_an_adaptive_ref() {
     // An unrelated function keeps its escape diagnostics although the program also uses an adaptive reference (#386
-    // review): only the functions that touch `Ref<T>` are skipped by the MIR analyses.
+    // review): no function mentioning `Ref<T>` is skipped by the MIR analyses any more (#446).
     const ESCAPING: &str = "class P { n: i32 }\nclass A { x: P }\nclass H { a: A }\nfun main(): i32 {\n    var h = H(A(P(1)))\n    {\n        val inner = A(P(42))\n        h.a = move inner\n    }\n    return h.a.x.n\n}\n";
     let baseline: Vec<_> = crate::frontend::check(ESCAPING).diagnostics.into_iter().map(|d| d.message).collect();
     assert!(baseline.iter().any(|m| m.contains("is freed before the value that stores it")), "{baseline:?}");
