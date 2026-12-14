@@ -14,11 +14,11 @@ programs/build/arena_refs/chained_three_bindings_value.bork: 109..113 Node Dynam
 programs/build/arena_refs/chained_three_bindings_value.bork: 151..155 Node Dynamic LexicalScope(0)
 programs/build/arena_refs/chained_three_bindings_value.bork: 190..194 Node Dynamic LexicalScope(0)
 programs/build/arena_refs/count_of_last_reference.bork: 389..393 Node Dynamic Program
-programs/build/arena_refs/elvis_weak.bork: 481..488 Counter Lexical LexicalScope(3)
-programs/build/arena_refs/elvis_weak.bork: 524..528 Node Dynamic Program
-programs/build/arena_refs/elvis_weak.bork: 569..573 Node Dynamic Program
-programs/build/arena_refs/elvis_weak.bork: 683..687 Node Dynamic Program
-programs/build/arena_refs/elvis_weak.bork: 717..721 Node Dynamic Program
+programs/build/arena_refs/elvis_weak.bork: 713..720 Counter Lexical LexicalScope(4)
+programs/build/arena_refs/elvis_weak.bork: 756..760 Node Dynamic Program
+programs/build/arena_refs/elvis_weak.bork: 801..805 Node Dynamic Program
+programs/build/arena_refs/elvis_weak.bork: 915..919 Node Dynamic Program
+programs/build/arena_refs/elvis_weak.bork: 949..953 Node Dynamic Program
 programs/build/arena_refs/expired_weak_back_edge.bork: 226..230 Node Dynamic Program
 programs/build/arena_refs/expired_weak_back_edge.bork: 260..264 Node Dynamic Program
 programs/build/arena_refs/presence_int_result.bork: 234..238 Node Dynamic Program

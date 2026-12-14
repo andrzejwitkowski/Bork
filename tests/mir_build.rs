@@ -1353,7 +1353,7 @@ const ELVIS_SNIPPET: &str = "class Node {\n    id: i32\n}\nfun main(): i32 {\n  
 
 #[test]
 fn elvis_on_ref_observes_then_consumes_once_per_path() {
-    use bork::mir::body::{RefOp, StmtKind, TermKind};
+    use bork::mir::body::{Operand, RefOp, Rvalue, StmtKind, TermKind};
     let mut result = bork::frontend::check_allowing_unsafe(ELVIS_SNIPPET);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
@@ -1361,13 +1361,21 @@ fn elvis_on_ref_observes_then_consumes_once_per_path() {
     let mut body = build_program(&mono, &result.tcx).expect("elvis snippet builds").into_iter().find(|b| b.name == "main").unwrap();
     let tcx = result.tcx;
     assert!(verify(&body, &tcx).is_empty());
-    let (blk, _) = body.blocks.iter().enumerate().find(|(_, b)| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Ref(RefOp::IsNone { .. })))).expect("IsNone present");
+    let (blk, is_none) = body.blocks.iter().enumerate().find_map(|(i, b)| b.stmts.iter().find_map(|s| match &s.kind {
+        StmtKind::Ref(RefOp::IsNone { value, .. }) => Some((i, value.clone())),
+        _ => None,
+    })).expect("IsNone present");
+    let Operand::Copy(l) = is_none else { panic!("IsNone must read without consuming: {is_none:?}") };
     let TermKind::Switch { cases, otherwise, .. } = &body.blocks[blk].term.as_ref().unwrap().kind else { panic!("IsNone block ends in a switch") };
-    let (none_b, some_b) = (cases[0].1, otherwise.clone());
+    let (none_b, some_b) = (cases[0].1 .0 as usize, otherwise.0 as usize);
+    // the Some arm moves exactly that temporary into the result, and drops nothing
+    let moves_l = |b: usize| body.blocks[b].stmts.iter().filter(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Use(Operand::Move(p))) if *p == l)).count();
     let drops = |b: usize| body.blocks[b].stmts.iter().filter(|s| matches!(s.kind, StmtKind::Ref(RefOp::Drop(_)))).count();
-    assert_eq!((drops(none_b.0 as usize), drops(some_b.0 as usize)), (1, 0));
-    assert!(matches!(body.blocks[none_b.0 as usize].stmts[0].kind, StmtKind::Ref(RefOp::Drop(_))), "drop precedes the fallback");
+    assert_eq!((moves_l(some_b), drops(some_b)), (1, 0));
+    // the None arm drops exactly that temporary, once, as its first statement (before the fallback is evaluated), and never moves it
+    assert!(matches!(&body.blocks[none_b].stmts[0].kind, StmtKind::Ref(RefOp::Drop(Operand::Move(p))) if *p == l), "{:?}", body.blocks[none_b].stmts[0].kind);
+    assert_eq!((drops(none_b), moves_l(none_b)), (1, 0));
     // mutation: without the None-path drop the verifier must object
-    body.blocks[none_b.0 as usize].stmts.remove(0);
+    body.blocks[none_b].stmts.remove(0);
     assert!(!verify(&body, &tcx).is_empty());
 }

@@ -81,17 +81,20 @@ fn both_modes(source: &str) -> (Vec<String>, Vec<String>, bork::mono::Mono) {
     (executable, planner, mono)
 }
 
-/// #452: the `?:` reads in `weak_eq_witnesses` observe the handle with `ref_is_none` (non-consuming `copy`); the expired Weak is
-/// never converted to None first, and each `?:` consumes its temporary once per path (one `ref_drop` per None arm).
+/// #452: `?:` on `ArenaRef` operands (`weak_eq_witnesses`, expired Weak) and on adaptive `Ref` operands (`elvis_ref`) observes the handle with a
+/// non-consuming `copy` `ref_is_none`; the expired Weak is never upgraded or converted to None first.
 #[test]
-fn elvis_on_adaptive_ref_observes_with_ref_is_none() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/programs/adaptive_refs_pending/weak_eq_witnesses.bork")).unwrap();
-    let (executable, planner, _) = both_modes(&source);
-    for mir in [executable, planner] {
-        let main = function_text(&mir, "main");
-        let is_none: Vec<&str> = main.lines().filter(|l| l.contains("ref_is_none")).collect();
-        assert!(is_none.iter().filter(|l| l.contains("copy")).count() >= 4, "{main}");
-        assert!(!main.contains("ref_upgrade") && !main.contains("ref_weak"), "{main}");
+fn elvis_observes_with_ref_is_none_on_arena_and_adaptive_refs() {
+    for fixture in ["weak_eq_witnesses.bork", "elvis_ref.bork"] {
+        let source = std::fs::read_to_string(format!("{}/programs/adaptive_refs_pending/{fixture}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (executable, planner, _) = both_modes(&source);
+        for mir in [executable, planner] {
+            let main = function_text(&mir, "main");
+            let copies = main.lines().filter(|l| l.contains("ref_is_none") && l.contains("copy")).count();
+            assert!(copies >= 4, "{fixture}: {copies} non-consuming ref_is_none\n{main}");
+            assert!(!main.lines().any(|l| l.contains("ref_is_none") && l.contains("move")), "{fixture}\n{main}");
+            assert!(!main.contains("ref_upgrade") && !main.contains("ref_weak"), "{fixture}\n{main}");
+        }
     }
 }
 
@@ -335,6 +338,7 @@ mod cli {
         row("weak_live_to_ref.bork", 1, "1\n", true),
         row("weak_expired_to_none.bork", 0, "0\n0\n", false),
         row("back_to_plain_weak.bork", 1, "1\n1\n", true),
+        row("elvis_ref.bork", 0, "1\n1\n7\n102\n7\n104\n", false),
         row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
         row("repeated_conversions.bork", 0, "600\n", false),
         // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.

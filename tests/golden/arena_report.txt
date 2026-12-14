@@ -285,6 +285,22 @@ Arenas
 └── fun main
     ├── e [Local]
     └── w [Local]
+== programs/adaptive_refs_pending/elvis_ref.bork
+Arenas
+├── fun pick
+│   ├── r [Local]
+│   └── IfValSome
+│       └── x [Borrow ← presence guard]
+├── fun src
+│   ├── c [Local]
+│   └── r [Local]
+├── fun fb
+│   ├── c [Local]
+│   └── spare [Local]
+└── fun main
+    ├── c [Local]
+    ├── spare [Local]
+    └── h [Local]
 == programs/adaptive_refs_pending/enum_payload_ref_cycle.bork
 Arenas
 ├── fun make
@@ -1212,6 +1228,9 @@ Arenas
 │   ├── r [Local]
 │   └── IfValSome
 │       └── x [Borrow ← presence guard]
+├── fun src
+│   ├── c [Local]
+│   └── r [Local]
 ├── fun fb
 │   ├── c [Local]
 │   └── spare [Local]

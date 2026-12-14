@@ -6,6 +6,10 @@ programs/build/arena_refs/chained_partial_cleanup.bork::clear(holder: &Holder) -
 programs/build/arena_refs/chained_partial_cleanup.bork::main() -> i32
 programs/build/arena_refs/chained_three_bindings_value.bork::main() -> i32
 programs/build/arena_refs/count_of_last_reference.bork::main() -> i32
+programs/build/arena_refs/elvis_weak.bork::pickId(r: ArenaRef<Node>) -> i32
+programs/build/arena_refs/elvis_weak.bork::src(c: Counter, r: ArenaRef<Node>) -> ArenaRef<Node>
+programs/build/arena_refs/elvis_weak.bork::fb(c: Counter, spare: ArenaRef<Node>) -> ArenaRef<Node>
+programs/build/arena_refs/elvis_weak.bork::main() -> i32
 programs/build/arena_refs/expired_weak_back_edge.bork::main() -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::take(r: ArenaRef<Node>) -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::main() -> i32
