@@ -357,13 +357,13 @@ fn codegen_gate_sees_transient_conversion_expressions() {
     let messages = gate_messages(&format!(
         "{GEN}fun id<T>(x: T): T {{ return x }}\nfun main() {{\n    val a: ArenaRef<Node> = Node(1)\n    id::<Ref<Node>>(a)\n}}\n"
     ));
-    assert!(messages.iter().any(|m| m.contains("adaptive `Ref<T>`")), "{messages:?}");
+    assert!(messages.is_empty(), "{messages:?}");
 }
 
 #[test]
 fn analyses_still_report_arena_ref_errors_next_to_an_adaptive_ref() {
     // An unrelated function keeps its escape diagnostics although the program also uses an adaptive reference (#386
-    // review): only the functions that touch `Ref<T>` are skipped by the MIR analyses.
+    // review): no function mentioning `Ref<T>` is skipped by the MIR analyses any more (#446).
     const ESCAPING: &str = "class P { n: i32 }\nclass A { x: P }\nclass H { a: A }\nfun main(): i32 {\n    var h = H(A(P(1)))\n    {\n        val inner = A(P(42))\n        h.a = move inner\n    }\n    return h.a.x.n\n}\n";
     let baseline: Vec<_> = crate::frontend::check(ESCAPING).diagnostics.into_iter().map(|d| d.message).collect();
     assert!(baseline.iter().any(|m| m.contains("is freed before the value that stores it")), "{baseline:?}");

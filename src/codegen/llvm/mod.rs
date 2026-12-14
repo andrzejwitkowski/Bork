@@ -197,8 +197,9 @@ mod tests {
         module.print_to_string().to_string()
     }
 
-    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered). It never reaches the executable path: `build_bodies` rejects
-    /// `Ref<T>`, so these bodies are handed to `emit_module_from` directly to test flag propagation through lowering (#388).
+    /// IR of the planner-mode MIR (adaptive `Ref<T>` lowered), handed to `emit_module_from` directly to test flag
+    /// propagation through lowering (#388). The executable path lowers the same conversions and is exercised by
+    /// `tests/adaptive_shapes.rs`.
     fn planner_ir(source: &str) -> String {
         planner_ir_with(source, None)
     }
