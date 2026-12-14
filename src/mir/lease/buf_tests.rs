@@ -1483,9 +1483,9 @@ fn adversarial_old_alias_across_repeated_allocations() {
 
 // --- #440 case 4: class-qualified field keys (alias class vs exact single-step place) ---
 
-const CLASSED: &str = "class Child {\n    buf: Buf<i32>\n}\nclass H {\n    n: i32\n    scratch: Buf<i32>\n    child: Child\n    other: Child\n\
+const CLASSED: &str = "class Child {\n    buf: Buf<i32>\n}\nclass H {\n    n: i32\n    scratch: Buf<i32>\n    child: Child\n    other: Child\n    v: Vec<i32>\n\
     unsafe fun touch(): i32 {\n        return this.n\n    }\n    unsafe fun run(): i32 {\n        val c = this.child\n        val y = this\n        val t = this.touch()\n        return y.n + c.buf.cap() + t\n    }\n}\n\
-fun main(): i32 {\n    unsafe {\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()), Child(bufEmpty::<i32>()))\n        return h.run()\n    }\n}\n";
+fun main(): i32 {\n    unsafe {\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()), Child(bufEmpty::<i32>()), Vec::<i32>())\n        return h.run()\n    }\n}\n";
 
 /// `H.run` of `CLASSED` with `n` buffer temporaries; `this`, the `Child` local `c` and the `H` alias `y`.
 struct Classed {
@@ -1567,6 +1567,10 @@ fn prefix_replacement_invalidates_revived_field() {
     let cx = make_ctx(&k.body, &k.tcx, None, &sums);
     let mut st = revived_scratch(&cx, &k);
     let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    // `this.v = this.v`: a `Vec` holds a `Buf` field, so a projected write of one may replace buffer storage.
+    let mut vec_write = st.clone();
+    run(&cx, &mut vec_write, &assign(field_of(THIS, 4), field_of(THIS, 4)), 6);
+    assert!(!vec_write.bufs.is_revived(&key) && cx.is_dead(&vec_write, &field_of(THIS, SCRATCH)), "a Vec-typed projected write drops the revival: {:?}", vec_write.bufs);
     // Unrelated scalar and bare-copy definitions keep the revival.
     run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
     assert!(st.bufs.is_revived(&key), "a bare copy of the holder writes no field: {:?}", st.bufs);

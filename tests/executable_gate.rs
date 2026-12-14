@@ -408,3 +408,10 @@ fn a_same_index_field_of_another_class_can_be_read_after_a_grow() {
 fn a_grown_field_of_the_same_class_still_rejects_a_same_index_field_through_an_alias() {
     assert_rejected(&gate_fixtures::case4_same_class_alias(), "is passed to a call but names a buffer whose storage may have been relocated");
 }
+
+#[test]
+fn a_local_loaded_from_a_same_index_field_of_another_class_survives_a_grow() {
+    let src = gate_fixtures::case4_other_class_local();
+    assert!(src.contains("val ol = other.buf") && src.contains("return ol.cap()"), "{src}");
+    assert_clean(&src);
+}

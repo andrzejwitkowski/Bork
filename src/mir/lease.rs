@@ -1146,6 +1146,16 @@ impl Ctx<'_> {
     /// Whether a value of `ty` holds a raw `Buf` that a bitwise copy would share with another arena. Walks the field
     /// types with a visited set, so a recursive class terminates and no type is skipped by a depth limit.
     fn holds_buf(&self, ty: TyId) -> bool {
+        self.buf_walk(ty, true)
+    }
+
+    /// #440 case 4: whether a value of `ty` may contain a `Buf` anywhere (a `Vec`/`SegVec` included: its storage is a `Buf`
+    /// field); a class whose fields are unknown may. A projected write of such a value may change what a field place names.
+    fn may_hold_buf(&self, ty: TyId) -> bool {
+        self.buf_walk(ty, false)
+    }
+
+    fn buf_walk(&self, ty: TyId, copy: bool) -> bool {
         let mut seen: HashSet<TyId> = HashSet::new();
         let mut work = vec![ty];
         while let Some(t) = work.pop() {
@@ -1156,12 +1166,14 @@ impl Ctx<'_> {
                 return true;
             }
             // `Vec` and `SegVec` have their own deep copy; any other class is copied field by field.
-            if self.tcx.is_vec(t) {
+            if copy && self.tcx.is_vec(t) {
                 continue;
             }
             let name = crate::mono::class_instance_name(self.tcx, t).or_else(|| crate::mono::enum_instance_name(self.tcx, t));
-            if let Some(fs) = name.and_then(|n| self.body.classes.get(&n)) {
-                work.extend(fs.iter().copied());
+            match name.map(|n| self.body.classes.get(&n)) {
+                Some(Some(fs)) => work.extend(fs.iter().copied()),
+                Some(None) if !copy => return true,
+                _ => {}
             }
         }
         false
@@ -2751,7 +2763,7 @@ impl Ctx<'_> {
         let mut drop_all = matches!(&s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
         let mut consumed_bases: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| match u {
-            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all |= self.place_ty(p).is_none_or(|t| self.holds_buf(t)),
+            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all |= self.place_ty(p).is_none_or(|t| self.may_hold_buf(t)),
             Use::Consume(p) => consumed_bases.push(p.local),
             _ => {}
         });

@@ -64,9 +64,10 @@
 //! - **redefine** a local: its fact is dropped (back to the default), and dead marks on fields of the old object are moved to
 //!   a base no local can name.
 //! - **revive** (store into a single-step field after `any_field_dead`): the exact place is `revived`, which only shields
-//!   `any_field_dead`; a same-class relocation mark always wins. The lease pass drops every revival on a projected write,
-//!   `CopyInto`/`Promote` or a call that may write fields (`invalidate_revived_fields`), and a base's revivals on its
-//!   redefinition or consumption; nested places are never revived.
+//!   `any_field_dead`; a same-class relocation mark always wins. The lease pass drops every revival on a projected write of a
+//!   value that may contain a buffer (a `Vec` included) or of unknown type, `CopyInto`/`Promote`, or a call that may write
+//!   fields (`invalidate_revived_fields`), and a base's revivals on its redefinition or consumption; a scalar field write
+//!   keeps them. Nested places are never revived.
 //! - **returned summary**: a returned buffer is owned only when its fact is exactly one `Known(Site)` that is born,
 //!   unpublished and live.
 
@@ -213,6 +214,7 @@ impl Bufs {
         for k in moved {
             self.dead.remove(&k);
             if let BufKey::Field { class, path, nested, .. } = k {
+                // `key_dead` matches by alias class whatever the base: the rebase only keeps `revive`'s exact-mark removal off it.
                 self.dead.insert(BufKey::Field { base: Local(u32::MAX), class, path, nested });
             }
         }
@@ -224,8 +226,9 @@ impl Bufs {
         self.revived.retain(|k| !matches!(k, BufKey::Field { base, .. } if *base == l));
     }
 
-    /// A statement or call that may change what a field place names (a projected write, `CopyInto`/`Promote`, a call that may
-    /// write fields): no revival survives it.
+    /// A statement or call that may change what a field place names (a projected write of a value that may contain a buffer or
+    /// of unknown type, `CopyInto`/`Promote`, a call that may write fields): no revival survives it. Scalar field writes do not
+    /// call it.
     pub(super) fn invalidate_revived_fields(&mut self) {
         self.revived.clear();
     }

@@ -136,3 +136,9 @@ pub fn case4_other_class_read() -> String {
 pub fn case4_same_class_alias() -> String {
     case4("H", false)
 }
+
+/// `case4_other_class` with `other.buf` loaded into a local before the grow and read after it: the local names another class's
+/// field, so the relocation candidate marking (`may_alias` by alias class) must leave it live.
+pub fn case4_other_class_local() -> String {
+    case4_other_class().replace("        val local = this.buf\n", "        val ol = other.buf\n        val local = this.buf\n").replace("return this.take(other.buf)", "return ol.cap()")
+}
