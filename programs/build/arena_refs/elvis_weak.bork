@@ -1,0 +1,50 @@
+// exit: 0
+// stdout: 1\n1\n7\n102\n7\n7\n203\n7\n305\n
+// `ArenaRef ?: fallback` (#452): live, explicit None, and expired Weak left operands. `src` counts +1 per evaluation of the left operand
+// (it must run exactly once), `fb` counts +100 per evaluation of the fallback (only when the left operand is absent).
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+}
+class Counter {
+    n: i32
+}
+fun pickId(r: ArenaRef<Node>): i32 {
+    if val x = r {
+        return x.id
+    }
+    return 0 - 1
+}
+fun src(c: Counter, r: ArenaRef<Node>): ArenaRef<Node> {
+    c.n = c.n + 1
+    return r
+}
+fun fb(c: Counter, spare: ArenaRef<Node>): ArenaRef<Node> {
+    c.n = c.n + 100
+    return spare
+}
+fun main(): i32 {
+    val c = Counter(0)
+    val spare: ArenaRef<Node> = Node(7, None)
+    val live: ArenaRef<Node> = Node(1, None)
+    val none: ArenaRef<Node> = None
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(5, None)
+        val child = Node(2, parent)
+        saved = child
+    }
+    println(pickId(src(c, live) ?: fb(c, spare)))
+    println(c.n)
+    println(pickId(src(c, none) ?: fb(c, spare)))
+    println(c.n)
+    if val lc = saved {
+        // direct: the expired Weak field is observed by `IsNone` itself (no `src` return, so no Rehome in between)
+        println(pickId(lc.parent ?: spare))
+        println(pickId(src(c, lc.parent) ?: fb(c, spare)))
+        println(c.n)
+    }
+    println(pickId(src(c, none) ?: (src(c, none) ?: fb(c, spare))))
+    println(c.n)
+    return 0
+}

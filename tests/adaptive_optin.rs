@@ -81,6 +81,23 @@ fn both_modes(source: &str) -> (Vec<String>, Vec<String>, bork::mono::Mono) {
     (executable, planner, mono)
 }
 
+/// #452: `?:` on `ArenaRef` operands (`weak_eq_witnesses`, expired Weak) and on adaptive `Ref` operands (`elvis_ref`) observes the handle with a
+/// non-consuming `copy` `ref_is_none`; the expired Weak is never upgraded or converted to None first.
+#[test]
+fn elvis_observes_with_ref_is_none_on_arena_and_adaptive_refs() {
+    for fixture in ["weak_eq_witnesses.bork", "elvis_ref.bork"] {
+        let source = std::fs::read_to_string(format!("{}/programs/adaptive_refs_pending/{fixture}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (executable, planner, _) = both_modes(&source);
+        for mir in [executable, planner] {
+            let main = function_text(&mir, "main");
+            let copies = main.lines().filter(|l| l.contains("ref_is_none") && l.contains("copy")).count();
+            assert!(copies >= 4, "{fixture}: {copies} non-consuming ref_is_none\n{main}");
+            assert!(!main.lines().any(|l| l.contains("ref_is_none") && l.contains("move")), "{fixture}\n{main}");
+            assert!(!main.contains("ref_upgrade") && !main.contains("ref_weak"), "{fixture}\n{main}");
+        }
+    }
+}
+
 type Plan = Vec<(String, ArenaClass, LifetimeDomain)>;
 
 fn plan_of(mono: &bork::mono::Mono) -> Plan {
@@ -321,6 +338,7 @@ mod cli {
         row("weak_live_to_ref.bork", 1, "1\n", true),
         row("weak_expired_to_none.bork", 0, "0\n0\n", false),
         row("back_to_plain_weak.bork", 1, "1\n1\n", true),
+        row("elvis_ref.bork", 0, "1\n1\n7\n102\n7\n104\n", false),
         row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
         row("repeated_conversions.bork", 0, "600\n", false),
         // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
@@ -336,7 +354,7 @@ mod cli {
         Row { retained_off: true, collected: Some((127, "10111\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_behind_loop_backedge.bork", 16, "10000\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_resurrected_then_released.bork", 22, "2\n2\n", true) },
         Row { retained_off: true, collected: Some((20, "2\n0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_pin_protects_cycle.bork", 22, "2\n2\n", true) },
-        Row { retained_off: true, collected: Some((0, "0\n1\n0\n0\n1\n1\n1\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 0, "0\n0\n0\n0\n0\n0\n0\n", true) },
+        Row { retained_off: true, collected: Some((0, "0\n1\n0\n0\n7\n2\n1\n1\n1\n7\n7\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("weak_eq_witnesses.bork", 0, "0\n0\n0\n0\n2\n2\n0\n0\n0\n2\n2\n", true) },
         Row { retained_off: true, min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_rooted.bork", 4, "4\n", true) },
         Row { retained_off: true, collected: Some((1, "1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("weak_upgrade_in_guard_unrooted.bork", 4, "4\n", true) },
         // Task 4: the only counted path runs through a container, an enum payload, a closure capture or a generic instance.

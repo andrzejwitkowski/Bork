@@ -285,6 +285,22 @@ Arenas
 └── fun main
     ├── e [Local]
     └── w [Local]
+== programs/adaptive_refs_pending/elvis_ref.bork
+Arenas
+├── fun pick
+│   ├── r [Local]
+│   └── IfValSome
+│       └── x [Borrow ← presence guard]
+├── fun src
+│   ├── c [Local]
+│   └── r [Local]
+├── fun fb
+│   ├── c [Local]
+│   └── spare [Local]
+└── fun main
+    ├── c [Local]
+    ├── spare [Local]
+    └── h [Local]
 == programs/adaptive_refs_pending/enum_payload_ref_cycle.bork
 Arenas
 ├── fun make
@@ -933,7 +949,12 @@ Arenas
 │   ├── a [Local]
 │   ├── IfThen
 │   └── IfElse
+├── fun pickId
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
 └── fun main
+    ├── spare [Local]
     ├── hx [Local]
     ├── hy [Local]
     ├── px [Local]
@@ -1201,6 +1222,31 @@ Arenas
     └── Block
         ├── n [Local]
         └── keep [Local]
+== programs/build/arena_refs/elvis_weak.bork
+Arenas
+├── fun pickId
+│   ├── r [Local]
+│   └── IfValSome
+│       └── x [Borrow ← presence guard]
+├── fun src
+│   ├── c [Local]
+│   └── r [Local]
+├── fun fb
+│   ├── c [Local]
+│   └── spare [Local]
+└── fun main
+    ├── c [Local]
+    ├── spare [Local]
+    ├── live [Local]
+    ├── none [Local]
+    ├── saved [Local]
+    ├── Block
+    │   ├── parent [Local]
+    │   └── child [Local]
+    └── IfValSome
+        ├── lc [Borrow ← presence guard]
+        ├── spare [Shared ← fun main]
+        └── c [Shared ← fun main]
 == programs/build/arena_refs/expired_weak_back_edge.bork
 Arenas
 └── fun main

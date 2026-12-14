@@ -1,0 +1,40 @@
+// WHAT THIS TESTS (#452, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// `?:` directly on adaptive `Ref<Node>` operands: a non-empty Ref, an empty (None) Ref, and a nested `?:`. `src` counts +1 per evaluation of the
+// left operand (exactly once each), `fb` counts +100 per evaluation of the fallback (lazy: only when the left operand is None).
+// EXPECTED: stdout "1\n1\n7\n102\n7\n104\n", exit 0 in every configuration (no cycles and no backward lease: the gate stays closed).
+class Node {
+    id: i32
+}
+class Counter {
+    n: i32
+}
+class Holder {
+    a: Ref<Node>
+    b: Ref<Node>
+}
+fun pick(r: Ref<Node>): i32 {
+    if val x = r {
+        return x.id
+    }
+    return 0 - 1
+}
+fun src(c: Counter, r: Ref<Node>): Ref<Node> {
+    c.n = c.n + 1
+    return r
+}
+fun fb(c: Counter, spare: Ref<Node>): Ref<Node> {
+    c.n = c.n + 100
+    return spare
+}
+fun main(): i32 {
+    val c = Counter(0)
+    val spare: Ref<Node> = Node(7)
+    val h = Holder(Node(1), None)
+    println(pick(src(c, h.a) ?: fb(c, spare)))
+    println(c.n)
+    println(pick(src(c, h.b) ?: fb(c, spare)))
+    println(c.n)
+    println(pick(src(c, h.b) ?: (src(c, h.b) ?: spare)))
+    println(c.n)
+    return 0
+}

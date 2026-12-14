@@ -15,6 +15,9 @@ class Holder size=24 align=8 fields=[0]
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/arena_refs/count_of_last_reference.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/arena_refs/elvis_weak.bork
+class Node size=32 align=8 fields=[0, 8]
+class Counter size=4 align=4 fields=[0]
 == programs/build/arena_refs/expired_weak_back_edge.bork
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/arena_refs/none_arg_to_ref_param.bork

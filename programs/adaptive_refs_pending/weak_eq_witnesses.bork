@@ -2,7 +2,8 @@
 // RFC 0008 3.5 item 5 (Eq): two Weak witnesses to distinct cycles. The STATE of each witness is printed independently of the equality, so
 // a mixed expired/live state is proved by the reads, not inferred from `==` giving false.
 // Lines: eq(live,live); then after cycle X lost its root: xNone, yNone, eq (mixed: unequal); then after Y lost its root: xNone, yNone, eq.
-// EXPECTED: Off "0\n0\n0\n0\n0\n0\n0\n" exit 0 (nothing expires); Pending/Eager "0\n1\n0\n0\n1\n1\n1\n" exit 0 (mixed: x None, y live, unequal; then both None, equal).
+// #452: after each loss, `pickId(px.child ?: spare)` and `pickId(py.child ?: spare)` (spare.id = 7) observe the expired Weak through `IsNone` itself.
+// EXPECTED: Off "0\n0\n0\n0\n2\n2\n0\n0\n0\n2\n2\n" exit 0 (nothing expires); Pending/Eager "0\n1\n0\n0\n7\n2\n1\n1\n1\n7\n7\n" exit 0 (mixed: x None, y live, unequal; then both None, equal).
 class Node {
     id: i32
     parent: Ref<Node>
@@ -32,7 +33,14 @@ fun bit(a: ArenaRef<Node>, b: ArenaRef<Node>): i32 {
 fun isNone(a: ArenaRef<Node>): i32 {
     return if (a == None) { 1 } else { 0 }
 }
+fun pickId(r: ArenaRef<Node>): i32 {
+    if val n = r {
+        return n.id
+    }
+    return 0 - 1
+}
 fun main(): i32 {
+    val spare: ArenaRef<Node> = Node(7, None, None)
     val hx = Holder(None)
     val hy = Holder(None)
     {
@@ -49,10 +57,14 @@ fun main(): i32 {
     println(isNone(px.child))
     println(isNone(py.child))
     println(bit(px.child, py.child))
+    println(pickId(px.child ?: spare))
+    println(pickId(py.child ?: spare))
     hy.slot = None
     spin()
     println(isNone(px.child))
     println(isNone(py.child))
     println(bit(px.child, py.child))
+    println(pickId(px.child ?: spare))
+    println(pickId(py.child ?: spare))
     return 0
 }

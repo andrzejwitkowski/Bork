@@ -4,6 +4,7 @@ programs/adaptive_refs_pending/closure_captures_ref_cycle.bork: hits=123 hash=c6
 programs/adaptive_refs_pending/container_in_unreachable_graph.bork: hits=135 hash=b0f2bba1c8f43c05
 programs/adaptive_refs_pending/conversion_matrix.bork: hits=64 hash=abd0f7b6cf2244ba
 programs/adaptive_refs_pending/conversion_none_and_returned_live.bork: hits=12 hash=cea3c9d1fa700e2d
+programs/adaptive_refs_pending/elvis_ref.bork: hits=105 hash=0171ef25e5f4a5ca
 programs/adaptive_refs_pending/enum_payload_ref_cycle.bork: hits=92 hash=b31552f33b337be6
 programs/adaptive_refs_pending/forward_strong_ref.bork: hits=21 hash=c9db71ceb9e2ef12
 programs/adaptive_refs_pending/generic_ref_field.bork: hits=109 hash=24f804427fcd3dfa
@@ -22,7 +23,7 @@ programs/adaptive_refs_pending/two_observations_independent.bork: hits=224 hash=
 programs/adaptive_refs_pending/two_observations_same_cycle.bork: hits=167 hash=605a8da07cef06e6
 programs/adaptive_refs_pending/vec_holds_ref_cycle.bork: hits=135 hash=911193c98b4efd39
 programs/adaptive_refs_pending/weak_behind_loop_backedge.bork: hits=66 hash=46999692db80bce3
-programs/adaptive_refs_pending/weak_eq_witnesses.bork: hits=121 hash=5af5256d0f4d3694
+programs/adaptive_refs_pending/weak_eq_witnesses.bork: hits=190 hash=eaa200e09b8deef6
 programs/adaptive_refs_pending/weak_expired_to_none.bork: hits=100 hash=6568925dfb58e15a
 programs/adaptive_refs_pending/weak_live_to_ref.bork: hits=69 hash=a2f1303abffd9773
 programs/adaptive_refs_pending/weak_pin_protects_cycle.bork: hits=103 hash=5563ec7d272aa7b7
@@ -36,6 +37,7 @@ programs/build/arena_refs/chained_loop_cleanup.bork: hits=73 hash=37fa18e617baef
 programs/build/arena_refs/chained_partial_cleanup.bork: hits=104 hash=6869b344d5f501f7
 programs/build/arena_refs/chained_three_bindings_value.bork: hits=22 hash=553e0a112c7c96eb
 programs/build/arena_refs/count_of_last_reference.bork: hits=31 hash=639ff507fe3ef3ff
+programs/build/arena_refs/elvis_weak.bork: hits=193 hash=31feeb41559a8186
 programs/build/arena_refs/expired_weak_back_edge.bork: hits=74 hash=fd8071cc4a5deaf3
 programs/build/arena_refs/none_arg_to_ref_param.bork: hits=4 hash=8854a7d9e034031f
 programs/build/arena_refs/presence_int_result.bork: hits=40 hash=82656693586d95e6
