@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 3.4(a): an independent holder (`keep`) keeps the cycle p <-> c alive after the block that built it; c.parent is a
 // counted Back lease to the older p. The paired plain control is s34c_plain_no_adoption (same holder lifetime, no adoption).
 // EXPECTED: stdout "1\n", exit 1. Adaptive backward lease exists (gate opens). With the collector Off the p <-> c cycle is

@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 3.4(b): after the block the cycle p <-> c has no root. The Weak witness `probe.child` (a newer arena) distinguishes
 // reclamation of THIS cycle from unrelated collector activity. Collector Off may retain the unreachable cycle (3.5 item 2);
 // with tracing the loop polls reclaim it.

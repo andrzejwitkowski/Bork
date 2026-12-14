@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // #403: a Weak read WITHOUT upgrading, behind a real loop backedge. The cycle is held only by `h.slot`; it is dropped in straight-line
 // code just before the loop (no safepoint between), so the only poll between the drop and the second check is the loop latch.
 // `probe.child == None` is the IsNone/Eq observation. Digits after the leading 1: one per iteration (1 = observed None).

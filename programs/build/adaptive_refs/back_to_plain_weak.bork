@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#443, public executable path)
 // RFC 0008 3.3 / 3.4(d): a Back lease (c.parent: Ref to the older p, counted) converts to a plain ArenaRef, which is
 // a Weak: it adds no strong count. strongCount stays at the one Back lease, weakCount is the one plain handle.
 // EXPECTED: stdout "1\n1\n", exit 1; a backward lease exists (gate opens).

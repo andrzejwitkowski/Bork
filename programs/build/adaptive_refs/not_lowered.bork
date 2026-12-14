@@ -1,4 +1,5 @@
-// diag: adaptive `Ref<T>` is not supported by codegen yet
+// WHAT THIS TESTS (#450, public executable path): the former `adaptive-ref` build-fail sample builds and runs with no opt-in.
+// EXPECTED: stdout "" exit 0 in every configuration (a None Ref opens no backward lease).
 class Node { id: i32 }
 fun main(): i32 {
     val r: Ref<Node> = None

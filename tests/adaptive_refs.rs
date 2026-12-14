@@ -1,10 +1,10 @@
-//! #443 opt-in executable path for adaptive `Ref<T>` (`BORK_EXPERIMENTAL_ADAPTIVE_REF=1`, removed with the public
-//! activation). The variable lifts only the `AdaptiveRef` capability gate: the MIR verifiers still run on the result.
-//! Conversions lower to `RefOp::Rehome` typed by the destination (RFC 0008 3.3), in planner and executable MIR alike.
+//! #443 / #450 executable adaptive `Ref<T>` matrix on the public path (no opt-in exists).
+//! The full MIR verifiers (`verify_executable_with` at emission) still run on every build;
+//! conversions lower to `RefOp::Rehome` typed by the destination (RFC 0008 3.3).
 //! The tests that run built programs need the `codegen` feature (the `bork build` CLI) and live in `mod cli`.
 
 use bork::frontend::check;
-use bork::mir::build::{build_function_results_with, build_program_for_planner};
+use bork::mir::build::{build_function_results, build_program_for_planner};
 use bork::mir::plan::{ArenaClass, LifetimeDomain};
 use bork::mir::print::print_body;
 
@@ -27,20 +27,18 @@ fn texts(bodies: Vec<bork::mir::Body>, tcx: &bork::ty::TyCtx) -> Vec<String> {
 }
 
 #[test]
-fn default_build_rejects_adaptive_ref_and_opt_in_accepts_it() {
+fn default_build_accepts_adaptive_ref() {
     let (mono, tcx) = mono_of(CONVERT);
-    let default = build_function_results_with(&mono, &tcx, false).unwrap_err();
-    assert!(format!("{default:?}").contains("AdaptiveRef"), "{default:?}");
-    let results = build_function_results_with(&mono, &tcx, true).expect("opt-in builds");
+    let results = build_function_results(&mono, &tcx).expect("the default build lowers adaptive Ref<T>");
     assert!(results.iter().all(Result::is_ok), "{:?}", results.iter().filter_map(|r| r.as_ref().err()).collect::<Vec<_>>());
 }
 
 #[test]
 fn conversions_lower_to_rehome_typed_by_the_destination() {
     let (mono, tcx) = mono_of(CONVERT);
-    let opt_in = texts(build_function_results_with(&mono, &tcx, true).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
+    let executable = texts(build_function_results(&mono, &tcx).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
     let planner = texts(build_program_for_planner(&mono, &tcx).unwrap(), &tcx);
-    for mir in [&opt_in, &planner] {
+    for mir in [&executable, &planner] {
         let widen = function_text(mir, "widen");
         assert!(widen.contains("ref_rehome_adaptive owner=current"), "ArenaRef -> Ref rehomes adaptively:\n{widen}");
         let narrow = function_text(mir, "narrow");
@@ -50,10 +48,9 @@ fn conversions_lower_to_rehome_typed_by_the_destination() {
     // Planner and executable builds agree on how many handles each function re-creates.
     let count = |mir: &[String], f: &str| function_text(mir, f).matches("ref_rehome").count();
     for f in ["widen", "narrow", "main"] {
-        assert_eq!(count(&opt_in, f), count(&planner, f), "{f}");
+        assert_eq!(count(&executable, f), count(&planner, f), "{f}");
     }
 }
-
 
 /// Every conversion `Rehome` (source and destination are different handle types) consumes the temporary that the line
 /// before it cloned from the source place: the planner's unresolved-read rule on `Clone` therefore sees the read, and the
@@ -76,7 +73,7 @@ fn conversion_rehomes(function: &str) -> Vec<(String, String)> {
 
 fn both_modes(source: &str) -> (Vec<String>, Vec<String>, bork::mono::Mono) {
     let (mono, tcx) = mono_of(source);
-    let executable = texts(build_function_results_with(&mono, &tcx, true).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
+    let executable = texts(build_function_results(&mono, &tcx).unwrap().into_iter().map(Result::unwrap).collect(), &tcx);
     let planner = texts(build_program_for_planner(&mono, &tcx).unwrap(), &tcx);
     (executable, planner, mono)
 }
@@ -86,7 +83,7 @@ fn both_modes(source: &str) -> (Vec<String>, Vec<String>, bork::mono::Mono) {
 #[test]
 fn elvis_observes_with_ref_is_none_on_arena_and_adaptive_refs() {
     for fixture in ["weak_eq_witnesses.bork", "elvis_ref.bork"] {
-        let source = std::fs::read_to_string(format!("{}/programs/adaptive_refs_pending/{fixture}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let source = std::fs::read_to_string(format!("{}/programs/build/adaptive_refs/{fixture}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let (executable, planner, _) = both_modes(&source);
         for mir in [executable, planner] {
             let main = function_text(&mir, "main");
@@ -150,11 +147,13 @@ fn generic_instance_conversion_placement() {
 #[cfg(feature = "codegen")]
 mod common;
 
-/// Built programs: `bork build` with the opt-in, run on the release and the debug (`-g`) runtime, each with the collector
-/// off and with `tracing` + EAGER. Every environment variable that changes behaviour is set or removed explicitly.
+/// Built programs on the public path: `bork build` (no opt-in exists), run on the release and the debug (`-g`) runtime,
+/// each with the collector off and with `tracing` / `tracing` + EAGER. Every environment variable that changes behaviour
+/// is set or removed explicitly.
 #[cfg(feature = "codegen")]
 mod cli {
     use super::common::{gc_stats, parse_audit_report};
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -163,25 +162,20 @@ mod cli {
     }
 
     fn fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(name)
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs").join(name)
     }
 
     fn scratch(name: &str) -> PathBuf {
         // One directory per test invocation (test name + process id): parallel tests that build the same fixture never share a binary.
         let thread = std::thread::current();
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-optin").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-refs").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
 
-    fn build(name: &str, debug: bool, opt_in: bool) -> (std::process::Output, PathBuf) {
-        let bin = scratch(&format!("{name}{}{}", if debug { "-g" } else { "" }, if opt_in { "-optin" } else { "-public" }));
+    fn build(name: &str, debug: bool) -> (std::process::Output, PathBuf) {
+        let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
         let mut command = Command::new(bork());
-        if opt_in {
-            command.env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1");
-        } else {
-            command.env_remove("BORK_EXPERIMENTAL_ADAPTIVE_REF");
-        }
         command.arg("build");
         if debug {
             command.arg("-g");
@@ -197,7 +191,7 @@ mod cli {
 
     /// The collector configurations of RFC 0008 3.5: off, pending-driven tracing (polls collect once the gate has opened),
     /// and tracing with every safepoint collecting (`EAGER`).
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Collector {
         Off,
         Pending,
@@ -222,17 +216,13 @@ mod cli {
         Run { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
     }
 
-    /// One fixture's expectations. `expected` turns it into the outcome for one (build, collector) configuration; the
+    /// One fixture's expectations. `expected` turns it into the outcome for one (runtime, collector) configuration; the
     /// lease classes are separate because the gate opens on either (`attribute_lease`), so a row that only says "backward" cannot
     /// tell an adaptive lease from a hidden-root one.
     struct Row {
         fixture: &'static str,
         exit: i32,
         stdout: &'static str,
-        /// The public build (no opt-in) succeeds; false = the adaptive capability diagnostic.
-        public_ok: bool,
-        /// `Some(diagnostic)`: a documented blocker (e.g. #440 precision); the opt-in build must fail with it, and the row is not a pass.
-        blocked: Option<&'static str>,
         /// The debug audit counts adaptive / hidden backward leases (the gate opens on either).
         adaptive: bool,
         hidden: bool,
@@ -249,7 +239,7 @@ mod cli {
     }
 
     const fn row(fixture: &'static str, exit: i32, stdout: &'static str, adaptive: bool) -> Row {
-        Row { fixture, exit, stdout, public_ok: false, blocked: None, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false, collected: None }
+        Row { fixture, exit, stdout, adaptive, hidden: false, ordered: None, min_collections: (0, 0), min_destroyed: (0, 0), retained_off: false, collected: None }
     }
 
     struct StatsExpect {
@@ -349,11 +339,12 @@ mod cli {
         row("repeated_conversions.bork", 0, "600\n", false),
         // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
         Row { retained_off: true, min_collections: (1, 1), ..row("s34a_holder_keeps_parent.bork", 1, "1\n", true) },
-        Row { public_ok: true, ..row("s34c_plain_no_adoption.bork", 0, "0\n", false) },
+        row("s34c_plain_no_adoption.bork", 0, "0\n", false),
         row("none_ref.bork", 0, "0\n", false),
         Row { ordered: Some(true), ..row("forward_strong_ref.bork", 1, "1\n", false) },
         Row { ordered: Some(false), ..row("structural_ref.bork", 1, "1\n", false) },
         row("strong_to_ref_extends.bork", 10, "1\n0\n", true),
+        row("not_lowered.bork", 0, "", false),
         // Task 3: Off retains the unreachable cycle, tracing reclaims it; the Weak witness sees the difference.
         Row { retained_off: true, collected: Some((0, "0\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("s34b_unrooted_cycle.bork", 2, "2\n", true) },
         Row { retained_off: true, collected: Some((0, "1\n2\n3\n0\n0\n0\n")), min_collections: (1, 1), min_destroyed: (3, 3), ..row("rooted_cycle_abc.bork", 0, "1\n2\n3\n1\n2\n3\n", true) },
@@ -379,8 +370,8 @@ mod cli {
     ];
 
     #[test]
-    fn every_pending_fixture_has_one_row() {
-        let mut on_disk: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending"))
+    fn every_adaptive_fixture_has_one_row() {
+        let mut on_disk: Vec<String> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.ends_with(".bork"))
@@ -392,46 +383,43 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
+        assert_eq!(ROWS.len(), 33, "the public adaptive corpus has 33 fixtures");
     }
 
-    /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly which rows detect it.
+    /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
+    /// which rows detect it. 33 fixtures × 2 runtimes × 3 collector configurations = 198 unique configuration keys.
     #[test]
-    fn opt_in_fixtures_match_their_rows_in_every_configuration() {
+    fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
         let mut report = Vec::new();
+        let mut seen: BTreeSet<(&'static str, bool, Collector)> = BTreeSet::new();
         for row in ROWS {
             for debug in [false, true] {
-                // A plain control builds and behaves identically without the opt-in (the public path, gate untouched).
-                for opt_in in if row.public_ok { vec![true, false] } else { vec![true] } {
-                    let (built, bin) = build(row.fixture, debug, opt_in);
-                    if let Some(diagnostic) = row.blocked {
-                        // A documented blocker: the build must fail with it. It is reported here as not passed, never as a pass.
-                        if built.status.success() || !String::from_utf8_lossy(&built.stderr).contains(diagnostic) {
-                            failures.push(format!("{}: blocker changed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
-                        }
-                        continue;
-                    }
-                    if !built.status.success() {
-                        failures.push(format!("{} (debug={debug}, opt_in={opt_in}): build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
-                        continue;
-                    }
-                    for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
-                        let r = run(&bin, debug, collector);
-                        let gc = r.stderr.lines().find(|l| l.starts_with("bork gc stats:")).map_or("-".to_string(), |l| l.trim_start_matches("bork gc stats: ").to_string());
-                        let audit = r.stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).map_or("-".to_string(), |l| l.trim_start_matches("BORK_LEASE_AUDIT ").to_string());
-                        report.push(format!("| {} | {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, if opt_in { "opt-in" } else { "public" }, collector, built.status.code().unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
-                        if let Err(e) = verify(&row.expected(debug, collector), &r) {
-                            failures.push(format!("ROW {} (debug={debug}, opt_in={opt_in}, collector={collector:?}): {e}", row.fixture));
-                        }
+                let (built, bin) = build(row.fixture, debug);
+                if !built.status.success() {
+                    failures.push(format!("{} (debug={debug}): build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
+                    continue;
+                }
+                for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
+                    assert!(seen.insert((row.fixture, debug, collector)), "duplicate configuration key: {} debug={debug} {collector:?}", row.fixture);
+                    let r = run(&bin, debug, collector);
+                    let gc = r.stderr.lines().find(|l| l.starts_with("bork gc stats:")).map_or("-".to_string(), |l| l.trim_start_matches("bork gc stats: ").to_string());
+                    let audit = r.stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).map_or("-".to_string(), |l| l.trim_start_matches("BORK_LEASE_AUDIT ").to_string());
+                    report.push(format!("| {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, collector, built.status.code().unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
+                    if let Err(e) = verify(&row.expected(debug, collector), &r) {
+                        failures.push(format!("ROW {} (debug={debug}, collector={collector:?}): {e}", row.fixture));
                     }
                 }
             }
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
-        // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_448_REPORT names a file (BORK_448_SHA records the revision).
-        if let Some(path) = std::env::var_os("BORK_448_REPORT") {
-            let sha = std::env::var("BORK_448_SHA").unwrap_or_else(|_| "unknown".into());
-            let head = format!("# #448 matrix execution report ({} configurations)\n\nTested SHA: `{sha}`. Command: `BORK_448_REPORT=<file> BORK_448_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n", report.len());
+        assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
+        assert_eq!(seen.len(), 198, "the complete adaptive matrix is exactly 198 unique configurations");
+        // Durable evidence of a fully successful matrix: only written when every configuration passed and
+        // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
+        if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {
+            let sha = std::env::var("BORK_ADAPTIVE_MATRIX_SHA").unwrap_or_else(|_| "unknown".into());
+            let head = format!("# #450 matrix execution report ({} unique configurations)\n\nTested SHA: `{sha}`. Command: `BORK_ADAPTIVE_MATRIX_REPORT=<file> BORK_ADAPTIVE_MATRIX_SHA=<sha> cargo test -j1 --features codegen --test adaptive_refs adaptive_fixtures_match_their_rows_in_every_configuration -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | run | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|\n", report.len());
             std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
         }
     }
@@ -453,7 +441,7 @@ mod cli {
     #[test]
     fn a_swapped_lease_class_is_detected() {
         let adaptive = ROWS.iter().find(|r| r.fixture == "weak_live_to_ref.bork").unwrap();
-        let (_, bin) = build(adaptive.fixture, true, true);
+        let (_, bin) = build(adaptive.fixture, true);
         let r = run(&bin, true, Collector::Pending);
         verify(&adaptive.expected(true, Collector::Pending), &r).unwrap();
         let swapped = Row { adaptive: false, hidden: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, false) };
@@ -463,7 +451,6 @@ mod cli {
         assert!(verify(&undrained.expected(true, Collector::Off), &run(&bin, true, Collector::Off)).unwrap_err().contains("outstanding"));
     }
 
-
     /// The discriminating phase of `weak_live_to_ref`: the same program with a plain `ArenaRef` slot (no conversion, a Weak that
     /// expires with the block) reads None, so exit 1 above proves the converted handle really holds a counted lease.
     #[test]
@@ -472,36 +459,40 @@ mod cli {
         let path = scratch("weak_live_twin.bork");
         std::fs::write(&path, source).unwrap();
         let bin = scratch("weak_live_twin");
-        let out = Command::new(bork()).env_remove("BORK_EXPERIMENTAL_ADAPTIVE_REF").arg("build").arg("-o").arg(&bin).arg(&path).output().unwrap();
+        let out = Command::new(bork()).arg("build").arg("-o").arg(&bin).arg(&path).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let r = run(&bin, false, Collector::Off);
         assert_eq!((r.code, r.stdout.as_str()), (Some(100), "100\n"), "{}", r.stderr);
     }
 
-    /// The release gate stays closed without the opt-in, for every adaptive fixture, with the capability diagnostic.
+    /// Every adaptive fixture builds through the public CLI, with no environment variable and no gate bypass.
     #[test]
-    fn without_the_opt_in_every_fixture_is_rejected() {
+    fn every_fixture_builds_through_the_public_cli() {
         for row in ROWS {
-            let (out, _) = build(row.fixture, false, false);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if row.public_ok {
-                assert!(out.status.success(), "{}: a plain control must build without the opt-in: {stderr}", row.fixture);
-            } else {
-                assert!(!out.status.success() && stderr.contains("adaptive `Ref<T>` is not supported"), "{}: {stderr}", row.fixture);
-            }
+            let (out, bin) = build(row.fixture, false);
+            assert!(out.status.success(), "{}: public build failed:\n{}", row.fixture, String::from_utf8_lossy(&out.stderr));
+            assert!(bin.exists(), "{}: no binary produced", row.fixture);
         }
     }
 
-    /// Task 6: an invalid program stays rejected by `check` AND by the opt-in build, not by the build alone.
+    /// The retired `not_lowered.bork` build-fail sample must not be reintroduced (other build-fail fixtures in that directory
+    /// are legitimate and are not constrained by this test).
     #[test]
-    fn an_escape_error_is_rejected_by_check_and_by_the_opt_in_build() {
+    fn retired_not_lowered_build_fail_sample_stays_removed() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build_fail/adaptive_refs/not_lowered.bork");
+        assert!(!path.exists(), "{} must stay removed after #450", path.display());
+    }
+
+    /// Task 6: an invalid program stays rejected by `check` AND by the build, not by the build alone.
+    #[test]
+    fn an_escape_error_is_rejected_by_check_and_by_the_build() {
         let base = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/check_fail/option/return_some_loop_local.bork")).unwrap();
         let tainted = base.replace("fun make(): A? {", "fun make(unused: Ref<P>): A? {").replace("show(make())", "show(make(None))");
         let path = scratch("tainted_escape.bork");
         std::fs::write(&path, tainted).unwrap();
         let checked = Command::new(bork()).arg(&path).output().unwrap();
         assert!(!checked.status.success() && String::from_utf8_lossy(&checked.stderr).contains("declared inside a loop"), "{}", String::from_utf8_lossy(&checked.stderr));
-        let built = Command::new(bork()).env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").arg("build").arg("-o").arg(scratch("tainted_escape")).arg(&path).output().unwrap();
+        let built = Command::new(bork()).arg("build").arg("-o").arg(scratch("tainted_escape")).arg(&path).output().unwrap();
         assert!(!built.status.success() && String::from_utf8_lossy(&built.stderr).contains("declared inside a loop"), "{}", String::from_utf8_lossy(&built.stderr));
     }
 }
@@ -515,4 +506,3 @@ fn escape_diagnostics_survive_an_adaptive_ref_in_the_same_function() {
     let tainted = check(&base.replace("fun make(): A? {", "fun make(unused: Ref<P>): A? {").replace("show(make())", "show(make(None))"));
     assert!(tainted.diagnostics.iter().any(|d| d.message.contains("declared inside a loop")), "the escape error vanished: {:?}", tainted.diagnostics);
 }
-

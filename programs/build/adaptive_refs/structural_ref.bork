@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 5.2: a Ref between two locals of one function lives in the SAME arena (placement classification: Arena, not
 // counted). No ordered and no backward lease; the gate stays closed.
 // EXPECTED: stdout "1\n", exit 1.

@@ -3,8 +3,7 @@
 //! generated LLVM, where an emission-level mutation keeps or erases chosen `bork_gc_poll` calls after MIR verification (as
 //! `generated_safepoint.rs` does for the latch), so one program yields one controlled phase; (3) exact `polls` / `collections` /
 //! `arenas_destroyed` / `blocked` of the real executable under Off, pending-driven and EAGER. Part 3 (#448) owns consolidated
-//! exact counts; the numbers asserted here are the ones it should reuse. Public AdaptiveRef stays gated: the opt-in only lifts
-//! the capability gate, the MIR verifiers still run.
+//! exact counts; the numbers asserted here are the ones it should reuse. Public AdaptiveRef is enabled: no opt-in exists.
 #![cfg(feature = "codegen")]
 
 use std::path::{Path, PathBuf};
@@ -19,7 +18,7 @@ mod common;
 use common::gc_stats;
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs").join(name)
 }
 
 /// One directory per test invocation (test name + process id), so parallel tests and repeated runs never share a binary.
@@ -30,15 +29,10 @@ fn scratch(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-/// Every test sets the same value, so the in-process opt-in read by `build_bodies` cannot race.
-fn opt_in() {
-    std::env::set_var("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1");
-}
-
 /// Executable MIR of `main` as printed by the production CLI (`bork build --emit-mir`).
 fn main_mir(name: &str) -> Vec<String> {
     let out = scratch(&format!("{name}.mir"));
-    let status = Command::new(env!("CARGO_BIN_EXE_bork")).env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").args(["build", "--emit-mir", "-o"]).arg(&out).arg(fixture(name)).status().unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "--emit-mir", "-o"]).arg(&out).arg(fixture(name)).status().unwrap();
     assert!(status.success(), "{name}: emit-mir failed");
     let text = std::fs::read_to_string(out).unwrap();
     let start = text.find("fn main ").expect("main");
@@ -48,7 +42,7 @@ fn main_mir(name: &str) -> Vec<String> {
 
 fn main_mir_text(name: &str) -> String {
     let out = scratch(&format!("{name}.full.mir"));
-    let status = Command::new(env!("CARGO_BIN_EXE_bork")).env("BORK_EXPERIMENTAL_ADAPTIVE_REF", "1").args(["build", "--emit-mir", "-o"]).arg(&out).arg(fixture(name)).status().unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "--emit-mir", "-o"]).arg(&out).arg(fixture(name)).status().unwrap();
     assert!(status.success(), "{name}: emit-mir failed");
     std::fs::read_to_string(out).unwrap()
 }
@@ -80,7 +74,6 @@ enum Keep {
 }
 
 fn build(name: &str, keep: Keep, label: &str) -> PathBuf {
-    opt_in();
     let source = std::fs::read_to_string(fixture(name)).unwrap();
     let checked = check(&source);
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);

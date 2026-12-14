@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // PIN PROTECTION (not resurrection: the cycle is still rooted when the Weak is observed; see weak_resurrected_then_released for that).
 // RFC 0008 5.6: a successful Weak upgrade while `h.slot` still holds the cycle, then the root is dropped inside the observation: the pin alone keeps it reachable.
 // The pin spans the drop of the only root and three collecting latch polls (the object is read afterwards: `seen`), is released at

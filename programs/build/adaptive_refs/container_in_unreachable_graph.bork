@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // The containers themselves belong to the unreachable graph: o1.items holds o2 (forward Strong) and o2.items holds o1 (Back), so the cycle is
 // closed ONLY through the two buffers. Nothing clears a slot and nothing is rooted: the collector must follow the buffer edges (trace
 // registration / internal-edge accounting) to see the cycle as garbage. A rooted twin keeps the same graph alive through `h.slot`.

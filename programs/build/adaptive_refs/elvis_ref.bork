@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#452, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#452, public executable path)
 // `?:` directly on adaptive `Ref<Node>` operands: a non-empty Ref, an empty (None) Ref, and a nested `?:`. `src` counts +1 per evaluation of the
 // left operand (exactly once each), `fb` counts +100 per evaluation of the fallback (lazy: only when the left operand is None).
 // EXPECTED: stdout "1\n1\n7\n102\n7\n104\n", exit 0 in every configuration (no cycles and no backward lease: the gate stays closed).

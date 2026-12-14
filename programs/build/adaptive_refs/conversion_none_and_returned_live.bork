@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#443, public executable path)
 // RFC 0008 3.3: a None source converts to None; a live ArenaRef converted in the callee and returned stays live (this is NOT an expired Weak: see weak_expired_to_none).
 // EXPECTED: exit 6 (0 + 5 + 1), lease audit ledger-consistent, outstanding=0.
 class Node { id: i32 }

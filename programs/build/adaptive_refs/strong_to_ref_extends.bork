@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 3.3 (copy into a new Ref owner): c.parent is a counted Back lease to p. It is copied into c.held, then the original
 // is cleared, so only the new owner keeps p alive (read succeeds). Releasing c.held then expires p, seen through a plain handle.
 // EXPECTED: stdout "1\n0\n", exit 10. Adaptive backward lease exists (gate opens).

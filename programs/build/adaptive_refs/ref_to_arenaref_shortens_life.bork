@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#443, public executable path)
 // RFC 0008 3.3: Ref -> ArenaRef may shorten life. The Back lease keeps p alive; the plain handle made from it does
 // not. After the only Back lease is dropped (c.parent = None) the plain handle reads None.
 // EXPECTED: stdout "1\n0\n", exit 10; a backward lease exists (gate opens).

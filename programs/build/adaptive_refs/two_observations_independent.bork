@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 5.6 (O1): two observation pins (outer on cycle 1, inner on cycle 2) are active at once while BOTH cycles have lost their roots.
 // The inner pin is released first (end of its guard); a collecting poll then reclaims cycle 2 (`innerGone`) while the OUTER pin still reads
 // its survivor (`c`) and is released itself afterwards. A third cycle is observed inside `early`, which RETURNS from inside the guards:

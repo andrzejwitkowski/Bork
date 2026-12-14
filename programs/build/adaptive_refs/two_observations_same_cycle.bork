@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 5.6 (O1): two simultaneously active, independent observations of the SAME cycle (outer through witness wa, inner through witness wb,
 // both reaching the node c of one cycle). The root is dropped first, so only the pins keep the cycle. The inner pin is released (end of its
 // guard) and a collecting poll runs: the cycle must survive because the OUTER pin is still active and still reads its target (`afterInner`).

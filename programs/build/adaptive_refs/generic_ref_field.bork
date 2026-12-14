@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // Monomorphized generics: the generic CLASS `Cell<T>` (T = Ref<Node>) is the ONLY counted path to the cycle, and the generic FUNCTION
 // `keep<T>` (a second instantiation) returns it. Every construction handle lives in `build`'s frame and is released when it returns,
 // before any collecting poll of `main`; `main` keeps only the Cell and an outside Weak witness.

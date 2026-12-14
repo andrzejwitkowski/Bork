@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // The #443 topology: A -Back-> B -Strong-> C -Strong-> A, rooted ONLY at C (`h.slot`). Arena creation order is B < C < A, so A.back = B is a
 // counted Back lease (newer A -> older B) built in A's constructor, and B.fwd = C, C.fwd = A are counted forward (Strong) leases.
 // Each node has its OWN Weak witness (a newer arena), reached through the root: wc from C, wa through C.fwd, wb through A.back.

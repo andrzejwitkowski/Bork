@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#443, public executable path)
 // RFC 0008 3.3: every conversion between ArenaRef and Ref lowers to Rehome (returned, field-derived, round trip).
 // EXPECTED: exit 28 (7 + 7 + 7 + 7), lease audit ledger-consistent, outstanding=0.
 class Node { id: i32 }

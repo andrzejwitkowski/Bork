@@ -1,6 +1,6 @@
 //! #443 / #446: the lifetime analyses of `check` (escape, borrows, ref_expiry, interprocedural stores) see functions that
-//! mention an adaptive `Ref<T>`. They used to skip them (`AdaptiveTaint`), which hid escape errors, and the opt-in build then
-//! emitted programs that abort at run time.
+//! mention an adaptive `Ref<T>`. They used to skip them (`AdaptiveTaint`), which hid escape errors, and the executable build then
+//! emitted programs that abort at run time. The gate is gone; the public build is exercised by tests/adaptive_refs.rs.
 //!
 //! Differential over the corpus: every function of a program gets an unused adaptive local, and every diagnostic the plain
 //! program reports (errors for `check_fail`, warnings elsewhere) must still be reported.
@@ -139,7 +139,7 @@ fn the_taint_reaches_every_function_shape() {
 #[test]
 fn adaptive_programs_build_in_the_lifetime_modes() {
     let mut built = 0;
-    for path in ["check/adaptive_refs", "adaptive_refs_pending"].into_iter().flat_map(corpus) {
+    for path in ["check/adaptive_refs", "build/adaptive_refs"].into_iter().flat_map(corpus) {
         let mut result = check(&fs::read_to_string(&path).unwrap());
         assert!(result.is_ok(), "{}: {:?}", path.display(), result.diagnostics);
         let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
@@ -150,7 +150,7 @@ fn adaptive_programs_build_in_the_lifetime_modes() {
         }
         built += 1;
     }
-    assert!(built >= 3, "{built}");
+    assert_eq!(built, 34, "1 check/adaptive_refs + 33 build/adaptive_refs fixtures");
 }
 
 /// `ref_expiry` predicts an expired field only for a plain `ArenaRef` store. The same program with an adaptive `Ref` field

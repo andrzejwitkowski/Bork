@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 3.5 item 5 (Eq): two Weak witnesses to distinct cycles. The STATE of each witness is printed independently of the equality, so
 // a mixed expired/live state is proved by the reads, not inferred from `==` giving false.
 // Lines: eq(live,live); then after cycle X lost its root: xNone, yNone, eq (mixed: unequal); then after Y lost its root: xNone, yNone, eq.

@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // The Weak upgrade (`if val`) in a loop guard, unrooted variant: the cycle is dropped just before the loop. Bounded loop, also with the collector Off.
 // Each successful guard pins the cycle only until the end of its body, so an observation never outlives the poll that could collect it.
 // EXPECTED: Off "4\n" exit 4 (cycle retained, upgrades keep succeeding); Pending/Eager "1\n" exit 1 (the first guard runs before

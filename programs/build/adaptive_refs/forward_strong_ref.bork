@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RFC 0008 5.2: a counted FORWARD edge. `a` is older than the fresh result of make(), so id(owner) < id(target): a Strong
 // (Ordered) lease, not a Back one. Ordered leases are positive, both backward classes are zero, and the gate stays closed.
 // EXPECTED: stdout "1\n", exit 1.

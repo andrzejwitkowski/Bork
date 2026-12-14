@@ -1,15 +1,15 @@
 //! #448 mutation proofs for the lease checks T1 (storage relocation / clone window) and O1 (observation state) on ADAPTIVE programs.
-//! Each case takes the production executable MIR of an opt-in fixture (`build_function_results_with(.., true)`, no process-wide
+//! Each case takes the production executable MIR of a public fixture (`build_function_results`, no process-wide
 //! environment), applies ONE edit to ONE function, and requires (1) the clean MIR is accepted by the full executable verifier and by
 //! `emit_module_from`; (2) the mutant is rejected by the same verifier with the named finding at the mutated block and statement,
-//! and by `emit_module_from` as `invalid MIR`. A mutant is never executed. Public AdaptiveRef stays gated: only this test builds the opt-in.
+//! and by `emit_module_from` as `invalid MIR`. A mutant is never executed. Public AdaptiveRef is enabled: no gate exists.
 #![cfg(feature = "codegen")]
 
 use std::path::Path;
 
 use bork::codegen::llvm::emit_module_from;
 use bork::frontend::check;
-use bork::mir::build::build_function_results_with;
+use bork::mir::build::build_function_results;
 use bork::mir::safepoint::verify_executable_with;
 use bork::mir::{Body, Operand, RefOp, Rvalue, Statement, StmtKind, Summaries};
 
@@ -25,12 +25,12 @@ struct Outcome {
     emit: Result<(), String>,
 }
 
-/// A fixture name under `programs/adaptive_refs_pending`, or (when it contains a newline) inline source.
+/// A fixture name under `programs/build/adaptive_refs`, or (when it contains a newline) inline source.
 fn source_of(fixture: &str) -> String {
     if fixture.contains('\n') {
         return fixture.to_string();
     }
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/adaptive_refs_pending").join(fixture)).unwrap()
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs").join(fixture)).unwrap()
 }
 
 /// `mutate(bodies, true)` applies the edit; `mutate(bodies, false)` applies only the preparation shared with the clean run.
@@ -40,7 +40,7 @@ fn run(fixture: &str, mutate: Option<&dyn Fn(&mut Vec<Body>, bool) -> At>, apply
     let (hir, report) = (checked.hir.as_ref().unwrap(), checked.report.as_ref().unwrap());
     let mut tcx = checked.tcx.clone();
     let mono = bork::mono::monomorphize(hir, &mut tcx, report).expect("monomorphizes");
-    let mut bodies = build_function_results_with(&mono, &tcx, true).expect("the opt-in build succeeds");
+    let mut bodies = build_function_results(&mono, &tcx).expect("the build succeeds");
     // Rebuild a mutable copy: `Body` is Clone, the build errors (none expected) are surfaced.
     let mut plain: Vec<Body> = bodies.drain(..).map(|b| b.expect("every function builds")).collect();
     let at = mutate.map(|m| m(&mut plain, apply)).filter(|_| apply);

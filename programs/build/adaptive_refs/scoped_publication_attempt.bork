@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // Verdict recorded in the #443 plan (not rediscovered here): an adaptive `Ref` assigned from an inner-scope value is PROMOTED (P1'
 // AdaptivePublication), not rejected, so the published value outlives the block that created it. The read happens after the block
 // and across collecting polls, and the value is released with its holder.

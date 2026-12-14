@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#443, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#443, public executable path)
 // RFC 0008 3.3: 200 round trips ArenaRef -> Ref -> ArenaRef -> Ref in a loop. Every conversion clones its source into a
 // temporary and rehomes it once, so the temporaries must be released exactly once: the lease audit stays ledger-clean
 // with outstanding=0, and the arena does not grow with the iteration count.

@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // A closure captures `Ref<Node>`: the captured handle in the closure environment is the ONLY counted path to the cycle p <-> c.
 // Every construction handle (`root`, `captured`) lives in `build`'s frame and is released when it returns, BEFORE any collecting poll of
 // `main`; `main` only keeps the Task (the holder) and an outside Weak witness (a newer arena, uncounted). The Task's own `node` field is an

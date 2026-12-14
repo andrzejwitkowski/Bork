@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447, opt-in path only: BORK_EXPERIMENTAL_ADAPTIVE_REF=1)
+// WHAT THIS TESTS (#447, public executable path)
 // RESURRECTION (RFC 0008 3.5 items 3-4): the LAST independent root (`h.slot`) is removed BEFORE the Weak is observed, with no collecting
 // safepoint in between (the drop is followed directly by the guards: region entry has no poll). The cycle is therefore already unreachable
 // but not yet collected when the upgrade runs; the upgrade succeeds and the observation pin makes it reachable again. The pin spans three

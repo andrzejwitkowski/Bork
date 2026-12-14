@@ -1,4 +1,4 @@
-// WHAT THIS TESTS (#447; builds WITHOUT the opt-in: no `Ref<T>` appears)
+// WHAT THIS TESTS (#447; plain control: no `Ref<T>` appears)
 // RFC 0008 3.4(c): a plain ArenaRef does not activate adoption. Same holder lifetime as s34a_holder_keeps_parent, but q.parent
 // is a Weak, so p is gone after the block.
 // EXPECTED: stdout "0\n", exit 0. No lease of either backward class; the collector's gate stays closed.
