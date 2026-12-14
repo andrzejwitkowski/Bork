@@ -286,16 +286,17 @@ struct S {
     maybe: BTreeSet<Own>,
     /// Sites that may have more than one live instance (they run again): their order facts prove nothing.
     multi: BTreeSet<Own>,
-    /// #434: the allocation site of the object a `Ref` or object-handle local names, proven only through `Create` (from an
-    /// object whose site is exactly known), `Clone`, a bare copy and a successful `Observe` (must-fact, agree at joins).
-    /// Object identity and nothing else: it says nothing about arenas, pins or SP protection.
+    /// #434/#440: the allocation site of the object a local names, and that object is the newest instance of the site. Set by
+    /// a bare `Alloc`, carried only by `Create` (via `site_of`), `Clone`, `Rehome`, a bare copy and a successful `Observe`;
+    /// cleared for every local when the site allocates again, killed on redefinition, kept at a join only where both paths
+    /// agree (must-fact). Object identity and nothing else: it says nothing about arenas, pins or SP protection.
     oid: BTreeMap<Local, u32>,
     /// #434: the proven owner of the class value a local read out of a field (`x = h.f`), from `fo`. Read only by `Conf`
     /// (`resolve_owner`), never by `derive`, so it cannot change any pointer provenance.
     fv: BTreeMap<Local, Own>,
-    /// #434: `(site, field)`: the owner of the class value last stored in that field of the object allocated at `site`
-    /// (must-fact, agree at joins). Dropped by every write that may reach the field, every call, every region exit and
-    /// the re-creation of the owning arena.
+    /// #434: `(site, field)`: the owner of the class value last stored in that field of the newest object allocated at `site`
+    /// (must-fact, agree at joins). Dropped by every write that may reach the field, every call, every region exit, the
+    /// re-creation of the owning arena and a new allocation at `site`.
     fo: BTreeMap<(u32, u32), Own>,
     /// #434: allocation sites that may have run, and the ones that may have run more than once (their objects are not
     /// one identity). May-facts, union at joins.
@@ -1164,9 +1165,13 @@ impl Ctx<'_> {
         Self::pv_consistent(st, l, o).then_some(o)
     }
 
-    /// The single allocation site `l` names, when proven and when that site never has two instances.
+    /// The single allocation site `l` names: the newest instance recorded by `oid` (set at `Alloc`, agreed at joins, cleared
+    /// for every local when the site allocates again), or the single `pts` candidate of a site that never ran twice.
     fn site_of(st: &S, l: Local) -> Option<u32> {
-        let site = st.oid.get(&l).copied().or_else(|| st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED))?;
+        if let Some(site) = st.oid.get(&l) {
+            return Some(*site);
+        }
+        let site = st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED)?;
         (!st.repeated.contains(&site)).then_some(site)
     }
 
@@ -2295,6 +2300,7 @@ impl Ctx<'_> {
                 fresh_obj = Some(dst.local);
                 let mut g = Gen::new(dst.local);
                 g.own = self.resolve(arena, region, st);
+                g.oid = Some(site);
                 gens.push(g);
             }
             StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } if self.scoped.get(dst) == Some(&None) => {
@@ -2511,6 +2517,8 @@ impl Ctx<'_> {
             }
         }
         if let StmtKind::Alloc { dst, kind, .. } = &s.kind {
+            // A new instance of the site: no earlier local or handle may keep naming the object `fo[(site, _)]` describes.
+            st.oid.retain(|_, o| *o != site);
             if dst.is_bare() {
                 if st.building.contains_key(&site) {
                     st.stale.insert(site);

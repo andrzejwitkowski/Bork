@@ -151,10 +151,9 @@ fn a_call_through_a_wrapper_that_writes_a_field_drops_every_field_owner_fact() {
 }
 
 #[test]
-fn a_site_that_allocates_more_than_once_has_no_object_identity() {
-    let src = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
-fun main(): i32 {\n    var node = Node(42)\n    var i = 0\n    while (i < 2) {\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {\n            a.child.next = node\n        }\n        i = i + 1\n    }\n    return node.value\n}\n";
-    assert_rejected(src, "Conf: Create");
+fn a_site_allocated_in_a_loop_keeps_the_object_identity_of_this_iteration() {
+    // #440 case 2 (was `a_site_that_allocates_more_than_once_has_no_object_identity`).
+    assert_clean(&gate_fixtures::case2_loop_site());
 }
 
 #[test]

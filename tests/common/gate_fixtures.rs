@@ -99,3 +99,15 @@ pub fn case1_fresh_write_callee_only() -> String {
 pub fn case1_wrapper_argument_write() -> String {
     max_parent(&format!("{TOUCH_N}fun relay(p: ArenaRef<Parent>) {{\n    touch(p)\n}}\n"), "relay(parent)")
 }
+
+/// #440 case 2: the `Parent` site runs once per iteration; the observed store uses the object of this iteration.
+pub fn case2_loop_site() -> String {
+    format!("{NESTED_CLASSES}fun main(): i32 {{\n    var node = Node(42)\n    var i = 0\n    while (i < 2) {{\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {{\n            a.child.next = node\n        }}\n        i = i + 1\n    }}\n    return node.value\n}}\n")
+}
+
+/// `case2_loop_site` with `escaped` (a `Parent` of another site before the loop) reassigned to the iteration's object and
+/// used after the loop. Rejected, but not only for identity: the loop's region exits drop every field-owner fact, so the
+/// identity half of this negative is proven at MIR/state level (`an_object_used_after_the_loop_has_no_iteration_identity`).
+pub fn case2_after_loop() -> String {
+    format!("{NESTED_CLASSES}fun main(): i32 {{\n    var node = Node(42)\n    var escaped: ArenaRef<Parent> = Parent(Child())\n    var i = 0\n    while (i < 2) {{\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {{\n            a.child.next = node\n        }}\n        escaped = parent\n        i = i + 1\n    }}\n    if val (x = escaped) {{\n        x.child.next = node\n    }}\n    return node.value\n}}\n")
+}

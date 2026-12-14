@@ -1061,3 +1061,405 @@ fn a_buffer_reached_through_deref_alone_keeps_the_storage_facts_of_its_local() {
     assert!(dead(&st, src) && dead(&st, moved), "a grow through `*src` consumes the storage of `src`: {:?}", st.bufs);
     assert!(!dead(&st, other), "and exactly that storage, not an unrecorded one: {:?}", st.bufs);
 }
+
+
+// --- #440 case 2: object identity of a site that allocates once per loop iteration ---
+
+/// `escaped` names a `Parent` of the site before the loop; `parent` the one of the loop's site in this iteration.
+const LOOP: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
+fun main(): i32 {\n    var node = Node(42)\n    var escaped: ArenaRef<Parent> = Parent(Child())\n    var i = 0\n    while (i < 2) {\n        \
+val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {\n            a.child.next = node\n        }\n        \
+escaped = parent\n        i = i + 1\n    }\n    if val (x = escaped) {\n        x.child.next = node\n    }\n    return node.value\n}\n";
+
+/// The bare local statement `s` defines.
+fn def_of(s: &Statement) -> Local {
+    let mut out = None;
+    s.kind.walk(&mut |u| {
+        if let Use::Def(p) = u {
+            if p.is_bare() && out.is_none() {
+                out = Some(p.local);
+            }
+        }
+    });
+    out.unwrap_or_else(|| panic!("no bare definition in {:?}", s.kind))
+}
+
+/// The real loop of `LOOP`: the block and index of the `Parent` allocation inside it, and the locals of its statements:
+/// the object, the `Ref` made from it, `parent`, the clone observed, the observed object, and the pre-loop `Parent` object.
+struct Loop {
+    bi: usize,
+    si: usize,
+    site: u32,
+    obj: Local,
+    created: Local,
+    parent: Local,
+    cloned: Local,
+    observed: Local,
+    old: Local,
+}
+
+fn the_loop(body: &Body) -> Loop {
+    let parents: Vec<(usize, usize)> = body
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(bi, b)| b.stmts.iter().enumerate().filter(|(_, s)| matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "Parent")).map(move |(si, _)| (bi, si)))
+        .collect();
+    let [(b0, s0), (bi, si)] = parents[..] else { panic!("two Parent sites: {parents:?}") };
+    let stmts = &body.blocks[bi].stmts;
+    assert!(matches!(&stmts[si + 2].kind, StmtKind::Ref(RefOp::Create { .. })), "{:?}", stmts[si + 2].kind);
+    assert!(matches!(&stmts[si + 5].kind, StmtKind::Ref(RefOp::Clone { .. })), "{:?}", stmts[si + 5].kind);
+    let StmtKind::Observe { object: observed, .. } = &stmts[si + 6].kind else { panic!("{:?}", stmts[si + 6].kind) };
+    Loop {
+        bi,
+        si,
+        site: site_bases(body)[bi] + si as u32,
+        obj: def_of(&stmts[si]),
+        created: def_of(&stmts[si + 2]),
+        parent: def_of(&stmts[si + 3]),
+        cloned: def_of(&stmts[si + 5]),
+        observed: *observed,
+        old: def_of(&body.blocks[b0].stmts[s0]),
+    }
+}
+
+/// Runs statements `range` of block `bi` with their real sites; returns the findings.
+fn exec(cx: &Ctx<'_>, st: &mut S, bi: usize, range: std::ops::Range<usize>) -> Vec<String> {
+    let mut found = Vec::new();
+    for si in range {
+        cx.stmt(st, &cx.body.blocks[bi].stmts[si], cx.site_base[bi] + si as u32, si, &mut |_, m| found.push(m));
+    }
+    found
+}
+
+/// The state after the entry block, the loop test, and the loop block up to (excluding) `end`.
+fn first_iteration_to(cx: &Ctx<'_>, lp: &Loop, end: usize) -> S {
+    let mut st = s();
+    for b in 0..lp.bi {
+        cx.block(b, &mut st, &mut |_, _| {});
+    }
+    exec(cx, &mut st, lp.bi, 0..end);
+    st
+}
+
+/// The first iteration up to and including the observation of `parent`.
+fn first_iteration(cx: &Ctx<'_>, lp: &Loop) -> S {
+    first_iteration_to(cx, lp, lp.si + 8)
+}
+
+#[test]
+fn an_allocation_names_the_newest_instance_and_a_second_allocation_clears_older_local_copies() {
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let other = lp.site + 1000;
+    let mut st = s();
+    // `parent` and its observed copy claim the earlier instance; the pre-loop object is of another site.
+    st.oid.extend([(lp.parent, lp.site), (lp.observed, lp.site), (lp.old, other)]);
+    st.fo.extend([((lp.site, 0), Own::Dyn(Local(9))), ((other, 0), Own::Dyn(Local(9)))]);
+    exec(&cx, &mut st, lp.bi, lp.si..lp.si + 1);
+    assert_eq!(st.oid.get(&lp.obj), Some(&lp.site), "the allocation names the new instance");
+    assert_eq!((st.oid.get(&lp.parent), st.oid.get(&lp.observed)), (None, None), "no older copy keeps the site: {:?}", st.oid);
+    assert_eq!(st.oid.get(&lp.old), Some(&other), "another site keeps its identity");
+    assert_eq!(st.fo.keys().copied().collect::<Vec<_>>(), [(other, 0)], "the site's field facts described the earlier instance");
+}
+
+#[test]
+fn a_reallocation_clears_identity_derived_through_create_clone_rehome_and_observe() {
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let mut st = first_iteration(&cx, &lp);
+    // A `Rehome` of `parent` into a spare `Ref` temp, and a bare copy of the object into the pre-loop object temp.
+    let rehomed = Local(lp.cloned.0 + 5);
+    assert_eq!(body.locals[rehomed.0 as usize].ty, body.locals[lp.parent.0 as usize].ty, "a Ref<Parent> temp");
+    run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Rehome { dst: Place::local(rehomed), owner: ArenaTarget::Current, value: Operand::Copy(Place::local(lp.parent)), adaptive: false })), 0);
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(lp.old), Rvalue::Use(Operand::Copy(Place::local(lp.obj))))), 0);
+    let derived = [lp.obj, lp.created, lp.parent, lp.cloned, lp.observed, rehomed, lp.old];
+    for l in derived {
+        assert_eq!(st.oid.get(&l), Some(&lp.site), "_{} names this iteration's object: {:?}", l.0, st.oid);
+    }
+    // The next iteration's allocation: every one of them names an older instance now.
+    exec(&cx, &mut st, lp.bi, lp.si..lp.si + 1);
+    for l in derived.into_iter().filter(|l| *l != lp.obj) {
+        assert_eq!(st.oid.get(&l), None, "_{} still claims the site: {:?}", l.0, st.oid);
+    }
+    // A `Create` from the old object and an `Observe` of the old `Ref` derive nothing.
+    run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Create { dst: Place::local(lp.created), source: ArenaTarget::Current, target: ArenaTarget::ObjectArena(lp.old), object: Operand::Copy(Place::local(lp.old)), adaptive: false })), 0);
+    assert_eq!((Ctx::site_of(&st, lp.old), st.oid.get(&lp.created)), (None, None));
+    exec(&cx, &mut st, lp.bi, lp.si + 5..lp.si + 7);
+    assert_eq!(st.oid.get(&lp.observed), None, "{:?}", st.oid);
+}
+
+#[test]
+fn invalidated_identity_is_not_reconstructed_from_pts_or_reference_ops() {
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let mut st = first_iteration(&cx, &lp);
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(lp.old), Rvalue::Use(Operand::Copy(Place::local(lp.obj))))), 0);
+    exec(&cx, &mut st, lp.bi, lp.si..lp.si + 1);
+    // The old alias still points at the site, and the site has run twice: `pts` alone must not identify it.
+    assert_eq!(st.pts.get(&lp.old), Some(&BTreeSet::from([lp.site])), "{:?}", st.pts);
+    assert!(st.repeated.contains(&lp.site));
+    assert_eq!((st.oid.get(&lp.old), Ctx::site_of(&st, lp.old)), (None, None));
+    // `Create` from it, then `Clone` and `Observe` of a handle whose identity was cleared, derive no identity.
+    run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Create { dst: Place::local(lp.created), source: ArenaTarget::Current, target: ArenaTarget::ObjectArena(lp.old), object: Operand::Copy(Place::local(lp.old)), adaptive: false })), 0);
+    assert_eq!(st.oid.get(&lp.created), None);
+    assert_eq!(st.oid.get(&lp.parent), None);
+    exec(&cx, &mut st, lp.bi, lp.si + 5..lp.si + 7);
+    assert_eq!((st.oid.get(&lp.cloned), st.oid.get(&lp.observed)), (None, None), "{:?}", st.oid);
+}
+
+#[test]
+fn identity_is_agreed_at_joins_never_unioned() {
+    let (l, s1, s2) = (Local(3), 7, 8);
+    let with = |site: Option<u32>| {
+        let mut st = s();
+        st.oid.extend(site.map(|x| (l, x)));
+        st
+    };
+    for (a, b, want) in [(Some(s1), None, None), (Some(s1), Some(s2), None), (Some(s1), Some(s1), Some(s1))] {
+        for merged in [join(&with(a), &with(b)), join(&with(b), &with(a))] {
+            assert_eq!(merged.oid.get(&l).copied(), want, "{a:?} with {b:?}");
+        }
+    }
+    // Real MIR: before and after the loop's allocation (a path that allocated again and one that did not).
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let before = first_iteration(&cx, &lp);
+    let mut again = before.clone();
+    exec(&cx, &mut again, lp.bi, lp.si..lp.si + 1);
+    for merged in [join(&before, &again), join(&again, &before)] {
+        assert_eq!((merged.oid.get(&lp.parent), Ctx::site_of(&merged, lp.parent)), (None, None), "{:?}", merged.oid);
+    }
+}
+
+#[test]
+fn identity_does_not_leak_into_arena_facts_or_provenance() {
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    // The same statements from the same state, once with every local claiming a site no `Alloc` here clears and once with
+    // no identity at all: the arena, provenance and root facts come out identical, so none of them is computed from `oid`.
+    let base = first_iteration(&cx, &lp);
+    let mut claimed = base.clone();
+    claimed.oid = (0..body.locals.len() as u32).map(|i| (Local(i), lp.site + 1000)).collect();
+    let mut bare = base.clone();
+    bare.oid.clear();
+    for st in [&mut claimed, &mut bare] {
+        exec(&cx, st, lp.bi, lp.si..lp.si + 8);
+        exec(&cx, st, lp.bi, lp.si..lp.si + 1);
+    }
+    assert_ne!(claimed.oid, bare.oid, "the claimed identities survived the run");
+    assert!(claimed.f == bare.f && claimed.pv == bare.pv && claimed.refs == bare.refs, "f/pv/refs read oid");
+    assert!(claimed.ref_old == bare.ref_old && claimed.rooted == bare.rooted, "ref_old/rooted read oid");
+}
+
+#[test]
+fn a_conditional_reallocation_drops_the_identity_at_the_join() {
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let kept = first_iteration_to(&cx, &lp, lp.si + 5);
+    // The other path allocates the site again and writes the new object's `child` exactly as the first one was written:
+    // the field fact agrees at the join, only the identity of `parent` (the older instance on this path) does not.
+    let mut realloc = kept.clone();
+    exec(&cx, &mut realloc, lp.bi, lp.si..lp.si + 2);
+    assert_eq!(realloc.fo.get(&(lp.site, 0)), kept.fo.get(&(lp.site, 0)), "the field facts agree");
+    let joined = join(&kept, &realloc);
+    assert!(joined.fo.contains_key(&(lp.site, 0)) && !joined.oid.contains_key(&lp.parent), "{:?} {:?}", joined.fo, joined.oid);
+    // The observed store through `parent` (the `if val` branch taken, minus its observation registration): proven on the
+    // path that did not allocate again, rejected after the join.
+    let use_parent = |mut st: S| {
+        let mut f = exec(&cx, &mut st, lp.bi, lp.si + 5..lp.si + 8);
+        let (obs_bi, store_bi) = (lp.bi + 5, lp.bi + 7);
+        f.extend(exec(&cx, &mut st, obs_bi, 0..cx.body.blocks[obs_bi].stmts.len()));
+        f.extend(exec(&cx, &mut st, store_bi, 1..4));
+        f
+    };
+    assert!(!use_parent(kept.clone()).iter().any(|m| m.contains("Conf")), "{:?}", use_parent(kept.clone()));
+    // Identity is what refuses it: the joined state with `parent`'s identity forged back is proven.
+    let mut forged = joined.clone();
+    forged.oid.insert(lp.parent, lp.site);
+    assert!(!use_parent(forged.clone()).iter().any(|m| m.contains("Conf")), "{:?}", use_parent(forged));
+    assert!(use_parent(joined).iter().any(|m| m.contains("Conf: Create")));
+}
+
+/// `LOOP` without `escaped = parent`: `escaped` keeps naming the pre-loop object.
+fn loop_unassigned() -> String {
+    LOOP.replace("        escaped = parent\n", "")
+}
+
+/// The same reassignment one loop deeper: the inner loop allocates and reassigns, the use follows the inner loop inside the
+/// outer iteration.
+fn nested_loop(assign: bool) -> String {
+    let inner = if assign { "                escaped = parent\n" } else { "" };
+    format!("class Node {{ value: i32 }}\nclass Child {{ next: ArenaRef<Node> }}\nclass Parent {{ child: Child }}\n\
+fun main(): i32 {{\n    var node = Node(42)\n    var escaped: ArenaRef<Parent> = Parent(Child())\n    var i = 0\n    while (i < 2) {{\n        \
+var j = 0\n        while (j < 2) {{\n            val parent: ArenaRef<Parent> = Parent(Child())\n{inner}            j = j + 1\n        }}\n        \
+if val (x = escaped) {{\n            x.child.next = node\n        }}\n        i = i + 1\n    }}\n    return node.value\n}}\n")
+}
+
+/// The fixpoint in-state of every reached block (`fixpoint` steps each block last from its final in-state).
+fn block_states(cx: &Ctx<'_>) -> HashMap<usize, S> {
+    let rec = std::cell::RefCell::new(HashMap::new());
+    fixpoint(
+        S::default(),
+        &|bi, st, rep| {
+            rec.borrow_mut().insert(bi, st.clone());
+            cx.block(bi, st, rep)
+        },
+        &|bi, st| cx.edges(bi, st),
+        &join,
+    );
+    rec.into_inner()
+}
+
+fn local_named(body: &Body, name: &str) -> Local {
+    Local(body.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap() as u32)
+}
+
+/// Where the `if val (x = escaped) { x.child.next = node }` after the (inner) loop runs: the block and index of the clone of
+/// `escaped` (clone, observe, drop follow), and the block and index of the field read of the observed object (read,
+/// `Create`, `Store` follow).
+fn escaped_use(body: &Body) -> ((usize, usize), (usize, usize)) {
+    let escaped = local_named(body, "escaped");
+    let find = |p: &dyn Fn(&Statement) -> bool| body.blocks.iter().enumerate().find_map(|(bi, b)| b.stmts.iter().position(|s| p(s)).map(|si| (bi, si))).unwrap();
+    let (ob, oi) = find(&|s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == escaped && p.is_bare()));
+    let StmtKind::Observe { object, .. } = body.blocks[ob].stmts[oi + 1].kind else { panic!("{:?}", body.blocks[ob].stmts[oi + 1].kind) };
+    let reads_field = |s: &Statement| {
+        let mut hit = false;
+        s.kind.walk(&mut |u| hit |= matches!(u, Use::Op(Operand::Copy(p)) if p.local == object && !p.is_bare()));
+        hit
+    };
+    ((ob, oi), find(&reads_field))
+}
+
+/// The `Parent` sites of `body` in block order, with the field owner each one's `child` gets (run from the block's fixpoint
+/// in-state through the field store).
+fn parent_facts(cx: &Ctx<'_>, states: &HashMap<usize, S>) -> Vec<(u32, Own)> {
+    let mut out = Vec::new();
+    for (bi, b) in cx.body.blocks.iter().enumerate() {
+        for (si, s) in b.stmts.iter().enumerate() {
+            if matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "Parent") {
+                let mut st = states[&bi].clone();
+                exec(cx, &mut st, bi, 0..si + 2);
+                let site = cx.site_base[bi] + si as u32;
+                out.push((site, st.fo[&(site, 0)]));
+            }
+        }
+    }
+    out
+}
+
+/// The `Conf` findings of the store through `escaped` from `st` (the state where its clone runs). The field facts the loop's
+/// region exits dropped are put back first, so the only thing that can still refuse the store is the object identity.
+fn use_escaped(cx: &Ctx<'_>, mut st: S, facts: &[(u32, Own)]) -> Vec<String> {
+    let ((ob, oi), (sb, si)) = escaped_use(cx.body);
+    st.fo.extend(facts.iter().map(|(site, o)| ((*site, 0), *o)));
+    let mut f = exec(cx, &mut st, ob, oi..oi + 3);
+    f.extend(exec(cx, &mut st, sb, si..si + 3));
+    f.retain(|m| m.contains("Conf"));
+    f
+}
+
+/// Identity of `escaped` where it is used after the loop (state at its clone), and the `Conf` findings of that use.
+fn after_loop(src: &str) -> (Option<u32>, Option<u32>, Vec<String>) {
+    let (tcx, bodies) = program_bodies(src);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let states = block_states(&cx);
+    let facts = parent_facts(&cx, &states);
+    let ((ob, oi), _) = escaped_use(body);
+    let mut st = states[&ob].clone();
+    exec(&cx, &mut st, ob, 0..oi);
+    let escaped = local_named(body, "escaped");
+    (st.oid.get(&escaped).copied(), Ctx::site_of(&st, escaped), use_escaped(&cx, st, &facts))
+}
+
+#[test]
+fn an_object_used_after_the_loop_has_no_iteration_identity() {
+    // MIR/STATE (no source form: every loop region exit drops all of `fo`, so any use after a loop is refused whatever the
+    // identity is). Control: without the reassignment `escaped` keeps the pre-loop site and its use is proven. With it, the
+    // use is also refused by provenance (`escaped` may point into either arena), so the identity-only refusal is shown by
+    // `adversarial_old_alias_across_repeated_allocations` and `a_conditional_reallocation_drops_the_identity_at_the_join`.
+    let (oid, site, f) = after_loop(&loop_unassigned());
+    assert!(oid.is_some() && site == oid && f.is_empty(), "{oid:?} {site:?} {f:?}");
+    // Reassigned on the back-edge: at the exit it may name the pre-loop object or any iteration's.
+    let (oid, site, f) = after_loop(LOOP);
+    assert_eq!((oid, site), (None, None));
+    assert!(f.iter().any(|m| m.contains("Conf: Create")), "{f:?}");
+}
+
+#[test]
+fn an_identity_from_an_inner_loop_does_not_escape_the_outer_iteration() {
+    let (oid, site, f) = after_loop(&nested_loop(false));
+    assert!(oid.is_some() && site == oid && f.is_empty(), "{oid:?} {site:?} {f:?}");
+    let (oid, site, f) = after_loop(&nested_loop(true));
+    assert_eq!((oid, site), (None, None));
+    assert!(f.iter().any(|m| m.contains("Conf: Create")), "{f:?}");
+    // Neither does the identity of the inner loop's own object reach the code after the inner loop.
+    let src = nested_loop(true);
+    let (tcx, bodies) = program_bodies(&src);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let states = block_states(&cx);
+    let ((ob, _), _) = escaped_use(body);
+    let parent = local_named(body, "parent");
+    assert_eq!((states[&ob].oid.get(&parent), Ctx::site_of(&states[&ob], parent)), (None, None), "{:?}", states[&ob].oid);
+}
+
+#[test]
+fn adversarial_old_alias_across_repeated_allocations() {
+    // MIR/STATE: `saved` (a `Ref<Parent>` temp) is a real `Clone` of this iteration's `parent`. The site then allocates
+    // again and the new object's `child` is written with the same owner (a true field fact, for the *new* object). The
+    // observed store through `saved` must not use it. Only the identity differs between the three runs below: `saved`'s
+    // provenance is the same in each.
+    let (tcx, bodies) = program_bodies(LOOP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let lp = the_loop(body);
+    let ((ob, oi), _) = escaped_use(body);
+    let saved = def_of(&body.blocks[ob].stmts[oi]);
+    let mut before = first_iteration_to(&cx, &lp, lp.si + 5);
+    run(&cx, &mut before, &stmt_of(StmtKind::Ref(RefOp::Clone { dst: Place::local(saved), src: Operand::Copy(Place::local(lp.parent)) })), 0);
+    assert_eq!(before.oid.get(&saved), Some(&lp.site));
+    let mut after = before.clone();
+    exec(&cx, &mut after, lp.bi, lp.si..lp.si + 2);
+    assert_eq!(after.fo.get(&(lp.site, 0)), before.fo.get(&(lp.site, 0)), "the new object's field fact equals the old one's");
+    assert_eq!(after.pts.get(&lp.obj), Some(&BTreeSet::from([lp.site])));
+    // Even with `saved` pointing at the site through `pts`, the repeated site identifies nothing.
+    after.pts.insert(saved, BTreeSet::from([lp.site]));
+    assert_eq!((after.oid.get(&saved), Ctx::site_of(&after, saved)), (None, None));
+    // The store through `saved` (clone, observe, the field read, `Create`, `Store`).
+    let use_saved = |mut st: S| {
+        let mut f = run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Clone { dst: Place::local(lp.cloned), src: Operand::Copy(Place::local(saved)) })), 0);
+        f.extend(exec(&cx, &mut st, lp.bi, lp.si + 6..lp.si + 8));
+        f.extend(exec(&cx, &mut st, lp.bi + 7, 1..4));
+        f.retain(|m| m.contains("Conf"));
+        f
+    };
+    assert_eq!(use_saved(before), Vec::<String>::new(), "no reallocation: proven");
+    let mut forged = after.clone();
+    forged.oid.insert(saved, lp.site);
+    assert_eq!(use_saved(forged), Vec::<String>::new(), "identity is the only thing that differs");
+    let f = use_saved(after);
+    assert!(f.iter().any(|m| m.contains("Conf: Create")), "{f:?}");
+}
