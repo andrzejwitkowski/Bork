@@ -1111,7 +1111,8 @@ impl Ctx<'_> {
     }
 
     /// The storage key of a field place: the exact full path, base and nested flag for bookkeeping, and the terminal
-    /// (declaring class, index) alias class for storage relations. Task 4 caps at one class-field step (Task 5 lifts it).
+    /// (declaring class, index) alias class for storage relations: `this.child.buf` and `c.buf` are both `Child.buf`. A path
+    /// with any step that is not a class field (enum payload, `Some`, array element, unknown class) has no key.
     fn field_key(&self, p: &Place) -> Option<BufKey> {
         let mut ty = self.body.local(p.local)?.ty;
         let mut sig: Vec<u32> = Vec::new();
@@ -1120,9 +1121,6 @@ impl Ctx<'_> {
             match pr {
                 Proj::Deref => {}
                 Proj::Field(i) => {
-                    if !sig.is_empty() {
-                        return None; // #440 Task 5 removes this cap
-                    }
                     let class = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
                     let class_id = Self::intern(&self.classes, class.clone());
                     ty = *self.body.classes.get(&class)?.get(*i as usize)?;
@@ -2198,9 +2196,9 @@ impl Ctx<'_> {
         // Nothing here revives it; only a store into a field does.
     }
 
-    /// Whether the buffer a place names may have been consumed by a relocation. A place that is no single field of a local
-    /// (`a.b.buf`, a deeper projection) has no field key: it is dead as soon as any field may be, because it may be the storage
-    /// of one of them.
+    /// Whether the buffer a place names may have been consumed by a relocation. A class-field path (`a.buf`, `a.b.buf`) is dead
+    /// by its terminal alias class; a place with no class-field path (enum payload, `Some`, array element, unknown class) is
+    /// dead as soon as any field may be, because it may be the storage of one of them.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
         if let Some(l) = self.buf_local(p) {
             st.bufs.name_dead(l)

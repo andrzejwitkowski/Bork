@@ -142,3 +142,26 @@ pub fn case4_same_class_alias() -> String {
 pub fn case4_other_class_local() -> String {
     case4_other_class().replace("        val local = this.buf\n", "        val ol = other.buf\n        val local = this.buf\n").replace("return this.take(other.buf)", "return ol.cap()")
 }
+
+/// #440 case 5: `H.run` grows a local copy of `this.scratch`, then reads `this.child.buf` (`Child.buf`, another field).
+/// `grown` and `read` replace the grown place and the read; the literal `bufGrow(&this.scratch, 4)` is a frontend error (#449).
+fn case5(grown: &str, read: &str) -> String {
+    format!(
+        "class Child {{\n    buf: Buf<i32>\n}}\nclass H {{\n    n: i32\n    scratch: Buf<i32>\n    child: Child\n    unsafe fun run(): i32 {{\n        val c = this.child\n        val s = {grown}\n        val grown = bufGrow(&s, 4)\n        return {read}.cap()\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()))\n        return h.run()\n    }}\n}}\n"
+    )
+}
+
+pub fn case5_nested() -> String {
+    case5("this.scratch", "this.child.buf")
+}
+
+/// Growing through the holder alias `c.buf` consumes `Child.buf`, so the read through `this.child.buf` is rejected.
+pub fn case5_alias_then_nested() -> String {
+    case5("c.buf", "this.child.buf")
+}
+
+/// Growing through `this.child.buf` consumes `Child.buf`, so the read through the holder alias `c.buf` is rejected.
+pub fn case5_nested_then_alias() -> String {
+    case5("this.child.buf", "c.buf")
+}

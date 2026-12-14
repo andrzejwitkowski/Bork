@@ -415,3 +415,19 @@ fn a_local_loaded_from_a_same_index_field_of_another_class_survives_a_grow() {
     assert!(src.contains("val ol = other.buf") && src.contains("return ol.cap()"), "{src}");
     assert_clean(&src);
 }
+
+#[test]
+fn a_nested_field_projection_is_not_dead_when_only_an_unrelated_field_was_relocated() {
+    // #440 case 5: `this.child.buf` (class Child, field buf) is unrelated to `this.scratch` (class H, field scratch).
+    assert_clean(&gate_fixtures::case5_nested());
+}
+
+#[test]
+fn a_grow_through_a_holder_alias_rejects_the_nested_read_of_the_same_field() {
+    assert_rejected(&gate_fixtures::case5_alias_then_nested(), "names a buffer whose storage may have been relocated");
+}
+
+#[test]
+fn a_grow_through_a_nested_place_rejects_the_read_through_a_holder_alias() {
+    assert_rejected(&gate_fixtures::case5_nested_then_alias(), "names a buffer whose storage may have been relocated");
+}

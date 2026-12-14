@@ -935,32 +935,6 @@ fn a_store_into_a_field_makes_exactly_that_field_live_again_after_an_unrecorded_
 }
 
 #[test]
-fn a_buffer_reached_through_a_nested_projection_is_dead_when_any_field_may_be() {
-    // `a.b.buf` has no single-field key; it may be the storage of any field that was relocated.
-    let (tcx, bodies) = program_bodies(HOLDER);
-    let body = bodies.iter().find(|b| b.name == "main").unwrap();
-    let sums = Summaries::default();
-    let cx = make_ctx(body, &tcx, None, &sums);
-    let (x, y) = two_holders(&tcx, body);
-    let other_class_field = cx.field_key(&Place { local: y, proj: vec![Proj::Field(1)] }).unwrap();
-    let nested = Place { local: x, proj: vec![Proj::Field(0), Proj::Field(0)] };
-    let mut st = s();
-    assert!(!cx.is_dead(&st, &nested));
-    st.bufs.mark_dead(BufKey::Site(3));
-    assert!(!cx.is_dead(&st, &nested), "an allocation that is not in a field says nothing");
-    st.bufs.mark_dead(other_class_field);
-    assert!(cx.is_dead(&st, &nested));
-    let mut st = s();
-    st.bufs.mark_fields_dead();
-    assert!(cx.is_dead(&st, &nested));
-    // A single field keeps its own key.
-    let direct = Place { local: x, proj: vec![Proj::Field(0)] };
-    let mut st = s();
-    st.bufs.mark_dead(other_class_field);
-    assert!(!cx.is_dead(&st, &direct) && cx.is_dead(&st, &Place { local: x, proj: vec![Proj::Field(1)] }));
-}
-
-#[test]
 fn a_returned_buffer_whose_slot_holds_a_relocated_alias_is_rejected() {
     with_returned_buf(|cx| {
         let r = cx.body.ret;
@@ -1722,4 +1696,133 @@ fn unknown_projections_and_unknown_storage_keep_the_conservative_fallback() {
             assert_eq!(cx.is_dead(st, p), st.bufs.some_field_dead(), "{name}: {p:?}");
         }
     }
+}
+
+fn parts(k: BufKey) -> (u32, u32, bool) {
+    let BufKey::Field { class, path, nested, .. } = k else { panic!("not a field key: {k:?}") };
+    (class, path, nested)
+}
+
+const OTHER: u32 = 3;
+
+/// `this.child.buf`, `this.other.buf`, `c.buf` (`c = this.child`) and `this.scratch` of `CLASSED`'s `H.run`.
+fn nested_places(k: &Classed) -> (Place, Place, Place, Place) {
+    let nested = |holder| Place { local: THIS, proj: vec![Proj::Field(holder), Proj::Field(0)] };
+    (nested(CHILD), nested(OTHER), field_of(k.c, 0), field_of(THIS, SCRATCH))
+}
+
+#[test]
+fn a_nested_field_path_key_is_exact_for_bookkeeping_and_terminal_for_aliasing() {
+    let k = classed(1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (h_child_buf, h_other_buf, c_buf, h_scratch) = nested_places(&k);
+    let k_child = parts(cx.field_key(&h_child_buf).expect("nested class-field path has a key"));
+    let k_other = parts(cx.field_key(&h_other_buf).expect("nested class-field path has a key"));
+    let k_direct = cx.field_key(&c_buf).expect("direct class-field path has a key");
+    let k_scratch = parts(cx.field_key(&h_scratch).expect("scratch has a key"));
+    assert!(k_child.2 && !parts(k_direct).2, "nested flags: {k_child:?} {k_direct:?}");
+    assert_eq!(k_child.0, parts(k_direct).0, "same terminal declaring class+index");
+    assert_eq!(k_child.0, k_other.0, "different prefixes to Child.buf conservatively alias");
+    assert_ne!(k_child.0, k_scratch.0, "Child.buf vs H.scratch are different fields");
+    assert_ne!(k_child.1, k_other.1, "full paths differ for exact bookkeeping");
+    assert_ne!(k_child.1, parts(k_direct).1, "direct vs nested exact paths differ");
+    assert_eq!(cx.revive_key(&h_child_buf), None, "nested places are never revived");
+    let mut st = s();
+    st.bufs.mark_dead(BufKey::Field { base: Local(77), class: k_child.0, path: 0, nested: true });
+    for (name, place) in [("nested", &h_child_buf), ("other", &h_other_buf), ("direct", &c_buf)] {
+        assert!(cx.is_dead(&st, place), "{name}: same alias class must be dead");
+    }
+    assert!(!cx.is_dead(&st, &h_scratch), "unrelated field stays live");
+    // Exact revival: after any_field_dead, storing into the single-step direct place revives only that exact place.
+    let mut st = s();
+    st.bufs.mark_fields_dead();
+    st.bufs.revive(&k_direct);
+    assert!(!cx.is_dead(&st, &c_buf));
+    assert!(cx.is_dead(&st, &h_child_buf), "an aliasing/nested path is not exactly revived");
+    assert!(cx.is_dead(&st, &h_other_buf));
+}
+
+#[test]
+fn a_projection_without_a_class_field_path_keeps_the_any_dead_field_fallback() {
+    let k = classed(1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    // A class-field prefix followed by an enum payload, `Some` or an array element has no class-field path.
+    for no_path_place in [
+        Place { local: THIS, proj: vec![Proj::Field(CHILD), Proj::Variant(0), Proj::Field(0)] },
+        Place { local: THIS, proj: vec![Proj::Field(CHILD), Proj::Some] },
+        Place { local: THIS, proj: vec![Proj::Field(SCRATCH), Proj::Index(Box::new(Operand::Const(Const::Int(0))))] },
+    ] {
+        assert_eq!(cx.field_key(&no_path_place), None, "non-class-field path has no key: {no_path_place:?}");
+        let mut st = s();
+        st.bufs.mark_dead(BufKey::Field { base: Local(77), class: 0, path: 0, nested: false });
+        assert!(cx.is_dead(&st, &no_path_place), "{no_path_place:?}");
+        let mut st = s();
+        st.bufs.mark_fields_dead();
+        assert!(cx.is_dead(&st, &no_path_place), "{no_path_place:?}");
+        let mut st = s();
+        st.bufs.mark_dead(BufKey::Site(1));
+        assert!(!cx.is_dead(&st, &no_path_place), "a site-wide mark does not touch fields: {no_path_place:?}");
+    }
+}
+
+#[test]
+fn nested_field_store_never_revives() {
+    let k = classed(1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (h_child_buf, h_other_buf, c_buf, _) = nested_places(&k);
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    store_fresh(&cx, &mut st, k.bufs[0], 5, h_child_buf.clone());
+    let kn = cx.field_key(&h_child_buf).unwrap();
+    assert!(!st.bufs.is_revived(&kn), "a nested store records no revival: {:?}", st.bufs);
+    for (name, place) in [("nested", &h_child_buf), ("other", &h_other_buf), ("direct", &c_buf)] {
+        assert!(cx.is_dead(&st, place), "{name}: a nested store revives nothing: {:?}", st.bufs);
+    }
+}
+
+/// `BufCap` read of `p`: its findings.
+fn read_cap(cx: &Ctx<'_>, st: &mut S, p: Place, site: u32) -> Vec<String> {
+    run(cx, st, &stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(Local(0))), op: IntrinsicOp::BufCap, args: vec![Operand::Copy(p)], arena: None }), site)
+}
+
+#[test]
+fn a_grow_through_one_access_path_consumes_every_path_to_the_same_field() {
+    // Evidence class STATE: the transfer function on the real `H.run` body of `CLASSED`.
+    let k = classed(4);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (h_child_buf, h_other_buf, c_buf, h_scratch) = nested_places(&k);
+    for (via, read) in [("c.buf", &h_child_buf), ("this.child.buf", &c_buf)] {
+        let (grown, other_path, scratch) = (k.bufs[0], k.bufs[1], k.bufs[2]);
+        let (grown_from, other_from) = if via == "c.buf" { (&c_buf, &h_child_buf) } else { (&h_child_buf, &c_buf) };
+        let mut st = grow_state(&k.bufs);
+        run(&cx, &mut st, &assign(Place::local(grown), grown_from.clone()), 1);
+        run(&cx, &mut st, &assign(Place::local(other_path), other_from.clone()), 2);
+        run(&cx, &mut st, &assign(Place::local(scratch), h_scratch.clone()), 3);
+        run(&cx, &mut st, &grow(k.bufs[3], grown), 4);
+        assert!(dead(&st, other_path), "{via}: a local loaded through the other path is consumed: {:?}", st.bufs);
+        assert!(!dead(&st, scratch) && !cx.is_dead(&st, &h_scratch), "{via}: H.scratch is another alias class: {:?}", st.bufs);
+        assert!(cx.is_dead(&st, &h_other_buf), "{via}: another prefix to Child.buf conservatively aliases: {:?}", st.bufs);
+        let found = read_cap(&cx, &mut st, read.clone(), 5);
+        assert!(found.iter().any(|m| m.contains("T1") && m.contains("relocated")), "{via}: the read through the other path is rejected: {found:?}");
+    }
+}
+
+#[test]
+fn a_nested_relocation_mark_beats_an_exact_revival_of_its_alias_class() {
+    let k = classed(3);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (h_child_buf, _, c_buf, _) = nested_places(&k);
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    run(&cx, &mut st, &assign(Place::local(k.bufs[1]), h_child_buf), 1);
+    run(&cx, &mut st, &grow(k.bufs[2], k.bufs[1]), 2);
+    store_fresh(&cx, &mut st, k.bufs[0], 5, c_buf.clone());
+    let kc = cx.revive_key(&c_buf).unwrap();
+    assert!(st.bufs.is_revived(&kc), "the store revived its exact place: {:?}", st.bufs);
+    assert!(cx.is_dead(&st, &c_buf), "the nested relocation mark of the alias class beats the revival: {:?}", st.bufs);
 }
