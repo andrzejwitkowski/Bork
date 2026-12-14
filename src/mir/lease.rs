@@ -2230,7 +2230,7 @@ impl Ctx<'_> {
                 Some(o) if !o.st.is_empty() && o.st.iter().all(|x| matches!(x, ObsSt::Pinned | ObsSt::Registered(_))) => {
                     obs_edit = Some((*obs, ObsSt::Released, o.st.iter().copied().collect()));
                 }
-                _ => rep(Some(si), format!("observation _{} is released twice, never taken or has no pin on every path", obs.0)),
+                _ => rep(Some(si), format!("O1: observation _{} is released twice, never taken or has no pin on every path", obs.0)),
             },
             StmtKind::Intrinsic { dst, op, args, arena } => self.intrinsic(st, dst.as_ref(), *op, args, arena.as_ref(), region, site, rep, si, &mut gens, &mut dead, &mut revive),
             _ => {}

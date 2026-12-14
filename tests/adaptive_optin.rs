@@ -309,6 +309,12 @@ mod cli {
                 if !w.gate_open && !s.is_zero_collector() {
                     return Err(format!("the collector ran without a backward lease: {s:?}"));
                 }
+                if s.polls != s.collections {
+                    return Err(format!("polls != collections (every executed poll of a successful run collects): {s:?}"));
+                }
+                if s.blocked != 0 {
+                    return Err(format!("blocked != 0 (a collection was refused while a root was held): {s:?}"));
+                }
                 if s.collections < w.min_collections || s.arenas_destroyed < w.min_destroyed {
                     return Err(format!("collection evidence below {}/{}: {s:?}", w.min_collections, w.min_destroyed));
                 }
@@ -422,16 +428,28 @@ mod cli {
             }
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
-        // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_447_REPORT names a file.
-        if let Some(path) = std::env::var_os("BORK_447_REPORT") {
-            let sha = std::env::var("BORK_447_SHA").unwrap_or_else(|_| "unknown".into());
-            let head = format!("# #447 matrix execution report\n\nTested SHA: `{sha}`. Command: `BORK_447_REPORT=<file> BORK_447_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n");
+        // Durable evidence of a fully successful matrix: only written when every configuration passed and BORK_448_REPORT names a file (BORK_448_SHA records the revision).
+        if let Some(path) = std::env::var_os("BORK_448_REPORT") {
+            let sha = std::env::var("BORK_448_SHA").unwrap_or_else(|_| "unknown".into());
+            let head = format!("# #448 matrix execution report ({} configurations)\n\nTested SHA: `{sha}`. Command: `BORK_448_REPORT=<file> BORK_448_SHA=<sha> cargo test -j1 --features codegen --test adaptive_optin opt_in_fixtures -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | build | opt-in | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|---|\n", report.len());
             std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
         }
     }
 
     /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
     /// a wrong drained expectation. (No fixture has a hidden lease yet; the swapped row is checked against the adaptive one.)
+    /// The counter invariants are live: a stats line with `polls != collections`, or with `blocked > 0`, is rejected.
+    #[test]
+    fn inconsistent_gc_counters_are_rejected() {
+        let ok = Expected { exit: 0, stdout: "", stats: Some(StatsExpect { gate_open: true, min_collections: 0, min_destroyed: 0 }), audit: None };
+        let run_with = |stats: &str| Run { code: Some(0), stdout: String::new(), stderr: format!("bork gc stats: {stats}\n") };
+        verify(&ok, &run_with("polls=3 blocked=0 collections=3 arenas_destroyed=0 backward_seen=1")).expect("consistent counters pass");
+        let polls = verify(&ok, &run_with("polls=3 blocked=0 collections=2 arenas_destroyed=0 backward_seen=1")).unwrap_err();
+        assert!(polls.contains("polls != collections"), "{polls}");
+        let blocked = verify(&ok, &run_with("polls=3 blocked=1 collections=3 arenas_destroyed=0 backward_seen=1")).unwrap_err();
+        assert!(blocked.contains("blocked != 0"), "{blocked}");
+    }
+
     #[test]
     fn a_swapped_lease_class_is_detected() {
         let adaptive = ROWS.iter().find(|r| r.fixture == "weak_live_to_ref.bork").unwrap();

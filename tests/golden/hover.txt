@@ -29,7 +29,7 @@ programs/adaptive_refs_pending/weak_live_to_ref.bork: hits=69 hash=a2f1303abffd9
 programs/adaptive_refs_pending/weak_pin_protects_cycle.bork: hits=103 hash=5563ec7d272aa7b7
 programs/adaptive_refs_pending/weak_resurrected_then_released.bork: hits=106 hash=8fb85114f93ae3de
 programs/adaptive_refs_pending/weak_upgrade_in_guard_rooted.bork: hits=49 hash=f9bb17a19bb43779
-programs/adaptive_refs_pending/weak_upgrade_in_guard_unrooted.bork: hits=50 hash=167a71749d6aa17c
+programs/adaptive_refs_pending/weak_upgrade_in_guard_unrooted.bork: hits=50 hash=874e7bb5d91134c7
 programs/build/arena_refs/cache_manager_graph.bork: hits=177 hash=636a44cabfacbd3e
 programs/build/arena_refs/chained_cache_manager_graph.bork: hits=177 hash=e8b1e0d0772023b4
 programs/build/arena_refs/chained_expired_weak.bork: hits=74 hash=b070d5f950c97af9
