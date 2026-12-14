@@ -410,19 +410,6 @@ fn same_cycle_outer_pin_survives_the_inner_release_and_expires_after_its_own() {
     assert_eq!((off.code, off.stdout.as_str(), off.polls), (0, "2\n2\n2\n0\n0\n", 0));
 }
 
-/// #448 Task 3: the generated polls of a `weak_upgrade_in_guard` fixture: (block of the post-RegionExit poll, block of the latch poll).
-fn guard_polls(name: &str) -> (Vec<String>, usize, usize) {
-    let mir = main_mir(name);
-    let reg = at(&mir, "observation_register current", 0);
-    let exit = at(&mir, "region_exit", reg);
-    assert_eq!(mir[exit + 1], "collection_safepoint", "{name}: the observation's region exit is followed by a safepoint");
-    let latch = (0..mir.len()).find(|&i| mir[i] == "collection_safepoint" && mir[i + 1].starts_with("goto bb")).expect("the loop latch poll");
-    assert!(latch != exit + 1, "{name}: the latch poll is a different poll from the post-exit one");
-    // The pin is released before the poll that follows it: no statement between the register and the exit is a safepoint.
-    assert!(!mir[reg..exit].iter().any(|l| l == "collection_safepoint"), "{name}: no poll while the observation is pinned");
-    (mir.clone(), block_of(&mir, exit + 1), block_of(&mir, latch))
-}
-
 /// The upgrade, the end of the observation's life (RegionExit), the poll right after it and the loop latch, in order, for both guard fixtures;
 /// then which generated poll the expiry belongs to, by keeping or erasing single polls of `main` in LLVM (MIR and its verification untouched).
 /// Exact `polls` per variant (pending, eager): `callee-only` = the polls of `make`/`watch`, identical in every variant.
