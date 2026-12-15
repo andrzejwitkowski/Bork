@@ -2201,6 +2201,12 @@ impl Ctx<'_> {
     }
 
     fn kill(&self, st: &mut S, l: Local) {
+        self.kill_with(st, l, false);
+    }
+
+    /// `kill`; with `same_object` the redefinition provably gives `l` the object it already names (`l = m` with `l` and `m`
+    /// proven to name one object), so the storage facts keyed by `l` stay as they are.
+    fn kill_with(&self, st: &mut S, l: Local, same_object: bool) {
         st.fresh.remove(&l);
         st.pts.remove(&l);
         st.ref_old.remove(&l);
@@ -2212,7 +2218,9 @@ impl Ctx<'_> {
         st.refs.remove(&l);
         st.carrier.remove(&l);
         st.caps.remove(&l);
-        st.bufs.forget(l);
+        if !same_object {
+            st.bufs.forget(l);
+        }
         st.flag.remove(&l);
         // Marks on `l.f` stay: another local may name the same object, so the old storage can still be reachable.
         // Nothing here revives it; only a store into a field does.
@@ -2576,8 +2584,18 @@ impl Ctx<'_> {
                 st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
             })
             .collect();
+        // `x = y` with `x` already proven to name `y`'s object is no redefinition of the object `x` names. The proof is a plain copy
+        // (`same_object`), never a match of types, arenas or allocation sites, and never for a buffer value.
+        let copied_object = match &s.kind {
+            StmtKind::Assign(d, Rvalue::Use(Operand::Copy(sp))) if d.is_bare() && sp.is_bare() && d.local != sp.local && self.body.local(d.local).is_some_and(|x| !self.is_buf(x.ty)) => Some((d.local, sp.local)),
+            _ => None,
+        };
+        let keep = copied_object.filter(|(x, y)| st.bufs.same_object(*x, *y)).map(|(x, _)| x);
         for d in &defs {
-            self.kill(st, *d);
+            self.kill_with(st, *d, keep == Some(*d));
+        }
+        if let Some((x, y)) = copied_object {
+            st.bufs.set_same(x, y);
         }
         st.pts.extend(alias_pts);
         (st.fo, st.alloc_seen, st.repeated) = fo_next;

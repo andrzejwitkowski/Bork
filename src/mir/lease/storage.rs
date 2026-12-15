@@ -130,6 +130,9 @@ pub(super) struct Bufs {
     /// new one, not a consumed one. A store into `x.f` says nothing about `y.f`, which may be another object's field. Only
     /// meaningful while `any_field_dead` holds, and never against an explicit relocation mark of the same alias class.
     revived: BTreeSet<BufKey>,
+    /// Pairs of locals proven to name the same object: set by a plain copy `a = b`, dropped when either is redefined, kept at a
+    /// join only when both paths agree. Only a proof; absence says nothing (identity is never inferred from types or arenas).
+    same: BTreeSet<(Local, Local)>,
 }
 
 /// What a relocation consumes, read from the state before the statement.
@@ -228,7 +231,20 @@ impl Bufs {
             }).collect();
             self.names.insert(n, f);
         }
+        self.same.retain(|(a, b)| *a != l && *b != l);
         self.drop_revived_of(l);
+    }
+
+    /// Whether `a` and `b` are proven to name the same object right now.
+    pub(super) fn same_object(&self, a: Local, b: Local) -> bool {
+        a == b || self.same.contains(&(a.min(b), a.max(b)))
+    }
+
+    /// `a = b` (a plain copy of a non-buffer value): `a` now names what `b` names.
+    pub(super) fn set_same(&mut self, a: Local, b: Local) {
+        if a != b {
+            self.same.insert((a.min(b), a.max(b)));
+        }
     }
 
     /// A revival is evidence about the object `l` named, not about the one it names next (or another name moved it to).
@@ -321,6 +337,7 @@ impl Bufs {
             published: a.published.union(&b.published).copied().collect(),
             born: a.born.union(&b.born).copied().collect(),
             any_field_dead: a.any_field_dead || b.any_field_dead,
+            same: a.same.intersection(&b.same).copied().collect(),
             // A field is safe on the join when it is safe on both paths: with the flag clear every field is safe.
             revived: match (a.any_field_dead, b.any_field_dead) {
                 (false, false) => BTreeSet::new(),

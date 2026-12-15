@@ -1736,6 +1736,65 @@ fn stale_holder_state(cx: &Ctx<'_>, k: &Classed, redefine: bool, copy_tmp: bool)
     st
 }
 
+/// `y = this; tmp = y.scratch; <redefine>; grow(tmp); y.scratch = fresh`, then whether `y.scratch` is dead. `redefine` runs between
+/// the load and the grow.
+fn reassigned_holder_state(cx: &Ctx<'_>, k: &Classed, redefine: &[Statement]) -> S {
+    let mut st = grow_state(&k.bufs);
+    run(cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 1);
+    run(cx, &mut st, &assign(Place::local(k.bufs[0]), field_of(k.y, SCRATCH)), 2);
+    for (i, r) in redefine.iter().enumerate() {
+        run(cx, &mut st, r, 3 + i as u32);
+    }
+    run(cx, &mut st, &grow(k.bufs[1], k.bufs[0]), 8);
+    store_fresh(cx, &mut st, k.bufs[2], 9, field_of(k.y, SCRATCH));
+    st
+}
+
+#[test]
+fn an_identity_preserving_reassignment_keeps_the_relocation_on_the_holders_own_key() {
+    let k = classed(3);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let live = |st: &S| !cx.is_dead(st, &field_of(k.y, SCRATCH));
+    // Positive: `y` already names the object `this` names, so `y = this` changes nothing and the store replaces the
+    // relocated field (what `e2c6108` accepted).
+    let st = reassigned_holder_state(&cx, &k, &[assign(Place::local(k.y), Place::local(THIS))]);
+    assert!(live(&st), "positive control: {:?}", st.bufs);
+    // Negative: `y` is redefined to another object (the existing different-object case).
+    let st = reassigned_holder_state(&cx, &k, &[assign(Place::local(k.y), field_of(THIS, 3))]);
+    assert!(!live(&st), "a different object keeps the old storage dead: {:?}", st.bufs);
+    // Unknown identity: `y` and `c` were never copied from one another, so `y = c` proves nothing.
+    let st = reassigned_holder_state(&cx, &k, &[assign(Place::local(k.y), Place::local(k.c))]);
+    assert!(!live(&st), "unproven identity stays conservative: {:?}", st.bufs);
+    // The proof is lost when either side is redefined in between: `this` now names another object, so `y = this` is a
+    // different object than the one `y` named.
+    let st = reassigned_holder_state(&cx, &k, &[assign(Place::local(THIS), field_of(THIS, 3)), assign(Place::local(k.y), Place::local(THIS))]);
+    assert!(!live(&st), "a redefined `this` ends the identity proof: {:?}", st.bufs);
+    // A copy of the proven alias keeps nothing it was not given: `c = y` says nothing about `y = c` later.
+    let st = reassigned_holder_state(&cx, &k, &[assign(Place::local(k.c), Place::local(k.y)), assign(Place::local(k.y), Place::local(k.c))]);
+    assert!(live(&st), "`c = y` then `y = c` is an identity-preserving pair too: {:?}", st.bufs);
+}
+
+#[test]
+fn the_same_object_proof_is_agreed_at_joins_and_dropped_on_redefinition() {
+    let k = classed(1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let mut with = s();
+    run(&cx, &mut with, &assign(Place::local(k.y), Place::local(THIS)), 1);
+    assert!(with.bufs.same_object(k.y, THIS) && with.bufs.same_object(THIS, k.y), "a plain copy proves identity both ways");
+    let without = s();
+    assert!(!join(&with, &without).bufs.same_object(k.y, THIS) && !join(&without, &with).bufs.same_object(k.y, THIS), "one path only proves nothing");
+    assert!(join(&with, &with.clone()).bufs.same_object(k.y, THIS), "both paths keep it");
+    let mut redefined = with.clone();
+    run(&cx, &mut redefined, &assign(Place::local(THIS), field_of(THIS, 3)), 2);
+    assert!(!redefined.bufs.same_object(k.y, THIS), "redefining either side drops it");
+    // A buffer copy proves nothing about objects, and a call result or field read never sets a pair.
+    let mut other = s();
+    run(&cx, &mut other, &assign(Place::local(k.c), field_of(THIS, CHILD)), 3);
+    assert!(!other.bufs.same_object(k.c, THIS));
+}
+
 #[test]
 fn a_store_into_the_new_holder_does_not_revive_the_storage_a_stale_local_relocated() {
     let k = classed(4);
