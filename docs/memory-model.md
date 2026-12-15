@@ -1,6 +1,6 @@
 # Bork Memory Model
 
-Bork manages memory with **hierarchical arenas** tied to curly-brace regions (`{}`). There is no garbage collector: leaving a block resets that region’s arena in one shot.
+Bork manages memory with **hierarchical arenas** tied to curly-brace regions (`{}`). There is no garbage collector by default (an opt-in cycle collector exists for `Ref<T>`, see [references.md](references.md)): leaving a block resets that region’s arena in one shot.
 
 ## Philosophy
 
@@ -465,7 +465,7 @@ is [references.md](references.md). Everything below about handles applies to bot
 Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive that scope is planned **before** the object is allocated:
 
 - The target arena is dynamic. Its control block is stable; the payload slab can return to the pool.
-- Arena ids are monotonic. A persistent strong edge points from an older arena to a newer one. A back-edge is weak, unless the target is the same arena (`Arena`) or an ancestor (`Borrow`).
+- Arena ids are monotonic. A persistent strong edge points from an older arena to a newer one. A back-edge is weak for `ArenaRef<T>` (a counted `Back` lease for `Ref<T>`), unless the target is the same arena (`Arena`) or an ancestor (`Borrow`).
 - A dynamic arena under a lexical parent is allowed only when every owner stays inside that parent. Otherwise the arena is a sibling under the process root. The child payload ends before the parent slab is recycled.
 - `Ref` values are tagged handles, not raw pointers. `None` and an expired weak observe as absent. `if val`, `when`, and `?.` pin the target for the guard and copy owned `String` / array results out before the pin drops.
 - Safe navigation of a class field requires `ArenaRef<T>`; ordinary or nullable class handles cannot use `?.` for field access. Nullable strings and arrays retain their separate nullable `.length` rules.

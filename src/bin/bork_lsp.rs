@@ -205,9 +205,9 @@ mod tests {
     #[test]
     fn completion_reads_the_stored_text() {
         let (docs, uri) = doc("fun main() {\n    val r: Re");
-        let at = Position { line: 1, character: 14 };
+        let at = Position { line: 1, character: 13 };
         let Some(CompletionResponse::Array(items)) = completion_for_docs(&docs, &uri, at) else { panic!("expected items") };
-        assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Ref", "ArenaRef"]);
+        assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Ref"]);
         // Not a type position, and a document that was never opened.
         assert!(completion_for_docs(&docs, &uri, Position { line: 0, character: 0 }).is_none());
         let other = Url::parse("file:///other.bork").unwrap();

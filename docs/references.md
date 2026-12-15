@@ -23,7 +23,7 @@ flowchart TD
     B -->|ta sama arena| C[Arena\nbez dodatkowego RC]
     B -->|target jest przodkiem source| D[Borrow\nbez dodatkowego RC]
     B -->|source_id < target_id| E[Strong\n+1 strong lease]
-    B -->|source_id > target_id| F[Weak\n+1 weak lease, target może umrzeć]
+    B -->|source_id > target_id| F[Weak dla ArenaRef\n+1 weak lease, target może umrzeć\nBack dla Ref: licznik, target żyje]
     E --> G[drop Ref\n-1 strong lease]
     F --> H[observe / if val\npróba upgrade do strong]
     H --> I{target żyje?}
@@ -469,8 +469,10 @@ fun main(): i32 {
 
 To jest świadoma reguła języka, a nie brakująca funkcja: Bork nie udostępnia i
 nie planuje udostępniać jawnego typu `Weak<T>` ani kwalifikatorów `strong` /
-`weak`. Weak back-edge powstaje automatycznie z kolejności niezależnych aren,
-a compiler dobiera lease na podstawie regionów i escape. Użytkownik widzi tylko
+`weak`. Weak back-edge `ArenaRef<T>` powstaje automatycznie z kolejności
+niezależnych aren (dla `Ref<T>` ta sama krawędź jest liczona jako `Back`, patrz
+sekcja „`Ref<T>` — uchwyt adaptacyjny”), a compiler dobiera lease na podstawie
+regionów i escape. Użytkownik widzi tylko
 `ArenaRef<T>` oraz bezpieczną obserwację; przykład poniżej pokazuje wynik tej reguły.
 
 ### Wygasły weak z obecnej składni
@@ -530,9 +532,9 @@ odrzucić. Nie wolno natomiast dereferencjonować `object` po nieudanej obserwac
 ### Model powierzchniowy: bez jawnego `Weak<T>`
 
 `Strong`, `Weak`, `Arena` i `Borrow` są szczegółami planera oraz runtime, a nie
-typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `ArenaRef<T>`:
+typami, które użytkownik musi wybierać. W kodzie Borka istnieją tylko `ArenaRef<T>` i `Ref<T>`:
 
-- `ArenaRef<T>` może zawierać żywy obiekt, `None` albo wygasły target;
+- `ArenaRef<T>` i `Ref<T>` mogą zawierać żywy obiekt, `None` albo wygasły target;
 - `if val`, `when` i `?.` wykonują bezpieczną obserwację i udostępniają
   krótkotrwałe `&T` tylko wtedy, gdy obiekt faktycznie żyje;
 - compiler sam dobiera arenę, lease i kierunek krawędzi na podstawie escape oraz
@@ -540,7 +542,8 @@ typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `ArenaR
 - wyjście z regionu zwalnia obiekty, których żaden żywy strong owner już nie
   potrzebuje — bez ręcznego `drop`, `upgrade` ani oznaczania pól jako weak.
 
-To daje ergonomię języka z GC, ale bez garbage collectora: użytkownik nie śledzi
+To daje ergonomię języka z GC, ale domyślnie bez garbage collectora (opcjonalny
+kolektor cykli `Ref<T>`: sekcja „Cykle” wyżej): użytkownik nie śledzi
 liczników referencji ani cykli, a runtime nadal może deterministycznie zwolnić
 całą arenę. Diagramy i etykiety `STRONG`/`WEAK` w tym dokumencie opisują tylko
 to, co robi implementacja pod spodem.

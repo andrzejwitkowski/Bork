@@ -413,11 +413,13 @@ fn enclosing_lt(source: &str, at: usize) -> Option<usize> {
 
 /// `Ref` / `ArenaRef` at a type position (syntactic: works on incomplete code).
 pub fn completion_items(source: &str, position: Position) -> Option<Vec<CompletionItem>> {
-    let offset = SourceMap::new(source).position_to_offset(position)?;
-    if !source.is_char_boundary(offset) || in_string_or_comment(source, offset) {
+    let map = SourceMap::new(source);
+    let offset = map.position_to_offset(position)?;
+    // `position_to_offset` clamps a column past the last line to EOF; a position outside the document gets nothing.
+    if map.offset_to_position(offset) != position || in_string_or_comment(source, offset) {
         return None;
     }
-    let start = word_before(source, offset).map_or(offset, |(start, _)| start);
+    let (start, prefix) = word_before(source, offset).unwrap_or((offset, ""));
     let bytes = source.as_bytes();
     let before = trim_end(bytes, start);
     // The direct argument of a managed handle is never another managed handle.
@@ -437,10 +439,14 @@ pub fn completion_items(source: &str, position: Position) -> Option<Vec<Completi
         detail: Some(detail.into()),
         ..CompletionItem::default()
     };
-    Some(vec![
+    let items: Vec<_> = [
         item("Ref", "Ref<T>: keeps the target alive while the handle is reachable"),
         item("ArenaRef", "ArenaRef<T>: a plain arena handle"),
-    ])
+    ]
+    .into_iter()
+    .filter(|item| item.label.starts_with(prefix))
+    .collect();
+    (!items.is_empty()).then_some(items)
 }
 
 #[cfg(test)]
@@ -743,6 +749,7 @@ fun main(): i32 {
         for text in [
             "fun main() {\n    val r: |",
             "fun main() {\n    val r: Re|",
+            "fun main() {\n    val r: Are|",
             "fun f(x: Re|)",
             "fun f(a: i32, x: Re|",
             "class C {\n    f: Re|\n}",
@@ -752,7 +759,13 @@ fun main(): i32 {
             "fun main() {\n    val m: Map<String, Re|",
             "fun main() {\n    val m: Box<Vec<Re|",
         ] {
-            assert_eq!(complete(text), Some(vec!["Ref".into(), "ArenaRef".into()]), "{text}");
+            // Only labels that start with the typed prefix are offered.
+            let expected: &[&str] = match () {
+                _ if text.contains("Are|") => &["ArenaRef"],
+                _ if text.contains("Re|") => &["Ref"],
+                _ => &["Ref", "ArenaRef"],
+            };
+            assert_eq!(complete(text), Some(expected.iter().map(|l| l.to_string()).collect()), "{text}");
         }
     }
 
@@ -761,6 +774,8 @@ fun main(): i32 {
         for text in [
             "fun main() {\n    val r: Ref<Re|",
             "fun main() {\n    val r: ArenaRef<Re|",
+            "fun main() {\n    val r: Node|",
+            "fun main() {\n    val r: Xyz|",
             "fun main() {\n    val r = Re|",
             "fun main() {\n    if a < Re|",
             "fun main() {\n    f(a < b, Re|",
@@ -774,13 +789,38 @@ fun main(): i32 {
     }
 
     #[test]
-    fn completion_survives_edge_positions() {
-        let source = "fun f(x: é";
-        for line in 0..4u32 {
-            for character in 0..16u32 {
-                let _ = completion_items(source, Position { line, character });
-            }
+    fn completion_rejects_positions_outside_the_document() {
+        let source = "fun f(x: ";
+        let at = |line, character| completion_items(source, Position { line, character });
+        assert!(at(0, 9).is_some(), "the end of the text is a valid position");
+        assert!(at(0, 10).is_none(), "past the end of the last line");
+        assert!(at(1, 0).is_none(), "past the last line");
+        assert!(at(7, 3).is_none());
+        let multibyte = "fun f(x: é";
+        for character in 0..16u32 {
+            let _ = completion_items(multibyte, Position { line: 0, character });
         }
-        assert!(completion_items("", Position { line: 0, character: 0 }).is_none());
+        assert!(completion_items("", Position { line: 0, character: 1 }).is_none());
+    }
+
+    #[test]
+    fn lsp_diagnostics_carry_the_ref_messages_and_ranges() {
+        let range_of = |source: &str, text: &str| {
+            let d = diagnostics_for_source(source);
+            let hits: Vec<_> = d.iter().filter(|d| d.message.contains(text)).collect();
+            assert_eq!(hits.len(), 1, "{text}: {d:?}");
+            hits[0].range
+        };
+        let span = |source: &str, needle: &str, nth: usize| {
+            let start = source.match_indices(needle).nth(nth).expect("needle").0;
+            Range { start: byte_offset_to_position(source, start), end: byte_offset_to_position(source, start + needle.len()) }
+        };
+        let bad = "fun main() {\n    val x: Ref<i32> = None\n}\n";
+        assert_eq!(range_of(bad, "Ref target must be a non-nullable class or enum, got `i32`"), span(bad, "x", 0));
+        let node = "class Node {\n    id: i32\n    fun m() {}\n}\nfun main() {\n    val r: Ref<Node> = None\n";
+        let field = format!("{node}    r.id\n}}\n");
+        assert_eq!(range_of(&field, "field access on `Ref<Node>` requires `if val`, `when`, or `?.`"), span(&field, "r.id", 0));
+        let method = format!("{node}    r.m()\n}}\n");
+        assert_eq!(range_of(&method, "method call on `Ref<Node>` requires `if val` or `when`"), span(&method, "r.m", 0));
     }
 }
