@@ -221,7 +221,8 @@ impl<'a> FnBuilder<'a> {
         Ok(Operand::Copy(place))
     }
 
-    /// `r?.f` on a `Ref`: `None` when the target is gone, otherwise `Some(f)` read through an observation.
+    /// `r?.f` on a `Ref`: `None` when the target is gone. Otherwise a managed field gives its handle cloned and rehomed
+    /// into the sink (the type is the flat field type, no `Option`); an ordinary field gives `Some(f)`.
     fn safe_ref_field(&mut self, e: &HirExpr, receiver: &HirExpr, field_index: usize) -> Res<Operand> {
         let span = span_of(e);
         let target = self.tcx.managed_ref_inner(self.tcx.deref_ty(receiver.ty)).ok_or_else(|| BuildError::Internal("`?.` Ref without a target".into()))?;
@@ -238,17 +239,17 @@ impl<'a> FnBuilder<'a> {
         let (some_b, none_b, end) = (self.new_block(), self.new_block(), self.new_block());
         self.terminate(TermKind::Switch { value: Operand::Copy(Place::local(absent)), cases: vec![(1, none_b)], otherwise: some_b }, span, Some(e.id));
         self.cur = some_b;
-        let field_ty = self.nullable_payload(e.ty);
         let field = Place { local: object, proj: vec![Proj::Deref, Proj::Field(field_index as u32)] };
-        let value = if self.tcx.is_managed_ref(field_ty) {
-            let dst = self.temp(field_ty);
+        let wrapped = if self.tcx.is_managed_ref(e.ty) {
+            // Clone, then rehome into the sink before the pin drops: the target arena may die with the observation.
+            let dst = self.temp(e.ty);
             self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(field) }), span, Some(e.id));
-            Operand::Move(Place::local(dst))
+            self.materialize(Operand::Move(Place::local(dst)), e.ty, &self.sink.clone(), span)?
         } else {
-            Operand::Copy(field)
+            let field_ty = self.nullable_payload(e.ty);
+            let actual = Some(self.class_field_ty(target, field_index)?);
+            self.some_or_flatten(e.ty, Operand::Copy(field), field_ty, actual, span)?
         };
-        let actual = Some(self.class_field_ty(target, field_index)?);
-        let wrapped = self.some_or_flatten(e.ty, value, field_ty, actual, span)?;
         self.stmt(StmtKind::ObservationRelease(obs), span, Some(e.id));
         self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(wrapped)), span, Some(e.id));
         self.goto(end, span);
