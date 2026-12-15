@@ -2065,3 +2065,35 @@ fn a_deref_handle_copy_keeps_the_buffer_keys_only_with_a_proven_identity_and_the
         assert!(written.fo.is_empty(), "{:?}", written.fo);
     });
 }
+
+#[test]
+fn a_deref_handle_copy_publishes_nothing_but_a_field_write_still_does() {
+    let k = classed(0);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let esc_after = |dst: Place| {
+        let mut st = s();
+        st.pts.insert(THIS, BTreeSet::from([7]));
+        run(&cx, &mut st, &assign(dst, Place::local(THIS)), 0);
+        st.esc
+    };
+    let bare = esc_after(Place::local(k.y));
+    assert!(bare.is_empty(), "{bare:?}");
+    assert_eq!(esc_after(Place { local: k.y, proj: vec![Proj::Deref] }), bare, "`*y = this` is as local as `y = this`");
+    assert_eq!(esc_after(field_of(k.y, 0)), BTreeSet::from([7]), "a real field write publishes the source");
+}
+
+#[test]
+fn a_deref_handle_copy_keeps_the_revivals_of_independent_fields_and_still_forgets_the_old_object() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    for dst in [Place::local(k.y), Place { local: k.y, proj: vec![Proj::Deref] }] {
+        let mut st = revived_scratch(&cx, &k);
+        st.bufs.set(k.y, fact(&[known(9)]));
+        run(&cx, &mut st, &assign(dst.clone(), Place::local(THIS)), 6);
+        assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &field_of(THIS, SCRATCH)), "{dst:?}: {:?}", st.bufs);
+        assert_ne!(st.bufs.fact(k.y), fact(&[known(9)]), "{dst:?}: the old facts of `y` are forgotten");
+    }
+}

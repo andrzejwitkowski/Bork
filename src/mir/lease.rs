@@ -1219,6 +1219,12 @@ impl Ctx<'_> {
         (p.is_deref_only() && !p.is_bare() && !self.is_ref_local(p.local) && !self.is_buf(d.ty) && self.is_class_value(d.ty)).then_some(p.local)
     }
 
+    /// `Use::Def(p)` of `StmtKind::Assign` whose destination is a whole class handle through `Deref` (#460): a redefinition of
+    /// the local `p.local`, not a write through a projection.
+    fn handle_redef(&self, s: &Statement, p: &Place) -> bool {
+        matches!(&s.kind, StmtKind::Assign(..)) && self.deref_class_handle_slot(p).is_some()
+    }
+
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena. A buffer's owner is dropped when
     /// its arena is re-created (`stmt`), and the holder of a field must be a current instance (`cur_owner`).
     fn read(&self, st: &S, region: RegionId, p: &Place) -> Option<Own> {
@@ -1320,7 +1326,7 @@ impl Ctx<'_> {
         s.kind.walk(&mut |u| {
             if let Use::Def(p) | Use::Consume(p) = u {
                 // `*x = ..` on a class handle redefines `x`, it writes no field: what `fo` knows of `x`'s object stays.
-                let handle_def = matches!(u, Use::Def(_)) && matches!(&s.kind, StmtKind::Assign(..)) && self.deref_class_handle_slot(p).is_some();
+                let handle_def = matches!(u, Use::Def(_)) && self.handle_redef(s, p);
                 if !p.is_bare() && !handle_def {
                     writes.push(p);
                 }
@@ -2573,7 +2579,7 @@ impl Ctx<'_> {
         let mut published: Vec<Local> = Vec::new();
         let field_write = {
             let mut w = false;
-            s.kind.walk(&mut |u| w |= matches!(u, Use::Def(p) if !p.is_bare()));
+            s.kind.walk(&mut |u| w |= matches!(u, Use::Def(p) if !p.is_bare() && !self.handle_redef(s, p)));
             w || matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }) | StmtKind::CopyInto { .. } | StmtKind::Promote { .. })
         };
         if field_write {
@@ -2814,6 +2820,8 @@ impl Ctx<'_> {
         let mut hit: BTreeSet<u32> = BTreeSet::new();
         let mut consumed_bases: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| match u {
+            // `*x = ..` on a class handle redefines `x` (`kill` drops its facts); it replaces no field place.
+            Use::Def(p) if self.handle_redef(s, p) => {}
             Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => match self.place_ty(p) {
                 Some(t) if !self.may_hold_buf(t) => {}
                 _ => match self.write_aliases(p) {
