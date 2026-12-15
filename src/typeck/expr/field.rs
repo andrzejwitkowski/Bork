@@ -1,6 +1,8 @@
 use crate::ast::Expr;
 use crate::hir::HirExprKind;
-use crate::span::Span;
+use crate::span::{AstId, Span};
+
+use super::super::MemberRef;
 use crate::ty::TyId;
 
 use super::super::env::{Checked, Env};
@@ -23,7 +25,7 @@ pub(super) fn check_field(
     receiver: &Expr,
     name: &str,
     safe: bool,
-    span: Span,
+    (span, id): (Span, AstId),
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
@@ -115,6 +117,10 @@ pub(super) fn check_field(
         field_ty
     };
     let class_name = env.tcx.class_name(class).to_string();
+    // The hover reads the member map; a synthesized access has no source node.
+    if id != AstId::DUMMY {
+        env.members.insert(id.numbered(), MemberRef::ObjectField { class: class_name.clone(), name: name.to_string(), ty: field_ty });
+    }
     env.expr_at(
         HirExprKind::ObjectField {
             receiver: Box::new(receiver.hir),

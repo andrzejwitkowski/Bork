@@ -4,7 +4,7 @@ use crate::codegen_gate::gate;
 use crate::dump::dump_arenas;
 use crate::frontend;
 use crate::sema::{ArenaNode, ArenaReport, BindingInfo};
-use tower_lsp::lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range};
+use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range};
 
 /// Line starts for LSP UTF-16 positions.
 pub struct SourceMap<'a> {
@@ -244,6 +244,9 @@ fn find_span_hit<'a>(
     in_list(&node.observations).or_else(|| in_list(&node.bindings))
 }
 
+/// Hover line for a `Ref<T>` (RFC 0008 section 3.2); `ArenaRef<T>` makes no such promise.
+const REF_GUARANTEE: &str = "Guarantee: `Ref<T>` keeps its target alive while the handle is reachable";
+
 pub fn hover_for_analysis(
     report: &ArenaReport,
     source: &str,
@@ -260,8 +263,9 @@ pub fn hover_for_analysis(
                 .as_ref()
                 .map(|ty| ty.to_string())
                 .unwrap_or_else(|| "<unknown>".into());
+            let guarantee = if matches!(info.ty, Some(crate::ast::Type::AdapRef { .. })) { format!("\n{REF_GUARANTEE}") } else { String::new() };
             return Some(format!(
-                "`{name}` in arena `{arena}`\nType: `{ty}`\nOwnership: {own}"
+                "`{name}` in arena `{arena}`\nType: `{ty}`\nOwnership: {own}{guarantee}"
             ));
         }
     }
@@ -301,17 +305,22 @@ fn member_hover(
         .filter_map(|(span, id)| Some((span, analysis.members.get(id)?)))
         .filter(|(span, member)| {
             span_contains(**span, offset)
+                // `recv.name` is keyed by the whole expression; only the field token itself is the field.
+                && !matches!(member, MemberRef::ObjectField { name, .. } if offset < span.end.saturating_sub(name.len()))
                 && match member {
                     MemberRef::Field { name, .. }
+                    | MemberRef::ObjectField { name, .. }
                     | MemberRef::Method { name, .. }
                     | MemberRef::Constant { name, .. } => *name == word,
                 }
         })
         .min_by_key(|(span, _)| span.end - span.start)
         .map(|(_, member)| match member {
-            MemberRef::Field { class, name, ty, .. } => {
-                let ty = analysis.tcx.display(*ty);
-                format!("field `{name}` of `{class}` (via `this`)\nType: `{ty}`")
+            MemberRef::Field { class, name, ty, .. } | MemberRef::ObjectField { class, name, ty } => {
+                let shown = analysis.tcx.display(*ty);
+                let guarantee = if analysis.tcx.is_adap_ref(*ty) { format!("\n{REF_GUARANTEE}") } else { String::new() };
+                let via = if matches!(member, MemberRef::Field { .. }) { " (via `this`)" } else { "" };
+                format!("field `{name}` of `{class}`{via}\nType: `{shown}`{guarantee}")
             }
             MemberRef::Method { signature, .. } => format!("`{signature}`"),
             MemberRef::Constant { name, ty, value } => {
@@ -319,6 +328,130 @@ fn member_hover(
                 format!("const `{name}`\nType: `{ty}`\nValue: `{value}`")
             }
         })
+}
+
+/// Whether `offset` lies inside a string literal or a `//` comment (Bork has no block comments).
+fn in_string_or_comment(source: &str, offset: usize) -> bool {
+    let (mut in_string, mut in_comment, mut escaped) = (false, false, false);
+    let bytes = source.as_bytes();
+    for i in 0..offset {
+        let b = bytes[i];
+        if in_comment {
+            in_comment = b != b'\n';
+        } else if in_string {
+            in_string = escaped || b != b'"';
+            escaped = !escaped && b == b'\\';
+        } else if b == b'"' {
+            in_string = true;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_comment = true;
+        }
+    }
+    in_string || in_comment
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// The trimmed end of `bytes[..end]` (whitespace dropped).
+fn trim_end(bytes: &[u8], mut end: usize) -> usize {
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    end
+}
+
+/// The identifier ending at `end`, as `(start, name)`.
+fn word_before(source: &str, end: usize) -> Option<(usize, &str)> {
+    let bytes = source.as_bytes();
+    let mut start = end;
+    while start > 0 && is_word(bytes[start - 1]) {
+        start -= 1;
+    }
+    (start < end && !bytes[start].is_ascii_digit()).then(|| (start, &source[start..end]))
+}
+
+/// The `<` at `lt` opens type arguments: after `::`, or after a constructor that itself stands in a type position.
+/// Returns that constructor's name (the word before `::` for a turbofish).
+fn type_args_open(source: &str, lt: usize) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let before = trim_end(bytes, lt);
+    if before >= 2 && &bytes[before - 2..before] == b"::" {
+        // `Vec::<` / `f::<`: the arguments are types; the constructor name is the word before `::`.
+        let name = word_before(source, trim_end(bytes, before - 2)).map_or("", |(_, name)| name);
+        return Some(name);
+    }
+    let (start, name) = word_before(source, before)?;
+    in_type_position(source, start).then_some(name)
+}
+
+/// Whether a type may start at `at`: after a single `:`, or as an argument of type arguments.
+fn in_type_position(source: &str, at: usize) -> bool {
+    let bytes = source.as_bytes();
+    let end = trim_end(bytes, at);
+    match end.checked_sub(1).map(|i| bytes[i]) {
+        // `::` is a path and `?:` the elvis operator; neither starts a type.
+        Some(b':') => !(end >= 2 && matches!(bytes[end - 2], b':' | b'?')),
+        Some(b'<') => type_args_open(source, end - 1).is_some(),
+        Some(b',') => enclosing_lt(source, end - 1).is_some_and(|lt| type_args_open(source, lt).is_some()),
+        _ => false,
+    }
+}
+
+/// The nearest unclosed `<` before `at`, stopping at any other unclosed bracket or statement end.
+fn enclosing_lt(source: &str, at: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    for i in (0..at).rev() {
+        match bytes[i] {
+            b'>' if i > 0 && bytes[i - 1] == b'-' => {} // `->`
+            b'>' => depth += 1,
+            b'<' if depth > 0 => depth -= 1,
+            b'<' => return Some(i),
+            b'(' | b'{' | b'[' | b';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `Ref` / `ArenaRef` at a type position (syntactic: works on incomplete code).
+pub fn completion_items(source: &str, position: Position) -> Option<Vec<CompletionItem>> {
+    let map = SourceMap::new(source);
+    let offset = map.position_to_offset(position)?;
+    // `position_to_offset` clamps a column past the last line to EOF; a position outside the document gets nothing.
+    if map.offset_to_position(offset) != position || in_string_or_comment(source, offset) {
+        return None;
+    }
+    let (start, prefix) = word_before(source, offset).unwrap_or((offset, ""));
+    let bytes = source.as_bytes();
+    let before = trim_end(bytes, start);
+    // The direct argument of a managed handle is never another managed handle.
+    if before > 0 && matches!(bytes[before - 1], b'<' | b',') {
+        let lt = if bytes[before - 1] == b'<' { Some(before - 1) } else { enclosing_lt(source, before - 1) };
+        let name = type_args_open(source, lt?)?;
+        if matches!(name, "Ref" | "ArenaRef") {
+            return None;
+        }
+    }
+    if !in_type_position(source, start) {
+        return None;
+    }
+    let item = |label: &str, detail: &str| CompletionItem {
+        label: label.into(),
+        kind: Some(CompletionItemKind::CLASS),
+        detail: Some(detail.into()),
+        ..CompletionItem::default()
+    };
+    let items: Vec<_> = [
+        item("Ref", "Ref<T>: keeps the target alive while the handle is reachable"),
+        item("ArenaRef", "ArenaRef<T>: a plain arena handle"),
+    ]
+    .into_iter()
+    .filter(|item| item.label.starts_with(prefix))
+    .collect();
+    (!items.is_empty()).then_some(items)
 }
 
 #[cfg(test)]
@@ -592,5 +725,133 @@ fun main(): i32 {
         let pos = byte_offset_to_position(source, i_off);
         let hover = hover_for_source(source, pos).expect("hover");
         assert!(hover.contains("Ownership"), "{hover}");
+    }
+
+    const REF_SRC: &str = "class Node {\n    id: i32\n    parent: Ref<Node>\n    plain: ArenaRef<Node>\n    fun up(): i32 {\n        if val p = parent {\n            return p.id\n        }\n        if val q = plain {\n            return q.id\n        }\n        return 0\n    }\n}\nfun keep<T>(x: Ref<T>) {}\nfun main() {\n    val n = Node(1, None, None)\n    val r: Ref<Node> = n\n    val a: ArenaRef<Node> = n\n}\n";
+
+    #[test]
+    fn hover_states_the_ref_guarantee_only_for_ref() {
+        for (needle, nth) in [("r: Ref<Node>", 0), ("x: Ref<T>", 0), ("parent {", 0)] {
+            let h = hover_at(REF_SRC, needle, nth);
+            assert!(h.contains("Guarantee: `Ref<T>` keeps its target alive"), "{needle}: {h}");
+        }
+        for needle in ["a: ArenaRef<Node>", "plain {"] {
+            let h = hover_at(REF_SRC, needle, 0);
+            assert!(!h.contains("Guarantee"), "{needle}: {h}");
+        }
+    }
+
+    const CELL_SRC: &str = "class Node {\n    id: i32\n}\nclass Cell<T> {\n    value: T\n}\nfun main() {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    val p: ArenaRef<Node> = n\n    val cell: Cell<Ref<Node>> = Cell(r)\n    val plain: Cell<ArenaRef<Node>> = Cell(p)\n    val a = cell.value\n    val b = plain.value\n}\n";
+
+    #[test]
+    fn hover_on_an_explicit_field_uses_the_resolved_field_type() {
+        let h = hover_at(CELL_SRC, "value\n    val b", 0);
+        assert!(h.contains("Type: `Ref<Node>`") && h.contains("Guarantee: `Ref<T>`"), "{h}");
+        let h = hover_at(CELL_SRC, "value\n}", 0);
+        assert!(h.contains("Type: `ArenaRef<Node>`") && !h.contains("Guarantee"), "{h}");
+    }
+
+    #[test]
+    fn hover_on_a_field_named_like_its_receiver_picks_the_token_under_the_cursor() {
+        let src = "class Node {\n    id: i32\n    node: Ref<Node>\n}\nfun main() {\n    val node = Node(1, None)\n    val x = node.node\n}\n";
+        let analysis = analyze_source(src);
+        let at = |needle: &str| byte_offset_to_position(src, src.find(needle).unwrap());
+        // The member map keys `node.node` as one span: the receiver token must not get the field's hover.
+        assert_eq!(member_hover(&analysis, src, at("node.node")), None);
+        let field = member_hover(&analysis, src, at("node\n}")).expect("field hover");
+        assert!(field.contains("Type: `Ref<Node>`") && field.contains("Guarantee"), "{field}");
+        // The full hover agrees on both tokens.
+        assert!(!hover_at(src, "node.node", 0).contains("Guarantee"));
+        assert!(hover_at(src, "node\n}", 0).contains("Guarantee"));
+    }
+
+    /// Completion labels at the `|` in `text` (the marker is removed).
+    fn complete(text: &str) -> Option<Vec<String>> {
+        let offset = text.find('|').expect("marker");
+        let source = text.replacen('|', "", 1);
+        completion_items(&source, byte_offset_to_position(&source, offset))
+            .map(|items| items.into_iter().map(|i| i.label).collect())
+    }
+
+    #[test]
+    fn completion_offers_ref_and_arena_ref_in_type_positions() {
+        for text in [
+            "fun main() {\n    val r: |",
+            "fun main() {\n    val r: Re|",
+            "fun main() {\n    val r: Are|",
+            "fun f(x: Re|)",
+            "fun f(a: i32, x: Re|",
+            "class C {\n    f: Re|\n}",
+            "fun f(): Re|",
+            "fun main() {\n    val v: Vec<Re|",
+            "fun main() {\n    var v = Vec::<Re|",
+            "fun main() {\n    val m: Map<String, Re|",
+            "fun main() {\n    val m: Box<Vec<Re|",
+        ] {
+            // Only labels that start with the typed prefix are offered.
+            let expected: &[&str] = match () {
+                _ if text.contains("Are|") => &["ArenaRef"],
+                _ if text.contains("Re|") => &["Ref"],
+                _ => &["Ref", "ArenaRef"],
+            };
+            assert_eq!(complete(text), Some(expected.iter().map(|l| l.to_string()).collect()), "{text}");
+        }
+    }
+
+    #[test]
+    fn completion_stays_quiet_elsewhere() {
+        for text in [
+            "fun main() {\n    val r: Ref<Re|",
+            "fun main() {\n    val r: ArenaRef<Re|",
+            "fun main() {\n    val r: Node|",
+            "fun main() {\n    val r: Xyz|",
+            "fun main() {\n    val chosen = primary ?: Re|",
+            "fun main() {\n    val chosen = primary ?:|",
+            "fun main() {\n    val r = Re|",
+            "fun main() {\n    if a < Re|",
+            "fun main() {\n    f(a < b, Re|",
+            "fun main() {\n    Foo::Re|",
+            "fun main() {\n    val s = \"x: Re|",
+            "fun main() {\n    // val r: Re|",
+            "|",
+        ] {
+            assert_eq!(complete(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn completion_rejects_positions_outside_the_document() {
+        let source = "fun f(x: ";
+        let at = |line, character| completion_items(source, Position { line, character });
+        assert!(at(0, 9).is_some(), "the end of the text is a valid position");
+        assert!(at(0, 10).is_none(), "past the end of the last line");
+        assert!(at(1, 0).is_none(), "past the last line");
+        assert!(at(7, 3).is_none());
+        let multibyte = "fun f(x: é";
+        for character in 0..16u32 {
+            let _ = completion_items(multibyte, Position { line: 0, character });
+        }
+        assert!(completion_items("", Position { line: 0, character: 1 }).is_none());
+    }
+
+    #[test]
+    fn lsp_diagnostics_carry_the_ref_messages_and_ranges() {
+        let range_of = |source: &str, text: &str| {
+            let d = diagnostics_for_source(source);
+            let hits: Vec<_> = d.iter().filter(|d| d.message.contains(text)).collect();
+            assert_eq!(hits.len(), 1, "{text}: {d:?}");
+            hits[0].range
+        };
+        let span = |source: &str, needle: &str, nth: usize| {
+            let start = source.match_indices(needle).nth(nth).expect("needle").0;
+            Range { start: byte_offset_to_position(source, start), end: byte_offset_to_position(source, start + needle.len()) }
+        };
+        let bad = "fun main() {\n    val x: Ref<i32> = None\n}\n";
+        assert_eq!(range_of(bad, "Ref target must be a non-nullable class or enum, got `i32`"), span(bad, "x", 0));
+        let node = "class Node {\n    id: i32\n    fun m() {}\n}\nfun main() {\n    val r: Ref<Node> = None\n";
+        let field = format!("{node}    r.id\n}}\n");
+        assert_eq!(range_of(&field, "field access on `Ref<Node>` requires `if val`, `when`, or `?.`"), span(&field, "r.id", 0));
+        let method = format!("{node}    r.m()\n}}\n");
+        assert_eq!(range_of(&method, "method call on `Ref<Node>` requires `if val` or `when`"), span(&method, "r.m", 0));
     }
 }

@@ -1,4 +1,4 @@
-use bork::lsp::{analyze_source, dump_from_analysis, hover, Analysis};
+use bork::lsp::{analyze_source, completion_items, dump_from_analysis, hover, Analysis};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tower_lsp::jsonrpc::{Error, Result};
@@ -10,6 +10,32 @@ const DUMP_ARENAS_CMD: &str = "bork.dumpArenas";
 struct DocState {
     text: String,
     analysis: Analysis,
+}
+
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![":".into(), "<".into()]),
+            ..CompletionOptions::default()
+        }),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![DUMP_ARENAS_CMD.into()],
+            ..Default::default()
+        }),
+        ..ServerCapabilities::default()
+    }
+}
+
+/// Completion from the stored text only; `None` for an unopened document or outside a type position.
+fn completion_for_docs(
+    docs: &HashMap<Url, DocState>,
+    uri: &Url,
+    position: Position,
+) -> Option<CompletionResponse> {
+    let doc = docs.get(uri)?;
+    completion_items(&doc.text, position).map(CompletionResponse::Array)
 }
 
 struct Backend {
@@ -49,17 +75,7 @@ impl Backend {
 impl LanguageServer for Backend {
     async fn initialize(&self, _: InitializeParams) -> Result<InitializeResult> {
         Ok(InitializeResult {
-            capabilities: ServerCapabilities {
-                text_document_sync: Some(TextDocumentSyncCapability::Kind(
-                    TextDocumentSyncKind::FULL,
-                )),
-                hover_provider: Some(HoverProviderCapability::Simple(true)),
-                execute_command_provider: Some(ExecuteCommandOptions {
-                    commands: vec![DUMP_ARENAS_CMD.into()],
-                    ..Default::default()
-                }),
-                ..ServerCapabilities::default()
-            },
+            capabilities: capabilities(),
             ..InitializeResult::default()
         })
     }
@@ -113,6 +129,12 @@ impl LanguageServer for Backend {
         }))
     }
 
+    async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let position = params.text_document_position;
+        let docs = self.docs.lock().map_err(|_| Error::internal_error())?;
+        Ok(completion_for_docs(&docs, &position.text_document.uri, position.position))
+    }
+
     async fn execute_command(
         &self,
         params: ExecuteCommandParams,
@@ -162,4 +184,33 @@ async fn main() {
     Server::new(tokio::io::stdin(), tokio::io::stdout(), socket)
         .serve(service)
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str) -> (HashMap<Url, DocState>, Url) {
+        let uri = Url::parse("file:///t.bork").unwrap();
+        let state = DocState { text: text.into(), analysis: analyze_source(text) };
+        (HashMap::from([(uri.clone(), state)]), uri)
+    }
+
+    #[test]
+    fn capabilities_advertise_completion_on_colon_and_angle() {
+        let provider = capabilities().completion_provider.expect("completion provider");
+        assert_eq!(provider.trigger_characters, Some(vec![":".to_string(), "<".to_string()]));
+    }
+
+    #[test]
+    fn completion_reads_the_stored_text() {
+        let (docs, uri) = doc("fun main() {\n    val r: Re");
+        let at = Position { line: 1, character: 13 };
+        let Some(CompletionResponse::Array(items)) = completion_for_docs(&docs, &uri, at) else { panic!("expected items") };
+        assert_eq!(items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Ref"]);
+        // Not a type position, and a document that was never opened.
+        assert!(completion_for_docs(&docs, &uri, Position { line: 0, character: 0 }).is_none());
+        let other = Url::parse("file:///other.bork").unwrap();
+        assert!(completion_for_docs(&docs, &other, at).is_none());
+    }
 }

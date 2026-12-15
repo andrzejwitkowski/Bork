@@ -1,10 +1,11 @@
 # Referencje w Borku
 
-Ten dokument opisuje dwa różne mechanizmy, które w kodzie Borka wyglądają
+Ten dokument opisuje trzy różne mechanizmy, które w kodzie Borka wyglądają
 podobnie, ale rozwiązują inne problemy:
 
 - `ArenaRef<T>` — zarządzany uchwyt do obiektu `class`, którego życie jest
   kontrolowane przez areny dynamiczne;
+- `Ref<T>` — ten sam uchwyt w wersji adaptacyjnej: krawędź wsteczna, którą trzyma, utrzymuje cel przy życiu (sekcja „`Ref<T>` — uchwyt adaptacyjny” niżej);
 - `&T` — krótkotrwały borrow/view do wartości z zewnętrznej areny.
 
 Najważniejsza zasada: `strong` i `weak` nie są osobnymi typami w składni
@@ -18,11 +19,11 @@ adnotacjami dokumentacyjnymi. Nie są dyrektywami kompilatora.
 
 ```mermaid
 flowchart TD
-    A[Tworzysz lub zapisujesz ArenaRef<T>] --> B{Jaka jest relacja aren?}
+    A[Tworzysz lub zapisujesz ArenaRef<T> / Ref<T>] --> B{Jaka jest relacja aren?}
     B -->|ta sama arena| C[Arena\nbez dodatkowego RC]
     B -->|target jest przodkiem source| D[Borrow\nbez dodatkowego RC]
     B -->|source_id < target_id| E[Strong\n+1 strong lease]
-    B -->|source_id > target_id| F[Weak\n+1 weak lease, target może umrzeć]
+    B -->|source_id > target_id| F[Weak dla ArenaRef\n+1 weak lease, target może umrzeć\nBack dla Ref: licznik, target żyje]
     E --> G[drop Ref\n-1 strong lease]
     F --> H[observe / if val\npróba upgrade do strong]
     H --> I{target żyje?}
@@ -34,11 +35,12 @@ W praktyce:
 
 | Co chcesz osiągnąć | Użyj |
 |---|---|
-| Obiekt może żyć dłużej niż lokalny blok | `ArenaRef<T>` i arena dynamiczna |
+| Obiekt może żyć dłużej niż lokalny blok | `ArenaRef<T>` / `Ref<T>` i arena dynamiczna |
+| Wskaźnik wstecz ma utrzymać cel przy życiu | `Ref<T>` |
 | Rodzic trzyma dziecko | zwykle krawędź `Strong` |
 | Dziecko wskazuje rodzica bez cyklu | zwykle krawędź `Weak` |
-| Krótki odczyt wartości z rodzica | `&T` albo `if val` dla `ArenaRef<T>` |
-| Brak obiektu | `None` w `ArenaRef<T>` |
+| Krótki odczyt wartości z rodzica | `&T` albo `if val` dla `ArenaRef<T>` / `Ref<T>` |
+| Brak obiektu | `None` w `ArenaRef<T>` / `Ref<T>` |
 
 ## `ArenaRef<T>` a `&T`
 
@@ -80,6 +82,55 @@ fun also_bad() {
     val nested: ArenaRef<ArenaRef<MaybeNode>> = None // błąd: ArenaRef<ArenaRef<T>> nie jest wspierane
 }
 ```
+
+## `Ref<T>` — uchwyt adaptacyjny
+
+`Ref<T>` ma te same reguły celu co `ArenaRef<T>` (niepusta klasa lub enum; `Ref<Ref<T>>` i `Ref<ArenaRef<T>>` są odrzucane)
+i może stać wszędzie tam, gdzie `ArenaRef<T>`: lokal, pole, element `Vec`/`Buf`/tablicy, payload enuma, capture domknięcia,
+argument generyczny. Dostęp wymaga obserwacji (`if val`, `when`, `?.`), jak dla `ArenaRef<T>`.
+Różnica dotyczy krawędzi wstecznej ([RFC 0008](rfcs/0008-adaptive-references.md) §3–§4):
+
+| | `ArenaRef<T>` | `Ref<T>` |
+|---|---|---|
+| Krawędź ze starszej areny do młodszej | `Strong` | `Strong` |
+| Krawędź wsteczna (młodsza → starsza) | `Weak`: cel może umrzeć | liczona `Back`: cel żyje, dopóki uchwyt jest osiągalny |
+| `Arena`, `Borrow` | nieliczone | nieliczone |
+
+Obiekt nie jest przenoszony: placement (arena leksykalna, scoped, program) wybiera planner przed alokacją, a cały
+obiekt żyje tyle, co jego arena logiczna. Reguła P3 wybiera Program, gdy analiza wykaże możliwość powstania dzierżawy spoza
+zakresu docelowej areny — niezależnie od tego, czy wynika z publikacji przez `Ref<T>`, czy z innego przepływu.
+
+### Konwersje
+
+Konwersja jest niejawna i działa tylko tam, gdzie slot oczekuje uchwytu drugiego rodzaju (przypisanie, argument,
+`return`, element kontenera po kolei); `Vec<Ref<T>>` nie staje się `Vec<ArenaRef<T>>`, a `T` w funkcji generycznej nie
+łączy obu rodzajów.
+
+| Konwersja | Skutek | Fixture |
+|---|---|---|
+| `ArenaRef<T>` → `Ref<T>` (zwykły uchwyt) | może **wydłużyć** życie celu | [`strong_to_ref_extends.bork`](../programs/build/adaptive_refs/strong_to_ref_extends.bork) |
+| `ArenaRef<T>` → `Ref<T>` (wygasły Weak) | wynik to `None` | [`weak_expired_to_none.bork`](../programs/build/adaptive_refs/weak_expired_to_none.bork) |
+| `Ref<T>` → `ArenaRef<T>` | wynik klasyfikowany jak zwykły `ArenaRef<T>`; **skraca** życie, gdy `Ref` był jedynym utrzymującym | [`ref_to_arenaref_shortens_life.bork`](../programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork) |
+| wszystkie kombinacje | macierz | [`conversion_matrix.bork`](../programs/build/adaptive_refs/conversion_matrix.bork) |
+
+### Cykle
+
+Cykl z krawędzią `Back` zbiera Policy T (mark-sweep) w safepointach. Jest włączana `BORK_ADAPTIVE_GC=tracing` i
+domyślnie wyłączona; nie ma publicznego `collect()`. Policy R/hybryda, `SmallArena` i triggery (#392, #393, #394)
+pozostają otwarte. Obserwacja po tym, jak obiekt stał się nieosiągalny, może jeszcze się udać do czasu zbioru
+(RFC §3.5).
+
+### Błędy kompilatora
+
+- zły cel: ``Ref target must be a non-nullable class or enum, got `i32` `` (zakres: nazwa deklaracji);
+- zagnieżdżenie: ``nested `Ref<ArenaRef<Node>>` is not supported in the first implementation``;
+- dostęp bez obserwacji: ``field access on `Ref<Node>` requires `if val`, `when`, or `?.` `` i
+  ``method call on `Ref<Node>` requires `if val` or `when` `` (metoda nie ma formy `?.`);
+- niepoprawna instancja generyczna (`keep::<i32>(None)` dla `fun keep<T>(x: Ref<T>)`): ten sam komunikat o celu, w miejscu
+  wywołania, z notą wskazującą definicję generyczną. Sama deklaracja `keep<T>` jest poprawna.
+
+Hover w LSP dla `Ref<T>` pokazuje linię „Guarantee”, a uzupełnianie w pozycji typu proponuje `Ref` i `ArenaRef`.
+`when` nad `Ref`/`ArenaRef` przechodzi type checker, ale codegen go odrzuca; używaj `if val` lub `?.`.
 
 ## Co naprawdę przechowuje `RefHandle`
 
@@ -418,8 +469,10 @@ fun main(): i32 {
 
 To jest świadoma reguła języka, a nie brakująca funkcja: Bork nie udostępnia i
 nie planuje udostępniać jawnego typu `Weak<T>` ani kwalifikatorów `strong` /
-`weak`. Weak back-edge powstaje automatycznie z kolejności niezależnych aren,
-a compiler dobiera lease na podstawie regionów i escape. Użytkownik widzi tylko
+`weak`. Weak back-edge `ArenaRef<T>` powstaje automatycznie z kolejności
+niezależnych aren (dla `Ref<T>` ta sama krawędź jest liczona jako `Back`, patrz
+sekcja „`Ref<T>` — uchwyt adaptacyjny”), a compiler dobiera lease na podstawie
+regionów i escape. Użytkownik widzi tylko
 `ArenaRef<T>` oraz bezpieczną obserwację; przykład poniżej pokazuje wynik tej reguły.
 
 ### Wygasły weak z obecnej składni
@@ -479,9 +532,9 @@ odrzucić. Nie wolno natomiast dereferencjonować `object` po nieudanej obserwac
 ### Model powierzchniowy: bez jawnego `Weak<T>`
 
 `Strong`, `Weak`, `Arena` i `Borrow` są szczegółami planera oraz runtime, a nie
-typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `ArenaRef<T>`:
+typami, które użytkownik musi wybierać. W kodzie Borka istnieją tylko `ArenaRef<T>` i `Ref<T>`:
 
-- `ArenaRef<T>` może zawierać żywy obiekt, `None` albo wygasły target;
+- `ArenaRef<T>` może zawierać żywy obiekt, `None` albo wygasły target (słaba krawędź wsteczna); niepusty `Ref<T>` utrzymuje cel przy życiu, dopóki uchwyt jest osiągalny, więc po konwersji wygasłego `ArenaRef<T>` jest `None`, a nie wygasłym celem;
 - `if val`, `when` i `?.` wykonują bezpieczną obserwację i udostępniają
   krótkotrwałe `&T` tylko wtedy, gdy obiekt faktycznie żyje;
 - compiler sam dobiera arenę, lease i kierunek krawędzi na podstawie escape oraz
@@ -489,7 +542,8 @@ typami, które użytkownik musi wybierać. W kodzie Borka istnieje tylko `ArenaR
 - wyjście z regionu zwalnia obiekty, których żaden żywy strong owner już nie
   potrzebuje — bez ręcznego `drop`, `upgrade` ani oznaczania pól jako weak.
 
-To daje ergonomię języka z GC, ale bez garbage collectora: użytkownik nie śledzi
+To daje ergonomię języka z GC, ale domyślnie bez garbage collectora (opcjonalny
+kolektor cykli `Ref<T>`: sekcja „Cykle” wyżej): użytkownik nie śledzi
 liczników referencji ani cykli, a runtime nadal może deterministycznie zwolnić
 całą arenę. Diagramy i etykiety `STRONG`/`WEAK` w tym dokumencie opisują tylko
 to, co robi implementacja pod spodem.
@@ -848,11 +902,10 @@ fun bad(r: ArenaRef<Box>): i32 {
 ## Ograniczenia obecnej implementacji
 
 - `ArenaRef<T>` działa tylko dla nie-nullowalnych klas.
-- `ArenaRef<ArenaRef<T>>` nie jest wspierane.
+- `ArenaRef<ArenaRef<T>>`, `Ref<Ref<T>>` i mieszane zagnieżdżenia nie są wspierane.
 - Bork świadomie nie ma osobnego typu `Weak<T>` — weak back-edges wybiera
   compiler automatycznie.
-- Nie ma cycle collectora — bezpieczeństwo opiera się na kolejności aren i
-  weak back-edges.
+- Cykle `ArenaRef<T>` nie powstają dzięki kolejności aren i weak back-edges; cykle z krawędzią `Back` (`Ref<T>`) zbiera tylko Policy T pod `BORK_ADAPTIVE_GC=tracing` (domyślnie wyłączona, bez publicznego `collect()`).
 - `&T` nie może być polem ani typem zwracanym.
 - Nie można przechowywać borrows z child arena w parent field.
 - Analiza ucieczki przez zwykłe wywołania i ref-array jest konserwatywna i może

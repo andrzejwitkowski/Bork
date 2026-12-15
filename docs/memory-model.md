@@ -1,6 +1,6 @@
 # Bork Memory Model
 
-Bork manages memory with **hierarchical arenas** tied to curly-brace regions (`{}`). There is no garbage collector: leaving a block resets that region’s arena in one shot.
+Bork manages memory with **hierarchical arenas** tied to curly-brace regions (`{}`). There is no garbage collector by default (an opt-in cycle collector exists for `Ref<T>`, see [references.md](references.md)): leaving a block resets that region’s arena in one shot.
 
 ## Philosophy
 
@@ -457,20 +457,20 @@ A generic function is checked for ownership once, before it is specialised, with
 - Facts that need a concrete type (layout, drop, handle clone, whether the bytes sit in an arena) are **deferred to monomorphization**. Until then `escape` assumes the most restrictive instance, `String`: `return move x` and an inner-region value returned or assigned outward are rejected for `T` exactly as they are for `String`.
 - Consequence: a body accepted pre-mono is accepted for every instantiation. This is conservative, so some bodies that would be fine for `i32` are rejected. `tests/generic_ownership.rs` checks it for `i32`, `String`, a class and `ArenaRef<Class>`; generic code still does not compile (`codegen_gate`).
 
-## Managed `ArenaRef<T>` and dynamic arenas
+## Managed `ArenaRef<T>` / `Ref<T>` and dynamic arenas
 
-The full reference guide, including all `RefKind` cases and Mermaid diagrams,
-is [references.md](references.md).
+The full reference guide, including all `RefKind` cases, the adaptive `Ref<T>` and Mermaid diagrams,
+is [references.md](references.md). Everything below about handles applies to both `ArenaRef<T>` and `Ref<T>`.
 
 Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive that scope is planned **before** the object is allocated:
 
 - The target arena is dynamic. Its control block is stable; the payload slab can return to the pool.
-- Arena ids are monotonic. A persistent strong edge points from an older arena to a newer one. A back-edge is weak, unless the target is the same arena (`Arena`) or an ancestor (`Borrow`).
+- Arena ids are monotonic. A persistent strong edge points from an older arena to a newer one. A back-edge is weak for `ArenaRef<T>` (a counted `Back` lease for `Ref<T>`), unless the target is the same arena (`Arena`) or an ancestor (`Borrow`).
 - A dynamic arena under a lexical parent is allowed only when every owner stays inside that parent. Otherwise the arena is a sibling under the process root. The child payload ends before the parent slab is recycled.
 - `Ref` values are tagged handles, not raw pointers. `None` and an expired weak observe as absent. `if val`, `when`, and `?.` pin the target for the guard and copy owned `String` / array results out before the pin drops.
 - Safe navigation of a class field requires `ArenaRef<T>`; ordinary or nullable class handles cannot use `?.` for field access. Nullable strings and arrays retain their separate nullable `.length` rules.
 - A callee's lexical arena is a child of the caller's current arena. An owned `String`, array, or `Ref` return is rebased into the caller-supplied sink, so it survives the callee `pop`.
-- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. There is no cycle collector.
+- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. Cycles through counted `Ref<T>` back edges are collected only by the opt-in tracing collector (`BORK_ADAPTIVE_GC=tracing`, off by default, no public `collect()`); `ArenaRef<T>` cycles cannot form because back edges are weak.
 
 ### `strongCount` / `weakCount`
 

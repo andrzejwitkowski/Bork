@@ -490,3 +490,53 @@ fn a_user_defined_some_is_a_call_in_reference_slots_and_equality() {
         }
     }
 }
+
+/// The source text a diagnostic points at.
+fn spanned<'a>(source: &'a str, d: &crate::diag::Diagnostic) -> &'a str {
+    let span = d.span.expect("diagnostic has a span");
+    &source[span.start..span.end]
+}
+
+fn only<'a>(diagnostics: &'a [crate::diag::Diagnostic], text: &str) -> &'a crate::diag::Diagnostic {
+    let found: Vec<_> = diagnostics.iter().filter(|d| d.message.contains(text)).collect();
+    assert_eq!(found.len(), 1, "{text}: {diagnostics:?}");
+    found[0]
+}
+
+#[test]
+fn ref_diagnostics_have_the_expected_messages_and_spans() {
+    let bad = "fun main() {\n    val x: Ref<i32> = None\n}\n";
+    let d = diags_of(bad);
+    let e = only(&d, "Ref target must be a non-nullable class or enum, got `i32`");
+    assert_eq!(spanned(bad, e), "x");
+
+    let nested = "class Node {\n    id: i32\n}\nfun main() {\n    val x: Ref<ArenaRef<Node>> = None\n}\n";
+    let d = diags_of(nested);
+    let e = only(&d, "nested `Ref<ArenaRef<Node>>` is not supported in the first implementation");
+    assert_eq!(spanned(nested, e), "x");
+
+    let field = format!("{NODE}fun main() {{\n    val r: Ref<Node> = None\n    r.id\n}}\n");
+    let d = diags_of(&field);
+    let e = only(&d, "field access on `Ref<Node>` requires `if val`, `when`, or `?.`");
+    assert_eq!(spanned(&field, e), "r.id");
+
+    let method = "class Node {\n    fun m() {}\n}\nfun main() {\n    val r: Ref<Node> = None\n    r.m()\n}\n";
+    let d = diags_of(method);
+    let e = only(&d, "method call on `Ref<Node>` requires `if val` or `when`");
+    assert_eq!(spanned(method, e), "r.m"); // the callee, not the call
+    assert!(!e.message.contains("?."), "a method call has no `?.` form: {}", e.message);
+}
+
+#[test]
+fn ref_to_a_type_parameter_is_checked_at_the_call() {
+    let ok = "fun keep<T>(x: Ref<T>) {}\nfun main() {}\n";
+    assert!(crate::frontend::check(ok).diagnostics.is_empty());
+
+    let bad = "fun keep<T>(x: Ref<T>) {}\nfun main() {\n    keep::<i32>(None)\n}\n";
+    let d = diags_of(bad);
+    let e = only(&d, "Ref target must be a non-nullable class or enum");
+    assert!(e.message.contains("keep"), "{}", e.message);
+    // The span is the call site (the callee in the call), not the generic definition (the note's span).
+    assert_eq!(e.span.map(|s| s.start), bad.rfind("keep"), "{e:?}");
+    assert!(e.notes.iter().any(|n| n.message.contains("generic definition")), "{e:?}");
+}
