@@ -1,6 +1,9 @@
 //! #434 (ADP-M6a.2): what `verify_executable` (structure, Conf, T1, SP) accepts and rejects, at source level. The codegen
 //! gate runs exactly this function, so a program rejected here never reaches LLVM.
 
+mod common;
+
+use common::gate_fixtures;
 use bork::frontend::check_allowing_unsafe;
 use bork::mir::build::build_program;
 use bork::mir::safepoint::verify_executable_with;
@@ -34,8 +37,7 @@ fn assert_rejected(source: &str, needle: &str) {
     assert!(f.iter().any(|m| m.contains(needle)), "expected a finding containing {needle:?}, got {f:#?}");
 }
 
-const NESTED: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
-fun main(): i32 {\n    var node = Node(42)\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if val (a = parent, b = parent) {\n        a.child.next = node\n        if val live = a.child.next { println(live.value) }\n    }\n    return node.value\n}\n";
+const NESTED: &str = gate_fixtures::NESTED;
 
 #[test]
 fn a_class_field_read_through_an_observed_ref_keeps_the_owner_it_was_stored_with() {
@@ -106,16 +108,52 @@ fn the_fact_belongs_to_the_object_whichever_is_used_first() {
 }
 
 #[test]
-fn a_call_drops_every_field_owner_fact() {
-    let src = NESTED.replace("fun main(): i32 {", "fun touch(p: ArenaRef<Parent>) { }\nfun main(): i32 {").replace("if val (a = parent, b = parent) {", "touch(parent)\n    if val (a = parent, b = parent) {");
+fn a_call_that_writes_no_class_field_keeps_every_field_owner_fact() {
+    // #440 case 1 (was `a_call_drops_every_field_owner_fact`): the empty `touch` proves no class-field write.
+    assert!(gate_fixtures::body_names(&gate_fixtures::case1_pure_call()).iter().any(|n| n == "touch"), "helper body must be reachable/verified");
+    assert_clean(&gate_fixtures::case1_pure_call());
+}
+
+#[test]
+fn a_call_that_writes_a_field_of_an_object_reachable_from_its_argument_drops_every_field_owner_fact() {
+    // Policy negative: the callee mutates a caller-reachable Parent i32 field (`x.n = 1`) through its argument.
+    let callee = gate_fixtures::case1_argument_write_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_argument_write(), "Conf: Create");
+}
+
+#[test]
+fn a_call_that_replaces_the_class_valued_field_used_by_the_conf_proof_drops_the_field_owner_fact() {
+    // Actual field-owner invalidation: the callee overwrites the class-valued `child` field used by the caller's Conf proof.
+    let callee = gate_fixtures::case1_argument_write_child_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_argument_write_child(), "Conf: Create");
+}
+
+#[test]
+fn a_call_that_writes_a_field_of_a_fresh_object_drops_every_field_owner_fact() {
+    // Policy negative (conservative per-callee summary): the callee writes a field of a fresh Box it allocates itself.
+    let callee = gate_fixtures::case1_fresh_write_callee_only();
+    assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
+    assert_clean(&callee);
+    assert_rejected(&gate_fixtures::case1_fresh_write(), "Conf: Create");
+}
+
+#[test]
+fn a_call_through_a_wrapper_that_writes_a_field_drops_every_field_owner_fact() {
+    // `relay` has no local write; it is not preserving only because its callee `touch` writes through the argument.
+    assert_clean(&gate_fixtures::case1_argument_write_callee_only());
+    let src = gate_fixtures::case1_wrapper_argument_write();
+    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"), "wrapper body reachable");
     assert_rejected(&src, "Conf: Create");
 }
 
 #[test]
-fn a_site_that_allocates_more_than_once_has_no_object_identity() {
-    let src = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\n\
-fun main(): i32 {\n    var node = Node(42)\n    var i = 0\n    while (i < 2) {\n        val parent: ArenaRef<Parent> = Parent(Child())\n        if val (a = parent, b = parent) {\n            a.child.next = node\n        }\n        i = i + 1\n    }\n    return node.value\n}\n";
-    assert_rejected(src, "Conf: Create");
+fn a_site_allocated_in_a_loop_keeps_the_object_identity_of_this_iteration() {
+    // #440 case 2 (was `a_site_that_allocates_more_than_once_has_no_object_identity`).
+    assert_clean(&gate_fixtures::case2_loop_site());
 }
 
 #[test]
@@ -161,9 +199,43 @@ fn a_returned_buffer_that_a_grow_relocated_is_not_a_fresh_buffer() {
 }
 
 #[test]
-fn a_summary_is_not_transitive() {
-    let wrap = "unsafe fun wrap(h: H): Buf<i32> {\n    return h.fresh(2)\n}\n";
-    assert_rejected(&buf_program("", wrap, &format!("{H0}        val s = S(wrap(h), 0)")), NO_OWNER);
+fn a_summary_through_a_wrapper_is_transitive() {
+    // #440 case 3 (was `a_summary_is_not_transitive`): `wrap` returns the buffer `H.fresh` allocated in `h`'s arena.
+    assert_clean(&gate_fixtures::case3_wrapper());
+}
+
+#[test]
+fn mutually_recursive_callees_have_no_summary() {
+    assert_rejected(&gate_fixtures::case3_mutual_recursion(), NO_OWNER);
+}
+
+#[test]
+fn a_multi_return_body_with_one_unproven_return_has_no_summary() {
+    // Acyclic: one return proven (own fresh allocation), the other an unknown owner.
+    assert_rejected(&gate_fixtures::case3_mixed_returns(), NO_OWNER);
+}
+
+#[test]
+fn a_multi_return_body_with_different_parameter_owners_has_no_summary() {
+    // Acyclic: both returns proven but owned by different parameter arenas (a vs b).
+    assert_rejected(&gate_fixtures::case3_conflicting_owners(), NO_OWNER);
+}
+
+/// Recursion is unknown by policy (#440 case 3). The receiver `Z` holds no buffer, so `buf_leaves` does not already refuse a
+/// summary (an `H` receiver would leak its `held` buffer into the recursive call): only the SCC guard in `Summaries::of`
+/// stands between these bodies, whose recursive call result is discarded, and a summary that would make `S(z.f(2), 0)` clean.
+const Z: &str = "class Z {\n    n: i32\n    unsafe fun direct(cap: i32): Buf<i32> {\n        if (cap > 0) { this.direct(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun even(cap: i32): Buf<i32> {\n        if (cap > 0) { this.odd(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun odd(cap: i32): Buf<i32> {\n        if (cap > 0) { this.even(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun plain(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n}\n";
+
+fn z_program(call: &str) -> String {
+    buf_program("", Z, &format!("        val z = Z(0)\n        val s = S({call}, 0)"))
+}
+
+#[test]
+fn a_recursive_body_gets_no_summary_even_when_its_recursive_call_result_is_discarded() {
+    assert_clean(&z_program("z.plain(2)")); // control: the same shape without recursion is summarised
+    for call in ["z.direct(2)", "z.even(2)", "z.odd(2)"] {
+        assert_rejected(&z_program(call), NO_OWNER);
+    }
 }
 
 #[test]
@@ -181,6 +253,12 @@ fn one_result_stored_into_two_objects_is_a_second_publication() {
 #[test]
 fn every_call_is_a_new_allocation() {
     assert_clean(&buf_program("", "", &format!("{H0}        val s = S(h.fresh(2), 0)\n        val t = S(h.fresh(3), 0)")));
+}
+
+#[test]
+fn two_call_results_alive_at_once_are_two_allocations() {
+    // #440 Task 7 (H-439-8 killer): the second call must not make the first, still unpublished, result an earlier instance.
+    assert_clean(&buf_program("", "", &format!("{H0}        val a = h.fresh(2)\n        val b = h.fresh(3)\n        val s = S(a, 0)\n        val t = S(b, 0)")));
 }
 
 #[test]
@@ -337,4 +415,42 @@ fn a_buffer_moved_through_deref_alone_is_moved() {
         move_twice(b);
     });
     assert!(flagged(&f), "{f:#?}");
+}
+
+#[test]
+fn a_grown_field_of_one_class_does_not_consume_a_same_index_field_of_another_class() {
+    assert_clean(&gate_fixtures::case4_other_class());
+}
+
+#[test]
+fn a_same_index_field_of_another_class_can_be_read_after_a_grow() {
+    assert_clean(&gate_fixtures::case4_other_class_read());
+}
+
+#[test]
+fn a_grown_field_of_the_same_class_still_rejects_a_same_index_field_through_an_alias() {
+    assert_rejected(&gate_fixtures::case4_same_class_alias(), "is passed to a call but names a buffer whose storage may have been relocated");
+}
+
+#[test]
+fn a_local_loaded_from_a_same_index_field_of_another_class_survives_a_grow() {
+    let src = gate_fixtures::case4_other_class_local();
+    assert!(src.contains("val ol = other.buf") && src.contains("return ol.cap()"), "{src}");
+    assert_clean(&src);
+}
+
+#[test]
+fn a_nested_field_projection_is_not_dead_when_only_an_unrelated_field_was_relocated() {
+    // #440 case 5: `this.child.buf` (class Child, field buf) is unrelated to `this.scratch` (class H, field scratch).
+    assert_clean(&gate_fixtures::case5_nested());
+}
+
+#[test]
+fn a_grow_through_a_holder_alias_rejects_the_nested_read_of_the_same_field() {
+    assert_rejected(&gate_fixtures::case5_alias_then_nested(), "names a buffer whose storage may have been relocated");
+}
+
+#[test]
+fn a_grow_through_a_nested_place_rejects_the_read_through_a_holder_alias() {
+    assert_rejected(&gate_fixtures::case5_nested_then_alias(), "names a buffer whose storage may have been relocated");
 }

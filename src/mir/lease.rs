@@ -97,11 +97,16 @@ fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
 }
 
-/// A buffer's storage identity: the allocation that made it, or the field `x.f` it was loaded from.
+/// A buffer's storage identity: the allocation that made it (`Site`), or the field it was loaded from (`Field`, #440 case 4).
+/// `class` is the interned conservative storage alias class `(declaring monomorphized class of the terminal field, terminal
+/// field index)`: two field storages may alias iff their `class` is equal (bases and access paths never prove disjointness).
+/// `path` is the interned full class-qualified access path, `base` the root local, and `nested` is true when the place has
+/// more than one class-field step. `base`/`path`/`nested` are exact bookkeeping only (`revived`, `forget`); nested places are
+/// never revived.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum BufKey {
     Site(u32),
-    Field(Local, u32),
+    Field { base: Local, class: u32, path: u32, nested: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -286,16 +291,17 @@ struct S {
     maybe: BTreeSet<Own>,
     /// Sites that may have more than one live instance (they run again): their order facts prove nothing.
     multi: BTreeSet<Own>,
-    /// #434: the allocation site of the object a `Ref` or object-handle local names, proven only through `Create` (from an
-    /// object whose site is exactly known), `Clone`, a bare copy and a successful `Observe` (must-fact, agree at joins).
-    /// Object identity and nothing else: it says nothing about arenas, pins or SP protection.
+    /// #434/#440: the allocation site of the object a local names, and that object is the newest instance of the site. Set by
+    /// a bare `Alloc`, carried only by `Create` (via `site_of`), `Clone`, `Rehome`, a bare copy and a successful `Observe`;
+    /// cleared for every local when the site allocates again, killed on redefinition, kept at a join only where both paths
+    /// agree (must-fact). Object identity and nothing else: it says nothing about arenas, pins or SP protection.
     oid: BTreeMap<Local, u32>,
     /// #434: the proven owner of the class value a local read out of a field (`x = h.f`), from `fo`. Read only by `Conf`
     /// (`resolve_owner`), never by `derive`, so it cannot change any pointer provenance.
     fv: BTreeMap<Local, Own>,
-    /// #434: `(site, field)`: the owner of the class value last stored in that field of the object allocated at `site`
-    /// (must-fact, agree at joins). Dropped by every write that may reach the field, every call, every region exit and
-    /// the re-creation of the owning arena.
+    /// #434: `(site, field)`: the owner of the class value last stored in that field of the newest object allocated at `site`
+    /// (must-fact, agree at joins). Dropped by every write that may reach the field, every call, every region exit, the
+    /// re-creation of the owning arena and a new allocation at `site`.
     fo: BTreeMap<(u32, u32), Own>,
     /// #434: allocation sites that may have run, and the ones that may have run more than once (their objects are not
     /// one identity). May-facts, union at joins.
@@ -459,6 +465,11 @@ struct Ctx<'a> {
     ret_buf: std::cell::RefCell<BTreeMap<usize, Option<Local>>>,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
     sp: Option<&'a super::safepoint::LivePoints>,
+    /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
+    /// path -> id; (terminal class id, terminal field index) -> alias class id.
+    classes: std::cell::RefCell<BTreeMap<String, u32>>,
+    paths: std::cell::RefCell<BTreeMap<Vec<u32>, u32>>,
+    aliases: std::cell::RefCell<BTreeMap<(u32, u32), u32>>,
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
@@ -477,29 +488,235 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
 
 /// What a callee's returned `Buf` is, for its callers (#434). Only a buffer the callee allocated itself, never published,
 /// consumed or handed to anything else, in the arena of one of its own arguments is `Owned`; everything else is `Unknown`
-/// and a call result keeps having no owner. Not transitive: a callee that returns another call's buffer is `Unknown`.
+/// and a call result keeps having no owner. Transitive through acyclic calls (callees are summarised first); recursion is `Unknown`.
 #[derive(Clone, Default, Debug)]
 pub struct Summaries {
     /// Callee name -> index (among its arguments) of the argument whose arena holds the returned buffer.
     buf: BTreeMap<String, usize>,
+    /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
+    field_preserving: BTreeSet<String>,
+}
+
+/// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
+fn calls_in_body(body: &Body) -> Vec<&str> {
+    body.blocks
+        .iter()
+        .filter_map(|b| b.term.as_ref())
+        .filter_map(|t| match &t.kind {
+            TermKind::Call { callee, .. } => Some(callee.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// SCCs of the unique-name call graph, callees before callers. Iterative (explicit stacks): call chains are as deep as
+/// the program, the compiler's own stack is not.
+fn callee_first_sccs(unique: &BTreeMap<&str, &Body>) -> Vec<Vec<String>> {
+    let names: Vec<&str> = unique.keys().copied().collect();
+    let index: BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let mut adj = vec![Vec::new(); names.len()];
+    let mut radj = vec![Vec::new(); names.len()];
+    for (i, n) in names.iter().enumerate() {
+        for c in calls_in_body(unique[n]) {
+            if let Some(&j) = index.get(c) {
+                adj[i].push(j);
+                radj[j].push(i);
+            }
+        }
+    }
+    // Kosaraju, pass 1: DFS finish order on the call edges.
+    let mut seen = vec![false; names.len()];
+    let mut finish = Vec::with_capacity(names.len());
+    for root in 0..names.len() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0usize)];
+        while let Some(&mut (n, ref mut next)) = stack.last_mut() {
+            if let Some(&m) = adj[n].get(*next) {
+                *next += 1;
+                if !seen[m] {
+                    seen[m] = true;
+                    stack.push((m, 0));
+                }
+            } else {
+                finish.push(n);
+                stack.pop();
+            }
+        }
+    }
+    // Pass 2: DFS on the reversed edges in reverse finish order; each tree is one SCC. Components come out callers
+    // first (sources of the condensation), so they are reversed at the end.
+    let mut done = vec![false; names.len()];
+    let mut comps = Vec::new();
+    for &root in finish.iter().rev() {
+        if done[root] {
+            continue;
+        }
+        done[root] = true;
+        let (mut comp, mut stack) = (Vec::new(), vec![root]);
+        while let Some(n) = stack.pop() {
+            comp.push(names[n].to_string());
+            for &m in &radj[n] {
+                if !done[m] {
+                    done[m] = true;
+                    stack.push(m);
+                }
+            }
+        }
+        comps.push(comp);
+    }
+    comps.reverse();
+    comps
 }
 
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
         let bodies: Vec<&Body> = bodies.into_iter().collect();
-        let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for b in &bodies {
-            *names.entry(b.name.as_str()).or_default() += 1;
+            *counts.entry(b.name.as_str()).or_default() += 1;
         }
-        let none = Summaries::default();
-        let mut buf = BTreeMap::new();
-        for b in bodies.iter().filter(|b| names[b.name.as_str()] == 1) {
-            if let Some(i) = buf_summary(b, tcx, &none) {
-                buf.insert(b.name.clone(), i);
+        let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
+        let mut sums = Summaries::default();
+        for scc in callee_first_sccs(&unique) {
+            let name = scc[0].as_str();
+            if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
+                continue; // recursion is unknown
+            }
+            if body_preserves_field_owners(unique[name], &sums) {
+                sums.field_preserving.insert(name.to_string());
+            }
+            if let Some(i) = buf_summary(unique[name], tcx, &sums) {
+                sums.buf.insert(name.to_string(), i);
             }
         }
-        Summaries { buf }
+        sums
     }
+
+    /// Whether `callee`'s summary proves it writes no class field (#440 case 1); unknown callees do not.
+    pub fn preserves_field_owners(&self, callee: &str) -> bool {
+        self.field_preserving.contains(callee)
+    }
+}
+
+// #440 case 1 audit table: an exhaustive allowlist (no wildcard, so a new MIR variant fails to compile until classified).
+// preserve: StorageLive/Dead (local lifetime); RegionEnter/Exit/Reset (this body's own regions: a callee cannot exit or reset
+// a caller region, the caller's own region events clear `fo`); ArenaCreateDynamic (callee-local arena); ObservationRegister/
+// Release, RegisterStrongRoot (arena metadata, no class-field slot); CollectionSafepoint (poll); Observe of a preserving
+// operand; RegisterDrop/Alloc/Move/Assign/Ref ops/intrinsics on bare places with preserving operands; read-only intrinsics.
+// effect: any projected destination, consumed or moved place (a field write or a move out of a field); `&rw` of a projected
+// place; CopyInto/Promote; Rvalue::Closure (captures not audited); SlotStore/SlotTake/SlotDrop/BufGrow/SegGrow;
+// CallClosure; a Call to a callee absent from `field_preserving` (unknown, external, duplicate, recursive).
+
+/// Reading is preserving; moving out of a projected place mutates the field or slot it names.
+fn operand_preserves(op: &Operand) -> bool {
+    match op {
+        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => true,
+        Operand::Move(p) => p.is_bare(),
+    }
+}
+
+fn rvalue_preserves_fields(r: &Rvalue) -> bool {
+    match r {
+        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_preserves(a),
+        Rvalue::Binary(_, a, b) => operand_preserves(a) && operand_preserves(b),
+        Rvalue::Len(_) => true,
+        Rvalue::Slice { base, lo, hi } => operand_preserves(base) && operand_preserves(lo) && operand_preserves(hi),
+        Rvalue::Closure { .. } => false,
+    }
+}
+
+fn ref_op_preserves_fields(op: &RefOp) -> bool {
+    match op {
+        RefOp::Create { dst, object, .. } => dst.is_bare() && operand_preserves(object),
+        RefOp::Clone { dst, src } => dst.is_bare() && operand_preserves(src),
+        RefOp::Rehome { dst, value, .. } => dst.is_bare() && operand_preserves(value),
+        RefOp::Store { slot, value, .. } => slot.is_bare() && operand_preserves(value),
+        RefOp::MoveOut { dst, src } => dst.is_bare() && src.is_bare(),
+        RefOp::Drop(v) => v.place().is_none_or(Place::is_bare),
+        RefOp::Eq { dst, lhs, rhs } => dst.is_bare() && operand_preserves(lhs) && operand_preserves(rhs),
+        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => dst.is_bare() && operand_preserves(value),
+    }
+}
+
+fn intrinsic_preserves_fields(op: IntrinsicOp) -> bool {
+    match op {
+        IntrinsicOp::PrintInt
+        | IntrinsicOp::PrintlnInt
+        | IntrinsicOp::PrintStr
+        | IntrinsicOp::PrintlnStr
+        | IntrinsicOp::StringEq
+        | IntrinsicOp::Utf8Valid
+        | IntrinsicOp::StrongCount
+        | IntrinsicOp::WeakCount
+        | IntrinsicOp::BufAlloc
+        | IntrinsicOp::BufEmpty
+        | IntrinsicOp::BufCap
+        | IntrinsicOp::SlotLoad
+        | IntrinsicOp::SlotView
+        | IntrinsicOp::SlotViewRw
+        | IntrinsicOp::ArenaOf
+        | IntrinsicOp::StringFromUtf8
+        | IntrinsicOp::Concat => true,
+        IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow => false,
+    }
+}
+
+fn stmt_preserves_fields(s: &StmtKind) -> bool {
+    match s {
+        StmtKind::StorageLive(_)
+        | StmtKind::StorageDead(_)
+        | StmtKind::RegionEnter(_)
+        | StmtKind::RegionExit(_)
+        | StmtKind::RegionReset { .. }
+        | StmtKind::ArenaCreateDynamic { .. }
+        | StmtKind::ObservationRegister { .. }
+        | StmtKind::ObservationRelease(_)
+        | StmtKind::RegisterStrongRoot { .. }
+        | StmtKind::CollectionSafepoint => true,
+        StmtKind::Observe { value, .. } => operand_preserves(value),
+        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place.is_bare(),
+        StmtKind::Borrow { dst, src, rw } => dst.is_bare() && (!*rw || src.is_bare()),
+        StmtKind::Move { dst, src } => dst.is_bare() && src.is_bare(),
+        StmtKind::Assign(dst, r) => dst.is_bare() && rvalue_preserves_fields(r),
+        StmtKind::Ref(op) => ref_op_preserves_fields(op),
+        StmtKind::Intrinsic { dst, op, args, .. } => dst.as_ref().is_none_or(Place::is_bare) && intrinsic_preserves_fields(*op) && args.iter().all(operand_preserves),
+        StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => false,
+    }
+}
+
+/// Whether a terminator keeps every class field as it was: a `Call` only to a `field_preserving` callee, with preserving
+/// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
+/// summary and the caller's transfer, so the two cannot disagree.
+fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
+    match t {
+        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => true,
+        TermKind::Call { callee, args, dest, .. } => dest.is_bare() && sums.preserves_field_owners(callee) && args.iter().all(operand_preserves),
+        TermKind::CallClosure { .. } => false,
+    }
+}
+
+/// Whole-body fail-closed audit (#440 case 1): every statement and terminator on the allowlist, and (belt) no `Def`,
+/// `Consume` or `Move` operand names a projected place.
+fn body_preserves_field_owners(body: &Body, sums: &Summaries) -> bool {
+    let mut clean = true;
+    let mut belt = |u: Use<'_>| {
+        if matches!(u, Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare()) {
+            clean = false;
+        }
+    };
+    for b in &body.blocks {
+        for s in &b.stmts {
+            s.kind.walk(&mut belt);
+        }
+        if let Some(t) = &b.term {
+            t.kind.walk(&mut belt);
+        }
+    }
+    clean
+        && body.blocks.iter().all(|b| b.stmts.iter().all(|s| stmt_preserves_fields(&s.kind)) && b.term.as_ref().is_none_or(|t| term_preserves_fields(&t.kind, sums)))
 }
 
 fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
@@ -541,7 +758,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), sp };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -887,17 +1104,78 @@ impl Ctx<'_> {
         }
     }
 
-    /// The storage key of the field `x.f`, for a buffer-typed place.
-    fn field_key(p: &Place) -> Option<BufKey> {
-        match (Self::field_base(p), p.proj.last()) {
-            (Some(b), Some(Proj::Field(i))) => Some(BufKey::Field(b, *i)),
-            _ => None,
+    fn intern<K: Ord>(map: &std::cell::RefCell<BTreeMap<K, u32>>, k: K) -> u32 {
+        let mut m = map.borrow_mut();
+        let n = m.len() as u32;
+        *m.entry(k).or_insert(n)
+    }
+
+    /// The storage key of a field place: the exact full path, base and nested flag for bookkeeping, and the terminal
+    /// (declaring class, index) alias class for storage relations: `this.child.buf` and `c.buf` are both `Child.buf`. A path
+    /// with any step that is not a class field (enum payload, `Some`, array element, unknown class) has no key.
+    fn field_key(&self, p: &Place) -> Option<BufKey> {
+        let mut ty = self.body.local(p.local)?.ty;
+        let mut sig: Vec<u32> = Vec::new();
+        let mut terminal: Option<(u32, u32)> = None;
+        for pr in &p.proj {
+            match pr {
+                Proj::Deref => {}
+                Proj::Field(i) => {
+                    let class = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
+                    let class_id = Self::intern(&self.classes, class.clone());
+                    ty = *self.body.classes.get(&class)?.get(*i as usize)?;
+                    sig.extend([class_id, *i]);
+                    terminal = Some((class_id, *i));
+                }
+                _ => return None,
+            }
         }
+        let (tc, ti) = terminal?;
+        let nested = sig.len() > 2;
+        Some(BufKey::Field { base: p.local, class: Self::intern(&self.aliases, (tc, ti)), path: Self::intern(&self.paths, sig), nested })
+    }
+
+    /// The exact key a store revives: single class-field steps only, so a holder/prefix replacement can never leave a stale
+    /// nested revival.
+    fn revive_key(&self, p: &Place) -> Option<BufKey> {
+        self.field_key(p).filter(|k| matches!(k, BufKey::Field { nested: false, .. }))
+    }
+
+    /// The alias classes a projected write to `p` may replace: the written field's own and, for a class value stored whole,
+    /// every field of every class reachable in it. `None` when the destination has no field key or a class is unknown.
+    fn write_aliases(&self, p: &Place) -> Option<BTreeSet<u32>> {
+        let BufKey::Field { class, .. } = self.field_key(p)? else { return None };
+        let mut out = BTreeSet::from([class]);
+        let (mut seen, mut work) = (HashSet::new(), vec![self.place_ty(p)?]);
+        while let Some(t) = work.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            if let Some(n) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(t)) {
+                let cid = Self::intern(&self.classes, n.clone());
+                let fs = self.body.classes.get(&n)?;
+                out.extend((0..fs.len() as u32).map(|i| Self::intern(&self.aliases, (cid, i))));
+                work.extend(fs.iter().copied());
+            } else if let Some(n) = crate::mono::enum_instance_name(self.tcx, t) {
+                work.extend(self.body.classes.get(&n)?.iter().copied());
+            }
+        }
+        Some(out)
     }
 
     /// Whether a value of `ty` holds a raw `Buf` that a bitwise copy would share with another arena. Walks the field
     /// types with a visited set, so a recursive class terminates and no type is skipped by a depth limit.
     fn holds_buf(&self, ty: TyId) -> bool {
+        self.buf_walk(ty, true)
+    }
+
+    /// #440 case 4: whether a value of `ty` may contain a `Buf` anywhere (a `Vec`/`SegVec` included: its storage is a `Buf`
+    /// field); a class whose fields are unknown may. A projected write of such a value may change what a field place names.
+    fn may_hold_buf(&self, ty: TyId) -> bool {
+        self.buf_walk(ty, false)
+    }
+
+    fn buf_walk(&self, ty: TyId, copy: bool) -> bool {
         let mut seen: HashSet<TyId> = HashSet::new();
         let mut work = vec![ty];
         while let Some(t) = work.pop() {
@@ -908,12 +1186,14 @@ impl Ctx<'_> {
                 return true;
             }
             // `Vec` and `SegVec` have their own deep copy; any other class is copied field by field.
-            if self.tcx.is_vec(t) {
+            if copy && self.tcx.is_vec(t) {
                 continue;
             }
             let name = crate::mono::class_instance_name(self.tcx, t).or_else(|| crate::mono::enum_instance_name(self.tcx, t));
-            if let Some(fs) = name.and_then(|n| self.body.classes.get(&n)) {
-                work.extend(fs.iter().copied());
+            match name.map(|n| self.body.classes.get(&n)) {
+                Some(Some(fs)) => work.extend(fs.iter().copied()),
+                Some(None) if !copy => return true,
+                _ => {}
             }
         }
         false
@@ -958,9 +1238,13 @@ impl Ctx<'_> {
         Self::pv_consistent(st, l, o).then_some(o)
     }
 
-    /// The single allocation site `l` names, when proven and when that site never has two instances.
+    /// The single allocation site `l` names: the newest instance recorded by `oid` (set at `Alloc`, agreed at joins, cleared
+    /// for every local when the site allocates again), or the single `pts` candidate of a site that never ran twice.
     fn site_of(st: &S, l: Local) -> Option<u32> {
-        let site = st.oid.get(&l).copied().or_else(|| st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED))?;
+        if let Some(site) = st.oid.get(&l) {
+            return Some(*site);
+        }
+        let site = st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED)?;
         (!st.repeated.contains(&site)).then_some(site)
     }
 
@@ -1292,8 +1576,9 @@ impl Ctx<'_> {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
         };
-        // A callee may write any field of any object it can reach: no field-owner fact survives a call.
-        if t.kind.is_call() {
+        // A callee may write any field of any object it can reach: no field-owner fact survives a call, unless the callee's
+        // whole body is proven to write no class field (#440 case 1, fail closed).
+        if !term_preserves_fields(&t.kind, self.sums) {
             st.fo.clear();
         }
         // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
@@ -1312,6 +1597,10 @@ impl Ctx<'_> {
                     rep(None, format!("T1: `_{}` is passed to a call but names a buffer whose storage may have been relocated by a grow", p.local.0));
                 }
             }
+        }
+        // #440 case 4: a callee that may write fields may replace what a revived place names; its arguments were read before.
+        if !term_preserves_fields(&t.kind, self.sums) {
+            st.bufs.invalidate_revived_fields();
         }
         if let TermKind::Return = t.kind {
             self.check_returned_buf(st, rep);
@@ -1912,6 +2201,12 @@ impl Ctx<'_> {
     }
 
     fn kill(&self, st: &mut S, l: Local) {
+        self.kill_with(st, l, false);
+    }
+
+    /// `kill`; with `same_object` the redefinition provably gives `l` the object it already names (`l = m` with `l` and `m`
+    /// proven to name one object), so the storage facts keyed by `l` stay as they are.
+    fn kill_with(&self, st: &mut S, l: Local, same_object: bool) {
         st.fresh.remove(&l);
         st.pts.remove(&l);
         st.ref_old.remove(&l);
@@ -1923,20 +2218,22 @@ impl Ctx<'_> {
         st.refs.remove(&l);
         st.carrier.remove(&l);
         st.caps.remove(&l);
-        st.bufs.forget(l);
+        if !same_object {
+            st.bufs.forget(l);
+        }
         st.flag.remove(&l);
         // Marks on `l.f` stay: another local may name the same object, so the old storage can still be reachable.
         // Nothing here revives it; only a store into a field does.
     }
 
-    /// Whether the buffer a place names may have been consumed by a relocation. A place that is no single field of a local
-    /// (`a.b.buf`, a deeper projection) has no field key: it is dead as soon as any field may be, because it may be the storage
-    /// of one of them.
+    /// Whether the buffer a place names may have been consumed by a relocation. A class-field path (`a.buf`, `a.b.buf`) is dead
+    /// by its terminal alias class; a place with no class-field path (enum payload, `Some`, array element, unknown class) is
+    /// dead as soon as any field may be, because it may be the storage of one of them.
     fn is_dead(&self, st: &S, p: &Place) -> bool {
         if let Some(l) = self.buf_local(p) {
             st.bufs.name_dead(l)
         } else {
-            match Self::field_key(p) {
+            match self.field_key(p) {
                 Some(k) => st.bufs.key_dead(&k),
                 None => st.bufs.some_field_dead(),
             }
@@ -1982,7 +2279,7 @@ impl Ctx<'_> {
         }
         // Positive evidence only: every alternative the local may name is a recorded, unpublished, live new allocation of this
         // body; a missing, older or unrecorded alternative is never a new allocation (`Bufs::publishable`).
-        match (self.buf_local(src), Self::field_key(dst)) {
+        match (self.buf_local(src), self.field_key(dst)) {
             (Some(l), Some(f)) if st.bufs.publishable(l) => gens.push(Gen { local: l, buf: Some(BufOp::Publish(f)), ..Gen::default() }),
             _ => rep(Some(si), format!("T1: the buffer stored into `{dst:?}` is not proven to be a new allocation that no other field holds")),
         }
@@ -2000,14 +2297,14 @@ impl Ctx<'_> {
             let owner = self.read(st, region, sp);
             if self.buf_local(dst).is_none() {
                 self.field_store(st, region, dst, owner, rep, si);
-                revive.extend(Self::field_key(dst));
+                revive.extend(self.revive_key(dst));
                 self.publish(st, sp, dst, owner, rep, si, gens);
             } else {
                 let mut g = Gen::new(dst.local);
                 g.own = owner;
                 // The fact follows the value: a bare source gives its whole fact (alternatives and consumption); a field gives
                 // the field's storage; any other projection names no recorded storage. No key is ever invented.
-                g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(Self::field_key(sp)) }));
+                g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(self.field_key(sp)) }));
                 gens.push(g);
             }
         } else if !dst.is_bare() {
@@ -2088,6 +2385,7 @@ impl Ctx<'_> {
                 fresh_obj = Some(dst.local);
                 let mut g = Gen::new(dst.local);
                 g.own = self.resolve(arena, region, st);
+                g.oid = Some(site);
                 gens.push(g);
             }
             StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } if self.scoped.get(dst) == Some(&None) => {
@@ -2283,11 +2581,21 @@ impl Ctx<'_> {
             .iter()
             .map(|p| {
                 let l = self.buf_local(p);
-                st.bufs.source_of(l, if l.is_some() { None } else { Self::field_key(p) }, self.read(st, region, p))
+                st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
             })
             .collect();
+        // `x = y` with `x` already proven to name `y`'s object is no redefinition of the object `x` names. The proof is a plain copy
+        // (`same_object`), never a match of types, arenas or allocation sites, and never for a buffer value.
+        let copied_object = match &s.kind {
+            StmtKind::Assign(d, Rvalue::Use(Operand::Copy(sp))) if d.is_bare() && sp.is_bare() && d.local != sp.local && self.body.local(d.local).is_some_and(|x| !self.is_buf(x.ty)) => Some((d.local, sp.local)),
+            _ => None,
+        };
+        let keep = copied_object.filter(|(x, y)| st.bufs.same_object(*x, *y)).map(|(x, _)| x);
         for d in &defs {
-            self.kill(st, *d);
+            self.kill_with(st, *d, keep == Some(*d));
+        }
+        if let Some((x, y)) = copied_object {
+            st.bufs.set_same(x, y);
         }
         st.pts.extend(alias_pts);
         (st.fo, st.alloc_seen, st.repeated) = fo_next;
@@ -2304,6 +2612,8 @@ impl Ctx<'_> {
             }
         }
         if let StmtKind::Alloc { dst, kind, .. } = &s.kind {
+            // A new instance of the site: no earlier local or handle may keep naming the object `fo[(site, _)]` describes.
+            st.oid.retain(|_, o| *o != site);
             if dst.is_bare() {
                 if st.building.contains_key(&site) {
                     st.stale.insert(site);
@@ -2485,6 +2795,33 @@ impl Ctx<'_> {
             };
             st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via }]));
         }
+        // #440 case 4: a projected write (through any alias of a holder) of a value that may hold a buffer, or `CopyInto`/
+        // `Promote`, may change what a field place names, so no revival survives it; a scalar field write cannot. A consumed
+        // bare local takes its own revivals along. The statement's own store then revives its exact single-step place again.
+        // Selective: a write drops only the revivals of the alias classes it may replace (the written field's and the buffer
+        // fields of the class values it stores); an unknown destination or type, `CopyInto`/`Promote` drop them all.
+        let mut drop_all = matches!(&s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
+        let mut hit: BTreeSet<u32> = BTreeSet::new();
+        let mut consumed_bases: Vec<Local> = Vec::new();
+        s.kind.walk(&mut |u| match u {
+            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => match self.place_ty(p) {
+                Some(t) if !self.may_hold_buf(t) => {}
+                _ => match self.write_aliases(p) {
+                    Some(a) => hit.extend(a),
+                    None => drop_all = true,
+                },
+            },
+            Use::Consume(p) => consumed_bases.push(p.local),
+            _ => {}
+        });
+        if drop_all {
+            st.bufs.invalidate_revived_fields();
+        } else {
+            st.bufs.invalidate_revived_classes(&hit);
+        }
+        for l in consumed_bases {
+            st.bufs.drop_revived_of(l);
+        }
         for k in revive {
             st.bufs.revive(&k);
         }
@@ -2637,7 +2974,7 @@ impl Ctx<'_> {
                     rep(Some(si), format!("T1: {op:?}: the source buffer is not proven to be owned by the destination arena"));
                 }
                 match a0 {
-                    Some(p) if self.buf_local(p).is_some() || Self::field_key(p).is_some() => dead.push(p.clone()),
+                    Some(p) if self.buf_local(p).is_some() || self.field_key(p).is_some() => dead.push(p.clone()),
                     _ => rep(Some(si), format!("T1: {op:?} of a buffer reached through a projection that is not one field, so its relocation cannot be tracked")),
                 }
                 (own, buf) = (dest, Some(BufOp::Alloc(BufKey::Site(site))));
@@ -2661,7 +2998,7 @@ impl Ctx<'_> {
             gens.push(Gen { local: d.local, own, tg, carrier, buf, ..Gen::default() });
         } else if self.place_ty(d).is_some_and(|t| self.is_buf(t)) {
             self.field_store(st, region, d, own, rep, si);
-            revive.extend(Self::field_key(d));
+            revive.extend(self.revive_key(d));
         }
     }
 
@@ -2772,7 +3109,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -2856,7 +3193,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
