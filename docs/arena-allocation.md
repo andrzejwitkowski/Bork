@@ -101,3 +101,18 @@ A loop body that resets its arena every iteration therefore reuses the same page
 ## Debugging
 
 Debug builds publish every page and large block (`DebugPage {base, used, capacity}`) through the registry, and `tools/bork-debug` shows `bytes=used/capacity` for the whole arena. See [debugging.md](debugging.md).
+
+## Logical lifetime vs. bytes
+
+Bytes and addresses belong to this allocator; an object's *lifetime* is decided by its **logical arena**
+([RFC 0008](rfcs/0008-adaptive-references.md) sections 3-4). The placement (lexical, scoped or program arena) is chosen
+before the object is allocated and the object is never moved afterwards.
+
+- `Ref<T>` changes one thing: an eligible backward edge is a counted `Back` lease instead of a `Weak` one, so the target
+  stays alive while the holder is reachable. `Arena` and `Borrow` edges stay uncounted.
+- Rule P3 puts the target in the Program arena whenever analysis finds a lease that could originate outside the target
+  arena's scope, whether it comes from a `Ref<T>` being published or from any other flow.
+- Cycles: Policy T runs at safepoints, is enabled with `BORK_ADAPTIVE_GC=tracing` and is off by default. There is no public
+  `collect()`.
+
+See [references.md](references.md) for the user-facing rules.

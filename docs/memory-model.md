@@ -457,10 +457,10 @@ A generic function is checked for ownership once, before it is specialised, with
 - Facts that need a concrete type (layout, drop, handle clone, whether the bytes sit in an arena) are **deferred to monomorphization**. Until then `escape` assumes the most restrictive instance, `String`: `return move x` and an inner-region value returned or assigned outward are rejected for `T` exactly as they are for `String`.
 - Consequence: a body accepted pre-mono is accepted for every instantiation. This is conservative, so some bodies that would be fine for `i32` are rejected. `tests/generic_ownership.rs` checks it for `i32`, `String`, a class and `ArenaRef<Class>`; generic code still does not compile (`codegen_gate`).
 
-## Managed `ArenaRef<T>` and dynamic arenas
+## Managed `ArenaRef<T>` / `Ref<T>` and dynamic arenas
 
-The full reference guide, including all `RefKind` cases and Mermaid diagrams,
-is [references.md](references.md).
+The full reference guide, including all `RefKind` cases, the adaptive `Ref<T>` and Mermaid diagrams,
+is [references.md](references.md). Everything below about handles applies to both `ArenaRef<T>` and `Ref<T>`.
 
 Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive that scope is planned **before** the object is allocated:
 

@@ -4,7 +4,7 @@ use crate::codegen_gate::gate;
 use crate::dump::dump_arenas;
 use crate::frontend;
 use crate::sema::{ArenaNode, ArenaReport, BindingInfo};
-use tower_lsp::lsp_types::{Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range};
+use tower_lsp::lsp_types::{CompletionItem, CompletionItemKind, Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range};
 
 /// Line starts for LSP UTF-16 positions.
 pub struct SourceMap<'a> {
@@ -244,6 +244,9 @@ fn find_span_hit<'a>(
     in_list(&node.observations).or_else(|| in_list(&node.bindings))
 }
 
+/// Hover line for a `Ref<T>` (RFC 0008 section 3.2); `ArenaRef<T>` makes no such promise.
+const REF_GUARANTEE: &str = "Guarantee: `Ref<T>` keeps its target alive while the handle is reachable";
+
 pub fn hover_for_analysis(
     report: &ArenaReport,
     source: &str,
@@ -260,8 +263,9 @@ pub fn hover_for_analysis(
                 .as_ref()
                 .map(|ty| ty.to_string())
                 .unwrap_or_else(|| "<unknown>".into());
+            let guarantee = if matches!(info.ty, Some(crate::ast::Type::AdapRef { .. })) { format!("\n{REF_GUARANTEE}") } else { String::new() };
             return Some(format!(
-                "`{name}` in arena `{arena}`\nType: `{ty}`\nOwnership: {own}"
+                "`{name}` in arena `{arena}`\nType: `{ty}`\nOwnership: {own}{guarantee}"
             ));
         }
     }
@@ -310,8 +314,9 @@ fn member_hover(
         .min_by_key(|(span, _)| span.end - span.start)
         .map(|(_, member)| match member {
             MemberRef::Field { class, name, ty, .. } => {
-                let ty = analysis.tcx.display(*ty);
-                format!("field `{name}` of `{class}` (via `this`)\nType: `{ty}`")
+                let shown = analysis.tcx.display(*ty);
+                let guarantee = if analysis.tcx.is_adap_ref(*ty) { format!("\n{REF_GUARANTEE}") } else { String::new() };
+                format!("field `{name}` of `{class}` (via `this`)\nType: `{shown}`{guarantee}")
             }
             MemberRef::Method { signature, .. } => format!("`{signature}`"),
             MemberRef::Constant { name, ty, value } => {
@@ -319,6 +324,123 @@ fn member_hover(
                 format!("const `{name}`\nType: `{ty}`\nValue: `{value}`")
             }
         })
+}
+
+/// Whether `offset` lies inside a string literal or a `//` comment (Bork has no block comments).
+fn in_string_or_comment(source: &str, offset: usize) -> bool {
+    let (mut in_string, mut in_comment, mut escaped) = (false, false, false);
+    let bytes = source.as_bytes();
+    for i in 0..offset {
+        let b = bytes[i];
+        if in_comment {
+            in_comment = b != b'\n';
+        } else if in_string {
+            in_string = escaped || b != b'"';
+            escaped = !escaped && b == b'\\';
+        } else if b == b'"' {
+            in_string = true;
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            in_comment = true;
+        }
+    }
+    in_string || in_comment
+}
+
+fn is_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// The trimmed end of `bytes[..end]` (whitespace dropped).
+fn trim_end(bytes: &[u8], mut end: usize) -> usize {
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    end
+}
+
+/// The identifier ending at `end`, as `(start, name)`.
+fn word_before(source: &str, end: usize) -> Option<(usize, &str)> {
+    let bytes = source.as_bytes();
+    let mut start = end;
+    while start > 0 && is_word(bytes[start - 1]) {
+        start -= 1;
+    }
+    (start < end && !bytes[start].is_ascii_digit()).then(|| (start, &source[start..end]))
+}
+
+/// The `<` at `lt` opens type arguments: after `::`, or after a constructor that itself stands in a type position.
+/// Returns that constructor's name (the word before `::` for a turbofish).
+fn type_args_open(source: &str, lt: usize) -> Option<&str> {
+    let bytes = source.as_bytes();
+    let before = trim_end(bytes, lt);
+    if before >= 2 && &bytes[before - 2..before] == b"::" {
+        // `Vec::<` / `f::<`: the arguments are types; the constructor name is the word before `::`.
+        let name = word_before(source, trim_end(bytes, before - 2)).map_or("", |(_, name)| name);
+        return Some(name);
+    }
+    let (start, name) = word_before(source, before)?;
+    in_type_position(source, start).then_some(name)
+}
+
+/// Whether a type may start at `at`: after a single `:`, or as an argument of type arguments.
+fn in_type_position(source: &str, at: usize) -> bool {
+    let bytes = source.as_bytes();
+    let end = trim_end(bytes, at);
+    match end.checked_sub(1).map(|i| bytes[i]) {
+        Some(b':') => !(end >= 2 && bytes[end - 2] == b':'),
+        Some(b'<') => type_args_open(source, end - 1).is_some(),
+        Some(b',') => enclosing_lt(source, end - 1).is_some_and(|lt| type_args_open(source, lt).is_some()),
+        _ => false,
+    }
+}
+
+/// The nearest unclosed `<` before `at`, stopping at any other unclosed bracket or statement end.
+fn enclosing_lt(source: &str, at: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    for i in (0..at).rev() {
+        match bytes[i] {
+            b'>' if i > 0 && bytes[i - 1] == b'-' => {} // `->`
+            b'>' => depth += 1,
+            b'<' if depth > 0 => depth -= 1,
+            b'<' => return Some(i),
+            b'(' | b'{' | b'[' | b';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `Ref` / `ArenaRef` at a type position (syntactic: works on incomplete code).
+pub fn completion_items(source: &str, position: Position) -> Option<Vec<CompletionItem>> {
+    let offset = SourceMap::new(source).position_to_offset(position)?;
+    if !source.is_char_boundary(offset) || in_string_or_comment(source, offset) {
+        return None;
+    }
+    let start = word_before(source, offset).map_or(offset, |(start, _)| start);
+    let bytes = source.as_bytes();
+    let before = trim_end(bytes, start);
+    // The direct argument of a managed handle is never another managed handle.
+    if before > 0 && matches!(bytes[before - 1], b'<' | b',') {
+        let lt = if bytes[before - 1] == b'<' { Some(before - 1) } else { enclosing_lt(source, before - 1) };
+        let name = type_args_open(source, lt?)?;
+        if matches!(name, "Ref" | "ArenaRef") {
+            return None;
+        }
+    }
+    if !in_type_position(source, start) {
+        return None;
+    }
+    let item = |label: &str, detail: &str| CompletionItem {
+        label: label.into(),
+        kind: Some(CompletionItemKind::CLASS),
+        detail: Some(detail.into()),
+        ..CompletionItem::default()
+    };
+    Some(vec![
+        item("Ref", "Ref<T>: keeps the target alive while the handle is reachable"),
+        item("ArenaRef", "ArenaRef<T>: a plain arena handle"),
+    ])
 }
 
 #[cfg(test)]
@@ -592,5 +714,73 @@ fun main(): i32 {
         let pos = byte_offset_to_position(source, i_off);
         let hover = hover_for_source(source, pos).expect("hover");
         assert!(hover.contains("Ownership"), "{hover}");
+    }
+
+    const REF_SRC: &str = "class Node {\n    id: i32\n    parent: Ref<Node>\n    plain: ArenaRef<Node>\n    fun up(): i32 {\n        if val p = parent {\n            return p.id\n        }\n        if val q = plain {\n            return q.id\n        }\n        return 0\n    }\n}\nfun keep<T>(x: Ref<T>) {}\nfun main() {\n    val n = Node(1, None, None)\n    val r: Ref<Node> = n\n    val a: ArenaRef<Node> = n\n}\n";
+
+    #[test]
+    fn hover_states_the_ref_guarantee_only_for_ref() {
+        for (needle, nth) in [("r: Ref<Node>", 0), ("x: Ref<T>", 0), ("parent {", 0)] {
+            let h = hover_at(REF_SRC, needle, nth);
+            assert!(h.contains("Guarantee: `Ref<T>` keeps its target alive"), "{needle}: {h}");
+        }
+        for needle in ["a: ArenaRef<Node>", "plain {"] {
+            let h = hover_at(REF_SRC, needle, 0);
+            assert!(!h.contains("Guarantee"), "{needle}: {h}");
+        }
+    }
+
+    /// Completion labels at the `|` in `text` (the marker is removed).
+    fn complete(text: &str) -> Option<Vec<String>> {
+        let offset = text.find('|').expect("marker");
+        let source = text.replacen('|', "", 1);
+        completion_items(&source, byte_offset_to_position(&source, offset))
+            .map(|items| items.into_iter().map(|i| i.label).collect())
+    }
+
+    #[test]
+    fn completion_offers_ref_and_arena_ref_in_type_positions() {
+        for text in [
+            "fun main() {\n    val r: |",
+            "fun main() {\n    val r: Re|",
+            "fun f(x: Re|)",
+            "fun f(a: i32, x: Re|",
+            "class C {\n    f: Re|\n}",
+            "fun f(): Re|",
+            "fun main() {\n    val v: Vec<Re|",
+            "fun main() {\n    var v = Vec::<Re|",
+            "fun main() {\n    val m: Map<String, Re|",
+            "fun main() {\n    val m: Box<Vec<Re|",
+        ] {
+            assert_eq!(complete(text), Some(vec!["Ref".into(), "ArenaRef".into()]), "{text}");
+        }
+    }
+
+    #[test]
+    fn completion_stays_quiet_elsewhere() {
+        for text in [
+            "fun main() {\n    val r: Ref<Re|",
+            "fun main() {\n    val r: ArenaRef<Re|",
+            "fun main() {\n    val r = Re|",
+            "fun main() {\n    if a < Re|",
+            "fun main() {\n    f(a < b, Re|",
+            "fun main() {\n    Foo::Re|",
+            "fun main() {\n    val s = \"x: Re|",
+            "fun main() {\n    // val r: Re|",
+            "|",
+        ] {
+            assert_eq!(complete(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn completion_survives_edge_positions() {
+        let source = "fun f(x: é";
+        for line in 0..4u32 {
+            for character in 0..16u32 {
+                let _ = completion_items(source, Position { line, character });
+            }
+        }
+        assert!(completion_items("", Position { line: 0, character: 0 }).is_none());
     }
 }
