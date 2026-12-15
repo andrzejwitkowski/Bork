@@ -307,16 +307,18 @@ fn member_hover(
             span_contains(**span, offset)
                 && match member {
                     MemberRef::Field { name, .. }
+                    | MemberRef::ObjectField { name, .. }
                     | MemberRef::Method { name, .. }
                     | MemberRef::Constant { name, .. } => *name == word,
                 }
         })
         .min_by_key(|(span, _)| span.end - span.start)
         .map(|(_, member)| match member {
-            MemberRef::Field { class, name, ty, .. } => {
+            MemberRef::Field { class, name, ty, .. } | MemberRef::ObjectField { class, name, ty } => {
                 let shown = analysis.tcx.display(*ty);
                 let guarantee = if analysis.tcx.is_adap_ref(*ty) { format!("\n{REF_GUARANTEE}") } else { String::new() };
-                format!("field `{name}` of `{class}` (via `this`)\nType: `{shown}`{guarantee}")
+                let via = if matches!(member, MemberRef::Field { .. }) { " (via `this`)" } else { "" };
+                format!("field `{name}` of `{class}`{via}\nType: `{shown}`{guarantee}")
             }
             MemberRef::Method { signature, .. } => format!("`{signature}`"),
             MemberRef::Constant { name, ty, value } => {
@@ -387,7 +389,8 @@ fn in_type_position(source: &str, at: usize) -> bool {
     let bytes = source.as_bytes();
     let end = trim_end(bytes, at);
     match end.checked_sub(1).map(|i| bytes[i]) {
-        Some(b':') => !(end >= 2 && bytes[end - 2] == b':'),
+        // `::` is a path and `?:` the elvis operator; neither starts a type.
+        Some(b':') => !(end >= 2 && matches!(bytes[end - 2], b':' | b'?')),
         Some(b'<') => type_args_open(source, end - 1).is_some(),
         Some(b',') => enclosing_lt(source, end - 1).is_some_and(|lt| type_args_open(source, lt).is_some()),
         _ => false,
@@ -736,6 +739,16 @@ fun main(): i32 {
         }
     }
 
+    const CELL_SRC: &str = "class Node {\n    id: i32\n}\nclass Cell<T> {\n    value: T\n}\nfun main() {\n    val n = Node(1)\n    val r: Ref<Node> = n\n    val p: ArenaRef<Node> = n\n    val cell: Cell<Ref<Node>> = Cell(r)\n    val plain: Cell<ArenaRef<Node>> = Cell(p)\n    val a = cell.value\n    val b = plain.value\n}\n";
+
+    #[test]
+    fn hover_on_an_explicit_field_uses_the_resolved_field_type() {
+        let h = hover_at(CELL_SRC, "value\n    val b", 0);
+        assert!(h.contains("Type: `Ref<Node>`") && h.contains("Guarantee: `Ref<T>`"), "{h}");
+        let h = hover_at(CELL_SRC, "value\n}", 0);
+        assert!(h.contains("Type: `ArenaRef<Node>`") && !h.contains("Guarantee"), "{h}");
+    }
+
     /// Completion labels at the `|` in `text` (the marker is removed).
     fn complete(text: &str) -> Option<Vec<String>> {
         let offset = text.find('|').expect("marker");
@@ -776,6 +789,8 @@ fun main(): i32 {
             "fun main() {\n    val r: ArenaRef<Re|",
             "fun main() {\n    val r: Node|",
             "fun main() {\n    val r: Xyz|",
+            "fun main() {\n    val chosen = primary ?: Re|",
+            "fun main() {\n    val chosen = primary ?:|",
             "fun main() {\n    val r = Re|",
             "fun main() {\n    if a < Re|",
             "fun main() {\n    f(a < b, Re|",

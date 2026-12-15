@@ -470,7 +470,7 @@ Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive 
 - `Ref` values are tagged handles, not raw pointers. `None` and an expired weak observe as absent. `if val`, `when`, and `?.` pin the target for the guard and copy owned `String` / array results out before the pin drops.
 - Safe navigation of a class field requires `ArenaRef<T>`; ordinary or nullable class handles cannot use `?.` for field access. Nullable strings and arrays retain their separate nullable `.length` rules.
 - A callee's lexical arena is a child of the caller's current arena. An owned `String`, array, or `Ref` return is rebased into the caller-supplied sink, so it survives the callee `pop`.
-- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. There is no cycle collector.
+- Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. Cycles through counted `Ref<T>` back edges are collected only by the opt-in tracing collector (`BORK_ADAPTIVE_GC=tracing`, off by default, no public `collect()`); `ArenaRef<T>` cycles cannot form because back edges are weak.
 
 ### `strongCount` / `weakCount`
 

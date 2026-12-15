@@ -394,5 +394,6 @@ pub(super) fn implicit_field(name: &str, span: Span, id: AstId, return_ty: TyId,
         span,
         id,
     };
-    Some(super::field::check_field(&this, name, false, span, return_ty, env))
+    // The bare name already has its own `MemberRef::Field` entry at `id`.
+    Some(super::field::check_field(&this, name, false, (span, AstId::DUMMY), return_ty, env))
 }

@@ -29,6 +29,8 @@ pub type NodeTypes = HashMap<AstId, TyId>;
 pub enum MemberRef {
     /// Bare `name` inside a method, read or assigned through `this`.
     Field { class: String, name: String, index: usize, ty: TyId },
+    /// `recv.name` on a class value, with the field's type as seen through the receiver (type arguments applied).
+    ObjectField { class: String, name: String, ty: TyId },
     /// `recv.m(..)` / bare `m(..)` call, or a method declaration name.
     Method { class: String, name: String, signature: String },
     /// Global constant, at its declaration name and at each use.

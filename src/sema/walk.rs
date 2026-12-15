@@ -725,7 +725,7 @@ fn method_call(az: &Analyzer, callee: &Expr) -> Option<(Expr, String)> {
     };
     match az.members.get(&id)? {
         MemberRef::Method { class, name, .. } => Some((receiver, format!("{class}.{name}"))),
-        MemberRef::Field { .. } | MemberRef::Constant { .. } => None,
+        MemberRef::Field { .. } | MemberRef::ObjectField { .. } | MemberRef::Constant { .. } => None,
     }
 }
 

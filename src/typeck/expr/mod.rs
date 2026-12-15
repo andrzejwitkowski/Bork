@@ -130,13 +130,13 @@ pub(super) fn dispatch(
             name,
             safe,
             span,
-            ..
+            id,
         } => match object::variant_path(receiver, *safe, env) {
             Some(e) => {
                 let site = call::CallSite { span: *span, args: &[], return_ty };
                 object::check_variant(e, name, site, expected, env)
             }
-            None => check_field(receiver, name, *safe, *span, return_ty, env),
+            None => check_field(receiver, name, *safe, (*span, *id), return_ty, env),
         },
         Expr::Call {
             callee,
