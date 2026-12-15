@@ -473,6 +473,14 @@ struct Ctx<'a> {
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.
+/// `*x` for a class-value local `x` that is no `Ref`/`ArenaRef` and no buffer (#460); see `Ctx::deref_class_handle_slot`. Free so
+/// the liveness pass (`safepoint.rs`) classifies the destination exactly like the lease pass.
+pub(super) fn class_handle_slot(body: &Body, tcx: &TyCtx, p: &Place) -> Option<Local> {
+    let d = body.local(p.local)?;
+    let is_buf = tcx.buf_elem(d.ty).or_else(|| tcx.segbuf_elem(d.ty)).is_some();
+    (p.is_deref_only() && !p.is_bare() && !tcx.is_managed_ref(d.ty) && !is_buf && crate::mono::class_instance_name(tcx, tcx.deref_ty(d.ty)).is_some()).then_some(p.local)
+}
+
 pub(super) fn site_bases(body: &Body) -> Vec<u32> {
     body.blocks.iter().scan(0u32, |n, b| Some(std::mem::replace(n, *n + b.stmts.len() as u32))).collect()
 }
@@ -1215,8 +1223,7 @@ impl Ctx<'_> {
     /// `*x` for a class-value local `x` that is no `Ref`/`ArenaRef` and no buffer: LLVM lowers a `Deref`-only place to the handle
     /// `x` itself (`lower.rs`, `Proj::Deref => {}`), so a whole-handle write through it redefines `x` like `x = ..` (#460).
     fn deref_class_handle_slot(&self, p: &Place) -> Option<Local> {
-        let d = self.body.local(p.local)?;
-        (p.is_deref_only() && !p.is_bare() && !self.is_ref_local(p.local) && !self.is_buf(d.ty) && self.is_class_value(d.ty)).then_some(p.local)
+        class_handle_slot(self.body, self.tcx, p)
     }
 
     /// `Use::Def(p)` of `StmtKind::Assign` whose destination is a whole class handle through `Deref` (#460): a redefinition of

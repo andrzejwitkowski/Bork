@@ -42,11 +42,12 @@ fn place_locals(p: &Place, out: &mut Vec<Local>) {
     }
 }
 
-/// `(uses, defs)` of one statement or terminator. A bare `Def` defines; any other write needs its base.
-fn uses_defs(walk: impl FnOnce(&mut dyn FnMut(Use<'_>))) -> (Vec<Local>, Vec<Local>) {
+/// `(uses, defs)` of one statement or terminator. A bare `Def` defines, and so does `redef` (a whole class handle written
+/// through `Deref` by an `Assign`, #460); any other write needs its base.
+fn uses_defs(redef: &dyn Fn(&Place) -> bool, walk: impl FnOnce(&mut dyn FnMut(Use<'_>))) -> (Vec<Local>, Vec<Local>) {
     let (mut uses, mut defs) = (Vec::new(), Vec::new());
     walk(&mut |u| match u {
-        Use::Def(p) if p.is_bare() => defs.push(p.local),
+        Use::Def(p) if p.is_bare() || redef(p) => defs.push(p.local),
         Use::Def(p) | Use::Read(p) | Use::Consume(p) | Use::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p)) => place_locals(p, &mut uses),
         Use::Arena(ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) => uses.push(*l),
         // The verifier and the lease pass both read `Use::Local` as a definition (`Observe`'s outputs, a region token).
@@ -57,8 +58,8 @@ fn uses_defs(walk: impl FnOnce(&mut dyn FnMut(Use<'_>))) -> (Vec<Local>, Vec<Loc
 }
 
 /// One backward step over a statement or terminator: its definitions end the liveness of a local, its uses start it.
-fn step(live: &mut BTreeSet<Local>, walk: impl FnOnce(&mut dyn FnMut(Use<'_>))) {
-    let (uses, defs) = uses_defs(walk);
+fn step(live: &mut BTreeSet<Local>, redef: &dyn Fn(&Place) -> bool, walk: impl FnOnce(&mut dyn FnMut(Use<'_>))) {
+    let (uses, defs) = uses_defs(redef, walk);
     live.retain(|l| !defs.contains(l));
     live.extend(uses);
 }
@@ -75,7 +76,10 @@ fn reads_ret(body: &Body, t: &TermKind, live: &mut BTreeSet<Local>) {
 }
 
 /// Backward liveness over the CFG, recorded at the points that can collect.
-pub(super) fn live_points(body: &Body) -> LivePoints {
+pub(super) fn live_points(body: &Body, tcx: &TyCtx) -> LivePoints {
+    let handle = |p: &Place| super::lease::class_handle_slot(body, tcx, p).is_some();
+    let (no_redef, assign_redef) = (|_: &Place| false, handle);
+    let redef_of = |k: &StmtKind| -> &dyn Fn(&Place) -> bool { if matches!(k, StmtKind::Assign(..)) { &assign_redef } else { &no_redef } };
     let n = body.blocks.len();
     let mut live_in: Vec<BTreeSet<Local>> = vec![BTreeSet::new(); n];
     let out_of = |bi: usize, live_in: &[BTreeSet<Local>]| -> BTreeSet<Local> { successors(body, bi).flat_map(|s| live_in[s].iter().copied()).collect() };
@@ -86,11 +90,11 @@ pub(super) fn live_points(body: &Body) -> LivePoints {
             let block = &body.blocks[bi];
             let mut live = out_of(bi, &live_in);
             if let Some(t) = &block.term {
-                step(&mut live, |f| t.kind.walk(f));
+                step(&mut live, &no_redef, |f| t.kind.walk(f));
                 reads_ret(body, &t.kind, &mut live);
             }
             for s in block.stmts.iter().rev() {
-                step(&mut live, |f| s.kind.walk(f));
+                step(&mut live, redef_of(&s.kind), |f| s.kind.walk(f));
             }
             if live != live_in[bi] {
                 live_in[bi] = live;
@@ -106,17 +110,17 @@ pub(super) fn live_points(body: &Body) -> LivePoints {
             if t.kind.is_call() {
                 // The result is defined by the call, so it is not yet a payload to protect; the arguments are.
                 let mut at = live.clone();
-                step(&mut at, |f| t.kind.walk(f));
+                step(&mut at, &no_redef, |f| t.kind.walk(f));
                 points.calls.insert(bi, at);
             }
-            step(&mut live, |f| t.kind.walk(f));
+            step(&mut live, &no_redef, |f| t.kind.walk(f));
             reads_ret(body, &t.kind, &mut live);
         }
         for (si, s) in block.stmts.iter().enumerate().rev() {
             if s.kind == StmtKind::CollectionSafepoint {
                 points.stmts.insert(bases[bi] + si as u32, live.clone());
             }
-            step(&mut live, |f| s.kind.walk(f));
+            step(&mut live, redef_of(&s.kind), |f| s.kind.walk(f));
         }
     }
     points
@@ -201,7 +205,7 @@ pub fn verify_safepoints(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 pub fn verify_safepoints_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
     let mut errors = placement(body);
-    let live = live_points(body);
+    let live = live_points(body, tcx);
     errors.extend(super::lease::check_sp(body, tcx, &live, sums).into_iter().filter(|(_, _, m)| m.starts_with("SP:")).map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
     errors
 }
@@ -350,7 +354,7 @@ mod tests {
     }
 
     fn state(e: &Env, b: &Body) -> Vec<String> {
-        let live = live_points(b);
+        let live = live_points(b, &e.tcx);
         super::super::lease::check_sp(b, &e.tcx, &live, &super::super::Summaries::default()).into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
     }
 
@@ -414,6 +418,23 @@ mod tests {
         has(&placed(&recursive), "does not poll on entry");
         recursive.blocks[0].stmts.push(stmt(SP));
         assert_eq!(placed(&recursive), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_whole_handle_write_through_deref_ends_the_old_handle_but_a_field_write_needs_it() {
+        let e = env();
+        let (x, y) = (Local(12), Local(13));
+        let live_at_poll = |dst: Place, src: Operand| {
+            let b = mk(&e, vec![(vec![SP, StmtKind::Assign(dst, Rvalue::Use(src))], TermKind::Return)]);
+            live_points(&b, &e.tcx).stmts.remove(&0).expect("a poll at site 0")
+        };
+        let deref = Place { local: x, proj: vec![Proj::Deref] };
+        let handle = live_at_poll(deref, Operand::Copy(Place::local(y)));
+        assert!(!handle.contains(&x) && handle.contains(&y), "`*x = y` redefines `x`: {handle:?}");
+        let field = live_at_poll(Place { local: x, proj: vec![Proj::Field(0)] }, Operand::Const(Const::Int(1)));
+        assert!(field.contains(&x), "a field write needs the live handle: {field:?}");
+        let deref_field = live_at_poll(Place { local: x, proj: vec![Proj::Deref, Proj::Field(0)] }, Operand::Const(Const::Int(1)));
+        assert!(deref_field.contains(&x), "{deref_field:?}");
     }
 
     fn observe() -> StmtKind {
