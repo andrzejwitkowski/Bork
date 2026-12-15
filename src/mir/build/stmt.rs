@@ -26,7 +26,7 @@ impl<'a> FnBuilder<'a> {
                     Some(v) => {
                         // A returned closure's environment must outlive the call too.
                     let to_result = self.abi.result_sink
-                        && (self.tcx.is_callable(v.ty) || (self.moves_handle(v.ty) && (self.lifetimes() || matches!(v.kind, HirExprKind::Ident { .. } | HirExprKind::Call { .. }))));
+                        && (self.tcx.is_callable(v.ty) || (self.moves_handle(v.ty) && (self.lifetimes() || matches!(v.kind, HirExprKind::Ident { .. } | HirExprKind::Call { .. }) || (matches!(v.kind, HirExprKind::ObjectField { safe: true, .. }) && self.holds_ref_enum(v.ty)))));
                         Some(if to_result { self.with_sink(ArenaTarget::ResultSink, |b| b.expr(v))? } else { self.expr(v)? })
                     }
                     None => None,
