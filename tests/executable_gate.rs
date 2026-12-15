@@ -221,15 +221,20 @@ fn a_multi_return_body_with_different_parameter_owners_has_no_summary() {
     assert_rejected(&gate_fixtures::case3_conflicting_owners(), NO_OWNER);
 }
 
-/// Recursion is unknown by policy (#440 case 3), not only because its result is unowned: a recursive body whose recursive
-/// call result is discarded would be sound to summarise, and still gets none. Each program calls one member only.
+/// Recursion is unknown by policy (#440 case 3). The receiver `Z` holds no buffer, so `buf_leaves` does not already refuse a
+/// summary (an `H` receiver would leak its `held` buffer into the recursive call): only the SCC guard in `Summaries::of`
+/// stands between these bodies, whose recursive call result is discarded, and a summary that would make `S(z.f(2), 0)` clean.
+const Z: &str = "class Z {\n    n: i32\n    unsafe fun direct(cap: i32): Buf<i32> {\n        if (cap > 0) { this.direct(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun even(cap: i32): Buf<i32> {\n        if (cap > 0) { this.odd(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun odd(cap: i32): Buf<i32> {\n        if (cap > 0) { this.even(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n    unsafe fun plain(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n}\n";
+
+fn z_program(call: &str) -> String {
+    buf_program("", Z, &format!("        val z = Z(0)\n        val s = S({call}, 0)"))
+}
+
 #[test]
 fn a_recursive_body_gets_no_summary_even_when_its_recursive_call_result_is_discarded() {
-    let direct = "unsafe fun again(cap: i32): Buf<i32> {\n if (cap > 0) { this.again(cap - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n";
-    assert_rejected(&buf_program(direct, "", &format!("{H0} val s = S(h.again(2), 0)")), NO_OWNER);
-    let even = "unsafe fun even(n: i32): Buf<i32> {\n if (n > 0) { this.odd(n - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n unsafe fun odd(n: i32): Buf<i32> {\n if (n > 0) { this.even(n - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n";
-    for callee in ["even", "odd"] {
-        assert_rejected(&buf_program(even, "", &format!("{H0} val s = S(h.{callee}(2), 0)")), NO_OWNER);
+    assert_clean(&z_program("z.plain(2)")); // control: the same shape without recursion is summarised
+    for call in ["z.direct(2)", "z.even(2)", "z.odd(2)"] {
+        assert_rejected(&z_program(call), NO_OWNER);
     }
 }
 
