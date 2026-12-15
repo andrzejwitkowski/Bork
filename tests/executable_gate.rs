@@ -221,6 +221,18 @@ fn a_multi_return_body_with_different_parameter_owners_has_no_summary() {
     assert_rejected(&gate_fixtures::case3_conflicting_owners(), NO_OWNER);
 }
 
+/// Recursion is unknown by policy (#440 case 3), not only because its result is unowned: a recursive body whose recursive
+/// call result is discarded would be sound to summarise, and still gets none. Each program calls one member only.
+#[test]
+fn a_recursive_body_gets_no_summary_even_when_its_recursive_call_result_is_discarded() {
+    let direct = "unsafe fun again(cap: i32): Buf<i32> {\n if (cap > 0) { this.again(cap - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n";
+    assert_rejected(&buf_program(direct, "", &format!("{H0} val s = S(h.again(2), 0)")), NO_OWNER);
+    let even = "unsafe fun even(n: i32): Buf<i32> {\n if (n > 0) { this.odd(n - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n unsafe fun odd(n: i32): Buf<i32> {\n if (n > 0) { this.even(n - 1) }\n return bufAlloc::<i32>(arenaOf(this), 1)\n }\n";
+    for callee in ["even", "odd"] {
+        assert_rejected(&buf_program(even, "", &format!("{H0} val s = S(h.{callee}(2), 0)")), NO_OWNER);
+    }
+}
+
 #[test]
 fn a_recursive_callee_has_no_summary() {
     let rec = "    unsafe fun again(cap: i32): Buf<i32> {\n        if (cap > 0) { return this.again(cap - 1) }\n        return bufAlloc::<i32>(arenaOf(this), 1)\n    }\n";

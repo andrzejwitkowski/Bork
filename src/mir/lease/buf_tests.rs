@@ -1598,6 +1598,45 @@ fn alias_mediated_holder_write_invalidates_revived_field() {
     assert!(!st.bufs.is_revived(&key), "a write of the same alias class through an alias of the holder drops the revival: {:?}", st.bufs);
 }
 
+#[test]
+fn copy_into_and_promote_drop_every_revival_and_a_consumed_base_drops_its_own() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    // `CopyInto` with a bare destination names no field, yet may replace any buffer storage: every revival goes.
+    for kind in [
+        StmtKind::CopyInto { dst: Place::local(k.c), src: Place::local(k.c), arena: ArenaTarget::Current },
+        StmtKind::Promote { dst: Place::local(k.c), src: Place::local(k.c), arena: ArenaTarget::Current },
+    ] {
+        let mut st = revived_scratch(&cx, &k);
+        run(&cx, &mut st, &stmt_of(kind), 6);
+        assert!(!st.bufs.is_revived(&key), "CopyInto/Promote drop every revival: {:?}", st.bufs);
+    }
+    // Consuming the holder (`y = move this`) takes the revivals of `this` along: the object now lives under another name.
+    let mut st = revived_scratch(&cx, &k);
+    run(&cx, &mut st, &stmt_of(StmtKind::Move { dst: Place::local(k.y), src: Place::local(THIS) }), 6);
+    assert!(!st.bufs.is_revived(&key), "a consumed holder keeps no revival: {:?}", st.bufs);
+}
+
+#[test]
+fn a_write_of_a_vec_drops_the_revival_of_the_buffer_field_inside_it() {
+    let k = classed(2);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    // `Vec`'s own `Buf` field, reached by a nested path: only its alias class is used, as a single-step key on another base.
+    let nested = cx.field_key(&Place { local: THIS, proj: vec![Proj::Field(4), Proj::Field(0)] }).expect("a Vec has a keyed buffer field");
+    let BufKey::Field { class, path, .. } = nested else { panic!("{nested:?}") };
+    let key = BufKey::Field { base: k.y, class, path, nested: false };
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    st.bufs.revive(&key);
+    assert!(st.bufs.is_revived(&key));
+    // `this.v = this.v`: a `Vec` holds a `Buf`, so a projected write of one may replace that storage.
+    run(&cx, &mut st, &assign(field_of(THIS, 4), field_of(THIS, 4)), 6);
+    assert!(!st.bufs.is_revived(&key), "a Vec-typed projected write drops the revival of the Vec's buffer class: {:?}", st.bufs);
+}
+
 /// `H.run` with the block of the `touch` call emptied of statements, and that block's index.
 fn call_block(k: &Classed) -> (Body, usize) {
     let mut body = k.body.clone();
