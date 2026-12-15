@@ -1141,6 +1141,28 @@ impl Ctx<'_> {
         self.field_key(p).filter(|k| matches!(k, BufKey::Field { nested: false, .. }))
     }
 
+    /// The alias classes a projected write to `p` may replace: the written field's own and, for a class value stored whole,
+    /// every field of every class reachable in it. `None` when the destination has no field key or a class is unknown.
+    fn write_aliases(&self, p: &Place) -> Option<BTreeSet<u32>> {
+        let BufKey::Field { class, .. } = self.field_key(p)? else { return None };
+        let mut out = BTreeSet::from([class]);
+        let (mut seen, mut work) = (HashSet::new(), vec![self.place_ty(p)?]);
+        while let Some(t) = work.pop() {
+            if !seen.insert(t) {
+                continue;
+            }
+            if let Some(n) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(t)) {
+                let cid = Self::intern(&self.classes, n.clone());
+                let fs = self.body.classes.get(&n)?;
+                out.extend((0..fs.len() as u32).map(|i| Self::intern(&self.aliases, (cid, i))));
+                work.extend(fs.iter().copied());
+            } else if let Some(n) = crate::mono::enum_instance_name(self.tcx, t) {
+                work.extend(self.body.classes.get(&n)?.iter().copied());
+            }
+        }
+        Some(out)
+    }
+
     /// Whether a value of `ty` holds a raw `Buf` that a bitwise copy would share with another arena. Walks the field
     /// types with a visited set, so a recursive class terminates and no type is skipped by a depth limit.
     fn holds_buf(&self, ty: TyId) -> bool {
@@ -2758,15 +2780,26 @@ impl Ctx<'_> {
         // #440 case 4: a projected write (through any alias of a holder) of a value that may hold a buffer, or `CopyInto`/
         // `Promote`, may change what a field place names, so no revival survives it; a scalar field write cannot. A consumed
         // bare local takes its own revivals along. The statement's own store then revives its exact single-step place again.
+        // Selective: a write drops only the revivals of the alias classes it may replace (the written field's and the buffer
+        // fields of the class values it stores); an unknown destination or type, `CopyInto`/`Promote` drop them all.
         let mut drop_all = matches!(&s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
+        let mut hit: BTreeSet<u32> = BTreeSet::new();
         let mut consumed_bases: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| match u {
-            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => drop_all |= self.place_ty(p).is_none_or(|t| self.may_hold_buf(t)),
+            Use::Def(p) | Use::Consume(p) | Use::Op(Operand::Move(p)) if !p.is_bare() => match self.place_ty(p) {
+                Some(t) if !self.may_hold_buf(t) => {}
+                _ => match self.write_aliases(p) {
+                    Some(a) => hit.extend(a),
+                    None => drop_all = true,
+                },
+            },
             Use::Consume(p) => consumed_bases.push(p.local),
             _ => {}
         });
         if drop_all {
             st.bufs.invalidate_revived_fields();
+        } else {
+            st.bufs.invalidate_revived_classes(&hit);
         }
         for l in consumed_bases {
             st.bufs.drop_revived_of(l);

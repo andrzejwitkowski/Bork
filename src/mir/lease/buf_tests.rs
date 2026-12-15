@@ -1535,28 +1535,54 @@ fn a_store_revives_only_its_exact_single_step_place() {
 }
 
 #[test]
-fn prefix_replacement_invalidates_revived_field() {
-    let k = classed(2);
+fn two_consecutive_stores_into_disjoint_fields_keep_both_revivals() {
+    let k = classed(3);
     let sums = Summaries::default();
     let cx = make_ctx(&k.body, &k.tcx, None, &sums);
-    let mut st = revived_scratch(&cx, &k);
-    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
-    // `this.v = this.v`: a `Vec` holds a `Buf` field, so a projected write of one may replace buffer storage.
-    let mut vec_write = st.clone();
-    run(&cx, &mut vec_write, &assign(field_of(THIS, 4), field_of(THIS, 4)), 6);
-    assert!(!vec_write.bufs.is_revived(&key) && cx.is_dead(&vec_write, &field_of(THIS, SCRATCH)), "a Vec-typed projected write drops the revival: {:?}", vec_write.bufs);
-    // Unrelated scalar and bare-copy definitions keep the revival.
-    run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
-    assert!(st.bufs.is_revived(&key), "a bare copy of the holder writes no field: {:?}", st.bufs);
-    // `this.n = 1`: a scalar field write cannot change what a buffer field names.
-    run(&cx, &mut st, &stmt_of(StmtKind::Assign(field_of(THIS, 0), Rvalue::Use(Operand::Const(Const::Int(1))))), 6);
-    assert!(st.bufs.is_revived(&key), "a scalar field write keeps the revival: {:?}", st.bufs);
-    // `this.child = c`: a projected class-field write, no redefinition of `this`.
-    run(&cx, &mut st, &assign(field_of(THIS, CHILD), Place::local(k.c)), 7);
-    assert!(!st.bufs.is_revived(&key) && cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a holder write drops the revival: {:?}", st.bufs);
-    // A fresh store into `this.scratch` revives it again.
-    store_fresh(&cx, &mut st, k.bufs[1], 6, field_of(THIS, SCRATCH));
-    assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &field_of(THIS, SCRATCH)));
+    let mut st = grow_state(&k.bufs);
+    st.bufs.mark_fields_dead();
+    store_fresh(&cx, &mut st, k.bufs[0], 5, field_of(THIS, SCRATCH));
+    store_fresh(&cx, &mut st, k.bufs[1], 6, field_of(k.c, 0));
+    for p in [field_of(THIS, SCRATCH), field_of(k.c, 0)] {
+        let key = cx.revive_key(&p).unwrap();
+        assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &p), "the second store must not drop the first revival: {:?}", st.bufs);
+    }
+    // A third store into the first field again, and an unrelated scalar and Vec write, keep both.
+    run(&cx, &mut st, &assign(field_of(THIS, 4), field_of(THIS, 4)), 8);
+    assert!(!cx.is_dead(&st, &field_of(THIS, SCRATCH)) && !cx.is_dead(&st, &field_of(k.c, 0)), "{:?}", st.bufs);
+}
+
+#[test]
+fn a_write_drops_only_the_revivals_of_the_alias_classes_it_may_replace() {
+    let k = classed(3);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let (scratch, child_buf) = (field_of(THIS, SCRATCH), field_of(k.c, 0));
+    let both = || {
+        let mut st = grow_state(&k.bufs);
+        st.bufs.mark_fields_dead();
+        store_fresh(&cx, &mut st, k.bufs[0], 5, scratch.clone());
+        store_fresh(&cx, &mut st, k.bufs[1], 6, child_buf.clone());
+        st
+    };
+    let live = |st: &S, p: &Place| !cx.is_dead(st, p);
+    // A scalar write and a write of another field keep both.
+    let mut st = both();
+    run(&cx, &mut st, &stmt_of(StmtKind::Assign(field_of(THIS, 0), Rvalue::Use(Operand::Const(Const::Int(1))))), 9);
+    assert!(live(&st, &scratch) && live(&st, &child_buf), "{:?}", st.bufs);
+    // `this.child = c` stores a `Child`: it may replace `Child.buf` (the holder is replaced), not `H.scratch`.
+    let mut st = both();
+    run(&cx, &mut st, &assign(field_of(THIS, CHILD), Place::local(k.c)), 9);
+    assert!(live(&st, &scratch) && !live(&st, &child_buf), "a holder replacement drops the replaced class only: {:?}", st.bufs);
+    // `y.scratch = fresh` through an alias of `this` is a write of the same alias class as `this.scratch`.
+    let mut st = both();
+    store_fresh(&cx, &mut st, k.bufs[2], 7, field_of(k.y, SCRATCH));
+    assert!(live(&st, &child_buf) && st.bufs.is_revived(&cx.revive_key(&field_of(k.y, SCRATCH)).unwrap()) && !st.bufs.is_revived(&cx.revive_key(&scratch).unwrap()), "{:?}", st.bufs);
+    // A destination without a field key may replace anything: every revival goes.
+    let mut st = both();
+    let elem = Place { local: THIS, proj: vec![Proj::Field(CHILD), Proj::Index(Box::new(Operand::Const(Const::Int(0))))] };
+    run(&cx, &mut st, &assign(elem, Place::local(k.c)), 9);
+    assert!(!live(&st, &scratch) && !live(&st, &child_buf), "an unknown destination drops every revival: {:?}", st.bufs);
 }
 
 #[test]
@@ -1566,9 +1592,10 @@ fn alias_mediated_holder_write_invalidates_revived_field() {
     let cx = make_ctx(&k.body, &k.tcx, None, &sums);
     let mut st = revived_scratch(&cx, &k);
     run(&cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 6);
-    // `y.child = c` writes the object `this` names through its alias.
-    run(&cx, &mut st, &assign(field_of(k.y, CHILD), Place::local(k.c)), 7);
-    assert!(cx.is_dead(&st, &field_of(THIS, SCRATCH)), "a write through an alias of the holder drops the revival: {:?}", st.bufs);
+    // `y.scratch = this.scratch` writes the field `this` names through its alias, with a value that is not a recorded fresh buffer.
+    run(&cx, &mut st, &assign(field_of(k.y, SCRATCH), field_of(THIS, SCRATCH)), 7);
+    let key = cx.revive_key(&field_of(THIS, SCRATCH)).unwrap();
+    assert!(!st.bufs.is_revived(&key), "a write of the same alias class through an alias of the holder drops the revival: {:?}", st.bufs);
 }
 
 /// `H.run` with the block of the `touch` call emptied of statements, and that block's index.
@@ -1599,7 +1626,8 @@ fn join_drops_revived_fact_when_only_one_path_keeps_it() {
     let cx = make_ctx(&k.body, &k.tcx, None, &sums);
     let kept = revived_scratch(&cx, &k);
     let mut dropped = kept.clone();
-    run(&cx, &mut dropped, &assign(field_of(THIS, CHILD), Place::local(k.c)), 7);
+    // A write of the same alias class through an alias of the holder, of a value that is not a fresh buffer.
+    run(&cx, &mut dropped, &assign(field_of(k.y, SCRATCH), field_of(THIS, SCRATCH)), 7);
     let scratch = field_of(THIS, SCRATCH);
     assert!(cx.is_dead(&join(&kept, &dropped), &scratch) && cx.is_dead(&join(&dropped, &kept), &scratch), "live on one path only");
     assert!(!cx.is_dead(&join(&kept, &kept.clone()), &scratch), "kept on both paths");

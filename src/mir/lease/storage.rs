@@ -233,6 +233,11 @@ impl Bufs {
         self.revived.clear();
     }
 
+    /// A write that may replace fields of these alias classes: their revivals go, the others stay.
+    pub(super) fn invalidate_revived_classes(&mut self, classes: &BTreeSet<u32>) {
+        self.revived.retain(|k| !matches!(k, BufKey::Field { class, .. } if classes.contains(class)));
+    }
+
     // --- queries ---
 
     pub(super) fn key_dead(&self, k: &BufKey) -> bool {

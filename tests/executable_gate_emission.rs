@@ -234,3 +234,16 @@ fn a_read_of_the_grown_field_is_the_only_finding_and_is_not_emitted() {
     let err = emit.expect_err("emission must reject the edited body");
     assert!(err.contains("invalid MIR") && err.contains(RELOCATED), "{err}");
 }
+
+#[test]
+fn nested_alias_relocation_with_proven_ownership_is_the_only_finding() {
+    // Control: the same program reading another class's buffer (`H.scratch`) emits with no finding.
+    let (clean, emit) = verify_and_emit(&gate_fixtures::case5_owned_grow("h.scratch"), |_| {});
+    assert!(clean.is_empty() && emit.is_ok(), "clean control: {clean:#?} {emit:?}");
+    // `Child.run` grows its own `this.buf` (owned by its arena: no ownership finding), then reads `h.child.buf`, a nested
+    // path of the same `Child.buf` alias class: relocation is the only finding, and emission rejects it for that.
+    let (findings, emit) = verify_and_emit(&gate_fixtures::case5_owned_grow("h.child.buf"), |_| {});
+    assert!(!findings.is_empty() && findings.iter().all(|m| m.starts_with("fn Child.run") && m.contains("T1") && m.contains(RELOCATED)), "{findings:#?}");
+    let err = emit.expect_err("emission must reject the nested alias read");
+    assert!(err.contains("invalid MIR") && err.contains(RELOCATED) && !err.contains("owned by the destination"), "{err}");
+}

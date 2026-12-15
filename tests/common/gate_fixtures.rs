@@ -165,3 +165,12 @@ pub fn case5_alias_then_nested() -> String {
 pub fn case5_nested_then_alias() -> String {
     case5("this.child.buf", "c.buf")
 }
+
+/// #440 case 5, ownership proven: `Child.run` grows a local copy of its own `this.buf` (as `case4` does), then reads `read`
+/// (`h.child.buf` is the nested path of the same `Child.buf` alias class, `h.scratch` another class's field).
+pub fn case5_owned_grow(read: &str) -> String {
+    format!(
+        "class H {{\n    n: i32\n    scratch: Buf<i32>\n    child: Child\n}}\nclass Child {{\n    buf: Buf<i32>\n    unsafe fun run(h: H): i32 {{\n        this.buf = bufAlloc::<i32>(arenaOf(this), 1)\n        val local = this.buf\n        val grown = bufGrow(&local, 2)\n        return {read}.cap()\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()))\n        return h.child.run(h)\n    }}\n}}\n"
+    )
+}
