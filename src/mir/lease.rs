@@ -1212,6 +1212,13 @@ impl Ctx<'_> {
         (p.is_deref_only() && (p.is_bare() || self.place_ty(p).is_some_and(|t| self.is_buf(t)))).then_some(p.local)
     }
 
+    /// `*x` for a class-value local `x` that is no `Ref`/`ArenaRef` and no buffer: LLVM lowers a `Deref`-only place to the handle
+    /// `x` itself (`lower.rs`, `Proj::Deref => {}`), so a whole-handle write through it redefines `x` like `x = ..` (#460).
+    fn deref_class_handle_slot(&self, p: &Place) -> Option<Local> {
+        let d = self.body.local(p.local)?;
+        (p.is_deref_only() && !p.is_bare() && !self.is_ref_local(p.local) && !self.is_buf(d.ty) && self.is_class_value(d.ty)).then_some(p.local)
+    }
+
     /// What a place holds: a bare local follows the facts, a field of `x` is in `x`'s arena. A buffer's owner is dropped when
     /// its arena is re-created (`stmt`), and the holder of a field must be a current instance (`cur_owner`).
     fn read(&self, st: &S, region: RegionId, p: &Place) -> Option<Own> {
@@ -1312,7 +1319,9 @@ impl Ctx<'_> {
         let mut writes: Vec<&Place> = Vec::new();
         s.kind.walk(&mut |u| {
             if let Use::Def(p) | Use::Consume(p) = u {
-                if !p.is_bare() {
+                // `*x = ..` on a class handle redefines `x`, it writes no field: what `fo` knows of `x`'s object stays.
+                let handle_def = matches!(u, Use::Def(_)) && matches!(&s.kind, StmtKind::Assign(..)) && self.deref_class_handle_slot(p).is_some();
+                if !p.is_bare() && !handle_def {
                     writes.push(p);
                 }
             }
@@ -2157,7 +2166,7 @@ impl Ctx<'_> {
         match u {
             Use::Def(p) => {
                 // A whole-buffer definition through `Deref` replaces the local's facts like a bare one: nothing stale survives.
-                if let Some(l) = self.buf_local(p) {
+                if let Some(l) = self.buf_local(p).or_else(|| self.deref_class_handle_slot(p)) {
                     defs.push(l);
                 }
                 tdef.extend(temp(p));
@@ -2307,11 +2316,12 @@ impl Ctx<'_> {
                 g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(self.field_key(sp)) }));
                 gens.push(g);
             }
-        } else if !dst.is_bare() {
+        } else if !dst.is_bare() && self.deref_class_handle_slot(dst).is_none() {
             if let Some(c) = src_place.filter(|p| p.is_bare()).and_then(|p| st.caps.get(&p.local)) {
                 gens.extend(self.holders_of(dst.local).into_iter().map(|l| Gen { caps: Some(c.clone()), ..Gen::new(l) }));
             }
-        } else if dst.is_bare() {
+        } else {
+            // `dst` is bare, or `*x` on a class handle (#460): the facts of `x` follow the source as for `x = src`.
             let mut g = Gen::new(dst.local);
             g.own = src_place.and_then(|p| self.read(st, region, p).filter(|_| p.is_bare()));
             // #434: object identity follows a bare copy; a class value read out of a field takes the owner `fo` proved for it.
@@ -2554,7 +2564,7 @@ impl Ctx<'_> {
         written.extend(wrote.iter().copied());
         // A bare copy, move or borrow names the same allocation under another name.
         let alias_pts = match &s.kind {
-            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && src.is_bare() => {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if (dst.is_bare() || self.deref_class_handle_slot(dst).is_some()) && src.is_bare() => {
                 st.pts.get(&src.local).map(|m| (dst.local, m.clone()))
             }
             _ => None,
@@ -2587,7 +2597,7 @@ impl Ctx<'_> {
         // `x = y` with `x` already proven to name `y`'s object is no redefinition of the object `x` names. The proof is a plain copy
         // (`same_object`), never a match of types, arenas or allocation sites, and never for a buffer value.
         let copied_object = match &s.kind {
-            StmtKind::Assign(d, Rvalue::Use(Operand::Copy(sp))) if d.is_bare() && sp.is_bare() && d.local != sp.local && self.body.local(d.local).is_some_and(|x| !self.is_buf(x.ty)) => Some((d.local, sp.local)),
+            StmtKind::Assign(d, Rvalue::Use(Operand::Copy(sp))) if (d.is_bare() || self.deref_class_handle_slot(d).is_some()) && sp.is_bare() && d.local != sp.local && self.body.local(d.local).is_some_and(|x| !self.is_buf(x.ty)) => Some((d.local, sp.local)),
             _ => None,
         };
         let keep = copied_object.filter(|(x, y)| st.bufs.same_object(*x, *y)).map(|(x, _)| x);

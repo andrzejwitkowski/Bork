@@ -1990,3 +1990,78 @@ fn a_nested_relocation_mark_beats_an_exact_revival_of_its_alias_class() {
     assert!(st.bufs.is_revived(&kc), "the store revived its exact place: {:?}", st.bufs);
     assert!(cx.is_dead(&st, &c_buf), "the nested relocation mark of the alias class beats the revival: {:?}", st.bufs);
 }
+
+// --- #460: a whole-handle write through `*x` redefines the class handle `x` like `x = ..` ---
+
+fn deref_place(l: Local) -> Place {
+    Place { local: l, proj: vec![Proj::Deref] }
+}
+
+/// `main` of `HOLDER` with two `S` handles `x`, `y`, and a state in which `y` carries a full set of facts and `x` stale ones.
+fn with_two_handles(f: impl FnOnce(&Ctx<'_>, Local, Local, S)) {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (x, y) = two_holders(&tcx, body);
+    assert_ne!(x, y);
+    let sums = Summaries::default();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let mut st = s();
+    st.f.insert(y, Own::Param(Local(3)));
+    st.oid.insert(y, 11);
+    st.pts.insert(y, BTreeSet::from([11, 12]));
+    st.pv.insert(y, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]));
+    st.f.insert(x, Own::Param(Local(1)));
+    st.oid.insert(x, 5);
+    st.pts.insert(x, BTreeSet::from([5]));
+    f(&cx, x, y, st);
+}
+
+#[test]
+fn a_deref_handle_copy_gives_the_target_the_facts_of_a_bare_source_like_a_bare_copy() {
+    with_two_handles(|cx, x, y, st| {
+        for dst in [Place::local(x), deref_place(x)] {
+            let mut st = st.clone();
+            run(cx, &mut st, &assign(dst.clone(), Place::local(y)), 0);
+            assert_eq!(st.f.get(&x), Some(&Own::Param(Local(3))), "{dst:?}");
+            assert_eq!(st.oid.get(&x), Some(&11), "{dst:?}");
+            assert_eq!(st.pts.get(&x), Some(&BTreeSet::from([11, 12])), "{dst:?}");
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }])), "{dst:?}");
+        }
+    });
+}
+
+#[test]
+fn a_deref_handle_copy_of_a_field_or_a_dereferenced_source_invalidates_the_target_and_proves_no_identity() {
+    with_two_handles(|cx, x, y, st| {
+        for src in [Place { local: y, proj: vec![Proj::Field(1)] }, deref_place(y)] {
+            let mut st = st.clone();
+            st.bufs.set_same(x, y);
+            run(cx, &mut st, &assign(deref_place(x), src.clone()), 0);
+            assert_eq!((st.f.get(&x), st.oid.get(&x), st.pts.get(&x)), (None, None, None), "{src:?}");
+            assert!(!st.bufs.same_object(x, y), "{src:?}");
+        }
+    });
+}
+
+#[test]
+fn a_deref_handle_copy_keeps_the_buffer_keys_only_with_a_proven_identity_and_the_field_owner_facts() {
+    with_two_handles(|cx, x, y, st| {
+        let (b, k) = (known(7), BTreeMap::from([((5u32, 0u32), Own::Param(Local(2)))]));
+        let mut proven = st.clone();
+        proven.bufs.set_same(x, y);
+        proven.bufs.set(x, fact(&[b]));
+        proven.fo = k.clone();
+        run(cx, &mut proven, &assign(deref_place(x), Place::local(y)), 0);
+        assert_eq!(proven.bufs.fact(x), fact(&[b]), "same_object(x, y): the keys of x survive");
+        assert_eq!(proven.fo, k, "a handle redefinition writes no field");
+        let mut unproven = st.clone();
+        unproven.bufs.set(x, fact(&[b]));
+        run(cx, &mut unproven, &assign(deref_place(x), Place::local(y)), 0);
+        assert_ne!(unproven.bufs.fact(x), fact(&[b]), "no proof: the old keys are forgotten");
+        // A real field write still invalidates `fo`.
+        let mut written = st.clone();
+        written.fo = k.clone();
+        run(cx, &mut written, &assign(Place { local: x, proj: vec![Proj::Deref, Proj::Field(0)] }, Place::local(y)), 0);
+        assert!(written.fo.is_empty(), "{:?}", written.fo);
+    });
+}
