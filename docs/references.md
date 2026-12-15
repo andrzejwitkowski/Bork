@@ -534,7 +534,7 @@ odrzucić. Nie wolno natomiast dereferencjonować `object` po nieudanej obserwac
 `Strong`, `Weak`, `Arena` i `Borrow` są szczegółami planera oraz runtime, a nie
 typami, które użytkownik musi wybierać. W kodzie Borka istnieją tylko `ArenaRef<T>` i `Ref<T>`:
 
-- `ArenaRef<T>` i `Ref<T>` mogą zawierać żywy obiekt, `None` albo wygasły target;
+- `ArenaRef<T>` może zawierać żywy obiekt, `None` albo wygasły target (słaba krawędź wsteczna); niepusty `Ref<T>` utrzymuje cel przy życiu, dopóki uchwyt jest osiągalny, więc po konwersji wygasłego `ArenaRef<T>` jest `None`, a nie wygasłym celem;
 - `if val`, `when` i `?.` wykonują bezpieczną obserwację i udostępniają
   krótkotrwałe `&T` tylko wtedy, gdy obiekt faktycznie żyje;
 - compiler sam dobiera arenę, lease i kierunek krawędzi na podstawie escape oraz
