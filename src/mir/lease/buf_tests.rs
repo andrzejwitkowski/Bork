@@ -1714,6 +1714,44 @@ fn growing_a_local_loaded_from_a_field_consumes_locals_of_its_alias_class_only()
     assert!(!dead(&st, lc) && !cx.is_dead(&st, &field_of(k.c, 0)), "`Child.buf` is another alias class: {:?}", st.bufs);
 }
 
+/// `x = A; alias = A; tmp = x.scratch; x = B; grown = grow(tmp); x.scratch = fresh; use(alias.scratch)`: `tmp` still names the
+/// storage of `A.scratch` after `x` names `B`, so the grow consumes `A.scratch` and a store into `B.scratch` must not revive it.
+/// `y` plays `x`, `this` plays `alias`; `redefine` is the statement that makes `y` name another object.
+fn stale_holder_state(cx: &Ctx<'_>, k: &Classed, redefine: bool, copy_tmp: bool) -> S {
+    let mut st = grow_state(&k.bufs);
+    let (tmp, copy, grown, fresh) = (k.bufs[0], k.bufs[1], k.bufs[2], k.bufs[3]);
+    run(cx, &mut st, &assign(Place::local(k.y), Place::local(THIS)), 1);
+    run(cx, &mut st, &assign(Place::local(tmp), field_of(k.y, SCRATCH)), 2);
+    let src = if copy_tmp {
+        run(cx, &mut st, &assign(Place::local(copy), Place::local(tmp)), 3);
+        copy
+    } else {
+        tmp
+    };
+    if redefine {
+        run(cx, &mut st, &assign(Place::local(k.y), field_of(THIS, 3)), 4);
+    }
+    run(cx, &mut st, &grow(grown, src), 5);
+    store_fresh(cx, &mut st, fresh, 6, field_of(k.y, SCRATCH));
+    st
+}
+
+#[test]
+fn a_store_into_the_new_holder_does_not_revive_the_storage_a_stale_local_relocated() {
+    let k = classed(4);
+    let sums = Summaries::default();
+    let cx = make_ctx(&k.body, &k.tcx, None, &sums);
+    let old_object = field_of(THIS, SCRATCH);
+    // Control: without the holder redefinition the store is into the object that was relocated, so it is live again.
+    let st = stale_holder_state(&cx, &k, false, false);
+    assert!(!cx.is_dead(&st, &field_of(k.y, SCRATCH)), "control: a store into the relocated field itself revives it: {:?}", st.bufs);
+    // The holder is redefined before the grow: `this.scratch` (the old object) stays consumed, whichever local carries the buffer.
+    for copy_tmp in [false, true] {
+        let st = stale_holder_state(&cx, &k, true, copy_tmp);
+        assert!(cx.is_dead(&st, &old_object), "copy_tmp={copy_tmp}: the old object's relocated storage stays dead: {:?}", st.bufs);
+    }
+}
+
 #[test]
 fn holder_replacement_after_relocation_stays_conservative() {
     let k = classed(3);

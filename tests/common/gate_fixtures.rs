@@ -174,3 +174,14 @@ pub fn case5_owned_grow(read: &str) -> String {
 fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>(), Child(bufEmpty::<i32>()))\n        return h.child.run(h)\n    }}\n}}\n"
     )
 }
+
+/// #440 holder redefinition before the relocation. The frontend has no reassignable reference local, so the program names the
+/// holder `x` (`val x = this`) and the emission test edits the production MIR to redefine `x` to `other` between the load of
+/// `x.buf` and the grow of the loaded local. `H.fresh` allocates in its receiver's arena, so the store stays owned in both forms.
+pub fn holder_redefined_before_relocation(copy_local: bool) -> String {
+    let (copy, src) = if copy_local { ("        val copy = tmp\n", "copy") } else { ("", "tmp") };
+    format!(
+        "class H {{\n    n: i32\n    buf: Buf<i32>\n    unsafe fun fresh(cap: i32): Buf<i32> {{\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }}\n    unsafe fun run(other: H): i32 {{\n        this.buf = this.fresh(1)\n        val x = this\n        val tmp = x.buf\n{copy}        val grown = bufGrow(&{src}, 2)\n        x.buf = x.fresh(1)\n        return this.buf.cap()\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>())\n        val o = H(0, bufEmpty::<i32>())\n        return h.run(o)\n    }}\n}}\n"
+    )
+}

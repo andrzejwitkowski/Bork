@@ -218,6 +218,16 @@ impl Bufs {
                 self.dead.insert(BufKey::Field { base: Local(u32::MAX), class, path, nested });
             }
         }
+        // A local that still names the storage of `l.f` (a load or copy made before the redefinition) keeps naming the old
+        // object's: a relocation through it must mark the same moved base, or a store into the new `l.f` would revive it.
+        let moved_names: Vec<(Local, Fact)> = self.names.iter().filter(|(_, f)| f.alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { base, .. }) if *base == l))).map(|(n, f)| (*n, f.clone())).collect();
+        for (n, mut f) in moved_names {
+            f.alts = f.alts.into_iter().map(|a| match a {
+                Store::Known(BufKey::Field { base, class, path, nested }) if base == l => Store::Known(BufKey::Field { base: Local(u32::MAX), class, path, nested }),
+                a => a,
+            }).collect();
+            self.names.insert(n, f);
+        }
         self.drop_revived_of(l);
     }
 

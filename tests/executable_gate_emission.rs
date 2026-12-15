@@ -247,3 +247,35 @@ fn nested_alias_relocation_with_proven_ownership_is_the_only_finding() {
     let err = emit.expect_err("emission must reject the nested alias read");
     assert!(err.contains("invalid MIR") && err.contains(RELOCATED) && !err.contains("owned by the destination"), "{err}");
 }
+
+/// Redefines the holder local `x` to the parameter `other` right before the grow of the loaded buffer local: the production
+/// builder cannot express a reassigned reference local, so the statement is inserted into the production MIR.
+fn redefine_holder_before_the_grow(b: &mut Body) {
+    use bork::mir::{IntrinsicOp, Operand, Place, Rvalue, Statement, StmtKind};
+    if b.name != "H.run" {
+        return;
+    }
+    let local = |name: &str| bork::mir::Local(b.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no local {name}")) as u32);
+    let (x, other) = (local("x"), local("other"));
+    let (bi, si) = b.blocks.iter().enumerate().find_map(|(bi, k)| k.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Intrinsic { op: IntrinsicOp::BufGrow, .. })).map(|si| (bi, si))).expect("the body grows a buffer");
+    let mut redefine: Statement = b.blocks[bi].stmts[si].clone();
+    redefine.kind = StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place::local(other))));
+    b.blocks[bi].stmts.insert(si, redefine);
+}
+
+#[test]
+fn a_holder_redefined_before_the_relocation_keeps_the_old_object_consumed() {
+    for copy in [false, true] {
+        let src = gate_fixtures::holder_redefined_before_relocation(copy);
+        // Control (unedited): `x` is `this`, so the store replaces the relocated field itself and the read is live.
+        let (clean, emit) = verify_and_emit(&src, |_| {});
+        assert!(clean.is_empty() && emit.is_ok(), "copy={copy} control: {clean:#?} {emit:?}");
+        // `x` names `other` when the loaded local is grown: the store into `x.buf` is another object's field, and
+        // `this.buf` (the storage the grow consumed) is read afterwards.
+        let (findings, emit) = verify_and_emit(&src, redefine_holder_before_the_grow);
+        assert!(!findings.is_empty() && findings.iter().all(|m| m.starts_with("fn H.run") && m.contains("T1") && m.contains(RELOCATED)), "copy={copy}: {findings:#?}");
+        assert!(findings.iter().all(|m| !m.contains("owned by the destination") && !m.contains("not proven to be a new allocation") && !m.contains(NO_OWNER)), "copy={copy}: relocation is the only cause: {findings:#?}");
+        let err = emit.expect_err("emission must reject the stale-holder read");
+        assert!(err.contains("invalid MIR") && err.contains(RELOCATED), "copy={copy}: {err}");
+    }
+}
