@@ -305,6 +305,8 @@ fn member_hover(
         .filter_map(|(span, id)| Some((span, analysis.members.get(id)?)))
         .filter(|(span, member)| {
             span_contains(**span, offset)
+                // `recv.name` is keyed by the whole expression; only the field token itself is the field.
+                && !matches!(member, MemberRef::ObjectField { name, .. } if offset < span.end.saturating_sub(name.len()))
                 && match member {
                     MemberRef::Field { name, .. }
                     | MemberRef::ObjectField { name, .. }
@@ -747,6 +749,20 @@ fun main(): i32 {
         assert!(h.contains("Type: `Ref<Node>`") && h.contains("Guarantee: `Ref<T>`"), "{h}");
         let h = hover_at(CELL_SRC, "value\n}", 0);
         assert!(h.contains("Type: `ArenaRef<Node>`") && !h.contains("Guarantee"), "{h}");
+    }
+
+    #[test]
+    fn hover_on_a_field_named_like_its_receiver_picks_the_token_under_the_cursor() {
+        let src = "class Node {\n    id: i32\n    node: Ref<Node>\n}\nfun main() {\n    val node = Node(1, None)\n    val x = node.node\n}\n";
+        let analysis = analyze_source(src);
+        let at = |needle: &str| byte_offset_to_position(src, src.find(needle).unwrap());
+        // The member map keys `node.node` as one span: the receiver token must not get the field's hover.
+        assert_eq!(member_hover(&analysis, src, at("node.node")), None);
+        let field = member_hover(&analysis, src, at("node\n}")).expect("field hover");
+        assert!(field.contains("Type: `Ref<Node>`") && field.contains("Guarantee"), "{field}");
+        // The full hover agrees on both tokens.
+        assert!(!hover_at(src, "node.node", 0).contains("Guarantee"));
+        assert!(hover_at(src, "node\n}", 0).contains("Guarantee"));
     }
 
     /// Completion labels at the `|` in `text` (the marker is removed).
