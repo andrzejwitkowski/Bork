@@ -918,6 +918,8 @@ Expected PASS; only case 5 positive and the recast nested tests changed; all pre
 
 ## Task 6: Emission/CLI harness for every repaired case and negative
 
+> **As implemented (supersedes the example assertions below):** every case gets in-process production verification and LLVM emission. The public `bork build` half applies only to fixtures without `unsafe`; cases 3-5 contain `unsafe`, so their CLI half asserts the frontend rejection (`` `unsafe` is only allowed in the prelude``), not an `invalid MIR` diagnostic or a successful build. The public unsafe policy is unchanged. See `tests/executable_gate_emission.rs` (`assert_cli`).
+
 **Objective:** For every repaired source case require production executable verification (`build_program` production MIR + `verify_executable_with` zero findings), actual LLVM emission (`emit_module_from` Ok), and public `bork build` success; for every new negative require the intended named verifier finding, `emit_module_from` error containing `invalid MIR`, and public CLI build failing with `invalid MIR`.
 
 **Files:**

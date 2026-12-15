@@ -48,7 +48,7 @@ fn verify_and_emit(source: &str, edit: impl Fn(&mut Body)) -> (Vec<String>, Resu
 
 fn run_case(name: &str, source: &str) -> Outcome {
     let (findings, emit) = verify_and_emit(source, |_| {});
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("b440-emission-{name}"));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("b440-emission-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (src, bin) = (dir.join("case.bork"), dir.join("case.bin"));
