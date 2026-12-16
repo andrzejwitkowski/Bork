@@ -342,15 +342,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -856,7 +853,6 @@ fn find (parent=true, sink=true) {
   bb6:
     switch copy _10 [ 1 -> bb7, else -> bb8]
   bb7:
-    region_enter r2
     storage_live _11
     _12 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _12 Enum("Option<ArenaRef<Node>>")
@@ -865,8 +861,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -892,7 +886,6 @@ fn find (parent=true, sink=true) {
     ref_drop move _15
     switch copy _18 [ 1 -> bb13, else -> bb14]
   bb11:
-    region_enter r6
     storage_live _24
     _25 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _25 Enum("Option<ArenaRef<Node>>")
@@ -901,8 +894,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r6
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -922,7 +913,6 @@ fn find (parent=true, sink=true) {
     _20 = eq(copy _17.0, 5)
     switch copy _20 [ 1 -> bb15, else -> bb16]
   bb15:
-    region_enter r5
     storage_live _21
     _22 = ref_clone copy _13
     _23 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
@@ -935,8 +925,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r5
-    collection_safepoint
     region_exit r4
     collection_safepoint
     region_exit r3
@@ -1006,15 +994,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -1540,15 +1525,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2416,15 +2398,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2902,7 +2881,6 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _8
@@ -2911,8 +2889,6 @@ fn pick (parent=true, sink=true) {
     _0 = copy _9
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3316,7 +3292,6 @@ fn find (parent=true, sink=true) {
     ref_drop move _12
     switch copy _15 [ 1 -> bb10, else -> bb11]
   bb8:
-    region_enter r5
     storage_live _20
     _21 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _21 Enum("Option<ArenaRef<Node>>")
@@ -3325,8 +3300,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r5
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -3424,15 +3397,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3850,15 +3820,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5083,7 +5050,6 @@ fn find (parent=true, sink=true) {
     ref_drop move _12
     switch copy _15 [ 1 -> bb10, else -> bb11]
   bb8:
-    region_enter r5
     storage_live _21
     _22 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _22 Enum("Option<ArenaRef<Node>>")
@@ -5092,8 +5058,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r5
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -5113,7 +5077,6 @@ fn find (parent=true, sink=true) {
     _17 = eq(copy _14.0, 5)
     switch copy _17 [ 1 -> bb12, else -> bb13]
   bb12:
-    region_enter r4
     storage_live _18
     _19 = ref_clone copy _10
     _20 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
@@ -5126,8 +5089,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r4
-    collection_safepoint
     region_exit r3
     collection_safepoint
     region_exit r2
@@ -5197,15 +5158,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5705,7 +5663,6 @@ fn find (parent=true, sink=true) {
     storage_dead _4
     region_exit r1
     collection_safepoint
-    region_enter r3
     storage_live _14
     _15 = borrow _1
     _16 = call pick(copy _15, 0) +current +result_sink -> bb8
@@ -5737,7 +5694,6 @@ fn find (parent=true, sink=true) {
   bb9:
     switch copy _18 [ 1 -> bb10, else -> bb11]
   bb10:
-    region_enter r4
     storage_live _19
     _20 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _20 Enum("Option<ArenaRef<Node>>")
@@ -5745,17 +5701,11 @@ fn find (parent=true, sink=true) {
     storage_dead _19
     storage_dead _14
     storage_dead _2
-    region_exit r4
-    collection_safepoint
-    region_exit r3
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
   bb11:
     storage_dead _14
-    region_exit r3
-    collection_safepoint
     _21 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _21 Enum("Option<ArenaRef<Node>>")
     _0 = copy _21
@@ -5818,15 +5768,12 @@ fn pick (parent=true, sink=true) {
     _6 = ge(copy _2, copy _5)
     switch copy _6 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _7
     _8 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _8 Enum("Option<ArenaRef<Node>>")
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return

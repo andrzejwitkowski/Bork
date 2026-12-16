@@ -198,6 +198,48 @@ fn assert_dataflow(f: &Flow, stored: bool, what: &str) -> Local {
     rehomed
 }
 
+/// #464 review: `Cell<T> { value: T? }` with `T = Ref<U>` has the field type `Option<handle>`, which already is the result type
+/// (`T?` flattens): the whole enum is copied with its handles, it is not wrapped in a second `Some`.
+fn program_generic_nullable_field(kind: &str) -> String {
+    format!(
+        "class Node {{ id: i32 }}\nclass Cell<T> {{ value: T? }}\nfun read<T>(r: {kind}<Cell<T>>): T? {{ return r?.value }}\n\
+         fun main(): i32 {{\n val n: {kind}<Node> = Node(5)\n val c: {kind}<Cell<{kind}<Node>>> = Cell(Some(n))\n val q = read(c)\n val keep = c?.value\n \
+         return if val x = q {{ if val v = x?.id {{ v }} else {{ 1000 }} }} else {{ 10000 }}\n}}\n"
+    )
+}
+
+/// #464 review: the field read sits in a `return if`, so the temporary result of the `if` must go to the caller's arena too.
+/// The caller reads the handle after `get` has returned (and its frame arena is gone).
+fn program_return_if(recv: &str, field: &str) -> String {
+    let k = expected(recv, field);
+    holder(field)
+        + &format!(
+            "fun get(r: {recv}<Holder>, flag: bool): {field}<Parent> {{ return if (flag) {{ r?.parent }} else {{ None }} }}\n\
+             fun main(): i32 {{\n val h = Holder(1, Parent({k}))\n val r: {recv}<Holder> = h\n val p = get(r, true)\n val none = get(r, false)\n \
+             val a = if val q = p {{ q.id }} else {{ 0 }}\n val b = if val q = none {{ 100 }} else {{ 0 }}\n return a + b\n}}\n"
+        )
+}
+
+/// The generic form of the same: the `if` has the type `Option<handle>` after monomorphization, so its slot is an enum slot.
+fn program_return_if_generic(kind: &str) -> String {
+    format!(
+        "class Node {{ id: i32 }}\nclass Cell<T> {{ value: T }}\nfun pick<T>(r: {kind}<Cell<T>>, flag: bool): T? {{ return if (flag) {{ r?.value }} else {{ None }} }}\n\
+         fun main(): i32 {{\n val n: {kind}<Node> = Node(5)\n val c: {kind}<Cell<{kind}<Node>>> = Cell(n)\n val q = pick(c, true)\n val z = pick(c, false)\n \
+         val a = if val x = q {{ if val v = x?.id {{ v }} else {{ 1000 }} }} else {{ 10000 }}\n val b = if val y = z {{ 100 }} else {{ 0 }}\n return a + b\n}}\n"
+    )
+}
+
+/// #464 review: a dead receiver and a live one with a dead field must be told apart (both used to give 99). `child` survives
+/// through `saved`, its `parent` does not. Each program reads `alive` on the receiver of the `?.` first:
+/// `10 * receiver_alive + (1 if the field was there)`.
+const RECEIVER_GONE: &str = "class Node {\n    id: i32\n    parent: ArenaRef<Node>\n}\n\
+fun main(): i32 {\n    var saved: ArenaRef<Node> = None\n    {\n        val parent = Node(1, None)\n        val child = Node(2, parent)\n        saved = child\n    }\n    \
+var out = 98\n    if val c = saved {\n        val w: ArenaRef<Node> = c.parent\n        val alive = if val z = w { 1 } else { 0 }\n        val gp = w?.parent\n        \
+val field = if val q = gp { 1 } else { 0 }\n        out = 10 * alive + field\n    }\n    return out\n}\n";
+const FIELD_GONE: &str = "class Node {\n    id: i32\n    parent: ArenaRef<Node>\n}\n\
+fun main(): i32 {\n    var saved: ArenaRef<Node> = None\n    {\n        val parent = Node(1, None)\n        val child = Node(2, parent)\n        saved = child\n    }\n    \
+val alive = if val c = saved { 1 } else { 0 }\n    val p = saved?.parent\n    val field = if val q = p { 1 } else { 0 }\n    return 10 * alive + field\n}\n";
+
 #[test]
 fn mir_clones_then_rehomes_then_releases_the_observation() {
     for (recv, field) in cells() {
@@ -217,6 +259,22 @@ fn a_field_that_is_a_handle_only_after_monomorphization_is_cloned_rehomed_and_st
             // The handle goes into the `Option` through the enum's own drop glue, exactly like a constructed `Some(..)`.
             assert!(f.present.iter().any(|s| matches!(&s.kind, StmtKind::RegisterDrop { glue: bork::mir::DropGlue::Enum(_), .. })), "{what}");
         }
+    }
+}
+
+/// #464 review: `value: T?` with `T = Ref<U>` gives `r?.value` the type `Option<Option<handle>>`. That is an enum field read through
+/// `?.`, which the builder refuses up front (`SafeFieldEnum`, before `safe_ref_field` can wrap a whole `Option` as a handle), so no
+/// MIR with mismatched types is ever produced.
+#[test]
+fn a_nullable_field_of_a_generic_class_is_refused_not_miscompiled() {
+    for kind in KINDS {
+        let source = program_generic_nullable_field(kind);
+        let mut result = check(&source);
+        assert!(result.is_ok(), "frontend rejected: {:?}\n{source}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).unwrap();
+        let err = build_program(&mono, &result.tcx).expect_err("an enum field through `?.` is not supported");
+        assert!(format!("{err:?}").contains("SafeFieldEnum"), "{kind}: {err:?}");
     }
 }
 
@@ -291,12 +349,16 @@ fn run_cases() -> Vec<Case> {
     for field in KINDS {
         all.push(case(format!("last_keeper_ArenaRef_{field}"), program_last_keeper(field), expected("ArenaRef", field), true));
     }
+    all.push(case("receiver_gone", RECEIVER_GONE.into(), 0, false));
+    all.push(case("field_gone", FIELD_GONE.into(), 10, false));
     for kind in KINDS {
         all.push(case(format!("generic_{kind}"), program_generic(kind), 5, true));
+        all.push(case(format!("return_if_generic_{kind}"), program_return_if_generic(kind), 5, true));
     }
     for (recv, field) in cells() {
         let k = expected(recv, field);
         all.push(case(format!("live_{recv}_{field}"), program(recv, field), k, false));
+        all.push(case(format!("return_if_{recv}_{field}"), program_return_if(recv, field), k, true));
         all.push(case(format!("none_field_{recv}_{field}"), program_none_field(recv, field), k, false));
         all.push(case(format!("none_receiver_{recv}_{field}"), program_none_receiver(recv, field), k, false));
         all.push(case(format!("chained_{recv}_{field}"), program_chained(recv, field), k, false));

@@ -2692,7 +2692,6 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     _10 = ref_clone copy _8
     _11 = call_closure copy _1.1(move _10) +current -> bb9
   bb8:
-    region_enter r4
     storage_live _15
     _16 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _16 Enum("Option<ArenaRef<Node>>")
@@ -2701,8 +2700,6 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _5
     storage_dead _3
     storage_dead _2
-    region_exit r4
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -2711,7 +2708,6 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
   bb9:
     switch copy _11 [ 1 -> bb10, else -> bb11]
   bb10:
-    region_enter r3
     storage_live _12
     _13 = ref_clone copy _8
     _14 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
@@ -2723,8 +2719,6 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _5
     storage_dead _3
     storage_dead _2
-    region_exit r3
-    collection_safepoint
     region_exit r2
     collection_safepoint
     region_exit r1
@@ -2766,15 +2760,12 @@ fn Iterator@0.next<ArenaRef<Node>> (parent=true, sink=true) {
     _5 = ge(copy _1.1, copy _4)
     switch copy _5 [ 1 -> bb2, else -> bb3]
   bb2:
-    region_enter r1
     storage_live _6
     _7 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _7 Enum("Option<ArenaRef<Node>>")
     _0 = copy _7
     storage_dead _6
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
