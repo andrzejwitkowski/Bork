@@ -395,7 +395,7 @@ fn entry_bufs(rng: &mut Rng) -> Bufs {
     let mut a = Bufs::default();
     for l in LOCALS {
         if rng.chance(1, 2) {
-            a.set(l, Fact::of(Store::Entry(0)));
+            a.set(l, Fact::of(Store::Entry(l.0 as usize)));
         }
     }
     a

@@ -301,3 +301,37 @@ fn a_counted_root_between_arenas_of_one_loop_iteration_emits() {
     assert_emits("loop_control", gate_fixtures::LOOP_CONTROL);
     assert_emits("loop_root", gate_fixtures::LOOP_ROOT);
 }
+
+// ---- #467 C1: `Forwarded` buffer results ----
+
+const NOT_NEW: &str = "is not proven to be a new allocation that no other field holds";
+
+#[test]
+fn forward_emits() {
+    assert_emits("forward", &gate_fixtures::forward());
+}
+
+#[test]
+fn forward_wrapper_emits() {
+    assert_emits("forward_wrapper", &gate_fixtures::forward_wrapper());
+}
+
+#[test]
+fn forward_independent_emits() {
+    assert_emits("forward_independent", &gate_fixtures::forward_independent());
+}
+
+#[test]
+fn forward_field_read_of_another_class_emits() {
+    assert_emits("forward_field", &gate_fixtures::forward_field("this.other"));
+}
+
+#[test]
+fn forward_after_is_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("forward_after", &gate_fixtures::forward_after(), RELOCATED);
+}
+
+#[test]
+fn forward_publish_twice_is_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("forward_publish", &gate_fixtures::forward_publish(true), NOT_NEW);
+}

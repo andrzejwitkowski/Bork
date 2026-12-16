@@ -75,6 +75,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BufKey, Local, Own};
 
+/// The one rule for a redefined local `l` (#467): a field key based on `l` named the old object's field, so it moves to a base no
+/// local can be (`Local(u32::MAX)`); only the base changes, the alias class, path and nesting stay. Every record that keeps a
+/// field key across the redefinition (names, dead marks, call snapshots, grown fields) applies it, never its own copy.
+pub(super) fn rebase_key(k: BufKey, l: Local) -> BufKey {
+    match k {
+        BufKey::Field { base, class, path, nested } if base == l => BufKey::Field { base: Local(u32::MAX), class, path, nested },
+        k => k,
+    }
+}
+
 /// One possible storage of a buffer (see the module docs).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Store {
@@ -101,6 +111,13 @@ impl Fact {
 
     pub(super) fn of(s: Store) -> Fact {
         Fact { alts: BTreeSet::from([s]), consumed: false }
+    }
+
+    /// The fact after the local `l` is redefined: a field key based on `l` named the old object's field and moves to a base no
+    /// local can be (the one rule `forget` applies to every fact; a snapshot taken before a redefinition uses it too).
+    pub(super) fn rebased(mut self, l: Local) -> Fact {
+        self.alts = self.alts.into_iter().map(|a| if let Store::Known(k) = a { Store::Known(rebase_key(k, l)) } else { a }).collect();
+        self
     }
 
     fn is_default(&self) -> bool {
@@ -217,20 +234,14 @@ impl Bufs {
         let moved: Vec<BufKey> = self.dead.iter().filter(|k| matches!(k, BufKey::Field { base, .. } if *base == l)).copied().collect();
         for k in moved {
             self.dead.remove(&k);
-            if let BufKey::Field { class, path, nested, .. } = k {
-                // `key_dead` matches by alias class whatever the base: the rebase only keeps `revive`'s exact-mark removal off it.
-                self.dead.insert(BufKey::Field { base: Local(u32::MAX), class, path, nested });
-            }
+            // `key_dead` matches by alias class whatever the base: the rebase only keeps `revive`'s exact-mark removal off it.
+            self.dead.insert(rebase_key(k, l));
         }
         // A local that still names the storage of `l.f` (a load or copy made before the redefinition) keeps naming the old
         // object's: a relocation through it must mark the same moved base, or a store into the new `l.f` would revive it.
         let moved_names: Vec<(Local, Fact)> = self.names.iter().filter(|(_, f)| f.alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { base, .. }) if *base == l))).map(|(n, f)| (*n, f.clone())).collect();
-        for (n, mut f) in moved_names {
-            f.alts = f.alts.into_iter().map(|a| match a {
-                Store::Known(BufKey::Field { base, class, path, nested }) if base == l => Store::Known(BufKey::Field { base: Local(u32::MAX), class, path, nested }),
-                a => a,
-            }).collect();
-            self.names.insert(n, f);
+        for (n, f) in moved_names {
+            self.names.insert(n, f.rebased(l));
         }
         self.same.retain(|(a, b)| *a != l && *b != l);
         self.drop_revived_of(l);

@@ -494,7 +494,7 @@ struct Ctx<'a> {
     sums: &'a Summaries,
     /// #434: per `Return` block, the argument local that owns the buffer the body returns (`None`: not proven). Overwritten on
     /// every visit, so after the fixpoint it holds the settled states.
-    ret_buf: std::cell::RefCell<BTreeMap<usize, Option<Local>>>,
+    ret_buf: std::cell::RefCell<BTreeMap<usize, Option<BufResult>>>,
     /// #426.1a: per `Return` block, where the returned `Ref` may come from (`None` = not proven).
     ret_refs: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<RefTarget>>>>,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
@@ -533,13 +533,22 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
 /// and a call result keeps having no owner. Transitive through acyclic calls (callees are summarised first); recursion is `Unknown`.
 #[derive(Clone, Default, Debug)]
 pub struct Summaries {
-    /// Callee name -> index (among its arguments) of the argument whose arena holds the returned buffer.
-    buf: BTreeMap<String, usize>,
+    /// Callee name -> what its returned buffer is for a caller (`BufResult`).
+    buf: BTreeMap<String, BufResult>,
     /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
     field_preserving: BTreeSet<String>,
     /// #426.1a: callee name -> where its `Ref` result may come from (an argument, or `FreshFree`). Empty = the
     /// result is `None` on every reachable return. Absent = unknown (fail closed).
     ref_results: BTreeMap<String, BTreeSet<RefTarget>>,
+}
+
+/// What a callee's returned `Buf` is, for its callers (#467). Indices are positions in `Call.args`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BufResult {
+    /// A new, live, unpublished allocation the callee made in the arena of argument `k`.
+    FreshIn(usize),
+    /// The existing storage of argument `i`, handed back unchanged: no new `Site`, no `born`, no freshness.
+    Forwarded(usize),
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -633,8 +642,8 @@ impl Summaries {
             if body_preserves_field_owners(unique[name], &sums) {
                 sums.field_preserving.insert(name.to_string());
             }
-            if let Some(i) = buf_summary(unique[name], tcx, &sums) {
-                sums.buf.insert(name.to_string(), i);
+            if let Some(r) = buf_summary(unique[name], tcx, &sums) {
+                sums.buf.insert(name.to_string(), r);
             }
             if let Some(set) = ref_summary(unique[name], tcx, &sums) {
                 sums.ref_results.insert(name.to_string(), set);
@@ -767,7 +776,7 @@ fn body_preserves_field_owners(body: &Body, sums: &Summaries) -> bool {
         && body.blocks.iter().all(|b| b.stmts.iter().all(|s| stmt_preserves_fields(&s.kind)) && b.term.as_ref().is_none_or(|t| term_preserves_fields(&t.kind, sums)))
 }
 
-fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
+fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BufResult> {
     let ret_is_buf = body.local(body.ret).is_some_and(|l| tcx.buf_elem(l.ty).or_else(|| tcx.segbuf_elem(l.ty)).is_some());
     if !ret_is_buf {
         return None;
@@ -777,9 +786,10 @@ fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
     if !found.is_empty() {
         return None;
     }
-    let owner = rets.values().copied().collect::<Option<Vec<Local>>>()?;
-    let first = *owner.first()?;
-    if owner.iter().any(|o| *o != first) {
+    let results = rets.values().copied().collect::<Option<Vec<BufResult>>>()?;
+    let first = *results.first()?;
+    // One kind and one index on every reachable return: a mix of `FreshIn` and `Forwarded`, or two indices, has no summary.
+    if results.iter().any(|r| *r != first) {
         return None;
     }
     // The returned storage must not leave the body by any route the analysis does not follow.
@@ -787,7 +797,7 @@ fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
     if cx.buf_leaves(body) {
         return None;
     }
-    body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).position(|(i, _)| Local(i as u32) == first)
+    Some(first)
 }
 
 /// #426.1a: the argument positions a `Ref`/`ArenaRef` result may come from, over every reachable return, or `None` when any
@@ -839,7 +849,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
     cx
 }
 
-fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<Local>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>) {
+fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>) {
     let cx = make_ctx(body, tcx, sp, sums);
     let mut entry = S::default();
     for (i, l) in body.locals.iter().enumerate() {
@@ -1434,14 +1444,20 @@ impl Ctx<'_> {
 
     /// The argument local whose arena owns the buffer this body returns, at a `Return` in state `st` (#434): a new allocation
     /// (`Site`) of this body, unpublished and unconsumed, with no other name that could differ, owned by a parameter.
-    fn returned_buf_owner(&self, st: &S) -> Option<Local> {
+    fn returned_buf(&self, st: &S) -> Option<BufResult> {
         let r = self.body.ret;
         if !self.body.local(r).is_some_and(|l| self.is_buf(l.ty)) {
             return None;
         }
+        let f = st.bufs.fact(r);
+        // Forwarded: exactly the storage of one parameter, still live (`consumed` covers every relocation of a storage that may be
+        // it). Anything else (`Unrecorded`, `Earlier`, `Empty`, several alternatives) is not an identity a caller can use.
+        if let (Some(Store::Entry(i)), 1, false) = (f.alts.iter().next().copied(), f.alts.len(), st.bufs.name_dead(r)) {
+            return Some(BufResult::Forwarded(i));
+        }
         st.bufs.single_fresh(r)?;
         match Self::owner_fact(st, r)? {
-            Own::Param(k) => Some(k),
+            Own::Param(k) => self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).position(|(i, _)| Local(i as u32) == k).map(BufResult::FreshIn),
             _ => None,
         }
     }
@@ -1457,12 +1473,40 @@ impl Ctx<'_> {
                 _ => false,
             });
             let term = match b.term.as_ref().map(|t| &t.kind) {
-                Some(TermKind::Call { args, .. }) => args.iter().any(holds),
+                // A direct buffer argument handed to a callee with a `Forwarded` summary stays tracked: such a body relocates no
+                // storage that may be a parameter's (its result would be consumed) and leaks none (`buf_leaves` held for it), and its
+                // result takes the fact of the forwarded argument. Any other buffer reaching a call is not followed.
+                Some(TermKind::Call { callee, args, .. }) => {
+                    let fwd = matches!(self.sums.buf.get(callee), Some(BufResult::Forwarded(_)));
+                    // Only a bare buffer local: an object that merely holds a buffer (`H { held: Buf }`) still leaks it.
+                    let tracked = |a: &Operand| a.place().is_some_and(|p| self.buf_local(p).is_some() && self.place_ty(p).is_some_and(|t| self.is_buf(t)));
+                    args.iter().any(|a| holds(a) && !(fwd && tracked(a)))
+                }
                 Some(TermKind::CallClosure { callee, args, .. }) => holds(callee) || args.iter().any(holds),
                 _ => false,
             };
             stmt || term
         })
+    }
+
+    /// #467: what a call returning `Forwarded(i)` hands back, read before the result overwrites its destination: the fact and the
+    /// owner of the actual argument, exactly as a plain copy of it (`copy`). Never a new `Site`, `born` entry or freshness.
+    fn call_buf_forward(&self, st: &S, region: RegionId, t: &TermKind) -> Option<(Fact, Option<Own>)> {
+        let TermKind::Call { callee, args, dest, ret_borrows, vec_method, .. } = t else { return None };
+        if !dest.is_bare() || !ret_borrows.is_empty() || vec_method.is_some() || !self.body.local(dest.local).is_some_and(|l| self.is_buf(l.ty)) {
+            return None;
+        }
+        let BufResult::Forwarded(i) = *self.sums.buf.get(callee)? else { return None };
+        let p = args.get(i)?.place()?;
+        if !self.place_ty(p).is_some_and(|ty| self.is_buf(ty)) {
+            return None;
+        }
+        let fact = match self.buf_local(p) {
+            Some(l) => st.bufs.copied(l),
+            None => st.bufs.loaded(self.field_key(p)),
+        };
+        // The destination is redefined by the call: a field key based on it names the old object's field.
+        Some((fact.rebased(dest.local), self.read(st, region, p)))
     }
 
     /// The owner of the buffer a call returns, when the callee's summary names an argument whose arena holds it.
@@ -1471,7 +1515,7 @@ impl Ctx<'_> {
         if !dest.is_bare() || !ret_borrows.is_empty() || vec_method.is_some() || !self.body.local(dest.local).is_some_and(|l| self.is_buf(l.ty)) {
             return None;
         }
-        let idx = *self.sums.buf.get(callee)?;
+        let BufResult::FreshIn(idx) = *self.sums.buf.get(callee)? else { return None };
         let arg = self.buf_local(args.get(idx)?.place()?)?;
         // The argument's arena, as its *current* instance: a handle read before its arena was re-created owns nothing now.
         self.cur_owner(st, region, arg)
@@ -1750,8 +1794,8 @@ impl Ctx<'_> {
         }
         if let TermKind::Return = t.kind {
             self.check_returned_buf(st, rep);
-            let owner = self.returned_buf_owner(st);
-            self.ret_buf.borrow_mut().insert(bi, owner);
+            let result = self.returned_buf(st);
+            self.ret_buf.borrow_mut().insert(bi, result);
             let from_args = st.refs.get(&self.body.ret).and_then(|tg| tg.iter().map(|o| self.ref_target_of(st, *o)).collect::<Option<BTreeSet<RefTarget>>>());
             self.ret_refs.borrow_mut().insert(bi, from_args);
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
@@ -1780,6 +1824,7 @@ impl Ctx<'_> {
         let prev = Self::snap(st, &defs);
         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
+        let buf_fwd = self.call_buf_forward(st, t.region, &t.kind);
         // #426.1a: where a `Ref` result may point, from the targets of the arguments it may come from (read before the result
         // overwrites its destination, `r = f(move r)`).
         // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call was
@@ -1803,6 +1848,12 @@ impl Ctx<'_> {
                 let key = BufKey::Site(TERM_SITE + bi as u32);
                 st.f.insert(*d, o);
                 st.bufs.allocate(*d, key);
+            }
+            if let Some((fact, owner)) = buf_fwd.as_ref().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.local == *d)) {
+                st.bufs.set(*d, fact.clone());
+                if let Some(o) = owner {
+                    st.f.insert(*d, *o);
+                }
             }
             if self.is_ref_local(*d) {
                 let known = ref_target.as_ref().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.local == *d));

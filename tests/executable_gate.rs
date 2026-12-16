@@ -687,3 +687,140 @@ fun main() {\n    val reference = make()\n    val text = when reference {\n     
 fn a_string_copied_out_of_an_observed_payload_needs_no_observation() {
     assert_clean(PRESENCE_STRING);
 }
+
+// ---- #467 C1: `Forwarded` buffer results ----
+
+const RELOCATED_USE: &str = "names a buffer whose storage may have been relocated";
+const PASSED_RELOCATED: &str = "is passed to a call but names a buffer whose storage may have been relocated";
+
+/// The findings of function `name` only (`fn H.run: ...`), so a clean helper and the one expected error are told apart.
+fn findings_of(src: &str, name: &str) -> Vec<String> {
+    findings(src).into_iter().filter(|m| m.starts_with(&format!("fn {name}:"))).collect()
+}
+
+fn assert_reachable(src: &str, names: &[&str]) {
+    let bodies = gate_fixtures::body_names(src);
+    for n in names {
+        assert!(bodies.iter().any(|b| b == n), "{n} must survive monomorphization: {bodies:?}");
+    }
+}
+
+#[test]
+fn a_forwarded_buffer_may_be_published_once() {
+    assert_reachable(&gate_fixtures::forward(), &["H.same"]);
+    assert_clean(&gate_fixtures::forward());
+}
+
+#[test]
+fn a_forwarded_buffer_is_the_argument_storage_so_its_old_alias_dies_with_a_grow() {
+    let src = gate_fixtures::forward_after();
+    assert_reachable(&src, &["H.same", "H.run"]);
+    let f = findings(&src);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].starts_with("fn H.run:") && f[0].contains(RELOCATED_USE), "{f:#?}");
+    assert_eq!(findings_of(&src, "H.same"), Vec::<String>::new());
+}
+
+#[test]
+fn a_second_forwarded_copy_is_rejected_after_the_original_grew() {
+    let f = findings_of(&gate_fixtures::forward_copies(), "H.run");
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].contains(RELOCATED_USE), "{f:#?}");
+}
+
+#[test]
+fn a_wrapper_over_a_forwarding_callee_forwards_too() {
+    let src = gate_fixtures::forward_wrapper();
+    assert_reachable(&src, &["H.same", "H.wrap"]);
+    assert_clean(&src);
+}
+
+#[test]
+fn a_copy_of_a_parameter_keeps_its_entry() {
+    assert_clean(&gate_fixtures::forward_copy_param(false));
+    let f = findings(&gate_fixtures::forward_copy_param(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "only the second publication: {f:#?}");
+}
+
+#[test]
+fn growing_an_independent_buffer_keeps_a_forwarded_one_valid() {
+    assert_clean(&gate_fixtures::forward_independent());
+}
+
+#[test]
+fn a_forwarded_buffer_published_twice_is_rejected_on_the_second_publication_only() {
+    assert_clean(&gate_fixtures::forward_publish(false));
+    let f = findings(&gate_fixtures::forward_publish(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+    assert_eq!(f.len(), 1, "{f:#?}");
+}
+
+#[test]
+fn a_wrapper_that_swaps_its_parameters_maps_the_forwarded_index() {
+    let src = gate_fixtures::forward_entry_remapping("");
+    assert_reachable(&src, &["H.pick", "H.swap"]);
+    // `swap(a, c)` returns `a` (it hands `pick` the swapped pair): publishing `c` is independent, publishing `a` again is the
+    // second publication.
+    assert_clean(&gate_fixtures::forward_entry_remapping("        val t = S(c, bufEmpty::<i32>(), 0)"));
+    let f = findings(&gate_fixtures::forward_entry_remapping("        val t = S(a, bufEmpty::<i32>(), 0)"));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+}
+
+#[test]
+fn a_forwarded_result_does_not_restore_a_relocated_storage() {
+    let f = findings_of(&gate_fixtures::forward_effect_interaction(), "H.run");
+    assert!(f.iter().any(|m| m.contains(PASSED_RELOCATED)), "the relocated argument is rejected at the call: {f:#?}");
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "and the result stays dead: {f:#?}");
+}
+
+#[test]
+fn a_forwarded_field_keeps_the_identity_of_its_field() {
+    // Growing the copy of `this.buf` kills the `S.buf` class only: `this.other` stays readable, `this.buf` does not.
+    assert_clean(&gate_fixtures::forward_field("this.other"));
+    let f = findings(&gate_fixtures::forward_field("this.buf"));
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE)), "{f:#?}");
+}
+
+#[test]
+fn a_holder_receiver_passed_to_a_forwarding_wrapper_still_leaks_its_buffer() {
+    let src = gate_fixtures::forward_holder_receiver();
+    assert_reachable(&src, &["H.same", "wrap"]);
+    // `H.same` forwards (its receiver is not a leak: `this` is never passed on), but `wrap` hands `h`, which holds a `Buf`, to a call.
+    assert_rejected(&src, NO_OWNER);
+}
+
+#[test]
+fn a_forwarded_segmented_buffer_behaves_like_a_forwarded_buffer() {
+    assert_reachable(&gate_fixtures::seg_forward_wrapper(false), &["H.same", "H.wrap"]);
+    assert_clean(&gate_fixtures::seg_forward_wrapper(false));
+    let f = findings(&gate_fixtures::seg_forward_wrapper(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+}
+
+/// `dest = args[arg]` for every call of `callee`: the shape `a = same(a)` the frontend cannot express.
+fn retarget_to_argument(callee: &'static str, arg: usize) -> impl Fn(&mut bork::mir::Body) {
+    move |b| {
+        for blk in &mut b.blocks {
+            if let Some(bork::mir::TermKind::Call { callee: c, args, dest, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
+                if c == callee {
+                    *dest = args[arg].place().expect("a place argument").clone();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_call_result_written_over_its_own_argument_keeps_the_storage_of_the_argument() {
+    let src = gate_fixtures::forward_dest_is_argument(false);
+    assert_clean(&src);
+    // `a = same(a)`: the fresh, unpublished storage stays publishable, it is neither lost nor made fresh again.
+    assert_eq!(findings_with(&src, retarget_to_argument("H.same", 1)), Vec::<String>::new());
+}
+
+#[test]
+fn a_call_result_written_over_a_relocated_argument_stays_relocated() {
+    let src = gate_fixtures::forward_dest_is_argument(true);
+    let f = findings_with(&src, retarget_to_argument("H.same", 1));
+    assert!(f.iter().any(|m| m.starts_with("fn H.run:") && m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the snapshot must not revive the storage: {f:#?}");
+}

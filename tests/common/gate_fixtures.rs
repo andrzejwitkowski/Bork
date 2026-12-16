@@ -212,3 +212,109 @@ fun main(): i32 {
     return i
 }
 "#;
+
+// ---- #467 C1: a callee that hands an argument's storage back (`Forwarded`) ----
+
+/// `H.same` returns its argument; `H` has no `Buf` field so passing it is no `buf_leaves` leak.
+fn forward_program(extra_methods: &str, extra_funs: &str, body: &str) -> String {
+    format!(
+        "class H {{\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<i32> {{\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }}\n\
+    unsafe fun same(b: Buf<i32>): Buf<i32> {{\n        return b\n    }}\n{extra_methods}}}\n\
+class S {{\n    buf: Buf<i32>\n    other: Buf<i32>\n    n: i32\n}}\n{extra_funs}fun main(): i32 {{\n    unsafe {{\n        val h = H(0)\n{body}\n        return 0\n    }}\n}}\n"
+    )
+}
+
+/// The forwarded result may be published once.
+pub fn forward() -> String {
+    forward_program("", "", "        val a = h.fresh(2)\n        val b = h.same(a)\n        val s = S(b, bufEmpty::<i32>(), 0)")
+}
+
+/// `b` is `a`'s storage, which `bufGrow` relocates before `b.cap()`.
+pub fn forward_after() -> String {
+    let run = "    unsafe fun run(): i32 {\n        val a = this.fresh(2)\n        val b = this.same(a)\n        val grown = bufGrow(&a, 4)\n        return b.cap()\n    }\n";
+    forward_program(run, "", "        val r = h.run()")
+}
+
+/// `body` runs in `H.run` (`bufGrow` is only allowed in a method), called from `main`.
+fn forward_run(body: &str) -> String {
+    forward_program(&format!("    unsafe fun run(): i32 {{\n{body}        return 0\n    }}\n"), "", "        val r = h.run()")
+}
+
+/// An alias made before the grow is rejected, whichever path (`H.run` or a second call) reads it.
+pub fn forward_copies() -> String {
+    forward_run("        val a = this.fresh(2)\n        val b = this.same(a)\n        val c = this.same(a)\n        val grown = bufGrow(&a, 4)\n        val k = c.cap()\n")
+}
+
+/// A wrapper over `same`: `Entry(1)` of `wrap` is the forwarded storage.
+pub fn forward_wrapper() -> String {
+    let wrap = "    unsafe fun wrap(b: Buf<i32>): Buf<i32> {\n        return this.same(b)\n    }\n";
+    forward_program(wrap, "", "        val a = h.fresh(2)\n        val b = h.wrap(a)\n        val s = S(b, bufEmpty::<i32>(), 0)")
+}
+
+/// A copy of the parameter keeps its `Entry`; the first publication is fine, a second one of `a` is not.
+pub fn forward_copy_param(second_publication: bool) -> String {
+    let cp = "    unsafe fun cp(b: Buf<i32>): Buf<i32> {\n        val c = b\n        return c\n    }\n";
+    let second = if second_publication { "\n        val t = S(a, bufEmpty::<i32>(), 0)" } else { "" };
+    forward_program(cp, "", &format!("        val a = h.fresh(2)\n        val b = h.cp(a)\n        val s = S(b, bufEmpty::<i32>(), 0){second}"))
+}
+
+/// Two fresh buffers and a forward of the first: growing the second leaves the forwarded one valid.
+pub fn forward_independent() -> String {
+    forward_run("        val a = this.fresh(2)\n        val c = this.fresh(3)\n        val b = this.same(a)\n        val grown = bufGrow(&c, 4)\n        val k = b.cap()\n")
+}
+
+/// `b` is forwarded `a`: the first publication of `b` is fine, the second of `a` is not.
+pub fn forward_publish(second_publication: bool) -> String {
+    let second = if second_publication { "\n        val t = S(a, bufEmpty::<i32>(), 0)" } else { "" };
+    forward_program("", "", &format!("        val a = h.fresh(2)\n        val b = h.same(a)\n        val s = S(b, bufEmpty::<i32>(), 0){second}"))
+}
+
+/// A forwarded `y` through a wrapper that swaps its parameters: `swap(x, y)` returns `x`.
+pub fn forward_entry_remapping(publish: &str) -> String {
+    let pick = "    unsafe fun pick(x: Buf<i32>, y: Buf<i32>): Buf<i32> {\n        return y\n    }\n    unsafe fun swap(x: Buf<i32>, y: Buf<i32>): Buf<i32> {\n        return this.pick(y, x)\n    }\n";
+    forward_program(pick, "", &format!("        val a = h.fresh(2)\n        val c = h.fresh(3)\n        val r = h.swap(a, c)\n        val s = S(r, bufEmpty::<i32>(), 0)\n{publish}"))
+}
+
+/// A relocated argument forwarded: the result must not become live again.
+pub fn forward_effect_interaction() -> String {
+    forward_run("        val a = this.fresh(2)\n        val grown = bufGrow(&a, 4)\n        val b = this.same(a)\n        val k = b.cap()\n")
+}
+
+/// A field's storage forwarded: growing the copy kills the `S.buf` class only, `S.other` stays readable.
+pub fn forward_field(read: &str) -> String {
+    format!(
+        "class S {{\n    buf: Buf<i32>\n    other: Buf<i32>\n    n: i32\n    unsafe fun same(b: Buf<i32>): Buf<i32> {{\n        return b\n    }}\n\
+    unsafe fun run(): i32 {{\n        this.buf = bufAlloc::<i32>(arenaOf(this), 1)\n        this.other = bufAlloc::<i32>(arenaOf(this), 1)\n        val b = this.same(this.buf)\n        val grown = bufGrow(&b, 4)\n        return {read}.cap()\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val s = S(bufEmpty::<i32>(), bufEmpty::<i32>(), 0)\n        return s.run()\n    }}\n}}\n"
+    )
+}
+
+/// A receiver that holds a `Buf` is passed to a forwarding wrapper: the object leaks its buffer, so `wrap` has no summary.
+pub fn forward_holder_receiver() -> String {
+    "class H {\n    n: i32\n    held: Buf<i32>\n    unsafe fun same(b: Buf<i32>): Buf<i32> {\n        return b\n    }\n    unsafe fun fresh(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }\n}\n\
+class S {\n    buf: Buf<i32>\n    n: i32\n}\n\
+unsafe fun wrap(h: H, b: Buf<i32>): Buf<i32> {\n    return h.same(b)\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0, bufEmpty::<i32>())\n        val a = h.fresh(2)\n        val s = S(wrap(h, a), 0)\n        return 0\n    }\n}\n"
+        .to_string()
+}
+
+/// `SegBuf` through a wrapper: the forwarded storage is published once, a second publication of the argument is not.
+pub fn seg_forward_wrapper(second_publication: bool) -> String {
+    let second = if second_publication { "\n        val t = Seg(a)" } else { "" };
+    format!(
+        "class Node {{\n    id: i32\n}}\nclass Seg {{\n    segs: SegBuf<ArenaRef<Node>>\n}}\n\
+class H {{\n    n: i32\n    unsafe fun mk(): SegBuf<ArenaRef<Node>> {{\n        val e = segEmpty::<ArenaRef<Node>>()\n        return segGrow(&e)\n    }}\n    unsafe fun same(b: SegBuf<ArenaRef<Node>>): SegBuf<ArenaRef<Node>> {{\n        return b\n    }}\n\
+    unsafe fun wrap(b: SegBuf<ArenaRef<Node>>): SegBuf<ArenaRef<Node>> {{\n        return this.same(b)\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0)\n        val a = h.mk()\n        val b = h.wrap(a)\n        val s = Seg(b){second}\n        return 0\n    }}\n}}\n"
+    )
+}
+
+/// For MIR edits only (`a = same(a)` is not expressible: ownership rejects it): `b = h.same(a)`, then `a` is stored. The test
+/// retargets the call's destination to `a`.
+pub fn forward_dest_is_argument(relocate_first: bool) -> String {
+    if relocate_first {
+        forward_run("        val a = this.fresh(2)\n        val grown = bufGrow(&a, 4)\n        this.same(a)\n        val k = a.cap()\n")
+    } else {
+        forward_program("", "", "        val a = h.fresh(2)\n        h.same(a)\n        val s = S(a, bufEmpty::<i32>(), 0)")
+    }
+}
