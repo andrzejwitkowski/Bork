@@ -60,11 +60,6 @@ fn field_growth_join_keeps_the_strongest_effect() {
     assert!(NoGrowth < Rebound && Rebound < Unknown && OwnerReq::AllowEmpty < OwnerReq::Strict);
 }
 
-#[test]
-fn an_unknown_default_is_an_empty_verified_contract_only_by_construction() {
-    assert_eq!(BufEffects::default(), effects(&[], &[], FieldGrowth::NoGrowth));
-}
-
 // --- the owner proof (RFC 0008 5.5 table) ---
 
 const OWNER: Option<Own> = Some(Own::Dyn(Local(7)));

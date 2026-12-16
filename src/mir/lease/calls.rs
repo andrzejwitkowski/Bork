@@ -85,14 +85,20 @@ fn identity(o: Option<Own>) -> Option<Own> {
     o.filter(|o| matches!(o, Own::Lex(_) | Own::Dyn(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)))
 }
 
-/// The one rule that proves a buffer may be grown or stored in `target`'s arena (RFC 0008 5.5): `alts` are all the storages the
-/// name may have (`Fact::alts`, not the joined owner), `owner` the owner the body proved for the name, `target` the current
-/// instance of the destination arena.
-pub(super) fn prove_owner(alts: &BTreeSet<Store>, owner: Option<Own>, target: Option<Own>, req: OwnerReq) -> Result<(), OwnerReqFailure> {
+/// The alternatives that have a storage, and whether `req` forbids the empty ones that were dropped (`Strict`).
+fn with_storage(alts: &BTreeSet<Store>, req: OwnerReq) -> Result<Vec<&Store>, OwnerReqFailure> {
     let non_empty: Vec<&Store> = alts.iter().filter(|s| !matches!(s, Store::Empty(_))).collect();
     if req == OwnerReq::Strict && non_empty.len() < alts.len() {
         return Err(OwnerReqFailure::Empty);
     }
+    Ok(non_empty)
+}
+
+/// The one rule that proves a buffer may be grown or stored in `target`'s arena (RFC 0008 5.5): `alts` are all the storages the
+/// name may have (`Fact::alts`, not the joined owner), `owner` the owner the body proved for the name, `target` the current
+/// instance of the destination arena.
+pub(super) fn prove_owner(alts: &BTreeSet<Store>, owner: Option<Own>, target: Option<Own>, req: OwnerReq) -> Result<(), OwnerReqFailure> {
+    let non_empty = with_storage(alts, req)?;
     match non_empty.len() {
         0 => return Ok(()),
         1 => {}
@@ -158,18 +164,15 @@ impl<'a> Ctx<'a> {
     /// The only shape of requirement a body may hand to its callers: the buffer is exactly one parameter's storage and the arena is
     /// a parameter's. Both are positions in `Call.args`.
     fn exportable(&self, alts: &BTreeSet<Store>, target: Option<Own>, req: OwnerReq) -> Option<(usize, usize)> {
-        let non_empty: Vec<&Store> = alts.iter().filter(|s| !matches!(s, Store::Empty(_))).collect();
-        if req == OwnerReq::Strict && non_empty.len() < alts.len() {
-            return None;
-        }
+        let non_empty = with_storage(alts, req).ok()?;
         match (non_empty.as_slice(), target) {
             ([Store::Entry(i)], Some(Own::Param(j))) => self.arg_pos(j).map(|o| (*i, o)),
             _ => None,
         }
     }
 
-    /// An owner requirement of an operation of this body, or of a call edge when `edge` names the callee: proven here, recorded as
-    /// a requirement of this body's contract (when it exports one), or reported with the reason.
+    /// An owner requirement of an operation of this body or of a call edge (`what` says which): recorded as a requirement of this
+    /// body's contract when it exports one and a parameter's arena is the only proof, otherwise proven here or reported.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn require_owner(&self, alts: &BTreeSet<Store>, owner: Option<Own>, target: Option<Own>, req: OwnerReq, what: &str, rep: &mut Report, si: Option<usize>) {
         let key = self.exportable(alts, target, req);
@@ -186,6 +189,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// What relocating the buffer `p` names consumes, read from the state before the statement or call.
+    pub(super) fn relocation_source(&self, st: &S, region: RegionId, p: &Place) -> Source {
+        let l = self.buf_local(p);
+        st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
+    }
+
     /// The buffer locals a relocation may consume, with their owners.
     pub(super) fn buf_candidates(&self, st: &S) -> Vec<(Local, Option<Own>)> {
         self.body.locals.iter().enumerate().filter(|(_, l)| self.is_buf(l.ty)).map(|(i, _)| (Local(i as u32), Self::owner_fact(st, Local(i as u32)))).collect()
@@ -199,10 +208,7 @@ impl<'a> Ctx<'a> {
             TermKind::CallClosure { args, .. } => (None, args),
             _ => return CallPlan { sources: Vec::new(), fields: FieldGrowth::NoGrowth },
         };
-        let source_of = |p: &Place| {
-            let l = self.buf_local(p);
-            st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
-        };
+        let source_of = |p: &Place| self.relocation_source(st, region, p);
         let is_buf_place = |p: &Place| self.place_ty(p).is_some_and(|ty| self.is_buf(ty));
         let Some(fx) = callee.and_then(|c| self.sums.effects.get(c)) else {
             // No contract: the callee may grow any buffer it is handed and any field storage it can reach.
@@ -237,7 +243,7 @@ impl<'a> Ctx<'a> {
     /// Applies what `plan_call` read, after the destinations of the call are defined: the relocations (a result that is not a
     /// forwarded argument is never one of the storages consumed), then the growth through fields.
     pub(super) fn apply_call(&self, st: &mut S, plan: &CallPlan, defs: &[Local], forwarded: bool) {
-        let candidates = self.buf_candidates(st);
+        let candidates = if plan.sources.is_empty() { Vec::new() } else { self.buf_candidates(st) };
         let skip: &[Local] = if forwarded { &[] } else { defs };
         for src in &plan.sources {
             // A field key based on a redefined local names the old object's field: it moves with the same rule as every other record.

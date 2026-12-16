@@ -377,8 +377,7 @@ pub fn after(through_wrapper: bool) -> String {
 
 /// A buffer of one region's arena grown in another's: provably two arenas.
 pub fn cross() -> String {
-    let src = format!("{OWNER_HEAD}}}\nfun main(): i32 {{\n    unsafe {{\n        val a = H(0)\n        val b = a.fresh(2)\n        if (true) {{\n            val c = H(0)\n            val g = c.extend(b)\n        }}\n        return 0\n    }}\n}}\n");
-    src
+    format!("{OWNER_HEAD}}}\nfun main(): i32 {{\n    unsafe {{\n        val a = H(0)\n        val b = a.fresh(2)\n        if (true) {{\n            val c = H(0)\n            val g = c.extend(b)\n        }}\n        return 0\n    }}\n}}\n")
 }
 
 /// A requirement the body cannot export: it calls itself, so it has no summary.

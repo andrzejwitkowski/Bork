@@ -2768,10 +2768,7 @@ impl Ctx<'_> {
         // overwrite its own source, and the kill below would then hide the identity being consumed.
         let consumed: Vec<storage::Source> = dead
             .iter()
-            .map(|p| {
-                let l = self.buf_local(p);
-                st.bufs.source_of(l, if l.is_some() { None } else { self.field_key(p) }, self.read(st, region, p))
-            })
+            .map(|p| self.relocation_source(st, region, p))
             .collect();
         // `x = y` with `x` already proven to name `y`'s object is no redefinition of the object `x` names. The proof is a plain copy
         // (`same_object`), never a match of types, arenas or allocation sites, and never for a buffer value.
