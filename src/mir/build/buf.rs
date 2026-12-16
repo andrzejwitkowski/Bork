@@ -1,4 +1,9 @@
 //! `Buf<T>` primitives (#285): each becomes an `Intrinsic`, after explicit guards that abort on a bad index or size.
+//!
+//! Arena ownership is not decided here and not at run time (#467, RFC 0008 5.5): `bufGrow`, `segGrow` and a `slotStore` that needs
+//! an arena allocate in the arena of `this`, whatever arena the buffer lives in. Growth is a raw copy, not a transfer protocol
+//! between arenas, so the lease verifier (`mir/lease`) must prove, before LLVM, that the buffer is owned by that arena
+//! (`prove_owner`, per call edge through the callees' contracts); a buffer it cannot prove is a T1 error, never an automatic move.
 
 use super::expr::span_of;
 use super::{BuildError, FnBuilder, Res};

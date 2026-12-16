@@ -1,5 +1,9 @@
 //! `Buf<T>` codegen (#285): a fat handle `{ptr, cap: i32}` with no arena header. MIR has already guarded every index
 //! and size (`mir/build/buf.rs`), so these emit only the allocation, the slot access and the grow copy.
+//!
+//! The grow copy (`buf_grow`) trusts the lease verifier (#467, RFC 0008 5.5): it copies into the arena it is given and never checks that
+//! the old storage belongs to that arena, and nothing here moves storage between arenas. A grow whose buffer is not proven to be owned
+//! by the destination arena is rejected as T1 before emission, so this code is never asked to resolve a mismatch of owners.
 
 use inkwell::types::StructType;
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue, StructValue};
