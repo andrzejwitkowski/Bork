@@ -2153,3 +2153,81 @@ fn a_redefined_base_moves_the_field_keys_of_a_snapshot_like_those_of_the_state()
     b.forget(l);
     assert_eq!(b.fact(Local(1)), Fact::of(moved), "`forget` applies the same rule");
 }
+
+// --- #467: the owner proof of a grow, on the alternatives of the name ---
+
+fn grow_findings(alts: &[Store], owner: Option<Own>, arena_owner: Own) -> Vec<String> {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 2);
+    let (src, dst) = (ex[0], ex[1]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let mut st = grow_state(&[]);
+    st.f.insert(Local(1), arena_owner);
+    match owner {
+        Some(o) => {
+            st.f.insert(src, o);
+        }
+        None => {
+            st.f.remove(&src);
+        }
+    }
+    set(&mut st, src, alts);
+    let mut found = Vec::new();
+    cx.stmt(&mut st, &grow(dst, src), 3, 0, &mut |_, m| found.push(m));
+    found.into_iter().filter(|m| m.contains("BufGrow")).collect()
+}
+
+const ARENA: Own = Own::Dyn(Local(9));
+
+#[test]
+fn a_fresh_or_ref_arg_owner_is_not_a_proof_that_two_arenas_are_one() {
+    for o in [Own::Fresh, Own::RefArg(0), Own::AnyScoped] {
+        let f = grow_findings(&[known(1)], Some(o), o);
+        assert_eq!(f.len(), 1, "{o:?} on both sides proves nothing: {f:?}");
+        assert!(f[0].contains("OwnerUnknown"), "{f:?}");
+    }
+    assert!(grow_findings(&[known(1)], Some(ARENA), ARENA).is_empty(), "control: one proven arena");
+}
+
+#[test]
+fn a_grow_looks_at_every_alternative_not_at_the_joined_owner() {
+    // `st.f` says `ARENA` (the join of an empty buffer and an owned one reduces to the owner), yet the alternatives decide.
+    assert!(grow_findings(&[Store::Empty(1), known(1)], Some(ARENA), ARENA).is_empty(), "an empty alternative is allowed by a grow");
+    assert!(grow_findings(&[known(1), known(2)], Some(ARENA), ARENA).is_empty(), "several sites of one proven arena");
+    let f = grow_findings(&[known(1), known(2)], Some(Own::Dyn(Local(8))), ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerMismatch"), "{f:?}");
+    let f = grow_findings(&[known(1), known(2)], None, ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerUnknown"), "{f:?}");
+    let f = grow_findings(&[Store::Known(fkey(1, 0)), Store::Known(fkey(1, 1))], Some(ARENA), ARENA);
+    assert!(f.len() == 1 && f[0].contains("MultipleAlternatives"), "{f:?}");
+    let f = grow_findings(&[Store::Unrecorded], None, ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerUnknown"), "{f:?}");
+}
+
+fn store_findings(alts: &[Store], with_arena: bool) -> Vec<String> {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let mut st = grow_state(&[ex[0]]);
+    set(&mut st, ex[0], alts);
+    let arena = with_arena.then_some(ArenaTarget::ObjectArena(Local(1)));
+    let s = stmt_of(StmtKind::Intrinsic { dst: None, op: IntrinsicOp::SlotStore, args: vec![Operand::Copy(Place::local(ex[0])), Operand::Const(Const::Int(0)), Operand::Const(Const::Int(1))], arena });
+    let mut found = Vec::new();
+    cx.stmt(&mut st, &s, 3, 0, &mut |_, m| found.push(m));
+    found.into_iter().filter(|m| m.contains("SlotStore")).collect()
+}
+
+#[test]
+fn a_store_into_an_arena_is_strict_and_a_store_without_one_needs_no_owner() {
+    assert!(store_findings(&[Store::Empty(1)], false).is_empty(), "no arena, no requirement");
+    assert!(store_findings(&[Store::Unrecorded], false).is_empty());
+    let f = store_findings(&[Store::Empty(1)], true);
+    assert!(f.len() == 1 && f[0].contains("Strict") && f[0].contains("Empty"), "{f:?}");
+    let f = store_findings(&[Store::Empty(1), known(1)], true);
+    assert!(f.len() == 1 && f[0].contains("reason: Empty"), "an empty alternative under Strict: {f:?}");
+    assert!(store_findings(&[known(1)], true).is_empty(), "an owned buffer in its own arena");
+}

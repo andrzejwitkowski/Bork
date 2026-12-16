@@ -883,7 +883,7 @@ fn a_buffer_of_one_arena_handed_to_a_callee_that_grows_it_in_another_is_rejected
 
 #[test]
 fn a_requirement_a_body_cannot_export_stays_an_error_in_that_body() {
-    for (src, name) in [(gate_fixtures::recursive_owner_requirement(), "H.again"), (gate_fixtures::mutual_recursive_owner_requirement(), "H.ping")] {
+    for (src, name) in [(gate_fixtures::recursive_owner_requirement(), "H.again"), (gate_fixtures::mutual_recursive_owner_requirement(), "H.ping"), (gate_fixtures::no_return_owner_requirement(), "H.never")] {
         assert_reachable(&src, &[name]);
         let f = findings_of(&src, name);
         assert_eq!(f.len(), 1, "{f:#?}");
@@ -923,6 +923,14 @@ fn a_callee_that_only_reads_or_grows_its_own_buffer_leaves_the_aliases_of_the_ca
 fn a_rebound_field_is_read_afresh_and_a_lost_one_is_not() {
     assert_field("this.grow()", "this.buf.cap()", false);
     assert_field("this.lose()", "this.buf.cap()", true);
+}
+
+#[test]
+fn growth_travels_through_wrappers_that_return_nothing_or_a_scalar_and_a_local_growth_does_not() {
+    assert_field("this.wrap_unit()", "old.cap()", true);
+    assert_field("val r = this.wrap_scalar()", "old.cap()", true);
+    assert_field("val r = this.wrap_mk()", "old.cap()", false);
+    assert_field("this.wrap_unit()", "this.buf.cap()", false);
 }
 
 #[test]

@@ -638,3 +638,114 @@ fn a_published_key_is_neither_single_fresh_nor_publishable() {
     b.mark_published(k);
     assert!(b.single_fresh(l).is_none() && !b.publishable(l), "a published key is no allocation");
 }
+
+// --- growth through fields and parameters (#467) ---
+
+use super::calls::FieldGrowth;
+
+fn source(alts: &[Store], name: Option<Local>) -> Source {
+    Source { name, alts: alts.iter().copied().collect(), owner: None }
+}
+
+#[test]
+fn a_relocation_is_classified_by_the_storage_it_consumes() {
+    let mut b = Bufs::default();
+    // A local allocation and an empty or older storage are no field's storage: no growth through fields, nothing to export.
+    for alts in [vec![Store::Known(BufKey::Site(1))], vec![Store::Empty(2)], vec![Store::Earlier(3)]] {
+        let entries = b.relocate(&source(&alts, None), &[], &[]);
+        assert!(entries.is_empty());
+        assert_eq!(b.field_growth(), FieldGrowth::NoGrowth, "{alts:?}");
+    }
+    // A parameter's storage is reported by position and may be any field's.
+    assert_eq!(b.relocate(&source(&[Store::Entry(2)], None), &[], &[]), BTreeSet::from([2]));
+    // A field's storage grows through that field; it is settled only while the field's key is live again.
+    let mut f = Bufs::default();
+    f.relocate(&source(&[Store::Known(FIELD)], None), &[], &[]);
+    assert_eq!(f.field_growth(), FieldGrowth::Unknown, "the grown field is still dead");
+    f.revive(&FIELD);
+    assert_eq!(f.field_growth(), FieldGrowth::Rebound, "stored into again: a new storage");
+    // Storage nobody recorded may be any field's.
+    let mut u = Bufs::default();
+    u.relocate(&source(&[Store::Unrecorded], None), &[], &[]);
+    assert_eq!(u.field_growth(), FieldGrowth::Unknown);
+}
+
+#[test]
+fn a_same_class_relocation_keeps_a_field_dead_through_another_key_of_the_class() {
+    // `key_dead` decides, not the presence of the exact grown key: a dead mark of another key of the class counts.
+    let mut b = Bufs::default();
+    let (grown, other) = (fk(1, 7, 0, false), fk(2, 7, 0, false));
+    b.relocate(&source(&[Store::Known(grown)], None), &[], &[]);
+    b.revive(&grown);
+    assert_eq!(b.field_growth(), FieldGrowth::Rebound);
+    b.relocate(&source(&[Store::Known(other)], None), &[], &[]);
+    assert_eq!(b.field_growth(), FieldGrowth::Unknown, "another key of the class is dead and covers the grown one");
+}
+
+#[test]
+fn inherited_growth_joins_and_never_decreases() {
+    let mut b = Bufs::default();
+    b.inherit(FieldGrowth::Rebound);
+    b.inherit(FieldGrowth::NoGrowth);
+    assert_eq!(b.field_growth(), FieldGrowth::Rebound);
+    let mut c = Bufs::default();
+    c.inherit(FieldGrowth::Unknown);
+    for j in [Bufs::join(&b, &c), Bufs::join(&c, &b)] {
+        assert_eq!(j.field_growth(), FieldGrowth::Unknown);
+    }
+    assert_eq!(Bufs::join(&b, &b), b, "idempotent");
+}
+
+#[test]
+fn a_rebound_callee_consumes_old_aliases_and_keeps_every_dead_mark() {
+    let (alias, local, field) = (Local(1), Local(2), fk(5, 3, 0, false));
+    let mut b = Bufs::default();
+    b.set(alias, Fact::of(Store::Known(field)));
+    b.set(local, Fact::of(Store::Known(BufKey::Site(1))));
+    b.mark_dead(BufKey::Site(9));
+    let before = b.clone();
+    b.consume_field_aliases();
+    assert!(b.name_dead(alias), "an old alias of a field's storage is dead");
+    assert!(!b.name_dead(local), "a local allocation is no field's storage");
+    assert!(!b.key_dead(&field), "the field itself is not marked dead: a fresh load of it is fine");
+    assert!(b.key_dead(&BufKey::Site(9)), "an earlier mark stays");
+    assert_eq!(b.names().len(), before.names().len());
+    // A field that was already dead stays dead: Rebound never revives.
+    let mut d = Bufs::default();
+    d.mark_fields_dead();
+    d.consume_field_aliases();
+    assert!(d.key_dead(&field), "any_field_dead survives");
+}
+
+#[test]
+fn an_unknown_callee_invalidates_every_field_and_drops_every_revival() {
+    let (alias, local, field) = (Local(1), Local(2), fk(5, 3, 0, false));
+    let mut b = Bufs::default();
+    b.set(alias, Fact::of(Store::Known(field)));
+    b.set(local, Fact::of(Store::Known(BufKey::Site(1))));
+    b.mark_fields_dead();
+    b.revive(&field);
+    assert!(!b.key_dead(&field), "revived");
+    b.invalidate_unknown_fields();
+    assert!(b.key_dead(&field), "the revival is gone");
+    assert!(b.name_dead(alias) && !b.name_dead(local));
+    assert_eq!(b.field_growth(), FieldGrowth::Unknown);
+}
+
+#[test]
+fn the_grown_fields_of_a_redefined_base_keep_the_history_of_the_old_object() {
+    let base = Local(5);
+    let mine = fk(5, 3, 0, false);
+    let mut b = Bufs::default();
+    b.relocate(&source(&[Store::Known(mine)], None), &[], &[]);
+    b.revive(&mine);
+    b.forget(base);
+    // The new object named by `base` has the history of none: a store into `base.f` revives only its own key, and the old
+    // object's grown field stays accounted under a base nobody can name.
+    assert_eq!(b.field_growth(), FieldGrowth::Rebound, "the settled growth of the old object is not forgotten, nor unsettled");
+    let mut c = Bufs::default();
+    c.relocate(&source(&[Store::Known(mine)], None), &[], &[]);
+    c.forget(base);
+    c.revive(&mine);
+    assert_eq!(c.field_growth(), FieldGrowth::Unknown, "a store into the new object's field does not settle the old one's");
+}

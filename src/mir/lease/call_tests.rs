@@ -178,3 +178,19 @@ fn an_owner_requirement_nobody_exports_is_rejected_where_it_arises() {
     let sums = super::Summaries::of(&bodies, &checked.tcx);
     assert!(super::check(expand, &checked.tcx, &sums).is_empty());
 }
+
+const FIELD_PROGRAM: &str = "class F {\n    buf: Buf<i32>\n    n: i32\n\
+    unsafe fun mk(): Buf<i32> {\n        val b = bufAlloc::<i32>(arenaOf(this), 1)\n        return bufGrow(&b, 4)\n    }\n\
+    unsafe fun grow() {\n        val o = this.buf\n        this.buf = bufGrow(&o, 8)\n    }\n\
+    unsafe fun maybe(flag: bool) {\n        if (flag) {\n            this.grow()\n        }\n    }\n\
+    unsafe fun lose() {\n        val o = this.buf\n        val g = bufGrow(&o, 8)\n    }\n\
+}\nfun main(): i32 {\n    unsafe {\n        val f = F(bufEmpty::<i32>(), 0)\n        f.grow()\n        f.maybe(true)\n        f.lose()\n        val m = f.mk()\n        return 0\n    }\n}\n";
+
+#[test]
+fn growth_through_a_field_is_rebound_only_when_every_path_settles_it() {
+    let sums = contracts(FIELD_PROGRAM);
+    assert_eq!(sums.effects["F.grow"].fields, FieldGrowth::Rebound, "grown and stored back");
+    assert_eq!(sums.effects["F.maybe"].fields, FieldGrowth::Rebound, "a growth on some paths only is the strongest of its paths");
+    assert_eq!(sums.effects["F.lose"].fields, FieldGrowth::Unknown, "grown and not stored back");
+    assert_eq!(sums.effects["F.mk"].fields, FieldGrowth::NoGrowth, "a buffer of its own is no field's");
+}

@@ -386,6 +386,11 @@ pub fn recursive_owner_requirement() -> String {
     owner_program("        val b = this.fresh(2)\n        this.again(b, 2)\n").replacen("unsafe fun write(", "    unsafe fun again(b: Buf<String>, n: i32) {\n        if (n > 0) {\n            this.again(b, n - 1)\n        } else {\n            val g = bufGrow(&b, 4)\n        }\n    }\n    unsafe fun write(", 1)
 }
 
+/// A body whose every path aborts has no normal return, so its contract cannot be exported.
+pub fn no_return_owner_requirement() -> String {
+    owner_program("        val b = this.fresh(2)\n        this.never(b)\n").replacen("unsafe fun write(", "unsafe fun never(b: Buf<String>) {\n        val g = bufGrow(&b, 4)\n        abort()\n    }\n    unsafe fun write(", 1)
+}
+
 /// The same through two functions that call each other.
 pub fn mutual_recursive_owner_requirement() -> String {
     owner_program("        val b = this.fresh(2)\n        this.ping(b, 2)\n").replacen("unsafe fun write(", "    unsafe fun ping(b: Buf<String>, n: i32) {\n        if (n > 0) {\n            this.pong(b, n - 1)\n        } else {\n            val g = bufGrow(&b, 4)\n        }\n    }\n    unsafe fun pong(b: Buf<String>, n: i32) {\n        this.ping(b, n)\n    }\n    unsafe fun write(", 1)
@@ -401,7 +406,7 @@ const FIELD_HEAD: &str = "class F {\n    buf: Buf<i32>\n    n: i32\n\
     unsafe fun grow_n(): i32 {\n        val o = this.buf\n        this.buf = bufGrow(&o, 8)\n        return 1\n    }\n\
     unsafe fun maybe(flag: bool) {\n        if (flag) {\n            this.grow()\n        }\n    }\n\
     unsafe fun lose() {\n        val o = this.buf\n        val g = bufGrow(&o, 8)\n    }\n\
-    unsafe fun peek(): i32 {\n        return this.buf.cap()\n    }\n    unsafe fun rec(n: i32) {\n        if (n > 0) {\n            this.rec(n - 1)\n        }\n    }\n\
+    unsafe fun peek(): i32 {\n        return this.buf.cap()\n    }\n    unsafe fun wrap_unit() {\n        this.grow()\n    }\n    unsafe fun wrap_scalar(): i32 {\n        return this.grow_n()\n    }\n    unsafe fun wrap_mk(): Buf<i32> {\n        return this.mk()\n    }\n    unsafe fun rec(n: i32) {\n        if (n > 0) {\n            this.rec(n - 1)\n        }\n    }\n\
     unsafe fun mk(): Buf<i32> {\n        val b = bufAlloc::<i32>(arenaOf(this), 1)\n        return bufGrow(&b, 4)\n    }\n";
 
 fn field_program(run_body: &str) -> String {

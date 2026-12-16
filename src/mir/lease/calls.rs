@@ -182,7 +182,7 @@ impl<'a> Ctx<'a> {
         if let Err(why) = prove_owner(alts, owner, target, req) {
             let n = alts.iter().filter(|s| !matches!(s, Store::Empty(_))).count();
             let note = if key.is_some() { "; this body does not export its contract, so the requirement cannot be left to its callers" } else { "" };
-            rep(si, format!("{what} (reason: {why:?}, non_empty_alts: {n}, owner: {owner:?}, storage: {alts:?}){note}"));
+            rep(si, format!("{what} ({req:?}; reason: {why:?}, non_empty_alts: {n}, owner: {owner:?}, storage: {alts:?}){note}"));
         }
     }
 
