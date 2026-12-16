@@ -1,7 +1,7 @@
 # Automatic strict code review
 
 OpenCodeReview runs on a dedicated **self-hosted Linux x64 runner** labelled
-`bork-review`. The selected model is **Muse Ember 1.1 Free through OpenCode Go**.
+`bork-review`. The selected model is **Muse Ember 1.1 through OpenCode Go**.
 The machine runs OCR and the Actions runner; inference uses the Go API.
 
 ## What runs
@@ -60,7 +60,7 @@ range cannot overwrite a failed PR review on the same commit.
 The API key belongs in `~/.config/bork-review/opencode-go.key`, mode `0600`,
 not in this repository. It is also stored as the encrypted Actions secret
 `OCR_LLM_AUTH_TOKEN`. The workflow defaults select the Go endpoint,
-`muse-ember-1.1-free`, the OpenAI protocol, and Go's required user-agent/session
+`muse-ember-1.1`, the OpenAI protocol, and Go's required user-agent/session
 headers. Optional model and request-body overrides are described below.
 
 Run in a normal terminal on the machine:
@@ -125,21 +125,21 @@ need a maintainer's comment command or manual workflow dispatch to start it.
 
 The default full endpoint is
 `https://opencode.ai/inference/go/openai/v1/chat/completions` and the model ID is
-`muse-ember-1.1-free`. OCR sends its own `User-Agent` automatically; do not add it
+`muse-ember-1.1`. OCR sends its own `User-Agent` automatically; do not add it
 to extra headers, where OCR rejects reserved headers. Both local and CI requests
 add a stable `x-opencode-session` for each review, as required by
 [OpenCode Go](https://opencode.ai/docs/console/go/).
 The default request body is `{}`. Do not send `thinking: disabled` to
-Muse Ember 1.1 Free: OpenCode Go routes it through the Responses interface,
+Muse Ember 1.1: OpenCode Go routes it through the Responses interface,
 which rejects that field. OCR's own `effort: high` review pipeline remains enabled.
 
-The supplied key needs an active Go subscription with access to Muse Ember 1.1 Free. Go may
+The supplied key needs an active Go subscription with access to Muse Ember 1.1. Go may
 require Global regions enabled in the workspace's Privacy settings; a rejected
 model-access test must be resolved there before the installer continues.
 
 Optional overrides remain available through the `OCR_LLM_URL` secret and
 `OCR_LLM_MODEL`, `OCR_LLM_PROTOCOL`, `OCR_LLM_EXTRA_BODY` repository variables.
-The local profile uses Muse Ember 1.1 Free. To match a different CI model, edit
+The local profile uses Muse Ember 1.1. To match a different CI model, edit
 the local profile separately.
 
 ## 3. Enable and verify
