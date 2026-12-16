@@ -371,6 +371,17 @@ fn join_rooted(a: &S, b: &S) -> BTreeMap<Local, Own> {
     out
 }
 
+impl S {
+    /// The current instance of `o` ends or is replaced: no order proven for it holds, on either side of the relation.
+    fn end_instance(&mut self, o: Own) {
+        self.created.remove(&o);
+        self.older.remove(&o);
+        for earlier in self.older.values_mut() {
+            earlier.remove(&o);
+        }
+    }
+}
+
 fn join(a: &S, b: &S) -> S {
     let f = a
         .f
@@ -1568,11 +1579,7 @@ impl Ctx<'_> {
         // The arenas that die here no longer order against anything: a later instance of the same site is a new arena.
         let gone: Vec<Own> = st.created.iter().copied().filter(|o| self.dies_with(*o, r)).collect();
         for o in gone {
-            st.created.remove(&o);
-            st.older.remove(&o);
-            for earlier in st.older.values_mut() {
-                earlier.remove(&o);
-            }
+            st.end_instance(o);
         }
     }
 
@@ -2856,12 +2863,7 @@ impl Ctx<'_> {
         };
         if let Some(o) = born {
             st.maybe.insert(o);
-            // A new instance replaces the old one: no order proven for the old instance holds for it, on either side.
-            st.created.remove(&o);
-            st.older.remove(&o);
-            for earlier in st.older.values_mut() {
-                earlier.remove(&o);
-            }
+            st.end_instance(o);
             st.older.insert(o, st.created.clone());
             st.created.insert(o);
         }
