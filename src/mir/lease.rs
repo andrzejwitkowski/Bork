@@ -7,8 +7,8 @@
 //! - **May-target** (`refs`, `carrier`, the targets of live temporaries and observations): the set of arenas a `Ref` may
 //!   point into. A join is the union. A local with no entry, or an entry holding [`Own::AnyScoped`], is *unknown and may
 //!   be scoped*; every consumer treats it as every `DynamicScoped` arena of the body. Unknown is never safe.
-//! - **Arena order** (`created`, `older`, `maybe`, `multi`): which arena certainly existed before which, valid only for
-//!   sites that run at most once (`multi` marks the ones that may run again).
+//! - **Arena order** (`created`, `older`, `maybe`): which arena's *current instance* certainly existed before which, dropped
+//!   for an arena the moment it is created again.
 //!
 //! Facts name stable arena identities, not locals, and every definition of a local drops its facts before the
 //! statement's own rule adds new ones.
@@ -289,8 +289,6 @@ struct S {
     older: BTreeMap<Own, BTreeSet<Own>>,
     /// Sites that may already have run on some path to here.
     maybe: BTreeSet<Own>,
-    /// Sites that may have more than one live instance (they run again): their order facts prove nothing.
-    multi: BTreeSet<Own>,
     /// #434/#440: the allocation site of the object a local names, and that object is the newest instance of the site. Set by
     /// a bare `Alloc`, carried only by `Create` (via `site_of`), `Clone`, `Rehome`, a bare copy and a successful `Observe`;
     /// cleared for every local when the site allocates again, killed on redefinition, kept at a join only where both paths
@@ -437,7 +435,6 @@ fn join(a: &S, b: &S) -> S {
         created: a.created.intersection(&b.created).copied().collect(),
         older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
-        multi: a.multi.union(&b.multi).copied().collect(),
         oid: agree(&a.oid, &b.oid),
         fv: agree(&a.fv, &b.fv),
         fo: a.fo.iter().filter(|(k, v)| b.fo.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect(),
@@ -1474,7 +1471,7 @@ impl Ctx<'_> {
         if owner == Some(target) {
             rep(si, format!("Conf: {what}: L0, {target:?} holds a counted lease on itself"));
         } else if let Some(o @ Own::Dyn(_)) = owner {
-            let older = !st.multi.contains(&o) && !st.multi.contains(&target) && st.older.get(&target).is_some_and(|x| x.contains(&o));
+            let older = st.older.get(&target).is_some_and(|x| x.contains(&o));
             if !older {
                 rep(si, format!("Conf: {what}: I1, counted lease {o:?} -> {target:?} is not proven to go from an older arena to a newer one"));
             }
@@ -1493,8 +1490,7 @@ impl Ctx<'_> {
                 if owner == Some(t) {
                     continue;
                 }
-                let single = |o: Own| !st.multi.contains(&o) && !st.multi.contains(&t);
-                if owner.is_some_and(|o| single(o) && st.older.get(&o).is_some_and(|x| x.contains(&t))) {
+                if owner.is_some_and(|o| st.older.get(&o).is_some_and(|x| x.contains(&t))) {
                     continue;
                 }
             }
@@ -1574,6 +1570,9 @@ impl Ctx<'_> {
         for o in gone {
             st.created.remove(&o);
             st.older.remove(&o);
+            for earlier in st.older.values_mut() {
+                earlier.remove(&o);
+            }
         }
     }
 
@@ -2856,8 +2855,12 @@ impl Ctx<'_> {
             _ => None,
         };
         if let Some(o) = born {
-            if !st.maybe.insert(o) {
-                st.multi.insert(o);
+            st.maybe.insert(o);
+            // A new instance replaces the old one: no order proven for the old instance holds for it, on either side.
+            st.created.remove(&o);
+            st.older.remove(&o);
+            for earlier in st.older.values_mut() {
+                earlier.remove(&o);
             }
             st.older.insert(o, st.created.clone());
             st.created.insert(o);
