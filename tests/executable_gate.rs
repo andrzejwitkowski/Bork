@@ -607,3 +607,12 @@ fun main() {\n    val reference = make()\n    val fallback = [0, 0]\n    val val
 fn an_array_copied_out_of_an_observed_payload_needs_no_observation() {
     assert_clean(PRESENCE_ARRAY);
 }
+
+const PRESENCE_STRING: &str = "class Holder { value: String }\nfun make(): ArenaRef<Holder> { return Holder(\"hello\") }\n\
+fun main() {\n    val reference = make()\n    val text = when reference {\n        Some(h) => { h.value }\n        None => { \"fallback\" }\n    }\n    val other = make()\n    println(text)\n}\n";
+
+/// #473 review: a `String` a presence arm reads out of the observed payload is copied like an array, so it needs no pin.
+#[test]
+fn a_string_copied_out_of_an_observed_payload_needs_no_observation() {
+    assert_clean(PRESENCE_STRING);
+}
