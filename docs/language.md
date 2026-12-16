@@ -66,7 +66,7 @@ fun main() {
 - `ArenaRef<T>` copies without `move`. After `move`, the source reads as moved.
 - Field access on a `Ref` goes through `if val`, `when`, or `?.`. The bound name inside `if val` / `when Some` is `&T` for that guard only.
 - `?.` on a class field requires `ArenaRef<T>` or `Ref<T>`; an ordinary class value or `T?` cannot use it.
-- `when` is exhaustive `Some(name)` / `None`. `?.` yields `T?` for an ordinary field and a flat handle of the field's own kind for a `Ref` field (`ArenaRef<U>` stays `ArenaRef<U>`, `Ref<U>` stays `Ref<U>`; never a nested reference). Known limitation ([#463](https://github.com/andrzejwitkowski/Bork/issues/463)): a MIR panic ("nullable has a payload") on `r?.field` where the field is a `Ref<U>` hits `bork --dump-arenas` and also the language server's analysis of such a document. `?:` on a `Ref` keeps the handle; it does not unwrap to `&T`.
+- `when` is exhaustive `Some(name)` / `None`. `?.` yields `T?` for an ordinary field and a flat handle of the field's own kind for a `Ref` field (`ArenaRef<U>` stays `ArenaRef<U>`, `Ref<U>` stays `Ref<U>`; never a nested reference). `?:` on a `Ref` keeps the handle; it does not unwrap to `&T`.
 - `[ArenaRef<T>; N]` stores handles. Element assignment and reads use ref glue, not a byte copy of the array. When a String or array is written into a class field, the record owns a copy of its descriptor payload; Ref elements are cloned and registered for drop in that owner arena.
 
 ### Methods and `this`

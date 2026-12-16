@@ -458,6 +458,20 @@ pub fn completion_items(source: &str, position: Position) -> Option<Vec<Completi
 mod tests {
     use super::*;
 
+    /// #463: `r?.field` over a `Ref` / `ArenaRef` field must neither panic nor report an error for a valid program.
+    #[test]
+    fn safe_access_to_a_managed_ref_field_is_not_an_error() {
+        for (recv, field) in [("Ref", "Ref"), ("Ref", "ArenaRef"), ("ArenaRef", "Ref"), ("ArenaRef", "ArenaRef")] {
+            let source = format!("class Parent {{ id: i32 }}\nclass Holder {{ id: i32\n parent: {field}<Parent> }}\nfun get(r: {recv}<Holder>): {field}<Parent> {{ return r?.parent }}\nfun main(): i32 {{\n val h = Holder(1, Parent(7))\n val r: {recv}<Holder> = h\n val p = get(r)\n return if val q = p {{ q.id }} else {{ 0 }}\n}}\n");
+            let analysis = analyze_source(&source);
+            assert!(analysis.report().is_some(), "{recv}/{field}");
+            let errors: Vec<_> = analysis.diagnostics().iter().filter(|d| d.severity == Some(DiagnosticSeverity::ERROR)).collect();
+            assert!(errors.is_empty(), "{recv}/{field}: {errors:?}");
+            let dump = dump_arenas_for_source(&source).expect("dump");
+            assert!(!dump.contains("# semantic errors"), "{recv}/{field}:\n{dump}");
+        }
+    }
+
     const METHOD_SRC: &str = "class Point {\n    x: i32\n    fun sum(k: i32): i32 {\n        return this.x + x + k\n    }\n}\nfun main(): i32 {\n    val p = Point(1)\n    return p.sum(2)\n}\n";
 
     const CONST_SRC: &str = "const PORT: i32 = 8080\nfun a(): i32 { return PORT }\nfun b(PORT: i32): i32 { return PORT }\n";

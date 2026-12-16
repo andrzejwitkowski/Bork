@@ -1458,15 +1458,12 @@ fn optionFromRef<Node> (parent=true, sink=true) {
     _3 = ref_eq move _4, none
     switch copy _3 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _5
     _6 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
     register_drop result_sink _6 Enum("Option<ArenaRef<Node>>")
     _0 = copy _6
     storage_dead _5
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
