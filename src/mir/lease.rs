@@ -1475,6 +1475,23 @@ impl Ctx<'_> {
         }
     }
 
+    /// Whether the arena operand `a` provably names the *current* instance of its arena, which is the only instance `S::older`
+    /// orders. An object read from an earlier instance (`Ident::Old`), or one whose pointer facts cannot say, is not: an
+    /// owner or target without pv facts and an owner from `fv` lose their fact when the arena is created again.
+    fn names_current_instance(&self, st: &S, a: &ArenaTarget, region: RegionId) -> bool {
+        let (ArenaTarget::ObjectArena(l) | ArenaTarget::Home(l)) = a else { return true };
+        match self.ident(a, region, st) {
+            Ident::Cur(_) => true,
+            Ident::Old(_) => false,
+            Ident::Unknown => !st.pv.contains_key(l) || (Self::owner_fact(st, *l).is_none() && Self::field_owner_fact(st, *l).is_some()),
+        }
+    }
+
+    /// The dynamic arenas whose earlier instance the `Ref` operand `op` may still name (`ref_old`), as targets.
+    fn old_targets(st: &S, op: &Operand) -> Tg {
+        op.place().filter(|p| p.is_bare()).and_then(|p| st.ref_old.get(&p.local)).map(|ns| ns.iter().map(|n| Own::Dyn(*n)).collect()).unwrap_or_default()
+    }
+
     /// L0 and I1 (RFC 5.1, 5.3) for a lease that is counted whatever the arena order (`RegisterStrongRoot`): the owner
     /// is not the target, and a dynamic owner is older than its target. Free and scoped targets alike. An ordinary
     /// `Ref` operation with owner == target is an uncounted `RefKind::Arena` and is not checked here.
@@ -1493,11 +1510,15 @@ impl Ctx<'_> {
     /// which is `Weak` (not counted) when the owner is the newer arena (5.2) and `Arena` when it is the target itself.
     /// `RegisterStrongRoot` is counted whatever the order, so it gets neither exemption; neither does an `adaptive` op, whose
     /// newer owner is a counted `Back` (RFC 0008 §5.2).
+    /// `owner_cur`/`old`: the order facts describe current instances, so the exemptions need an owner operand that names the
+    /// current instance and targets that are not (or may not be) an earlier one; `AnyScoped` expands to arenas no single one of
+    /// which is proven to be the target.
     #[allow(clippy::too_many_arguments)]
-    fn conf(&self, st: &S, owner: Option<Own>, targets: &Tg, what: &str, classified: bool, rep: &mut Report, si: Option<usize>) {
+    fn conf(&self, st: &S, owner: Option<Own>, owner_cur: bool, targets: &Tg, old: &Tg, what: &str, classified: bool, rep: &mut Report, si: Option<usize>) {
+        let known = owner_cur && !targets.contains(&Own::AnyScoped);
         for t in self.expand(targets) {
             let Some(q) = self.scoped_parent(t) else { continue };
-            if classified {
+            if classified && known && !old.contains(&t) {
                 if owner == Some(t) {
                     continue;
                 }
@@ -2422,9 +2443,11 @@ impl Ctx<'_> {
             }
             StmtKind::RegisterStrongRoot { owner, arena } => {
                 let targets = BTreeSet::from([Own::Dyn(*arena)]);
-                let o = self.resolve(owner, region, st);
+                let (o, cur) = (self.resolve(owner, region, st), self.names_current_instance(st, owner, region));
+                // I1 needs no instance check: an earlier instance of the owner is older than its current one, so the order of
+                // the current instance proves it for both.
                 self.counted_order(st, o, Own::Dyn(*arena), "RegisterStrongRoot", rep, Some(si));
-                self.conf(st, o, &targets, "RegisterStrongRoot", false, rep, Some(si));
+                self.conf(st, o, cur, &targets, &Tg::new(), "RegisterStrongRoot", false, rep, Some(si));
                 // The root is held by the arena the owner operand names *now*: `Home`/`ObjectArena` are read from the object's
                 // handle, so an owner that is an earlier instance, or cannot be proven, holds no root we can rely on.
                 if let Some(o) = self.owner_leaf(st, owner, region) {
@@ -2465,7 +2488,8 @@ impl Ctx<'_> {
                     }
                     if *owned {
                         let adaptive = c.place().and_then(|p| self.place_ty(p)).is_some_and(|t| self.tcx.is_adap_ref(t));
-                        self.conf(st, owner, &self.op_targets(st, c), "closure capture", !adaptive, rep, Some(si));
+                        let cur = self.names_current_instance(st, arena, region);
+                        self.conf(st, owner, cur, &self.op_targets(st, c), &Self::old_targets(st, c), "closure capture", !adaptive, rep, Some(si));
                     }
                 }
                 if !caps.is_empty() {
@@ -2911,7 +2935,9 @@ impl Ctx<'_> {
         match op {
             RefOp::Create { dst, source, target, adaptive, object } => {
                 let (o, t) = (self.resolve_owner(source, region, st), self.target_of_arena(target, region, st));
-                self.conf(st, o, &t, "Create", !*adaptive, rep, Some(si));
+                let cur = self.names_current_instance(st, source, region);
+                let old = if self.names_current_instance(st, target, region) { Tg::new() } else { t.clone() };
+                self.conf(st, o, cur, &t, &old, "Create", !*adaptive, rep, Some(si));
                 if dst.is_bare() {
                     // #434: the reference names the object it was created from, when that object's site is exactly known.
                     let oid = object.place().filter(|p| p.is_bare()).and_then(|p| Self::site_of(st, p.local));
@@ -2936,7 +2962,7 @@ impl Ctx<'_> {
                         let owner = self.eff(region);
                         // `clone_same_owner` keeps the source's `RefKind` and does not reclassify it for this owner, so the
                         // Weak/Arena exemptions are not proven: check as if the clone were counted.
-                        self.conf(st, Some(owner), &self.op_targets(st, src), "Clone", false, rep, Some(si));
+                        self.conf(st, Some(owner), true, &self.op_targets(st, src), &Tg::new(), "Clone", false, rep, Some(si));
                         // The owner arena releases the slot, so it must not die before the variable's region does. A `Val` is
                         // initialised once, where it is bound (its declared region is the enclosing one), so only a `Var`,
                         // which another region may assign, can outlive the arena it was cloned in.
@@ -2956,7 +2982,8 @@ impl Ctx<'_> {
             }
             RefOp::Rehome { dst, owner, value, adaptive } => {
                 let (o, t) = (self.resolve_owner(owner, region, st), self.op_targets(st, value));
-                self.conf(st, o, &t, "Rehome", !*adaptive, rep, Some(si));
+                let cur = self.names_current_instance(st, owner, region);
+                self.conf(st, o, cur, &t, &Self::old_targets(st, value), "Rehome", !*adaptive, rep, Some(si));
                 if dst.is_bare() {
                     let oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                     gens.push(Gen { local: dst.local, tg: Some(t), carrier: Some(owners(owner)), oid, ..Gen::default() });
@@ -2964,7 +2991,8 @@ impl Ctx<'_> {
             }
             RefOp::Store { slot, owner, value, fresh, adaptive } => {
                 let t = self.op_targets(st, value);
-                self.conf(st, self.resolve_owner(owner, region, st), &t, "Store", !*adaptive, rep, Some(si));
+                let cur = self.names_current_instance(st, owner, region);
+                self.conf(st, self.resolve_owner(owner, region, st), cur, &t, &Self::old_targets(st, value), "Store", !*adaptive, rep, Some(si));
                 // `fresh` zeroes the slot before the store, so it must be proven empty: a field of an object allocated in
                 // this body that nothing has written (nor any alias of the object, which is dropped from `fresh` on a copy).
                 if *fresh {
@@ -3016,7 +3044,8 @@ impl Ctx<'_> {
                 if let Some(v) = args.get(2) {
                     let ty = v.place().and_then(|p| self.place_ty(p)).filter(|t| self.tcx.is_managed_ref(*t));
                     if let Some(ty) = ty {
-                        self.conf(st, dest, &self.op_targets(st, v), "SlotStore", !self.tcx.is_adap_ref(ty), rep, Some(si));
+                        // `dest` is a buffer owner fact, which is dropped when its arena is created again: always the current instance.
+                        self.conf(st, dest, true, &self.op_targets(st, v), &Self::old_targets(st, v), "SlotStore", !self.tcx.is_adap_ref(ty), rep, Some(si));
                     }
                 }
             }
