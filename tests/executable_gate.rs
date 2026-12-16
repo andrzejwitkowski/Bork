@@ -18,14 +18,43 @@ fn findings(source: &str) -> Vec<String> {
 /// As `findings`, after `edit` changed the builder's bodies (the planner never produces some shapes, so the verifier's own
 /// line of defence is exercised on MIR edited into them).
 fn findings_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) -> Vec<String> {
+    let (tcx, bodies) = bodies_with(source, edit);
+    let sums = Summaries::of(&bodies, &tcx);
+    bodies.iter().flat_map(|b| verify_executable_with(b, &tcx, &sums).into_iter().map(move |e| format!("fn {}: {e}", b.name))).collect()
+}
+
+/// The builder's bodies for `source` after `edit`, with the type context they were built in.
+fn bodies_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) -> (bork::ty::TyCtx, Vec<bork::mir::Body>) {
     let mut result = check_allowing_unsafe(source);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
     let mono = monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
     let mut bodies = build_program(&mono, &result.tcx).expect("builds");
     bodies.iter_mut().for_each(&edit);
-    let sums = Summaries::of(&bodies, &result.tcx);
-    bodies.iter().flat_map(|b| verify_executable_with(b, &result.tcx, &sums).into_iter().map(move |e| format!("fn {}: {e}", b.name))).collect()
+    (result.tcx, bodies)
+}
+
+/// Every block of `body` that ends in a call of `callee`, found from the terminator, not from a block number.
+fn call_blocks(body: &bork::mir::Body, callee: &str) -> Vec<bork::mir::body::BlockId> {
+    body.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| match &b.term.as_ref()?.kind {
+            bork::mir::TermKind::Call { callee: name, .. } if name == callee => Some(bork::mir::body::BlockId(i as u32)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Asserts that `main` of `source`, after `edit`, has a finding on a block that calls `callee` and mentions `needle`.
+fn assert_rejected_at_call(source: &str, edit: impl Fn(&mut bork::mir::Body), callee: &str, needle: &str) {
+    let (tcx, bodies) = bodies_with(source, edit);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = bodies.iter().find(|b| b.name == "main").expect("main built");
+    let calls = call_blocks(main, callee);
+    assert!(!calls.is_empty(), "main calls {callee}");
+    let errors = verify_executable_with(main, &tcx, &sums);
+    assert!(errors.iter().any(|e| e.block.is_some_and(|b| calls.contains(&b)) && e.message.contains(needle)), "{errors:?}");
 }
 
 fn assert_clean(source: &str) {
@@ -472,8 +501,34 @@ fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val x: ArenaRef<
 fn a_relay_does_not_target_an_unrelated_scoped_marker() {
     assert!(gate_fixtures::body_names(RELAY).iter().any(|n| n == "relay"));
     assert_clean(RELAY);
-    let hits = findings_with(RELAY, scope_node);
-    assert!(hits.iter().any(|m| m.contains("passed to a call")), "{hits:?}");
+    assert_rejected_at_call(RELAY, scope_node, "relay", "passed to a call");
+}
+
+/// #474: the same as for `ArenaRef`, for the plain `Ref` spelling. With only `Marker` scoped, `Ref<Node>` passes as `Arg(0)`.
+#[test]
+fn a_ref_relay_does_not_target_an_unrelated_scoped_marker() {
+    let src = RELAY.replace("ArenaRef<Node>", "Ref<Node>");
+    assert_ne!(src, RELAY);
+    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"));
+    assert_clean(&src);
+    assert_eq!(findings_with(&src, scope_marker), Vec::<String>::new());
+    assert_rejected_at_call(&src, scope_node, "relay", "passed to a call");
+}
+
+const RELAY_ARG_OR_NONE: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\n\
+fun relay(x: ArenaRef<Node>, useX: bool): ArenaRef<Node> {\n    if (useX) { return x }\n    return None\n}\n\
+fun read(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x, true)\n    val z = relay(x, false)\n    return read(y) + read(z)\n}\n";
+
+/// #474: with only `Marker` scoped, `read(y)` and `read(z)` pass only if the two returns of `relay` (the argument, or `None`)
+/// summarize to `Arg(0)` (`x`'s arena, not scoped). Without that summary the target is unknown and both `read` calls are rejected as
+/// "Ref may point into scoped arena ... passed to call". No `scope_node` here: it would give four findings for two `relay`
+/// and two `read` calls, a weaker "any" assertion than the summary check in `lease.rs`.
+#[test]
+fn a_relay_arg_or_none_does_not_pick_up_the_marker() {
+    assert!(gate_fixtures::body_names(RELAY_ARG_OR_NONE).iter().any(|n| n == "relay"));
+    assert_clean(RELAY_ARG_OR_NONE);
+    assert_eq!(findings_with(RELAY_ARG_OR_NONE, scope_marker), Vec::<String>::new());
 }
 
 const FRESH: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\nclass Context { m: ArenaRef<Marker> }\n\
