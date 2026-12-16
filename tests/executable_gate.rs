@@ -475,3 +475,16 @@ fn a_relay_does_not_target_an_unrelated_scoped_marker() {
     let hits = findings_with(RELAY, scope_node);
     assert!(hits.iter().any(|m| m.contains("passed to a call")), "{hits:?}");
 }
+
+const FRESH: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\nclass Context { m: ArenaRef<Marker> }\n\
+fun make(c: Context): ArenaRef<Node> { return Node(4) }\n\
+fun read(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val c = Context(m)\n    val y = make(c)\n    return read(y)\n}\n";
+
+/// #426.1a B2: a `Ref` the callee allocated in its own non-scoped arena and re-homed to the result sink is no scoped arena of
+/// the caller, whatever the argument holds.
+#[test]
+fn a_fresh_free_result_is_not_judged_against_a_scoped_marker() {
+    assert!(gate_fixtures::body_names(FRESH).iter().any(|n| n == "make"));
+    assert_clean(FRESH);
+}

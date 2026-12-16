@@ -98,6 +98,16 @@ fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
 }
 
+/// #426.1a: where a callee's `Ref` result may come from.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum RefTarget {
+    /// The `Ref` argument at this `Call.args` position.
+    Arg(usize),
+    /// An object the callee allocated in a non-scoped dynamic arena of its own and re-homed to the result sink: never one of
+    /// the caller's scoped arenas. Says nothing about protection (SP) or ordering.
+    FreshFree,
+}
+
 /// A buffer's storage identity: the allocation that made it (`Site`), or the field it was loaded from (`Field`, #440 case 4).
 /// `class` is the interned conservative storage alias class `(declaring monomorphized class of the terminal field, terminal
 /// field index)`: two field storages may alias iff their `class` is equal (bases and access paths never prove disjointness).
@@ -480,8 +490,8 @@ struct Ctx<'a> {
     /// #434: per `Return` block, the argument local that owns the buffer the body returns (`None`: not proven). Overwritten on
     /// every visit, so after the fixpoint it holds the settled states.
     ret_buf: std::cell::RefCell<BTreeMap<usize, Option<Local>>>,
-    /// #426.1a: per `Return` block, the argument positions the returned `Ref` may come from (`None` = not proven).
-    ret_refs: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<usize>>>>,
+    /// #426.1a: per `Return` block, where the returned `Ref` may come from (`None` = not proven).
+    ret_refs: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<RefTarget>>>>,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
     sp: Option<&'a super::safepoint::LivePoints>,
     /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
@@ -522,9 +532,9 @@ pub struct Summaries {
     buf: BTreeMap<String, usize>,
     /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
     field_preserving: BTreeSet<String>,
-    /// #426.1a: callee name -> indices (into `Call.args`) of the `Ref` arguments its `Ref` result may come from. Empty = the
+    /// #426.1a: callee name -> where its `Ref` result may come from (an argument, or `FreshFree`). Empty = the
     /// result is `None` on every reachable return. Absent = unknown (fail closed).
-    ref_results: BTreeMap<String, BTreeSet<usize>>,
+    ref_results: BTreeMap<String, BTreeSet<RefTarget>>,
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -777,7 +787,7 @@ fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
 
 /// #426.1a: the argument positions a `Ref`/`ArenaRef` result may come from, over every reachable return, or `None` when any
 /// return is not proven (a new allocation, a field, a slot, an unknown call, no reachable return) or the body is rejected.
-fn ref_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BTreeSet<usize>> {
+fn ref_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BTreeSet<RefTarget>> {
     if !body.local(body.ret).is_some_and(|l| tcx.is_managed_ref(l.ty)) {
         return None;
     }
@@ -821,7 +831,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
     cx
 }
 
-fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<Local>>, BTreeMap<usize, Option<BTreeSet<usize>>>) {
+fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<Local>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>) {
     let cx = make_ctx(body, tcx, sp, sums);
     let mut entry = S::default();
     for (i, l) in body.locals.iter().enumerate() {
@@ -1455,16 +1465,32 @@ impl Ctx<'_> {
         self.cur_owner(st, region, arg)
     }
 
+    /// #426.1a: a returned `Ref` target as a summary fact. `FreshFree` needs a non-scoped dynamic arena made here and a result
+    /// carried by the result sink (the `Rehome` protocol); the type, `RetOrigin::Fresh` or an absent `scoped` entry do not suffice.
+    fn ref_target_of(&self, st: &S, o: Own) -> Option<RefTarget> {
+        match o {
+            Own::RefArg(i) => Some(RefTarget::Arg(i)),
+            Own::Dyn(n) if !self.scoped.contains_key(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == BTreeSet::from([Own::Sink])) => Some(RefTarget::FreshFree),
+            _ => None,
+        }
+    }
+
     /// #426.1a: the union of the targets of the arguments a callee's `Ref` result may come from; `None` when unproven.
-    fn call_ref_target(&self, st: &S, t: &TermKind) -> Option<Tg> {
+    fn call_ref_target(&self, st: &S, t: &TermKind, fresh: &Tg) -> Option<Tg> {
         let TermKind::Call { callee, args, dest, ret_borrows, vec_method, .. } = t else { return None };
         if !dest.is_bare() || !ret_borrows.is_empty() || vec_method.is_some() {
             return None;
         }
         let mut out = Tg::new();
-        for i in self.sums.ref_results.get(callee)? {
-            let p = args.get(*i)?.place().filter(|p| p.is_bare())?;
-            out.extend(st.refs.get(&p.local)?.iter().copied());
+        for r in self.sums.ref_results.get(callee)? {
+            match r {
+                RefTarget::Arg(i) => {
+                    let p = args.get(*i)?.place().filter(|p| p.is_bare())?;
+                    out.extend(st.refs.get(&p.local)?.iter().copied());
+                }
+                // Built in, and re-homed to, an arena the call was given.
+                RefTarget::FreshFree => out.extend(fresh.iter().copied()),
+            }
         }
         Some(out)
     }
@@ -1714,7 +1740,7 @@ impl Ctx<'_> {
             self.check_returned_buf(st, rep);
             let owner = self.returned_buf_owner(st);
             self.ret_buf.borrow_mut().insert(bi, owner);
-            let from_args = st.refs.get(&self.body.ret).and_then(|tg| tg.iter().map(|o| if let Own::RefArg(i) = o { Some(*i) } else { None }).collect::<Option<BTreeSet<usize>>>());
+            let from_args = st.refs.get(&self.body.ret).and_then(|tg| tg.iter().map(|o| self.ref_target_of(st, *o)).collect::<Option<BTreeSet<RefTarget>>>());
             self.ret_refs.borrow_mut().insert(bi, from_args);
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
             for (l, _) in &st.pending {
@@ -1748,7 +1774,14 @@ impl Ctx<'_> {
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
         // #426.1a: where a `Ref` result may point, from the targets of the arguments it may come from (read before the result
         // overwrites its destination, `r = f(move r)`).
-        let ref_target = self.call_ref_target(st, &t.kind);
+        let fresh: Tg = if hidden.is_empty() {
+            BTreeSet::from([self.eff(t.region)])
+        } else if hidden_own.iter().all(Option::is_some) {
+            hidden_own.iter().flatten().copied().collect()
+        } else {
+            unknown()
+        };
+        let ref_target = self.call_ref_target(st, &t.kind, &fresh);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
                 rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
