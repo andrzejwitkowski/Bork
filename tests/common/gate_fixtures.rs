@@ -185,3 +185,30 @@ pub fn holder_redefined_before_relocation(copy_local: bool) -> String {
 fun main(): i32 {{\n    unsafe {{\n        val h = H(0, bufEmpty::<i32>())\n        val o = H(0, bufEmpty::<i32>())\n        return h.run(o)\n    }}\n}}\n"
     )
 }
+
+/// #426.4: both arenas are created again on every iteration, owner first. `LOOP_CONTROL` has no counted root.
+pub const LOOP_ROOT: &str = r#"class Kid { id: i32 }
+class Holder { field: Ref<Kid> }
+fun main(): i32 {
+    var i = 0
+    while (i < 3) {
+        val b = Holder(Kid(i))
+        val r: Ref<Holder> = b
+        i = i + 1
+    }
+    return i
+}
+"#;
+pub const LOOP_CONTROL: &str = r#"class Kid { id: i32 }
+class Holder { field: Ref<Kid> }
+fun main(): i32 {
+    var i = 0
+    while (i < 3) {
+        val a = Kid(i)
+        val b = Holder(a)
+        val r: Ref<Holder> = b
+        i = i + 1
+    }
+    return i
+}
+"#;

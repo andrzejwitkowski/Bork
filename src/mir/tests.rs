@@ -800,7 +800,7 @@ fn register_strong_root_is_counted_whatever_the_creation_order() {
     has(&lmsgs(&newer), "I1");
 }
 
-/// The closure capture of the `Weak` exemption test, in a loop: the site runs again, so its order proves nothing.
+/// The closure capture of the `Weak` exemption test, in a loop (order proven for the current instances) or with its region entered again.
 fn capture_loop(reenter: bool) -> Body {
     let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
     let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
@@ -821,9 +821,150 @@ fn capture_loop(reenter: bool) -> Body {
 }
 
 #[test]
-fn creation_order_does_not_survive_a_loop_or_a_region_that_is_entered_again() {
-    has(&lmsgs(&capture_loop(false)), "Conf: closure capture");
-    has(&lmsgs(&capture_loop(true)), "Conf: closure capture");
+fn creation_order_is_proven_again_for_the_current_instances_of_a_loop() {
+    // Both arenas are made again on every iteration, in the same order: the exemption holds for the instances in use.
+    let m = lmsgs(&capture_loop(false));
+    assert!(!m.iter().any(|m| m.contains("Conf: closure capture")), "{m:?}");
+}
+
+#[test]
+fn an_age_proof_does_not_survive_the_same_arena_being_created_again_without_leaving_its_region() {
+    // Target, then free owner, then the target again in the same region: the owner is older than the new target.
+    let target = (R1, create_scoped(ArenaTarget::Current));
+    let free = (R0, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(8), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }));
+    let drop = (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))));
+    let steps = |again: bool| {
+        let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), target.clone(), free.clone()];
+        if again {
+            v.push(target.clone());
+        }
+        v.extend([lease.clone(), drop.clone(), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+        one(v)
+    };
+    let once = lmsgs(&steps(false));
+    assert!(!once.iter().any(|m| m.contains("Conf: Create")), "{once:?}");
+    has(&lmsgs(&steps(true)), "Conf: Create");
+}
+
+/// `_10` is a text value allocated in the free arena `_8`, then a `Create` owned by `ObjectArena(_10)` into the scoped `_2`.
+/// `_8` is made once before `_2` and again after it; `_10` is allocated before the second `_8` when `stale`. Returns the
+/// `Conf` messages of the run.
+fn object_owner(stale: bool) -> Vec<String> {
+    let mut e = env();
+    let text = e.tcx.string(false);
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let alloc = (R1, StmtKind::Alloc { dst: p(10), kind: AllocKind::String, arena: ArenaTarget::Fresh(8) });
+    let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::ObjectArena(Local(10)), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), free.clone(), (R1, create_scoped(ArenaTarget::Current))];
+    v.extend(if stale { [alloc, free] } else { [free, alloc] });
+    v.extend([lease, (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(text, LocalKind::Val));
+    messages(&e, &b).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn an_owner_read_from_an_earlier_instance_does_not_use_the_order_of_the_current_one() {
+    // The object lives in the first `_8`, which is older than `_2`: the lease is counted and `_8` is outside the scope of
+    // `_2`'s parent. The current `_8` is younger than `_2` and would make it a Weak lease.
+    has(&object_owner(true), "Conf: Create");
+    assert_eq!(object_owner(false), Vec::<String>::new());
+}
+
+/// `Rehome` of `value` into the free arena `_8` (made after the scoped `_2`, so `_8` is the younger arena: a Weak lease).
+/// `stale_ref`: `_1` points into the first `_2`, which is created again before `_8`. `_1` is the only `Ref` operand.
+fn rehome_after(stale_ref: bool) -> Vec<String> {
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let rehome = (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current))];
+    if stale_ref {
+        v.extend([create_into(1, 2), (R1, create_scoped(ArenaTarget::Current)), free, rehome]);
+    } else {
+        v.extend([(R1, create_scoped(ArenaTarget::Current)), free, create_into(1, 2), rehome]);
+    }
+    v.extend([(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    lease_only(&one(v)).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn a_target_read_from_an_earlier_instance_does_not_use_the_order_of_the_current_one() {
+    // `_1` names the first `_2`, whose arena is gone: only the later `_2` is older than `_8`.
+    has(&rehome_after(true), "Conf: Rehome");
+    assert_eq!(rehome_after(false), Vec::<String>::new());
+}
+
+#[test]
+fn an_unknown_target_expands_to_arenas_none_of_which_is_proven_to_be_it() {
+    // `_1` is never assigned: its targets are unknown, i.e. every scoped arena of the body, and `_2` is older than `_8`.
+    let b = one(vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false }),
+        (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false })),
+        (R1, exit_r1()),
+        (R0, StmtKind::RegionExit(R0)),
+    ]);
+    has(&lease_only(&b), "Conf: Rehome");
+}
+
+/// The free owner `_8` is made after the scoped target `_2` on one path (`both`: on both paths) of a branch, then a lease.
+fn joined_order(both: bool) -> Vec<String> {
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let b = lbody(
+        &env(),
+        vec![
+            vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current))],
+            vec![free.clone()],
+            if both { vec![free] } else { vec![] },
+            vec![
+                (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(8), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
+                (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
+                (R1, exit_r1()),
+                (R0, StmtKind::RegionExit(R0)),
+            ],
+        ],
+        vec![
+            TermKind::Switch { value: Operand::Const(Const::Bool(true)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) },
+            TermKind::Goto(BlockId(3)),
+            TermKind::Goto(BlockId(3)),
+            TermKind::Return,
+        ],
+    );
+    lmsgs(&b).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn creation_order_proved_on_one_path_of_a_join_is_not_a_proof() {
+    has(&joined_order(false), "Conf: Create");
+    assert_eq!(joined_order(true), Vec::<String>::new());
+}
+
+#[test]
+fn a_target_made_in_the_loop_after_a_free_owner_is_not_older_than_it() {
+    // Negative of the loop test: the free owner is made once before the loop, the scoped target on every iteration, so the
+    // target is the younger arena and the older-target exemption must not apply.
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
+    let b = lbody(
+        &env(),
+        vec![
+            vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), free],
+            vec![(R1, create_scoped(ArenaTarget::Current)), create_into(1, 2), closure],
+            vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))],
+        ],
+        vec![TermKind::Goto(BlockId(1)), TermKind::Switch { value: Operand::Const(Const::Bool(true)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }, TermKind::Return],
+    );
+    has(&lmsgs(&b), "Conf: closure capture");
+}
+
+#[test]
+fn creation_order_is_proven_again_after_a_region_is_entered_again() {
+    // The first pass's arenas are gone; both arenas of the second pass are made after the re-entry, target first. The
+    // stale-order negative is `an_age_proof_does_not_survive_the_arena_instance_it_was_made_for`.
+    let m = lmsgs(&capture_loop(true));
+    assert!(!m.iter().any(|m| m.contains("Conf: closure capture")), "{m:?}");
 }
 
 #[test]
@@ -1215,7 +1356,7 @@ fn a_closure_returned_by_a_call_is_possibly_capturing_a_scoped_arena() {
 fn an_age_proof_does_not_survive_the_arena_instance_it_was_made_for() {
     // #414 review: scoped target T made under r1, then a free owner F; r1 ends and is entered again and T is made anew.
     // The new T is younger than F, so F's counted lease into it is not the "older target" case and must be checked
-    // against `Scope(r1)` (F is outside it). `multi` marks the re-created arena, which withdraws the age proof.
+    // against `Scope(r1)` (F is outside it). Creating the arena again drops the age proof.
     let target = |_| (R1, create_scoped(ArenaTarget::Current));
     let free = (R0, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
     let lease = (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Fresh(8), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }));
@@ -1421,7 +1562,7 @@ fn same_kind_different_target_is_rejected_for_clone_move_and_slot_ops() {
 /// either dropped before r1 ends (`drop_first`) or still live when r1 ends.
 fn returned_ref_with_unknown_operand(drop_first: bool) -> Body {
     let e = env();
-    let call = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Current, ArenaTarget::ObjectArena(Local(6))], dest: p(1), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+    let call = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Current, ArenaTarget::ObjectArena(Local(4))], dest: p(1), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     let mut tail = vec![(R1, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })), (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))];
     if drop_first {
         tail.push((R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(10))))));

@@ -454,3 +454,9 @@ fn a_grow_through_a_holder_alias_rejects_the_nested_read_of_the_same_field() {
 fn a_grow_through_a_nested_place_rejects_the_read_through_a_holder_alias() {
     assert_rejected(&gate_fixtures::case5_nested_then_alias(), "names a buffer whose storage may have been relocated");
 }
+
+#[test]
+fn ordered_roots_in_each_iteration() {
+    assert_clean(gate_fixtures::LOOP_CONTROL);
+    assert_clean(gate_fixtures::LOOP_ROOT);
+}

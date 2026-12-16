@@ -295,3 +295,9 @@ fn an_identity_preserving_reassignment_before_the_relocation_is_accepted() {
         assert!(findings.is_empty() && emit.is_ok(), "copy={copy} deref={deref}: {findings:#?} {emit:?}");
     }
 }
+
+#[test]
+fn a_counted_root_between_arenas_of_one_loop_iteration_emits() {
+    assert_emits("loop_control", gate_fixtures::LOOP_CONTROL);
+    assert_emits("loop_root", gate_fixtures::LOOP_ROOT);
+}
