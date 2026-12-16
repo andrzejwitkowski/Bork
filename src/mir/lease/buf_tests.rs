@@ -862,8 +862,8 @@ fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_n
     let cx = make_ctx(&b2, &tcx, None, &sums);
     let mut st = grow_state(&[src]);
     set(&mut st, src, &[known(1)]);
-    set(&mut st, param, &[Store::Entry]);
-    set(&mut st, other_param, &[Store::Entry]);
+    set(&mut st, param, &[Store::Entry(0)]);
+    set(&mut st, other_param, &[Store::Entry(1)]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
     assert!(!dead(&st, param) && !dead(&st, other_param), "a parameter is not a storage allocated here: {:?}", st.bufs);
     // A name with no provenance may still be the allocation (a call result that returned its argument).
@@ -873,8 +873,8 @@ fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_n
     assert!(dead(&st, unrecorded), "{:?}", st.bufs);
     // Growing a parameter's buffer (or an unrecorded one) may consume a field and another parameter's storage.
     let mut st = grow_state(&[src]);
-    set(&mut st, src, &[Store::Entry]);
-    set(&mut st, other_param, &[Store::Entry]);
+    set(&mut st, src, &[Store::Entry(0)]);
+    set(&mut st, other_param, &[Store::Entry(1)]);
     set(&mut st, param, &[known(2)]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
     assert!(dead(&st, other_param) && st.bufs.key_dead(&fkey(7, 0)), "{:?}", st.bufs);

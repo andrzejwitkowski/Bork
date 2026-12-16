@@ -17,7 +17,7 @@ const FIELD2: BufKey = fk(90, 1, 1, false);
 
 /// The alternatives of the exhaustive universe: every kind of storage, two sites.
 fn universe() -> Vec<Store> {
-    vec![Store::Known(BufKey::Site(1)), Store::Known(BufKey::Site(2)), Store::Known(FIELD), Store::Earlier(1), Store::Empty(1), Store::Entry, Store::Unrecorded]
+    vec![Store::Known(BufKey::Site(1)), Store::Known(BufKey::Site(2)), Store::Known(FIELD), Store::Earlier(1), Store::Empty(1), Store::Entry(0), Store::Entry(1), Store::Unrecorded]
 }
 
 fn all_facts() -> Vec<Fact> {
@@ -34,7 +34,7 @@ fn all_facts() -> Vec<Fact> {
 #[test]
 fn the_fact_join_is_commutative_associative_and_idempotent_on_every_small_fact() {
     let facts = all_facts();
-    assert_eq!(facts.len(), 254);
+    assert_eq!(facts.len(), 510);
     for a in &facts {
         assert_eq!(a.join(a), *a, "idempotent");
         for b in &facts {
@@ -165,7 +165,7 @@ fn an_absent_local_is_the_default_so_missing_information_never_becomes_known() {
 #[test]
 fn the_alias_relation_is_symmetric_reflexive_on_storage_and_never_lets_an_empty_buffer_alias_anything_else() {
     let mut all = universe();
-    all.extend([Store::Known(BufKey::Site(3)), Store::Earlier(2), Store::Empty(2), Store::Known(FIELD2), Store::Entry]);
+    all.extend([Store::Known(BufKey::Site(3)), Store::Earlier(2), Store::Empty(2), Store::Known(FIELD2), Store::Entry(2)]);
     for &x in &all {
         for &y in &all {
             assert_eq!(may_alias(x, y), may_alias(y, x), "{x:?} {y:?}");
@@ -181,7 +181,8 @@ fn the_alias_relation_is_symmetric_reflexive_on_storage_and_never_lets_an_empty_
     assert!(!may_alias(Store::Known(FIELD), Store::Known(FIELD2)));
     // A parameter's storage predates every allocation of the body: it is never the newest or an older instance of a site, and
     // it may be another parameter's, an unrecorded one or a field's.
-    let entry = Store::Entry;
+    let entry = Store::Entry(0);
+    assert!(may_alias(entry, Store::Entry(1)), "the index proves no disjointness");
     assert!(may_alias(entry, entry) && may_alias(entry, Store::Unrecorded) && may_alias(entry, Store::Known(FIELD)));
     assert!(!may_alias(entry, s1) && !may_alias(entry, Store::Earlier(1)) && !may_alias(entry, Store::Empty(1)));
     // `Unrecorded` may be any storage, but an empty buffer has none.

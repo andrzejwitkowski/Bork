@@ -14,7 +14,7 @@
 //! - `Earlier(s)`: a storage of an *older* instance of the site `s`, whose key a newer allocation took (a loop re-executes
 //!   the site while a name still holds the previous iteration's buffer).
 //! - `Empty(s)`: the empty buffer made at the site `s` (`bufEmpty`): no storage at all.
-//! - `Entry`: the storage a buffer parameter named at entry; it predates every allocation of the body.
+//! - `Entry(i)`: the storage a buffer parameter named at entry; it predates every allocation of the body.
 //! - `Unrecorded`: a storage with no recorded identity. **Never evidence of anything**: it is not an allocation, it is not
 //!   fresh, it is not unpublished.
 //!
@@ -83,7 +83,7 @@ pub(super) enum Store {
     Empty(u32),
     /// The storage a buffer parameter named at entry: it existed before every allocation of the body, so it is never the
     /// storage of a `Known(Site)` or an `Earlier` instance; it may be a field's storage or another parameter's.
-    Entry,
+    Entry(usize),
     Unrecorded,
 }
 
@@ -177,9 +177,10 @@ pub(super) fn may_alias(x: Store, y: Store) -> bool {
         (Empty(a), Empty(b)) => a == b,
         (Empty(_), _) | (_, Empty(_)) => false,
         // A parameter's storage predates the body: only another parameter, a field or an unrecorded storage may be it.
-        (Entry, Entry) | (Entry, Unrecorded) | (Unrecorded, Entry) => true,
-        (Entry, Known(BufKey::Field { .. })) | (Known(BufKey::Field { .. }), Entry) => true,
-        (Entry, _) | (_, Entry) => false,
+        // The index only maps a parameter to its call argument: two parameters may be one storage, so it proves no disjointness.
+        (Entry(_), Entry(_)) | (Entry(_), Unrecorded) | (Unrecorded, Entry(_)) => true,
+        (Entry(_), Known(BufKey::Field { .. })) | (Known(BufKey::Field { .. }), Entry(_)) => true,
+        (Entry(_), _) | (_, Entry(_)) => false,
         (Unrecorded, _) | (_, Unrecorded) => true,
         (Known(BufKey::Site(a)), Known(BufKey::Site(b))) => a == b,
         (Known(BufKey::Field { class: a, .. }), Known(BufKey::Field { class: b, .. })) => a == b,
@@ -278,7 +279,7 @@ impl Bufs {
         match s {
             Store::Known(k) => self.key_dead(k),
             Store::Empty(site) => self.key_dead(&BufKey::Site(*site)),
-            Store::Earlier(_) | Store::Entry | Store::Unrecorded => false,
+            Store::Earlier(_) | Store::Entry(_) | Store::Unrecorded => false,
         }
     }
 
@@ -446,7 +447,7 @@ impl Bufs {
                 Store::Earlier(_) => {}
                 // An unrecorded storage, or a parameter's, may be the storage of any field, and a later load names it by the
                 // field's key.
-                Store::Unrecorded | Store::Entry => {
+                Store::Unrecorded | Store::Entry(_) => {
                     self.any_field_dead = true;
                     // A store before this relocation protects nothing: the field's current storage may be the consumed one.
                     self.revived.clear();

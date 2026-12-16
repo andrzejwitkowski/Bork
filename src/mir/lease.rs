@@ -847,14 +847,15 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums
             continue;
         }
         let local = Local(i as u32);
+        // The position of the argument in `Call.args` (receiver included, hidden arguments not).
+        let pos = body.locals[..i].iter().filter(|a| a.kind == LocalKind::Arg).count();
         if tcx.is_managed_ref(l.ty) {
-            let pos = body.locals[..i].iter().filter(|a| a.kind == LocalKind::Arg).count();
             entry.refs.insert(local, BTreeSet::from([Own::RefArg(pos)]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
         } else {
             // A buffer parameter names the storage it was handed: a storage that predates every allocation of the body.
-            entry.bufs.set(local, Fact::of(Store::Entry));
+            entry.bufs.set(local, Fact::of(Store::Entry(pos)));
         }
         // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
         if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
