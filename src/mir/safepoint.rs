@@ -1223,26 +1223,27 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_returned_by_a_call_points_into_the_arena_the_call_was_given() {
+    fn a_reference_returned_by_a_call_is_not_protected_by_the_arena_the_call_was_given() {
         let e = env();
-        // `_15` is an `ArenaRef` returned by a call that was handed the dynamic arena `_2`; it is observed and the pin released.
+        // #473: `_15` is an `ArenaRef` returned by a call that was handed the dynamic arena `_2`; it is observed and the pin released.
+        // `g` has no summary, and a hidden arena says where the handle was materialised, not where its target lives.
         let run = |rooted: bool, borrowed: bool| {
             let t = TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![ArenaTarget::Fresh(2)], dest: p(15), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None, ret_origin: Default::default() };
             let s = vec![StmtKind::RegionEnter(R0), create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).collect::<Vec<_>>();
             let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
         };
-        assert_eq!(run(true, false), Vec::<String>::new());
-        has(&run(false, false), "strong root");
-        // A result that may alias an argument is not judged by the arena the call was given.
-        has(&run(true, true), "payload handle _8");
+        for (rooted, borrowed) in [(true, false), (false, false), (true, true)] {
+            has(&run(rooted, borrowed), "payload handle _8");
+        }
     }
 
     #[test]
-    fn a_reference_returned_by_a_call_may_target_what_an_argument_reaches() {
+    fn a_reference_returned_by_a_call_without_a_summary_has_no_proven_target() {
         let e = env();
-        // `_15` is returned by `g(arg)`; the call is handed only the lexical arena. When the argument is a `Ref` (`_16`)
-        // pointing into the unrooted dynamic arena `_2`, `g` can return it (or a rehomed copy) with its target unchanged.
+        // #473: `_15` is returned by `g(arg)` and `g` has no summary, so the result is judged by no argument and no hidden
+        // arena: it is unproven whatever the argument is (the `Arg(i)` case is covered with real summaries in `lease.rs` and
+        // `tests/executable_gate.rs`).
         let run = |arg: Option<Operand>, rooted: bool| {
             let args: Vec<Operand> = arg.into_iter().collect();
             let t = TermKind::Call { callee: "g".into(), args, hidden: vec![ArenaTarget::Current], dest: p(15), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
@@ -1250,12 +1251,9 @@ mod tests {
             let after = vec![StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
         };
-        // No argument: the result lives where the call allocated it (lexical): accepted.
-        assert_eq!(run(None, false), Vec::<String>::new());
-        // A `Ref` argument into a rooted arena keeps that proof; into an unrooted one it is rejected.
-        assert_eq!(run(Some(Operand::Copy(p(16))), true), Vec::<String>::new());
-        has(&run(Some(Operand::Copy(p(16))), false), "strong root");
-        // An object argument may hold a reference to anything: unproven.
+        has(&run(None, false), "payload handle _8");
+        has(&run(Some(Operand::Copy(p(16))), true), "payload handle _8");
+        has(&run(Some(Operand::Copy(p(16))), false), "payload handle _8");
         has(&run(Some(Operand::Copy(p(12))), true), "payload handle _8");
     }
 
@@ -1271,28 +1269,27 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_forwarded_into_its_own_local_keeps_its_target() {
+    fn a_reference_forwarded_into_its_own_local_through_an_unsummarised_call_is_unproven() {
         let e = env();
-        // `_15 = g(move _15)`: the destination is also the argument, so its target must be read from before the call.
+        // #473: `_15 = g(move _15)` with no summary for `g`: the argument's pre-call target does not carry over.
         let run = |rooted: bool| {
             let setup = [create(2)].into_iter().chain(rooted.then(|| root(ArenaTarget::Current, 2))).chain([create_aref(15, ArenaTarget::Fresh(2))]).collect();
             call_then_observe(&e, setup, Some(Operand::Move(p(15))), false)
         };
-        assert_eq!(run(true), Vec::<String>::new());
-        has(&run(false), "strong root");
+        has(&run(true), "payload handle _8");
+        has(&run(false), "payload handle _8");
         // An earlier instance of the arena inherits no root of the new one.
         let setup = vec![create(2), root(ArenaTarget::Current, 2), create_aref(15, ArenaTarget::Fresh(2)), create(2)];
         has(&call_then_observe(&e, setup, Some(Operand::Move(p(15))), false), "payload handle _8");
     }
 
     #[test]
-    fn a_handle_free_object_argument_is_judged_by_its_own_arena() {
+    fn a_handle_free_object_argument_does_not_prove_an_unsummarised_call_result() {
         let e = env();
         let obj = |arena: ArenaTarget| vec![StmtKind::Alloc { dst: p(12), kind: AllocKind::Object { class: "Point".into() }, arena }, StmtKind::Assign(field0(12), Rvalue::Use(Operand::Const(Const::Int(1))))];
         let run = |setup: Vec<StmtKind>| call_then_observe(&e, setup, Some(Operand::Copy(p(12))), true);
-        // Lexical object, fresh result in the lexical arena: accepted (the object holds no reference).
-        assert_eq!(run(obj(ArenaTarget::Current)), Vec::<String>::new());
-        // A payload in a rooted dynamic arena stays protected; an unrooted one, or an earlier instance, is rejected.
+        // #473: the object holds no reference, but `g` has no summary: its result is unproven wherever the object lives.
+        has(&run(obj(ArenaTarget::Current)), "payload handle _8");
         let dynamic = |rooted: bool, recreate: bool| {
             let mut v = vec![create(2)];
             v.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
@@ -1300,7 +1297,7 @@ mod tests {
             v.extend(recreate.then(|| create(2)));
             v
         };
-        assert_eq!(run(dynamic(true, false)), Vec::<String>::new());
+        has(&run(dynamic(true, false)), "payload handle _8");
         has(&run(dynamic(false, false)), "payload handle _8");
         has(&run(dynamic(true, true)), "payload handle _8");
     }

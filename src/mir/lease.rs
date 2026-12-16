@@ -912,6 +912,9 @@ enum Input {
 ///   known owner of `st.f` never overrides it.
 /// - `CallFresh`: a call result the callee built itself (`RetOrigin::Fresh`). Only the arenas the call was handed; an
 ///   argument's pin, root state or unknown provenance neither protects nor poisons it.
+///
+/// A `Ref`/`ArenaRef` call result does not go through `derive`: its `pv` comes from `target_pairs` of its tracked target
+/// (`st.refs`), because a hidden result sink says where the handle lives, not where its target does (#473).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Derivation {
     Alias,
@@ -1773,10 +1776,6 @@ impl Ctx<'_> {
         // owner unknown (never a unique owner from the operands that happen to resolve), and every alternative is kept.
         let hidden_own: Vec<Option<Own>> = hidden_ids.iter().map(|i| if let Ident::Cur(o) = i { Some(*o) } else { None }).collect();
         let hidden_alts: Vec<Option<Pv>> = hidden.iter().zip(&hidden_ids).map(|(a, i)| if *i == Ident::Unknown { self.arena_alts(st, a) } else { None }).collect();
-        let arg_reach: Vec<Option<BTreeMap<Local, Root>>> = match &t.kind {
-            TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter(|a| a.place().is_some()).map(|a| self.arg_reach(st, a, t.region)).collect(),
-            _ => Vec::new(),
-        };
         let prev = Self::snap(st, &defs);
         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
@@ -1837,55 +1836,13 @@ impl Ctx<'_> {
         };
         self.derive(st, &defs, &inputs, how, &prev);
         self.derive_ref_old(st, &defs, &inputs, &prev);
-        // A reference returned by a call may point into an arena the call was given to build it in, **or** at anything an
-        // argument can reach (`ret_borrows` is empty for ordinary calls, and a `Ref` argument can be returned or rehomed with
-        // its target unchanged). So the target is known only when every argument is a scalar, a text, or a `Ref` whose own
-        // target is known; an object, a closure or an array an argument holds may carry a reference, which is unproven.
+        // #473: a `Ref`/`ArenaRef` result is judged only by its tracked target (`st.refs`); hidden ABI arguments say where the
+        // handle was materialised, not where its target lives (RFC 0008 17.A5). `FreshFree` and no summary prove nothing.
         for d in &defs {
-            if !self.body.local(*d).is_some_and(|l| self.tcx.is_managed_ref(l.ty)) {
+            if !self.is_ref_local(*d) {
                 continue;
             }
-            let mut pairs: Option<BTreeMap<Local, Root>> = if aliases_args { None } else { Some(BTreeMap::new()) };
-            let join_in = |pairs: &mut Option<BTreeMap<Local, Root>>, add: Option<BTreeMap<Local, Root>>| {
-                *pairs = match (pairs.take(), add) {
-                    (Some(mut m), Some(x)) => {
-                        for (n, r) in x {
-                            let r = merge_root(m.get(&n), &r);
-                            m.insert(n, r);
-                        }
-                        Some(m)
-                    }
-                    _ => None,
-                };
-            };
-            for i in &inputs {
-                let id = match i {
-                    Input::Arena(id) => id,
-                    Input::Alts(alts) => {
-                        for a in alts {
-                            join_in(&mut pairs, a.pairs.clone());
-                        }
-                        continue;
-                    }
-                    _ => continue,
-                };
-                let add = match id {
-                    Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(*n, Self::root_state(st, *n))])),
-                    Ident::Old(n) => Some(BTreeMap::from([(*n, Root::Old(None))])),
-                    Ident::Cur(_) => Some(BTreeMap::new()),
-                    Ident::Unknown => None,
-                };
-                join_in(&mut pairs, add);
-            }
-            for add in &arg_reach {
-                join_in(&mut pairs, add.clone());
-            }
-            if let TermKind::CallClosure { callee, .. } = &t.kind {
-                // The closure's environment may hold references too.
-                if callee.place().is_some() {
-                    join_in(&mut pairs, None);
-                }
-            }
+            let pairs = self.target_pairs(st, Some(*d), st.refs.get(d));
             self.set_ref_pv(st, *d, pairs);
         }
         for d in tdef {
@@ -1976,31 +1933,6 @@ impl Ctx<'_> {
             }
         }
         Some(out)
-    }
-
-    /// Where a reference a callee returns may point because of the call argument `a`, as it stands in `st` (before the call
-    /// result is written): a `Ref` by its own target; text and scalars nowhere; an object whose class holds no handle only at
-    /// its own payload, in its own arena (the callee may hand back a reference to it); anything else is unproven.
-    fn arg_reach(&self, st: &S, a: &Operand, region: RegionId) -> Option<BTreeMap<Local, Root>> {
-        let p = a.place()?;
-        let ty = self.place_ty(p)?;
-        if self.tcx.is_managed_ref(ty) {
-            return self.ref_val_pairs(st, a);
-        }
-        if !self.tcx.uses_arena_storage(ty) || self.tcx.is_text(ty) {
-            return Some(BTreeMap::new());
-        }
-        // shortcut: only a bare local of a class with no handle-carrying field; nested objects, arrays, enums stay unproven.
-        let fields = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty)).and_then(|n| self.body.classes.get(&n))?;
-        if !p.is_bare() || self.tcx.is_array(self.tcx.deref_ty(ty)) || fields.iter().any(|f| crate::mir::plan::carries(self.tcx, *f)) {
-            return None;
-        }
-        match self.ident(&ArenaTarget::Home(p.local), region, st) {
-            Ident::Cur(Own::Dyn(n)) => Some(BTreeMap::from([(n, Self::root_state(st, n))])),
-            Ident::Old(n) => Some(BTreeMap::from([(n, Root::Old(None))])),
-            Ident::Cur(_) => Some(BTreeMap::new()),
-            Ident::Unknown => None,
-        }
     }
 
     /// Records where the reference now held by the local `dst` points, so an `Observe` of it is judged by its target.
@@ -2877,6 +2809,9 @@ impl Ctx<'_> {
                 }
             }
         }
+        // #473: a by-value copy of text, an array or a `Vec` whose elements hold no handle is new storage in the arena it names: it
+        // carries nothing of its source, so the source's pin or provenance neither protects nor poisons the copy.
+        let value_copy = matches!(&s.kind, StmtKind::CopyInto { src, .. } if self.place_ty(src).is_some_and(|t| !crate::mir::plan::copy_holds_handles(self.tcx, t)));
         let mut inputs: Vec<Input> = Vec::new();
         s.kind.walk(&mut |u| match u {
             Use::Arena(a) => {
@@ -2892,6 +2827,7 @@ impl Ctx<'_> {
                     inputs.push(Input::Local(*l));
                 }
             }
+            _ if value_copy => {}
             u => inputs.extend(self.local_input(u)),
         });
         // A statement that names neither a pointer nor an arena (a constant) writes static storage.
@@ -3409,7 +3345,9 @@ fun main(): i32 {\n    val z = make(Ctx(1))\n    return 0\n}\n";
         let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\n\
 fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
 fun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
-fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val z = make(Ctx(1))\n    return 0\n}\n";
+fun make0(): ArenaRef<Node> { return Node(4) }\n\
+fun make1(v: i32): ArenaRef<Node> { return Node(v) }\n\
+fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val z = make(Ctx(1))\n    val a = make0()\n    val b = make1(4)\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -3417,7 +3355,10 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let sums = Summaries::of(&bodies, &checked.tcx);
         assert_eq!(sums.ref_results.get("relay"), Some(&BTreeSet::from([RefTarget::Arg(0)])));
-        assert_eq!(sums.ref_results.get("make"), Some(&BTreeSet::from([RefTarget::FreshFree])));
+        // #473: the no-argument and scalar-argument shapes are `FreshFree` too, so the SP fixtures cover that summary.
+        for f in ["make", "make0", "make1"] {
+            assert_eq!(sums.ref_results.get(f), Some(&BTreeSet::from([RefTarget::FreshFree])), "{f}");
+        }
     }
 
     #[test]

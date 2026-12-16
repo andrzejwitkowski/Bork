@@ -498,26 +498,66 @@ fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val c = Context(
 /// collection point still gives an SP finding, while the same point under the active observation is clean.
 #[test]
 fn a_fresh_free_result_stays_unprotected_after_its_observation_is_released() {
+    assert_unprotected_after_release(FRESH_OBSERVED);
+}
+
+/// #473: after the observation is registered, `release` inserts an `ObservationRelease` and then a `CollectionSafepoint` in
+/// `main`. The active observation protects the payload (clean); once it is released the payload handle is unprotected.
+fn observation_edit(release: bool) -> impl Fn(&mut bork::mir::Body) {
     use bork::mir::StmtKind;
-    let edit = |release: bool| {
-        move |b: &mut bork::mir::Body| {
-            if b.name != "main" {
-                return;
-            }
-            let (bi, si) = b.blocks.iter().enumerate().find_map(|(i, k)| k.stmts.iter().position(|s| matches!(s.kind, StmtKind::ObservationRegister { .. })).map(|j| (i, j))).expect("an observation");
-            let StmtKind::ObservationRegister { obs, .. } = b.blocks[bi].stmts[si].kind.clone() else { unreachable!() };
-            let t = b.blocks[bi].stmts[si].clone();
-            let mut at = si + 1;
-            if release {
-                b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::ObservationRelease(obs), ..t.clone() });
-                at += 1;
-            }
-            b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::CollectionSafepoint, ..t });
+    move |b: &mut bork::mir::Body| {
+        if b.name != "main" {
+            return;
         }
-    };
-    assert_eq!(findings_with(FRESH_OBSERVED, edit(false)), Vec::<String>::new());
-    let hits = findings_with(FRESH_OBSERVED, edit(true));
-    assert!(hits.iter().any(|m| m.contains("SP:") && m.contains("payload handle")), "{hits:?}");
+        let (bi, si) = b.blocks.iter().enumerate().find_map(|(i, k)| k.stmts.iter().position(|s| matches!(s.kind, StmtKind::ObservationRegister { .. })).map(|j| (i, j))).expect("an observation");
+        let StmtKind::ObservationRegister { obs, .. } = b.blocks[bi].stmts[si].kind.clone() else { unreachable!() };
+        let t = b.blocks[bi].stmts[si].clone();
+        let mut at = si + 1;
+        if release {
+            b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::ObservationRelease(obs), ..t.clone() });
+            at += 1;
+        }
+        b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::CollectionSafepoint, ..t });
+    }
+}
+
+fn assert_unprotected_after_release(src: &str) {
+    assert_eq!(findings_with(src, observation_edit(false)), Vec::<String>::new());
+    let hits = findings_with(src, observation_edit(true));
+    assert!(hits.iter().any(|m| m.contains("SP: payload handle") && m.contains("after the safepoint")), "{hits:?}");
+}
+
+const FRESH_NO_ARGS: &str = "class Node { id: i32 }\n\
+fun make(): ArenaRef<Node> { return Node(4) }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val y = make()\n    return if val n = y { show(&n) } else { 0 }\n}\n";
+
+const FRESH_SCALAR_ARG: &str = "class Node { id: i32 }\n\
+fun make(v: i32): ArenaRef<Node> { return Node(v) }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val y = make(4)\n    return if val n = y { show(&n) } else { 0 }\n}\n";
+
+/// #473: a hidden result sink is where the handle is materialised, not proof about the target: no strong root protects it.
+#[test]
+fn a_fresh_free_result_without_ref_args_stays_unprotected_after_release() {
+    assert_unprotected_after_release(FRESH_NO_ARGS);
+}
+
+#[test]
+fn a_fresh_free_result_with_a_scalar_arg_stays_unprotected_after_release() {
+    assert_unprotected_after_release(FRESH_SCALAR_ARG);
+}
+
+const RELAY_OBSERVED: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\n\
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    return if val n = y { show(&n) } else { 0 }\n}\n";
+
+/// #473: `relay` returns `Arg(0)`, so the result is judged by the target of `x`, not by the hidden sink.
+#[test]
+fn a_relay_result_is_judged_by_its_argument_target_after_release() {
+    assert_eq!(findings_with(RELAY_OBSERVED, observation_edit(false)), Vec::<String>::new());
+    assert_eq!(findings_with(RELAY_OBSERVED, observation_edit(true)), Vec::<String>::new());
 }
 
 /// #426.1a: a `None` literal argument has no target, so `relay(None)` is not judged against an unrelated scoped marker either.
@@ -556,4 +596,14 @@ fn scope_marker(b: &mut bork::mir::Body) {
 #[test]
 fn a_relay_of_a_non_scoped_ref_passes_beside_a_scoped_marker() {
     assert_eq!(findings_with(RELAY, scope_marker), Vec::<String>::new());
+}
+
+const PRESENCE_ARRAY: &str = "class Holder { values: [i32; 2] }\nfun make(): ArenaRef<Holder> { return Holder([11, 22]) }\n\
+fun main() {\n    val reference = make()\n    val fallback = [0, 0]\n    val values = when reference {\n        Some(holder) => {\n            val other = make()\n            when other {\n                Some(inner) => { inner.values }\n                None => { fallback }\n            }\n        }\n        None => { fallback }\n    }\n    {\n        val overwrite = [99, 99]\n        println(overwrite[0])\n    }\n    println(values[1])\n}\n";
+
+/// #473: an array a presence arm reads out of the observed payload is copied into the result arena, and that handle-free copy
+/// owes nothing to the observation that ends with the arm, so the program is accepted although `make()` proves no target.
+#[test]
+fn an_array_copied_out_of_an_observed_payload_needs_no_observation() {
+    assert_clean(PRESENCE_ARRAY);
 }

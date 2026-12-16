@@ -205,7 +205,7 @@ ref_results: BTreeMap<String, BTreeSet<usize>>,
 
 ### B2. `FreshFree` dopiero po osobnej próbie ochrony przez safepoint
 
-- [ ] **Najpierw test, bez zmiany analizy.** `public/fresh_sp.bork` zawiera `make(c: Context): ArenaRef<Node>` zwracające nowy `Node(4)`. `Context` ma pole referencyjne: obecna analiza `arg_reach` nie daje automatycznego dowodu ochrony payloadu. Zachowaj to wejście. `a_fresh_return_origin_is_not_a_safepoint_root` z załącznika modyfikuje tylko `main` w pamięci. Sprawdza dwa warianty na krawędzi obecności, z `Summaries::default()` i `Summaries::of`:
+- [ ] **Najpierw test, bez zmiany analizy.** `public/fresh_sp.bork` zawiera `make(c: Context): ArenaRef<Node>` zwracające nowy `Node(4)`. `Context` ma pole referencyjne: po #473 wynik managed ref jest oceniany przez `target_pairs` z trackowanego celu (`arg_reach` usunięte) i nie daje automatycznego dowodu ochrony payloadu. Zachowaj to wejście. `a_fresh_return_origin_is_not_a_safepoint_root` z załącznika modyfikuje tylko `main` w pamięci. Sprawdza dwa warianty na krawędzi obecności, z `Summaries::default()` i `Summaries::of`:
 
 | Wariant po `ObservationRegister(obs)` | Wymagany werdykt przed i po B2 |
 |---|---|
