@@ -531,12 +531,25 @@ fn a_relay_of_a_none_literal_keeps_an_empty_target() {
     assert_eq!(findings_with(&src, scope_node), Vec::<String>::new());
 }
 
-/// Like `scope_node`, but only the first arena `main` creates (`m`'s `Marker`): `x` and the `relay` result stay unscoped.
+/// Like `scope_node`, but only the arena `main` allocates its `Marker` in: `x` and the `relay` result stay unscoped. Fails when
+/// `main` has no such allocation or arena creation, so it cannot silently edit nothing.
 fn scope_marker(b: &mut bork::mir::Body) {
-    let first = b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()).find(|s| matches!(s.kind, bork::mir::StmtKind::ArenaCreateDynamic { .. }));
-    if let Some(bork::mir::StmtKind::ArenaCreateDynamic { parent, scoped, .. }) = first.map(|s| &mut s.kind) {
-        (*parent, *scoped) = (bork::mir::ArenaTarget::Current, true);
+    use bork::mir::{AllocKind, ArenaTarget, StmtKind};
+    if b.name != "main" {
+        return;
     }
+    let stmts = || b.blocks.iter().flat_map(|k| k.stmts.iter());
+    let arena = stmts().find_map(|s| match &s.kind {
+        StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "Marker" => Some(*n),
+        _ => None,
+    });
+    let arena = arena.expect("main allocates the Marker in a fresh arena");
+    let create = b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()).find_map(|s| match &mut s.kind {
+        StmtKind::ArenaCreateDynamic { dst, parent, scoped } if dst.0 == arena => Some((parent, scoped)),
+        _ => None,
+    });
+    let (parent, scoped) = create.expect("main creates the Marker's arena");
+    (*parent, *scoped) = (ArenaTarget::Current, true);
 }
 
 /// #426.1a: with only the unrelated `Marker` arena scoped, `read(relay(x))` needs the summary to pass.

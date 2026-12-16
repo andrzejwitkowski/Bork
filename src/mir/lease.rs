@@ -483,6 +483,8 @@ struct Ctx<'a> {
     pushed: BTreeSet<RegionId>,
     /// `DynamicScoped` arenas by their local, with the lexical region of their parent (`None`: not lexical).
     scoped: BTreeMap<Local, Option<RegionId>>,
+    /// #426.1a: the dynamic arenas some `ArenaCreateDynamic { scoped: false }` of this body defines.
+    unscoped: BTreeSet<Local>,
     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
     /// long block could overflow).
     site_base: Vec<u32>,
@@ -821,7 +823,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -829,6 +831,9 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
                 _ => None,
             };
             cx.scoped.insert(*dst, lexical);
+        }
+        if let StmtKind::ArenaCreateDynamic { dst, scoped: false, .. } = &s.kind {
+            cx.unscoped.insert(*dst);
         }
     }
     cx
@@ -1468,12 +1473,13 @@ impl Ctx<'_> {
         self.cur_owner(st, region, arg)
     }
 
-    /// #426.1a: a returned `Ref` target as a summary fact. `FreshFree` needs a non-scoped dynamic arena made here and a result
-    /// carried by the result sink (the `Rehome` protocol); the type, `RetOrigin::Fresh` or an absent `scoped` entry do not suffice.
+    /// #426.1a: a returned `Ref` target as a summary fact. `FreshFree` needs a dynamic arena this body creates with
+    /// `ArenaCreateDynamic { scoped: false }` and a result carried by the result sink (the `Rehome` protocol); the type,
+    /// `RetOrigin::Fresh` or the mere absence of a `scoped` entry do not suffice.
     fn ref_target_of(&self, st: &S, o: Own) -> Option<RefTarget> {
         match o {
             Own::RefArg(i) => Some(RefTarget::Arg(i)),
-            Own::Dyn(n) if !self.scoped.contains_key(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == BTreeSet::from([Own::Sink])) => Some(RefTarget::FreshFree),
+            Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == BTreeSet::from([Own::Sink])) => Some(RefTarget::FreshFree),
             _ => None,
         }
     }
@@ -3269,7 +3275,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -3353,7 +3359,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
@@ -3379,6 +3385,25 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
     }
 
     /// #426.1a: what `Summaries::of` proves about the `Ref` result of each callee.
+    /// #426.1a: `FreshFree` needs the `ArenaCreateDynamic` that makes the arena; a `Fresh(n)` naming a hidden local nobody created
+    /// proves nothing.
+    #[test]
+    fn fresh_free_needs_the_arena_creation() {
+        let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\nfun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
+fun main(): i32 {\n    val z = make(Ctx(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        assert_eq!(Summaries::of(&bodies, &checked.tcx).ref_results.get("make"), Some(&BTreeSet::from([RefTarget::FreshFree])));
+        let make = bodies.iter_mut().find(|b| b.name == "make").unwrap();
+        let before: usize = make.blocks.iter().map(|b| b.stmts.len()).sum();
+        make.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
+        assert!(make.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() < before, "the body had an ArenaCreateDynamic to remove");
+        assert!(Summaries::of(&bodies, &checked.tcx).ref_results.get("make").is_none());
+    }
+
     #[test]
     fn ref_results_name_the_arguments_or_a_fresh_arena() {
         let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\n\
@@ -3404,7 +3429,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
         let n = Local(2);
@@ -3437,7 +3462,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
         // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.
