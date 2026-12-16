@@ -530,3 +530,17 @@ fn a_relay_of_a_none_literal_keeps_an_empty_target() {
     // With the arena of `m` scoped, an unknown result would be rejected at `read(y)`; an empty target is not.
     assert_eq!(findings_with(&src, scope_node), Vec::<String>::new());
 }
+
+/// Like `scope_node`, but only the first arena `main` creates (`m`'s `Marker`): `x` and the `relay` result stay unscoped.
+fn scope_marker(b: &mut bork::mir::Body) {
+    let first = b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()).find(|s| matches!(s.kind, bork::mir::StmtKind::ArenaCreateDynamic { .. }));
+    if let Some(bork::mir::StmtKind::ArenaCreateDynamic { parent, scoped, .. }) = first.map(|s| &mut s.kind) {
+        (*parent, *scoped) = (bork::mir::ArenaTarget::Current, true);
+    }
+}
+
+/// #426.1a: with only the unrelated `Marker` arena scoped, `read(relay(x))` needs the summary to pass.
+#[test]
+fn a_relay_of_a_non_scoped_ref_passes_beside_a_scoped_marker() {
+    assert_eq!(findings_with(RELAY, scope_marker), Vec::<String>::new());
+}
