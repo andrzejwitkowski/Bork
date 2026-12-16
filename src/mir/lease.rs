@@ -3344,10 +3344,12 @@ fun main(): i32 {\n    val z = make(Ctx(1))\n    return 0\n}\n";
     fn ref_results_name_the_arguments_or_a_fresh_arena() {
         let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\n\
 fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun relay_ref(x: Ref<Node>): Ref<Node> { return x }\n\
+fun relay_arg_or_none(x: ArenaRef<Node>, useX: bool): ArenaRef<Node> {\n    if (useX) { return x }\n    return None\n}\n\
 fun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
 fun make0(): ArenaRef<Node> { return Node(4) }\n\
 fun make1(v: i32): ArenaRef<Node> { return Node(v) }\n\
-fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val z = make(Ctx(1))\n    val a = make0()\n    val b = make1(4)\n    return 0\n}\n";
+fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val xr: Ref<Node> = x\n    val r = relay_ref(xr)\n    val m = relay_arg_or_none(x, true)\n    val z = make(Ctx(1))\n    val a = make0()\n    val b = make1(4)\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -3355,6 +3357,10 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let sums = Summaries::of(&bodies, &checked.tcx);
         assert_eq!(sums.ref_results.get("relay"), Some(&BTreeSet::from([RefTarget::Arg(0)])));
+        // #474: a `Ref<Node>` relay and an argument-or-`None` relay both name only the argument.
+        for f in ["relay_ref", "relay_arg_or_none"] {
+            assert_eq!(sums.ref_results.get(f), Some(&BTreeSet::from([RefTarget::Arg(0)])), "{f}");
+        }
         // #473: the no-argument and scalar-argument shapes are `FreshFree` too, so the SP fixtures cover that summary.
         for f in ["make", "make0", "make1"] {
             assert_eq!(sums.ref_results.get(f), Some(&BTreeSet::from([RefTarget::FreshFree])), "{f}");
