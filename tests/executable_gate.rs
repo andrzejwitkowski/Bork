@@ -460,3 +460,18 @@ fn ordered_roots_in_each_iteration() {
     assert_clean(gate_fixtures::LOOP_CONTROL);
     assert_clean(gate_fixtures::LOOP_ROOT);
 }
+
+const RELAY: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\n\
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun read(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    return read(y)\n}\n";
+
+/// #426.1a: a `Ref` returned from a call may only come from the arguments the callee's summary names, so `relay(x)` is not
+/// judged against the unrelated scoped arena of `m`.
+#[test]
+fn a_relay_does_not_target_an_unrelated_scoped_marker() {
+    assert!(gate_fixtures::body_names(RELAY).iter().any(|n| n == "relay"));
+    assert_clean(RELAY);
+    let hits = findings_with(RELAY, scope_node);
+    assert!(hits.iter().any(|m| m.contains("passed to a call")), "{hits:?}");
+}
