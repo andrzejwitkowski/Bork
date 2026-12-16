@@ -84,8 +84,12 @@ enum Own {
     CallerParent,
     /// The arena of the object an argument held at entry.
     Param(Local),
-    /// An arena of the caller: where a `Ref` argument points. Never one of this body's scoped arenas.
-    Foreign,
+    /// An arena of the caller: where the `Ref` argument at this position (`Call.args` index) points. Never one of this body's
+    /// scoped arenas; traceable to the argument, so a callee that returns it can be summarised (#426.1a). Never an owner proof.
+    RefArg(usize),
+    /// An arena a callee made and re-homed its `Ref` result to (`RefTarget::FreshFree`): not scoped here, not any arena this body can
+    /// name, so never an owner proof.
+    Fresh,
     /// Unknown, and possibly any `DynamicScoped` arena of this body.
     AnyScoped,
 }
@@ -95,6 +99,16 @@ type Tg = BTreeSet<Own>;
 
 fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
+}
+
+/// #426.1a: where a callee's `Ref` result may come from.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum RefTarget {
+    /// The `Ref` argument at this `Call.args` position.
+    Arg(usize),
+    /// An object the callee allocated in a non-scoped dynamic arena of its own and re-homed to the result sink: never one of
+    /// the caller's scoped arenas. Says nothing about protection (SP) or ordering.
+    FreshFree,
 }
 
 /// A buffer's storage identity: the allocation that made it (`Site`), or the field it was loaded from (`Field`, #440 case 4).
@@ -469,6 +483,8 @@ struct Ctx<'a> {
     pushed: BTreeSet<RegionId>,
     /// `DynamicScoped` arenas by their local, with the lexical region of their parent (`None`: not lexical).
     scoped: BTreeMap<Local, Option<RegionId>>,
+    /// #426.1a: the dynamic arenas some `ArenaCreateDynamic { scoped: false }` of this body defines.
+    unscoped: BTreeSet<Local>,
     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
     /// long block could overflow).
     site_base: Vec<u32>,
@@ -479,6 +495,8 @@ struct Ctx<'a> {
     /// #434: per `Return` block, the argument local that owns the buffer the body returns (`None`: not proven). Overwritten on
     /// every visit, so after the fixpoint it holds the settled states.
     ret_buf: std::cell::RefCell<BTreeMap<usize, Option<Local>>>,
+    /// #426.1a: per `Return` block, where the returned `Ref` may come from (`None` = not proven).
+    ret_refs: std::cell::RefCell<BTreeMap<usize, Option<BTreeSet<RefTarget>>>>,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
     sp: Option<&'a super::safepoint::LivePoints>,
     /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
@@ -519,6 +537,9 @@ pub struct Summaries {
     buf: BTreeMap<String, usize>,
     /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
     field_preserving: BTreeSet<String>,
+    /// #426.1a: callee name -> where its `Ref` result may come from (an argument, or `FreshFree`). Empty = the
+    /// result is `None` on every reachable return. Absent = unknown (fail closed).
+    ref_results: BTreeMap<String, BTreeSet<RefTarget>>,
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -614,6 +635,9 @@ impl Summaries {
             }
             if let Some(i) = buf_summary(unique[name], tcx, &sums) {
                 sums.buf.insert(name.to_string(), i);
+            }
+            if let Some(set) = ref_summary(unique[name], tcx, &sums) {
+                sums.ref_results.insert(name.to_string(), set);
             }
         }
         sums
@@ -748,7 +772,7 @@ fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
     if !ret_is_buf {
         return None;
     }
-    let (found, rets) = run(body, tcx, None, sums);
+    let (found, rets, _) = run(body, tcx, None, sums);
     // A body the verifier rejects proves nothing.
     if !found.is_empty() {
         return None;
@@ -764,6 +788,23 @@ fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<usize> {
         return None;
     }
     body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).position(|(i, _)| Local(i as u32) == first)
+}
+
+/// #426.1a: the argument positions a `Ref`/`ArenaRef` result may come from, over every reachable return, or `None` when any
+/// return is not proven (a new allocation, a field, a slot, an unknown call, no reachable return) or the body is rejected.
+fn ref_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BTreeSet<RefTarget>> {
+    if !body.local(body.ret).is_some_and(|l| tcx.is_managed_ref(l.ty)) {
+        return None;
+    }
+    let (found, _, rets) = run(body, tcx, None, sums);
+    if !found.is_empty() || rets.is_empty() {
+        return None;
+    }
+    let mut all = BTreeSet::new();
+    for r in rets.into_values() {
+        all.extend(r?);
+    }
+    Some(all)
 }
 
 fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint::LivePoints>, sums: &'a Summaries) -> Ctx<'a> {
@@ -782,7 +823,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), site_base, site_class, sums, ret_buf: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -791,11 +832,14 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             };
             cx.scoped.insert(*dst, lexical);
         }
+        if let StmtKind::ArenaCreateDynamic { dst, scoped: false, .. } = &s.kind {
+            cx.unscoped.insert(*dst);
+        }
     }
     cx
 }
 
-fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<Local>>) {
+fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> (Found, BTreeMap<usize, Option<Local>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>) {
     let cx = make_ctx(body, tcx, sp, sums);
     let mut entry = S::default();
     for (i, l) in body.locals.iter().enumerate() {
@@ -804,7 +848,8 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums
         }
         let local = Local(i as u32);
         if tcx.is_managed_ref(l.ty) {
-            entry.refs.insert(local, BTreeSet::from([Own::Foreign]));
+            let pos = body.locals[..i].iter().filter(|a| a.kind == LocalKind::Arg).count();
+            entry.refs.insert(local, BTreeSet::from([Own::RefArg(pos)]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
         } else {
@@ -818,7 +863,8 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums
     }
     let found = fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
     let rets = cx.ret_buf.borrow().clone();
-    (found, rets)
+    let refs = cx.ret_refs.borrow().clone();
+    (found, rets, refs)
 }
 
 /// The SP facts of the locals a statement is about to overwrite: `derive` reads what the statement reads, and a statement
@@ -1427,6 +1473,36 @@ impl Ctx<'_> {
         self.cur_owner(st, region, arg)
     }
 
+    /// #426.1a: a returned `Ref` target as a summary fact. `FreshFree` needs a dynamic arena this body creates with
+    /// `ArenaCreateDynamic { scoped: false }` and a result carried by the result sink (the `Rehome` protocol); the type,
+    /// `RetOrigin::Fresh` or the mere absence of a `scoped` entry do not suffice.
+    fn ref_target_of(&self, st: &S, o: Own) -> Option<RefTarget> {
+        match o {
+            Own::RefArg(i) => Some(RefTarget::Arg(i)),
+            Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == BTreeSet::from([Own::Sink])) => Some(RefTarget::FreshFree),
+            _ => None,
+        }
+    }
+
+    /// #426.1a: the union of the targets of the arguments a callee's `Ref` result may come from; `None` when unproven.
+    fn call_ref_target(&self, st: &S, t: &TermKind) -> Option<Tg> {
+        let TermKind::Call { callee, args, dest, ret_borrows, vec_method, .. } = t else { return None };
+        if !dest.is_bare() || !ret_borrows.is_empty() || vec_method.is_some() {
+            return None;
+        }
+        let mut out = Tg::new();
+        for r in self.sums.ref_results.get(callee)? {
+            match r {
+                // `op_targets`: a `None` literal has no target, a place nobody proved stays unknown.
+                RefTarget::Arg(i) => out.extend(self.op_targets(st, args.get(*i)?)),
+                RefTarget::FreshFree => {
+                    out.insert(Own::Fresh);
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// The arena of the object `l` names, only when it is provably the *current* instance (`Ident::Cur`): an earlier instance
     /// of a re-created dynamic arena, and an object whose arena the pointer facts cannot name, have no owner for a T1 proof.
     fn cur_owner(&self, st: &S, region: RegionId, l: Local) -> Option<Own> {
@@ -1672,6 +1748,8 @@ impl Ctx<'_> {
             self.check_returned_buf(st, rep);
             let owner = self.returned_buf_owner(st);
             self.ret_buf.borrow_mut().insert(bi, owner);
+            let from_args = st.refs.get(&self.body.ret).and_then(|tg| tg.iter().map(|o| self.ref_target_of(st, *o)).collect::<Option<BTreeSet<RefTarget>>>());
+            self.ret_refs.borrow_mut().insert(bi, from_args);
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
             for (l, _) in &st.pending {
                 rep(None, format!("T1: returns with the clone in _{} still waiting for its release registration", l.0));
@@ -1702,6 +1780,16 @@ impl Ctx<'_> {
         let prev = Self::snap(st, &defs);
         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
+        // #426.1a: where a `Ref` result may point, from the targets of the arguments it may come from (read before the result
+        // overwrites its destination, `r = f(move r)`).
+        // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call was
+        // given, so it carries the kind of one of those.
+        let exact = hidden_own.iter().all(Option::is_some);
+        let mut c: Tg = hidden_own.iter().flatten().copied().collect();
+        if hidden.is_empty() {
+            c.insert(self.eff(t.region));
+        }
+        let ref_target = self.call_ref_target(st, &t.kind);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
                 rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
@@ -1716,15 +1804,9 @@ impl Ctx<'_> {
                 st.f.insert(*d, o);
                 st.bufs.allocate(*d, key);
             }
-            // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
-            // was given, so it carries the kind of one of those.
-            let exact = hidden_own.iter().all(Option::is_some);
-            let mut c: Tg = hidden_own.iter().flatten().copied().collect();
-            if hidden.is_empty() {
-                c.insert(self.eff(t.region));
-            }
             if self.is_ref_local(*d) {
-                st.refs.insert(*d, unknown());
+                let known = ref_target.as_ref().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.local == *d));
+                st.refs.insert(*d, known.cloned().unwrap_or_else(unknown));
                 // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
                 let mut carrier = c.clone();
                 if !exact {
@@ -1807,7 +1889,8 @@ impl Ctx<'_> {
             self.set_ref_pv(st, *d, pairs);
         }
         for d in tdef {
-            st.live.insert(d, Lease { target: unknown(), carrier: Tg::new() });
+            let target = st.refs.get(&d).filter(|_| self.is_ref_local(d)).cloned().unwrap_or_else(unknown);
+            st.live.insert(d, Lease { target, carrier: Tg::new() });
         }
     }
 
@@ -2040,7 +2123,7 @@ impl Ctx<'_> {
         }
         match *st.rooted.get(&n)? {
             Own::Dyn(m) => Self::chain(st, m, seen),
-            // Only arenas a collection never frees end a chain; an owner this body cannot name (`Foreign`, `AnyScoped`, `Empty`)
+            // Only arenas a collection never frees end a chain; an owner this body cannot name (`RefArg`, `Fresh`, `AnyScoped`, `Empty`)
             // proves nothing.
             o @ (Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)) => Some(BTreeSet::from([o])),
             _ => None,
@@ -2555,7 +2638,7 @@ impl Ctx<'_> {
                 // #434: observing a reference whose object site is proven names that same object.
                 g.oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                 // The object's arena is known only when the target is exactly one arena.
-                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::Foreign));
+                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::RefArg(_) | Own::Fresh));
                 gens.push(g);
                 after = Some((*obs, Obs { born, target, st: BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin]) }));
                 flag = Some((*absent, *obs));
@@ -3192,7 +3275,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -3276,7 +3359,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
@@ -3301,6 +3384,42 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         assert!(fo.is_empty());
     }
 
+    /// #426.1a: what `Summaries::of` proves about the `Ref` result of each callee.
+    /// #426.1a: `FreshFree` needs the `ArenaCreateDynamic` that makes the arena; a `Fresh(n)` naming a hidden local nobody created
+    /// proves nothing.
+    #[test]
+    fn fresh_free_needs_the_arena_creation() {
+        let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\nfun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
+fun main(): i32 {\n    val z = make(Ctx(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        assert_eq!(Summaries::of(&bodies, &checked.tcx).ref_results.get("make"), Some(&BTreeSet::from([RefTarget::FreshFree])));
+        let make = bodies.iter_mut().find(|b| b.name == "make").unwrap();
+        let before: usize = make.blocks.iter().map(|b| b.stmts.len()).sum();
+        make.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
+        assert!(make.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() < before, "the body had an ArenaCreateDynamic to remove");
+        assert!(Summaries::of(&bodies, &checked.tcx).ref_results.get("make").is_none());
+    }
+
+    #[test]
+    fn ref_results_name_the_arguments_or_a_fresh_arena() {
+        let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\n\
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
+fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val z = make(Ctx(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        assert_eq!(sums.ref_results.get("relay"), Some(&BTreeSet::from([RefTarget::Arg(0)])));
+        assert_eq!(sums.ref_results.get("make"), Some(&BTreeSet::from([RefTarget::FreshFree])));
+    }
+
     #[test]
     fn a_handle_to_an_earlier_instance_is_recorded_as_a_scope_fact_only() {
         let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
@@ -3310,7 +3429,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
         let n = Local(2);
@@ -3343,7 +3462,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
         // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.

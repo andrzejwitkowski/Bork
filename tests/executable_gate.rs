@@ -460,3 +460,100 @@ fn ordered_roots_in_each_iteration() {
     assert_clean(gate_fixtures::LOOP_CONTROL);
     assert_clean(gate_fixtures::LOOP_ROOT);
 }
+
+const RELAY: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\n\
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun read(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    return read(y)\n}\n";
+
+/// #426.1a: a `Ref` returned from a call may only come from the arguments the callee's summary names, so `relay(x)` is not
+/// judged against the unrelated scoped arena of `m`.
+#[test]
+fn a_relay_does_not_target_an_unrelated_scoped_marker() {
+    assert!(gate_fixtures::body_names(RELAY).iter().any(|n| n == "relay"));
+    assert_clean(RELAY);
+    let hits = findings_with(RELAY, scope_node);
+    assert!(hits.iter().any(|m| m.contains("passed to a call")), "{hits:?}");
+}
+
+const FRESH: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\nclass Context { m: ArenaRef<Marker> }\n\
+fun make(c: Context): ArenaRef<Node> { return Node(4) }\n\
+fun read(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val c = Context(m)\n    val y = make(c)\n    return read(y)\n}\n";
+
+/// #426.1a B2: a `Ref` the callee allocated in its own non-scoped arena and re-homed to the result sink is no scoped arena of
+/// the caller, whatever the argument holds.
+#[test]
+fn a_fresh_free_result_is_not_judged_against_a_scoped_marker() {
+    assert!(gate_fixtures::body_names(FRESH).iter().any(|n| n == "make"));
+    assert_clean(FRESH);
+}
+
+const FRESH_OBSERVED: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\nclass Context { m: ArenaRef<Marker> }\n\
+fun make(c: Context): ArenaRef<Node> { return Node(4) }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val c = Context(m)\n    val y = make(c)\n    return if val n = y { show(&n) } else { 0 }\n}\n";
+
+/// #426.1a B2: `FreshFree` says where the result is not, never that it is protected: dropping the observation before a
+/// collection point still gives an SP finding, while the same point under the active observation is clean.
+#[test]
+fn a_fresh_free_result_stays_unprotected_after_its_observation_is_released() {
+    use bork::mir::StmtKind;
+    let edit = |release: bool| {
+        move |b: &mut bork::mir::Body| {
+            if b.name != "main" {
+                return;
+            }
+            let (bi, si) = b.blocks.iter().enumerate().find_map(|(i, k)| k.stmts.iter().position(|s| matches!(s.kind, StmtKind::ObservationRegister { .. })).map(|j| (i, j))).expect("an observation");
+            let StmtKind::ObservationRegister { obs, .. } = b.blocks[bi].stmts[si].kind.clone() else { unreachable!() };
+            let t = b.blocks[bi].stmts[si].clone();
+            let mut at = si + 1;
+            if release {
+                b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::ObservationRelease(obs), ..t.clone() });
+                at += 1;
+            }
+            b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::CollectionSafepoint, ..t });
+        }
+    };
+    assert_eq!(findings_with(FRESH_OBSERVED, edit(false)), Vec::<String>::new());
+    let hits = findings_with(FRESH_OBSERVED, edit(true));
+    assert!(hits.iter().any(|m| m.contains("SP:") && m.contains("payload handle")), "{hits:?}");
+}
+
+/// #426.1a: a `None` literal argument has no target, so `relay(None)` is not judged against an unrelated scoped marker either.
+#[test]
+fn a_relay_of_a_none_literal_keeps_an_empty_target() {
+    let src = RELAY.replace("val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)", "val y = relay(None)");
+    assert_ne!(src, RELAY);
+    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"));
+    assert_clean(&src);
+    // With the arena of `m` scoped, an unknown result would be rejected at `read(y)`; an empty target is not.
+    assert_eq!(findings_with(&src, scope_node), Vec::<String>::new());
+}
+
+/// Like `scope_node`, but only the arena `main` allocates its `Marker` in: `x` and the `relay` result stay unscoped. Fails when
+/// `main` has no such allocation or arena creation, so it cannot silently edit nothing.
+fn scope_marker(b: &mut bork::mir::Body) {
+    use bork::mir::{AllocKind, ArenaTarget, StmtKind};
+    if b.name != "main" {
+        return;
+    }
+    let stmts = || b.blocks.iter().flat_map(|k| k.stmts.iter());
+    let arena = stmts().find_map(|s| match &s.kind {
+        StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "Marker" => Some(*n),
+        _ => None,
+    });
+    let arena = arena.expect("main allocates the Marker in a fresh arena");
+    let create = b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()).find_map(|s| match &mut s.kind {
+        StmtKind::ArenaCreateDynamic { dst, parent, scoped } if dst.0 == arena => Some((parent, scoped)),
+        _ => None,
+    });
+    let (parent, scoped) = create.expect("main creates the Marker's arena");
+    (*parent, *scoped) = (ArenaTarget::Current, true);
+}
+
+/// #426.1a: with only the unrelated `Marker` arena scoped, `read(relay(x))` needs the summary to pass.
+#[test]
+fn a_relay_of_a_non_scoped_ref_passes_beside_a_scoped_marker() {
+    assert_eq!(findings_with(RELAY, scope_marker), Vec::<String>::new());
+}
