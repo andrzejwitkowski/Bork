@@ -1652,7 +1652,8 @@ fn call_mediated_replacement_invalidates_revived_field() {
     let k = classed(2);
     let (body, bi) = call_block(&k);
     for (preserving, kept) in [(BTreeSet::new(), false), (BTreeSet::from(["H.touch".to_string()]), true)] {
-        let sums = Summaries { field_preserving: preserving, ..Summaries::default() };
+        // The callee has a contract, as `Summaries::of` gives one in the same pass as `field_preserving` (it grows no buffer).
+        let sums = Summaries { field_preserving: preserving, effects: BTreeMap::from([("H.touch".to_string(), BufEffects::default())]), ..Summaries::default() };
         let cx = make_ctx(&body, &k.tcx, None, &sums);
         let mut st = revived_scratch(&cx, &k);
         cx.block(bi, &mut st, &mut |_, _| {});

@@ -318,3 +318,97 @@ pub fn forward_dest_is_argument(relocate_first: bool) -> String {
         forward_program("", "", "        val a = h.fresh(2)\n        h.same(a)\n        val s = S(a, bufEmpty::<i32>(), 0)")
     }
 }
+
+// ---- #467 C2: owner requirements through calls ----
+
+/// `H` with the helpers every owner fixture shares. `expand` grows its argument in the receiver's arena (`AllowEmpty`), `write` stores
+/// into a slot of it (`Strict`), `dispatch` does one or the other. Argument positions: `this` is 0, `b` is 1.
+const OWNER_HEAD: &str = "class H {\n    n: i32\n\
+    unsafe fun fresh(cap: i32): Buf<String> {\n        return bufAlloc::<String>(arenaOf(this), cap)\n    }\n\
+    unsafe fun expand(b: Buf<String>): Buf<String> {\n        return bufGrow(&b, 8)\n    }\n\
+    unsafe fun extend(b: Buf<String>): Buf<String> {\n        return bufGrow(&b, 8)\n    }\n\
+    unsafe fun write(b: Buf<String>) {\n        slotStore(&b, 0, \"x\")\n    }\n\
+    unsafe fun dispatch(b: Buf<String>, flag: bool) {\n        if (flag) {\n            this.expand(b)\n        } else {\n            this.write(b)\n        }\n    }\n\
+    unsafe fun dispatch_rev(b: Buf<String>, flag: bool) {\n        if (flag) {\n            this.write(b)\n        } else {\n            this.expand(b)\n        }\n    }\n";
+
+/// `H` plus `run(flag)` with `run_body` as its body, and a `main` that calls it.
+fn owner_program(run_body: &str) -> String {
+    format!("{OWNER_HEAD}    unsafe fun run(flag: bool): i32 {{\n{run_body}        return 0\n    }}\n}}\nfun main(): i32 {{\n    unsafe {{\n        val h = H(0)\n        return h.run(true)\n    }}\n}}\n")
+}
+
+/// An empty buffer grown in the receiver's arena.
+pub fn empty_grow() -> String {
+    owner_program("        val b = bufEmpty::<String>()\n        this.expand(b)\n")
+}
+
+/// An owned buffer handed to `dispatch`, which grows or writes it.
+pub fn owned_mixed() -> String {
+    owner_program("        val b = this.fresh(2)\n        this.dispatch(b, flag)\n")
+}
+
+/// An empty buffer handed to `dispatch`, which may write it: `Strict` rejects it. `reversed` swaps the branches of `dispatch`.
+pub fn empty_mixed(reversed: bool) -> String {
+    let call = if reversed { "dispatch_rev" } else { "dispatch" };
+    owner_program(&format!("        val b = bufEmpty::<String>()\n        this.{call}(b, flag)\n"))
+}
+
+/// A buffer that is empty on one path and owned on the other: the joined owner is the known one, the storage is not.
+pub fn joined_mixed() -> String {
+    owner_program("        var b = bufEmpty::<String>()\n        if (flag) {\n            b = this.fresh(2)\n        }\n        this.dispatch(move b, flag)\n")
+}
+
+/// Two allocations of the same arena joined, then grown.
+pub fn joined_same_arena_grow() -> String {
+    owner_program("        var b = this.fresh(1)\n        if (flag) {\n            b = this.fresh(2)\n        }\n        val g = bufGrow(&b, 4)\n")
+}
+
+/// Allocations of two parameters' arenas joined, then grown: nothing says they are one arena.
+pub fn joined_different_arena_grow() -> String {
+    let src = owner_program("        var b = this.fresh(1)\n        if (flag) {\n            b = other.fresh(2)\n        }\n        val g = bufGrow(&b, 4)\n");
+    src.replace("unsafe fun run(flag: bool): i32", "unsafe fun run(flag: bool, other: H): i32").replace("return h.run(true)", "val k = H(0)\n        return h.run(true, k)")
+}
+
+/// A buffer `expand` relocated is used afterwards (`wrapper` hands the call through another function).
+pub fn after(through_wrapper: bool) -> String {
+    let call = if through_wrapper { "this.relay(b)" } else { "this.expand(b)" };
+    let src = owner_program(&format!("        val b = this.fresh(2)\n        {call}\n        val k = b.cap()\n"));
+    src.replacen("unsafe fun write(", "    unsafe fun relay(b: Buf<String>): Buf<String> {\n        return this.expand(b)\n    }\n    unsafe fun write(", 1)
+}
+
+/// A buffer of one region's arena grown in another's: provably two arenas.
+pub fn cross() -> String {
+    let src = format!("{OWNER_HEAD}}}\nfun main(): i32 {{\n    unsafe {{\n        val a = H(0)\n        val b = a.fresh(2)\n        if (true) {{\n            val c = H(0)\n            val g = c.extend(b)\n        }}\n        return 0\n    }}\n}}\n");
+    src
+}
+
+/// A requirement the body cannot export: it calls itself, so it has no summary.
+pub fn recursive_owner_requirement() -> String {
+    owner_program("        val b = this.fresh(2)\n        this.again(b, 2)\n").replacen("unsafe fun write(", "    unsafe fun again(b: Buf<String>, n: i32) {\n        if (n > 0) {\n            this.again(b, n - 1)\n        } else {\n            val g = bufGrow(&b, 4)\n        }\n    }\n    unsafe fun write(", 1)
+}
+
+/// The same through two functions that call each other.
+pub fn mutual_recursive_owner_requirement() -> String {
+    owner_program("        val b = this.fresh(2)\n        this.ping(b, 2)\n").replacen("unsafe fun write(", "    unsafe fun ping(b: Buf<String>, n: i32) {\n        if (n > 0) {\n            this.pong(b, n - 1)\n        } else {\n            val g = bufGrow(&b, 4)\n        }\n    }\n    unsafe fun pong(b: Buf<String>, n: i32) {\n        this.ping(b, n)\n    }\n    unsafe fun write(", 1)
+}
+
+// ---- #467 C2: growth through fields ----
+
+/// `F` holds a buffer. `grow` grows it and stores it back (`Rebound`), `lose` grows it and keeps no new storage (`Unknown`), `peek`
+/// only reads it, `mk` grows a buffer of its own.
+const FIELD_HEAD: &str = "class F {\n    buf: Buf<i32>\n    n: i32\n\
+    unsafe fun init() {\n        this.buf = bufAlloc::<i32>(arenaOf(this), 2)\n    }\n\
+    unsafe fun grow() {\n        val o = this.buf\n        this.buf = bufGrow(&o, 8)\n    }\n\
+    unsafe fun grow_n(): i32 {\n        val o = this.buf\n        this.buf = bufGrow(&o, 8)\n        return 1\n    }\n\
+    unsafe fun maybe(flag: bool) {\n        if (flag) {\n            this.grow()\n        }\n    }\n\
+    unsafe fun lose() {\n        val o = this.buf\n        val g = bufGrow(&o, 8)\n    }\n\
+    unsafe fun peek(): i32 {\n        return this.buf.cap()\n    }\n    unsafe fun rec(n: i32) {\n        if (n > 0) {\n            this.rec(n - 1)\n        }\n    }\n\
+    unsafe fun mk(): Buf<i32> {\n        val b = bufAlloc::<i32>(arenaOf(this), 1)\n        return bufGrow(&b, 4)\n    }\n";
+
+fn field_program(run_body: &str) -> String {
+    format!("{FIELD_HEAD}    unsafe fun run(flag: bool): i32 {{\n        this.init()\n{run_body}        return 0\n    }}\n}}\nfun main(): i32 {{\n    unsafe {{\n        val f = F(bufEmpty::<i32>(), 0)\n        return f.run(true)\n    }}\n}}\n")
+}
+
+/// `old` is `this.buf` before the call `call`; `use_` runs after it.
+pub fn field_effect(call: &str, use_: &str) -> String {
+    field_program(&format!("        val old = this.buf\n        {call}\n        val k = {use_}\n"))
+}

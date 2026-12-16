@@ -1,7 +1,7 @@
 use super::body::*;
 use super::capability::Capability;
 use super::print::print_body;
-use super::verify::{verify, VerifyError};
+use super::verify::{verify, verify_with, VerifyError};
 use crate::hir::Prim;
 use crate::region_walk::RegionSite;
 use crate::span::Span;
@@ -1418,9 +1418,12 @@ fn lifetimes_mode_bodies_keep_the_region_stack_invariant_at_every_join() {
         let (Some(hir), Some(report)) = (result.hir.take(), result.report.take()) else { continue };
         let Ok(mono) = crate::mono::specialise_for_analysis(&hir, &mut result.tcx, &report) else { continue };
         let Ok(results) = super::build::build_function_results_neutral(&mono, &result.tcx) else { continue };
+        // The contracts of the program's own bodies, as production verifies it: a call with no contract that may reach a buffer is
+        // (rightly) rejected as a use of a possibly relocated one, which says nothing about the structural checks counted here.
+        let sums = super::Summaries::of(results.iter().filter_map(|r| r.as_ref().ok()), &result.tcx);
         for body in results.iter().filter_map(|r| r.as_ref().ok()) {
             bodies += 1;
-            let errors = verify(body, &result.tcx);
+            let errors = verify_with(body, &result.tcx, &sums);
             // `walk_paths` only runs on a body that passed the structural checks: those that did not are not evidence.
             skipped += errors.iter().filter(|e| !is_region_mismatch(e)).count().min(1);
             for e in errors.into_iter().filter(|e| is_region_mismatch(e)) {
