@@ -519,3 +519,14 @@ fn a_fresh_free_result_stays_unprotected_after_its_observation_is_released() {
     let hits = findings_with(FRESH_OBSERVED, edit(true));
     assert!(hits.iter().any(|m| m.contains("SP:") && m.contains("payload handle")), "{hits:?}");
 }
+
+/// #426.1a: a `None` literal argument has no target, so `relay(None)` is not judged against an unrelated scoped marker either.
+#[test]
+fn a_relay_of_a_none_literal_keeps_an_empty_target() {
+    let src = RELAY.replace("val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)", "val y = relay(None)");
+    assert_ne!(src, RELAY);
+    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"));
+    assert_clean(&src);
+    // With the arena of `m` scoped, an unknown result would be rejected at `read(y)`; an empty target is not.
+    assert_eq!(findings_with(&src, scope_node), Vec::<String>::new());
+}

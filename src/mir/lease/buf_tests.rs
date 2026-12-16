@@ -766,6 +766,7 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
         Own::Param(Local(1)),
         Own::Param(Local(2)),
         Own::RefArg(0),
+        Own::Fresh,
         Own::AnyScoped,
     ];
     for a in owners {
@@ -780,13 +781,13 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
     let p = |a, b| provably_disjoint(a, b);
     // Two parameters, and a parameter against the other arenas a caller may pass, may be one arena.
     assert!(!p(Own::Param(Local(1)), Own::Param(Local(2))));
-    for other in [Own::Sink, Own::CallerParent, Own::Root, Own::RefArg(0), Own::AnyScoped] {
+    for other in [Own::Sink, Own::CallerParent, Own::Root, Own::RefArg(0), Own::Fresh, Own::AnyScoped] {
         assert!(!p(Own::Param(Local(1)), other), "{other:?}");
     }
     assert!(!p(Own::Sink, Own::CallerParent) && !p(Own::Root, Own::Sink));
     // An arena created here is a different arena from every other one created here, and from every arena of the caller.
     assert!(p(Own::Dyn(Local(1)), Own::Dyn(Local(2))) && p(Own::Lex(RegionId(0)), Own::Lex(RegionId(1))) && p(Own::Dyn(Local(1)), Own::Lex(RegionId(0))));
-    for entry in [Own::Root, Own::Sink, Own::CallerParent, Own::Param(Local(1)), Own::RefArg(0)] {
+    for entry in [Own::Root, Own::Sink, Own::CallerParent, Own::Param(Local(1)), Own::RefArg(0), Own::Fresh] {
         assert!(p(Own::Dyn(Local(1)), entry) && p(Own::Lex(RegionId(0)), entry), "{entry:?}");
     }
     // `AnyScoped` may be any scoped arena of this body.

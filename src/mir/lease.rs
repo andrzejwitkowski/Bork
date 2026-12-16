@@ -87,6 +87,9 @@ enum Own {
     /// An arena of the caller: where the `Ref` argument at this position (`Call.args` index) points. Never one of this body's
     /// scoped arenas; traceable to the argument, so a callee that returns it can be summarised (#426.1a). Never an owner proof.
     RefArg(usize),
+    /// An arena a callee made and re-homed its `Ref` result to (`RefTarget::FreshFree`): not scoped here, not any arena this body can
+    /// name, so never an owner proof.
+    Fresh,
     /// Unknown, and possibly any `DynamicScoped` arena of this body.
     AnyScoped,
 }
@@ -1476,7 +1479,7 @@ impl Ctx<'_> {
     }
 
     /// #426.1a: the union of the targets of the arguments a callee's `Ref` result may come from; `None` when unproven.
-    fn call_ref_target(&self, st: &S, t: &TermKind, fresh: &Tg) -> Option<Tg> {
+    fn call_ref_target(&self, st: &S, t: &TermKind) -> Option<Tg> {
         let TermKind::Call { callee, args, dest, ret_borrows, vec_method, .. } = t else { return None };
         if !dest.is_bare() || !ret_borrows.is_empty() || vec_method.is_some() {
             return None;
@@ -1484,12 +1487,11 @@ impl Ctx<'_> {
         let mut out = Tg::new();
         for r in self.sums.ref_results.get(callee)? {
             match r {
-                RefTarget::Arg(i) => {
-                    let p = args.get(*i)?.place().filter(|p| p.is_bare())?;
-                    out.extend(st.refs.get(&p.local)?.iter().copied());
+                // `op_targets`: a `None` literal has no target, a place nobody proved stays unknown.
+                RefTarget::Arg(i) => out.extend(self.op_targets(st, args.get(*i)?)),
+                RefTarget::FreshFree => {
+                    out.insert(Own::Fresh);
                 }
-                // Built in, and re-homed to, an arena the call was given.
-                RefTarget::FreshFree => out.extend(fresh.iter().copied()),
             }
         }
         Some(out)
@@ -1781,8 +1783,7 @@ impl Ctx<'_> {
         if hidden.is_empty() {
             c.insert(self.eff(t.region));
         }
-        let fresh = if exact { c.clone() } else { unknown() };
-        let ref_target = self.call_ref_target(st, &t.kind, &fresh);
+        let ref_target = self.call_ref_target(st, &t.kind);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
                 rep(None, format!("T1: the clone in _{} is overwritten by a call result before its release registration", d.0));
@@ -2116,7 +2117,7 @@ impl Ctx<'_> {
         }
         match *st.rooted.get(&n)? {
             Own::Dyn(m) => Self::chain(st, m, seen),
-            // Only arenas a collection never frees end a chain; an owner this body cannot name (`RefArg`, `AnyScoped`, `Empty`)
+            // Only arenas a collection never frees end a chain; an owner this body cannot name (`RefArg`, `Fresh`, `AnyScoped`, `Empty`)
             // proves nothing.
             o @ (Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)) => Some(BTreeSet::from([o])),
             _ => None,
@@ -2631,7 +2632,7 @@ impl Ctx<'_> {
                 // #434: observing a reference whose object site is proven names that same object.
                 g.oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                 // The object's arena is known only when the target is exactly one arena.
-                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::RefArg(_)));
+                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::RefArg(_) | Own::Fresh));
                 gens.push(g);
                 after = Some((*obs, Obs { born, target, st: BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin]) }));
                 flag = Some((*absent, *obs));
@@ -3375,6 +3376,23 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         let mut fo = facts();
         cx.fo_write(&s(), &mut fo, &Place { local: parent_l, proj: vec![Proj::Deref] });
         assert!(fo.is_empty());
+    }
+
+    /// #426.1a: what `Summaries::of` proves about the `Ref` result of each callee.
+    #[test]
+    fn ref_results_name_the_arguments_or_a_fresh_arena() {
+        let src = "class Node { id: i32 }\nclass Ctx { n: i32 }\n\
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
+fun make(c: Ctx): ArenaRef<Node> { return Node(4) }\n\
+fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n    val z = make(Ctx(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        assert_eq!(sums.ref_results.get("relay"), Some(&BTreeSet::from([RefTarget::Arg(0)])));
+        assert_eq!(sums.ref_results.get("make"), Some(&BTreeSet::from([RefTarget::FreshFree])));
     }
 
     #[test]
