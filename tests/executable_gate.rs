@@ -488,3 +488,34 @@ fn a_fresh_free_result_is_not_judged_against_a_scoped_marker() {
     assert!(gate_fixtures::body_names(FRESH).iter().any(|n| n == "make"));
     assert_clean(FRESH);
 }
+
+const FRESH_OBSERVED: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\nclass Context { m: ArenaRef<Marker> }\n\
+fun make(c: Context): ArenaRef<Node> { return Node(4) }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val m: ArenaRef<Marker> = Marker(3)\n    val c = Context(m)\n    val y = make(c)\n    return if val n = y { show(&n) } else { 0 }\n}\n";
+
+/// #426.1a B2: `FreshFree` says where the result is not, never that it is protected: dropping the observation before a
+/// collection point still gives an SP finding, while the same point under the active observation is clean.
+#[test]
+fn a_fresh_free_result_stays_unprotected_after_its_observation_is_released() {
+    use bork::mir::StmtKind;
+    let edit = |release: bool| {
+        move |b: &mut bork::mir::Body| {
+            if b.name != "main" {
+                return;
+            }
+            let (bi, si) = b.blocks.iter().enumerate().find_map(|(i, k)| k.stmts.iter().position(|s| matches!(s.kind, StmtKind::ObservationRegister { .. })).map(|j| (i, j))).expect("an observation");
+            let StmtKind::ObservationRegister { obs, .. } = b.blocks[bi].stmts[si].kind.clone() else { unreachable!() };
+            let t = b.blocks[bi].stmts[si].clone();
+            let mut at = si + 1;
+            if release {
+                b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::ObservationRelease(obs), ..t.clone() });
+                at += 1;
+            }
+            b.blocks[bi].stmts.insert(at, bork::mir::Statement { kind: StmtKind::CollectionSafepoint, ..t });
+        }
+    };
+    assert_eq!(findings_with(FRESH_OBSERVED, edit(false)), Vec::<String>::new());
+    let hits = findings_with(FRESH_OBSERVED, edit(true));
+    assert!(hits.iter().any(|m| m.contains("SP:") && m.contains("payload handle")), "{hits:?}");
+}
