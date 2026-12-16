@@ -44,7 +44,7 @@ Nie ma potrzeby wdrażać nowej operacji transferu między arenami: #426.3 dopus
 
 **Dwa oddzielne przebiegi testów poza repozytorium.** Pierwotny raport: 43 istniejące testy `executable_gate` przeszły, trzy dodatkowe z §0 odtworzyły I1, Conf i T1. Rewizja 2: ponownie 43/43 istniejących; spośród **12 nowych** z `review-tests.rs` trzy kontrole przeszły, a dziewięć testów wykazało rozbieżność z oczekiwanym zachowaniem. Nie sumuj tych przebiegów z 1190 ani ze sobą — korzystają z tych samych testów bazowych. Liczba 1190 pochodzi z pierwszego przebiegu na tym samym SHA.
 
-Pakiet `426-przypadki-a500260.zip` zawiera 42 wejścia `.bork` (22 `public/`, 20 `verifier/`), wyniki, testy rewizji 2 oraz skrypt D0. `public/` jest dla CLI, `verifier/` tylko dla `check_allowing_unsafe` w testach. Nie kopiuj całego pakietu do korpusu. Do stałych testów wybierz minimalne przypadki i parametryzuj warianty.
+Pakiet [426-przypadki-a500260.zip](./426-przypadki-a500260.zip) zawiera 42 wejścia `.bork` (22 `public/`, 20 `verifier/`), wyniki, testy rewizji 2 oraz skrypt D0. `public/` jest dla CLI, `verifier/` tylko dla `check_allowing_unsafe` w testach. Nie kopiuj całego pakietu do korpusu. Do stałych testów wybierz minimalne przypadki i parametryzuj warianty.
 
 ## Mapa kodu: wykorzystać, nie odtwarzać
 
