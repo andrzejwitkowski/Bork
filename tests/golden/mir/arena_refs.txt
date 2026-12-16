@@ -469,35 +469,38 @@ fn main (parent=false, sink=false) {
   let _37: unit [Temp]
   let _38: &Node [Val]
   let _39: bool [Temp]
-  let _40: unit [Hidden(DebugScope)]
-  let _41: String [Val] text
-  let _42: ArenaRef<Node> [Val] missing
-  let _43: ArenaRef<Node> [Temp]
-  let _44: ArenaRef<Node> [Temp]
-  let _45: unit [Temp]
-  let _46: &Node [Val]
-  let _47: bool [Temp]
-  let _48: unit [Hidden(DebugScope)]
-  let _49: ArenaRef<Node> [Temp]
-  let _50: unit [Temp]
-  let _51: &Node [Val]
-  let _52: bool [Temp]
-  let _53: ArenaRef<Node> [Temp]
-  let _54: ArenaRef<Node> [Temp]
-  let _55: unit [Hidden(DebugScope)]
+  let _40: String [Temp]
+  let _41: unit [Hidden(DebugScope)]
+  let _42: String [Temp]
+  let _43: String [Temp]
+  let _44: String [Val] text
+  let _45: ArenaRef<Node> [Val] missing
+  let _46: ArenaRef<Node> [Temp]
+  let _47: ArenaRef<Node> [Temp]
+  let _48: unit [Temp]
+  let _49: &Node [Val]
+  let _50: bool [Temp]
+  let _51: unit [Hidden(DebugScope)]
+  let _52: ArenaRef<Node> [Temp]
+  let _53: unit [Temp]
+  let _54: &Node [Val]
+  let _55: bool [Temp]
   let _56: ArenaRef<Node> [Temp]
   let _57: ArenaRef<Node> [Temp]
-  let _58: ArenaRef<Node> [Val] refs
+  let _58: unit [Hidden(DebugScope)]
   let _59: ArenaRef<Node> [Temp]
-  let _60: unit [Temp]
-  let _61: &Node [Val]
-  let _62: bool [Temp]
-  let _63: unit [Hidden(DebugScope)]
-  let _64: ArenaRef<Node> [Temp]
-  let _65: unit [Temp]
-  let _66: &Node [Val]
-  let _67: bool [Temp]
-  let _68: i32 [Temp]
+  let _60: ArenaRef<Node> [Temp]
+  let _61: ArenaRef<Node> [Val] refs
+  let _62: ArenaRef<Node> [Temp]
+  let _63: unit [Temp]
+  let _64: &Node [Val]
+  let _65: bool [Temp]
+  let _66: unit [Hidden(DebugScope)]
+  let _67: ArenaRef<Node> [Temp]
+  let _68: unit [Temp]
+  let _69: &Node [Val]
+  let _70: bool [Temp]
+  let _71: i32 [Temp]
   region r0 Block
   region r1 PresenceSome in r0
   region r2 While in r0
@@ -599,19 +602,21 @@ fn main (parent=false, sink=false) {
     collection_safepoint
     goto bb7
   bb15:
-    _41 = copy _30  // label "text": String decl
-    intrinsic PrintlnStr(copy _41)
-    _42 = none  // label "missing": ArenaRef<Node> decl
-    register_drop current _42 RefSlot
-    _44 = ref_clone copy _7
-    (_45, _46, _47) = observe copy _44
-    ref_drop move _44
-    switch copy _47 [ 1 -> bb21, else -> bb22]
+    _44 = copy _30  // label "text": String decl
+    intrinsic PrintlnStr(copy _44)
+    _45 = none  // label "missing": ArenaRef<Node> decl
+    register_drop current _45 RefSlot
+    _47 = ref_clone copy _7
+    (_48, _49, _50) = observe copy _47
+    ref_drop move _47
+    switch copy _50 [ 1 -> bb21, else -> bb22]
   bb16:
     region_enter r6
-    storage_live _40
-    _30 = "missing"
-    storage_dead _40
+    storage_live _41
+    _42 = "missing"
+    _43 = copy_into _42 in r0
+    _30 = copy _43
+    storage_dead _41
     region_exit r6
     collection_safepoint
     goto bb15
@@ -630,44 +635,45 @@ fn main (parent=false, sink=false) {
     goto bb16
   bb19:
     observation_register current _37
-    _30 = copy _38.0
+    _40 = copy_into _38.0 in r0
+    _30 = copy _40
     storage_dead _35
     region_exit r5
     collection_safepoint
     goto bb15
   bb20:
-    _58 = move _43  // label "refs": ArenaRef<Node> decl
-    register_drop current _58 RefSlot
-    _59 = ref_clone copy _58
-    (_60, _61, _62) = observe copy _59
-    ref_drop move _59
-    switch copy _62 [ 1 -> bb26, else -> bb27]
+    _61 = move _46  // label "refs": ArenaRef<Node> decl
+    register_drop current _61 RefSlot
+    _62 = ref_clone copy _61
+    (_63, _64, _65) = observe copy _62
+    ref_drop move _62
+    switch copy _65 [ 1 -> bb26, else -> bb27]
   bb21:
-    storage_live _55
-    _56 = ref_clone copy _42
-    _57 = ref_rehome owner=r0 move _56
-    _43 = move _57
-    storage_dead _55
+    storage_live _58
+    _59 = ref_clone copy _45
+    _60 = ref_rehome owner=r0 move _59
+    _46 = move _60
+    storage_dead _58
     goto bb20
   bb22:
     region_enter r7
-    storage_live _48
-    observation_register current _45
-    _49 = ref_clone copy _46.1
-    (_50, _51, _52) = observe copy _49
-    ref_drop move _49
-    switch copy _52 [ 1 -> bb23, else -> bb24]
+    storage_live _51
+    observation_register current _48
+    _52 = ref_clone copy _49.1
+    (_53, _54, _55) = observe copy _52
+    ref_drop move _52
+    switch copy _55 [ 1 -> bb23, else -> bb24]
   bb23:
-    storage_dead _48
+    storage_dead _51
     region_exit r7
     collection_safepoint
     goto bb21
   bb24:
-    observation_register current _50
-    _53 = ref_clone copy _51.1
-    _54 = ref_rehome owner=r0 move _53
-    _43 = move _54
-    storage_dead _48
+    observation_register current _53
+    _56 = ref_clone copy _54.1
+    _57 = ref_rehome owner=r0 move _56
+    _46 = move _57
+    storage_dead _51
     region_exit r7
     collection_safepoint
     goto bb20
@@ -681,22 +687,22 @@ fn main (parent=false, sink=false) {
     goto bb25
   bb27:
     region_enter r9
-    storage_live _63
-    observation_register current _60
-    _64 = ref_clone copy _61.1
-    (_65, _66, _67) = observe copy _64
-    ref_drop move _64
-    switch copy _67 [ 1 -> bb28, else -> bb29]
+    storage_live _66
+    observation_register current _63
+    _67 = ref_clone copy _64.1
+    (_68, _69, _70) = observe copy _67
+    ref_drop move _67
+    switch copy _70 [ 1 -> bb28, else -> bb29]
   bb28:
-    storage_dead _63
+    storage_dead _66
     region_exit r9
     collection_safepoint
     goto bb26
   bb29:
-    observation_register current _65
-    _68 = add(copy _14, 23)
-    _0 = copy _68
-    storage_dead _63
+    observation_register current _68
+    _71 = add(copy _14, 23)
+    _0 = copy _71
+    storage_dead _66
     storage_dead _1
     region_exit r9
     collection_safepoint

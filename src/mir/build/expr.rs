@@ -401,8 +401,9 @@ impl<'a> FnBuilder<'a> {
         self.block_value_in(block, result, None)
     }
 
-    /// As [`Self::block_value`]; with `rehome` a `Ref` result is moved into that arena first (a presence arm's
-    /// value must outlive the arm's region, as `emit_presence_arm` does).
+    /// As [`Self::block_value`]; with `rehome` a `Ref` result is moved, and an array or `String` result copied, into that arena first
+    /// (a presence arm's value must outlive the arm's region and its observation, as `emit_presence_arm` does; an array or `String` read
+    /// from the observed payload would otherwise alias memory only the released observation protects, #473).
     pub(super) fn block_value_in(&mut self, block: &HirBlock, result: Option<Local>, rehome: Option<&ArenaTarget>) -> Res<()> {
         let Some(result) = result else { return self.stmts(block) };
         let Some((last, prefix)) = block.stmts.split_last() else { return Ok(()) };
@@ -412,7 +413,7 @@ impl<'a> FnBuilder<'a> {
         match last {
             HirStmt::Expr(value) => {
                 let mut v = self.expr(value)?;
-                if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty)) {
+                if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty) || self.tcx.is_array(value.ty) || self.tcx.is_string(value.ty)) {
                     v = self.materialize(v, value.ty, arena, span_of(value))?;
                 }
                 self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(v)), span_of(value), Some(value.id));
