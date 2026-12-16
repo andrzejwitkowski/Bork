@@ -297,10 +297,16 @@ struct S {
     /// #434: the proven owner of the class value a local read out of a field (`x = h.f`), from `fo`. Read only by `Conf`
     /// (`resolve_owner`), never by `derive`, so it cannot change any pointer provenance.
     fv: BTreeMap<Local, Own>,
+    /// The locals whose `fv` owner came from an `fo_old` entry. Same reading as `fo_old`.
+    fv_old: BTreeSet<Local>,
     /// #434: `(site, field)`: the owner of the class value last stored in that field of the newest object allocated at `site`
     /// (must-fact, agree at joins). Dropped by every write that may reach the field, every call, every region exit, the
     /// re-creation of the owning arena and a new allocation at `site`.
     fo: BTreeMap<(u32, u32), Own>,
+    /// The `fo` keys whose owner is an *earlier instance* of its arena (the value was written through a handle read before the
+    /// arena was created again): still a fact about scope (the earlier instance keeps its lexical parent), never about the
+    /// current instance. May-fact: union at joins; a key without an `fo` entry means nothing.
+    fo_old: BTreeSet<(u32, u32)>,
     /// #434: allocation sites that may have run, and the ones that may have run more than once (their objects are not
     /// one identity). May-facts, union at joins.
     alloc_seen: BTreeSet<u32>,
@@ -448,6 +454,8 @@ fn join(a: &S, b: &S) -> S {
         maybe: a.maybe.union(&b.maybe).copied().collect(),
         oid: agree(&a.oid, &b.oid),
         fv: agree(&a.fv, &b.fv),
+        fv_old: a.fv_old.union(&b.fv_old).copied().collect(),
+        fo_old: a.fo_old.union(&b.fo_old).copied().collect(),
         fo: a.fo.iter().filter(|(k, v)| b.fo.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect(),
         alloc_seen: a.alloc_seen.union(&b.alloc_seen).copied().collect(),
         repeated: a.repeated.union(&b.repeated).copied().collect(),
@@ -881,7 +889,7 @@ impl Derivation {
 }
 
 /// `fo`, `alloc_seen` and `repeated` after a statement.
-type FoNext = (BTreeMap<(u32, u32), Own>, BTreeSet<u32>, BTreeSet<u32>);
+type FoNext = (BTreeMap<(u32, u32), Own>, BTreeSet<u32>, BTreeSet<u32>, BTreeSet<(u32, u32)>);
 
 /// What a definition does to the buffer facts of its local.
 enum BufOp {
@@ -909,6 +917,7 @@ struct Gen {
     oid: Option<u32>,
     /// #434: the owner of the class value the local read out of a field.
     fv: Option<Own>,
+    fv_old: bool,
 }
 
 impl Gen {
@@ -1325,7 +1334,7 @@ impl Ctx<'_> {
 
     /// The `fo` and allocation counts after a statement, computed against the state before it.
     fn fo_transfer(&self, st: &S, s: &Statement, site: u32) -> FoNext {
-        let (mut fo, mut alloc_seen, mut repeated) = (st.fo.clone(), st.alloc_seen.clone(), st.repeated.clone());
+        let (mut fo, mut alloc_seen, mut repeated, mut fo_old) = (st.fo.clone(), st.alloc_seen.clone(), st.repeated.clone(), st.fo_old.clone());
         match &s.kind {
             StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } | StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => fo.clear(),
             StmtKind::ArenaCreateDynamic { dst, .. } => fo.retain(|_, o| *o != Own::Dyn(*dst)),
@@ -1354,18 +1363,23 @@ impl Ctx<'_> {
         // say, never the holder's arena.
         let (dst, src) = match &s.kind {
             StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst: d, src } => (d, src),
-            _ => return (fo, alloc_seen, repeated),
+            _ => return (fo, alloc_seen, repeated, fo_old),
         };
         if let (Some((base, k)), true) = (Self::class_field(dst), src.is_bare()) {
             if self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) {
-                // `fo` names the current instance of an arena: a handle to an earlier instance would bring it back as a proof.
-                let current = !matches!(self.ident(&ArenaTarget::ObjectArena(src.local), s.region, st), Ident::Old(_));
-                if let (Some(holder), Some(owner), true) = (Self::site_of(st, base), Self::owner_fact(st, src.local), current) {
+                // A handle to an earlier instance still tells the scope its owner lives in, but is no proof about the current one.
+                let old = matches!(self.ident(&ArenaTarget::ObjectArena(src.local), s.region, st), Ident::Old(_));
+                if let (Some(holder), Some(owner)) = (Self::site_of(st, base), Self::owner_fact(st, src.local)) {
                     fo.insert((holder, k), owner);
+                    if old {
+                        fo_old.insert((holder, k));
+                    } else {
+                        fo_old.remove(&(holder, k));
+                    }
                 }
             }
         }
-        (fo, alloc_seen, repeated)
+        (fo, alloc_seen, repeated, fo_old)
     }
 
     /// The argument local whose arena owns the buffer this body returns, at a `Return` in state `st` (#434): a new allocation
@@ -1485,6 +1499,7 @@ impl Ctx<'_> {
         match self.ident(a, region, st) {
             Ident::Cur(_) => true,
             Ident::Old(_) => false,
+            Ident::Unknown if st.fv_old.contains(l) => false,
             Ident::Unknown => !st.pv.contains_key(l) || (Self::owner_fact(st, *l).is_none() && Self::field_owner_fact(st, *l).is_some()),
         }
     }
@@ -2369,7 +2384,9 @@ impl Ctx<'_> {
             // #434: object identity follows a bare copy; a class value read out of a field takes the owner `fo` proved for it.
             g.oid = src_place.filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
             if let (Some((base, k)), true) = (src_place.and_then(Self::class_field), self.body.local(dst.local).is_some_and(|d| self.is_class_value(d.ty))) {
-                g.fv = Self::site_of(st, base).and_then(|site| st.fo.get(&(site, k)).copied());
+                let site = Self::site_of(st, base);
+                g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
+                g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
             // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
@@ -2653,7 +2670,7 @@ impl Ctx<'_> {
             st.bufs.set_same(x, y);
         }
         st.pts.extend(alias_pts);
-        (st.fo, st.alloc_seen, st.repeated) = fo_next;
+        (st.fo, st.alloc_seen, st.repeated, st.fo_old) = fo_next;
         // A store through a name that stands for exactly one allocation completes that slot; with several candidates the
         // slot may still be unwritten in some of them.
         for (b, k) in written {
@@ -2770,6 +2787,11 @@ impl Ctx<'_> {
             }
             if let Some(o) = g.fv {
                 st.fv.insert(g.local, o);
+                if g.fv_old {
+                    st.fv_old.insert(g.local);
+                } else {
+                    st.fv_old.remove(&g.local);
+                }
             }
         }
         let mut inputs: Vec<Input> = Vec::new();
@@ -3280,7 +3302,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
     }
 
     #[test]
-    fn a_handle_to_an_earlier_instance_is_not_recorded_as_the_owner_of_a_field_value() {
+    fn a_handle_to_an_earlier_instance_is_recorded_as_a_scope_fact_only() {
         let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
@@ -3301,10 +3323,50 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
             st.pv.insert(child_l, BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(n, root)])), obs: BTreeSet::new() }]));
             st
         };
-        // The handle names the earlier instance of `_2`: `fo` is a fact about the current one, so nothing is recorded.
-        assert!(cx.fo_transfer(&state(Root::Old(None)), &stmt, 9).0.is_empty());
+        // The handle names the earlier instance of `_2`: the owner is kept for its scope but marked as no proof about the
+        // current instance.
+        let old = cx.fo_transfer(&state(Root::Old(None)), &stmt, 9);
+        assert_eq!((old.0.get(&(7, 0)), old.3.contains(&(7, 0))), (Some(&Own::Dyn(n)), true));
         // Control: the handle names the current instance.
-        assert_eq!(cx.fo_transfer(&state(Root::Unrooted), &stmt, 9).0.get(&(7, 0)), Some(&Own::Dyn(n)));
+        let cur = cx.fo_transfer(&state(Root::Unrooted), &stmt, 9);
+        assert_eq!((cur.0.get(&(7, 0)), cur.3.contains(&(7, 0))), (Some(&Own::Dyn(n)), false));
+    }
+
+    #[test]
+    fn a_field_owner_from_an_earlier_instance_keeps_its_scope_but_gets_no_order_exemption() {
+        let src = "fun main(): i32 {\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
+        let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let read = Local(5);
+        let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
+        // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.
+        let run = |owner: Local, old: bool| {
+            let mut st = s();
+            st.created.insert(Own::Dyn(Local(2)));
+            for o in [3, 4] {
+                st.older.insert(Own::Dyn(Local(o)), BTreeSet::from([Own::Dyn(Local(2))]));
+            }
+            st.fv.insert(read, Own::Dyn(owner));
+            if old {
+                st.fv_old.insert(read);
+            }
+            let mut found = Vec::new();
+            cx.stmt(&mut st, &create, 0, 0, &mut |_, m| found.push(m));
+            found.into_iter().filter(|m| m.starts_with("Conf:")).collect::<Vec<_>>()
+        };
+        // In the scope of the target's parent the lease is fine whichever instance the owner is: the scope fact survives.
+        assert_eq!(run(Local(3), false), Vec::<String>::new());
+        assert_eq!(run(Local(3), true), Vec::<String>::new());
+        // Outside it only the order of the current instances excuses the lease, so an earlier instance gets no excuse.
+        assert_eq!(run(Local(4), false), Vec::<String>::new());
+        assert!(run(Local(4), true).iter().any(|m| m.contains("Conf: Create")), "{:?}", run(Local(4), true));
     }
 
 }
