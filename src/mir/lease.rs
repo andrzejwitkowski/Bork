@@ -1358,7 +1358,9 @@ impl Ctx<'_> {
         };
         if let (Some((base, k)), true) = (Self::class_field(dst), src.is_bare()) {
             if self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) {
-                if let (Some(holder), Some(owner)) = (Self::site_of(st, base), Self::owner_fact(st, src.local)) {
+                // `fo` names the current instance of an arena: a handle to an earlier instance would bring it back as a proof.
+                let current = !matches!(self.ident(&ArenaTarget::ObjectArena(src.local), s.region, st), Ident::Old(_));
+                if let (Some(holder), Some(owner), true) = (Self::site_of(st, base), Self::owner_fact(st, src.local), current) {
                     fo.insert((holder, k), owner);
                 }
             }
@@ -3275,6 +3277,34 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         let mut fo = facts();
         cx.fo_write(&s(), &mut fo, &Place { local: parent_l, proj: vec![Proj::Deref] });
         assert!(fo.is_empty());
+    }
+
+    #[test]
+    fn a_handle_to_an_earlier_instance_is_not_recorded_as_the_owner_of_a_field_value() {
+        let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
+        let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
+        let n = Local(2);
+        let mut stmt = body.blocks[0].stmts[0].clone();
+        stmt.kind = StmtKind::Assign(Place { local: parent_l, proj: vec![Proj::Deref, Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(child_l))));
+        let state = |root: Root| {
+            let mut st = s();
+            st.pts.insert(parent_l, BTreeSet::from([7]));
+            st.f.insert(child_l, Own::Dyn(n));
+            st.pv.insert(child_l, BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(n, root)])), obs: BTreeSet::new() }]));
+            st
+        };
+        // The handle names the earlier instance of `_2`: `fo` is a fact about the current one, so nothing is recorded.
+        assert!(cx.fo_transfer(&state(Root::Old(None)), &stmt, 9).0.is_empty());
+        // Control: the handle names the current instance.
+        assert_eq!(cx.fo_transfer(&state(Root::Unrooted), &stmt, 9).0.get(&(7, 0)), Some(&Own::Dyn(n)));
     }
 
 }
