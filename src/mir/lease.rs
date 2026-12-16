@@ -1774,13 +1774,14 @@ impl Ctx<'_> {
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
         // #426.1a: where a `Ref` result may point, from the targets of the arguments it may come from (read before the result
         // overwrites its destination, `r = f(move r)`).
-        let fresh: Tg = if hidden.is_empty() {
-            BTreeSet::from([self.eff(t.region)])
-        } else if hidden_own.iter().all(Option::is_some) {
-            hidden_own.iter().flatten().copied().collect()
-        } else {
-            unknown()
-        };
+        // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call was
+        // given, so it carries the kind of one of those.
+        let exact = hidden_own.iter().all(Option::is_some);
+        let mut c: Tg = hidden_own.iter().flatten().copied().collect();
+        if hidden.is_empty() {
+            c.insert(self.eff(t.region));
+        }
+        let fresh = if exact { c.clone() } else { unknown() };
         let ref_target = self.call_ref_target(st, &t.kind, &fresh);
         for d in &defs {
             if st.pending.iter().any(|(l, _)| l == d) {
@@ -1796,16 +1797,9 @@ impl Ctx<'_> {
                 st.f.insert(*d, o);
                 st.bufs.allocate(*d, key);
             }
-            // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call
-            // was given, so it carries the kind of one of those.
-            let exact = hidden_own.iter().all(Option::is_some);
-            let mut c: Tg = hidden_own.iter().flatten().copied().collect();
-            if hidden.is_empty() {
-                c.insert(self.eff(t.region));
-            }
             if self.is_ref_local(*d) {
-                let known = ref_target.clone().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.is_bare() && dest.local == *d));
-                st.refs.insert(*d, known.unwrap_or_else(unknown));
+                let known = ref_target.as_ref().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.local == *d));
+                st.refs.insert(*d, known.cloned().unwrap_or_else(unknown));
                 // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
                 let mut carrier = c.clone();
                 if !exact {
