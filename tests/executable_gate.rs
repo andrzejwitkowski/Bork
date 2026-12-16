@@ -944,3 +944,11 @@ fn a_rebound_callee_does_not_revive_a_field_the_caller_already_relocated() {
     let f = findings_of(&src, "F.run");
     assert!(!f.is_empty() && f.iter().all(|m| m.contains(RELOCATED_USE)), "{f:#?}");
 }
+
+#[test]
+fn a_forwarded_result_stays_consumed_when_its_argument_was_consumed_only_as_an_alias() {
+    let src = gate_fixtures::forward_consumed_alias();
+    assert_reachable(&src, &["H.same", "H.two"]);
+    let f = findings_of(&src, "H.two");
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the use of the forwarded result is rejected, not only the call: {f:#?}");
+}

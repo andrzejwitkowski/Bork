@@ -743,6 +743,9 @@ fn the_grown_fields_of_a_redefined_base_keep_the_history_of_the_old_object() {
     // The new object named by `base` has the history of none: a store into `base.f` revives only its own key, and the old
     // object's grown field stays accounted under a base nobody can name.
     assert_eq!(b.field_growth(), FieldGrowth::Rebound, "the settled growth of the old object is not forgotten, nor unsettled");
+    // Dead marks are by alias class, so the verdict alone cannot tell a rebased key from a stale one: the record itself must
+    // follow the one rebase rule, or a later change to the key's use would hand the old history to the new object.
+    assert_eq!(b.grown_fields(), &BTreeSet::from([fk(u32::MAX, 3, 0, false)]));
     let mut c = Bufs::default();
     c.relocate(&source(&[Store::Known(mine)], None), &[], &[]);
     c.forget(base);

@@ -532,6 +532,11 @@ impl Bufs {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn grown_fields(&self) -> &BTreeSet<BufKey> {
+        &self.grown_fields
+    }
+
     /// A callee reported `g`: it joins the growth of this body.
     pub(super) fn inherit(&mut self, g: FieldGrowth) {
         self.inherited_fields = self.inherited_fields.max(g);

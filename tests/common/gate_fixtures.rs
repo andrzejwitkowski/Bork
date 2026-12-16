@@ -417,3 +417,8 @@ fn field_program(run_body: &str) -> String {
 pub fn field_effect(call: &str, use_: &str) -> String {
     field_program(&format!("        val old = this.buf\n        {call}\n        val k = {use_}\n"))
 }
+
+/// `a` is consumed only as an alias (a grow of the other parameter `c` may relocate it): forwarding it must not make it live.
+pub fn forward_consumed_alias() -> String {
+    forward_program("    unsafe fun two(a: Buf<i32>, c: Buf<i32>): i32 {\n        val g = bufGrow(&c, 4)\n        val r = this.same(a)\n        return r.cap()\n    }\n", "", "        val a = h.fresh(1)\n        val c = h.fresh(2)\n        val k = h.two(a, c)")
+}
