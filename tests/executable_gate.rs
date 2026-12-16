@@ -548,6 +548,22 @@ fn a_fresh_free_result_with_a_scalar_arg_stays_unprotected_after_release() {
     assert_unprotected_after_release(FRESH_SCALAR_ARG);
 }
 
+const FRESH_BUF_STORE: &str = "class H {\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), cap)\n    }\n}\n\
+class Node { buf: Buf<i32> }\n\
+unsafe fun make(): ArenaRef<Node> { return Node(bufEmpty::<i32>()) }\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val y = make()\n        if val n = y {\n            n.buf = h.fresh(2)\n        }\n        return 0\n    }\n}\n";
+
+/// #472: `make` returns a result with the `FreshFree` summary. Historically `ef25337` over `8d670ec` made `FreshFree`
+/// an unnamed arena in `call_ref_target`; merged to main via #475 (`0379cdf`, #473). `Observe` must not record the
+/// caller's lexical arena as the object's owner, so storing a caller-lexical buffer into a field of that result is rejected.
+#[test]
+fn a_caller_lexical_buffer_cannot_be_stored_into_a_fresh_free_result() {
+    assert!(gate_fixtures::body_names(FRESH_BUF_STORE).iter().any(|n| n == "make"));
+    let f = findings(FRESH_BUF_STORE);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].starts_with("fn main: ") && f[0].contains(NO_OWNER), "{f:#?}");
+}
+
 const RELAY_OBSERVED: &str = "class Marker { id: i32 }\nclass Node { id: i32 }\n\
 fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }\n\
 fun show(n: &Node): i32 { return n.id }\n\
