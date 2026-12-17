@@ -2328,3 +2328,45 @@ fn store_into_a_slot_registered_in_another_arena_than_its_own_is_rejected() {
     b.locals.push(local(e.handle, LocalKind::Temp));
     has(&lease_only(&b).into_iter().collect::<Vec<_>>(), "not in the arena of the slot's own region");
 }
+
+#[test]
+fn d2_a_closure_result_moved_into_a_variable_is_not_judged_as_a_clone_by_its_unknown_targets() {
+    // Review of #483: the result of a call has unknown targets (`AnyScoped`, expanded to every scoped arena of the body). A scoped
+    // arena made in an inner block that has nothing to do with it must not give `Conf: Clone` when the result is bound in r0. A lease
+    // that WAS cloned is still checked (`a_clone_moved_through_a_temp_obeys_conf_like_the_direct_clone`).
+    let e = env();
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        (R1, exit_r1()),
+    ];
+    let tail = vec![(R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))), (R0, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }), (R0, StmtKind::RegionExit(R0))];
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R0;
+    b.locals[4].region = R0;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    let m: Vec<String> = lease_only(&b);
+    assert!(!m.iter().any(|m| m.contains("Conf:")), "{m:?}");
+}
+
+#[test]
+fn a_clone_moved_through_two_temps_is_still_judged_as_a_clone() {
+    // The provenance (`Lease::cloned`) follows the value through every temporary, not only the first.
+    let e = env();
+    let v = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        create_into(1, 2),
+        (R1, exit_r1()),
+        (R0, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })),
+        (R0, StmtKind::Assign(p(11), Rvalue::Use(Operand::Move(p(10))))),
+        (R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(11))))),
+        (R0, StmtKind::RegionExit(R0)),
+    ];
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    has(&lease_only(&b), "Conf: Clone");
+}
