@@ -2231,3 +2231,114 @@ fn a_store_into_an_arena_is_strict_and_a_store_without_one_needs_no_owner() {
     assert!(f.len() == 1 && f[0].contains("reason: Empty"), "an empty alternative under Strict: {f:?}");
     assert!(store_findings(&[known(1)], true).is_empty(), "an owned buffer in its own arena");
 }
+
+// --- the order of a call's transfer (#467): the effects hit what the operands name before the call, the result comes after ---
+
+const CALLS: &str = "class H {\n    n: i32\n    unsafe fun next(b: Buf<i32>): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), 2)\n    }\n\
+    unsafe fun fwd(b: Buf<i32>, c: Buf<i32>): Buf<i32> {\n        return b\n    }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val a = bufEmpty::<i32>()\n        val c = bufEmpty::<i32>()\n        val r = h.next(move a)\n        val f = h.fwd(move c, bufEmpty::<i32>())\n        return 0\n    }\n}\n";
+
+/// The block of `main` calling `callee`, with the places of its arguments and its destination.
+fn call_in_main(body: &Body, callee: &str) -> (usize, Vec<Place>, Place) {
+    body.blocks.iter().enumerate().find_map(|(bi, b)| match &b.term.as_ref()?.kind {
+        TermKind::Call { callee: c, args, dest, .. } if c == callee => Some((bi, args.iter().map(|a| a.place().cloned().unwrap_or_else(|| Place::local(Local(0)))).collect(), dest.clone())),
+        _ => None,
+    }).expect("main calls the callee")
+}
+
+/// `body` with the destination of its `callee` call replaced.
+fn with_dest(body: &Body, callee: &str, new_dest: &Place) -> Body {
+    let mut b = body.clone();
+    for blk in &mut b.blocks {
+        if let Some(TermKind::Call { callee: c, dest, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
+            if c == callee {
+                *dest = new_dest.clone();
+            }
+        }
+    }
+    b
+}
+
+fn reloc_sums(callee: &str, result: BufResult, relocates: &[usize]) -> Summaries {
+    Summaries {
+        buf: BTreeMap::from([(callee.to_string(), result)]),
+        effects: BTreeMap::from([(callee.to_string(), BufEffects { relocates: relocates.iter().copied().collect(), ..BufEffects::default() })]),
+        ..Summaries::default()
+    }
+}
+
+/// Transfer-contract tests: the summaries are synthetic (a state no one program produces, since ownership rejects an old alias across
+/// loop iterations), the transfer is the production `Ctx::block`.
+#[test]
+fn a_call_that_relocates_its_argument_and_returns_a_new_instance_of_the_same_site_consumes_the_old_one() {
+    let (tcx, bodies) = program_bodies(CALLS);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (bi, args, dest) = call_in_main(main, "H.next");
+    let (mut b2, ex) = with_bufs(main, &tcx, 2);
+    // Only the call is under test: the statements before it in its block would redefine the state set up below.
+    b2.blocks[bi].stmts.clear();
+    let (a, recv) = (args[1].local, args[0].local);
+    let (alias, other) = (ex[0], ex[1]);
+    let key = BufKey::Site(TERM_SITE + bi as u32);
+    let sums = reloc_sums("H.next", BufResult::FreshIn(0), &[1]);
+    let state = || {
+        let mut st = grow_state(&[]);
+        st.f.insert(recv, Own::Dyn(Local(9)));
+        st.pv.insert(recv, alt(Root::By(BTreeSet::new())));
+        st.bufs.mark_born(key);
+        set(&mut st, a, &[Store::Known(key)]);
+        set(&mut st, alias, &[Store::Known(key)]);
+        set(&mut st, other, &[Store::Known(BufKey::Site(7))]);
+        st
+    };
+    // The destination is a new local, then the argument itself (`a = next(a)`).
+    for (name, body, result) in [("fresh destination", b2.clone(), dest.local), ("dest == argument", with_dest(&b2, "H.next", &Place::local(a)), a)] {
+        let cx = make_ctx(&body, &tcx, None, &sums);
+        let mut st = state();
+        cx.block(bi, &mut st, &mut |_, _| {});
+        assert!(dead(&st, alias), "{name}: the other alias of the relocated instance is consumed");
+        assert!(a == result || dead(&st, a), "{name}: the argument is consumed");
+        assert!(!dead(&st, result), "{name}: the new instance is live");
+        assert_eq!(st.bufs.fact(result), fact(&[Store::Known(key)]), "{name}: `Site(K)` names the new instance");
+        assert!(!dead(&st, other), "{name}: an independent allocation stays live");
+        assert!(!st.bufs.key_dead(&key), "{name}: the key is the new instance's");
+        // The next execution of the site hands the first result back in (`previous = move fresh`), with its own alias.
+        let mut again = st.clone();
+        set(&mut again, a, &[Store::Known(key)]);
+        again.bufs.set(alias, fact(&[Store::Known(key)]));
+        cx.block(bi, &mut again, &mut |_, _| {});
+        assert!(dead(&again, alias), "{name}: second execution: the alias of the instance handed in is consumed");
+        assert!(!dead(&again, result) && !dead(&again, other), "{name}: second execution: the result and the independent buffer are live");
+    }
+}
+
+#[test]
+fn a_forwarded_result_is_the_argument_as_the_relocation_of_the_same_call_left_it() {
+    let (tcx, bodies) = program_bodies(CALLS);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (bi, args, dest) = call_in_main(main, "H.fwd");
+    let (fwd, other) = (args[1].local, args[2].local);
+    let mut main = main.clone();
+    main.blocks[bi].stmts.clear();
+    let main = &main;
+    // A parameter's storage has no key a relocation marks dead: only the `consumed` flag of a name can tell it was relocated.
+    let param = Store::Entry(1);
+    let run_with = |relocates: &[usize]| {
+        let sums = reloc_sums("H.fwd", BufResult::Forwarded(1), relocates);
+        let cx = make_ctx(main, &tcx, None, &sums);
+        let mut st = s();
+        set(&mut st, fwd, &[param]);
+        set(&mut st, other, &[param]);
+        cx.block(bi, &mut st, &mut |_, _| {});
+        st
+    };
+    // `fwd(a, c)` returns `a` and relocates `c`, which may be `a`'s storage: the result is the consumed storage.
+    let st = run_with(&[2]);
+    assert!(st.bufs.fact(dest.local).consumed && dead(&st, dest.local), "the result keeps the consumed state of its argument");
+    assert_eq!(st.bufs.fact(dest.local).alts, BTreeSet::from([param]), "and its storage identity");
+    // Contract check, not a Bork reproducer: no relocation, the result is as live as its argument.
+    let st = run_with(&[]);
+    assert!(!dead(&st, dest.local) && !dead(&st, fwd), "no relocation: live");
+    assert_eq!(st.bufs.fact(dest.local), fact(&[param]), "the identity of the argument, no new `Site`");
+    assert!(!st.bufs.is_born(&BufKey::Site(TERM_SITE + bi as u32)), "a forwarded result is never a new allocation");
+}
