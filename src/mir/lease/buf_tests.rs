@@ -2382,3 +2382,47 @@ fn raw_storage_fixtures_have_the_summaries_their_executables_rely_on() {
         }
     }
 }
+
+// #481: structural proof that the public fixtures reach the growth intrinsic through the helper, on the production executable MIR.
+const PUBLIC_GROWTH_FIXTURES: &[(&str, &str, &str, &str)] = &[
+    ("vec_grow_through_relocating_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_relocating_call.bork"), "fill", "BufGrow"),
+    ("vec_grow_through_new_buffer_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork"), "fresh", "BufGrow"),
+    ("vec_grow_through_forwarding_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork"), "pass", "BufGrow"),
+    ("segvec_grow_through_relocating_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork"), "fill", "SegGrow"),
+    ("segvec_grow_through_new_buffer_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork"), "fresh", "SegGrow"),
+    ("segvec_grow_through_forwarding_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork"), "pass", "SegGrow"),
+];
+
+fn callees(body: &Body) -> Vec<String> {
+    body.blocks.iter().filter_map(|b| b.term.as_ref()).filter_map(|t| match &t.kind {
+        TermKind::Call { callee, .. } => Some(callee.clone()),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn public_growth_fixtures_reach_the_grow_intrinsic_through_their_helper() {
+    for (name, src, helper, intrinsic) in PUBLIC_GROWTH_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let by_name: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+        let main = by_name.get("main").unwrap_or_else(|| panic!("{name}: no main"));
+        assert!(callees(main).iter().any(|c| c == helper), "{name}: main must call `{helper}`: {:?}", callees(main));
+        // The helper (or, for `new_buffer`/`forwarding`, main's own pushes after it) must end in the grow intrinsic of THIS container type.
+        let mut reach = BTreeSet::new();
+        let mut work: Vec<String> = callees(main);
+        while let Some(c) = work.pop() {
+            if reach.insert(c.clone()) {
+                if let Some(b) = by_name.get(c.as_str()) {
+                    work.extend(callees(b));
+                }
+            }
+        }
+        let grow_owner = if *intrinsic == "BufGrow" { "Vec.reserveExact" } else { "SegVec.grow" };
+        assert!(reach.iter().any(|c| c.starts_with(grow_owner)), "{name}: main must reach `{grow_owner}`: {reach:?}");
+        let grows = by_name.iter().filter(|(n, _)| n.starts_with(grow_owner)).any(|(_, b)| {
+            b.blocks.iter().flat_map(|bb| bb.stmts.iter()).any(|s| format!("{s:?}").contains(intrinsic))
+        });
+        assert!(grows, "{name}: `{grow_owner}` must contain the {intrinsic} intrinsic");
+        let _ = &tcx;
+    }
+}
