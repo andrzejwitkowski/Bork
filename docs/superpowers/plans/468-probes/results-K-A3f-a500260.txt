@@ -1,0 +1,15 @@
+A3f_live_control mir_exit=0
+A3f_live_control release exit=0 out=1,1,2,1, audit=
+A3f_live_control debug exit=0 out=1,1,2,1, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=6 observation_pins=3 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+K_block_call mir_exit=0
+K_block_call release exit=0 out=0,1,0,0, audit=
+K_block_call debug exit=0 out=0,1,0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+K_block_direct mir_exit=0
+K_block_direct release exit=0 out=1,0,0,0, audit=
+K_block_direct debug exit=0 out=1,0,0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+K_same_call mir_exit=0
+K_same_call release exit=0 out=1,0,1,0, audit=
+K_same_call debug exit=0 out=1,0,1,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+K_same_direct mir_exit=0
+K_same_direct release exit=0 out=1,0,1,0, audit=
+K_same_direct debug exit=0 out=1,0,1,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0

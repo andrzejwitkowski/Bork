@@ -1,0 +1,14 @@
+class Node { id: i32 }
+fun borrow(x: Node): i32 { return x.id }
+fun existing(x: ArenaRef<Node>): ArenaRef<Node> { return x }
+fun fresh(): ArenaRef<Node> { return Node(9) }
+fun main(): i32 {
+    val n = Node(1)
+    val a: ArenaRef<Node> = Node(7)
+    println(borrow(n))
+    val e = existing(a)
+    val f = fresh()
+    println(strongCount(a))
+println(strongCount(f))
+    return 0
+}

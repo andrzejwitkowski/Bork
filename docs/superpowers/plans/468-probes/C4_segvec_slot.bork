@@ -1,0 +1,16 @@
+class Node { id: i32 }
+fun main(): i32 {
+    val r: ArenaRef<Node> = Node(7)
+    val s = strongCount(r)
+    {
+        var v = SegVec::<ArenaRef<Node>>()
+        v.push(r)
+        println(strongCount(r) - s)
+        val g = v.get(0)
+        println(strongCount(r) - s)
+        v.clear()
+        println(strongCount(r) - s)
+    }
+    println(strongCount(r) - s)
+    return 0
+}

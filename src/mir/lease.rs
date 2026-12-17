@@ -152,6 +152,10 @@ struct Obs {
 struct Lease {
     target: Tg,
     carrier: Tg,
+    /// #483: the targets of the lease that come from a `Clone` (directly, or moved on from a temporary that held one); `AnyScoped` when the
+    /// cloned source was unknown. Empty for a call result and any other origin. Kept apart from `target`, which also holds the other
+    /// paths' targets after a join: only these are judged as a clone when the lease is moved into a variable.
+    clone_targets: Tg,
 }
 
 /// SP (#390): what keeps a dynamic arena alive for a pointer into it, on the paths that pointer came from.
@@ -269,6 +273,9 @@ struct S {
     flag: BTreeMap<Local, Local>,
     /// Ref slots registered for drop in a lexical arena, until that region ends.
     registered: BTreeMap<Local, RegionId>,
+    /// #483: the slots registered on EVERY path to here, in the same arena (must-fact: `registered` is a may-fact, joined by union,
+    /// and cannot prove that a `Store` has a release behind it). Set with `registered`, dropped with it when its region ends, `agree`d at a join.
+    registered_all: BTreeMap<Local, RegionId>,
     /// Observation slots an arena callback may still read, until that arena dies. Independent of the pin: a consuming
     /// `ObservationRelease` clears the pin but does not unregister the callback.
     cleanup: BTreeSet<(Local, Own)>,
@@ -442,6 +449,7 @@ fn join(a: &S, b: &S) -> S {
         let e = live.entry(*l).or_insert_with(|| x.clone());
         e.target.extend(x.target.iter().copied());
         e.carrier.extend(x.carrier.iter().copied());
+        e.clone_targets.extend(x.clone_targets.iter().copied());
     }
     let mut registered = a.registered.clone();
     registered.extend(b.registered.iter().map(|(l, r)| (*l, *r)));
@@ -455,6 +463,7 @@ fn join(a: &S, b: &S) -> S {
         obs,
         flag: agree(&a.flag, &b.flag),
         registered,
+        registered_all: agree(&a.registered_all, &b.registered_all),
         cleanup: a.cleanup.union(&b.cleanup).copied().collect(),
         pending: a.pending.union(&b.pending).copied().collect(),
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
@@ -1749,6 +1758,7 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        st.registered_all.retain(|_, q| !self.nested(*q, r));
         st.rooted.retain(|_, o| !self.dies_with(*o, r));
         // A class value's owner that ends with the region is no evidence after it (`fo` is cleared by `fo_transfer`).
         st.fv.retain(|_, o| !self.dies_with(*o, r));
@@ -1951,7 +1961,19 @@ impl Ctx<'_> {
         }
         for d in tdef {
             let target = st.refs.get(&d).filter(|_| self.is_ref_local(d)).cloned().unwrap_or_else(unknown);
-            st.live.insert(d, Lease { target, carrier: Tg::new() });
+            st.live.insert(d, Lease { target, carrier: Tg::new(), clone_targets: Tg::new() });
+        }
+        // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
+        // `Clone` into it. Whether the callee's owner is known, or the result may be `None`, does not remove the obligation.
+        if let TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. } = &t.kind {
+            if let Some(d) = self.body.local(dest.local).filter(|d| dest.is_bare() && self.is_ref_local(dest.local) && matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
+                let owner = self.eff(t.region);
+                // Same rule as a `Clone` or a moved lease: the arena that releases the slot must outlive the variable's region.
+                if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
+                    rep(None, format!("T1: the call result in `_{}` is held by {owner:?}, which can end before the variable's region", dest.local.0));
+                }
+                st.pending.insert((dest.local, owner));
+            }
         }
     }
 
@@ -2521,6 +2543,29 @@ impl Ctx<'_> {
         }
     }
 
+    /// #468: moving a counted lease out of a `Ref` temporary into a variable hands the variable's arena the obligation to release
+    /// it, however many temporaries the value passed through (each `Move` of a live temporary keeps the lease live, see `tdef`).
+    /// Same obligation as a `Clone` straight into the variable: `pending` until its `RegisterDrop`.
+    #[allow(clippy::too_many_arguments)]
+    fn moved_lease(&self, st: &S, region: RegionId, dst: &Place, op: &Operand, rep: &mut Report, si: usize, pend: &mut Vec<(Local, Own)>) {
+        let (Operand::Move(src), true) = (op, dst.is_bare()) else { return };
+        let Some(d) = self.body.local(dst.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) else { return };
+        if !src.is_bare() || !st.live.contains_key(&src.local) {
+            return;
+        }
+        let owner = self.eff(region);
+        // The builder never writes a `Clone` straight into a variable: it clones into a temporary and moves that. The checks of a
+        // `Clone` into a variable (`ref_op`) therefore apply here to the lease the temporary carries: every arena whose kind it carries
+        // outlives the variable, and the lease is a counted lease of `eff(region)` for Conf (`clone_same_owner` keeps the source class).
+        if let Some(ct) = st.live.get(&src.local).map(|l| l.clone_targets.clone()).filter(|t| !t.is_empty()) {
+            self.conf(st, Some(owner), true, &ct, &Tg::new(), "Clone", false, rep, Some(si));
+        }
+        if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
+            rep(Some(si), format!("T1: the lease moved into `_{}` is held by {owner:?}, which can end before the variable's region", dst.local.0));
+        }
+        pend.push((dst.local, owner));
+    }
+
     /// A use of a bare fresh object's handle: the object may now be reached some other way.
     fn note_alias(st: &S, u: Use<'_>, out: &mut Vec<Local>) {
         let place = match u {
@@ -2547,6 +2592,7 @@ impl Ctx<'_> {
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
+        let from_clone: Tg = tcons.iter().filter_map(|c| st.live.get(c)).flat_map(|l| l.clone_targets.iter().copied()).collect();
         let mut aliased: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| Self::note_alias(st, u, &mut aliased));
         for d in &defs {
@@ -2604,8 +2650,15 @@ impl Ctx<'_> {
             StmtKind::Move { dst, .. } if ref_field(dst) => {
                 rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease is not released"));
             }
-            StmtKind::Assign(dst, Rvalue::Use(op)) => self.copy(st, region, dst, op, rep, si, &mut gens, &mut revive),
-            StmtKind::Move { dst, src } => self.copy(st, region, dst, &Operand::Move(src.clone()), rep, si, &mut gens, &mut revive),
+            StmtKind::Assign(dst, Rvalue::Use(op)) => {
+                self.copy(st, region, dst, op, rep, si, &mut gens, &mut revive);
+                self.moved_lease(st, region, dst, op, rep, si, &mut pend);
+            }
+            StmtKind::Move { dst, src } => {
+                let op = Operand::Move(src.clone());
+                self.copy(st, region, dst, &op, rep, si, &mut gens, &mut revive);
+                self.moved_lease(st, region, dst, &op, rep, si, &mut pend);
+            }
             StmtKind::Borrow { dst, src, .. } => self.copy(st, region, dst, &Operand::Reborrow(src.clone()), rep, si, &mut gens, &mut revive),
             StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.place_ty(src).is_some_and(|t| self.holds_buf(t)) => {
                 rep(Some(si), "T1: a value holding a raw `Buf` is copied across arenas without its slots being re-homed".into());
@@ -3031,7 +3084,8 @@ impl Ctx<'_> {
         }
         for d in tdef {
             let target = st.refs.get(&d).cloned().unwrap_or_else(unknown);
-            st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default() });
+            let clone_targets = if matches!(s.kind, StmtKind::Ref(RefOp::Clone { .. })) { target.clone() } else if matches!(s.kind, StmtKind::Assign(_, Rvalue::Use(Operand::Move(_))) | StmtKind::Move { .. }) { from_clone.clone() } else { Tg::new() };
+            st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default(), clone_targets });
         }
         if let Some((l, o)) = after {
             // A reused observation local: every flag that described its previous observation is stale.
@@ -3043,6 +3097,7 @@ impl Ctx<'_> {
         }
         if let Some((l, r)) = registered {
             st.registered.insert(l, r);
+            st.registered_all.insert(l, r);
             // Registered in the arena that owns the slot (a mismatch was reported above): that arena releases the lease.
             st.pending.retain(|(x, _)| *x != l);
         }
@@ -3128,6 +3183,17 @@ impl Ctx<'_> {
                 }
             }
             RefOp::Store { slot, owner, value, fresh, adaptive } => {
+                // #483: a `Store` into a local `Ref` variable acquires a lease that only the variable's registration releases. Fields,
+                // payloads and elements have their own protocols (drop glue of the holder) and are not checked here.
+                // The registration must be in exactly the arena of the slot's own region: an outer arena releases it after the variable's
+                // region ended, an inner one before (the slot is then zeroed while still alive).
+                if let Some(d) = self.body.local(slot.local).filter(|d| slot.is_bare() && self.is_ref_local(slot.local) && matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
+                    match st.registered_all.get(&slot.local) {
+                        None => rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is not registered on every path, so the new lease would never be released", slot.local.0)),
+                        Some(r) if Own::Lex(*r) != self.eff(d.region) => rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is registered in {:?}, not in the arena of the slot's own region ({:?})", slot.local.0, Own::Lex(*r), self.eff(d.region))),
+                        Some(_) => {}
+                    }
+                }
                 let t = self.op_targets(st, value);
                 let cur = self.names_current_instance(st, owner, region);
                 self.conf(st, self.resolve_owner(owner, region, st), cur, &t, &Self::old_targets(st, value), "Store", !*adaptive, rep, Some(si));

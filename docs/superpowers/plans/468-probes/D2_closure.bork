@@ -1,0 +1,10 @@
+class Node { id: i32 }
+fun apply(f: (ArenaRef<Node>) -> i32, x: ArenaRef<Node>): i32 { return f(x) }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val k: ArenaRef<Node> = Node(8)
+    val g: (ArenaRef<Node>) -> i32 = move (k) { x -> if val n = x { if val m = k { n.id + m.id } else { 0 } } else { 0 } }
+    println(apply(g, a))
+    println(strongCount(a))
+    return 0
+}

@@ -1,0 +1,8 @@
+class Node { id: i32 }
+fun main(): i32 {
+    var x: ArenaRef<Node> = None
+    val y = x
+    if (y != None) { return 1 }
+    println(strongCount(x))
+    return 0
+}

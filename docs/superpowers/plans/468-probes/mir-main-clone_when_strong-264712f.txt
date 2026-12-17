@@ -1,0 +1,113 @@
+fn main (parent=false, sink=false) {
+let _0: i32 [Return]
+let _1: unit [Hidden(DebugScope)]
+let _2: unit [Hidden(DynamicArena)]
+let _3: Node [Temp]
+let _4: ArenaRef<Node> [Temp]
+let _5: ArenaRef<Node> [Val] a
+let _6: ArenaRef<Node> [Temp]
+let _7: Slot [Temp]
+let _8: Slot [Val] s
+let _9: ArenaRef<Node> [Temp]
+let _10: i32 [Temp]
+let _11: ArenaRef<Node> [Temp]
+let _12: i32 [Temp]
+let _13: ArenaRef<Node> [Val] b
+let _14: unit [Hidden(DebugScope)]
+let _15: unit [Hidden(DebugScope)]
+let _16: ArenaRef<Node> [Temp]
+let _17: i32 [Temp]
+let _18: ArenaRef<Node> [Temp]
+let _19: i32 [Temp]
+let _20: bool [Temp]
+let _21: ArenaRef<Node> [Temp]
+let _22: ArenaRef<Node> [Temp]
+let _23: bool [Temp]
+let _24: unit [Hidden(DebugScope)]
+let _25: ArenaRef<Node> [Temp]
+let _26: i32 [Temp]
+let _27: ArenaRef<Node> [Temp]
+let _28: i32 [Temp]
+region r0 Block
+region r1 MatchArm in r0
+region r2 MatchArm in r0
+region r3 IfThen in r2
+bb0:
+storage_live _1
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+_3.0 = 7  // label "Node.id": i32 decl owner=fresh2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+_5 = move _4  // label "a": ArenaRef<Node> decl
+register_drop current _5 RefSlot
+_6 = ref_clone copy _5
+_7 = alloc EnumSlot { enum_name: "Slot", variant: 1 } in current  // label "Slot": Slot
+ref_store_fresh _7@1.0 owner=current move _6  // label "Slot.Held.payload": ArenaRef<Node> decl owner=current
+register_drop current _7 Enum("Slot")
+_8 = copy _7  // label "s": Slot decl
+_9 = ref_clone copy _5
+_10 = ref_count move _9
+intrinsic PrintlnInt(copy _10)
+_11 = ref_clone copy _5
+_12 = ref_count_weak move _11
+intrinsic PrintlnInt(copy _12)
+match _8 {
+Slot#0() -> bb2
+Slot#1(bind) -> bb3
+}
+bb1:
+_25 = ref_clone copy _5
+_26 = ref_count move _25
+intrinsic PrintlnInt(copy _26)
+_27 = ref_clone copy _5
+_28 = ref_count_weak move _27
+intrinsic PrintlnInt(copy _28)
+_0 = 0
+storage_dead _1
+region_exit r0
+collection_safepoint
+return
+bb2:
+storage_live _14
+_0 = 2
+storage_dead _14
+storage_dead _1
+region_exit r0
+collection_safepoint
+return
+bb3:
+region_enter r2
+storage_live _15
+_13 = ref_clone copy _8@1.0
+register_drop current _13 RefSlot
+_16 = ref_clone copy _13
+_17 = ref_count move _16
+intrinsic PrintlnInt(copy _17)
+_18 = ref_clone copy _13
+_19 = ref_count_weak move _18
+intrinsic PrintlnInt(copy _19)
+_21 = ref_clone copy _13
+_22 = ref_clone copy _5
+_20 = ref_eq move _21, move _22
+_23 = Not(copy _20)
+switch copy _23 [ 1 -> bb4, else -> bb5]
+bb4:
+storage_live _24
+_0 = 1
+storage_dead _24
+storage_dead _15
+storage_dead _1
+region_exit r2
+collection_safepoint
+region_exit r0
+collection_safepoint
+return
+bb5:
+storage_dead _15
+region_exit r2
+collection_safepoint
+goto bb1
+}
+

@@ -1,0 +1,15 @@
+class Node { id: i32 }
+class H { r: ArenaRef<Node> }
+fun main(): i32 {
+    val keep: ArenaRef<Node> = Node(1)
+    var h = H(keep)
+    var k = 0
+    while (k < 3) {
+        val inner: ArenaRef<Node> = Node(k + 10)
+        val c = inner
+        if (k == 0) { h = H(c) }
+        k = k + 1
+    }
+    println(if val n = h.r { n.id } else { 0 - 1 })
+    return 0
+}

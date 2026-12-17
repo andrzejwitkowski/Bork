@@ -1,0 +1,18 @@
+class Node { id: i32
+    parent: ArenaRef<Node> }
+fun probe(x: ArenaRef<Node>): i32 { return if val n = x { 1 } else { 0 } }
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(1, None)
+        val child = Node(2, parent)
+        saved = child
+    }
+    if val c = saved {
+        println(probe(c.parent))
+        val r = relay(c.parent)
+        println(probe(r))
+    }
+    return 0
+}

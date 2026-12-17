@@ -1621,3 +1621,861 @@ fn a_clone_is_a_counted_lease_of_its_lexical_owner_whatever_the_source_was() {
     );
     assert!(!lease_only(&inside).iter().any(|m| m.contains("Conf: Clone")), "{:?}", lease_only(&inside));
 }
+
+// ---- #468 D1: clone ownership contracts. The three "earlier instance" dimensions are kept apart: the instance of the
+// TARGET arena (`ref_old`), of the lease OWNER, and of the arena that does the CLEANUP. Each has a negative that breaks only
+// that dimension and a positive that differs from it only in the instance; the fixtures go through `verify`.
+
+/// `Store` of `_1` into the var `_4`, owned by the free arena `_8` (created after the scoped `_2`, so `_8` is younger: Weak).
+/// `old_target`: `_1` names the first `_2`, which is created again before `_8`.
+fn store_after(old_target: bool) -> Vec<String> {
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), fresh: false, adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current))];
+    if old_target {
+        v.extend([create_into(1, 2), (R1, create_scoped(ArenaTarget::Current)), free, store]);
+    } else {
+        v.extend([(R1, create_scoped(ArenaTarget::Current)), free, create_into(1, 2), store]);
+    }
+    v.extend([(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    lease_only(&one(v)).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn d1_a_store_of_a_ref_to_an_earlier_target_instance_is_not_excused_by_the_current_order() {
+    has(&store_after(true), "Conf: Store");
+    assert_eq!(store_after(false), Vec::<String>::new());
+}
+
+/// `Store` of `_1` (a current-instance target `_2`) owned by the object `_10`, a text allocated in the free arena `_8`.
+/// `old_owner`: `_10` was allocated in the first `_8`, which is created again before the store.
+fn store_owned_by_object(old_owner: bool) -> Vec<String> {
+    let mut e = env();
+    let text = e.tcx.string(false);
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let alloc = (R1, StmtKind::Alloc { dst: p(10), kind: AllocKind::String, arena: ArenaTarget::Fresh(8) });
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::ObjectArena(Local(10)), value: Operand::Move(p(1)), fresh: false, adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), free.clone(), (R1, create_scoped(ArenaTarget::Current))];
+    v.extend(if old_owner { [alloc, free] } else { [free, alloc] });
+    v.extend([create_into(1, 2), store, (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(text, LocalKind::Val));
+    messages(&e, &b).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn d1_a_store_owned_by_an_object_of_an_earlier_owner_instance_is_not_excused_by_the_current_order() {
+    has(&store_owned_by_object(true), "Conf: Store");
+    assert_eq!(store_owned_by_object(false), Vec::<String>::new());
+}
+
+#[test]
+fn d1_target_and_owner_instances_are_independent() {
+    // An old target with a current owner and a current target with an old owner are each rejected by their own fact: neither
+    // dimension is proof for the other, and a body that is current on both sides is the only clean one.
+    assert!(!store_after(true).is_empty() && !store_owned_by_object(true).is_empty());
+    assert!(store_after(false).is_empty() && store_owned_by_object(false).is_empty());
+}
+
+// The third dimension, the instance of the CLEANUP arena, is an SP fact (`stale_reg`/`Ident::Old`), not a Conf one: a pin
+// registered in the registry of an earlier instance verifies but protects nothing. It is pinned, apart from target and
+// owner, by `an_observation_registered_in_an_earlier_arena_instance_is_not_protected_by_the_new_roots` and
+// `an_observation_registered_in_the_arena_of_an_earlier_object_is_not_protected_by_the_new_roots` (`safepoint.rs`).
+
+/// `Clone→Temp→Move→Val` and `Clone→Val` of the same `Ref`: the same contract (no Rehome, one registration in the owning
+/// arena, one drop), whatever the MIR shape.
+fn d1_clone_into_var(via_temp: bool, register: bool) -> Vec<String> {
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), create_into(1, 2)];
+    if via_temp {
+        v.extend([
+            (R1, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })),
+            (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))),
+        ]);
+    } else {
+        v.push((R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })));
+    }
+    if register {
+        v.push((R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }));
+    }
+    v.extend([(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d1_a_protected_clone_has_the_same_contract_through_a_temp_or_directly() {
+    // Positive: same verdict, no Rehome, one registration.
+    assert_eq!(d1_clone_into_var(false, true), Vec::<String>::new());
+    assert_eq!(d1_clone_into_var(true, true), Vec::<String>::new());
+    // Control: a direct Clone without the registration is rejected.
+    has(&d1_clone_into_var(false, false), "never registered");
+}
+
+/// #468 D2 (was RED in D1): the same missing registration through `Clone -> Temp -> Move -> Val` is rejected, like the direct
+/// `Clone -> Val`. Before D2 `pending` was set only for a Clone written straight into a `Val`/`Var`; `moved_lease` now creates
+/// the obligation when a live `Ref` temporary is moved into a variable. The builder always registered it (D0 MIR of
+/// `val b = id(a)`), so this closed a missing proof, not a reproduced leak.
+#[test]
+fn d2_a_clone_moved_through_a_temp_into_a_variable_needs_its_registration_too() {
+    has(&d1_clone_into_var(true, false), "never registered");
+}
+
+
+// ---- #468 D1 (batch 2): cleanup obligations through temps, branches and legal hand-over; takeover; persistent slots ----
+
+fn clone_to(dst: u32) -> (RegionId, StmtKind) {
+    (R1, StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Copy(p(1)) }))
+}
+
+fn mv_ref(dst: u32, src: u32) -> (RegionId, StmtKind) {
+    (R1, StmtKind::Assign(p(dst), Rvalue::Use(Operand::Move(p(src)))))
+}
+
+fn reg_slot(slot: u32) -> (RegionId, StmtKind) {
+    (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(slot), glue: DropGlue::RefSlot })
+}
+
+fn open_r1() -> Vec<(RegionId, StmtKind)> {
+    vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
+    ]
+}
+
+fn close_r1() -> Vec<(RegionId, StmtKind)> {
+    vec![(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]
+}
+
+/// One block: `open_r1`, `mid`, `close_r1`; two extra Ref temps `_10`, `_11`.
+fn flow(mid: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let mut v = open_r1();
+    v.extend(mid);
+    v.extend(close_r1());
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d1_cleanup_through_a_temp_green() {
+    // Clone -> Temp -> Move -> Val with its registration, and the same through two temps.
+    assert_eq!(flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)]), Vec::<String>::new());
+    assert_eq!(flow(vec![clone_to(10), mv_ref(11, 10), mv_ref(4, 11), reg_slot(4)]), Vec::<String>::new());
+}
+
+#[test]
+fn d1_cleanup_obligation_is_not_an_unconditional_register_drop() {
+    // The lease of the temp is handed over, not registered: into a Ref slot by `Store` (the slot's protocol releases it), and
+    // into a callee as an argument. Both stay accepted.
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(10)), fresh: false, adaptive: false }));
+    let init = (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))));
+    assert_eq!(flow(vec![init.clone(), reg_slot(4), clone_to(10), store]), Vec::<String>::new());
+    let call = (R1, StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))));
+    let _ = call;
+    let b = {
+        let mut v = open_r1();
+        v.push(clone_to(10));
+        let mut tail = close_r1();
+        let e = env();
+        let mut blocks = vec![v, vec![]];
+        blocks[1].append(&mut tail);
+        let mut b = lbody(&e, blocks, vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(10))], hidden: vec![], dest: p(0), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        b
+    };
+    assert_eq!(messages(&env(), &b), Vec::<String>::new());
+}
+
+#[test]
+fn d1_no_double_cleanup_through_a_temp() {
+    let m = flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4), reg_slot(4)]);
+    has(&m, "registered for release twice");
+}
+
+#[test]
+fn d1_direct_clone_without_cleanup_is_t1_and_through_a_temp_it_is_the_same_obligation() {
+    has(&flow(vec![clone_to(4)]), "never registered");
+}
+
+/// A diamond: `head` then a branch to `a` / `b` (each a list of steps), joined, then `close_r1`.
+fn diamond_flow(a: Vec<(RegionId, StmtKind)>, b: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut blocks = vec![open_r1(), a, b, close_r1()];
+    blocks[0].push((R1, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true))))));
+    let mut body = lbody(&e, blocks, vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(3)), TermKind::Goto(BlockId(3)), TermKind::Return]);
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &body)
+}
+
+#[test]
+fn d1_obligation_at_a_join_of_branches() {
+    // Only one branch carries a lease: it is released there, the other branch has nothing to release.
+    assert_eq!(diamond_flow(vec![clone_to(4), reg_slot(4)], vec![]), Vec::<String>::new());
+    // Both release their own.
+    assert_eq!(diamond_flow(vec![clone_to(4), reg_slot(4)], vec![clone_to(4), reg_slot(4)]), Vec::<String>::new());
+    // One branch leaves it unregistered: the join keeps the obligation.
+    has(&diamond_flow(vec![clone_to(4), reg_slot(4)], vec![clone_to(4)]), "never registered");
+    has(&diamond_flow(vec![clone_to(4)], vec![]), "never registered");
+}
+
+#[test]
+fn d1_obligation_of_a_temp_at_a_join_of_branches() {
+    // Same shapes through a temp, with the registration: clean. Without it on one branch: `d2_temp_obligation_survives_the_join_of_branches`.
+    assert_eq!(diamond_flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)], vec![]), Vec::<String>::new());
+}
+
+/// #468 D2: the obligation survives a move through a temp and the join of branches (one branch leaves it unregistered).
+#[test]
+fn d2_temp_obligation_survives_the_join_of_branches() {
+    let m = diamond_flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)], vec![clone_to(10), mv_ref(4, 10)]);
+    has(&m, "never registered");
+}
+
+/// #468 D2: several moves through temps keep the obligation.
+#[test]
+fn d2_obligation_survives_several_moves_through_temps() {
+    has(&flow(vec![clone_to(10), mv_ref(11, 10), mv_ref(4, 11)]), "never registered");
+}
+
+#[test]
+fn d1_a_clone_temp_that_goes_nowhere_is_a_leak() {
+    // The existing live-temporary protocol: a temp lease that is neither consumed nor handed over.
+    has(&flow(vec![clone_to(10)]), "unconsumed Ref temporaries");
+}
+
+// ---- takeover: who may hold the lease of a value (Store / Rehome), and what the protocol demands of the hand-over ----
+
+/// A scoped target `_2` (parent r1, so `Scope(parent)` = r1 and below), a lease `_1` into it, then `step`. Returns the Conf messages.
+fn takeover(owner: ArenaTarget, before: Vec<(RegionId, StmtKind)>, step: fn(ArenaTarget) -> StmtKind) -> Vec<String> {
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1))];
+    v.extend(before);
+    v.extend([(R1, create_scoped(ArenaTarget::Current)), create_into(1, 2), (R1, step(owner)), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    lease_only(&one(v)).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+fn store_into_4(owner: ArenaTarget) -> StmtKind {
+    StmtKind::Ref(RefOp::Store { slot: p(4), owner, value: Operand::Move(p(1)), fresh: false, adaptive: false })
+}
+
+fn rehome_1(owner: ArenaTarget) -> StmtKind {
+    StmtKind::Ref(RefOp::Rehome { dst: p(1), owner, value: Operand::Move(p(1)), adaptive: false })
+}
+
+fn free8() -> (RegionId, StmtKind) {
+    (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false })
+}
+
+#[test]
+fn d1_takeover_by_the_proven_owner_is_clean_and_by_an_outer_one_is_rejected_at_the_store() {
+    // The same proven owner (the arena the target hangs from): fine.
+    assert_eq!(takeover(ArenaTarget::Current, vec![], store_into_4), Vec::<String>::new());
+    // An owner outside Scope(parent) of the target, without a transfer: rejected where it is stored.
+    has(&takeover(ArenaTarget::Region(R0), vec![], store_into_4), "Conf: Store");
+    // An owner that cannot be named is not proof.
+    has(&takeover(ArenaTarget::Home(Local(4)), vec![], store_into_4), "Conf: Store");
+}
+
+#[test]
+fn d1_takeover_by_another_owner_needs_the_transfer_and_the_transfer_is_checked_where_it_happens() {
+    // A free arena made BEFORE the target is older: a counted lease from an arena outside the scope: rejected at the Rehome.
+    let m = takeover(ArenaTarget::Fresh(8), vec![free8()], rehome_1);
+    has(&m, "Conf: Rehome");
+    // Made AFTER the target it is the younger one: a Weak lease, accepted.
+    let after = |owner| {
+        let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), free8(), create_into(1, 2), (R1, rehome_1(owner)), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+        let _ = &mut v;
+        lease_only(&one(v)).into_iter().filter(|m| m.contains("Conf:")).collect::<Vec<_>>()
+    };
+    assert_eq!(after(ArenaTarget::Fresh(8)), Vec::<String>::new());
+    // The Store that follows a rejected hand-over names the same owner and is rejected too, not silently fixed up.
+    has(&takeover(ArenaTarget::Fresh(8), vec![free8()], store_into_4), "Conf: Store");
+}
+
+#[test]
+fn d1_a_ref_slot_written_without_the_store_protocol_is_t1_where_it_is_written() {
+    // The transfer is missing: a plain move into a registered Ref variable, and a plain write of a Ref field.
+    let m = flow(vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4), clone_to(10), mv_ref(4, 10)]);
+    has(&m, "overwritten without releasing");
+    let ok = flow(vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4), clone_to(10), (R1, store_into_4_value(10))]);
+    assert_eq!(ok, Vec::<String>::new());
+}
+
+fn store_into_4_value(src: u32) -> StmtKind {
+    StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(src)), fresh: false, adaptive: false })
+}
+
+// ---- persistent slots: initialisation (`fresh`) versus overwrite ----
+
+/// `_10` is an object of class `H` (one Ref field) allocated in this body; each step is a `Store` into `_10.0` of a clone
+/// of `_1` (`fresh` says whether the store claims the slot is empty). Returns the T1 messages of the lease analysis.
+fn field_stores(steps: &[bool], alloc: bool) -> Vec<String> {
+    let e = env();
+    let slot = Place { local: Local(10), proj: vec![Proj::Field(0)] };
+    let mut v = open_r1();
+    if alloc {
+        v.push((R1, StmtKind::Alloc { dst: p(10), kind: AllocKind::Object { class: "H".into() }, arena: ArenaTarget::Current }));
+    }
+    for fresh in steps {
+        v.push(clone_to(11));
+        v.push((R1, StmtKind::Ref(RefOp::Store { slot: slot.clone(), owner: ArenaTarget::Current, value: Operand::Move(p(11)), fresh: *fresh, adaptive: false })));
+    }
+    v.extend(close_r1());
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.unit, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.classes = std::rc::Rc::new(std::collections::HashMap::from([("H".to_string(), vec![e.handle])]));
+    lease_only(&b).into_iter().filter(|m| m.starts_with("T1:")).collect()
+}
+
+#[test]
+fn d1_a_fresh_store_initialises_once_and_an_overwrite_is_a_plain_store() {
+    // Initialisation of an empty field of an object allocated here.
+    assert_eq!(field_stores(&[true], true), Vec::<String>::new());
+    // The field is written again: a second `fresh` store would discard a lease without a release.
+    has(&field_stores(&[true, true], true), "not proven to hit an empty slot");
+    // The overwrite is a normal store: it releases the old lease, and is accepted.
+    assert_eq!(field_stores(&[true, false], true), Vec::<String>::new());
+    // A `fresh` store into a slot nobody proved empty (no allocation here) is rejected.
+    has(&field_stores(&[true], false), "not proven to hit an empty slot");
+    // An overwrite of such a slot needs no emptiness proof.
+    assert_eq!(field_stores(&[false], false), Vec::<String>::new());
+}
+
+// ---- ABI: the lease of a call result and of an argument ----
+
+/// `g(move _10)` writes its result into `dst`; then `after` runs in the continuation block.
+fn call_result(dst: u32, after: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.push(clone_to(10));
+    let mut tail = after;
+    tail.extend(close_r1());
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(10))], hidden: vec![], dest: p(dst), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    // The call is made in the region of the statements before it.
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d1_abi_a_moved_argument_is_the_callees_and_the_result_is_released_by_its_registration() {
+    // The callee takes the argument; the result lands in a variable that is registered for release.
+    assert_eq!(call_result(4, vec![reg_slot(4)]), Vec::<String>::new());
+    // The argument is not the caller's to release again: a second move of it is a use after move.
+    let m = call_result(4, vec![reg_slot(4), mv_ref(11, 10)]);
+    assert!(!m.is_empty(), "the moved argument cannot be used again: {m:?}");
+}
+
+/// #468 D2: the result of a call written into a variable carries a lease, so it owes the same release as a Clone into a
+/// variable; without the registration it is rejected.
+#[test]
+fn d2_abi_a_call_result_in_a_variable_needs_its_registration() {
+    has(&call_result(4, vec![]), "never registered");
+}
+
+#[test]
+fn d1_abi_a_pending_clone_is_neither_overwritten_by_a_result_nor_carried_out_by_a_return() {
+    // The clone in `_4` still waits for its registration: the call result would overwrite it (a lost lease).
+    let e = env();
+    let mut head = open_r1();
+    head.push(clone_to(4));
+    let mut b = lbody(&e, vec![head, close_r1()], vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    has(&messages(&e, &b), "overwritten by a call result before its release registration");
+    // ... and a return with the obligation open is T1 as well (the existing contract, kept on the production path).
+    let mut r = one(vec![(R0, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })), (R0, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })), (R0, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))]);
+    r.abi.caller_parent = true;
+    has(&lmsgs(&r), "still waiting for its release registration");
+}
+
+// ---- #468 D2: the obligation of a call result written into a variable ----
+
+/// `before` runs, then `_4 = g(args)` (made in r1), then `after` and the closing steps. `_10` is a Clone temp of `_1`.
+fn call_dest(before: Vec<(RegionId, StmtKind)>, args: Vec<Operand>, dest: u32, after: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend(before);
+    let mut tail = after;
+    tail.extend(close_r1());
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::Call { callee: "g".into(), args, hidden: vec![], dest: p(dest), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d2_call_result_obligation_is_released_once_whatever_the_owner_or_the_value() {
+    // Unknown owner of the argument (`_4` itself has no carrier yet) and a possibly-`None` result: registered, clean.
+    assert_eq!(call_dest(vec![], vec![], 4, vec![reg_slot(4)]), Vec::<String>::new());
+    // Not registered: T1 at the end of the region, owner known or not.
+    has(&call_dest(vec![], vec![], 4, vec![]), "never registered");
+    has(&call_dest(vec![clone_to(10)], vec![Operand::Move(p(10))], 4, vec![]), "never registered");
+    // Registered twice: a double cleanup.
+    has(&call_dest(vec![], vec![], 4, vec![reg_slot(4), reg_slot(4)]), "registered for release twice");
+}
+
+#[test]
+fn d2_a_call_result_into_a_slot_with_an_open_or_registered_obligation_does_not_lose_it() {
+    // The destination still waits for the registration of an earlier clone: the result would overwrite it.
+    has(&call_dest(vec![clone_to(4)], vec![], 4, vec![reg_slot(4)]), "overwritten by a call result before its release registration");
+    // The destination is registered already: only `Store` may write it.
+    has(&call_dest(vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)], vec![], 4, vec![]), "overwritten by a call result without releasing");
+}
+
+#[test]
+fn d2_a_call_result_aliasing_its_own_argument_keeps_one_obligation_for_the_new_value() {
+    // `_4 = g(move _4)`: the argument is read before the result is written. The old value is consumed by the call, the new one
+    // owes exactly one registration.
+    let before = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))];
+    assert_eq!(call_dest(before.clone(), vec![Operand::Move(p(4))], 4, vec![reg_slot(4)]), Vec::<String>::new());
+    has(&call_dest(before, vec![Operand::Move(p(4))], 4, vec![]), "never registered");
+}
+
+#[test]
+fn d2_a_call_result_into_a_temp_is_released_by_handing_it_over() {
+    // Into a Temp the obligation is the live-temporary protocol's: it must be consumed, e.g. stored.
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(11)), fresh: false, adaptive: false }));
+    let init = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)];
+    assert_eq!(call_dest(init.clone(), vec![], 11, vec![store]), Vec::<String>::new());
+    has(&call_dest(init, vec![], 11, vec![]), "unconsumed Ref temporaries");
+}
+
+#[test]
+fn d2_the_obligation_of_a_call_result_survives_the_join_of_branches() {
+    let e = env();
+    let call = |dest| TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(dest), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+    let run = |register: bool| {
+        let mut head = open_r1();
+        head.push((R1, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true))))));
+        let mut after = if register { vec![reg_slot(4)] } else { vec![] };
+        after.extend(close_r1());
+        let mut b = lbody(&e, vec![head, vec![], vec![], after], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, call(4), TermKind::Goto(BlockId(3)), TermKind::Return]);
+        b.blocks[1].term.as_mut().unwrap().region = R1;
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        messages(&e, &b)
+    };
+    // The call is on one branch only; the join keeps its obligation, so the registration after it is needed on that path.
+    assert_eq!(run(true), Vec::<String>::new());
+    has(&run(false), "never registered");
+}
+
+#[test]
+fn d2_a_clone_into_a_registered_slot_loses_the_old_lease() {
+    let init = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)];
+    let mut v = init;
+    v.push(clone_to(4));
+    has(&flow(v), "overwritten by a Clone without releasing");
+}
+
+#[test]
+fn d2_a_second_write_to_a_pending_variable_loses_the_first_lease() {
+    // Review of #483: `pending` holds (local, owner), so two writes before the registration would leave one entry and the later
+    // `RegisterDrop` would release only the second value.
+    has(&flow(vec![clone_to(10), mv_ref(4, 10), clone_to(11), mv_ref(4, 11), reg_slot(4)]), "overwritten before its release registration");
+    has(&flow(vec![clone_to(4), clone_to(10), mv_ref(4, 10), reg_slot(4)]), "overwritten before its release registration");
+    has(&call_dest(vec![clone_to(10), mv_ref(4, 10)], vec![], 4, vec![reg_slot(4)]), "overwritten by a call result before its release registration");
+}
+
+#[test]
+fn d2_a_call_result_in_a_variable_of_an_outer_region_needs_an_owner_that_outlives_it() {
+    // Review of #483: the call is made in r1, the variable lives in r0: registering in r1 would release it too early.
+    let e = env();
+    let mut head = open_r1();
+    head.push((R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))));
+    let mut b = lbody(&e, vec![head, close_r1()], vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals[4].region = R0;
+    has(&messages(&e, &b), "can end before the variable's region");
+}
+
+// ---- #483 P1: a `Store` into a local `Ref` slot needs the slot's registration on EVERY path (`registered_all`, a must-fact) ----
+
+const STORE_T1: &str = "whose release is not registered on every path";
+
+fn none_into_4() -> (RegionId, StmtKind) {
+    (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))
+}
+
+fn store_value(src: u32) -> (RegionId, StmtKind) {
+    (R1, store_into_4_value(src))
+}
+
+/// `flow` with the Ref slot `_4` and the temporaries `_10`/`_11` of the given reference type (`ArenaRef` or adaptive `Ref`).
+fn typed_flow(adaptive: bool, mid: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let mut v = open_r1();
+    v.extend(mid);
+    v.extend(close_r1());
+    let mut e = env();
+    let ty = if adaptive { e.tcx.adap_ref(e.int) } else { e.handle };
+    for (_, k) in v.iter_mut() {
+        if let StmtKind::Ref(RefOp::Create { adaptive: a, .. } | RefOp::Store { adaptive: a, .. } | RefOp::Rehome { adaptive: a, .. }) = k {
+            *a = adaptive;
+        }
+    }
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals[1].ty = ty;
+    b.locals[4].ty = ty;
+    b.locals.push(local(ty, LocalKind::Temp));
+    b.locals.push(local(ty, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn store_into_a_registered_ref_slot_is_clean() {
+    for adaptive in [false, true] {
+        let m = typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10)]);
+        assert!(!m.iter().any(|m| m.contains(STORE_T1)), "adaptive={adaptive}: {m:?}");
+        assert_eq!(m, Vec::<String>::new(), "adaptive={adaptive}");
+    }
+}
+
+#[test]
+fn store_into_an_unregistered_ref_slot_is_rejected() {
+    for adaptive in [false, true] {
+        // The slot was initialised with `None` and never registered.
+        has(&typed_flow(adaptive, vec![none_into_4(), clone_to(10), store_value(10)]), STORE_T1);
+        // Registered only AFTER the store: the store already left a lease behind with nothing to release it.
+        has(&typed_flow(adaptive, vec![none_into_4(), clone_to(10), store_value(10), reg_slot(4)]), STORE_T1);
+    }
+}
+
+#[test]
+fn repeated_store_into_a_registered_slot_needs_no_second_registration() {
+    for adaptive in [false, true] {
+        let m = typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10), clone_to(11), store_value(11)]);
+        assert_eq!(m, Vec::<String>::new(), "adaptive={adaptive}");
+        // And the second registration that would "repair" it is the double release the existing check rejects.
+        has(&typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10), reg_slot(4)]), "registered for release twice");
+    }
+}
+
+/// head (`_4 = None`, branch) -> `a` / `b` -> join (clone, store, close).
+fn store_after_join(a: Vec<(RegionId, StmtKind)>, b: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend([none_into_4(), (R1, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true)))))]);
+    let mut join = vec![clone_to(10), store_value(10)];
+    join.extend(close_r1());
+    let mut body = lbody(&e, vec![head, a, b, join], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(3)), TermKind::Goto(BlockId(3)), TermKind::Return]);
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &body)
+}
+
+#[test]
+fn store_requires_cleanup_on_every_incoming_path() {
+    // Both paths register in the same arena: clean.
+    assert_eq!(store_after_join(vec![reg_slot(4)], vec![reg_slot(4)]), Vec::<String>::new());
+    // Only one path does: `registered` (may) says "registered", the must-fact says no.
+    has(&store_after_join(vec![reg_slot(4)], vec![]), STORE_T1);
+    has(&store_after_join(vec![], vec![reg_slot(4)]), STORE_T1);
+    // The paths register in different arenas: no single arena is proven to release it.
+    let outer = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Region(R0), place: p(4), glue: DropGlue::RefSlot });
+    has(&store_after_join(vec![reg_slot(4)], vec![outer]), STORE_T1);
+}
+
+#[test]
+fn store_after_region_reset_requires_current_registration() {
+    // The slot is declared outside r1 (r0) would not be reset with it; here it lives in r1, so the reset releases its registration.
+    let reset = (R1, StmtKind::RegionReset { region: R1, dst: Local(9) });
+    let reg_again = reg_slot(4);
+    // Registered, reset, stored without registering again: the earlier registration died with the reset.
+    has(&typed_flow(false, vec![none_into_4(), reg_slot(4), reset.clone(), clone_to(10), store_value(10)]), STORE_T1);
+    // Registered again after the reset: clean as far as the store is concerned.
+    let m = typed_flow(false, vec![none_into_4(), reg_slot(4), reset, none_into_4(), reg_again, clone_to(10), store_value(10)]);
+    assert!(!m.iter().any(|m| m.contains(STORE_T1)), "{m:?}");
+}
+
+#[test]
+fn store_into_a_field_or_an_element_needs_no_slot_registration() {
+    // The protocol of an object field (drop glue of the holder) is not the slot's: no `RegisterDrop` is demanded of it.
+    let m = field_stores(&[true, false], true);
+    assert_eq!(m, Vec::<String>::new());
+}
+
+// ---- #483 P2: `CallClosure` writes a result into a variable like `Call` does ----
+
+fn closure_dest(args: Vec<Operand>, dest: u32, before: Vec<(RegionId, StmtKind)>, after: Vec<(RegionId, StmtKind)>, call_region: RegionId) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend(before);
+    let mut tail = after;
+    tail.extend(close_r1());
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args, hidden: vec![], dest: p(dest), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = call_region;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    lease_only(&b).into_iter().filter(|m| m.starts_with("T1:")).collect()
+}
+
+#[test]
+fn d2_a_closure_result_in_a_variable_is_registered_or_it_is_t1() {
+    assert_eq!(closure_dest(vec![], 4, vec![], vec![reg_slot(4)], R1), Vec::<String>::new());
+    assert!(closure_dest(vec![], 4, vec![], vec![], R1).iter().any(|m| m.contains("never registered")));
+    // A moved argument is the closure's, the result owes its own registration.
+    assert_eq!(closure_dest(vec![Operand::Move(p(10))], 4, vec![clone_to(10)], vec![reg_slot(4)], R1), Vec::<String>::new());
+}
+
+#[test]
+fn d2_a_closure_result_held_by_an_arena_that_ends_before_the_variable_is_t1() {
+    // `_4` lives in r0, the call is made in r1: r1's registration would release it too early.
+    let e = env();
+    let mut head = open_r1();
+    head.push(none_into_4());
+    let mut b = lbody(&e, vec![head, close_r1()], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals[4].region = R0;
+    let m: Vec<String> = lease_only(&b).into_iter().filter(|m| m.starts_with("T1:")).collect();
+    assert!(m.iter().any(|m| m.contains("can end before the variable's region")), "{m:?}");
+}
+
+#[test]
+fn d2_a_closure_result_in_a_temp_is_handed_to_a_legal_consumer() {
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(11)), fresh: false, adaptive: false }));
+    let init = vec![none_into_4(), reg_slot(4)];
+    assert_eq!(closure_dest(vec![], 11, init.clone(), vec![store], R1), Vec::<String>::new());
+}
+
+fn val_slot_store(register: bool) -> Vec<String> {
+    let mut v = open_r1();
+    v.push((R1, StmtKind::Assign(p(12), Rvalue::Use(Operand::Const(Const::None)))));
+    if register {
+        v.push((R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(12), glue: DropGlue::RefSlot }));
+    }
+    v.extend([clone_to(10), (R1, StmtKind::Ref(RefOp::Store { slot: p(12), owner: ArenaTarget::Current, value: Operand::Move(p(10)), fresh: false, adaptive: false }))]);
+    v.extend(close_r1());
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    let mut slot = local(e.handle, LocalKind::Val);
+    slot.region = R1;
+    b.locals.push(slot);
+    messages(&e, &b)
+}
+
+#[test]
+fn store_into_an_unregistered_ref_val_is_rejected_like_a_var() {
+    has(&val_slot_store(false), STORE_T1);
+    assert!(!val_slot_store(true).iter().any(|m| m.contains(STORE_T1)), "{:?}", val_slot_store(true));
+}
+
+/// #483 review (OCR, HIGH): the builder never clones straight into a variable, it clones into a temporary and moves that, so the
+/// Conf check of a `Clone` into a variable must also hold for `Clone -> Temp -> Move -> Var`. The target is scoped with parent r1;
+/// `outside` clones and moves in r0 (outside `Scope(parent)`), `inside` in r1.
+fn conf_through_a_temp(inside: bool, via_temp: bool) -> Vec<String> {
+    let r = if inside { R1 } else { R0 };
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), create_into(1, 2)];
+    if !inside {
+        v.push((R1, exit_r1()));
+    }
+    if via_temp {
+        v.push((r, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })));
+        v.push((r, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))));
+    } else {
+        v.push((r, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })));
+    }
+    if inside {
+        v.push((R1, exit_r1()));
+    }
+    v.push((R0, StmtKind::RegionExit(R0)));
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    lease_only(&b).into_iter().filter(|m| m.contains("Conf: Clone")).collect()
+}
+
+#[test]
+fn a_clone_moved_through_a_temp_obeys_conf_like_the_direct_clone() {
+    // Outside Scope(parent): rejected on both shapes.
+    assert!(!conf_through_a_temp(false, false).is_empty());
+    assert!(!conf_through_a_temp(false, true).is_empty(), "the builder's shape must be checked too");
+    // Inside: accepted on both.
+    assert_eq!(conf_through_a_temp(true, false), Vec::<String>::new());
+    assert_eq!(conf_through_a_temp(true, true), Vec::<String>::new());
+}
+
+
+#[test]
+fn store_into_a_slot_registered_in_another_arena_than_its_own_is_rejected() {
+    // Review of #483: `_4` lives in r1. Registered in the outer r0 it is released after the variable's region: rejected at the
+    // store, `Ref` and `ArenaRef`; registered in its own arena it is clean.
+    let outer = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Region(R0), place: p(4), glue: DropGlue::RefSlot });
+    for adaptive in [false, true] {
+        has(&typed_flow(adaptive, vec![none_into_4(), outer.clone(), clone_to(10), store_value(10)]), "not in the arena of the slot's own region");
+    }
+    let m = typed_flow(false, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10)]);
+    assert!(!m.iter().any(|m| m.contains("own region")), "{m:?}");
+    // The other way round: the slot lives in r0 and is registered in the inner r1, which releases it while it is still alive.
+    let e = env();
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, none_into_4().1), (R0, StmtKind::RegionEnter(R1))];
+    v.push((R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })));
+    v.extend([reg_slot(4), clone_to(10), store_value(10)]);
+    v.extend(close_r1());
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals[4].region = R0;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    has(&lease_only(&b).into_iter().collect::<Vec<_>>(), "not in the arena of the slot's own region");
+}
+
+#[test]
+fn d2_a_closure_result_moved_into_a_variable_is_not_judged_as_a_clone_by_its_unknown_targets() {
+    // Review of #483: the result of a call has unknown targets (`AnyScoped`, expanded to every scoped arena of the body). A scoped
+    // arena made in an inner block that has nothing to do with it must not give `Conf: Clone` when the result is bound in r0. A lease
+    // that WAS cloned is still checked (`a_clone_moved_through_a_temp_obeys_conf_like_the_direct_clone`).
+    let e = env();
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        (R1, exit_r1()),
+    ];
+    let tail = vec![(R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))), (R0, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }), (R0, StmtKind::RegionExit(R0))];
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R0;
+    b.locals[4].region = R0;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    let m: Vec<String> = lease_only(&b);
+    assert!(!m.iter().any(|m| m.contains("Conf:")), "{m:?}");
+}
+
+#[test]
+fn a_clone_moved_through_two_temps_is_still_judged_as_a_clone() {
+    // The provenance (`Lease::cloned`) follows the value through every temporary, not only the first.
+    let e = env();
+    let v = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        create_into(1, 2),
+        (R1, exit_r1()),
+        (R0, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })),
+        (R0, StmtKind::Assign(p(11), Rvalue::Use(Operand::Move(p(10))))),
+        (R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(11))))),
+        (R0, StmtKind::RegionExit(R0)),
+    ];
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    has(&lease_only(&b), "Conf: Clone");
+}
+
+// ---- #483 round 5: the clone-origin targets are kept apart from the other targets of a temporary, also across joins ----
+
+/// Body: r0; a scoped arena `_2` with parent r1 and a lease `_1` into it (the BAD clone source: cloned in r0 it is outside
+/// `Scope(parent)`); a lease `_12` into the root (the GOOD source); a switch to two paths `a` / `b` that write the shared temporary
+/// `_10` (and may use `_11`); the join moves `_10` into `_4` (in r0), registers it and ends r0. `b_term` ends the second path.
+fn round5(a: Vec<(RegionId, StmtKind)>, b: Vec<(RegionId, StmtKind)>, b_term: Option<TermKind>) -> Vec<String> {
+    let e = env();
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        create_into(1, 2),
+        (R1, exit_r1()),
+        (R0, StmtKind::Ref(RefOp::Create { dst: p(12), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
+        (R0, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true))))),
+        (R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))),
+    ];
+    let join = vec![(R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))), (R0, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }), (R0, StmtKind::RegionExit(R0))];
+    let b_term = b_term.unwrap_or(TermKind::Goto(BlockId(3)));
+    let mut body = lbody(&e, vec![head, a, b, join], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }, TermKind::Goto(BlockId(3)), b_term, TermKind::Return]);
+    body.blocks[2].term.as_mut().unwrap().region = R0;
+    body.locals[4].region = R0;
+    for _ in 0..3 {
+        body.locals.push(local(e.handle, LocalKind::Temp));
+    }
+    lease_only(&body)
+}
+
+fn clone_of(src: u32, dst: u32) -> (RegionId, StmtKind) {
+    (R0, StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Copy(p(src)) }))
+}
+
+fn move_to(dst: u32, src: u32) -> (RegionId, StmtKind) {
+    (R0, StmtKind::Assign(p(dst), Rvalue::Use(Operand::Move(p(src)))))
+}
+
+fn closure_into_10() -> Option<TermKind> {
+    Some(TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(3)) })
+}
+
+fn call_into_10() -> Option<TermKind> {
+    Some(TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() })
+}
+
+fn conf_clone(m: &[String]) -> bool {
+    m.iter().any(|m| m.contains("Conf: Clone"))
+}
+
+#[test]
+fn clone_and_call_closure_join_preserves_target_correlation() {
+    // One path clones a lease into the root, the other writes a closure result (unknown targets): the independent scoped arena
+    // of the body must not be charged to the clone.
+    let m = round5(vec![clone_of(12, 10)], vec![], closure_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+}
+
+#[test]
+fn clone_and_call_join_preserves_target_correlation() {
+    let m = round5(vec![clone_of(12, 10)], vec![], call_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+}
+
+#[test]
+fn invalid_clone_is_not_hidden_by_a_call_result_at_join() {
+    // The clone of the lease into the scoped arena, made in r0 (outside `Scope(parent r1)`), stays rejected whatever the other path does.
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![], closure_into_10())));
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![], call_into_10())));
+}
+
+#[test]
+fn unknown_clone_target_is_not_discarded_at_join() {
+    // `_11` is a Ref nothing ever assigned: its targets are unknown (`AnyScoped`), and a clone of it keeps the conservative check.
+    let m = round5(vec![clone_of(11, 10)], vec![], closure_into_10());
+    assert!(conf_clone(&m), "{m:?}");
+    assert!(conf_clone(&round5(vec![clone_of(11, 10)], vec![clone_of(12, 10)], None)));
+}
+
+#[test]
+fn clone_target_correlation_survives_multiple_moves() {
+    // Good clone through two extra temporaries, joined with a call result: clean. Bad clone through them: still rejected.
+    let hop = |src| vec![clone_of(src, 11), move_to(10, 11)];
+    assert!(!conf_clone(&round5(hop(12), vec![], closure_into_10())));
+    assert!(conf_clone(&round5(hop(1), vec![], closure_into_10())));
+    let two = |src| vec![clone_of(src, 10), move_to(11, 10), move_to(10, 11)];
+    assert!(!conf_clone(&round5(two(12), vec![], call_into_10())));
+    assert!(conf_clone(&round5(two(1), vec![], call_into_10())));
+}
+
+#[test]
+fn a_redefined_temp_does_not_keep_the_origin_of_its_previous_value() {
+    // `_10` holds a bad clone, then a call result overwrites it before the move: nothing of the clone is left to judge.
+    let m = round5(vec![], vec![clone_of(1, 10)], closure_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+    // Redefined by a statement that is not a clone (a new lease into the root): nothing of the bad clone is left.
+    let fresh = (R0, StmtKind::Ref(RefOp::Create { dst: p(10), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false }));
+    assert!(!conf_clone(&round5(vec![clone_of(1, 10), fresh], vec![], None)));
+    // A clone redefined by another clone: the last one is the one that is judged, the first leaves nothing behind.
+    assert!(!conf_clone(&round5(vec![clone_of(1, 10), clone_of(12, 10)], vec![clone_of(12, 10)], None)));
+    assert!(conf_clone(&round5(vec![clone_of(12, 10), clone_of(1, 10)], vec![clone_of(12, 10)], None)));
+}
+
+#[test]
+fn a_join_of_two_clones_with_different_targets_keeps_both() {
+    // Union: a good and a bad clone give the bad target to the join; two good clones stay clean.
+    assert!(conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(1, 10)], None)));
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![clone_of(12, 10)], None)));
+    assert!(!conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(12, 10)], None)));
+}

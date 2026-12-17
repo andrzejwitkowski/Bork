@@ -1,0 +1,90 @@
+fn main (parent=false, sink=false) {
+let _0: i32 [Return]
+let _1: unit [Hidden(DebugScope)]
+let _2: unit [Hidden(DynamicArena)]
+let _3: Node [Temp]
+let _4: ArenaRef<Node> [Temp]
+let _5: ArenaRef<Node> [Val] a
+let _6: ArenaRef<Node> [Temp]
+let _7: i32 [Temp]
+let _8: ArenaRef<Node> [Temp]
+let _9: i32 [Temp]
+let _10: unit [Hidden(DebugScope)]
+let _11: ArenaRef<Node> [Temp]
+let _12: ArenaRef<Node> [Val] b
+let _13: ArenaRef<Node> [Temp]
+let _14: i32 [Temp]
+let _15: ArenaRef<Node> [Temp]
+let _16: i32 [Temp]
+let _17: bool [Temp]
+let _18: ArenaRef<Node> [Temp]
+let _19: ArenaRef<Node> [Temp]
+let _20: bool [Temp]
+let _21: unit [Hidden(DebugScope)]
+let _22: ArenaRef<Node> [Temp]
+let _23: i32 [Temp]
+let _24: ArenaRef<Node> [Temp]
+let _25: i32 [Temp]
+region r0 Block
+region r1 Block in r0
+region r2 IfThen in r1
+bb0:
+storage_live _1
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+_3.0 = 7  // label "Node.id": i32 decl owner=fresh2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+_5 = move _4  // label "a": ArenaRef<Node> decl
+register_drop current _5 RefSlot
+_6 = ref_clone copy _5
+_7 = ref_count move _6
+intrinsic PrintlnInt(copy _7)
+_8 = ref_clone copy _5
+_9 = ref_count_weak move _8
+intrinsic PrintlnInt(copy _9)
+region_enter r1
+storage_live _10
+_11 = ref_clone copy _5
+_12 = move _11  // label "b": ArenaRef<Node> decl
+register_drop current _12 RefSlot
+_13 = ref_clone copy _12
+_14 = ref_count move _13
+intrinsic PrintlnInt(copy _14)
+_15 = ref_clone copy _12
+_16 = ref_count_weak move _15
+intrinsic PrintlnInt(copy _16)
+_18 = ref_clone copy _12
+_19 = ref_clone copy _5
+_17 = ref_eq move _18, move _19
+_20 = Not(copy _17)
+switch copy _20 [ 1 -> bb1, else -> bb2]
+bb1:
+storage_live _21
+_0 = 1
+storage_dead _21
+storage_dead _10
+storage_dead _1
+region_exit r1
+collection_safepoint
+region_exit r0
+collection_safepoint
+return
+bb2:
+storage_dead _10
+region_exit r1
+collection_safepoint
+_22 = ref_clone copy _5
+_23 = ref_count move _22
+intrinsic PrintlnInt(copy _23)
+_24 = ref_clone copy _5
+_25 = ref_count_weak move _24
+intrinsic PrintlnInt(copy _25)
+_0 = 0
+storage_dead _1
+region_exit r0
+collection_safepoint
+return
+}
+

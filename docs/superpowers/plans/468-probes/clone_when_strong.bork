@@ -1,0 +1,22 @@
+class Node { id: i32 }
+enum Slot {
+    Empty,
+    Held(payload: ArenaRef<Node>),
+}
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val s = Slot.Held(a)
+    println(strongCount(a))
+    println(weakCount(a))
+    when s {
+        Empty => { return 2 }
+        Held(b) => {
+            println(strongCount(b))
+            println(weakCount(b))
+            if (b != a) { return 1 }
+        }
+    }
+    println(strongCount(a))
+    println(weakCount(a))
+    return 0
+}

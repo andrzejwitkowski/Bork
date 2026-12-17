@@ -1,0 +1,13 @@
+class Node { id: i32 }
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    var k = 0
+    while (k < 3) {
+        val inner: ArenaRef<Node> = Node(k)
+        if (k == 0) { saved = inner }
+        val c = inner
+        k = k + 1
+    }
+    println(if val n = saved { n.id } else { 0 - 1 })
+    return 0
+}

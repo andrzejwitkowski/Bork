@@ -1,0 +1,12 @@
+clone_val_strong mir_exit=0
+clone_val_strong release exit=0 out=2,0,3,0,2,0, audit=
+clone_val_strong debug exit=0 out=2,0,3,0,2,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+clone_val_weak mir_exit=0
+clone_val_weak release exit=0 out=2,1,2,2,2,1, audit=
+clone_val_weak debug exit=0 out=2,1,2,2,2,1, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+clone_when_strong mir_exit=0
+clone_when_strong release exit=0 out=3,0,4,0,3,0, audit=
+clone_when_strong debug exit=0 out=3,0,4,0,3,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+clone_when_weak mir_exit=0
+clone_when_weak release exit=0 out=2,1,2,2,2,1, audit=
+clone_when_weak debug exit=0 out=2,1,2,2,2,1, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0

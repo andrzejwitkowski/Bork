@@ -1,0 +1,33 @@
+//! TEMPORARY (#468 D0), lives only in the separate instrumentation copy: validates the lease audit of every D0 probe with the
+//! production parser `common::parse_audit_report`, and additionally requires outstanding == 0 (every probe releases all leases).
+mod common;
+use std::path::PathBuf;
+use std::process::Command;
+
+#[test]
+fn d0_probes_have_a_clean_audit_report() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/superpowers/plans/468-probes");
+    let tmp = std::env::temp_dir().join("d0-audit-bins");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bork")).collect();
+    files.sort();
+    let (mut ok, mut build_fail, mut bad) = (0, Vec::new(), Vec::new());
+    for f in &files {
+        let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+        let bin = tmp.join(&name);
+        let b = Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-g", "-o"]).arg(&bin).arg(f).output().unwrap();
+        if !b.status.success() {
+            build_fail.push(name);
+            continue;
+        }
+        let r = Command::new(&bin).env("BORK_LEASE_AUDIT", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&r.stderr);
+        match common::parse_audit_report(&err) {
+            Ok(c) if c["outstanding"] == 0 => ok += 1,
+            Ok(c) => bad.push(format!("{name}: outstanding={}", c["outstanding"])),
+            Err(e) => bad.push(format!("{name}: {e}")),
+        }
+    }
+    println!("D0AUDIT ok={ok} build_fail={build_fail:?} bad={bad:?}");
+    assert!(bad.is_empty(), "{bad:?}");
+}

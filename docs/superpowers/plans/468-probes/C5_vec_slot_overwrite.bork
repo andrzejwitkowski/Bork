@@ -1,0 +1,15 @@
+class Node { id: i32 }
+fun main(): i32 {
+    val r: ArenaRef<Node> = Node(7)
+    val q: ArenaRef<Node> = Node(8)
+    {
+        var v = Vec::<ArenaRef<Node>>()
+        v.push(r)
+        v.set(0, q)
+        println(strongCount(r))
+println(strongCount(q))
+    }
+    println(strongCount(r))
+println(strongCount(q))
+    return 0
+}

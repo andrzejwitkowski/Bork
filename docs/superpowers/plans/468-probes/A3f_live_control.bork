@@ -1,0 +1,22 @@
+class Node { id: i32
+    parent: ArenaRef<Node> }
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    var keep: ArenaRef<Node> = None
+    {
+        val parent = Node(1, None)
+        val child = Node(2, parent)
+        saved = child
+        keep = parent
+    }
+    if val c = saved {
+        val direct = if val p = c.parent { 1 } else { 0 }
+        val w = c.parent
+        val conv = if val p = w { 1 } else { 0 }
+        println(direct)
+        println(conv)
+        println(weakCount(w))
+        println(strongCount(w))
+    }
+    return 0
+}
