@@ -2370,3 +2370,112 @@ fn a_clone_moved_through_two_temps_is_still_judged_as_a_clone() {
     b.locals.push(local(e.handle, LocalKind::Temp));
     has(&lease_only(&b), "Conf: Clone");
 }
+
+// ---- #483 round 5: the clone-origin targets are kept apart from the other targets of a temporary, also across joins ----
+
+/// Body: r0; a scoped arena `_2` with parent r1 and a lease `_1` into it (the BAD clone source: cloned in r0 it is outside
+/// `Scope(parent)`); a lease `_12` into the root (the GOOD source); a switch to two paths `a` / `b` that write the shared temporary
+/// `_10` (and may use `_11`); the join moves `_10` into `_4` (in r0), registers it and ends r0. `b_term` ends the second path.
+fn round5(a: Vec<(RegionId, StmtKind)>, b: Vec<(RegionId, StmtKind)>, b_term: Option<TermKind>) -> Vec<String> {
+    let e = env();
+    let head = vec![
+        (R0, StmtKind::RegionEnter(R0)),
+        (R0, StmtKind::RegionEnter(R1)),
+        (R1, create_scoped(ArenaTarget::Current)),
+        create_into(1, 2),
+        (R1, exit_r1()),
+        (R0, StmtKind::Ref(RefOp::Create { dst: p(12), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })),
+        (R0, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true))))),
+        (R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))),
+    ];
+    let join = vec![(R0, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))), (R0, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }), (R0, StmtKind::RegionExit(R0))];
+    let b_term = b_term.unwrap_or(TermKind::Goto(BlockId(3)));
+    let mut body = lbody(&e, vec![head, a, b, join], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }, TermKind::Goto(BlockId(3)), b_term, TermKind::Return]);
+    body.blocks[2].term.as_mut().unwrap().region = R0;
+    body.locals[4].region = R0;
+    for _ in 0..3 {
+        body.locals.push(local(e.handle, LocalKind::Temp));
+    }
+    lease_only(&body)
+}
+
+fn clone_of(src: u32, dst: u32) -> (RegionId, StmtKind) {
+    (R0, StmtKind::Ref(RefOp::Clone { dst: p(dst), src: Operand::Copy(p(src)) }))
+}
+
+fn move_to(dst: u32, src: u32) -> (RegionId, StmtKind) {
+    (R0, StmtKind::Assign(p(dst), Rvalue::Use(Operand::Move(p(src)))))
+}
+
+fn closure_into_10() -> Option<TermKind> {
+    Some(TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(3)) })
+}
+
+fn call_into_10() -> Option<TermKind> {
+    Some(TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(10), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() })
+}
+
+fn conf_clone(m: &[String]) -> bool {
+    m.iter().any(|m| m.contains("Conf: Clone"))
+}
+
+#[test]
+fn clone_and_call_closure_join_preserves_target_correlation() {
+    // One path clones a lease into the root, the other writes a closure result (unknown targets): the independent scoped arena
+    // of the body must not be charged to the clone.
+    let m = round5(vec![clone_of(12, 10)], vec![], closure_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+}
+
+#[test]
+fn clone_and_call_join_preserves_target_correlation() {
+    let m = round5(vec![clone_of(12, 10)], vec![], call_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+}
+
+#[test]
+fn invalid_clone_is_not_hidden_by_a_call_result_at_join() {
+    // The clone of the lease into the scoped arena, made in r0 (outside `Scope(parent r1)`), stays rejected whatever the other path does.
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![], closure_into_10())));
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![], call_into_10())));
+}
+
+#[test]
+fn unknown_clone_target_is_not_discarded_at_join() {
+    // `_11` is a Ref nothing ever assigned: its targets are unknown (`AnyScoped`), and a clone of it keeps the conservative check.
+    let m = round5(vec![clone_of(11, 10)], vec![], closure_into_10());
+    assert!(conf_clone(&m), "{m:?}");
+    assert!(conf_clone(&round5(vec![clone_of(11, 10)], vec![clone_of(12, 10)], None)));
+}
+
+#[test]
+fn clone_target_correlation_survives_multiple_moves() {
+    // Good clone through two extra temporaries, joined with a call result: clean. Bad clone through them: still rejected.
+    let hop = |src| vec![clone_of(src, 11), move_to(10, 11)];
+    assert!(!conf_clone(&round5(hop(12), vec![], closure_into_10())));
+    assert!(conf_clone(&round5(hop(1), vec![], closure_into_10())));
+    let two = |src| vec![clone_of(src, 10), move_to(11, 10), move_to(10, 11)];
+    assert!(!conf_clone(&round5(two(12), vec![], call_into_10())));
+    assert!(conf_clone(&round5(two(1), vec![], call_into_10())));
+}
+
+#[test]
+fn a_redefined_temp_does_not_keep_the_origin_of_its_previous_value() {
+    // `_10` holds a bad clone, then a call result overwrites it before the move: nothing of the clone is left to judge.
+    let m = round5(vec![], vec![clone_of(1, 10)], closure_into_10());
+    assert!(!conf_clone(&m), "{m:?}");
+    // Redefined by a statement that is not a clone (a new lease into the root): nothing of the bad clone is left.
+    let fresh = (R0, StmtKind::Ref(RefOp::Create { dst: p(10), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false }));
+    assert!(!conf_clone(&round5(vec![clone_of(1, 10), fresh], vec![], None)));
+    // A clone redefined by another clone: the last one is the one that is judged, the first leaves nothing behind.
+    assert!(!conf_clone(&round5(vec![clone_of(1, 10), clone_of(12, 10)], vec![clone_of(12, 10)], None)));
+    assert!(conf_clone(&round5(vec![clone_of(12, 10), clone_of(1, 10)], vec![clone_of(12, 10)], None)));
+}
+
+#[test]
+fn a_join_of_two_clones_with_different_targets_keeps_both() {
+    // Union: a good and a bad clone give the bad target to the join; two good clones stay clean.
+    assert!(conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(1, 10)], None)));
+    assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![clone_of(12, 10)], None)));
+    assert!(!conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(12, 10)], None)));
+}

@@ -152,9 +152,10 @@ struct Obs {
 struct Lease {
     target: Tg,
     carrier: Tg,
-    /// #483: the lease was made by a `Clone` (directly, or moved on from a temporary that was). Only such a lease is checked as a
-    /// clone when it is moved into a variable; a call result's origin is unknown and is not judged by its (unknown) targets.
-    cloned: bool,
+    /// #483: the targets of the lease that come from a `Clone` (directly, or moved on from a temporary that held one); `AnyScoped` when the
+    /// cloned source was unknown. Empty for a call result and any other origin. Kept apart from `target`, which also holds the other
+    /// paths' targets after a join: only these are judged as a clone when the lease is moved into a variable.
+    clone_targets: Tg,
 }
 
 /// SP (#390): what keeps a dynamic arena alive for a pointer into it, on the paths that pointer came from.
@@ -448,7 +449,7 @@ fn join(a: &S, b: &S) -> S {
         let e = live.entry(*l).or_insert_with(|| x.clone());
         e.target.extend(x.target.iter().copied());
         e.carrier.extend(x.carrier.iter().copied());
-        e.cloned |= x.cloned;
+        e.clone_targets.extend(x.clone_targets.iter().copied());
     }
     let mut registered = a.registered.clone();
     registered.extend(b.registered.iter().map(|(l, r)| (*l, *r)));
@@ -1960,7 +1961,7 @@ impl Ctx<'_> {
         }
         for d in tdef {
             let target = st.refs.get(&d).filter(|_| self.is_ref_local(d)).cloned().unwrap_or_else(unknown);
-            st.live.insert(d, Lease { target, carrier: Tg::new(), cloned: false });
+            st.live.insert(d, Lease { target, carrier: Tg::new(), clone_targets: Tg::new() });
         }
         // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
         // `Clone` into it. Whether the callee's owner is known, or the result may be `None`, does not remove the obligation.
@@ -2556,8 +2557,8 @@ impl Ctx<'_> {
         // The builder never writes a `Clone` straight into a variable: it clones into a temporary and moves that. The checks of a
         // `Clone` into a variable (`ref_op`) therefore apply here to the lease the temporary carries: every arena whose kind it carries
         // outlives the variable, and the lease is a counted lease of `eff(region)` for Conf (`clone_same_owner` keeps the source class).
-        if st.live.get(&src.local).is_some_and(|l| l.cloned) {
-            self.conf(st, Some(owner), true, &self.op_targets(st, op), &Tg::new(), "Clone", false, rep, Some(si));
+        if let Some(ct) = st.live.get(&src.local).map(|l| l.clone_targets.clone()).filter(|t| !t.is_empty()) {
+            self.conf(st, Some(owner), true, &ct, &Tg::new(), "Clone", false, rep, Some(si));
         }
         if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
             rep(Some(si), format!("T1: the lease moved into `_{}` is held by {owner:?}, which can end before the variable's region", dst.local.0));
@@ -2591,7 +2592,7 @@ impl Ctx<'_> {
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
-        let from_clone = tcons.iter().any(|c| st.live.get(c).is_some_and(|l| l.cloned));
+        let from_clone: Tg = tcons.iter().filter_map(|c| st.live.get(c)).flat_map(|l| l.clone_targets.iter().copied()).collect();
         let mut aliased: Vec<Local> = Vec::new();
         s.kind.walk(&mut |u| Self::note_alias(st, u, &mut aliased));
         for d in &defs {
@@ -3083,8 +3084,8 @@ impl Ctx<'_> {
         }
         for d in tdef {
             let target = st.refs.get(&d).cloned().unwrap_or_else(unknown);
-            let cloned = matches!(s.kind, StmtKind::Ref(RefOp::Clone { .. })) || (from_clone && matches!(s.kind, StmtKind::Assign(_, Rvalue::Use(_)) | StmtKind::Move { .. }));
-            st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default(), cloned });
+            let clone_targets = if matches!(s.kind, StmtKind::Ref(RefOp::Clone { .. })) { target.clone() } else if matches!(s.kind, StmtKind::Assign(_, Rvalue::Use(Operand::Move(_))) | StmtKind::Move { .. }) { from_clone.clone() } else { Tg::new() };
+            st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default(), clone_targets });
         }
         if let Some((l, o)) = after {
             // A reused observation local: every flag that described its previous observation is stale.

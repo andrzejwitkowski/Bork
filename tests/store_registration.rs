@@ -48,11 +48,17 @@ fn production_mir_with_its_registrations_is_clean() {
     }
 }
 
+const NEEDLE: &str = "T1: Store into the Ref slot";
+const CAUSE: &str = "whose release is not registered on every path";
+
+/// The edited production MIR is rejected by the executable verifier with the expected T1 AND by the real LLVM emission path, which
+/// fails as `invalid MIR` naming the same cause (the pattern of `assert_rejected_and_not_emitted` in `executable_gate_emission.rs`).
 #[test]
-fn store_into_an_unregistered_ref_slot_is_rejected_on_production_mir() {
+fn store_into_an_unregistered_ref_slot_is_rejected_and_not_emitted_on_production_mir() {
     for src in [WEAK, ADAPTIVE] {
-        let (findings, _) = verify_and_emit(src, drop_registration_of_stored_slot);
-        eprintln!("P1 findings: {findings:?}");
-        assert!(findings.iter().any(|f| f.contains("T1:") && f.contains("Store") && f.contains("not registered")), "{findings:?}");
+        let (findings, emit) = verify_and_emit(src, drop_registration_of_stored_slot);
+        assert!(findings.iter().any(|f| f.contains(NEEDLE) && f.contains(CAUSE)), "expected the T1 finding: {findings:?}");
+        let err = emit.expect_err("emission must reject a Store into an unregistered slot");
+        assert!(err.contains("invalid MIR") && err.contains(NEEDLE) && err.contains(CAUSE), "emission must fail as invalid MIR with the same cause: {err}");
     }
 }
