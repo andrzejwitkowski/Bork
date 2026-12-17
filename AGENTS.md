@@ -17,6 +17,10 @@ nice -n 19 cargo test -j1 --features codegen -- --test-threads=1 > /path/to/log 
 
 ## Review comments on a PR (every thread gets an answer)
 
+**ALWAYS reply to every review thread on a PR, in the PR itself, without being asked.** Fixing the code is not a reply:
+each thread (human, OpenCodeReview, CodeRabbit, any bot) gets its own answer in that thread, and you do it as soon as you
+have pushed or decided, not when the user reminds you. Never resolve a thread without a reply.
+
 Before you tell the user a PR is done, no review thread may be left silently open. List them with
 `gh api graphql` (`reviewThreads`: `id`, `isResolved`, `path`, `line`, first comment) and for each one:
 
