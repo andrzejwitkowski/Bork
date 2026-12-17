@@ -41,9 +41,6 @@ jobs:
       - name: Runtime tests in release (production trace enumeration, no ledger)
         run: cargo test -p bork_runtime --release --verbose
 
-      - name: Programs corpus (frontend)
-        run: cargo test programs_corpus_check --verbose
-
       - name: Test without LSP feature
         run: cargo test --workspace --no-default-features --verbose
 
@@ -74,9 +71,6 @@ jobs:
 
       - name: Test with codegen
         run: cargo test --workspace --features codegen --verbose
-
-      - name: Programs corpus (build + regression)
-        run: cargo test programs_corpus --features codegen --verbose
 
       - name: Bundle libLLVM beside the release binary
         run: |
