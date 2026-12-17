@@ -2269,3 +2269,38 @@ fn store_into_an_unregistered_ref_val_is_rejected_like_a_var() {
     has(&val_slot_store(false), STORE_T1);
     assert!(!val_slot_store(true).iter().any(|m| m.contains(STORE_T1)), "{:?}", val_slot_store(true));
 }
+
+/// #483 review (OCR, HIGH): the builder never clones straight into a variable, it clones into a temporary and moves that, so the
+/// Conf check of a `Clone` into a variable must also hold for `Clone -> Temp -> Move -> Var`. The target is scoped with parent r1;
+/// `outside` clones and moves in r0 (outside `Scope(parent)`), `inside` in r1.
+fn conf_through_a_temp(inside: bool, via_temp: bool) -> Vec<String> {
+    let r = if inside { R1 } else { R0 };
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), create_into(1, 2)];
+    if !inside {
+        v.push((R1, exit_r1()));
+    }
+    if via_temp {
+        v.push((r, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })));
+        v.push((r, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))));
+    } else {
+        v.push((r, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })));
+    }
+    if inside {
+        v.push((R1, exit_r1()));
+    }
+    v.push((R0, StmtKind::RegionExit(R0)));
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    lease_only(&b).into_iter().filter(|m| m.contains("Conf: Clone")).collect()
+}
+
+#[test]
+fn a_clone_moved_through_a_temp_obeys_conf_like_the_direct_clone() {
+    // Outside Scope(parent): rejected on both shapes.
+    assert!(!conf_through_a_temp(false, false).is_empty());
+    assert!(!conf_through_a_temp(false, true).is_empty(), "the builder's shape must be checked too");
+    // Inside: accepted on both.
+    assert_eq!(conf_through_a_temp(true, false), Vec::<String>::new());
+    assert_eq!(conf_through_a_temp(true, true), Vec::<String>::new());
+}

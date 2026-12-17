@@ -2549,6 +2549,10 @@ impl Ctx<'_> {
             return;
         }
         let owner = self.eff(region);
+        // The builder never writes a `Clone` straight into a variable: it clones into a temporary and moves that. The checks of a
+        // `Clone` into a variable (`ref_op`) therefore apply here to the lease the temporary carries: every arena whose kind it carries
+        // outlives the variable, and the lease is a counted lease of `eff(region)` for Conf (`clone_same_owner` keeps the source class).
+        self.conf(st, Some(owner), true, &self.op_targets(st, op), &Tg::new(), "Clone", false, rep, Some(si));
         if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
             rep(Some(si), format!("T1: the lease moved into `_{}` is held by {owner:?}, which can end before the variable's region", dst.local.0));
         }
