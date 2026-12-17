@@ -1,0 +1,10 @@
+class Node { id: i32 }
+fun relay(x: ArenaRef<Node>): ArenaRef<Node> { return x }
+fun wrap(x: ArenaRef<Node>): ArenaRef<Node> { return relay(x) }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val s = strongCount(a)
+    val y = wrap(a)
+    println(strongCount(a) - s)
+    return if val n = y { n.id } else { 0 }
+}

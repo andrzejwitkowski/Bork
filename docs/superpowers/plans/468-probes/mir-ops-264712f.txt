@@ -1,0 +1,457 @@
+## A1_observe_isnone_eq
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_exit r0
+region_exit r0
+region_exit r0
+region_enter r3
+region_exit r3
+## A2_none
+region_enter r0
+register_drop current _2 RefSlot
+register_drop current _4 RefSlot
+region_exit r0
+region_exit r0
+## A3b_expired_weak_observe
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+_6 = ref_create source=current target=object_arena(_5) copy _5
+register_drop current _7 RefSlot
+ref_store _2 owner=home(_2) move _8
+region_exit r1
+register_drop current _10 RefSlot
+region_enter r2
+region_exit r2
+region_exit r0
+region_enter r4
+region_exit r4
+## A3c_expired_clone_val
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+ref_store_fresh _5.1 owner=fresh4 none
+register_drop fresh4 _5.1 RefSlot
+_7 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _7
+_8 = ref_create source=fresh7 target=object_arena(_6) copy _6
+ref_store_fresh _9.1 owner=fresh7 move _8
+register_drop fresh7 _9.1 RefSlot
+_11 = ref_create source=home(_2) target=object_arena(_10) copy _10
+ref_store _2 owner=home(_2) move _11
+region_exit r1
+region_exit r0
+region_enter r2
+_18 = ref_clone copy _14.1
+_25 = ref_clone copy _14.1
+register_drop current _26 RefSlot
+region_enter r3
+region_exit r3
+region_exit r2
+region_enter r5
+region_exit r5
+## A3d_expired_assign_var
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+ref_store_fresh _5.1 owner=fresh4 none
+register_drop fresh4 _5.1 RefSlot
+_7 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _7
+_8 = ref_create source=fresh7 target=object_arena(_6) copy _6
+ref_store_fresh _9.1 owner=fresh7 move _8
+register_drop fresh7 _9.1 RefSlot
+_11 = ref_create source=home(_2) target=object_arena(_10) copy _10
+ref_store _2 owner=home(_2) move _11
+region_exit r1
+region_exit r0
+region_enter r2
+register_drop current _17 RefSlot
+_18 = ref_clone copy _14.1
+ref_store _17 owner=home(_17) move _18
+register_drop current _27 RefSlot
+region_enter r3
+region_exit r3
+region_exit r2
+region_enter r5
+region_exit r5
+## A3e_expired_to_call
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+ref_store_fresh _5.1 owner=fresh4 none
+register_drop fresh4 _5.1 RefSlot
+_7 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _7
+_8 = ref_create source=fresh7 target=object_arena(_6) copy _6
+ref_store_fresh _9.1 owner=fresh7 move _8
+register_drop fresh7 _9.1 RefSlot
+_11 = ref_create source=home(_2) target=object_arena(_10) copy _10
+ref_store _2 owner=home(_2) move _11
+region_exit r1
+region_exit r0
+region_enter r2
+_17 = ref_clone copy _14.1
+_18 = call probe(move _17) +current -> bb4
+_19 = ref_clone copy _14.1
+_20 = call relay(move _19) +current +current -> bb5
+register_drop current _21 RefSlot
+_23 = call probe(move _22) +current -> bb6
+region_exit r2
+## A3_expired_weak_copy
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+_6 = ref_create source=current target=object_arena(_5) copy _5
+register_drop current _7 RefSlot
+ref_store _2 owner=home(_2) move _8
+region_exit r1
+register_drop current _10 RefSlot
+region_exit r0
+region_exit r0
+## A4_moveout_arg
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_8 = ref_move_out _5
+_9 = call take(move _8) +current -> bb1
+region_exit r0
+## A5_temp_then_val
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_enter r1
+_14 = call id(move _13) +current +current -> bb1
+register_drop current _15 RefSlot
+region_exit r1
+region_exit r0
+## A6_slottake_pop
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_enter r1
+_10 = call vecNew<ArenaRef<Node>>() +current +current -> bb1
+_14 = call Vec.push<ArenaRef<Node>>(copy _12, move _13) +current -> bb2
+_19 = call Vec.popRef<ArenaRef<Node>>(copy _18) +current +current -> bb3
+register_drop current _20 RefSlot
+region_exit r1
+region_exit r0
+region_enter r2
+region_exit r2
+## A7_moveout_field
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+ref_store_fresh _7.0 owner=current move _6
+register_drop current _7.0 RefSlot
+_11 = ref_clone copy _8.0
+_12 = call take(move _11) +current -> bb1
+region_exit r0
+## B1_val_var_overwrite
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _6
+_8 = ref_create source=current target=object_arena(_7) copy _7
+register_drop current _9 RefSlot
+register_drop current _15 RefSlot
+ref_store _15 owner=home(_15) move _18
+ref_store _15 owner=home(_15) none
+region_exit r0
+## B2_younger_region
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_enter r1
+register_drop current _8 RefSlot
+region_enter r2
+register_drop current _13 RefSlot
+region_exit r2
+region_exit r1
+region_exit r0
+## B3_enum_payload_binding
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+ref_store_fresh _7@0.0 owner=current move _6
+register_drop current _7 Enum("E")
+region_exit r0
+region_enter r1
+_11 = ref_clone copy _8@0.0
+register_drop current _11 RefSlot
+register_drop current _14 RefSlot
+region_exit r1
+## C1_field_read_init_overwrite
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _6
+_8 = ref_create source=current target=object_arena(_7) copy _7
+register_drop current _9 RefSlot
+ref_store_fresh _11.0 owner=current move _10
+register_drop current _11.0 RefSlot
+_15 = ref_clone copy _12.0
+register_drop current _16 RefSlot
+ref_store _12.0 owner=object_arena(_12) move _19
+region_exit r0
+## C2_safe_field_read
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+ref_store_fresh _7.0 owner=current move _6
+register_drop current _7.0 RefSlot
+_9 = ref_clone copy _8.0
+region_exit r0
+region_exit r0
+## C3_array_element
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _6
+_8 = ref_create source=current target=object_arena(_7) copy _7
+register_drop current _9 RefSlot
+ref_store_fresh _12[0] owner=current move _10
+register_drop current _12[0] RefSlot
+ref_store_fresh _12[1] owner=current move _11
+register_drop current _12[1] RefSlot
+_19 = ref_clone copy _13[0]
+register_drop current _20 RefSlot
+ref_store _13[0] owner=home(_13) move _23
+region_exit r0
+## C4_segvec_slot
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_enter r1
+_10 = call segVecNew<ArenaRef<Node>>() +current +current -> bb1
+_14 = call SegVec.push<ArenaRef<Node>>(copy _12, move _13) +current -> bb2
+_19 = call SegVec.get<ArenaRef<Node>>(copy _18, 0) +current +current -> bb3
+register_drop current _20 RefSlot
+_25 = call SegVec.clear<ArenaRef<Node>>(copy _24) +current -> bb4
+region_exit r1
+region_exit r0
+## C5_vec_slot_overwrite
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _6
+_8 = ref_create source=current target=object_arena(_7) copy _7
+register_drop current _9 RefSlot
+region_enter r1
+_11 = call vecNew<ArenaRef<Node>>() +current +current -> bb1
+_15 = call Vec.push<ArenaRef<Node>>(copy _13, move _14) +current -> bb2
+_18 = call Vec.set<ArenaRef<Node>>(copy _16, 0, move _17) +current -> bb3
+region_exit r1
+region_exit r0
+## D1_copy_borrow_return_new
+region_enter r0
+_4 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _4
+_6 = ref_create source=current target=object_arena(_5) copy _5
+register_drop current _7 RefSlot
+_8 = call borrow(copy _3) +current -> bb1
+_10 = call existing(move _9) +current +current -> bb2
+register_drop current _11 RefSlot
+_12 = call fresh() +current +current -> bb3
+register_drop current _13 RefSlot
+region_exit r0
+## D2_closure
+## D3_closure_param_only
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_exit r0
+## D4_closure_capture_only
+region_enter r0
+_2 = arena_create_dynamic parent=current scoped=true
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+region_exit r0
+## D5_closure_param_via_fun
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_9 = call apply(copy _7, move _8) +current -> bb1
+region_exit r0
+## D6_closure_param_and_capture_direct
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=current scoped=true
+register_strong_root current <- _6
+_8 = ref_create source=current target=object_arena(_7) copy _7
+register_drop current _9 RefSlot
+region_exit r0
+## D7_capturing_closure_passed_to_fun
+## E1_source_arena_ends
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_3 = arena_create_dynamic parent=root scoped=false
+register_strong_root fresh2 <- _3
+_5 = ref_create source=fresh2 target=object_arena(_4) copy _4
+ref_store_fresh _6.0 owner=fresh2 move _5
+register_drop fresh2 _6.0 RefSlot
+region_enter r1
+_9 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _9
+_11 = ref_create source=current target=object_arena(_10) copy _10
+register_drop current _12 RefSlot
+register_drop current _14 RefSlot
+_15 = arena_create_dynamic parent=root scoped=false
+register_strong_root home(_7) <- _15
+ref_store_fresh _17.0 owner=fresh15 move _16
+register_drop fresh15 _17.0 RefSlot
+region_exit r1
+_18 = ref_clone copy _7.0
+region_exit r0
+region_enter r2
+region_exit r2
+## E2_safepoint_between
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+register_drop current _7 RefSlot
+_12 = call churn(copy _8) +current -> bb5
+region_exit r0
+region_enter r2
+region_exit r2
+## F1_wrapper
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_10 = call wrap(move _9) +current +current -> bb1
+register_drop current _11 RefSlot
+region_exit r0
+region_enter r1
+region_exit r1
+## G1_branch_owners
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+ref_store_fresh _7.0 owner=current move _6
+register_drop current _7.0 RefSlot
+region_enter r1
+_14 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _14
+_16 = ref_create source=current target=object_arena(_15) copy _15
+register_drop current _17 RefSlot
+region_exit r1
+region_exit r0
+register_drop current _24 RefSlot
+register_drop current _26 RefSlot
+## G2_branch_store_into_outer
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+ref_store_fresh _7.0 owner=current move _6
+register_drop current _7.0 RefSlot
+region_enter r1
+_14 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _14
+_16 = ref_create source=current target=object_arena(_15) copy _15
+register_drop current _17 RefSlot
+region_exit r1
+_28 = ref_clone copy _8.0
+register_drop current _24 RefSlot
+ref_store _8.0 owner=object_arena(_8) move _25
+region_exit r0
+region_enter r4
+region_exit r4
+## H1_instance_per_iteration
+region_enter r0
+register_drop current _2 RefSlot
+region_enter r1
+_8 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _8
+_10 = ref_create source=current target=object_arena(_9) copy _9
+register_drop current _11 RefSlot
+region_exit r1
+ref_store _2 owner=home(_2) move _14
+register_drop current _16 RefSlot
+region_exit r0
+region_enter r3
+region_exit r3
+## H2_clone_holder_older_instance
+region_enter r0
+_2 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _2
+_4 = ref_create source=current target=object_arena(_3) copy _3
+register_drop current _5 RefSlot
+_6 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _6
+ref_store_fresh _8.0 owner=fresh6 move _7
+register_drop fresh6 _8.0 RefSlot
+region_enter r1
+_15 = arena_create_dynamic parent=root scoped=false
+register_strong_root current <- _15
+_18 = ref_create source=current target=object_arena(_17) copy _17
+register_drop current _19 RefSlot
+register_drop current _21 RefSlot
+region_exit r1
+_29 = ref_clone copy _9.0
+region_enter r2
+_24 = arena_create_dynamic parent=root scoped=false
+register_strong_root home(_9) <- _24
+ref_store_fresh _26.0 owner=fresh24 move _25
+register_drop fresh24 _26.0 RefSlot
+region_exit r2
+region_exit r0
+region_enter r3
+region_exit r3

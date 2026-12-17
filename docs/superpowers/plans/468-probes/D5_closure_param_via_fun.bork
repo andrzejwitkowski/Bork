@@ -1,0 +1,8 @@
+class Node { id: i32 }
+fun apply(f: (ArenaRef<Node>) -> i32, x: ArenaRef<Node>): i32 { return f(x) }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val g: (ArenaRef<Node>) -> i32 = { x -> if val n = x { n.id } else { 0 } }
+    println(apply(g, a))
+    return 0
+}

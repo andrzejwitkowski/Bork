@@ -1,0 +1,15 @@
+class Node { id: i32 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    {
+        val c = a
+        println(strongCount(a))
+        {
+            val d = c
+            println(strongCount(a))
+        }
+        println(strongCount(a))
+    }
+    println(strongCount(a))
+    return 0
+}

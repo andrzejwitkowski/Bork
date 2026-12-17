@@ -1,0 +1,99 @@
+A1_observe_isnone_eq mir_exit=0
+A1_observe_isnone_eq release exit=0 out=2,0,7,2,0, audit=
+A1_observe_isnone_eq debug exit=0 out=2,0,7,2,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A2_none mir_exit=0
+A2_none release exit=0 out=0, audit=
+A2_none debug exit=0 out=0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A3b_expired_weak_observe mir_exit=0
+A3b_expired_weak_observe release exit=0 out=5,5,0, audit=
+A3b_expired_weak_observe debug exit=0 out=5,5,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=2 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A3c_expired_clone_val mir_exit=0
+A3c_expired_clone_val release exit=0 out=0,0,2,0, audit=
+A3c_expired_clone_val debug exit=0 out=0,0,2,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=4 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A3d_expired_assign_var mir_exit=0
+A3d_expired_assign_var release exit=0 out=0,0, audit=
+A3d_expired_assign_var debug exit=0 out=0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=4 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A3e_expired_to_call mir_exit=0
+A3e_expired_to_call release exit=0 out=0,0, audit=
+A3e_expired_to_call debug exit=0 out=0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=4 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A3_expired_weak_copy mir_exit=0
+A3_expired_weak_copy release exit=1 out= audit=
+A3_expired_weak_copy debug exit=1 out= audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A4_moveout_arg mir_exit=0
+A4_moveout_arg release exit=0 out=2,7, audit=
+A4_moveout_arg debug exit=0 out=2,7, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A5_temp_then_val mir_exit=0
+A5_temp_then_val release exit=0 out=0,1,0,0, audit=
+A5_temp_then_val debug exit=0 out=0,1,0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A6_slottake_pop mir_exit=0
+A6_slottake_pop release exit=0 out=0,0,7,0, audit=
+A6_slottake_pop debug exit=0 out=0,0,7,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+A7_moveout_field mir_exit=0
+A7_moveout_field release exit=0 out=3,7,3, audit=
+A7_moveout_field debug exit=0 out=3,7,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+B1_val_var_overwrite mir_exit=0
+B1_val_var_overwrite release exit=0 out=2,2,3,2,3,2, audit=
+B1_val_var_overwrite debug exit=0 out=2,2,3,2,3,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=5 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+B2_younger_region mir_exit=0
+B2_younger_region release exit=0 out=3,4,3,2, audit=
+B2_younger_region debug exit=0 out=3,4,3,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+B3_enum_payload_binding mir_exit=0
+B3_enum_payload_binding release exit=0 out=3,5,3, audit=
+B3_enum_payload_binding debug exit=0 out=3,5,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+C1_field_read_init_overwrite mir_exit=0
+C1_field_read_init_overwrite release exit=0 out=3,4,3,3, audit=
+C1_field_read_init_overwrite debug exit=0 out=3,4,3,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=6 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+C2_safe_field_read mir_exit=0
+C2_safe_field_read release exit=0 out=3, audit=
+C2_safe_field_read debug exit=0 out=3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+C3_array_element mir_exit=0
+C3_array_element release exit=0 out=4,5,4,3, audit=
+C3_array_element debug exit=0 out=4,5,4,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=7 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+C4_segvec_slot mir_exit=0
+C4_segvec_slot release exit=0 out=0,0,0,0, audit=
+C4_segvec_slot debug exit=0 out=0,0,0,0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+C5_vec_slot_overwrite mir_exit=0
+C5_vec_slot_overwrite release exit=0 out=2,2,2,2, audit=
+C5_vec_slot_overwrite debug exit=0 out=2,2,2,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=4 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D1_copy_borrow_return_new mir_exit=0
+D1_copy_borrow_return_new release exit=0 out=1,3,2, audit=
+D1_copy_borrow_return_new debug exit=0 out=1,3,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=6 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D2_closure mir_exit=101
+D2_closure release BUILD_FAIL: /home/enrju/projects/Bork-468/docs/superpowers/plans/468-probes/D2_closure.bork: error: codegen: internal error: invalid MIR for `main`: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call 
+D2_closure debug BUILD_FAIL: /home/enrju/projects/Bork-468/docs/superpowers/plans/468-probes/D2_closure.bork: error: codegen: internal error: invalid MIR for `main`: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call 
+D3_closure_param_only mir_exit=0
+D3_closure_param_only release exit=0 out=7,2, audit=
+D3_closure_param_only debug exit=0 out=7,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D4_closure_capture_only mir_exit=0
+D4_closure_capture_only release exit=0 out=8, audit=
+D4_closure_capture_only debug exit=0 out=8, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D5_closure_param_via_fun mir_exit=0
+D5_closure_param_via_fun release exit=0 out=7, audit=
+D5_closure_param_via_fun debug exit=0 out=7, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D6_closure_param_and_capture_direct mir_exit=0
+D6_closure_param_and_capture_direct release exit=0 out=15,2, audit=
+D6_closure_param_and_capture_direct debug exit=0 out=15,2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=5 observation_pins=2 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+D7_capturing_closure_passed_to_fun mir_exit=101
+D7_capturing_closure_passed_to_fun release BUILD_FAIL: /home/enrju/projects/Bork-468/docs/superpowers/plans/468-probes/D7_capturing_closure_passed_to_fun.bork: error: codegen: internal error: invalid MIR for `main`: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call 
+D7_capturing_closure_passed_to_fun debug BUILD_FAIL: /home/enrju/projects/Bork-468/docs/superpowers/plans/468-probes/D7_capturing_closure_passed_to_fun.bork: error: codegen: internal error: invalid MIR for `main`: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call 
+E1_source_arena_ends mir_exit=0
+E1_source_arena_ends release exit=0 out=-1, audit=
+E1_source_arena_ends debug exit=0 out=-1, audit=ordered_leases=4 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=3 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+E2_safepoint_between mir_exit=0
+E2_safepoint_between release exit=0 out=7,3, audit=
+E2_safepoint_between debug exit=0 out=7,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=2 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+F1_wrapper mir_exit=0
+F1_wrapper release exit=7 out=1, audit=
+F1_wrapper debug exit=7 out=1, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=4 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+G1_branch_owners mir_exit=0
+G1_branch_owners release exit=0 out=5,3,3, audit=
+G1_branch_owners debug exit=0 out=5,3,3, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=7 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+G2_branch_store_into_outer mir_exit=0
+G2_branch_store_into_outer release exit=0 out=2, audit=
+G2_branch_store_into_outer debug exit=0 out=2, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=9 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+H1_instance_per_iteration mir_exit=0
+H1_instance_per_iteration release exit=0 out=0, audit=
+H1_instance_per_iteration debug exit=0 out=0, audit=ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=7 observation_pins=1 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0
+H2_clone_holder_older_instance mir_exit=0
+H2_clone_holder_older_instance release exit=0 out=-1, audit=
+H2_clone_holder_older_instance debug exit=0 out=-1, audit=ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=9 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0

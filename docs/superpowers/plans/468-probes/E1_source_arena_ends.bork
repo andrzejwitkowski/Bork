@@ -1,0 +1,12 @@
+class Node { id: i32 }
+class H { r: ArenaRef<Node> }
+fun main(): i32 {
+    var h: H = H(Node(1))
+    {
+        val a: ArenaRef<Node> = Node(7)
+        val c = a
+        h = H(c)
+    }
+    if val n = h.r { println(n.id) } else { println(0 - 1) }
+    return 0
+}

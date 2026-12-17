@@ -1,0 +1,113 @@
+diff --git a/src/mir/lease.rs b/src/mir/lease.rs
+index 4f36444..7abdfa6 100644
+--- a/src/mir/lease.rs
++++ b/src/mir/lease.rs
+@@ -67,13 +67,19 @@ fn fixpoint<S: Clone + PartialEq>(
+     let mut reached: Vec<usize> = at.keys().copied().collect();
+     reached.sort_unstable();
+     let mut found = Vec::new();
++    D0_FINAL.with(|f| f.set(true));
+     for bi in reached {
+         let mut st = at[&bi].clone();
+         step(bi, &mut st, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
+     }
++    D0_FINAL.with(|f| f.set(false));
+     found
+ }
+ 
++// D0 INSTRUMENTATION (#468, not for commit): true only during the settled final pass of `fixpoint`.
++thread_local! { static D0_FINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
++fn d0_on() -> bool { D0_FINAL.with(|f| f.get()) && std::env::var_os("BORK_D0_DUMP").is_some() }
++
+ /// A stable arena identity.
+ #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+ enum Own {
+@@ -1785,6 +1791,70 @@ impl Ctx<'_> {
+ 
+     /// Analyses one block and keeps its effects under its index, overwriting the ones of an earlier visit: after the fixpoint
+     /// they are those of the settled states (`Fx::by_block`), however the block was left.
++    // ---- D0 INSTRUMENTATION (#468, not for commit): read-only, prints after the fixpoint settled. ----
++    fn d0_loc(&self, st: &S, l: Local) -> String {
++        let pend: Vec<_> = st.pending.iter().filter(|(x, _)| *x == l).map(|(_, o)| *o).collect();
++        let clean: Vec<_> = st.cleanup.iter().filter(|(x, _)| *x == l).map(|(_, o)| *o).collect();
++        format!(
++            "_{}{{f={:?} refs={:?} carrier={:?} live={:?} registered={:?} pending={:?} cleanup={:?} ref_old={:?} pv={:?} oid={:?}}}",
++            l.0, st.f.get(&l), st.refs.get(&l), st.carrier.get(&l), st.live.get(&l), st.registered.get(&l), pend, clean, st.ref_old.get(&l), st.pv.get(&l), st.oid.get(&l)
++        )
++    }
++
++    fn d0_stmt(&self, bi: usize, si: usize, s: &Statement, b: &S, a: &S) {
++        let region = s.region;
++        let mut ctxs: Vec<String> = Vec::new();
++        let mut locals: Vec<Local> = Vec::new();
++        match &s.kind {
++            StmtKind::Ref(op) => {
++                match op {
++                    RefOp::Create { dst, source, target, .. } => {
++                        locals.push(dst.local);
++                        ctxs.push(format!("lease_owner={:?} owner_is_current_instance={} target={:?}", self.resolve_owner(source, region, b), self.names_current_instance(b, source, region), self.target_of_arena(target, region, b)));
++                    }
++                    RefOp::Clone { dst, src } => {
++                        locals.push(dst.local);
++                        if let Some(p) = src.place() {
++                            locals.push(p.local);
++                            ctxs.push(format!("classification_carriers={:?} src_known={} lease_owner(eff)={:?} targets={:?}", self.carriers_of(b, p), b.carrier.contains_key(&p.local), self.eff(region), self.op_targets(b, src)));
++                        }
++                    }
++                    RefOp::MoveOut { dst, src } => {
++                        locals.extend([dst.local, src.local]);
++                        ctxs.push(format!("carriers={:?} targets={:?}", self.carriers_of(b, src), self.place_targets(b, src)));
++                    }
++                    RefOp::Rehome { dst, owner, value, .. } => {
++                        locals.push(dst.local);
++                        if let Some(p) = value.place() { locals.push(p.local); }
++                        ctxs.push(format!("lease_owner={:?} owner_is_current_instance={} targets={:?} old_targets={:?}", self.resolve_owner(owner, region, b), self.names_current_instance(b, owner, region), self.op_targets(b, value), Self::old_targets(b, value)));
++                    }
++                    RefOp::Store { slot, owner, value, fresh, .. } => {
++                        locals.push(slot.local);
++                        if let Some(p) = value.place() { locals.push(p.local); }
++                        ctxs.push(format!("lease_owner={:?} owner_is_current_instance={} fresh={} targets={:?} old_targets={:?}", self.resolve_owner(owner, region, b), self.names_current_instance(b, owner, region), fresh, self.op_targets(b, value), Self::old_targets(b, value)));
++                    }
++                    _ => {}
++                }
++            }
++            StmtKind::RegisterDrop { place, .. } => locals.push(place.local),
++            _ => {}
++        }
++        locals.sort();
++        locals.dedup();
++        let pre: Vec<String> = locals.iter().map(|l| self.d0_loc(b, *l)).collect();
++        let post: Vec<String> = locals.iter().map(|l| self.d0_loc(a, *l)).collect();
++        eprintln!("D0DUMP fn={} defer={} bb{}[{}] region={:?} stmt={:?} | {} | BEFORE {} | AFTER {} | rooted_after={:?}", self.body.name, self.fx.defer, bi, si, region, s.kind, ctxs.join(" "), pre.join(" "), post.join(" "), a.rooted);
++    }
++
++    fn d0_call(&self, bi: usize, t: &Terminator, st: &S) {
++        let args: &[Operand] = match &t.kind {
++            TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
++            _ => &[],
++        };
++        let locs: Vec<String> = args.iter().filter_map(|a| a.place()).filter(|p| p.is_bare() && self.is_ref_local(p.local)).map(|p| self.d0_loc(st, p.local)).collect();
++        eprintln!("D0DUMP fn={} defer={} bb{}[term] region={:?} call={:?} | ref_args {} | rooted={:?}", self.body.name, self.fx.defer, bi, t.region, t.kind, locs.join(" "), st.rooted);
++    }
++
+     fn block(&self, bi: usize, st: &mut S, rep: &mut Report) {
+         *self.fx.cur.borrow_mut() = BufEffects::default();
+         self.block_body(bi, st, rep);
+@@ -1795,9 +1865,17 @@ impl Ctx<'_> {
+     fn block_body(&self, bi: usize, st: &mut S, rep: &mut Report) {
+         let block = &self.body.blocks[bi];
+         for (si, s) in block.stmts.iter().enumerate() {
++            let d0 = d0_on() && matches!(s.kind, StmtKind::Ref(_) | StmtKind::RegisterDrop { .. });
++            let before = if d0 { Some(st.clone()) } else { None };
+             self.stmt(st, s, self.site_base[bi] + si as u32, si, rep);
++            if let Some(b) = before {
++                self.d0_stmt(bi, si, s, &b, st);
++            }
+         }
+         let Some(t) = &block.term else { return };
++        if d0_on() && t.kind.is_call() {
++            self.d0_call(bi, t, st);
++        }
+         let mut defs = Vec::new();
+         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
+         t.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));

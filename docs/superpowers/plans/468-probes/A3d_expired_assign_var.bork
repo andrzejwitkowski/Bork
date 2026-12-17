@@ -1,0 +1,18 @@
+class Node { id: i32
+    parent: ArenaRef<Node> }
+fun main(): i32 {
+    var saved: ArenaRef<Node> = None
+    {
+        val parent = Node(1, None)
+        val child = Node(2, parent)
+        saved = child
+    }
+    if val c = saved {
+        var v: ArenaRef<Node> = None
+        v = c.parent
+        println(if val p = v { 1 } else { 0 })
+        val z = v
+        println(if val p = z { 1 } else { 0 })
+    }
+    return 0
+}

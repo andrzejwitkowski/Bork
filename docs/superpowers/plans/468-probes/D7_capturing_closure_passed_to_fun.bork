@@ -1,0 +1,8 @@
+class Node { id: i32 }
+fun run(f: () -> i32): i32 { return f() }
+fun main(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    println(run(g))
+    return 0
+}

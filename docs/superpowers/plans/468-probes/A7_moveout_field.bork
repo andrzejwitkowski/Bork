@@ -1,0 +1,12 @@
+class Node { id: i32 }
+class H { r: ArenaRef<Node> }
+fun take(x: ArenaRef<Node>): i32 { return if val n = x { n.id } else { 0 } }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val h = H(a)
+    println(strongCount(a))
+    val v = take(move h.r)
+    println(v)
+    println(strongCount(a))
+    return 0
+}

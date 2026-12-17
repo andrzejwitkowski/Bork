@@ -1,0 +1,14 @@
+class Node { id: i32 }
+fun churn(k: i32): i32 { val x = Node(k)
+val y = Node(k + 1)
+return x.id + y.id }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val c = a
+    var i = 0
+    while (i < 300) { churn(i)
+i = i + 1 }
+    if val n = c { println(n.id) }
+    println(strongCount(a))
+    return 0
+}

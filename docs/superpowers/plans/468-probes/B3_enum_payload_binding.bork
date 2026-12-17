@@ -1,0 +1,14 @@
+class Node { id: i32 }
+enum E { Has(r: ArenaRef<Node>), Empty }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val e = E.Has(a)
+    println(strongCount(a))
+    when e {
+        Has(r) => { val c = r
+println(strongCount(a)) }
+        Empty => { println(0 - 1) }
+    }
+    println(strongCount(a))
+    return 0
+}
