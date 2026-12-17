@@ -544,8 +544,9 @@ impl Bufs {
 
     /// A callee relocated field storage and settled it (`Rebound`): every name that may be such a storage is an old alias now.
     /// Nothing is revived and no mark is dropped, so what is already known dead stays dead and a fresh load of a field is fine.
-    pub(super) fn consume_field_aliases(&mut self) {
-        let names: Vec<Local> = self.names.iter().filter(|(_, f)| f.alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { .. }) | Store::Entry(_) | Store::Unrecorded))).map(|(l, _)| *l).collect();
+    pub(super) fn consume_field_aliases(&mut self, bufs: impl IntoIterator<Item = Local>) {
+        // `bufs` (not `names`): a default `Unrecorded` fact has no `names` entry but may still alias the field.
+        let names: Vec<Local> = bufs.into_iter().filter(|l| self.fact(*l).alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { .. }) | Store::Entry(_) | Store::Unrecorded))).collect();
         for l in names {
             self.mark_consumed(l);
         }
@@ -554,11 +555,11 @@ impl Bufs {
     /// A callee relocated storage nobody can name (`Unknown`, or a call with no summary that may reach a buffer): every field's
     /// storage may be consumed, no store before it protects anything, and every name that may be a field's storage is an old alias.
     /// A local allocation nobody else can name is left alone.
-    pub(super) fn invalidate_unknown_fields(&mut self) {
+    pub(super) fn invalidate_unknown_fields(&mut self, bufs: impl IntoIterator<Item = Local>) {
         self.any_field_dead = true;
         self.revived.clear();
         self.unknown_field_growth = true;
-        self.consume_field_aliases();
+        self.consume_field_aliases(bufs);
     }
 
     /// Whether the name `l` may name a storage in `alts` (owners as given).

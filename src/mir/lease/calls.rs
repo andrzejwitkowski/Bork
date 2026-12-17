@@ -243,7 +243,7 @@ impl<'a> Ctx<'a> {
     /// Applies what `plan_call` read, after the destinations of the call are defined: the relocations (a result that is not a
     /// forwarded argument is never one of the storages consumed), then the growth through fields.
     pub(super) fn apply_call(&self, st: &mut S, plan: &CallPlan, defs: &[Local], forwarded: bool) {
-        let candidates = if plan.sources.is_empty() { Vec::new() } else { self.buf_candidates(st) };
+        let candidates = if plan.sources.is_empty() && matches!(plan.fields, FieldGrowth::NoGrowth) { Vec::new() } else { self.buf_candidates(st) };
         let skip: &[Local] = if forwarded { &[] } else { defs };
         for src in &plan.sources {
             // A field key based on a redefined local names the old object's field: it moves with the same rule as every other record.
@@ -254,11 +254,11 @@ impl<'a> Ctx<'a> {
         match plan.fields {
             FieldGrowth::NoGrowth => {}
             FieldGrowth::Rebound => {
-                st.bufs.consume_field_aliases();
+                st.bufs.consume_field_aliases(candidates.iter().map(|c| c.0));
                 st.bufs.inherit(FieldGrowth::Rebound);
             }
             FieldGrowth::Unknown => {
-                st.bufs.invalidate_unknown_fields();
+                st.bufs.invalidate_unknown_fields(candidates.iter().map(|c| c.0));
                 st.bufs.inherit(FieldGrowth::Unknown);
             }
         }

@@ -224,6 +224,17 @@ class S {{\n    buf: Buf<i32>\n    other: Buf<i32>\n    n: i32\n}}\n{extra_funs}
     )
 }
 
+/// `b` forwards `a` (arena of `h`) through a call whose receiver `h2` lives in another arena; `h.write(b)` (owner required) is still
+/// accepted. `{recv}` is the receiver of the write.
+pub fn forward_foreign_receiver(recv: &str) -> String {
+    format!(
+        "class H {{\n    n: i32\n    unsafe fun fresh(cap: i32): Buf<String> {{\n        return bufAlloc::<String>(arenaOf(this), cap)\n    }}\n\
+    unsafe fun same(b: Buf<String>): Buf<String> {{\n        return b\n    }}\n\
+    unsafe fun write(b: Buf<String>) {{\n        slotStore(&b, 0, \"x\")\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val h = H(0)\n        val a = h.fresh(2)\n        if (true) {{\n            val h2 = H(0)\n            val b = h2.same(a)\n            {recv}.write(b)\n        }}\n        return 0\n    }}\n}}\n"
+    )
+}
+
 /// The forwarded result may be published once.
 pub fn forward() -> String {
     forward_program("", "", "        val a = h.fresh(2)\n        val b = h.same(a)\n        val s = S(b, bufEmpty::<i32>(), 0)")
@@ -378,6 +389,15 @@ pub fn after(through_wrapper: bool) -> String {
 /// A buffer of one region's arena grown in another's: provably two arenas.
 pub fn cross() -> String {
     format!("{OWNER_HEAD}}}\nfun main(): i32 {{\n    unsafe {{\n        val a = H(0)\n        val b = a.fresh(2)\n        if (true) {{\n            val c = H(0)\n            val g = c.extend(b)\n        }}\n        return 0\n    }}\n}}\n")
+}
+
+/// C3 for `SegGrow`: a segmented buffer of `a`'s arena grown by `extend` of `recv`: `a` (the owner) or `c` (another region's arena).
+pub fn seg_cross(recv: &str) -> String {
+    format!(
+        "class Node {{\n    id: i32\n}}\nclass H {{\n    n: i32\n    unsafe fun mk(): SegBuf<ArenaRef<Node>> {{\n        val e = segEmpty::<ArenaRef<Node>>()\n        return segGrow(&e)\n    }}\n\
+    unsafe fun extend(b: SegBuf<ArenaRef<Node>>): SegBuf<ArenaRef<Node>> {{\n        return segGrow(&b)\n    }}\n}}\n\
+fun main(): i32 {{\n    unsafe {{\n        val a = H(0)\n        val b = a.mk()\n        if (true) {{\n            val c = H(0)\n            val g = {recv}.extend(b)\n        }}\n        return 0\n    }}\n}}\n"
+    )
 }
 
 /// A requirement the body cannot export: it calls itself, so it has no summary.

@@ -704,7 +704,7 @@ fn a_rebound_callee_consumes_old_aliases_and_keeps_every_dead_mark() {
     b.set(local, Fact::of(Store::Known(BufKey::Site(1))));
     b.mark_dead(BufKey::Site(9));
     let before = b.clone();
-    b.consume_field_aliases();
+    b.consume_field_aliases([alias, local]);
     assert!(b.name_dead(alias), "an old alias of a field's storage is dead");
     assert!(!b.name_dead(local), "a local allocation is no field's storage");
     assert!(!b.key_dead(&field), "the field itself is not marked dead: a fresh load of it is fine");
@@ -713,8 +713,23 @@ fn a_rebound_callee_consumes_old_aliases_and_keeps_every_dead_mark() {
     // A field that was already dead stays dead: Rebound never revives.
     let mut d = Bufs::default();
     d.mark_fields_dead();
-    d.consume_field_aliases();
+    d.consume_field_aliases([]);
     assert!(d.key_dead(&field), "any_field_dead survives");
+}
+
+#[test]
+fn a_local_with_the_default_fact_is_consumed_by_a_relocation_of_field_storage() {
+    // No `names` entry: the default `Unrecorded` fact may still alias a field (a result of a call with no summary).
+    let (unnamed, local) = (Local(1), Local(2));
+    let (mut b, mut u) = (Bufs::default(), Bufs::default());
+    b.set(local, Fact::of(Store::Known(BufKey::Site(1))));
+    u.set(local, Fact::of(Store::Known(BufKey::Site(1))));
+    b.consume_field_aliases([unnamed, local]);
+    u.invalidate_unknown_fields([unnamed, local]);
+    for x in [&b, &u] {
+        assert!(x.name_dead(unnamed), "an unrecorded buffer may be the relocated field storage");
+        assert!(!x.name_dead(local), "a local allocation stays live");
+    }
 }
 
 #[test]
@@ -726,7 +741,7 @@ fn an_unknown_callee_invalidates_every_field_and_drops_every_revival() {
     b.mark_fields_dead();
     b.revive(&field);
     assert!(!b.key_dead(&field), "revived");
-    b.invalidate_unknown_fields();
+    b.invalidate_unknown_fields([alias, local]);
     assert!(b.key_dead(&field), "the revival is gone");
     assert!(b.name_dead(alias) && !b.name_dead(local));
     assert_eq!(b.field_growth(), FieldGrowth::Unknown);

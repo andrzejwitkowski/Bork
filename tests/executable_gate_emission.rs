@@ -366,6 +366,12 @@ fn a_buffer_of_another_arena_and_unproven_arenas_are_rejected_and_not_emitted() 
 }
 
 #[test]
+fn a_segmented_buffer_grown_in_its_own_arena_emits_and_in_another_is_rejected_and_not_emitted() {
+    assert_emits("seg_own_arena", &gate_fixtures::seg_cross("a"));
+    assert_rejected_and_not_emitted("seg_cross", &gate_fixtures::seg_cross("c"), "T1: call `H.extend`");
+}
+
+#[test]
 fn a_requirement_nobody_can_export_is_rejected_and_not_emitted() {
     for (name, src) in [("recursive", gate_fixtures::recursive_owner_requirement()), ("mutual", gate_fixtures::mutual_recursive_owner_requirement()), ("no_return", gate_fixtures::no_return_owner_requirement())] {
         assert_rejected_and_not_emitted(name, &src, GROW_OWNER);

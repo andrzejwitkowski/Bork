@@ -316,6 +316,17 @@ fn unsafe_method(methods: &str) -> String {
 }
 
 #[test]
+fn an_alias_of_a_field_from_a_call_without_a_summary_dies_when_the_field_grows() {
+    // `get` hands the buffer to `keep` before returning it, so it has no `BufResult`: `old` has no `names` entry, yet it may be
+    // `this.a`, which `grow` relocates.
+    let get = "    unsafe fun get(): Buf<i32> {\n        val b = this.a\n        this.keep(b)\n        return b\n    }\n    unsafe fun keep(b: Buf<i32>) {\n    }\n\
+    unsafe fun grow() {\n        val o = this.a\n        this.a = bufGrow(&o, 8)\n    }\n";
+    let run = |use_old: &str| unsafe_method(&format!("{get}    unsafe fun run(): i32 {{\n        val old = this.get()\n        this.grow()\n        return {use_old}\n    }}\n"));
+    assert_clean(&run("this.a.cap()"));
+    assert_rejected(&run("old.cap()"), RELOCATED_USE);
+}
+
+#[test]
 fn a_buffer_alive_from_the_previous_iteration_stays_usable_when_the_site_allocates_again() {
     // `previous` holds the storage of the earlier iteration while `next` is a new one from the same site.
     assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var previous = bufEmpty::<i32>()\n        var i = 0\n        while (i < 3) {\n            val next = bufAlloc::<i32>(arenaOf(this), 2)\n            val c = previous.cap()\n            previous = move next\n            i = i + 1\n        }\n        return 0\n    }\n"));
@@ -706,6 +717,13 @@ fn assert_reachable(src: &str, names: &[&str]) {
 }
 
 #[test]
+fn a_forwarded_buffer_keeps_its_owner_when_the_receiver_is_in_another_arena() {
+    assert_clean(&gate_fixtures::forward_foreign_receiver("h"));
+    // Control: the receiver of the other arena does not own `b`.
+    assert_rejected(&gate_fixtures::forward_foreign_receiver("h2"), "OwnerMismatch");
+}
+
+#[test]
 fn a_forwarded_buffer_may_be_published_once() {
     assert_reachable(&gate_fixtures::forward(), &["H.same"]);
     assert_clean(&gate_fixtures::forward());
@@ -797,17 +815,22 @@ fn a_forwarded_segmented_buffer_behaves_like_a_forwarded_buffer() {
     assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
 }
 
-/// `dest = args[arg]` for every call of `callee`: the shape `a = same(a)` the frontend cannot express.
-fn retarget_to_argument(callee: &'static str, arg: usize) -> impl Fn(&mut bork::mir::Body) {
-    move |b| {
+/// The findings of `src` after `dest = args[arg]` was written into every call of `callee`: the shape `a = same(a)` the frontend
+/// cannot express. Exactly one call must be rewritten, or the edit is an identity and the test proves nothing.
+fn findings_with_retarget(src: &str, callee: &'static str, arg: usize) -> Vec<String> {
+    let rewrites = std::cell::Cell::new(0);
+    let f = findings_with(src, |b| {
         for blk in &mut b.blocks {
             if let Some(bork::mir::TermKind::Call { callee: c, args, dest, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
                 if c == callee {
                     *dest = args[arg].place().expect("a place argument").clone();
+                    rewrites.set(rewrites.get() + 1);
                 }
             }
         }
-    }
+    });
+    assert_eq!(rewrites.get(), 1, "exactly one `{callee}` call is rewritten");
+    f
 }
 
 #[test]
@@ -815,13 +838,13 @@ fn a_call_result_written_over_its_own_argument_keeps_the_storage_of_the_argument
     let src = gate_fixtures::forward_dest_is_argument(false);
     assert_clean(&src);
     // `a = same(a)`: the fresh, unpublished storage stays publishable, it is neither lost nor made fresh again.
-    assert_eq!(findings_with(&src, retarget_to_argument("H.same", 1)), Vec::<String>::new());
+    assert_eq!(findings_with_retarget(&src, "H.same", 1), Vec::<String>::new());
 }
 
 #[test]
 fn a_call_result_written_over_a_relocated_argument_stays_relocated() {
     let src = gate_fixtures::forward_dest_is_argument(true);
-    let f = findings_with(&src, retarget_to_argument("H.same", 1));
+    let f = findings_with_retarget(&src, "H.same", 1);
     assert!(f.iter().any(|m| m.starts_with("fn H.run:") && m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the snapshot must not revive the storage: {f:#?}");
 }
 
