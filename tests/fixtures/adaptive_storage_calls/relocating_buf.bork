@@ -1,0 +1,87 @@
+// #481 internal fixture (relocating, buf): raw storage of live adaptive Refs grown across a call boundary. Built through check_allowing_unsafe only.
+// EXPECTED: Off "2\n2\n2\n2\n" exit 174; Pending/Eager "2\n0\n2\n0\n" exit 228.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+class H {
+    n: i32
+    unsafe fun fresh(): Buf<Ref<Node>> {
+        return bufAlloc::<Ref<Node>>(arenaOf(this), 2)
+    }
+    unsafe fun regrow(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
+        return bufGrow(&b, 8)
+    }
+    unsafe fun same(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
+        return b
+    }
+    unsafe fun put(b: Buf<Ref<Node>>, r: ArenaRef<Node>) {
+        val q: Ref<Node> = r
+        slotStore(&b, 0, q)
+    }
+    unsafe fun capOf(b: Buf<Ref<Node>>): i32 {
+        return b.cap()
+    }
+}
+fun main(): i32 {
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var a1 = 7
+    var a2 = 7
+    var b2 = 7
+    var b3 = 7
+    {
+        unsafe {
+            val h = H(0)
+            val a = h.fresh()
+            val before = h.capOf(a)
+            {
+                val ra = make()
+                h.put(a, ra)
+                val pa = watch(ra)
+                wa = pa
+            }
+            val c = h.regrow(a)
+            if (h.capOf(c) <= before) {
+                return 33
+            }
+            spin()
+            a1 = read(wa)
+            {
+                val rb = make()
+                h.put(c, rb)
+                val pb = watch(rb)
+                wb = pb
+            }
+            spin()
+            a2 = read(wa)
+            b2 = read(wb)
+        }
+    }
+    spin()
+    b3 = read(wb)
+    println(a1)
+    println(a2)
+    println(b2)
+    println(b3)
+    return a1 * 1000 + a2 * 100 + b2 * 10 + b3
+}
