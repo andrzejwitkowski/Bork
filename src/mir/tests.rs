@@ -2304,3 +2304,27 @@ fn a_clone_moved_through_a_temp_obeys_conf_like_the_direct_clone() {
     assert_eq!(conf_through_a_temp(true, false), Vec::<String>::new());
     assert_eq!(conf_through_a_temp(true, true), Vec::<String>::new());
 }
+
+
+#[test]
+fn store_into_a_slot_registered_in_another_arena_than_its_own_is_rejected() {
+    // Review of #483: `_4` lives in r1. Registered in the outer r0 it is released after the variable's region: rejected at the
+    // store, `Ref` and `ArenaRef`; registered in its own arena it is clean.
+    let outer = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Region(R0), place: p(4), glue: DropGlue::RefSlot });
+    for adaptive in [false, true] {
+        has(&typed_flow(adaptive, vec![none_into_4(), outer.clone(), clone_to(10), store_value(10)]), "not in the arena of the slot's own region");
+    }
+    let m = typed_flow(false, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10)]);
+    assert!(!m.iter().any(|m| m.contains("own region")), "{m:?}");
+    // The other way round: the slot lives in r0 and is registered in the inner r1, which releases it while it is still alive.
+    let e = env();
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, none_into_4().1), (R0, StmtKind::RegionEnter(R1))];
+    v.push((R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })));
+    v.extend([reg_slot(4), clone_to(10), store_value(10)]);
+    v.extend(close_r1());
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals[4].region = R0;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    has(&lease_only(&b).into_iter().collect::<Vec<_>>(), "not in the arena of the slot's own region");
+}

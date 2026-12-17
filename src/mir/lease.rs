@@ -3176,8 +3176,14 @@ impl Ctx<'_> {
             RefOp::Store { slot, owner, value, fresh, adaptive } => {
                 // #483: a `Store` into a local `Ref` variable acquires a lease that only the variable's registration releases. Fields,
                 // payloads and elements have their own protocols (drop glue of the holder) and are not checked here.
-                if slot.is_bare() && self.is_ref_local(slot.local) && self.body.local(slot.local).is_some_and(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) && !st.registered_all.contains_key(&slot.local) {
-                    rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is not registered on every path, so the new lease would never be released", slot.local.0));
+                // The registration must be in exactly the arena of the slot's own region: an outer arena releases it after the variable's
+                // region ended, an inner one before (the slot is then zeroed while still alive).
+                if let Some(d) = self.body.local(slot.local).filter(|d| slot.is_bare() && self.is_ref_local(slot.local) && matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
+                    match st.registered_all.get(&slot.local) {
+                        None => rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is not registered on every path, so the new lease would never be released", slot.local.0)),
+                        Some(r) if Own::Lex(*r) != self.eff(d.region) => rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is registered in {:?}, not in the arena of the slot's own region ({:?})", slot.local.0, Own::Lex(*r), self.eff(d.region))),
+                        Some(_) => {}
+                    }
                 }
                 let t = self.op_targets(st, value);
                 let cur = self.names_current_instance(st, owner, region);
