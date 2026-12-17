@@ -1953,6 +1953,13 @@ impl Ctx<'_> {
             let target = st.refs.get(&d).filter(|_| self.is_ref_local(d)).cloned().unwrap_or_else(unknown);
             st.live.insert(d, Lease { target, carrier: Tg::new() });
         }
+        // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
+        // `Clone` into it. Whether the callee's owner is known, or the result may be `None`, does not remove the obligation.
+        if let TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. } = &t.kind {
+            if dest.is_bare() && self.is_ref_local(dest.local) && self.body.local(dest.local).is_some_and(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
+                st.pending.insert((dest.local, self.eff(t.region)));
+            }
+        }
     }
 
     /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1
@@ -2521,6 +2528,23 @@ impl Ctx<'_> {
         }
     }
 
+    /// #468: moving a counted lease out of a `Ref` temporary into a variable hands the variable's arena the obligation to release
+    /// it, however many temporaries the value passed through (each `Move` of a live temporary keeps the lease live, see `tdef`).
+    /// Same obligation as a `Clone` straight into the variable: `pending` until its `RegisterDrop`.
+    #[allow(clippy::too_many_arguments)]
+    fn moved_lease(&self, st: &S, region: RegionId, dst: &Place, op: &Operand, rep: &mut Report, si: usize, pend: &mut Vec<(Local, Own)>) {
+        let (Operand::Move(src), true) = (op, dst.is_bare()) else { return };
+        let Some(d) = self.body.local(dst.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) else { return };
+        if !src.is_bare() || !st.live.contains_key(&src.local) {
+            return;
+        }
+        let owner = self.eff(region);
+        if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
+            rep(Some(si), format!("T1: the lease moved into `_{}` is held by {owner:?}, which can end before the variable's region", dst.local.0));
+        }
+        pend.push((dst.local, owner));
+    }
+
     /// A use of a bare fresh object's handle: the object may now be reached some other way.
     fn note_alias(st: &S, u: Use<'_>, out: &mut Vec<Local>) {
         let place = match u {
@@ -2604,8 +2628,15 @@ impl Ctx<'_> {
             StmtKind::Move { dst, .. } if ref_field(dst) => {
                 rep(Some(si), format!("T1: the Ref slot `{dst:?}` is written without `Store`, so its old lease is not released"));
             }
-            StmtKind::Assign(dst, Rvalue::Use(op)) => self.copy(st, region, dst, op, rep, si, &mut gens, &mut revive),
-            StmtKind::Move { dst, src } => self.copy(st, region, dst, &Operand::Move(src.clone()), rep, si, &mut gens, &mut revive),
+            StmtKind::Assign(dst, Rvalue::Use(op)) => {
+                self.copy(st, region, dst, op, rep, si, &mut gens, &mut revive);
+                self.moved_lease(st, region, dst, op, rep, si, &mut pend);
+            }
+            StmtKind::Move { dst, src } => {
+                let op = Operand::Move(src.clone());
+                self.copy(st, region, dst, &op, rep, si, &mut gens, &mut revive);
+                self.moved_lease(st, region, dst, &op, rep, si, &mut pend);
+            }
             StmtKind::Borrow { dst, src, .. } => self.copy(st, region, dst, &Operand::Reborrow(src.clone()), rep, si, &mut gens, &mut revive),
             StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.place_ty(src).is_some_and(|t| self.holds_buf(t)) => {
                 rep(Some(si), "T1: a value holding a raw `Buf` is copied across arenas without its slots being re-homed".into());

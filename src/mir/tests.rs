@@ -1718,8 +1718,7 @@ fn d1_a_protected_clone_has_the_same_contract_through_a_temp_or_directly() {
 /// obligation. The builder always registers it (see the D0 MIR of `val b = id(a)`), so this is a missing proof, not a
 /// reproducible leak; it is kept as an ignored test so the contract is written down and runnable.
 #[test]
-#[ignore = "RED #468: a lease moved from a Clone temp into a variable has no registration obligation"]
-fn d1_red_a_clone_moved_through_a_temp_into_a_variable_needs_its_registration_too() {
+fn d2_a_clone_moved_through_a_temp_into_a_variable_needs_its_registration_too() {
     has(&d1_clone_into_var(true, false), "never registered");
 }
 
@@ -1834,16 +1833,14 @@ fn d1_obligation_of_a_temp_at_a_join_of_branches() {
 
 /// RED (#468 D2): the obligation must survive a move through a temp and the join of branches.
 #[test]
-#[ignore = "RED #468: a lease moved from a Clone temp into a variable has no registration obligation"]
-fn d1_red_temp_obligation_survives_the_join_of_branches() {
+fn d2_temp_obligation_survives_the_join_of_branches() {
     let m = diamond_flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)], vec![clone_to(10), mv_ref(4, 10)]);
     has(&m, "never registered");
 }
 
 /// RED (#468 D2): several moves through temps keep the obligation.
 #[test]
-#[ignore = "RED #468: a lease moved from a Clone temp into a variable has no registration obligation"]
-fn d1_red_obligation_survives_several_moves_through_temps() {
+fn d2_obligation_survives_several_moves_through_temps() {
     has(&flow(vec![clone_to(10), mv_ref(11, 10), mv_ref(4, 11)]), "never registered");
 }
 
@@ -1961,6 +1958,8 @@ fn call_result(dst: u32, after: Vec<(RegionId, StmtKind)>) -> Vec<String> {
     let mut tail = after;
     tail.extend(close_r1());
     let mut b = lbody(&e, vec![head, tail], vec![TermKind::Call { callee: "g".into(), args: vec![Operand::Move(p(10))], hidden: vec![], dest: p(dst), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    // The call is made in the region of the statements before it.
+    b.blocks[0].term.as_mut().unwrap().region = R1;
     b.locals.push(local(e.handle, LocalKind::Temp));
     b.locals.push(local(e.handle, LocalKind::Temp));
     messages(&e, &b)
@@ -1978,8 +1977,7 @@ fn d1_abi_a_moved_argument_is_the_callees_and_the_result_is_released_by_its_regi
 /// RED (#468 D2): the result of a call written into a variable carries a lease, so the same release obligation as a Clone
 /// into a variable. Accepted today with no registration.
 #[test]
-#[ignore = "RED #468: a call result stored into a variable has no registration obligation"]
-fn d1_red_abi_a_call_result_in_a_variable_needs_its_registration() {
+fn d2_abi_a_call_result_in_a_variable_needs_its_registration() {
     has(&call_result(4, vec![]), "never registered");
 }
 
@@ -1996,4 +1994,85 @@ fn d1_abi_a_pending_clone_is_neither_overwritten_by_a_result_nor_carried_out_by_
     let mut r = one(vec![(R0, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Root, target: ArenaTarget::Root, object: Operand::Const(Const::Int(0)), adaptive: false })), (R0, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })), (R0, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1)))))]);
     r.abi.caller_parent = true;
     has(&lmsgs(&r), "still waiting for its release registration");
+}
+
+// ---- #468 D2: the obligation of a call result written into a variable ----
+
+/// `before` runs, then `_4 = g(args)` (made in r1), then `after` and the closing steps. `_10` is a Clone temp of `_1`.
+fn call_dest(before: Vec<(RegionId, StmtKind)>, args: Vec<Operand>, dest: u32, after: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend(before);
+    let mut tail = after;
+    tail.extend(close_r1());
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::Call { callee: "g".into(), args, hidden: vec![], dest: p(dest), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d2_call_result_obligation_is_released_once_whatever_the_owner_or_the_value() {
+    // Unknown owner of the argument (`_4` itself has no carrier yet) and a possibly-`None` result: registered, clean.
+    assert_eq!(call_dest(vec![], vec![], 4, vec![reg_slot(4)]), Vec::<String>::new());
+    // Not registered: T1 at the end of the region, owner known or not.
+    has(&call_dest(vec![], vec![], 4, vec![]), "never registered");
+    has(&call_dest(vec![clone_to(10)], vec![Operand::Move(p(10))], 4, vec![]), "never registered");
+    // Registered twice: a double cleanup.
+    has(&call_dest(vec![], vec![], 4, vec![reg_slot(4), reg_slot(4)]), "registered for release twice");
+}
+
+#[test]
+fn d2_a_call_result_into_a_slot_with_an_open_or_registered_obligation_does_not_lose_it() {
+    // The destination still waits for the registration of an earlier clone: the result would overwrite it.
+    has(&call_dest(vec![clone_to(4)], vec![], 4, vec![reg_slot(4)]), "overwritten by a call result before its release registration");
+    // The destination is registered already: only `Store` may write it.
+    has(&call_dest(vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)], vec![], 4, vec![]), "overwritten by a call result without releasing");
+}
+
+#[test]
+fn d2_a_call_result_aliasing_its_own_argument_keeps_one_obligation_for_the_new_value() {
+    // `_4 = g(move _4)`: the argument is read before the result is written. The old value is consumed by the call, the new one
+    // owes exactly one registration.
+    let before = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))];
+    assert_eq!(call_dest(before.clone(), vec![Operand::Move(p(4))], 4, vec![reg_slot(4)]), Vec::<String>::new());
+    has(&call_dest(before, vec![Operand::Move(p(4))], 4, vec![]), "never registered");
+}
+
+#[test]
+fn d2_a_call_result_into_a_temp_is_released_by_handing_it_over() {
+    // Into a Temp the obligation is the live-temporary protocol's: it must be consumed, e.g. stored.
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(11)), fresh: false, adaptive: false }));
+    let init = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)];
+    assert_eq!(call_dest(init.clone(), vec![], 11, vec![store]), Vec::<String>::new());
+    has(&call_dest(init, vec![], 11, vec![]), "unconsumed Ref temporaries");
+}
+
+#[test]
+fn d2_the_obligation_of_a_call_result_survives_the_join_of_branches() {
+    let e = env();
+    let call = |dest| TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(dest), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+    let run = |register: bool| {
+        let mut head = open_r1();
+        head.push((R1, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true))))));
+        let mut after = if register { vec![reg_slot(4)] } else { vec![] };
+        after.extend(close_r1());
+        let mut b = lbody(&e, vec![head, vec![], vec![], after], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, call(4), TermKind::Goto(BlockId(3)), TermKind::Return]);
+        b.blocks[1].term.as_mut().unwrap().region = R1;
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        b.locals.push(local(e.handle, LocalKind::Temp));
+        messages(&e, &b)
+    };
+    // The call is on one branch only; the join keeps its obligation, so the registration after it is needed on that path.
+    assert_eq!(run(true), Vec::<String>::new());
+    has(&run(false), "never registered");
+}
+
+#[test]
+fn d2_a_clone_into_a_registered_slot_loses_the_old_lease() {
+    let init = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), reg_slot(4)];
+    let mut v = init;
+    v.push(clone_to(4));
+    has(&flow(v), "overwritten by a Clone without releasing");
 }
