@@ -2441,3 +2441,19 @@ fn public_growth_fixtures_move_the_container_object_not_a_raw_buffer() {
         }
     }
 }
+
+/// #481 effect propagation: a wrapper that only calls a growing helper must itself be summarised as relocating its argument
+/// (the fixture source plus one wrapper, called from `main` on a storage of its own).
+#[test]
+fn a_wrapper_of_a_growing_helper_relocates_the_same_argument() {
+    for (name, src) in STORAGE_CALL_FIXTURES.iter().filter(|(n, _)| n.starts_with("relocating")) {
+        let ty = if name.ends_with("segbuf") { "SegBuf<Ref<Node>>" } else { "Buf<Ref<Node>>" };
+        let src = src
+            .replacen("    unsafe fun put(", &format!("    unsafe fun twice(b: {ty}) {{\n        val g = this.regrow(b)\n    }}\n    unsafe fun put("), 1)
+            .replacen("            val before", "            val x = h.fresh()\n            h.twice(x)\n            val before", 1);
+        let (tcx, bodies) = program_bodies(&src);
+        let sums = Summaries::of(&bodies, &tcx);
+        let fx = sums.effects.get("H.twice").unwrap_or_else(|| panic!("{name}: no effects for the wrapper"));
+        assert!(fx.relocates.contains(&1), "{name}: wrapper must relocate argument 1: {fx:?}");
+    }
+}
