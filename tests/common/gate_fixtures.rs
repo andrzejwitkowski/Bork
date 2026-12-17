@@ -256,6 +256,11 @@ pub fn forward_copies() -> String {
     forward_run("        val a = this.fresh(2)\n        val b = this.same(a)\n        val c = this.same(a)\n        val grown = bufGrow(&a, 4)\n        val k = c.cap()\n")
 }
 
+/// `b` and `c` are two forwarded copies of `a`; `a` is grown, then `{used}` is read.
+pub fn forward_two_copies(used: &str) -> String {
+    forward_run(&format!("        val a = this.fresh(2)\n        val b = this.same(a)\n        val c = this.same(a)\n        val grown = bufGrow(&a, 4)\n        val k = {used}.cap()\n"))
+}
+
 /// A wrapper over `same`: `Entry(1)` of `wrap` is the forwarded storage.
 pub fn forward_wrapper() -> String {
     let wrap = "    unsafe fun wrap(b: Buf<i32>): Buf<i32> {\n        return this.same(b)\n    }\n";

@@ -169,14 +169,6 @@ pub(super) struct Source {
     pub(super) owner: Option<Own>,
 }
 
-impl Source {
-    /// The source after the local `l` was redefined: a field key based on it names the old object's field (`rebase_key`).
-    pub(super) fn rebased(mut self, l: Local) -> Source {
-        self.alts = self.alts.into_iter().map(|a| if let Store::Known(k) = a { Store::Known(rebase_key(k, l)) } else { a }).collect();
-        self
-    }
-}
-
 /// Whether two abstract owners are provably two different concrete arenas. Different values prove nothing in general:
 /// `Param(a)` and `Param(b)` are the arenas two arguments live in and may be one.
 ///

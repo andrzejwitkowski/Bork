@@ -327,6 +327,26 @@ fn an_alias_of_a_field_from_a_call_without_a_summary_dies_when_the_field_grows()
 }
 
 #[test]
+fn a_rebound_callee_that_returns_the_new_field_buffer_gives_a_live_result() {
+    // `growAndGet` relocates `this.a`, stores the new buffer and returns it: `FieldGrowth::Rebound`, and the result is no old alias.
+    let grow = "    unsafe fun growAndGet(): Buf<i32> {\n        val old = this.a\n        this.a = bufGrow(&old, 8)\n        this.keep(this.a)\n        return this.a\n    }\n    unsafe fun keep(b: Buf<i32>) {\n    }\n";
+    let run = |body: &str| unsafe_method(&format!("{grow}    unsafe fun wrap(): Buf<i32> {{\n        return this.growAndGet()\n    }}\n    unsafe fun run(): i32 {{\n{body}    }}\n"));
+    assert_clean(&run("        val current = this.growAndGet()\n        return current.cap()\n"));
+    assert_clean(&run("        val current = this.wrap()\n        return current.cap()\n"));
+    assert_rejected(&run("        val old = this.a\n        val g = this.growAndGet()\n        return old.cap()\n"), RELOCATED_USE);
+}
+
+#[test]
+fn every_alias_of_a_relocated_source_is_consumed_not_only_the_first() {
+    // `b` and `c` both forward `a`; `bufGrow(&a)` relocates it: each copy is a T1 on its own `cap`.
+    for used in ["b", "c"] {
+        let f = findings_of(&gate_fixtures::forward_two_copies(used), "H.run");
+        assert!(f.iter().all(|m| m.contains(RELOCATED_USE)), "{used}: {f:#?}");
+        assert_eq!(f.len(), 1, "{used}: exactly the one use is rejected: {f:#?}");
+    }
+}
+
+#[test]
 fn a_buffer_alive_from_the_previous_iteration_stays_usable_when_the_site_allocates_again() {
     // `previous` holds the storage of the earlier iteration while `next` is a new one from the same site.
     assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var previous = bufEmpty::<i32>()\n        var i = 0\n        while (i < 3) {\n            val next = bufAlloc::<i32>(arenaOf(this), 2)\n            val c = previous.cap()\n            previous = move next\n            i = i + 1\n        }\n        return 0\n    }\n"));

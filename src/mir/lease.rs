@@ -1870,9 +1870,13 @@ impl Ctx<'_> {
         let prev = Self::snap(st, &defs);
         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
-        let buf_fwd = self.call_buf_forward(st, t.region, &t.kind);
-        // #467: the requirements of the callee are checked and its effects named before any destination is redefined.
+        // #467: the requirements of the callee are checked and its effects named and applied to the storage the operands name
+        // *before* the call, while no destination is redefined: a result is never an old alias, and a new `FreshIn` instance of a
+        // site never takes the place of the older instance this very call relocates.
         let plan = self.plan_call(st, t.region, &t.kind, rep);
+        self.apply_call(st, &plan);
+        // A forwarded result is the argument as the relocation left it (a consumed argument stays consumed).
+        let buf_fwd = self.call_buf_forward(st, t.region, &t.kind);
         // #426.1a: where a `Ref` result may point, from the targets of the arguments it may come from (read before the result
         // overwrites its destination, `r = f(move r)`).
         // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call was
@@ -1921,8 +1925,6 @@ impl Ctx<'_> {
                 st.f.insert(*d, only);
             }
         }
-        // #467: what the callee may relocate and grow, applied to the facts that name it now that the destinations are defined.
-        self.apply_call(st, &plan, &defs, buf_fwd.is_some());
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
         let mut inputs: Vec<Input> = hidden_ids.iter().zip(hidden_alts).map(|(i, alts)| alts.map_or(Input::Arena(*i), Input::Alts)).collect();
         if hidden.is_empty() {

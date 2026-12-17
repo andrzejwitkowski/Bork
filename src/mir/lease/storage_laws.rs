@@ -270,11 +270,12 @@ fn apply(b: &mut Bufs, op: &Op, owners: &BTreeMap<Local, Option<Own>>) {
         Op::Relocate { src, field, result } => {
             let source = b.source_of(*src, *field, src.and_then(|l| owners[&l]));
             let defs: Vec<Local> = result.iter().copied().collect();
+            let candidates: Vec<(Local, Option<Own>)> = LOCALS.iter().map(|l| (*l, owners[l])).collect();
+            // The call's effects hit the storage its operands name now; only then is the destination redefined (`lease.rs`).
+            b.relocate(&source, &candidates, &[]);
             for d in &defs {
                 b.forget(*d);
             }
-            let candidates: Vec<(Local, Option<Own>)> = LOCALS.iter().map(|l| (*l, owners[l])).collect();
-            b.relocate(&source, &candidates, &defs);
             if let Some(r) = result {
                 b.allocate(*r, BufKey::Site(100));
             }
@@ -514,6 +515,50 @@ fn a_stale_name_of_a_consumed_storage_stays_consumed_when_the_key_is_revived_by_
     b.allocate(y, k);
     assert!(b.fact(x).consumed && b.fact(x).alts == BTreeSet::from([Store::Earlier(1)]));
     assert!(!b.name_dead(y), "the new storage is live");
+}
+
+#[test]
+fn a_new_instance_of_a_site_replaces_the_older_instance_a_call_relocated() {
+    // `r = f(a)`: `f` relocates `a` (and its alias `c`, instance 1 of site 7) and returns a new `FreshIn` buffer of the same site.
+    let (a, c, r, other) = (Local(1), Local(2), Local(3), Local(4));
+    let k = BufKey::Site(7);
+    let mut b = Bufs::default();
+    b.allocate(a, k);
+    b.set(c, b.copied(a));
+    b.allocate(other, BufKey::Site(8));
+    let source = b.source_of(Some(a), None, None);
+    let candidates: Vec<(Local, Option<Own>)> = [a, c, r, other].iter().map(|l| (*l, None)).collect();
+    // The order of the call: effects on the old instance, then the result.
+    b.relocate(&source, &candidates, &[]);
+    b.forget(r);
+    b.allocate(r, k);
+    assert!(b.name_dead(a) && b.name_dead(c), "every old alias stays consumed");
+    assert!(!b.name_dead(r), "the new instance is live");
+    assert!(!b.name_dead(other), "an independent allocation stays live");
+    assert!(!b.key_dead(&k), "the key names the new instance");
+    // The reverse order (what the verifier did before) kills the new instance and leaves the old aliases unconsumed.
+    let mut w = Bufs::default();
+    w.allocate(a, k);
+    w.set(c, w.copied(a));
+    let source = w.source_of(Some(a), None, None);
+    w.allocate(r, k);
+    w.relocate(&source, &candidates, &[]);
+    assert!(w.name_dead(r), "allocating first marks the new instance dead");
+    assert!(!w.name_dead(c), "and leaves the old alias unconsumed: the unsound half");
+}
+
+#[test]
+fn a_rebound_effect_before_the_result_is_defined_does_not_consume_it() {
+    let (old, res) = (Local(1), Local(2));
+    let field = fk(5, 3, 0, false);
+    let mut b = Bufs::default();
+    b.set(old, Fact::of(Store::Known(field)));
+    b.consume_field_aliases([old, res]);
+    b.forget(res);
+    b.set(res, Fact::of(Store::Known(field)));
+    assert!(b.name_dead(old), "the old alias is consumed");
+    assert!(!b.name_dead(res), "the result is defined after the effect: a fresh load of the field");
+    assert!(!b.key_dead(&field) && !b.some_field_dead() , "Rebound marks no field dead");
 }
 
 #[test]

@@ -346,11 +346,11 @@ fn relocate(fr: &Frame, c: &mut Conc, a: &mut Bufs, source: &super::storage::Sou
     if s_src != EMPTY {
         c.consumed.insert(s_src);
     }
+    let candidates: Vec<(Local, Option<Own>)> = LOCALS.iter().map(|l| (*l, fr.owner[l])).collect();
+    a.relocate(source, &candidates, &[]);
     for d in defs {
         a.forget(*d);
     }
-    let candidates: Vec<(Local, Option<Own>)> = LOCALS.iter().map(|l| (*l, fr.owner[l])).collect();
-    a.relocate(source, &candidates, defs);
     if let Some(r) = result {
         let id = c.new_storage(fr.name_arena[&r], true);
         c.names.insert(r, id);
