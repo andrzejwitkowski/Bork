@@ -1713,10 +1713,10 @@ fn d1_a_protected_clone_has_the_same_contract_through_a_temp_or_directly() {
     has(&d1_clone_into_var(false, false), "never registered");
 }
 
-/// RED (#468 D1): the same missing registration through `Clone -> Temp -> Move -> Val` is accepted today. `pending` is only
-/// set for a Clone written straight into a `Val`/`Var`, so the lease that reaches the variable by a move has no release
-/// obligation. The builder always registers it (see the D0 MIR of `val b = id(a)`), so this is a missing proof, not a
-/// reproducible leak; it is kept as an ignored test so the contract is written down and runnable.
+/// #468 D2 (was RED in D1): the same missing registration through `Clone -> Temp -> Move -> Val` is rejected, like the direct
+/// `Clone -> Val`. Before D2 `pending` was set only for a Clone written straight into a `Val`/`Var`; `moved_lease` now creates
+/// the obligation when a live `Ref` temporary is moved into a variable. The builder always registered it (D0 MIR of
+/// `val b = id(a)`), so this closed a missing proof, not a reproduced leak.
 #[test]
 fn d2_a_clone_moved_through_a_temp_into_a_variable_needs_its_registration_too() {
     has(&d1_clone_into_var(true, false), "never registered");
@@ -1827,18 +1827,18 @@ fn d1_obligation_at_a_join_of_branches() {
 
 #[test]
 fn d1_obligation_of_a_temp_at_a_join_of_branches() {
-    // Same shapes through a temp. Accepted today when the registration is missing (the RED below); with registration clean.
+    // Same shapes through a temp, with the registration: clean. Without it on one branch: `d2_temp_obligation_survives_the_join_of_branches`.
     assert_eq!(diamond_flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)], vec![]), Vec::<String>::new());
 }
 
-/// RED (#468 D2): the obligation must survive a move through a temp and the join of branches.
+/// #468 D2: the obligation survives a move through a temp and the join of branches (one branch leaves it unregistered).
 #[test]
 fn d2_temp_obligation_survives_the_join_of_branches() {
     let m = diamond_flow(vec![clone_to(10), mv_ref(4, 10), reg_slot(4)], vec![clone_to(10), mv_ref(4, 10)]);
     has(&m, "never registered");
 }
 
-/// RED (#468 D2): several moves through temps keep the obligation.
+/// #468 D2: several moves through temps keep the obligation.
 #[test]
 fn d2_obligation_survives_several_moves_through_temps() {
     has(&flow(vec![clone_to(10), mv_ref(11, 10), mv_ref(4, 11)]), "never registered");
@@ -1974,8 +1974,8 @@ fn d1_abi_a_moved_argument_is_the_callees_and_the_result_is_released_by_its_regi
     assert!(!m.is_empty(), "the moved argument cannot be used again: {m:?}");
 }
 
-/// RED (#468 D2): the result of a call written into a variable carries a lease, so the same release obligation as a Clone
-/// into a variable. Accepted today with no registration.
+/// #468 D2: the result of a call written into a variable carries a lease, so it owes the same release as a Clone into a
+/// variable; without the registration it is rejected.
 #[test]
 fn d2_abi_a_call_result_in_a_variable_needs_its_registration() {
     has(&call_result(4, vec![]), "never registered");
@@ -2096,4 +2096,176 @@ fn d2_a_call_result_in_a_variable_of_an_outer_region_needs_an_owner_that_outlive
     b.blocks[0].term.as_mut().unwrap().region = R1;
     b.locals[4].region = R0;
     has(&messages(&e, &b), "can end before the variable's region");
+}
+
+// ---- #483 P1: a `Store` into a local `Ref` slot needs the slot's registration on EVERY path (`registered_all`, a must-fact) ----
+
+const STORE_T1: &str = "whose release is not registered on every path";
+
+fn none_into_4() -> (RegionId, StmtKind) {
+    (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))
+}
+
+fn store_value(src: u32) -> (RegionId, StmtKind) {
+    (R1, store_into_4_value(src))
+}
+
+/// `flow` with the Ref slot `_4` and the temporaries `_10`/`_11` of the given reference type (`ArenaRef` or adaptive `Ref`).
+fn typed_flow(adaptive: bool, mid: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let mut v = open_r1();
+    v.extend(mid);
+    v.extend(close_r1());
+    let mut e = env();
+    let ty = if adaptive { e.tcx.adap_ref(e.int) } else { e.handle };
+    for (_, k) in v.iter_mut() {
+        if let StmtKind::Ref(RefOp::Create { adaptive: a, .. } | RefOp::Store { adaptive: a, .. } | RefOp::Rehome { adaptive: a, .. }) = k {
+            *a = adaptive;
+        }
+    }
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals[1].ty = ty;
+    b.locals[4].ty = ty;
+    b.locals.push(local(ty, LocalKind::Temp));
+    b.locals.push(local(ty, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn store_into_a_registered_ref_slot_is_clean() {
+    for adaptive in [false, true] {
+        let m = typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10)]);
+        assert!(!m.iter().any(|m| m.contains(STORE_T1)), "adaptive={adaptive}: {m:?}");
+        assert_eq!(m, Vec::<String>::new(), "adaptive={adaptive}");
+    }
+}
+
+#[test]
+fn store_into_an_unregistered_ref_slot_is_rejected() {
+    for adaptive in [false, true] {
+        // The slot was initialised with `None` and never registered.
+        has(&typed_flow(adaptive, vec![none_into_4(), clone_to(10), store_value(10)]), STORE_T1);
+        // Registered only AFTER the store: the store already left a lease behind with nothing to release it.
+        has(&typed_flow(adaptive, vec![none_into_4(), clone_to(10), store_value(10), reg_slot(4)]), STORE_T1);
+    }
+}
+
+#[test]
+fn repeated_store_into_a_registered_slot_needs_no_second_registration() {
+    for adaptive in [false, true] {
+        let m = typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10), clone_to(11), store_value(11)]);
+        assert_eq!(m, Vec::<String>::new(), "adaptive={adaptive}");
+        // And the second registration that would "repair" it is the double release the existing check rejects.
+        has(&typed_flow(adaptive, vec![none_into_4(), reg_slot(4), clone_to(10), store_value(10), reg_slot(4)]), "registered for release twice");
+    }
+}
+
+/// head (`_4 = None`, branch) -> `a` / `b` -> join (clone, store, close).
+fn store_after_join(a: Vec<(RegionId, StmtKind)>, b: Vec<(RegionId, StmtKind)>) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend([none_into_4(), (R1, StmtKind::Assign(p(7), Rvalue::Use(Operand::Const(Const::Bool(true)))))]);
+    let mut join = vec![clone_to(10), store_value(10)];
+    join.extend(close_r1());
+    let mut body = lbody(&e, vec![head, a, b, join], vec![TermKind::Switch { value: Operand::Copy(p(7)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }, TermKind::Goto(BlockId(3)), TermKind::Goto(BlockId(3)), TermKind::Return]);
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    body.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &body)
+}
+
+#[test]
+fn store_requires_cleanup_on_every_incoming_path() {
+    // Both paths register in the same arena: clean.
+    assert_eq!(store_after_join(vec![reg_slot(4)], vec![reg_slot(4)]), Vec::<String>::new());
+    // Only one path does: `registered` (may) says "registered", the must-fact says no.
+    has(&store_after_join(vec![reg_slot(4)], vec![]), STORE_T1);
+    has(&store_after_join(vec![], vec![reg_slot(4)]), STORE_T1);
+    // The paths register in different arenas: no single arena is proven to release it.
+    let outer = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Region(R0), place: p(4), glue: DropGlue::RefSlot });
+    has(&store_after_join(vec![reg_slot(4)], vec![outer]), STORE_T1);
+}
+
+#[test]
+fn store_after_region_reset_requires_current_registration() {
+    // The slot is declared outside r1 (r0) would not be reset with it; here it lives in r1, so the reset releases its registration.
+    let reset = (R1, StmtKind::RegionReset { region: R1, dst: Local(9) });
+    let reg_again = reg_slot(4);
+    // Registered, reset, stored without registering again: the earlier registration died with the reset.
+    has(&typed_flow(false, vec![none_into_4(), reg_slot(4), reset.clone(), clone_to(10), store_value(10)]), STORE_T1);
+    // Registered again after the reset: clean as far as the store is concerned.
+    let m = typed_flow(false, vec![none_into_4(), reg_slot(4), reset, none_into_4(), reg_again, clone_to(10), store_value(10)]);
+    assert!(!m.iter().any(|m| m.contains(STORE_T1)), "{m:?}");
+}
+
+#[test]
+fn store_into_a_field_or_an_element_needs_no_slot_registration() {
+    // The protocol of an object field (drop glue of the holder) is not the slot's: no `RegisterDrop` is demanded of it.
+    let m = field_stores(&[true, false], true);
+    assert_eq!(m, Vec::<String>::new());
+}
+
+// ---- #483 P2: `CallClosure` writes a result into a variable like `Call` does ----
+
+fn closure_dest(args: Vec<Operand>, dest: u32, before: Vec<(RegionId, StmtKind)>, after: Vec<(RegionId, StmtKind)>, call_region: RegionId) -> Vec<String> {
+    let e = env();
+    let mut head = open_r1();
+    head.extend(before);
+    let mut tail = after;
+    tail.extend(close_r1());
+    let mut b = lbody(&e, vec![head, tail], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args, hidden: vec![], dest: p(dest), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = call_region;
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    lease_only(&b).into_iter().filter(|m| m.starts_with("T1:")).collect()
+}
+
+#[test]
+fn d2_a_closure_result_in_a_variable_is_registered_or_it_is_t1() {
+    assert_eq!(closure_dest(vec![], 4, vec![], vec![reg_slot(4)], R1), Vec::<String>::new());
+    assert!(closure_dest(vec![], 4, vec![], vec![], R1).iter().any(|m| m.contains("never registered")));
+    // A moved argument is the closure's, the result owes its own registration.
+    assert_eq!(closure_dest(vec![Operand::Move(p(10))], 4, vec![clone_to(10)], vec![reg_slot(4)], R1), Vec::<String>::new());
+}
+
+#[test]
+fn d2_a_closure_result_held_by_an_arena_that_ends_before_the_variable_is_t1() {
+    // `_4` lives in r0, the call is made in r1: r1's registration would release it too early.
+    let e = env();
+    let mut head = open_r1();
+    head.push(none_into_4());
+    let mut b = lbody(&e, vec![head, close_r1()], vec![TermKind::CallClosure { callee: Operand::Copy(p(5)), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)) }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals[4].region = R0;
+    let m: Vec<String> = lease_only(&b).into_iter().filter(|m| m.starts_with("T1:")).collect();
+    assert!(m.iter().any(|m| m.contains("can end before the variable's region")), "{m:?}");
+}
+
+#[test]
+fn d2_a_closure_result_in_a_temp_is_handed_to_a_legal_consumer() {
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Current, value: Operand::Move(p(11)), fresh: false, adaptive: false }));
+    let init = vec![none_into_4(), reg_slot(4)];
+    assert_eq!(closure_dest(vec![], 11, init.clone(), vec![store], R1), Vec::<String>::new());
+}
+
+fn val_slot_store(register: bool) -> Vec<String> {
+    let mut v = open_r1();
+    v.push((R1, StmtKind::Assign(p(12), Rvalue::Use(Operand::Const(Const::None)))));
+    if register {
+        v.push((R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(12), glue: DropGlue::RefSlot }));
+    }
+    v.extend([clone_to(10), (R1, StmtKind::Ref(RefOp::Store { slot: p(12), owner: ArenaTarget::Current, value: Operand::Move(p(10)), fresh: false, adaptive: false }))]);
+    v.extend(close_r1());
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    let mut slot = local(e.handle, LocalKind::Val);
+    slot.region = R1;
+    b.locals.push(slot);
+    messages(&e, &b)
+}
+
+#[test]
+fn store_into_an_unregistered_ref_val_is_rejected_like_a_var() {
+    has(&val_slot_store(false), STORE_T1);
+    assert!(!val_slot_store(true).iter().any(|m| m.contains(STORE_T1)), "{:?}", val_slot_store(true));
 }

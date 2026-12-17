@@ -269,6 +269,9 @@ struct S {
     flag: BTreeMap<Local, Local>,
     /// Ref slots registered for drop in a lexical arena, until that region ends.
     registered: BTreeMap<Local, RegionId>,
+    /// #483: the slots registered on EVERY path to here, in the same arena (must-fact: `registered` is a may-fact, joined by union,
+    /// and cannot prove that a `Store` has a release behind it). Set with `registered`, dropped with it when its region ends, `agree`d at a join.
+    registered_all: BTreeMap<Local, RegionId>,
     /// Observation slots an arena callback may still read, until that arena dies. Independent of the pin: a consuming
     /// `ObservationRelease` clears the pin but does not unregister the callback.
     cleanup: BTreeSet<(Local, Own)>,
@@ -455,6 +458,7 @@ fn join(a: &S, b: &S) -> S {
         obs,
         flag: agree(&a.flag, &b.flag),
         registered,
+        registered_all: agree(&a.registered_all, &b.registered_all),
         cleanup: a.cleanup.union(&b.cleanup).copied().collect(),
         pending: a.pending.union(&b.pending).copied().collect(),
         fresh: a.fresh.intersection(&b.fresh).copied().collect(),
@@ -1749,6 +1753,7 @@ impl Ctx<'_> {
             }
         }
         st.registered.retain(|_, q| !self.nested(*q, r));
+        st.registered_all.retain(|_, q| !self.nested(*q, r));
         st.rooted.retain(|_, o| !self.dies_with(*o, r));
         // A class value's owner that ends with the region is no evidence after it (`fo` is cleared by `fo_transfer`).
         st.fv.retain(|_, o| !self.dies_with(*o, r));
@@ -3079,6 +3084,7 @@ impl Ctx<'_> {
         }
         if let Some((l, r)) = registered {
             st.registered.insert(l, r);
+            st.registered_all.insert(l, r);
             // Registered in the arena that owns the slot (a mismatch was reported above): that arena releases the lease.
             st.pending.retain(|(x, _)| *x != l);
         }
@@ -3164,6 +3170,11 @@ impl Ctx<'_> {
                 }
             }
             RefOp::Store { slot, owner, value, fresh, adaptive } => {
+                // #483: a `Store` into a local `Ref` variable acquires a lease that only the variable's registration releases. Fields,
+                // payloads and elements have their own protocols (drop glue of the holder) and are not checked here.
+                if slot.is_bare() && self.is_ref_local(slot.local) && self.body.local(slot.local).is_some_and(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) && !st.registered_all.contains_key(&slot.local) {
+                    rep(Some(si), format!("T1: Store into the Ref slot _{} whose release is not registered on every path, so the new lease would never be released", slot.local.0));
+                }
                 let t = self.op_targets(st, value);
                 let cur = self.names_current_instance(st, owner, region);
                 self.conf(st, self.resolve_owner(owner, region, st), cur, &t, &Self::old_targets(st, value), "Store", !*adaptive, rep, Some(si));
