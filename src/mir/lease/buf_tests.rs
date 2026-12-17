@@ -2426,3 +2426,18 @@ fn public_growth_fixtures_reach_the_grow_intrinsic_through_their_helper() {
         let _ = &tcx;
     }
 }
+/// #481 classification: on the public path the container object itself is moved or copied (a class value); no raw `Buf` is returned by a
+/// call, so the public fixtures are NOT evidence of raw `FreshIn`/`Forwarded` (the internal fixtures are). Pinned so a lowering change is noticed.
+#[test]
+fn public_growth_fixtures_move_the_container_object_not_a_raw_buffer() {
+    for (name, src, helper, _) in PUBLIC_GROWTH_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        assert!(Summaries::of(&bodies, &tcx).buf.is_empty(), "{name}: a public fixture unexpectedly returns a raw buffer");
+        if *helper == "pass" {
+            let b = bodies.iter().find(|b| b.name == "pass").unwrap();
+            assert!(callees(b).is_empty(), "{name}: `return move v` must lower without a call (no assignFrom copy)");
+            let moved = b.blocks.iter().flat_map(|bb| bb.stmts.iter()).any(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Use(Operand::Move(_))) if d.local == Local(0)));
+            assert!(moved, "{name}: the result must be a plain Move of the parameter");
+        }
+    }
+}
