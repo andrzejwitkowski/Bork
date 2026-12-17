@@ -1,0 +1,9 @@
+sha	case	runtime	S0	W0	S1	W1	S2	W2	dS1	dW1	dS2	dW2
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_val_strong	release	2	0	3	0	2	0	1	0	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_val_strong	debug	2	0	3	0	2	0	1	0	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_val_weak	release	2	1	2	2	2	1	0	1	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_val_weak	debug	2	1	2	2	2	1	0	1	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_when_strong	release	3	0	4	0	3	0	1	0	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_when_strong	debug	3	0	4	0	3	0	1	0	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_when_weak	release	2	1	2	2	2	1	0	1	0	0
+264712f089c9bda4d3b814027ec6d8964cb732ac	clone_when_weak	debug	2	1	2	2	2	1	0	1	0	0

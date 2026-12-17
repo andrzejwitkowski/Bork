@@ -1956,8 +1956,13 @@ impl Ctx<'_> {
         // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
         // `Clone` into it. Whether the callee's owner is known, or the result may be `None`, does not remove the obligation.
         if let TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. } = &t.kind {
-            if dest.is_bare() && self.is_ref_local(dest.local) && self.body.local(dest.local).is_some_and(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
-                st.pending.insert((dest.local, self.eff(t.region)));
+            if let Some(d) = self.body.local(dest.local).filter(|d| dest.is_bare() && self.is_ref_local(dest.local) && matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
+                let owner = self.eff(t.region);
+                // Same rule as a `Clone` or a moved lease: the arena that releases the slot must outlive the variable's region.
+                if d.kind == LocalKind::Var && !self.outlives_holder(owner, d.region) {
+                    rep(None, format!("T1: the call result in `_{}` is held by {owner:?}, which can end before the variable's region", dest.local.0));
+                }
+                st.pending.insert((dest.local, owner));
             }
         }
     }

@@ -2076,3 +2076,24 @@ fn d2_a_clone_into_a_registered_slot_loses_the_old_lease() {
     v.push(clone_to(4));
     has(&flow(v), "overwritten by a Clone without releasing");
 }
+
+#[test]
+fn d2_a_second_write_to_a_pending_variable_loses_the_first_lease() {
+    // Review of #483: `pending` holds (local, owner), so two writes before the registration would leave one entry and the later
+    // `RegisterDrop` would release only the second value.
+    has(&flow(vec![clone_to(10), mv_ref(4, 10), clone_to(11), mv_ref(4, 11), reg_slot(4)]), "overwritten before its release registration");
+    has(&flow(vec![clone_to(4), clone_to(10), mv_ref(4, 10), reg_slot(4)]), "overwritten before its release registration");
+    has(&call_dest(vec![clone_to(10), mv_ref(4, 10)], vec![], 4, vec![reg_slot(4)]), "overwritten by a call result before its release registration");
+}
+
+#[test]
+fn d2_a_call_result_in_a_variable_of_an_outer_region_needs_an_owner_that_outlives_it() {
+    // Review of #483: the call is made in r1, the variable lives in r0: registering in r1 would release it too early.
+    let e = env();
+    let mut head = open_r1();
+    head.push((R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))));
+    let mut b = lbody(&e, vec![head, close_r1()], vec![TermKind::Call { callee: "g".into(), args: vec![], hidden: vec![], dest: p(4), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() }, TermKind::Return]);
+    b.blocks[0].term.as_mut().unwrap().region = R1;
+    b.locals[4].region = R0;
+    has(&messages(&e, &b), "can end before the variable's region");
+}
