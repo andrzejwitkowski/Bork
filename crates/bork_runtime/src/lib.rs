@@ -245,6 +245,41 @@ mod tests {
         }
     }
 
+    /// #468 D1: a clone of an EXPIRED Weak keeps its class, takes a counted weak lease on the dead arena, cannot observe the
+    /// dead target, and releases cleanly. The expiry is established first (the observation of the original is null).
+    #[test]
+    fn cloning_an_expired_weak_keeps_the_kind_and_a_balanced_weak_count() {
+        let root = bork_arena_root();
+        let target = unsafe { bork_arena_create_dynamic(root, 0) };
+        let newer_source = unsafe { bork_arena_create_dynamic(root, 0) };
+        let object = unsafe { bork_arena_alloc(target, 8, 8) };
+        let mut weak = unsafe { bork_ref_create(newer_source, target, object) };
+        assert_eq!(weak.kind, RefKind::Weak);
+        // The Weak counts on the target, never as a strong lease.
+        assert_eq!(unsafe { bork_arena_strong_count(target) }, 1);
+        let weak0 = unsafe { bork_arena_weak_count(target) };
+        // Expire: the last strong reference goes, the arena dies, the handle stays.
+        unsafe { bork_arena_release_strong(target) };
+        assert_eq!(unsafe { bork_arena_state(target) }, ArenaState::Dead);
+        assert!(unsafe { bork_ref_observe(weak) }.object.is_null(), "the original is expired");
+        assert_eq!(unsafe { bork_arena_strong_count(target) }, 0);
+
+        let mut copy = unsafe { bork_ref_clone_same_owner(weak) };
+        assert_eq!(copy.kind, RefKind::Weak, "clone_same_owner keeps the class of its source");
+        assert_eq!((copy.control, copy.object), (weak.control, weak.object));
+        assert_eq!(unsafe { bork_arena_weak_count(target) }, weak0 + 1, "one counted weak lease");
+        assert_eq!(unsafe { bork_arena_strong_count(target) }, 0, "no strong lease on a dead arena");
+        assert!(unsafe { bork_ref_observe(copy) }.object.is_null(), "the dead target cannot be observed through the copy");
+        assert_eq!(unsafe { bork_arena_state(target) }, ArenaState::Dead);
+
+        unsafe { bork_ref_drop(&mut copy) };
+        assert_eq!(unsafe { bork_arena_weak_count(target) }, weak0, "the copy's release restores the count");
+        unsafe {
+            bork_ref_drop(&mut weak);
+            bork_arena_release_strong(newer_source);
+        }
+    }
+
     #[test]
     fn observation_pin_survives_temporary_ref_drop() {
         let root = bork_arena_root();
@@ -597,6 +632,32 @@ mod tests {
                     bork_arena_release_strong(target);
                     bork_arena_release_strong(newer);
                     bork_arena_release_strong(older);
+                }
+                assert_clean();
+                assert_eq!(outstanding(), 0);
+            });
+        }
+
+        /// #468 D1: the same on an expired Weak, with the ledger: the clone is not a ledgered strong/back lease, and nothing
+        /// is outstanding after its release.
+        #[test]
+        fn cloning_an_expired_weak_leaves_the_ledger_clean() {
+            fresh_runtime(|| {
+                let target = dynamic();
+                let newer = dynamic();
+                let object = alloc_object(target);
+                let weak = unsafe { bork_ref_create(newer, target, object) };
+                assert_eq!(weak.kind, RefKind::Weak);
+                unsafe { bork_arena_release_strong(target) };
+                assert_eq!(unsafe { bork_arena_state(target) }, ArenaState::Dead);
+                assert!(unsafe { bork_ref_observe(weak) }.object.is_null());
+                let copy = unsafe { bork_ref_clone_same_owner(weak) };
+                assert_eq!(copy.kind, RefKind::Weak);
+                assert_clean();
+                unsafe {
+                    bork_ref_drop_value(copy);
+                    bork_ref_drop_value(weak);
+                    bork_arena_release_strong(newer);
                 }
                 assert_clean();
                 assert_eq!(outstanding(), 0);

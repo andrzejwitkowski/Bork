@@ -1621,3 +1621,104 @@ fn a_clone_is_a_counted_lease_of_its_lexical_owner_whatever_the_source_was() {
     );
     assert!(!lease_only(&inside).iter().any(|m| m.contains("Conf: Clone")), "{:?}", lease_only(&inside));
 }
+
+// ---- #468 D1: clone ownership contracts. The three "earlier instance" dimensions are kept apart: the instance of the
+// TARGET arena (`ref_old`), of the lease OWNER, and of the arena that does the CLEANUP. Each has a negative that breaks only
+// that dimension and a positive that differs from it only in the instance; the fixtures go through `verify`.
+
+/// `Store` of `_1` into the var `_4`, owned by the free arena `_8` (created after the scoped `_2`, so `_8` is younger: Weak).
+/// `old_target`: `_1` names the first `_2`, which is created again before `_8`.
+fn store_after(old_target: bool) -> Vec<String> {
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), fresh: false, adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current))];
+    if old_target {
+        v.extend([create_into(1, 2), (R1, create_scoped(ArenaTarget::Current)), free, store]);
+    } else {
+        v.extend([(R1, create_scoped(ArenaTarget::Current)), free, create_into(1, 2), store]);
+    }
+    v.extend([(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    lease_only(&one(v)).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn d1_a_store_of_a_ref_to_an_earlier_target_instance_is_not_excused_by_the_current_order() {
+    has(&store_after(true), "Conf: Store");
+    assert_eq!(store_after(false), Vec::<String>::new());
+}
+
+/// `Store` of `_1` (a current-instance target `_2`) owned by the object `_10`, a text allocated in the free arena `_8`.
+/// `old_owner`: `_10` was allocated in the first `_8`, which is created again before the store.
+fn store_owned_by_object(old_owner: bool) -> Vec<String> {
+    let mut e = env();
+    let text = e.tcx.string(false);
+    let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
+    let alloc = (R1, StmtKind::Alloc { dst: p(10), kind: AllocKind::String, arena: ArenaTarget::Fresh(8) });
+    let store = (R1, StmtKind::Ref(RefOp::Store { slot: p(4), owner: ArenaTarget::ObjectArena(Local(10)), value: Operand::Move(p(1)), fresh: false, adaptive: false }));
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), free.clone(), (R1, create_scoped(ArenaTarget::Current))];
+    v.extend(if old_owner { [alloc, free] } else { [free, alloc] });
+    v.extend([create_into(1, 2), store, (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(text, LocalKind::Val));
+    messages(&e, &b).into_iter().filter(|m| m.contains("Conf:")).collect()
+}
+
+#[test]
+fn d1_a_store_owned_by_an_object_of_an_earlier_owner_instance_is_not_excused_by_the_current_order() {
+    has(&store_owned_by_object(true), "Conf: Store");
+    assert_eq!(store_owned_by_object(false), Vec::<String>::new());
+}
+
+#[test]
+fn d1_target_and_owner_instances_are_independent() {
+    // An old target with a current owner and a current target with an old owner are each rejected by their own fact: neither
+    // dimension is proof for the other, and a body that is current on both sides is the only clean one.
+    assert!(!store_after(true).is_empty() && !store_owned_by_object(true).is_empty());
+    assert!(store_after(false).is_empty() && store_owned_by_object(false).is_empty());
+}
+
+// The third dimension, the instance of the CLEANUP arena, is an SP fact (`stale_reg`/`Ident::Old`), not a Conf one: a pin
+// registered in the registry of an earlier instance verifies but protects nothing. It is pinned, apart from target and
+// owner, by `an_observation_registered_in_an_earlier_arena_instance_is_not_protected_by_the_new_roots` and
+// `an_observation_registered_in_the_arena_of_an_earlier_object_is_not_protected_by_the_new_roots` (`safepoint.rs`).
+
+/// `Clone→Temp→Move→Val` and `Clone→Val` of the same `Ref`: the same contract (no Rehome, one registration in the owning
+/// arena, one drop), whatever the MIR shape.
+fn d1_clone_into_var(via_temp: bool, register: bool) -> Vec<String> {
+    let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), create_into(1, 2)];
+    if via_temp {
+        v.extend([
+            (R1, StmtKind::Ref(RefOp::Clone { dst: p(10), src: Operand::Copy(p(1)) })),
+            (R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Move(p(10))))),
+        ]);
+    } else {
+        v.push((R1, StmtKind::Ref(RefOp::Clone { dst: p(4), src: Operand::Copy(p(1)) })));
+    }
+    if register {
+        v.push((R1, StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: p(4), glue: DropGlue::RefSlot }));
+    }
+    v.extend([(R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))]);
+    let e = env();
+    let mut b = lbody(&e, vec![v], vec![TermKind::Return]);
+    b.locals.push(local(e.handle, LocalKind::Temp));
+    messages(&e, &b)
+}
+
+#[test]
+fn d1_a_protected_clone_has_the_same_contract_through_a_temp_or_directly() {
+    // Positive: same verdict, no Rehome, one registration.
+    assert_eq!(d1_clone_into_var(false, true), Vec::<String>::new());
+    assert_eq!(d1_clone_into_var(true, true), Vec::<String>::new());
+    // Control: a direct Clone without the registration is rejected.
+    has(&d1_clone_into_var(false, false), "never registered");
+}
+
+/// RED (#468 D1): the same missing registration through `Clone -> Temp -> Move -> Val` is accepted today. `pending` is only
+/// set for a Clone written straight into a `Val`/`Var`, so the lease that reaches the variable by a move has no release
+/// obligation. The builder always registers it (see the D0 MIR of `val b = id(a)`), so this is a missing proof, not a
+/// reproducible leak; it is kept as an ignored test so the contract is written down and runnable.
+#[test]
+#[ignore = "RED #468: a lease moved from a Clone temp into a variable has no registration obligation"]
+fn d1_red_a_clone_moved_through_a_temp_into_a_variable_needs_its_registration_too() {
+    has(&d1_clone_into_var(true, false), "never registered");
+}
