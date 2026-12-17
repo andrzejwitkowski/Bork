@@ -31,9 +31,6 @@ class H {
     unsafe fun regrow(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
         return bufGrow(&b, 8)
     }
-    unsafe fun same(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
-        return b
-    }
     unsafe fun put(b: Buf<Ref<Node>>, r: ArenaRef<Node>) {
         val q: Ref<Node> = r
         slotStore(&b, 0, q)

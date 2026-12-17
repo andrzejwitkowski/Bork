@@ -31,8 +31,9 @@ class H {
     unsafe fun regrow(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
         return bufGrow(&b, 8)
     }
-    unsafe fun same(b: Buf<Ref<Node>>): Buf<Ref<Node>> {
-        return b
+    unsafe fun built(): Buf<Ref<Node>> {
+        val a = bufAlloc::<Ref<Node>>(arenaOf(this), 2)
+        return bufGrow(&a, 4)
     }
     unsafe fun put(b: Buf<Ref<Node>>, r: ArenaRef<Node>) {
         val q: Ref<Node> = r
@@ -52,7 +53,7 @@ fun main(): i32 {
     {
         unsafe {
             val h = H(0)
-            val a = h.fresh()
+            val a = h.built()
             val before = h.capOf(a)
             {
                 val ra = make()

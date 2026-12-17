@@ -2342,3 +2342,43 @@ fn a_forwarded_result_is_the_argument_as_the_relocation_of_the_same_call_left_it
     assert_eq!(st.bufs.fact(dest.local), fact(&[param]), "the identity of the argument, no new `Site`");
     assert!(!st.bufs.is_born(&BufKey::Site(TERM_SITE + bi as u32)), "a forwarded result is never a new allocation");
 }
+
+// #481: the production summaries of the very programs tests/adaptive_storage_calls.rs executes (same files, `include_str!`).
+const STORAGE_CALL_FIXTURES: &[(&str, &str)] = &[
+    ("relocating_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/relocating_buf.bork")),
+    ("relocating_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/relocating_segbuf.bork")),
+    ("fresh_in_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_buf.bork")),
+    ("fresh_in_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_segbuf.bork")),
+    ("forwarded_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/forwarded_buf.bork")),
+    ("forwarded_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/forwarded_segbuf.bork")),
+    ("bound_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/bound_buf.bork")),
+    ("bound_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/bound_segbuf.bork")),
+];
+
+#[test]
+fn raw_storage_fixtures_have_the_summaries_their_executables_rely_on() {
+    for (name, src) in STORAGE_CALL_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let sums = Summaries::of(&bodies, &tcx);
+        let named = named(&sums);
+        let fx = |f: &str| sums.effects.get(f).unwrap_or_else(|| panic!("{name}: no effects for {f}"));
+        if name.starts_with("bound") {
+            assert_eq!(fx("H.grow").fields, super::calls::FieldGrowth::Rebound, "{name}: H.grow settles the field's relocation");
+            assert_eq!(fx("H.put").fields, super::calls::FieldGrowth::NoGrowth, "{name}");
+            continue;
+        }
+        if !name.starts_with("fresh_in") {
+            assert_eq!(named.get("H.fresh"), Some(&BufResult::FreshIn(0)), "{name}: fresh storage lives in the receiver's arena");
+        }
+        assert!(fx("H.regrow").relocates.contains(&1), "{name}: regrow(b) relocates its argument (index 1, receiver is 0): {:?}", fx("H.regrow"));
+        if name.starts_with("forwarded") {
+            assert_eq!(named.get("H.same"), Some(&BufResult::Forwarded(1)), "{name}: same(b) hands argument 1 back");
+            assert!(fx("H.same").relocates.is_empty(), "{name}");
+        } else {
+            assert!(!named.contains_key("H.same"), "{name}: same is not part of this program");
+        }
+        if name.starts_with("fresh_in") {
+            assert_eq!(named.get("H.built"), Some(&BufResult::FreshIn(0)), "{name}: built() creates and grows in the receiver's arena");
+        }
+    }
+}

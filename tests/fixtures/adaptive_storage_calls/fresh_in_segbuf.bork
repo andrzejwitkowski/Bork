@@ -32,8 +32,10 @@ class H {
     unsafe fun regrow(b: SegBuf<Ref<Node>>): SegBuf<Ref<Node>> {
         return segGrow(&b)
     }
-    unsafe fun same(b: SegBuf<Ref<Node>>): SegBuf<Ref<Node>> {
-        return b
+    unsafe fun built(): SegBuf<Ref<Node>> {
+        val e = segEmpty::<Ref<Node>>()
+        val a = segGrow(&e)
+        return segGrow(&a)
     }
     unsafe fun put(b: SegBuf<Ref<Node>>, r: ArenaRef<Node>) {
         val q: Ref<Node> = r
@@ -53,7 +55,7 @@ fun main(): i32 {
     {
         unsafe {
             val h = H(0)
-            val a = h.fresh()
+            val a = h.built()
             val before = h.capOf(a)
             {
                 val ra = make()
