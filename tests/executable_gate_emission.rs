@@ -301,3 +301,94 @@ fn a_counted_root_between_arenas_of_one_loop_iteration_emits() {
     assert_emits("loop_control", gate_fixtures::LOOP_CONTROL);
     assert_emits("loop_root", gate_fixtures::LOOP_ROOT);
 }
+
+// ---- #467 C1: `Forwarded` buffer results ----
+
+const NOT_NEW: &str = "is not proven to be a new allocation that no other field holds";
+
+#[test]
+fn forward_emits() {
+    assert_emits("forward", &gate_fixtures::forward());
+}
+
+#[test]
+fn forward_wrapper_emits() {
+    assert_emits("forward_wrapper", &gate_fixtures::forward_wrapper());
+}
+
+#[test]
+fn forward_independent_emits() {
+    assert_emits("forward_independent", &gate_fixtures::forward_independent());
+}
+
+#[test]
+fn forward_field_read_of_another_class_emits() {
+    assert_emits("forward_field", &gate_fixtures::forward_field("this.other"));
+}
+
+#[test]
+fn forward_after_is_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("forward_after", &gate_fixtures::forward_after(), RELOCATED);
+}
+
+#[test]
+fn forward_publish_twice_is_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("forward_publish", &gate_fixtures::forward_publish(true), NOT_NEW);
+}
+
+// ---- #467 C2: owner requirements and growth through fields ----
+
+#[test]
+fn owner_contracts_that_hold_emit() {
+    assert_emits("empty_grow", &gate_fixtures::empty_grow());
+    assert_emits("owned_mixed", &gate_fixtures::owned_mixed());
+}
+
+/// The verifier accepts it; the LLVM backend does not lower a call whose result overwrites a `var` (`Home` sink) yet, so there is no
+/// emission half: the gate and the backend agree on every program the backend covers.
+#[test]
+fn joined_same_arena_grow_passes_the_verifier() {
+    let (findings, _) = verify_and_emit(&gate_fixtures::joined_same_arena_grow(), |_| {});
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn a_strict_requirement_an_empty_buffer_cannot_meet_is_rejected_and_not_emitted() {
+    for (name, src) in [("empty_mixed", gate_fixtures::empty_mixed(false)), ("empty_mixed_reversed", gate_fixtures::empty_mixed(true)), ("joined_mixed", gate_fixtures::joined_mixed())] {
+        assert_rejected_and_not_emitted(name, &src, "owner requirement for buffer argument 1 and receiver argument 0 is not proven");
+    }
+}
+
+#[test]
+fn a_buffer_of_another_arena_and_unproven_arenas_are_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("cross", &gate_fixtures::cross(), "T1: call `H.extend`");
+    assert_rejected_and_not_emitted("joined_different_arena_grow", &gate_fixtures::joined_different_arena_grow(), GROW_OWNER);
+}
+
+#[test]
+fn a_segmented_buffer_grown_in_its_own_arena_emits_and_in_another_is_rejected_and_not_emitted() {
+    assert_emits("seg_own_arena", &gate_fixtures::seg_cross("a"));
+    assert_rejected_and_not_emitted("seg_cross", &gate_fixtures::seg_cross("c"), "T1: call `H.extend`");
+}
+
+#[test]
+fn a_requirement_nobody_can_export_is_rejected_and_not_emitted() {
+    for (name, src) in [("recursive", gate_fixtures::recursive_owner_requirement()), ("mutual", gate_fixtures::mutual_recursive_owner_requirement()), ("no_return", gate_fixtures::no_return_owner_requirement())] {
+        assert_rejected_and_not_emitted(name, &src, GROW_OWNER);
+    }
+}
+
+#[test]
+fn a_use_after_a_relocation_a_callee_made_is_rejected_and_not_emitted() {
+    assert_rejected_and_not_emitted("after", &gate_fixtures::after(false), RELOCATED);
+    assert_rejected_and_not_emitted("after_wrapper", &gate_fixtures::after(true), RELOCATED);
+    assert_rejected_and_not_emitted("field_grow", &gate_fixtures::field_effect("this.grow()", "old.cap()"), RELOCATED);
+    assert_rejected_and_not_emitted("field_lost_reload", &gate_fixtures::field_effect("this.lose()", "this.buf.cap()"), RELOCATED);
+}
+
+#[test]
+fn growth_through_fields_that_leaves_the_caller_valid_emits() {
+    assert_emits("field_read", &gate_fixtures::field_effect("this.peek()", "old.cap()"));
+    assert_emits("field_grow_reload", &gate_fixtures::field_effect("this.grow()", "this.buf.cap()"));
+    assert_emits("local_grow_wrapper", &gate_fixtures::field_effect("val r = this.wrap_mk()", "old.cap()"));
+}

@@ -14,7 +14,7 @@
 //! - `Earlier(s)`: a storage of an *older* instance of the site `s`, whose key a newer allocation took (a loop re-executes
 //!   the site while a name still holds the previous iteration's buffer).
 //! - `Empty(s)`: the empty buffer made at the site `s` (`bufEmpty`): no storage at all.
-//! - `Entry`: the storage a buffer parameter named at entry; it predates every allocation of the body.
+//! - `Entry(i)`: the storage a buffer parameter named at entry; it predates every allocation of the body.
 //! - `Unrecorded`: a storage with no recorded identity. **Never evidence of anything**: it is not an allocation, it is not
 //!   fresh, it is not unpublished.
 //!
@@ -73,7 +73,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::calls::FieldGrowth;
 use super::{BufKey, Local, Own};
+
+/// The one rule for a redefined local `l` (#467): a field key based on `l` named the old object's field, so it moves to a base no
+/// local can be (`Local(u32::MAX)`); only the base changes, the alias class, path and nesting stay. Every record that keeps a
+/// field key across the redefinition (names, dead marks, call snapshots, grown fields) applies it, never its own copy.
+pub(super) fn rebase_key(k: BufKey, l: Local) -> BufKey {
+    match k {
+        BufKey::Field { base, class, path, nested } if base == l => BufKey::Field { base: Local(u32::MAX), class, path, nested },
+        k => k,
+    }
+}
 
 /// One possible storage of a buffer (see the module docs).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -83,7 +94,7 @@ pub(super) enum Store {
     Empty(u32),
     /// The storage a buffer parameter named at entry: it existed before every allocation of the body, so it is never the
     /// storage of a `Known(Site)` or an `Earlier` instance; it may be a field's storage or another parameter's.
-    Entry,
+    Entry(usize),
     Unrecorded,
 }
 
@@ -101,6 +112,13 @@ impl Fact {
 
     pub(super) fn of(s: Store) -> Fact {
         Fact { alts: BTreeSet::from([s]), consumed: false }
+    }
+
+    /// The fact after the local `l` is redefined: a field key based on `l` named the old object's field and moves to a base no
+    /// local can be (the one rule `forget` applies to every fact; a snapshot taken before a redefinition uses it too).
+    pub(super) fn rebased(mut self, l: Local) -> Fact {
+        self.alts = self.alts.into_iter().map(|a| if let Store::Known(k) = a { Store::Known(rebase_key(k, l)) } else { a }).collect();
+        self
     }
 
     fn is_default(&self) -> bool {
@@ -133,6 +151,13 @@ pub(super) struct Bufs {
     /// Pairs of locals proven to name the same object: set by a plain copy `a = b`, dropped when either is redefined, kept at a
     /// join only when both paths agree. Only a proof; absence says nothing (identity is never inferred from types or arenas).
     same: BTreeSet<(Local, Local)>,
+    /// #467: the exact field keys whose storage a relocation of this body may have consumed. A key whose base local is
+    /// redefined moves with `rebase_key` like every other record of that field, so the history of the old object is kept.
+    grown_fields: BTreeSet<BufKey>,
+    /// #467: a relocation whose source may be any field's storage, or storage nobody recorded, happened on some path.
+    unknown_field_growth: bool,
+    /// #467: the strongest growth through fields a callee reported (`BufEffects::fields`).
+    inherited_fields: FieldGrowth,
 }
 
 /// What a relocation consumes, read from the state before the statement.
@@ -177,9 +202,10 @@ pub(super) fn may_alias(x: Store, y: Store) -> bool {
         (Empty(a), Empty(b)) => a == b,
         (Empty(_), _) | (_, Empty(_)) => false,
         // A parameter's storage predates the body: only another parameter, a field or an unrecorded storage may be it.
-        (Entry, Entry) | (Entry, Unrecorded) | (Unrecorded, Entry) => true,
-        (Entry, Known(BufKey::Field { .. })) | (Known(BufKey::Field { .. }), Entry) => true,
-        (Entry, _) | (_, Entry) => false,
+        // The index only maps a parameter to its call argument: two parameters may be one storage, so it proves no disjointness.
+        (Entry(_), Entry(_)) | (Entry(_), Unrecorded) | (Unrecorded, Entry(_)) => true,
+        (Entry(_), Known(BufKey::Field { .. })) | (Known(BufKey::Field { .. }), Entry(_)) => true,
+        (Entry(_), _) | (_, Entry(_)) => false,
         (Unrecorded, _) | (_, Unrecorded) => true,
         (Known(BufKey::Site(a)), Known(BufKey::Site(b))) => a == b,
         (Known(BufKey::Field { class: a, .. }), Known(BufKey::Field { class: b, .. })) => a == b,
@@ -216,22 +242,17 @@ impl Bufs {
         let moved: Vec<BufKey> = self.dead.iter().filter(|k| matches!(k, BufKey::Field { base, .. } if *base == l)).copied().collect();
         for k in moved {
             self.dead.remove(&k);
-            if let BufKey::Field { class, path, nested, .. } = k {
-                // `key_dead` matches by alias class whatever the base: the rebase only keeps `revive`'s exact-mark removal off it.
-                self.dead.insert(BufKey::Field { base: Local(u32::MAX), class, path, nested });
-            }
+            // `key_dead` matches by alias class whatever the base: the rebase only keeps `revive`'s exact-mark removal off it.
+            self.dead.insert(rebase_key(k, l));
         }
         // A local that still names the storage of `l.f` (a load or copy made before the redefinition) keeps naming the old
         // object's: a relocation through it must mark the same moved base, or a store into the new `l.f` would revive it.
         let moved_names: Vec<(Local, Fact)> = self.names.iter().filter(|(_, f)| f.alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { base, .. }) if *base == l))).map(|(n, f)| (*n, f.clone())).collect();
-        for (n, mut f) in moved_names {
-            f.alts = f.alts.into_iter().map(|a| match a {
-                Store::Known(BufKey::Field { base, class, path, nested }) if base == l => Store::Known(BufKey::Field { base: Local(u32::MAX), class, path, nested }),
-                a => a,
-            }).collect();
-            self.names.insert(n, f);
+        for (n, f) in moved_names {
+            self.names.insert(n, f.rebased(l));
         }
         self.same.retain(|(a, b)| *a != l && *b != l);
+        self.grown_fields = std::mem::take(&mut self.grown_fields).into_iter().map(|k| rebase_key(k, l)).collect();
         self.drop_revived_of(l);
     }
 
@@ -278,7 +299,7 @@ impl Bufs {
         match s {
             Store::Known(k) => self.key_dead(k),
             Store::Empty(site) => self.key_dead(&BufKey::Site(*site)),
-            Store::Earlier(_) | Store::Entry | Store::Unrecorded => false,
+            Store::Earlier(_) | Store::Entry(_) | Store::Unrecorded => false,
         }
     }
 
@@ -338,6 +359,9 @@ impl Bufs {
             born: a.born.union(&b.born).copied().collect(),
             any_field_dead: a.any_field_dead || b.any_field_dead,
             same: a.same.intersection(&b.same).copied().collect(),
+            grown_fields: a.grown_fields.union(&b.grown_fields).copied().collect(),
+            unknown_field_growth: a.unknown_field_growth || b.unknown_field_growth,
+            inherited_fields: a.inherited_fields.max(b.inherited_fields),
             // A field is safe on the join when it is safe on both paths: with the flag clear every field is safe.
             revived: match (a.any_field_dead, b.any_field_dead) {
                 (false, false) => BTreeSet::new(),
@@ -428,11 +452,19 @@ impl Bufs {
     /// Consumes `src`: every `Known`/`Empty` storage it may name becomes dead, every candidate that may alias any of its
     /// alternatives (see `may_alias`, with `provably_disjoint` owners excluding an `Unrecorded` pair) becomes consumed, the
     /// source's own name included (it must be a candidate). Locals in `skip` are redefined by the statement and are never touched.
-    pub(super) fn relocate(&mut self, src: &Source, candidates: &[(Local, Option<Own>)], skip: &[Local]) {
+    ///
+    /// Also classifies the source for the callers of this body (#467): a field's storage joins `grown_fields`, unknown storage
+    /// sets `unknown_field_growth`, a parameter's storage is returned (the positions in `Call.args`). A local allocation or an
+    /// older instance adds nothing: it is no field's storage.
+    pub(super) fn relocate(&mut self, src: &Source, candidates: &[(Local, Option<Own>)], skip: &[Local]) -> BTreeSet<usize> {
+        let mut entries = BTreeSet::new();
         for s in &src.alts {
             match s {
                 Store::Known(k) => {
                     self.dead.insert(*k);
+                    if matches!(k, BufKey::Field { .. }) {
+                        self.grown_fields.insert(*k);
+                    }
                     // A store into a place of this class before the relocation protects nothing.
                     if let BufKey::Field { class, .. } = k {
                         self.revived.retain(|r| !matches!(r, BufKey::Field { class: c, .. } if c == class));
@@ -446,10 +478,16 @@ impl Bufs {
                 Store::Earlier(_) => {}
                 // An unrecorded storage, or a parameter's, may be the storage of any field, and a later load names it by the
                 // field's key.
-                Store::Unrecorded | Store::Entry => {
+                Store::Unrecorded | Store::Entry(_) => {
                     self.any_field_dead = true;
                     // A store before this relocation protects nothing: the field's current storage may be the consumed one.
                     self.revived.clear();
+                    match s {
+                        Store::Entry(j) => {
+                            entries.insert(*j);
+                        }
+                        _ => self.unknown_field_growth = true,
+                    }
                 }
             }
         }
@@ -468,6 +506,52 @@ impl Bufs {
                 self.mark_consumed(n);
             }
         }
+        entries
+    }
+
+    // --- growth through fields (#467) ---
+
+    /// How this body grew a buffer a field names, as its callers see it on a normal return (RFC 0008 5.5): unknown when the
+    /// source was unknown or a grown field is still dead (`key_dead` is the authority, never the presence of the exact key);
+    /// otherwise rebound when a field grew and every grown field names a new storage again, else whatever callees reported.
+    pub(super) fn field_growth(&self) -> FieldGrowth {
+        if self.unknown_field_growth || self.grown_fields.iter().any(|k| self.key_dead(k)) {
+            FieldGrowth::Unknown
+        } else if !self.grown_fields.is_empty() {
+            self.inherited_fields.max(FieldGrowth::Rebound)
+        } else {
+            self.inherited_fields
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn grown_fields(&self) -> &BTreeSet<BufKey> {
+        &self.grown_fields
+    }
+
+    /// A callee reported `g`: it joins the growth of this body.
+    pub(super) fn inherit(&mut self, g: FieldGrowth) {
+        self.inherited_fields = self.inherited_fields.max(g);
+    }
+
+    /// A callee relocated field storage and settled it (`Rebound`): every name that may be such a storage is an old alias now.
+    /// Nothing is revived and no mark is dropped, so what is already known dead stays dead and a fresh load of a field is fine.
+    pub(super) fn consume_field_aliases(&mut self, bufs: impl IntoIterator<Item = Local>) {
+        // `bufs` (not `names`): a default `Unrecorded` fact has no `names` entry but may still alias the field.
+        let names: Vec<Local> = bufs.into_iter().filter(|l| self.fact(*l).alts.iter().any(|a| matches!(a, Store::Known(BufKey::Field { .. }) | Store::Entry(_) | Store::Unrecorded))).collect();
+        for l in names {
+            self.mark_consumed(l);
+        }
+    }
+
+    /// A callee relocated storage nobody can name (`Unknown`, or a call with no summary that may reach a buffer): every field's
+    /// storage may be consumed, no store before it protects anything, and every name that may be a field's storage is an old alias.
+    /// A local allocation nobody else can name is left alone.
+    pub(super) fn invalidate_unknown_fields(&mut self, bufs: impl IntoIterator<Item = Local>) {
+        self.any_field_dead = true;
+        self.revived.clear();
+        self.unknown_field_growth = true;
+        self.consume_field_aliases(bufs);
     }
 
     /// Whether the name `l` may name a storage in `alts` (owners as given).

@@ -122,13 +122,13 @@ fn a_returned_buffer_is_owned_only_when_exactly_one_new_unpublished_unconsumed_a
         st.bufs.set(r, Fact::of(Store::Known(key)));
         st.f.insert(r, Own::Param(k));
         // A key nobody recorded as an allocation is not evidence of one.
-        assert_eq!(cx.returned_buf_owner(&st), None);
+        assert_eq!(cx.returned_buf(&st), None);
         st.bufs.mark_born(key);
-        assert_eq!(cx.returned_buf_owner(&st), Some(k));
+        assert_eq!(cx.returned_buf(&st), Some(BufResult::FreshIn(0)), "{k:?} is argument 0 (the receiver)");
         let variant = |edit: &dyn Fn(&mut S)| {
             let mut v = st.clone();
             edit(&mut v);
-            cx.returned_buf_owner(&v)
+            cx.returned_buf(&v)
         };
         assert_eq!(variant(&|v| v.bufs.mark_published(key)), None, "published");
         assert_eq!(variant(&|v| v.bufs.mark_dead(key)), None, "consumed storage");
@@ -154,7 +154,7 @@ unsafe fun maybe(h: H, n: i32): Buf<i32> {\n    if (n > 0) { return h.fresh(2) }
 unsafe fun pick(a: H, b: H, flag: bool): Buf<i32> {\n    if (flag) { return a.fresh(1) }\n    return b.fresh(2)\n}\n\
 fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val k = H(0)\n        val a = wrap(h)\n        val b = chain(h, 3)\n        val c = maybe(h, 1)\n        val d = pick(h, k, true)\n        return 0\n    }\n}\n";
 
-fn named(s: &Summaries) -> BTreeMap<&str, usize> {
+fn named(s: &Summaries) -> BTreeMap<&str, BufResult> {
     s.buf.iter().map(|(k, v)| (k.as_str(), *v)).collect()
 }
 
@@ -168,11 +168,12 @@ fn summaries_bottom_out_through_multiple_wrappers_and_permuted_arguments() {
         assert!(names.contains(&want), "fixture body {want} unreachable after monomorphization: {names:?}");
     }
     let sums = Summaries::of(&bodies, &tcx);
+    use BufResult::FreshIn;
     let named = named(&sums);
-    assert_eq!(named.get("H.fresh"), Some(&0));
-    assert_eq!(named.get("wrap"), Some(&0));
-    assert_eq!(named.get("wrap1"), Some(&1), "h is argument index 1 in wrap1(k, h)");
-    assert_eq!(named.get("chain"), Some(&0), "forwarded through inner index 1 to chain's arg 0 (h)");
+    assert_eq!(named.get("H.fresh"), Some(&FreshIn(0)));
+    assert_eq!(named.get("wrap"), Some(&FreshIn(0)));
+    assert_eq!(named.get("wrap1"), Some(&FreshIn(1)), "h is argument index 1 in wrap1(k, h)");
+    assert_eq!(named.get("chain"), Some(&FreshIn(0)), "forwarded through inner index 1 to chain's arg 0 (h)");
     assert!(!named.contains_key("maybe"), "mixed proven/unknown returns get no summary");
     assert!(!named.contains_key("pick"), "two proven returns with different parameter owners get no summary");
     let mut reversed = bodies.clone();
@@ -185,7 +186,7 @@ fn summaries_bottom_out_through_multiple_wrappers_and_permuted_arguments() {
 fn a_three_level_wrapper_chain_summarises_callees_first() {
     let (tcx, bodies) = program_bodies(MULTI_WRAP);
     // chain -> wrap1 -> H.fresh: processing callers before callees would leave `chain` without a summary.
-    assert_eq!(named(&Summaries::of(&bodies, &tcx)).get("chain"), Some(&0));
+    assert_eq!(named(&Summaries::of(&bodies, &tcx)).get("chain"), Some(&BufResult::FreshIn(0)));
 }
 
 #[test]
@@ -302,7 +303,7 @@ fn a_call_result_takes_the_owner_of_the_current_instance_of_the_argument_arena_o
     let (tcx, bodies) = program_bodies(HOLDER);
     let body = bodies.iter().find(|b| b.name == "main").unwrap();
     let (arg, dest) = (Local(1), buf_locals(body, &tcx)[0]);
-    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]), ..Summaries::default() };
+    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), BufResult::FreshIn(0))]), ..Summaries::default() };
     let cx = make_ctx(body, &tcx, None, &sums);
     let call = TermKind::Call { callee: "H.fresh".into(), args: vec![Operand::Copy(Place::local(arg))], hidden: vec![], dest: Place::local(dest), target: None, ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     let mut st = s();
@@ -381,7 +382,7 @@ fn an_owned_call_result_gives_the_names_of_the_previous_execution_of_the_site_an
     let (b2, ex) = with_bufs(body, &tcx, 3);
     let (dest, arg) = (buf_locals(body, &tcx)[0], Local(1));
     let (keep, kept_m, consumed) = (ex[0], ex[1], ex[2]);
-    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), 0)]), ..Summaries::default() };
+    let sums = Summaries { buf: BTreeMap::from([("H.fresh".to_string(), BufResult::FreshIn(0))]), ..Summaries::default() };
     let cx = make_ctx(&b2, &tcx, None, &sums);
     let bi = body.blocks.iter().position(|b| matches!(&b.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { callee, .. }) if callee == "H.fresh")).unwrap();
     let site = TERM_SITE + bi as u32;
@@ -862,8 +863,8 @@ fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_n
     let cx = make_ctx(&b2, &tcx, None, &sums);
     let mut st = grow_state(&[src]);
     set(&mut st, src, &[known(1)]);
-    set(&mut st, param, &[Store::Entry]);
-    set(&mut st, other_param, &[Store::Entry]);
+    set(&mut st, param, &[Store::Entry(0)]);
+    set(&mut st, other_param, &[Store::Entry(1)]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
     assert!(!dead(&st, param) && !dead(&st, other_param), "a parameter is not a storage allocated here: {:?}", st.bufs);
     // A name with no provenance may still be the allocation (a call result that returned its argument).
@@ -873,8 +874,8 @@ fn a_parameter_buffer_predates_the_allocations_of_the_body_so_growing_one_does_n
     assert!(dead(&st, unrecorded), "{:?}", st.bufs);
     // Growing a parameter's buffer (or an unrecorded one) may consume a field and another parameter's storage.
     let mut st = grow_state(&[src]);
-    set(&mut st, src, &[Store::Entry]);
-    set(&mut st, other_param, &[Store::Entry]);
+    set(&mut st, src, &[Store::Entry(0)]);
+    set(&mut st, other_param, &[Store::Entry(1)]);
     set(&mut st, param, &[known(2)]);
     run(&cx, &mut st, &grow(Local(0), src), 3);
     assert!(dead(&st, other_param) && st.bufs.key_dead(&fkey(7, 0)), "{:?}", st.bufs);
@@ -1651,7 +1652,8 @@ fn call_mediated_replacement_invalidates_revived_field() {
     let k = classed(2);
     let (body, bi) = call_block(&k);
     for (preserving, kept) in [(BTreeSet::new(), false), (BTreeSet::from(["H.touch".to_string()]), true)] {
-        let sums = Summaries { field_preserving: preserving, ..Summaries::default() };
+        // The callee has a contract, as `Summaries::of` gives one in the same pass as `field_preserving` (it grows no buffer).
+        let sums = Summaries { field_preserving: preserving, effects: BTreeMap::from([("H.touch".to_string(), BufEffects::default())]), ..Summaries::default() };
         let cx = make_ctx(&body, &k.tcx, None, &sums);
         let mut st = revived_scratch(&cx, &k);
         cx.block(bi, &mut st, &mut |_, _| {});
@@ -2097,4 +2099,246 @@ fn a_deref_handle_copy_keeps_the_revivals_of_independent_fields_and_still_forget
         assert!(st.bufs.is_revived(&key) && !cx.is_dead(&st, &field_of(THIS, SCRATCH)), "{dst:?}: {:?}", st.bufs);
         assert_ne!(st.bufs.fact(k.y), fact(&[known(9)]), "{dst:?}: the old facts of `y` are forgotten");
     }
+}
+
+// --- #467 C1: a forwarded buffer keeps the identity of the argument ---
+
+#[test]
+fn a_returned_parameter_is_forwarded_with_its_index_and_nothing_else_is() {
+    with_returned_buf(|cx| {
+        let r = cx.body.ret;
+        let mut st = s();
+        st.bufs.set(r, Fact::of(Store::Entry(2)));
+        assert_eq!(cx.returned_buf(&st), Some(BufResult::Forwarded(2)), "the index is the parameter's own position");
+        let variant = |edit: &dyn Fn(&mut S)| {
+            let mut v = st.clone();
+            edit(&mut v);
+            cx.returned_buf(&v)
+        };
+        assert_eq!(variant(&|v| v.bufs.set(r, Fact { consumed: true, ..Fact::of(Store::Entry(2)) })), None, "a relocated parameter");
+        assert_eq!(variant(&|v| v.bufs.set(r, fact(&[Store::Entry(0), Store::Entry(1)]))), None, "two indices");
+        for extra in [Store::Unrecorded, Store::Earlier(3), Store::Empty(1), known(4), Store::Known(fkey(1, 0))] {
+            assert_eq!(variant(&|v| v.bufs.set(r, fact(&[Store::Entry(2), extra]))), None, "{extra:?}");
+        }
+        for alone in [Store::Unrecorded, Store::Earlier(3), Store::Empty(1)] {
+            assert_eq!(variant(&|v| v.bufs.set(r, Fact::of(alone))), None, "{alone:?}");
+        }
+    });
+}
+
+#[test]
+fn forwarding_never_creates_freshness() {
+    // `copied` keeps the fact whole: an `Entry` stays an `Entry`, so it is never `publishable`, born or a single fresh site.
+    let mut b = Bufs::default();
+    b.set(Local(1), Fact::of(Store::Entry(3)));
+    let c = b.copied(Local(1));
+    assert_eq!(c, Fact::of(Store::Entry(3)));
+    b.set(Local(2), c);
+    assert!(!b.publishable(Local(2)) && b.single_fresh(Local(2)).is_none());
+    // A consumed source stays consumed in the copy.
+    b.mark_dead(BufKey::Site(9));
+    b.set(Local(4), Fact { consumed: true, ..Fact::of(Store::Entry(3)) });
+    assert!(b.copied(Local(4)).consumed);
+}
+
+#[test]
+fn a_redefined_base_moves_the_field_keys_of_a_snapshot_like_those_of_the_state() {
+    let (l, other) = (Local(5), Local(6));
+    let moved = Store::Known(BufKey::Field { base: Local(u32::MAX), class: 90, path: 0, nested: false });
+    let f = Fact::of(Store::Known(BufKey::Field { base: l, class: 90, path: 0, nested: false }));
+    assert_eq!(f.clone().rebased(l), Fact::of(moved));
+    assert_eq!(f.clone().rebased(other), f, "another base is untouched");
+    let mut b = Bufs::default();
+    b.set(Local(1), f);
+    b.forget(l);
+    assert_eq!(b.fact(Local(1)), Fact::of(moved), "`forget` applies the same rule");
+}
+
+// --- #467: the owner proof of a grow, on the alternatives of the name ---
+
+fn grow_findings(alts: &[Store], owner: Option<Own>, arena_owner: Own) -> Vec<String> {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 2);
+    let (src, dst) = (ex[0], ex[1]);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let mut st = grow_state(&[]);
+    st.f.insert(Local(1), arena_owner);
+    match owner {
+        Some(o) => {
+            st.f.insert(src, o);
+        }
+        None => {
+            st.f.remove(&src);
+        }
+    }
+    set(&mut st, src, alts);
+    let mut found = Vec::new();
+    cx.stmt(&mut st, &grow(dst, src), 3, 0, &mut |_, m| found.push(m));
+    found.into_iter().filter(|m| m.contains("BufGrow")).collect()
+}
+
+const ARENA: Own = Own::Dyn(Local(9));
+
+#[test]
+fn a_fresh_or_ref_arg_owner_is_not_a_proof_that_two_arenas_are_one() {
+    for o in [Own::Fresh, Own::RefArg(0), Own::AnyScoped] {
+        let f = grow_findings(&[known(1)], Some(o), o);
+        assert_eq!(f.len(), 1, "{o:?} on both sides proves nothing: {f:?}");
+        assert!(f[0].contains("OwnerUnknown"), "{f:?}");
+    }
+    assert!(grow_findings(&[known(1)], Some(ARENA), ARENA).is_empty(), "control: one proven arena");
+}
+
+#[test]
+fn a_grow_looks_at_every_alternative_not_at_the_joined_owner() {
+    // `st.f` says `ARENA` (the join of an empty buffer and an owned one reduces to the owner), yet the alternatives decide.
+    assert!(grow_findings(&[Store::Empty(1), known(1)], Some(ARENA), ARENA).is_empty(), "an empty alternative is allowed by a grow");
+    assert!(grow_findings(&[known(1), known(2)], Some(ARENA), ARENA).is_empty(), "several sites of one proven arena");
+    let f = grow_findings(&[known(1), known(2)], Some(Own::Dyn(Local(8))), ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerMismatch"), "{f:?}");
+    let f = grow_findings(&[known(1), known(2)], None, ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerUnknown"), "{f:?}");
+    let f = grow_findings(&[Store::Known(fkey(1, 0)), Store::Known(fkey(1, 1))], Some(ARENA), ARENA);
+    assert!(f.len() == 1 && f[0].contains("MultipleAlternatives"), "{f:?}");
+    let f = grow_findings(&[Store::Unrecorded], None, ARENA);
+    assert!(f.len() == 1 && f[0].contains("OwnerUnknown"), "{f:?}");
+}
+
+fn store_findings(alts: &[Store], with_arena: bool) -> Vec<String> {
+    let (tcx, bodies) = program_bodies(HOLDER);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (b2, ex) = with_bufs(body, &tcx, 1);
+    let sums = Summaries::default();
+    let cx = make_ctx(&b2, &tcx, None, &sums);
+    let mut st = grow_state(&[ex[0]]);
+    set(&mut st, ex[0], alts);
+    let arena = with_arena.then_some(ArenaTarget::ObjectArena(Local(1)));
+    let s = stmt_of(StmtKind::Intrinsic { dst: None, op: IntrinsicOp::SlotStore, args: vec![Operand::Copy(Place::local(ex[0])), Operand::Const(Const::Int(0)), Operand::Const(Const::Int(1))], arena });
+    let mut found = Vec::new();
+    cx.stmt(&mut st, &s, 3, 0, &mut |_, m| found.push(m));
+    found.into_iter().filter(|m| m.contains("SlotStore")).collect()
+}
+
+#[test]
+fn a_store_into_an_arena_is_strict_and_a_store_without_one_needs_no_owner() {
+    assert!(store_findings(&[Store::Empty(1)], false).is_empty(), "no arena, no requirement");
+    assert!(store_findings(&[Store::Unrecorded], false).is_empty());
+    let f = store_findings(&[Store::Empty(1)], true);
+    assert!(f.len() == 1 && f[0].contains("Strict") && f[0].contains("Empty"), "{f:?}");
+    let f = store_findings(&[Store::Empty(1), known(1)], true);
+    assert!(f.len() == 1 && f[0].contains("reason: Empty"), "an empty alternative under Strict: {f:?}");
+    assert!(store_findings(&[known(1)], true).is_empty(), "an owned buffer in its own arena");
+}
+
+// --- the order of a call's transfer (#467): the effects hit what the operands name before the call, the result comes after ---
+
+const CALLS: &str = "class H {\n    n: i32\n    unsafe fun next(b: Buf<i32>): Buf<i32> {\n        return bufAlloc::<i32>(arenaOf(this), 2)\n    }\n\
+    unsafe fun fwd(b: Buf<i32>, c: Buf<i32>): Buf<i32> {\n        return b\n    }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val a = bufEmpty::<i32>()\n        val c = bufEmpty::<i32>()\n        val r = h.next(move a)\n        val f = h.fwd(move c, bufEmpty::<i32>())\n        return 0\n    }\n}\n";
+
+/// The block of `main` calling `callee`, with the places of its arguments and its destination.
+fn call_in_main(body: &Body, callee: &str) -> (usize, Vec<Place>, Place) {
+    body.blocks.iter().enumerate().find_map(|(bi, b)| match &b.term.as_ref()?.kind {
+        TermKind::Call { callee: c, args, dest, .. } if c == callee => Some((bi, args.iter().map(|a| a.place().cloned().unwrap_or_else(|| Place::local(Local(0)))).collect(), dest.clone())),
+        _ => None,
+    }).expect("main calls the callee")
+}
+
+/// `body` with the destination of its `callee` call replaced.
+fn with_dest(body: &Body, callee: &str, new_dest: &Place) -> Body {
+    let mut b = body.clone();
+    for blk in &mut b.blocks {
+        if let Some(TermKind::Call { callee: c, dest, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
+            if c == callee {
+                *dest = new_dest.clone();
+            }
+        }
+    }
+    b
+}
+
+fn reloc_sums(callee: &str, result: BufResult, relocates: &[usize]) -> Summaries {
+    Summaries {
+        buf: BTreeMap::from([(callee.to_string(), result)]),
+        effects: BTreeMap::from([(callee.to_string(), BufEffects { relocates: relocates.iter().copied().collect(), ..BufEffects::default() })]),
+        ..Summaries::default()
+    }
+}
+
+/// Transfer-contract tests: the summaries are synthetic (a state no one program produces, since ownership rejects an old alias across
+/// loop iterations), the transfer is the production `Ctx::block`.
+#[test]
+fn a_call_that_relocates_its_argument_and_returns_a_new_instance_of_the_same_site_consumes_the_old_one() {
+    let (tcx, bodies) = program_bodies(CALLS);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (bi, args, dest) = call_in_main(main, "H.next");
+    let (mut b2, ex) = with_bufs(main, &tcx, 2);
+    // Only the call is under test: the statements before it in its block would redefine the state set up below.
+    b2.blocks[bi].stmts.clear();
+    let (a, recv) = (args[1].local, args[0].local);
+    let (alias, other) = (ex[0], ex[1]);
+    let key = BufKey::Site(TERM_SITE + bi as u32);
+    let sums = reloc_sums("H.next", BufResult::FreshIn(0), &[1]);
+    let state = || {
+        let mut st = grow_state(&[]);
+        st.f.insert(recv, Own::Dyn(Local(9)));
+        st.pv.insert(recv, alt(Root::By(BTreeSet::new())));
+        st.bufs.mark_born(key);
+        set(&mut st, a, &[Store::Known(key)]);
+        set(&mut st, alias, &[Store::Known(key)]);
+        set(&mut st, other, &[Store::Known(BufKey::Site(7))]);
+        st
+    };
+    // The destination is a new local, then the argument itself (`a = next(a)`).
+    for (name, body, result) in [("fresh destination", b2.clone(), dest.local), ("dest == argument", with_dest(&b2, "H.next", &Place::local(a)), a)] {
+        let cx = make_ctx(&body, &tcx, None, &sums);
+        let mut st = state();
+        cx.block(bi, &mut st, &mut |_, _| {});
+        assert!(dead(&st, alias), "{name}: the other alias of the relocated instance is consumed");
+        assert!(a == result || dead(&st, a), "{name}: the argument is consumed");
+        assert!(!dead(&st, result), "{name}: the new instance is live");
+        assert_eq!(st.bufs.fact(result), fact(&[Store::Known(key)]), "{name}: `Site(K)` names the new instance");
+        assert!(!dead(&st, other), "{name}: an independent allocation stays live");
+        assert!(!st.bufs.key_dead(&key), "{name}: the key is the new instance's");
+        // The next execution of the site hands the first result back in (`previous = move fresh`), with its own alias.
+        let mut again = st.clone();
+        set(&mut again, a, &[Store::Known(key)]);
+        again.bufs.set(alias, fact(&[Store::Known(key)]));
+        cx.block(bi, &mut again, &mut |_, _| {});
+        assert!(dead(&again, alias), "{name}: second execution: the alias of the instance handed in is consumed");
+        assert!(!dead(&again, result) && !dead(&again, other), "{name}: second execution: the result and the independent buffer are live");
+    }
+}
+
+#[test]
+fn a_forwarded_result_is_the_argument_as_the_relocation_of_the_same_call_left_it() {
+    let (tcx, bodies) = program_bodies(CALLS);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let (bi, args, dest) = call_in_main(main, "H.fwd");
+    let (fwd, other) = (args[1].local, args[2].local);
+    let mut main = main.clone();
+    main.blocks[bi].stmts.clear();
+    let main = &main;
+    // A parameter's storage has no key a relocation marks dead: only the `consumed` flag of a name can tell it was relocated.
+    let param = Store::Entry(1);
+    let run_with = |relocates: &[usize]| {
+        let sums = reloc_sums("H.fwd", BufResult::Forwarded(1), relocates);
+        let cx = make_ctx(main, &tcx, None, &sums);
+        let mut st = s();
+        set(&mut st, fwd, &[param]);
+        set(&mut st, other, &[param]);
+        cx.block(bi, &mut st, &mut |_, _| {});
+        st
+    };
+    // `fwd(a, c)` returns `a` and relocates `c`, which may be `a`'s storage: the result is the consumed storage.
+    let st = run_with(&[2]);
+    assert!(st.bufs.fact(dest.local).consumed && dead(&st, dest.local), "the result keeps the consumed state of its argument");
+    assert_eq!(st.bufs.fact(dest.local).alts, BTreeSet::from([param]), "and its storage identity");
+    // Contract check, not a Bork reproducer: no relocation, the result is as live as its argument.
+    let st = run_with(&[]);
+    assert!(!dead(&st, dest.local) && !dead(&st, fwd), "no relocation: live");
+    assert_eq!(st.bufs.fact(dest.local), fact(&[param]), "the identity of the argument, no new `Site`");
+    assert!(!st.bufs.is_born(&BufKey::Site(TERM_SITE + bi as u32)), "a forwarded result is never a new allocation");
 }

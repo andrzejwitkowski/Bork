@@ -316,6 +316,37 @@ fn unsafe_method(methods: &str) -> String {
 }
 
 #[test]
+fn an_alias_of_a_field_from_a_call_without_a_summary_dies_when_the_field_grows() {
+    // `get` hands the buffer to `keep` before returning it, so it has no `BufResult`: `old` has no `names` entry, yet it may be
+    // `this.a`, which `grow` relocates.
+    let get = "    unsafe fun get(): Buf<i32> {\n        val b = this.a\n        this.keep(b)\n        return b\n    }\n    unsafe fun keep(b: Buf<i32>) {\n    }\n\
+    unsafe fun grow() {\n        val o = this.a\n        this.a = bufGrow(&o, 8)\n    }\n";
+    let run = |use_old: &str| unsafe_method(&format!("{get}    unsafe fun run(): i32 {{\n        val old = this.get()\n        this.grow()\n        return {use_old}\n    }}\n"));
+    assert_clean(&run("this.a.cap()"));
+    assert_rejected(&run("old.cap()"), RELOCATED_USE);
+}
+
+#[test]
+fn a_rebound_callee_that_returns_the_new_field_buffer_gives_a_live_result() {
+    // `growAndGet` relocates `this.a`, stores the new buffer and returns it: `FieldGrowth::Rebound`, and the result is no old alias.
+    let grow = "    unsafe fun growAndGet(): Buf<i32> {\n        val old = this.a\n        this.a = bufGrow(&old, 8)\n        this.keep(this.a)\n        return this.a\n    }\n    unsafe fun keep(b: Buf<i32>) {\n    }\n";
+    let run = |body: &str| unsafe_method(&format!("{grow}    unsafe fun wrap(): Buf<i32> {{\n        return this.growAndGet()\n    }}\n    unsafe fun run(): i32 {{\n{body}    }}\n"));
+    assert_clean(&run("        val current = this.growAndGet()\n        return current.cap()\n"));
+    assert_clean(&run("        val current = this.wrap()\n        return current.cap()\n"));
+    assert_rejected(&run("        val old = this.a\n        val g = this.growAndGet()\n        return old.cap()\n"), RELOCATED_USE);
+}
+
+#[test]
+fn every_alias_of_a_relocated_source_is_consumed_not_only_the_first() {
+    // `b` and `c` both forward `a`; `bufGrow(&a)` relocates it: each copy is a T1 on its own `cap`.
+    for used in ["b", "c"] {
+        let f = findings_of(&gate_fixtures::forward_two_copies(used), "H.run");
+        assert!(f.iter().all(|m| m.contains(RELOCATED_USE)), "{used}: {f:#?}");
+        assert_eq!(f.len(), 1, "{used}: exactly the one use is rejected: {f:#?}");
+    }
+}
+
+#[test]
 fn a_buffer_alive_from_the_previous_iteration_stays_usable_when_the_site_allocates_again() {
     // `previous` holds the storage of the earlier iteration while `next` is a new one from the same site.
     assert_clean(&unsafe_method("    unsafe fun run(): i32 {\n        var previous = bufEmpty::<i32>()\n        var i = 0\n        while (i < 3) {\n            val next = bufAlloc::<i32>(arenaOf(this), 2)\n            val c = previous.cap()\n            previous = move next\n            i = i + 1\n        }\n        return 0\n    }\n"));
@@ -686,4 +717,281 @@ fun main() {\n    val reference = make()\n    val text = when reference {\n     
 #[test]
 fn a_string_copied_out_of_an_observed_payload_needs_no_observation() {
     assert_clean(PRESENCE_STRING);
+}
+
+// ---- #467 C1: `Forwarded` buffer results ----
+
+const RELOCATED_USE: &str = "names a buffer whose storage may have been relocated";
+const PASSED_RELOCATED: &str = "is passed to a call but names a buffer whose storage may have been relocated";
+
+/// The findings of function `name` only (`fn H.run: ...`), so a clean helper and the one expected error are told apart.
+fn findings_of(src: &str, name: &str) -> Vec<String> {
+    findings(src).into_iter().filter(|m| m.starts_with(&format!("fn {name}:"))).collect()
+}
+
+fn assert_reachable(src: &str, names: &[&str]) {
+    let bodies = gate_fixtures::body_names(src);
+    for n in names {
+        assert!(bodies.iter().any(|b| b == n), "{n} must survive monomorphization: {bodies:?}");
+    }
+}
+
+#[test]
+fn a_forwarded_buffer_keeps_its_owner_when_the_receiver_is_in_another_arena() {
+    assert_clean(&gate_fixtures::forward_foreign_receiver("h"));
+    // Control: the receiver of the other arena does not own `b`.
+    assert_rejected(&gate_fixtures::forward_foreign_receiver("h2"), "OwnerMismatch");
+}
+
+#[test]
+fn a_forwarded_buffer_may_be_published_once() {
+    assert_reachable(&gate_fixtures::forward(), &["H.same"]);
+    assert_clean(&gate_fixtures::forward());
+}
+
+#[test]
+fn a_forwarded_buffer_is_the_argument_storage_so_its_old_alias_dies_with_a_grow() {
+    let src = gate_fixtures::forward_after();
+    assert_reachable(&src, &["H.same", "H.run"]);
+    let f = findings(&src);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].starts_with("fn H.run:") && f[0].contains(RELOCATED_USE), "{f:#?}");
+    assert_eq!(findings_of(&src, "H.same"), Vec::<String>::new());
+}
+
+#[test]
+fn a_second_forwarded_copy_is_rejected_after_the_original_grew() {
+    let f = findings_of(&gate_fixtures::forward_copies(), "H.run");
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].contains(RELOCATED_USE), "{f:#?}");
+}
+
+#[test]
+fn a_wrapper_over_a_forwarding_callee_forwards_too() {
+    let src = gate_fixtures::forward_wrapper();
+    assert_reachable(&src, &["H.same", "H.wrap"]);
+    assert_clean(&src);
+}
+
+#[test]
+fn a_copy_of_a_parameter_keeps_its_entry() {
+    assert_clean(&gate_fixtures::forward_copy_param(false));
+    let f = findings(&gate_fixtures::forward_copy_param(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "only the second publication: {f:#?}");
+}
+
+#[test]
+fn growing_an_independent_buffer_keeps_a_forwarded_one_valid() {
+    assert_clean(&gate_fixtures::forward_independent());
+}
+
+#[test]
+fn a_forwarded_buffer_published_twice_is_rejected_on_the_second_publication_only() {
+    assert_clean(&gate_fixtures::forward_publish(false));
+    let f = findings(&gate_fixtures::forward_publish(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+    assert_eq!(f.len(), 1, "{f:#?}");
+}
+
+#[test]
+fn a_wrapper_that_swaps_its_parameters_maps_the_forwarded_index() {
+    let src = gate_fixtures::forward_entry_remapping("");
+    assert_reachable(&src, &["H.pick", "H.swap"]);
+    // `swap(a, c)` returns `a` (it hands `pick` the swapped pair): publishing `c` is independent, publishing `a` again is the
+    // second publication.
+    assert_clean(&gate_fixtures::forward_entry_remapping("        val t = S(c, bufEmpty::<i32>(), 0)"));
+    let f = findings(&gate_fixtures::forward_entry_remapping("        val t = S(a, bufEmpty::<i32>(), 0)"));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+}
+
+#[test]
+fn a_forwarded_result_does_not_restore_a_relocated_storage() {
+    let f = findings_of(&gate_fixtures::forward_effect_interaction(), "H.run");
+    assert!(f.iter().any(|m| m.contains(PASSED_RELOCATED)), "the relocated argument is rejected at the call: {f:#?}");
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "and the result stays dead: {f:#?}");
+}
+
+#[test]
+fn a_forwarded_field_keeps_the_identity_of_its_field() {
+    // Growing the copy of `this.buf` kills the `S.buf` class only: `this.other` stays readable, `this.buf` does not.
+    assert_clean(&gate_fixtures::forward_field("this.other"));
+    let f = findings(&gate_fixtures::forward_field("this.buf"));
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE)), "{f:#?}");
+}
+
+#[test]
+fn a_holder_receiver_passed_to_a_forwarding_wrapper_still_leaks_its_buffer() {
+    let src = gate_fixtures::forward_holder_receiver();
+    assert_reachable(&src, &["H.same", "wrap"]);
+    // `H.same` forwards (its receiver is not a leak: `this` is never passed on), but `wrap` hands `h`, which holds a `Buf`, to a call.
+    assert_rejected(&src, NO_OWNER);
+}
+
+#[test]
+fn a_forwarded_segmented_buffer_behaves_like_a_forwarded_buffer() {
+    assert_reachable(&gate_fixtures::seg_forward_wrapper(false), &["H.same", "H.wrap"]);
+    assert_clean(&gate_fixtures::seg_forward_wrapper(false));
+    let f = findings(&gate_fixtures::seg_forward_wrapper(true));
+    assert_eq!(f.iter().filter(|m| m.contains(NOT_NEW)).count(), 1, "{f:#?}");
+}
+
+/// The findings of `src` after `dest = args[arg]` was written into every call of `callee`: the shape `a = same(a)` the frontend
+/// cannot express. Exactly one call must be rewritten, or the edit is an identity and the test proves nothing.
+fn findings_with_retarget(src: &str, callee: &'static str, arg: usize) -> Vec<String> {
+    let rewrites = std::cell::Cell::new(0);
+    let f = findings_with(src, |b| {
+        for blk in &mut b.blocks {
+            if let Some(bork::mir::TermKind::Call { callee: c, args, dest, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
+                if c == callee {
+                    *dest = args[arg].place().expect("a place argument").clone();
+                    rewrites.set(rewrites.get() + 1);
+                }
+            }
+        }
+    });
+    assert_eq!(rewrites.get(), 1, "exactly one `{callee}` call is rewritten");
+    f
+}
+
+#[test]
+fn a_call_result_written_over_its_own_argument_keeps_the_storage_of_the_argument() {
+    let src = gate_fixtures::forward_dest_is_argument(false);
+    assert_clean(&src);
+    // `a = same(a)`: the fresh, unpublished storage stays publishable, it is neither lost nor made fresh again.
+    assert_eq!(findings_with_retarget(&src, "H.same", 1), Vec::<String>::new());
+}
+
+#[test]
+fn a_call_result_written_over_a_relocated_argument_stays_relocated() {
+    let src = gate_fixtures::forward_dest_is_argument(true);
+    let f = findings_with_retarget(&src, "H.same", 1);
+    assert!(f.iter().any(|m| m.starts_with("fn H.run:") && m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the snapshot must not revive the storage: {f:#?}");
+}
+
+// ---- #467 C2: owner requirements through calls ----
+
+const GROW_OWNER: &str = "T1: BufGrow: the source buffer is not proven to be owned by the destination arena";
+
+#[test]
+fn an_empty_buffer_may_be_grown_and_an_owned_one_handed_to_dispatch() {
+    for src in [gate_fixtures::empty_grow(), gate_fixtures::owned_mixed()] {
+        assert_reachable(&src, &["H.expand", "H.run"]);
+        assert_clean(&src);
+    }
+}
+
+#[test]
+fn an_empty_buffer_handed_to_a_callee_that_may_write_it_is_one_error_at_the_call_in_the_caller() {
+    for (src, callee) in [(gate_fixtures::empty_mixed(false), "H.dispatch"), (gate_fixtures::empty_mixed(true), "H.dispatch_rev"), (gate_fixtures::joined_mixed(), "H.dispatch")] {
+        assert_reachable(&src, &["H.expand", "H.write", callee, "H.run"]);
+        let f = findings(&src);
+        assert_eq!(f.len(), 1, "exactly one error: {f:#?}");
+        assert!(f[0].starts_with("fn H.run:") && f[0].contains(&format!("call `{callee}`")) && f[0].contains("Strict") && f[0].contains("reason: Empty"), "{f:#?}");
+        for helper in ["H.expand", "H.write", callee] {
+            assert_eq!(findings_of(&src, helper), Vec::<String>::new(), "{helper} exports its requirement and stays clean");
+        }
+    }
+}
+
+#[test]
+fn several_allocations_of_one_arena_are_one_owner_and_two_parameters_arenas_are_not() {
+    assert_clean(&gate_fixtures::joined_same_arena_grow());
+    let f = findings_of(&gate_fixtures::joined_different_arena_grow(), "H.run");
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].contains(GROW_OWNER) && f[0].contains("OwnerUnknown"), "{f:#?}");
+}
+
+#[test]
+fn a_relocation_a_callee_makes_reaches_the_buffer_of_its_caller_also_through_a_wrapper() {
+    for wrapper in [false, true] {
+        let src = gate_fixtures::after(wrapper);
+        assert_reachable(&src, &["H.expand", "H.run"]);
+        let f = findings(&src);
+        assert_eq!(f.len(), 1, "only the use after the call: {f:#?}");
+        assert!(f[0].starts_with("fn H.run:") && f[0].contains(RELOCATED_USE), "{f:#?}");
+    }
+}
+
+#[test]
+fn a_buffer_of_one_arena_handed_to_a_callee_that_grows_it_in_another_is_rejected_at_the_call() {
+    let src = gate_fixtures::cross();
+    assert_reachable(&src, &["H.extend", "main"]);
+    let f = findings(&src);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    for needle in ["fn main:", "T1: call `H.extend`", "AllowEmpty", "OwnerMismatch", "owner:", "storage:"] {
+        assert!(f[0].contains(needle), "{needle}: {f:#?}");
+    }
+    assert_eq!(findings_of(&src, "H.extend"), Vec::<String>::new());
+}
+
+#[test]
+fn a_requirement_a_body_cannot_export_stays_an_error_in_that_body() {
+    for (src, name) in [(gate_fixtures::recursive_owner_requirement(), "H.again"), (gate_fixtures::mutual_recursive_owner_requirement(), "H.ping"), (gate_fixtures::no_return_owner_requirement(), "H.never")] {
+        assert_reachable(&src, &[name]);
+        let f = findings_of(&src, name);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert!(f[0].contains(GROW_OWNER) && f[0].contains("does not export its contract"), "{f:#?}");
+    }
+}
+
+// ---- #467 C2: growth through fields ----
+
+fn assert_field(call: &str, use_: &str, rejected: bool) {
+    let src = gate_fixtures::field_effect(call, use_);
+    assert_reachable(&src, &["F.run"]);
+    let f = findings(&src);
+    if rejected {
+        // A read through `this.buf` reports the place and the loaded temporary: at least one, and only the use of the dead buffer.
+        assert!(!f.is_empty() && f.len() <= 2, "{call} then {use_}: {f:#?}");
+        assert!(f.iter().all(|m| m.starts_with("fn F.run:") && m.contains(RELOCATED_USE)), "{f:#?}");
+    } else {
+        assert_eq!(f, Vec::<String>::new(), "{call} then {use_}");
+    }
+}
+
+#[test]
+fn growth_through_a_field_kills_the_old_alias_in_the_caller_whatever_the_callee_returns() {
+    assert_field("this.grow()", "old.cap()", true);
+    assert_field("val r = this.grow_n()", "old.cap()", true);
+    assert_field("this.maybe(flag)", "old.cap()", true);
+}
+
+#[test]
+fn a_callee_that_only_reads_or_grows_its_own_buffer_leaves_the_aliases_of_the_caller_alone() {
+    assert_field("this.peek()", "old.cap()", false);
+    assert_field("this.mk()", "old.cap()", false);
+}
+
+#[test]
+fn a_rebound_field_is_read_afresh_and_a_lost_one_is_not() {
+    assert_field("this.grow()", "this.buf.cap()", false);
+    assert_field("this.lose()", "this.buf.cap()", true);
+}
+
+#[test]
+fn growth_travels_through_wrappers_that_return_nothing_or_a_scalar_and_a_local_growth_does_not() {
+    assert_field("this.wrap_unit()", "old.cap()", true);
+    assert_field("val r = this.wrap_scalar()", "old.cap()", true);
+    assert_field("val r = this.wrap_mk()", "old.cap()", false);
+    assert_field("this.wrap_unit()", "this.buf.cap()", false);
+}
+
+#[test]
+fn a_call_with_no_contract_that_may_reach_a_buffer_is_assumed_to_grow_it() {
+    assert_field("this.rec(2)", "old.cap()", true);
+}
+
+#[test]
+fn a_rebound_callee_does_not_revive_a_field_the_caller_already_relocated() {
+    let src = gate_fixtures::field_effect("val g = bufGrow(&old, 4)\n        this.grow()", "this.buf.cap()");
+    let f = findings_of(&src, "F.run");
+    assert!(!f.is_empty() && f.iter().all(|m| m.contains(RELOCATED_USE)), "{f:#?}");
+}
+
+#[test]
+fn a_forwarded_result_stays_consumed_when_its_argument_was_consumed_only_as_an_alias() {
+    let src = gate_fixtures::forward_consumed_alias();
+    assert_reachable(&src, &["H.same", "H.two"]);
+    let f = findings_of(&src, "H.two");
+    assert!(f.iter().any(|m| m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the use of the forwarded result is rejected, not only the call: {f:#?}");
 }
