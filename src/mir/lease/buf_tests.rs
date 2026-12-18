@@ -2355,6 +2355,139 @@ const STORAGE_CALL_FIXTURES: &[(&str, &str)] = &[
     ("bound_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/bound_segbuf.bork")),
 ];
 
+// #485: FreshIn whose result already holds an active lease, closed block (`active`) and open block (`open`, the control).
+const ACTIVE_FIXTURES: &[(&str, &str, bool)] = &[
+    ("fresh_in_active_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_buf.bork"), false),
+    ("fresh_in_active_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_segbuf.bork"), false),
+    ("fresh_in_active_buf_open", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_buf_open.bork"), true),
+    ("fresh_in_active_segbuf_open", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_segbuf_open.bork"), true),
+];
+
+fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
+    let mut it = bodies.iter().filter(|b| b.name == name);
+    let b = it.next().unwrap_or_else(|| panic!("no body {name}"));
+    assert!(it.next().is_none(), "two bodies named {name}");
+    b
+}
+
+/// Follows plain `Assign(x, Use(Move|Copy y))` / `Move` forwarding back to the origin local.
+fn origin(body: &Body, mut l: Local) -> Local {
+    'next: loop {
+        for st in body.blocks.iter().flat_map(|b| &b.stmts) {
+            match &st.kind {
+                StmtKind::Assign(d, Rvalue::Use(Operand::Move(src) | Operand::Copy(src))) | StmtKind::Move { dst: d, src }
+                    if d.local == l && d.proj.is_empty() && src.proj.is_empty() => {
+                    l = src.local;
+                    continue 'next;
+                }
+                _ => {}
+            }
+        }
+        return l;
+    }
+}
+
+fn intrinsics(body: &Body) -> Vec<(IntrinsicOp, Option<Local>, Vec<Local>)> {
+    body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|st| match &st.kind {
+        StmtKind::Intrinsic { dst, op, args, .. } => {
+            Some((*op, dst.as_ref().map(|d| origin(body, d.local)), args.iter().filter_map(|a| a.place().map(|p| origin(body, p.local))).collect()))
+        }
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn fresh_in_active_fixtures_have_a_fresh_in_summary_and_no_relocation() {
+    for (name, src, _) in ACTIVE_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let sums = Summaries::of(&bodies, &tcx);
+        assert_eq!(named(&sums).get("H.built"), Some(&BufResult::FreshIn(0)), "{name}: built() is FreshIn(0), not Forwarded/Unknown");
+        let built = sums.effects.get("H.built").unwrap_or_else(|| panic!("{name}: no effects for H.built"));
+        assert!(built.relocates.is_empty(), "{name}: built relocates no argument: {built:?}");
+        let put = sums.effects.get("H.put").unwrap_or_else(|| panic!("{name}: no effects for H.put"));
+        assert!(put.relocates.is_empty(), "{name}: put relocates nothing: {put:?}");
+        assert_eq!(put.fields, super::calls::FieldGrowth::NoGrowth, "{name}");
+        assert!(!named(&sums).contains_key("H.regrow"), "{name}: no regrow helper");
+    }
+}
+
+#[test]
+fn fresh_in_active_fixtures_store_before_growing_and_return_the_grown_storage() {
+    for (name, src, _) in ACTIVE_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let built = body_named(&bodies, "H.built");
+        let seg = name.contains("segbuf");
+        let (first, grow) = if seg { (IntrinsicOp::SegGrow, IntrinsicOp::SegGrow) } else { (IntrinsicOp::BufAlloc, IntrinsicOp::BufGrow) };
+        let ops = intrinsics(built);
+        let kinds: Vec<_> = ops.iter().map(|o| o.0).filter(|o| matches!(o, IntrinsicOp::BufAlloc | IntrinsicOp::SlotStore | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow)).collect();
+        assert_eq!(kinds, vec![first, IntrinsicOp::SlotStore, grow], "{name}: allocate, store the Ref, THEN grow: {kinds:?}");
+        let by = |op| ops.iter().filter(move |o| o.0 == op).collect::<Vec<_>>();
+        let (alloc, store, grown) = if seg {
+            let g = by(IntrinsicOp::SegGrow);
+            (g[0], by(IntrinsicOp::SlotStore)[0], g[1])
+        } else {
+            (by(IntrinsicOp::BufAlloc)[0], by(IntrinsicOp::SlotStore)[0], by(IntrinsicOp::BufGrow)[0])
+        };
+        let storage = alloc.1.expect("the allocation has a destination");
+        assert_eq!(store.2.first(), Some(&storage), "{name}: the Ref is stored into the storage that is grown next");
+        assert_eq!(grown.2.first(), Some(&storage), "{name}: the growth consumes that same storage");
+        assert_eq!(grown.1.map(|l| origin(built, l)), Some(origin(built, built.ret)), "{name}: the result of the last growth is what built returns");
+        let put = body_named(&bodies, "H.put");
+        assert!(intrinsics(put).iter().any(|o| o.0 == IntrinsicOp::SlotStore), "{name}: put overwrites a slot");
+        let adap = |b: &Body| b.locals.iter().filter(|l| tcx.is_adap_ref(l.ty)).count();
+        assert!(adap(built) >= 1 && adap(put) >= 1, "{name}: built and put hold an adaptive Ref local");
+        assert_eq!(adap(body_named(&bodies, "main")), 0, "{name}: main holds no adaptive Ref local");
+    }
+}
+
+fn ancestors(body: &Body, mut r: RegionId) -> Vec<RegionId> {
+    let mut v = vec![r];
+    while let Some(p) = body.regions[r.0 as usize].parent {
+        v.push(p);
+        r = p;
+    }
+    v
+}
+
+/// Regions of `main`'s calls in order: (callee, region at the call, flattened position).
+fn main_calls(main: &Body) -> Vec<(String, RegionId, usize)> {
+    let mut pos = 0;
+    let mut v = Vec::new();
+    for b in &main.blocks {
+        pos += b.stmts.len();
+        if let Some(Terminator { kind: TermKind::Call { callee, .. }, region, .. }) = &b.term {
+            v.push((callee.clone(), *region, pos));
+        }
+        pos += 1;
+    }
+    v
+}
+
+#[test]
+fn fresh_in_active_fixtures_close_the_node_region_before_the_overwrite() {
+    for (name, src, open) in ACTIVE_FIXTURES {
+        let (_, bodies) = program_bodies(src);
+        let main = body_named(&bodies, "main");
+        let calls = main_calls(main);
+        let at = |callee: &str, nth: usize| calls.iter().filter(|c| c.0 == callee).nth(nth).unwrap_or_else(|| panic!("{name}: call {callee} #{nth}")).clone();
+        let (built, put) = (at("H.built", 0), at("H.put", 0));
+        let make_a = at("make", 0);
+        assert!(make_a.2 < built.2 && built.2 < at("make", 1).2 && at("make", 1).2 < put.2, "{name}: make, built, make, put in order");
+        assert_eq!(make_a.1, built.1, "{name}: built runs in the first node's block");
+        // The block that owns node A: the innermost region of `make()` that does not also enclose `H.put`.
+        let live_at_put = ancestors(main, put.1);
+        let owner = ancestors(main, make_a.1).into_iter().find(|r| !live_at_put.contains(r));
+        let exits_before_put = |r: RegionId| main.blocks.iter().scan(0, |pos, b| { let p = *pos; *pos += b.stmts.len() + 1; Some((p, b)) })
+            .any(|(p, b)| b.stmts.iter().enumerate().any(|(i, s)| s.kind == StmtKind::RegionExit(r) && p + i < put.2));
+        if *open {
+            assert!(owner.is_none(), "{name}: A's region must still enclose H.put (open control): {owner:?}");
+        } else {
+            let r = owner.unwrap_or_else(|| panic!("{name}: A's region still encloses H.put"));
+            assert!(exits_before_put(r), "{name}: RegionExit({r:?}) must precede H.put");
+        }
+    }
+}
+
 #[test]
 fn raw_storage_fixtures_have_the_summaries_their_executables_rely_on() {
     for (name, src) in STORAGE_CALL_FIXTURES {
