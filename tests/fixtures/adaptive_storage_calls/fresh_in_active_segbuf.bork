@@ -1,0 +1,87 @@
+// #481/#485 internal fixture (fresh_in_active, segbuf): FreshIn whose result already holds a live adaptive lease.
+// H.built allocates storage in the receiver's arena, stores a live Ref into it, THEN grows it, and returns the grown storage.
+// The caller keeps it in H.buf and closes the first node's lexical block before H.put replaces that lease.
+// EXPECTED: Off "2\n2\n2\n2\n" exit 174; Pending/Eager "2\n0\n2\n0\n" exit 228.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+class H {
+    buf: SegBuf<Ref<Node>>
+    n: i32
+    unsafe fun built(r: ArenaRef<Node>): SegBuf<Ref<Node>> {
+        val e = segEmpty::<Ref<Node>>()
+        val a = segGrow(&e)
+        val q: Ref<Node> = r
+        slotStore(&a, 0, q)
+        return segGrow(&a)
+    }
+    unsafe fun put(r: ArenaRef<Node>) {
+        val b = this.buf
+        val q: Ref<Node> = r
+        slotStore(&b, 0, q)
+    }
+    unsafe fun capOf(): i32 {
+        return this.buf.cap()
+    }
+}
+fun main(): i32 {
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var a1 = 7
+    var a2 = 7
+    var b2 = 7
+    var b3 = 7
+    {
+        unsafe {
+            val h = H(segEmpty::<Ref<Node>>(), 0)
+            {
+                val ra = make()
+                val a = h.built(ra)
+                h.buf = move a
+                val pa = watch(ra)
+                wa = pa
+            }
+            if (h.capOf() != 12) {
+                return 34
+            }
+            spin()
+            a1 = read(wa)
+            {
+                val rb = make()
+                h.put(rb)
+                val pb = watch(rb)
+                wb = pb
+            }
+            spin()
+            a2 = read(wa)
+            b2 = read(wb)
+        }
+    }
+    spin()
+    b3 = read(wb)
+    println(a1)
+    println(a2)
+    println(b2)
+    println(b3)
+    return a1 * 1000 + a2 * 100 + b2 * 10 + b3
+}

@@ -10,6 +10,7 @@ use std::process::Command;
 const FIXTURES: &[&str] = &[
     "relocating_buf", "relocating_segbuf", "fresh_in_buf", "fresh_in_segbuf",
     "forwarded_buf", "forwarded_segbuf", "bound_buf", "bound_segbuf",
+    "fresh_in_active_buf", "fresh_in_active_segbuf",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,7 +56,7 @@ fn run(bin: &Path, collector: Collector) -> Run {
     Run { code: o.status.code(), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
 }
 
-/// 8 fixtures x 3 collectors = 24 unique configurations, all on the debug runtime (the audit needs it).
+/// 10 fixtures x 3 collectors = 30 unique configurations, all on the debug runtime (the audit needs it).
 #[test]
 fn raw_storage_growth_keeps_leases_in_every_configuration() {
     let mut failures = Vec::new();
@@ -102,10 +103,46 @@ fn raw_storage_growth_keeps_leases_in_every_configuration() {
             }
         }
     }
-    assert_eq!(seen.len(), 24);
+    assert_eq!(seen.len(), 30);
     assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
     if let Some(path) = std::env::var_os("BORK_ADAPTIVE_STORAGE_REPORT") {
         let sha = std::env::var("BORK_ADAPTIVE_MATRIX_SHA").unwrap_or_else(|_| "unknown".into());
         std::fs::write(path, format!("# #481 internal matrix (revision {sha})\n\n| fixture | collector | exit | stdout | audit |\n|---|---|---|---|---|\n{}\n", report.join("\n"))).unwrap();
     }
+}
+
+/// #485 paired control: the same programs with the first node's lexical block left open across the overwrite. The root pins
+/// the node in every collector (a2 = 2), which is why the pre-#485 fixtures never showed a2 = 0. 2 fixtures x 3 collectors = 6 runs,
+/// kept apart from the 30-configuration matrix.
+#[test]
+fn open_region_control_pins_the_first_node_in_every_collector() {
+    let mut failures = Vec::new();
+    for name in ["fresh_in_active_buf_open", "fresh_in_active_segbuf_open"] {
+        let bin = build_debug(name);
+        for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
+            let r = run(&bin, collector);
+            let mut bad = Vec::new();
+            // a2 = 2 everywhere; b3 = 0 under a collector (B's block closed before the last read), 2 with the collector off.
+            let (exit, out) = if collector == Collector::Off { (174, "2\n2\n2\n2\n") } else { (172, "2\n2\n2\n0\n") };
+            if r.code != Some(exit) || r.stdout != out {
+                bad.push(format!("exit/stdout {:?}/{:?}, expected {exit}/{out:?}", r.code, r.stdout));
+            }
+            match parse_audit_report(&r.stderr) {
+                Err(e) => bad.push(format!("audit: {e}")),
+                Ok(a) => {
+                    if a["ordered_leases"] == 0 || a["adaptive_backward_leases"] == 0 || a["hidden_backward_leases"] != 0 {
+                        bad.push(format!("lease counters: {a:?}"));
+                    }
+                    if (a["outstanding"] > 0) != (collector == Collector::Off) {
+                        bad.push(format!("outstanding {} with collector {collector:?}", a["outstanding"]));
+                    }
+                    println!("| {name} | {collector:?} | {:?} | {:?} | {a:?} |", r.code, r.stdout);
+                }
+            }
+            if !bad.is_empty() {
+                failures.push(format!("{name} {collector:?}: {}\n{}", bad.join("; "), r.stderr));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
