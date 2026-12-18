@@ -133,6 +133,9 @@ fn open_region_control_pins_the_first_node_in_every_collector() {
                     if a["ordered_leases"] == 0 || a["adaptive_backward_leases"] == 0 || a["hidden_backward_leases"] != 0 {
                         bad.push(format!("lease counters: {a:?}"));
                     }
+                    if (a["outstanding"] > 0) != (collector == Collector::Off) {
+                        bad.push(format!("outstanding {} with collector {collector:?}", a["outstanding"]));
+                    }
                     println!("| {name} | {collector:?} | {:?} | {:?} | {a:?} |", r.code, r.stdout);
                 }
             }
