@@ -1018,10 +1018,14 @@ lowering does (`arena_of`: nearest pushed region).
     update, a site that ran twice, a new allocation of the site, region ends and calls keep it (conservative: an earlier object of the
     site may still be named by a local). Footprint: a write of an unproven value marks what `fo_write` would invalidate: the one site
     of an exactly identified holder, else every site the holder may name, every site of the holder's class and the untracked objects of
-    that class (a per-class key); a read checks the same keys. A value claims an arena by `st.f`, by `pv` naming a dynamic arena the
-    holder's known provenance does not name, or by the poison marker that a read of a marked field leaves in the value's provenance
-    (so storing it into another field marks that field too). A value with an unproven provenance and no claim is not marked: that is the
-    contained-read limit below, and widening it rejects ordinary programs (`container_in_unreachable_graph`).
+    that class (a per-class key); a read checks the same keys. A value claims an arena by `st.f`, by naming a dynamic arena or an earlier
+    instance in `pv` unless every way of the value and every way of the holder name the same single arena as a current instance (`pv`
+    is a set of ways per local, not a relation between two locals, so equal unions of several arenas prove nothing; a holder with no
+    known provenance is a claim too), or by the poison flag (`Alt::poison`) that a read of a marked field leaves in the value's
+    provenance (so storing it into another field marks that field too). The flag is provenance, not protection and not ownership: a
+    marked way proves nothing, never strengthens `pairs` or `obs`, survives `both`, `cap` and `derive`, leaves real pins as they were,
+    and is cleared only by redefining the value; a field's mark is cleared only by the proof above. A value with an unproven provenance and no claim is not marked: that is the
+    contained-read limit below (tracked in #489), and widening it rejects ordinary programs (`container_in_unreachable_graph`).
   Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
   stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
   the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
