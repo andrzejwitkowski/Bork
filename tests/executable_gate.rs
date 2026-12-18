@@ -1002,16 +1002,18 @@ fn a_forwarded_result_stays_consumed_when_its_argument_was_consumed_only_as_an_a
 const FIELD_OWNER_IN_ANOTHER_ARENA: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\nclass Holder { c: ArenaRef<Child> }\n\
 fun main(): i32 {\n    val hr: ArenaRef<Child> = Child()\n    val h = Holder(hr)\n    var total = 0\n    if (true) {\n        val n: ArenaRef<Node> = Node(42)\n        var child = Child()\n        val cr: ArenaRef<Child> = child\n        h.c = cr\n        val p: ArenaRef<Parent> = Parent(child)\n        if val (a = p, b = p) {\n            a.child.next = n\n        }\n        total = 1\n    }\n    return total\n}\n";
 
-/// The dynamic arena `class`'s only allocation in `main` is made in.
-fn arena_of(b: &bork::mir::Body, class: &str) -> bork::mir::Local {
-    b.blocks
+/// The dynamic arena of the `nth` allocation of `class` in `main` (statement order), made in a fresh arena.
+fn arena_of(b: &bork::mir::Body, class: &str, nth: usize) -> bork::mir::Local {
+    let all: Vec<_> = b
+        .blocks
         .iter()
         .flat_map(|k| &k.stmts)
-        .find_map(|s| match &s.kind {
+        .filter_map(|s| match &s.kind {
             bork::mir::StmtKind::Alloc { kind: bork::mir::AllocKind::Object { class: c }, arena: bork::mir::ArenaTarget::Fresh(a), .. } if c == class => Some(bork::mir::Local(*a)),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no allocation of {class} in a fresh arena"))
+        .collect();
+    all.get(nth).copied().unwrap_or_else(|| panic!("allocation {nth} of {class} in a fresh arena: {all:?}"))
 }
 
 /// The planner moves `n` to an arena of the root, which `Conf` does not judge, because `child` (B) outlives it. Edit the plan back
@@ -1020,7 +1022,7 @@ fn scope_the_node_arena(b: &mut bork::mir::Body) {
     if b.name != "main" {
         return;
     }
-    let node = arena_of(b, "Node");
+    let node = arena_of(b, "Node", 0);
     for s in b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
         if let bork::mir::StmtKind::ArenaCreateDynamic { dst, parent, scoped, .. } = &mut s.kind {
             if *dst == node {
@@ -1036,7 +1038,8 @@ fn field_owner_in_another_dynamic_arena() {
     let main = bodies.iter().find(|b| b.name == "main").unwrap();
     // Shape: the holder (A), the value read out of its field (B) and the target (n) are three distinct dynamic arenas, A and B made
     // by `ArenaCreateDynamic`; the program stores `Child` into `Parent.child` and loads it back before the observed store.
-    let (a, b, n) = (arena_of(main, "Parent"), arena_of(main, "Child"), arena_of(main, "Node"));
+    // `Child` is allocated twice: `hr`'s (0) and the one `Parent(child)` stores (1).
+    let (a, b, n) = (arena_of(main, "Parent", 0), arena_of(main, "Child", 1), arena_of(main, "Node", 0));
     assert!(a != b && b != n && a != n, "{a:?} {b:?} {n:?}");
     let stmts: Vec<_> = main.blocks.iter().flat_map(|k| &k.stmts).collect();
     for d in [a, b] {

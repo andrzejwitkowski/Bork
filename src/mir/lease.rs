@@ -3830,7 +3830,9 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         assert!(join(&cur, &other).fv.is_empty());
         let mut unpinned = cur.clone();
         unpinned.pv.insert(l, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
-        assert!(merged_pins(&cur, &unpinned).unwrap().iter().all(|a| a.obs.is_empty() || a.obs == BTreeSet::from([Pin::Obs(Local(9))])));
+        let both_ways = BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]);
+        assert_eq!(merged_pins(&cur, &unpinned), Some(both_ways.clone()), "the unpinned way stays");
+        assert_eq!(merged_pins(&unpinned, &cur), Some(both_ways));
     }
 
 }
