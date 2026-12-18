@@ -1479,20 +1479,35 @@ impl Ctx<'_> {
         };
         if let (Some((base, k)), true) = (Self::class_field(dst), src.is_bare()) {
             if self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) {
-                // A handle to an earlier instance still tells the scope its owner lives in, but is no proof about the current one;
-                // neither is a handle whose instance cannot be proven (#470: `Unknown` is never `Cur`).
-                let old = !matches!(self.ident(&ArenaTarget::ObjectArena(src.local), s.region, st), Ident::Cur(_));
+                // A handle to an earlier instance still tells the scope its owner lives in, but is no proof about the current one.
+                // #470: a dynamic owner is recorded only when `pv` itself says the value lives in exactly that arena
+                // (`owner_instance`); a bare `st.f` over missing, empty or unproven provenance is no proof of the arena, so it
+                // gives no field fact at all (the write above already dropped the old one).
                 if let (Some(holder), Some(owner)) = (Self::site_of(st, base), Self::owner_fact(st, src.local)) {
-                    fo.insert((holder, k), owner);
-                    if old {
-                        fo_old.insert((holder, k));
-                    } else {
-                        fo_old.remove(&(holder, k));
+                    if let Some(old) = Self::owner_instance(st, src.local, owner) {
+                        fo.insert((holder, k), owner);
+                        if old {
+                            fo_old.insert((holder, k));
+                        } else {
+                            fo_old.remove(&(holder, k));
+                        }
                     }
                 }
             }
         }
         (fo, alloc_seen, repeated, fo_old)
+    }
+
+    /// #470: whether the owner `st.f` names for `l` is proven by the provenance of `l` as well, and if so whether it is an earlier
+    /// instance. `None`: not proven, no fact may be built on it. A dynamic arena `n` needs a non-empty `pv` whose every way names
+    /// exactly `{n}` (an empty set of pairs, an unproven way or another arena proves nothing about `n`); `Some(true)` when some
+    /// way is an earlier instance, else `Some(false)` (the same condition `ident` calls `Cur`). Any other owner needs no dynamic
+    /// arena (`owner_fact` already required the pairs to be empty, or `pv` to be missing).
+    fn owner_instance(st: &S, l: Local, owner: Own) -> Option<bool> {
+        let Own::Dyn(n) = owner else { return Some(false) };
+        let alts = st.pv.get(&l).filter(|v| !v.is_empty())?;
+        let exact = alts.iter().all(|a| a.pairs.as_ref().is_some_and(|m| m.len() == 1 && m.contains_key(&n)));
+        exact.then(|| alts.iter().any(|a| a.pairs.iter().flatten().any(|(_, r)| matches!(r, Root::Old(_)))))
     }
 
     /// The argument local whose arena owns the buffer this body returns, at a `Return` in state `st` (#434): a new allocation
@@ -3022,7 +3037,9 @@ impl Ctx<'_> {
         self.derive(st, &defs, &inputs, if refs_ok { Derivation::Capture } else { Derivation::Alias }, &prev);
         // #470: a class value read out of a field lives where `fo` proved its owner, not where its holder lives.
         for (d, holder, owner, old) in field_reads {
-            if let Some(pv) = st.pv.contains_key(&d).then(|| Self::field_read_pv(st, &prev, holder, owner, old)).flatten() {
+            // Without a proven owner (no `fv`) `derive` alone decides: the value is read as contained in its holder's arena, which
+            // the corpus relies on (making it unproven rejects `vec_chain`, `filter_many_rejected`, ...); see the RFC limits.
+            if let Some(pv) = Self::field_read_pv(st, &prev, holder, owner, old).filter(|_| st.pv.contains_key(&d)) {
                 st.pv.insert(d, cap(pv));
             }
         }
@@ -3751,25 +3768,6 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     }
 
     #[test]
-    fn a_handle_whose_instance_is_unknown_stores_a_scope_fact_that_is_never_current() {
-        with_field_fixture(|cx, holder, x, load, store| {
-            // N6: `x` has an owner (`f`) but no provenance to say which instance of the arena it names; the current instance of A
-            // is rooted.
-            let mut st = s();
-            st.pts.insert(holder, BTreeSet::from([7]));
-            st.f.insert(x, Own::Dyn(Local(A)));
-            st.rooted.insert(Local(A), Own::Root);
-            assert!(matches!(cx.ident(&ArenaTarget::ObjectArena(x), store.region, &st), Ident::Unknown));
-            run_stmt(cx, &mut st, store);
-            assert_eq!((st.fo.get(&(7, 0)), st.fo_old.contains(&(7, 0))), (Some(&Own::Dyn(Local(A))), true));
-            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
-            run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
-            assert!(!cx.names_current_instance(&st, &ArenaTarget::ObjectArena(x), load.region));
-        });
-    }
-
-    #[test]
     fn a_read_without_a_field_owner_fact_keeps_what_the_holder_says() {
         with_field_fixture(|cx, holder, x, load, _| {
             // N7: no `fo` entry for the field: nothing is proved about the value, `derive` alone decides.
@@ -3833,6 +3831,214 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let both_ways = BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]);
         assert_eq!(merged_pins(&cur, &unpinned), Some(both_ways.clone()), "the unpinned way stays");
         assert_eq!(merged_pins(&unpinned, &cur), Some(both_ways));
+    }
+
+    // #470 P1: a field fact is built only on an owner that `pv` proves, and what it says about the instance is never "current" by default.
+
+    /// Store `holder.f = x` then load `x = holder.f` with `x` owned by `f = Dyn(B)` and provenance `xpv`; returns the state after
+    /// the load and the state after the store.
+    fn store_then_load(xpv: Option<Vec<Alt>>) -> (S, S) {
+        with_field_fixture(|cx, holder, x, load, store| {
+            let mut st = s();
+            st.pts.insert(holder, BTreeSet::from([7]));
+            st.f.insert(x, Own::Dyn(Local(B)));
+            if let Some(v) = xpv {
+                st.pv.insert(x, v.into_iter().collect());
+            }
+            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            run_stmt(cx, &mut st, store);
+            let stored = st.clone();
+            run_stmt(cx, &mut st, load);
+            (st, stored)
+        })
+    }
+
+    #[test]
+    fn an_owner_the_provenance_does_not_prove_builds_no_field_fact() {
+        // U1 no provenance, U2 an empty set of arenas, U3 unproven, U4 an earlier instance on one way and no arena at all on the other.
+        let none = |pairs: Option<&[(u32, Root)]>| Alt { pairs: pairs.map(|p| p.iter().map(|(n, r)| (Local(*n), r.clone())).collect()), obs: BTreeSet::new() };
+        let cases: Vec<(&str, Option<Vec<Alt>>)> = vec![
+            ("U1", None),
+            ("U2", Some(vec![none(Some(&[]))])),
+            ("U3", Some(vec![none(None)])),
+            ("U4", Some(vec![none(Some(&[(B, Root::Old(None))])), none(Some(&[]))])),
+            ("another arena", Some(vec![none(Some(&[(B, Root::Unrooted), (A, Root::Unrooted)]))])),
+        ];
+        for (id, pv) in cases {
+            let (after, stored) = store_then_load(pv);
+            assert!(stored.fo.is_empty(), "{id}: no field fact: {:?}", stored.fo);
+            assert!(after.fv.is_empty() && after.fv_old.is_empty(), "{id}");
+            with_field_fixture(|cx, _, x, load, _| {
+                assert_eq!(cx.resolve_owner(&ArenaTarget::ObjectArena(x), load.region, &after), None, "{id}: Conf has no owner");
+            });
+        }
+    }
+
+    #[test]
+    fn a_proven_owner_gives_scope_only_unless_every_way_is_the_current_instance() {
+        let a = |r: Root| alt(&[(B, r)], &[]);
+        // U5 earlier and current ways: scope only. U7 the arena is proven but not its instance: also scope only, no root, no pin.
+        for (id, pv, old) in [("U5", vec![a(Root::Old(None)), a(Root::Unrooted)], true), ("U7", vec![a(Root::Old(None))], true), ("U6", vec![a(Root::Unrooted), a(Root::By(BTreeSet::from([Own::Root])))], false)] {
+            let (after, stored) = store_then_load(Some(pv));
+            assert_eq!((stored.fo.get(&(7, 0)), stored.fo_old.contains(&(7, 0))), (Some(&Own::Dyn(Local(B))), old), "{id}");
+            with_field_fixture(|cx, _, x, load, _| {
+                assert_eq!(cx.resolve_owner(&ArenaTarget::ObjectArena(x), load.region, &after), Some(Own::Dyn(Local(B))), "{id}: the scope fact reaches Conf");
+                assert_eq!(cx.names_current_instance(&after, &ArenaTarget::ObjectArena(x), load.region), !old, "{id}: order exemption only for the current instance");
+                // `Ident::Unknown` cannot stand beside an exact pairs set: a proven arena always has a known instance.
+                assert!(!matches!(cx.ident(&ArenaTarget::ObjectArena(x), load.region, &stored), Ident::Unknown), "{id}");
+            });
+        }
+    }
+
+    /// `Create` and `Store` of a lease owned by the handle read out of a field (`fv`/`fv_old`/provenance as given), into the scoped
+    /// arena `_2` (parent r0); `_3` is another scoped arena of r0, `_4` one that is not. Returns the `Conf` findings of the statement.
+    fn conf_findings(store: bool, fv: Option<(u32, bool)>, older: bool, pv: Option<Vec<Alt>>) -> Vec<String> {
+        let src = "class Node { value: i32 }\nfun main(): i32 {\n    val n: ArenaRef<Node> = Node(1)\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
+        // A real `Ref` local: the stored value's targets are read from `refs`, never unknown.
+        let value = Local(body.locals.iter().position(|l| checked.tcx.is_managed_ref(l.ty)).expect("a Ref local") as u32);
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let read = Local(5);
+        let kind = if store {
+            StmtKind::Ref(RefOp::Store { slot: Place { local: Local(1), proj: vec![Proj::Field(0)] }, owner: ArenaTarget::ObjectArena(read), value: Operand::Copy(Place::local(value)), fresh: false, adaptive: false })
+        } else {
+            StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })
+        };
+        let stmt = Statement { span: Default::default(), node: None, kind, debug: None, region: RegionId(0) };
+        let mut st = s();
+        st.created.insert(Own::Dyn(Local(2)));
+        st.refs.insert(value, BTreeSet::from([Own::Dyn(Local(2))]));
+        if older {
+            st.older.insert(Own::Dyn(Local(4)), BTreeSet::from([Own::Dyn(Local(2))]));
+        }
+        if let Some((o, old)) = fv {
+            st.fv.insert(read, Own::Dyn(Local(o)));
+            if old {
+                st.fv_old.insert(read);
+            }
+        }
+        if let Some(v) = pv {
+            st.pv.insert(read, v.into_iter().collect());
+        }
+        let mut found = Vec::new();
+        cx.stmt(&mut st, &stmt, 0, 0, &mut |_, m| found.push(m));
+        found.into_iter().filter(|m| m.starts_with("Conf:")).collect()
+    }
+
+    #[test]
+    fn a_field_owner_never_loses_the_scope_check_for_create_and_store() {
+        for store in [false, true] {
+            let what = if store { "Store" } else { "Create" };
+            let outside = |f: &[String]| f.iter().any(|m| m.contains(&format!("Conf: {what}")) && m.contains("outside Scope(parent r0)"));
+            // A current owner outside the scope, no order fact: rejected. With the order of the current instances: excused.
+            assert!(outside(&conf_findings(store, Some((4, false)), false, None)), "{what} current, no order");
+            assert_eq!(conf_findings(store, Some((4, false)), true, None), Vec::<String>::new(), "{what} current, ordered");
+            // An earlier or unknown instance (both are `fv_old`): the order of the current instances excuses nothing.
+            assert!(outside(&conf_findings(store, Some((4, true)), true, None)), "{what} earlier instance, ordered");
+            assert!(outside(&conf_findings(store, Some((4, true)), false, None)), "{what} earlier instance, no order");
+            // Inside the scope: fine whichever instance.
+            assert_eq!(conf_findings(store, Some((3, true)), false, None), Vec::<String>::new(), "{what} inside the scope");
+            // No proven owner (nothing, or a fact `pv` contradicts): rejected as not proven.
+            assert!(conf_findings(store, None, true, None).iter().any(|m| m.contains("is not proven")), "{what} unproven");
+            let two = vec![alt(&[(4, Root::Unrooted), (5, Root::Unrooted)], &[])];
+            assert!(conf_findings(store, Some((4, false)), true, Some(two)).iter().any(|m| m.contains("is not proven")), "{what} contradicted");
+        }
+    }
+
+    // #470: the real safepoint decision (`sp_check`) for a class value read out of a field, `x`, live across a collection.
+
+    /// The SP findings that name `x`, for the state after `x = holder.f` where `fo` proved `owner` (`old`: through an earlier instance),
+    /// the holder has `holder_pv`, the dynamic arenas in `rooted` have a strong root from `Own::Root`, and observation slot `_9` is
+    /// `pin_state` (`None`: no such observation).
+    fn sp_after_read(holder_pv: Vec<Alt>, owner: u32, old: bool, rooted: &[u32], pin_state: Option<ObsSt>) -> Vec<String> {
+        with_field_fixture(|cx, holder, x, load, _| {
+            let mut st = read_state(holder, holder_pv, Own::Dyn(Local(owner)), old, rooted);
+            if let Some(o) = pin_state {
+                st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([o]) });
+            }
+            run_stmt(cx, &mut st, load);
+            let mut found = Vec::new();
+            cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+            found.into_iter().filter(|m| m.contains(&format!("_{} ", x.0)) || m.contains(&format!("handle _{}", x.0))).collect()
+        })
+    }
+
+    fn mentions(found: &[String], needle: &str) -> bool {
+        found.iter().any(|m| m.starts_with("SP: ") && m.contains(needle))
+    }
+
+    #[test]
+    fn sp_accepts_a_field_value_only_on_the_protection_of_its_own_instance() {
+        let by = Root::By(BTreeSet::from([Own::Root]));
+        // SP1 the current instance of B has a strong root (the holder, in A, has none).
+        assert_eq!(sp_after_read(vec![alt(&[(A, Root::Unrooted)], &[])], B, false, &[B], None), Vec::<String>::new());
+        // SP2 no root, but the pin of the same current instance is held.
+        assert_eq!(sp_after_read(vec![alt(&[(B, Root::Unrooted)], &[9])], B, false, &[], Some(ObsSt::Pinned)), Vec::<String>::new());
+        // SP3 the holder's pin is held, but it was taken on arena A: B is unprotected.
+        let f = sp_after_read(vec![alt(&[(A, Root::Unrooted)], &[9])], B, false, &[], Some(ObsSt::Pinned));
+        assert!(mentions(&f, &format!("points into dynamic arena _{B} that has no protected strong root")), "{f:?}");
+        // SP4 the value is an earlier instance of B; the current B has a root: no protection.
+        let f = sp_after_read(vec![alt(&[(B, by.clone())], &[9])], B, true, &[B], Some(ObsSt::Pinned));
+        assert!(mentions(&f, &format!("points into dynamic arena _{B} that belongs to an earlier instance")), "{f:?}");
+        // SP6 the same pin is accepted while held and rejected once released.
+        let held = vec![alt(&[(B, Root::Unrooted)], &[9])];
+        assert_eq!(sp_after_read(held.clone(), B, false, &[], Some(ObsSt::Pinned)), Vec::<String>::new());
+        let f = sp_after_read(held, B, false, &[], Some(ObsSt::Released));
+        assert!(mentions(&f, &format!("points into dynamic arena _{B} that has no protected strong root")), "{f:?}");
+        // SP8 a holder with unproven provenance and no field fact protects nothing.
+        let f = with_field_fixture(|cx, holder, x, load, _| {
+            let mut st = s();
+            st.pts.insert(holder, BTreeSet::from([7]));
+            st.pv.insert(holder, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new() }]));
+            run_stmt(cx, &mut st, load);
+            let mut found = Vec::new();
+            cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+            found
+        });
+        assert!(mentions(&f, "has no proven protection path"), "{f:?}");
+    }
+
+    #[test]
+    fn sp_rejects_a_pin_that_only_one_way_of_a_join_has() {
+        // SP5: both paths read the field value of B; the holder is pinned on one of them. The pin protects one way only.
+        with_field_fixture(|cx, holder, x, load, _| {
+            let path = |pin: &[u32]| {
+                let mut st = read_state(holder, vec![alt(&[(B, Root::Unrooted)], pin)], Own::Dyn(Local(B)), false, &[]);
+                st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
+                run_stmt(cx, &mut st, load);
+                st
+            };
+            for (a, b) in [(path(&[9]), path(&[])), (path(&[]), path(&[9]))] {
+                let joined = join(&a, &b);
+                let mut found = Vec::new();
+                cx.sp_check(&joined, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+                assert!(mentions(&found, &format!("points into dynamic arena _{B} that has no protected strong root")), "{found:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn sp_loses_a_root_when_the_region_that_roots_the_arena_ends() {
+        // SP7: B is rooted by the lexical arena of r0, the end owner of its root chain.
+        with_field_fixture(|cx, holder, x, load, _| {
+            let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[])], Own::Dyn(Local(B)), false, &[]);
+            st.rooted.insert(Local(B), Own::Lex(RegionId(0)));
+            run_stmt(cx, &mut st, load);
+            let check = |st: &S| {
+                let mut found = Vec::new();
+                cx.sp_check(st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+                found
+            };
+            assert_eq!(check(&st), Vec::<String>::new());
+            cx.close(&mut st, RegionId(0), false, &mut |_, _| {}, 0);
+            assert!(mentions(&check(&st), &format!("points into dynamic arena _{B} that has no protected strong root")));
+        });
     }
 
 }

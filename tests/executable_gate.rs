@@ -1049,6 +1049,17 @@ fn field_owner_in_another_dynamic_arena() {
     let store = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if is_field(d) && src.is_bare()));
     let load = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && is_field(src)));
     assert!(store && load, "a field store and a field load of a class value");
+    // Conf must decide this case: the target `n` is in a scoped arena (after the plan edit), and the `Store`'s owner is the local
+    // this load defines, in a dynamic arena (B) other than the holder's (A).
+    assert!(stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } if *dst == n)), "n is scoped");
+    let loaded: Vec<_> = stmts
+        .iter()
+        .filter_map(|s| match &s.kind {
+            bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && is_field(src) => Some(d.local),
+            _ => None,
+        })
+        .collect();
+    assert!(stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Ref(bork::mir::RefOp::Store { owner: bork::mir::ArenaTarget::ObjectArena(l), .. }) if loaded.contains(l))), "the store is owned by the loaded handle {loaded:?}");
     assert_clean_with(FIELD_OWNER_IN_ANOTHER_ARENA, scope_the_node_arena);
 }
 
