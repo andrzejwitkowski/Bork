@@ -17,11 +17,17 @@ programs/build/adaptive_refs/s34a_holder_keeps_parent.bork: hits=37 hash=87ac65b
 programs/build/adaptive_refs/s34b_unrooted_cycle.bork: hits=69 hash=d9d6f4bc08295658
 programs/build/adaptive_refs/s34c_plain_no_adoption.bork: hits=35 hash=7f125ffcc315fce9
 programs/build/adaptive_refs/scoped_publication_attempt.bork: hits=90 hash=b0cf56e2aeb5259f
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork: hits=201 hash=313413a20aeaaad3
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork: hits=198 hash=8ffd59cd999a105e
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork: hits=198 hash=cd1e787d03b6a4ef
 programs/build/adaptive_refs/segvec_holds_ref_cycle.bork: hits=130 hash=feda126866f2d46a
 programs/build/adaptive_refs/strong_to_ref_extends.bork: hits=93 hash=4589694bc10fcfd1
 programs/build/adaptive_refs/structural_ref.bork: hits=29 hash=37a6c391adaec074
 programs/build/adaptive_refs/two_observations_independent.bork: hits=252 hash=c19f97b65bc4abc3
 programs/build/adaptive_refs/two_observations_same_cycle.bork: hits=188 hash=d7eaf3014c972ffb
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork: hits=201 hash=30144892046f506c
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork: hits=198 hash=932370be1a375a2f
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork: hits=198 hash=ad07e2f692789427
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork: hits=142 hash=cedffc732eb57fcb
 programs/build/adaptive_refs/weak_behind_loop_backedge.bork: hits=157 hash=69a15d4603b6f0ff
 programs/build/adaptive_refs/weak_eq_witnesses.bork: hits=270 hash=9ac64c1d959f9c30

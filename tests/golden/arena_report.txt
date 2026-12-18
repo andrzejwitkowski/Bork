@@ -542,6 +542,382 @@ Arenas
     ├── IfValSome
     │   └── x [Borrow ← presence guard]
     └── IfValNone
+== programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun pass
+│   └── v [Moved ← fun pass]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c0 [Moved ← Block]
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c0 [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun segVecNew (compacted 1 brace)
+├── fun segVecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun SegVec.grow (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   └── old [Local]
+├── fun SegVec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.reserveAtLeast]
+│   └── WhileLoop
+│       ├── this [Borrow ← fun SegVec.reserveAtLeast]
+│       └── Block
+│           └── this [Borrow ← fun SegVec.reserveAtLeast]
+├── fun SegVec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.push]
+│   ├── IfThen
+│   │   └── this [Borrow ← fun SegVec.push]
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun SegVec.push]
+│       └── v [Shared ← fun SegVec.push]
+├── fun SegVec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun SegVec.pop]
+├── fun SegVec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun SegVec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun SegVec.assignFrom]
+├── fun SegVec.len
+│   └── this [Borrow ← call site]
+├── fun SegVec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun SegVec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun SegVec.clear]
+            └── i [Copy]
+== programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun fresh
+│   └── c [Local]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun segVecNew (compacted 1 brace)
+├── fun segVecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun SegVec.grow (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   └── old [Local]
+├── fun SegVec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.reserveAtLeast]
+│   └── WhileLoop
+│       ├── this [Borrow ← fun SegVec.reserveAtLeast]
+│       └── Block
+│           └── this [Borrow ← fun SegVec.reserveAtLeast]
+├── fun SegVec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.push]
+│   ├── IfThen
+│   │   └── this [Borrow ← fun SegVec.push]
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun SegVec.push]
+│       └── v [Shared ← fun SegVec.push]
+├── fun SegVec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun SegVec.pop]
+├── fun SegVec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun SegVec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun SegVec.assignFrom]
+├── fun SegVec.len
+│   └── this [Borrow ← call site]
+├── fun SegVec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun SegVec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun SegVec.clear]
+            └── i [Copy]
+== programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun fill
+│   └── v [Borrow ← call site]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun segVecNew (compacted 1 brace)
+├── fun segVecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun SegVec.grow (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   └── old [Local]
+├── fun SegVec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.reserveAtLeast]
+│   └── WhileLoop
+│       ├── this [Borrow ← fun SegVec.reserveAtLeast]
+│       └── Block
+│           └── this [Borrow ← fun SegVec.reserveAtLeast]
+├── fun SegVec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun SegVec.push]
+│   ├── IfThen
+│   │   └── this [Borrow ← fun SegVec.push]
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun SegVec.push]
+│       └── v [Shared ← fun SegVec.push]
+├── fun SegVec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun SegVec.pop]
+├── fun SegVec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun SegVec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── i [Local]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun SegVec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun SegVec.assignFrom]
+├── fun SegVec.len
+│   └── this [Borrow ← call site]
+├── fun SegVec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun SegVec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun SegVec.clear]
+            └── i [Copy]
 == programs/build/adaptive_refs/segvec_holds_ref_cycle.bork
 Arenas
 ├── fun make
@@ -789,6 +1165,412 @@ Arenas
                 └── IfValSome
                     ├── yb [Borrow ← presence guard]
                     └── xa [Shared ← IfValSome]
+== programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun pass
+│   └── v [Moved ← fun pass]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c0 [Moved ← Block]
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c0 [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun fresh
+│   └── c [Local]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
+== programs/build/adaptive_refs/vec_grow_through_relocating_call.bork
+Arenas
+├── fun make
+│   ├── p [Local]
+│   └── c [Local]
+├── fun watch
+│   └── w [Local]
+├── fun spin
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun read
+│   ├── w [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun fill
+│   └── v [Borrow ← call site]
+├── fun main
+│   ├── wa [Local]
+│   ├── wb [Local]
+│   ├── a1 [Local]
+│   ├── a2 [Local]
+│   ├── b2 [Local]
+│   ├── b3 [Local]
+│   └── Block
+│       ├── c [Local]
+│       ├── before [Local]
+│       ├── wa [Shared ← fun main]
+│       ├── wb [Shared ← fun main]
+│       ├── Block
+│       │   ├── ra [Local]
+│       │   ├── pa [Local]
+│       │   └── c [Borrow ← Block]
+│       ├── IfThen
+│       ├── IfThen
+│       ├── Block
+│       │   ├── s0v [Local]
+│       │   ├── c [Borrow ← Block]
+│       │   ├── IfValSome
+│       │   │   ├── s0 [Borrow ← presence guard]
+│       │   │   └── IfThen
+│       │   └── IfValNone
+│       └── Block
+│           ├── rb [Local]
+│           ├── pb [Local]
+│           └── c [Borrow ← Block]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
 == programs/build/adaptive_refs/vec_holds_ref_cycle.bork
 Arenas
 ├── fun make

@@ -78,6 +78,63 @@ programs/build/adaptive_refs/s34b_unrooted_cycle.bork::main() -> i32
 programs/build/adaptive_refs/s34c_plain_no_adoption.bork::main() -> i32
 programs/build/adaptive_refs/scoped_publication_attempt.bork::spin() -> unit
 programs/build/adaptive_refs/scoped_publication_attempt.bork::main() -> i32
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::spin() -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::pass(v: SegVec<Ref<Node>>) -> SegVec<Ref<Node>>
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::main() -> i32
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::segVecNew() -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::spin() -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::fresh() -> SegVec<Ref<Node>>
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::main() -> i32
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::segVecNew() -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork::SegVec.clear(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::spin() -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::fill(v: &rw SegVec<Ref<Node>>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::main() -> i32
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::segVecNew() -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::make() -> ArenaRef<Node>
 programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
 programs/build/adaptive_refs/segvec_holds_ref_cycle.bork::spin() -> unit
@@ -109,6 +166,63 @@ programs/build/adaptive_refs/two_observations_same_cycle.bork::watch(w: ArenaRef
 programs/build/adaptive_refs/two_observations_same_cycle.bork::spin() -> unit
 programs/build/adaptive_refs/two_observations_same_cycle.bork::gone(w: ArenaRef<Node>) -> i32
 programs/build/adaptive_refs/two_observations_same_cycle.bork::main() -> i32
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::spin() -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::pass(v: Vec<Ref<Node>>) -> Vec<Ref<Node>>
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::main() -> i32
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::spin() -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::fresh() -> Vec<Ref<Node>>
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::main() -> i32
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::watch(w: ArenaRef<Node>) -> Node
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::spin() -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::read(w: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::fill(v: &rw Vec<Ref<Node>>) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::main() -> i32
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/vec_grow_through_relocating_call.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork::make() -> ArenaRef<Node>
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork::watch(w: ArenaRef<Node>) -> Node
 programs/build/adaptive_refs/vec_holds_ref_cycle.bork::spin() -> unit

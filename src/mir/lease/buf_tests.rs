@@ -2342,3 +2342,118 @@ fn a_forwarded_result_is_the_argument_as_the_relocation_of_the_same_call_left_it
     assert_eq!(st.bufs.fact(dest.local), fact(&[param]), "the identity of the argument, no new `Site`");
     assert!(!st.bufs.is_born(&BufKey::Site(TERM_SITE + bi as u32)), "a forwarded result is never a new allocation");
 }
+
+// #481: the production summaries of the very programs tests/adaptive_storage_calls.rs executes (same files, `include_str!`).
+const STORAGE_CALL_FIXTURES: &[(&str, &str)] = &[
+    ("relocating_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/relocating_buf.bork")),
+    ("relocating_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/relocating_segbuf.bork")),
+    ("fresh_in_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_buf.bork")),
+    ("fresh_in_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_segbuf.bork")),
+    ("forwarded_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/forwarded_buf.bork")),
+    ("forwarded_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/forwarded_segbuf.bork")),
+    ("bound_buf", include_str!("../../../tests/fixtures/adaptive_storage_calls/bound_buf.bork")),
+    ("bound_segbuf", include_str!("../../../tests/fixtures/adaptive_storage_calls/bound_segbuf.bork")),
+];
+
+#[test]
+fn raw_storage_fixtures_have_the_summaries_their_executables_rely_on() {
+    for (name, src) in STORAGE_CALL_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let sums = Summaries::of(&bodies, &tcx);
+        let named = named(&sums);
+        let fx = |f: &str| sums.effects.get(f).unwrap_or_else(|| panic!("{name}: no effects for {f}"));
+        if name.starts_with("bound") {
+            assert_eq!(fx("H.grow").fields, super::calls::FieldGrowth::Rebound, "{name}: H.grow settles the field's relocation");
+            assert_eq!(fx("H.put").fields, super::calls::FieldGrowth::NoGrowth, "{name}");
+            continue;
+        }
+        if !name.starts_with("fresh_in") {
+            assert_eq!(named.get("H.fresh"), Some(&BufResult::FreshIn(0)), "{name}: fresh storage lives in the receiver's arena");
+        }
+        assert!(fx("H.regrow").relocates.contains(&1), "{name}: regrow(b) relocates its argument (index 1, receiver is 0): {:?}", fx("H.regrow"));
+        if name.starts_with("forwarded") {
+            assert_eq!(named.get("H.same"), Some(&BufResult::Forwarded(1)), "{name}: same(b) hands argument 1 back");
+            assert!(fx("H.same").relocates.is_empty(), "{name}");
+        } else {
+            assert!(!named.contains_key("H.same"), "{name}: same is not part of this program");
+        }
+        if name.starts_with("fresh_in") {
+            assert_eq!(named.get("H.built"), Some(&BufResult::FreshIn(0)), "{name}: built() creates and grows in the receiver's arena");
+        }
+    }
+}
+
+// #481: structural proof that the public fixtures reach the growth intrinsic through the helper, on the production executable MIR.
+const PUBLIC_GROWTH_FIXTURES: &[(&str, &str, &str, &str)] = &[
+    ("vec_grow_through_relocating_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_relocating_call.bork"), "fill", "BufGrow"),
+    ("vec_grow_through_new_buffer_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork"), "fresh", "BufGrow"),
+    ("vec_grow_through_forwarding_call", include_str!("../../../programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork"), "pass", "BufGrow"),
+    ("segvec_grow_through_relocating_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_relocating_call.bork"), "fill", "SegGrow"),
+    ("segvec_grow_through_new_buffer_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_new_buffer_call.bork"), "fresh", "SegGrow"),
+    ("segvec_grow_through_forwarding_call", include_str!("../../../programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork"), "pass", "SegGrow"),
+];
+
+fn callees(body: &Body) -> Vec<String> {
+    body.blocks.iter().filter_map(|b| b.term.as_ref()).filter_map(|t| match &t.kind {
+        TermKind::Call { callee, .. } => Some(callee.clone()),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn public_growth_fixtures_reach_the_grow_intrinsic_through_their_helper() {
+    for (name, src, helper, intrinsic) in PUBLIC_GROWTH_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        let by_name: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+        let main = by_name.get("main").unwrap_or_else(|| panic!("{name}: no main"));
+        assert!(callees(main).iter().any(|c| c == helper), "{name}: main must call `{helper}`: {:?}", callees(main));
+        // The helper (or, for `new_buffer`/`forwarding`, main's own pushes after it) must end in the grow intrinsic of THIS container type.
+        let mut reach = BTreeSet::new();
+        let mut work: Vec<String> = callees(main);
+        while let Some(c) = work.pop() {
+            if reach.insert(c.clone()) {
+                if let Some(b) = by_name.get(c.as_str()) {
+                    work.extend(callees(b));
+                }
+            }
+        }
+        let grow_owner = if *intrinsic == "BufGrow" { "Vec.reserveExact" } else { "SegVec.grow" };
+        assert!(reach.iter().any(|c| c.starts_with(grow_owner)), "{name}: main must reach `{grow_owner}`: {reach:?}");
+        let grows = by_name.iter().filter(|(n, _)| n.starts_with(grow_owner)).any(|(_, b)| {
+            b.blocks.iter().flat_map(|bb| bb.stmts.iter()).any(|s| format!("{s:?}").contains(intrinsic))
+        });
+        assert!(grows, "{name}: `{grow_owner}` must contain the {intrinsic} intrinsic");
+        let _ = &tcx;
+    }
+}
+/// #481 classification: on the public path the container object itself is moved or copied (a class value); no raw `Buf` is returned by a
+/// call, so the public fixtures are NOT evidence of raw `FreshIn`/`Forwarded` (the internal fixtures are). Pinned so a lowering change is noticed.
+#[test]
+fn public_growth_fixtures_move_the_container_object_not_a_raw_buffer() {
+    for (name, src, helper, _) in PUBLIC_GROWTH_FIXTURES {
+        let (tcx, bodies) = program_bodies(src);
+        assert!(Summaries::of(&bodies, &tcx).buf.is_empty(), "{name}: a public fixture unexpectedly returns a raw buffer");
+        if *helper == "pass" {
+            let b = bodies.iter().find(|b| b.name == "pass").unwrap();
+            assert!(callees(b).is_empty(), "{name}: `return move v` must lower without a call (no assignFrom copy)");
+            let moved = b.blocks.iter().flat_map(|bb| bb.stmts.iter()).any(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Use(Operand::Move(_))) if d.local == Local(0)));
+            assert!(moved, "{name}: the result must be a plain Move of the parameter");
+        }
+    }
+}
+
+/// #481 effect propagation: a wrapper that only calls a growing helper must itself be summarised as relocating its argument
+/// (the fixture source plus one wrapper, called from `main` on a storage of its own).
+#[test]
+fn a_wrapper_of_a_growing_helper_relocates_the_same_argument() {
+    for (name, src) in STORAGE_CALL_FIXTURES.iter().filter(|(n, _)| n.starts_with("relocating")) {
+        let ty = if name.ends_with("segbuf") { "SegBuf<Ref<Node>>" } else { "Buf<Ref<Node>>" };
+        let src = src
+            .replacen("    unsafe fun put(", &format!("    unsafe fun twice(b: {ty}) {{\n        val g = this.regrow(b)\n    }}\n    unsafe fun put("), 1)
+            .replacen("            val before", "            val x = h.fresh()\n            h.twice(x)\n            val before", 1);
+        let (tcx, bodies) = program_bodies(&src);
+        let sums = Summaries::of(&bodies, &tcx);
+        let fx = sums.effects.get("H.twice").unwrap_or_else(|| panic!("{name}: no effects for the wrapper"));
+        assert!(fx.relocates.contains(&1), "{name}: wrapper must relocate argument 1: {fx:?}");
+    }
+}

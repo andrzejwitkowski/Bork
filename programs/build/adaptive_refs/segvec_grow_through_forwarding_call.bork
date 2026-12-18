@@ -1,0 +1,90 @@
+// WHAT THIS TESTS (#481, public executable path)
+// RFC 0008 5.5 / #426 evidence 5: lease bookkeeping when a SegVec of Ref<Node> grows across a call boundary: the helper `pass` takes the container by value and returns it (`return move v`); the caller continues on the returned container and grows it past its capacity.
+// Phases: A is stored at slot 0 and the container grows (capacity checked before/after, length 5, slot 0 still id 2); A stays reachable through the container alone (read 2);
+// overwriting slot 0 reclaims A (read 0) and keeps the replacement B (read 2); releasing the container reclaims B (read 0).
+// Digits printed: A after growth, A after the overwrite, B after the overwrite, B after the release. Collector Off retains every cycle.
+// EXPECTED: Off "2\n2\n2\n2\n" exit 2222 mod 256 = 174; Pending/Eager "2\n0\n2\n0\n" exit 2020 mod 256 = 228.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun read(w: ArenaRef<Node>): i32 {
+    return if val x = w { if val y = x.child { y.id } else { 0 } } else { 0 }
+}
+fun pass(v: SegVec<Ref<Node>>): SegVec<Ref<Node>> {
+    return move v
+}
+fun main(): i32 {
+    var wa: ArenaRef<Node> = None
+    var wb: ArenaRef<Node> = None
+    var a1 = 7
+    var a2 = 7
+    var b2 = 7
+    var b3 = 7
+    {
+        var c0 = SegVec::<Ref<Node>>()
+        c0.push(None)
+        {
+            val ra = make()
+            c0.set(0, ra)
+            val pa = watch(ra)
+            wa = pa
+        }
+        var c = pass(move c0)
+        val before = c.capacity()
+        c.push(None)
+        c.push(None)
+        c.push(None)
+        c.push(None)
+        if (c.capacity() <= before) {
+            return 33
+        }
+        if (c.len() != 5) {
+            return 34
+        }
+        {
+            val s0v = c.get(0)
+            if val s0 = s0v {
+                if (s0.id != 2) {
+                    return 35
+                }
+            } else {
+                return 36
+            }
+        }
+        spin()
+        a1 = read(wa)
+        {
+            val rb = make()
+            c.set(0, rb)
+            val pb = watch(rb)
+            wb = pb
+        }
+        spin()
+        a2 = read(wa)
+        b2 = read(wb)
+    }
+    spin()
+    b3 = read(wb)
+    println(a1)
+    println(a2)
+    println(b2)
+    println(b3)
+    return a1 * 1000 + a2 * 100 + b2 * 10 + b3
+}
