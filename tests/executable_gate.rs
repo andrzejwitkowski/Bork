@@ -1058,23 +1058,32 @@ fn assert_clean_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) {
 
 #[test]
 fn the_ordinary_pipeline_lends_the_handle_read_from_a_field_to_create() {
-    // #470, no plan edit: `a.child.next = n` is lowered as store `Parent.child`, load `x = holder.child`, then
-    // `ref_create source=object_arena(x)`, and the verifier accepts it. The lease's owner is the handle read out of the field.
-    // The target is a plain `var` here (not an `ArenaRef`), so the store needs a `Create` from the holder's field value.
+    // #470, no plan edit: `a.child.next = n` is lowered as store `Parent.child = child`, load `x = holder.child`, then
+    // `ref_create source=object_arena(x)`, and the verifier accepts it. The target is a plain `var` (not an `ArenaRef`), so the
+    // store needs a `Create` from the handle read out of the field.
     let source = FIELD_OWNER_IN_ANOTHER_ARENA.replace("val n: ArenaRef<Node> = Node(42)", "var n = Node(42)");
-    let (_, bodies) = bodies_with(&source, |_| {});
+    let (tcx, bodies) = bodies_with(&source, |_| {});
     let main = bodies.iter().find(|b| b.name == "main").unwrap();
     let stmts: Vec<_> = main.blocks.iter().flat_map(|k| &k.stmts).collect();
-    let is_field = |p: &bork::mir::Place| matches!(p.proj.as_slice(), [bork::mir::Proj::Field(0)] | [bork::mir::Proj::Deref, bork::mir::Proj::Field(0)]);
+    let class_of = |l: bork::mir::Local| main.local(l).and_then(|d| tcx.class_def(tcx.deref_ty(d.ty))).map(|c| tcx.class_name(c).to_string());
+    let is_parent = |l: bork::mir::Local| class_of(l).as_deref() == Some("Parent");
+    let child_field = |p: &bork::mir::Place| is_parent(p.local) && matches!(p.proj.as_slice(), [bork::mir::Proj::Field(0)] | [bork::mir::Proj::Deref, bork::mir::Proj::Field(0)]);
+    // `Parent.child = child` (a store into the `Parent` field, never `Holder.c`) and `x = holder.child`.
+    let stores = stmts.iter().filter(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if child_field(d) && src.is_bare() && class_of(src.local).as_deref() == Some("Child"))).count();
     let loaded: Vec<_> = stmts
         .iter()
         .filter_map(|s| match &s.kind {
-            bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && is_field(src) => Some(d.local),
+            bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && child_field(src) && class_of(d.local).as_deref() == Some("Child") => Some(d.local),
             _ => None,
         })
         .collect();
-    let stores = stmts.iter().filter(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if is_field(d) && src.is_bare())).count();
     let created_from_load = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Ref(bork::mir::RefOp::Create { source: bork::mir::ArenaTarget::ObjectArena(l), .. }) if loaded.contains(l)));
-    assert!(stores > 0 && created_from_load, "store {stores}, loads {loaded:?}");
+    assert!(stores == 1 && created_from_load, "stores {stores}, loads {loaded:?}");
+    // The holder and the `Child` it stores (the second `Child`, `hr`'s is the first) are two distinct dynamic arenas of this run.
+    let (a, b) = (arena_of(main, "Parent", 0), arena_of(main, "Child", 1));
+    assert_ne!(a, b);
+    for d in [a, b] {
+        assert!(stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::ArenaCreateDynamic { dst, .. } if *dst == d)), "{d:?}");
+    }
     assert_clean(&source);
 }
