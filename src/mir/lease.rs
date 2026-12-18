@@ -1459,7 +1459,7 @@ impl Ctx<'_> {
             StmtKind::ArenaCreateDynamic { dst, .. } => fo.retain(|_, o| *o != Own::Dyn(*dst)),
             StmtKind::Alloc { .. } => {
                 fo.retain(|(site2, _), _| *site2 != site);
-                fo_poison.retain(|(site2, _)| *site2 != site);
+                // No `fo_poison.retain` here: an earlier object of the site may still be named by a local, and its mark is about it.
                 if !alloc_seen.insert(site) {
                     repeated.insert(site);
                 }
@@ -1491,25 +1491,49 @@ impl Ctx<'_> {
                 // #470: a dynamic owner is recorded only when `pv` itself says the value lives in exactly that arena
                 // (`owner_instance`); a bare `st.f` over missing, empty or unproven provenance is no proof of the arena, so it
                 // gives no field fact at all (the write above already dropped the old one).
-                if let Some(holder) = Self::site_of(st, base) {
-                    let proven = Self::owner_fact(st, src.local).and_then(|owner| Some((owner, Self::owner_instance(st, src.local, owner)?)));
-                    if let Some((owner, old)) = proven {
+                let exact = Self::site_of(st, base);
+                let proven = Self::owner_fact(st, src.local).and_then(|owner| Some((owner, Self::owner_instance(st, src.local, owner)?)));
+                match (exact, proven) {
+                    (Some(holder), Some((owner, old))) => {
                         fo.insert((holder, k), owner);
-                        fo_poison.remove(&(holder, k));
+                        // A strong update: only for an object that is the one object of its site (a site that ran twice may still name
+                        // an earlier object whose field is poisoned).
+                        if !repeated.contains(&holder) {
+                            fo_poison.remove(&(holder, k));
+                        }
                         if old {
                             fo_old.insert((holder, k));
                         } else {
                             fo_old.remove(&(holder, k));
                         }
-                    } else if matches!(st.f.get(&src.local), Some(Own::Dyn(_))) {
-                        // The value claims a dynamic arena its provenance does not prove: no `fo` fact, and the read-back must not
-                        // borrow the holder's protection (SP).
-                        fo_poison.insert((holder, k));
                     }
+                    // The value claims a dynamic arena its provenance does not prove: no `fo` fact, and the read-back must not borrow
+                    // the holder's protection (SP). Every object the holder may be is marked (a may-fact, so a weak write marks, and
+                    // never clears); a holder that may be untracked marks the untracked key.
+                    (_, None) if matches!(st.f.get(&src.local), Some(Own::Dyn(_))) => {
+                        for h in Self::holder_sites(st, base) {
+                            fo_poison.insert((h, k));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         (fo, alloc_seen, repeated, fo_old, fo_poison)
+    }
+
+    /// #470: the keys of `fo_poison` a write to, or a read of, a field of `holder` may concern: its one site when exactly identified,
+    /// else every site `pts` names, and the untracked key for a holder that may be untracked or has no points-to set.
+    fn holder_sites(st: &S, holder: Local) -> BTreeSet<u32> {
+        if let Some(site) = Self::site_of(st, holder) {
+            return BTreeSet::from([site]);
+        }
+        st.pts.get(&holder).cloned().filter(|m| !m.is_empty()).unwrap_or_else(|| BTreeSet::from([UNTRACKED]))
+    }
+
+    /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove.
+    fn field_may_be_poisoned(st: &S, holder: Local, k: u32) -> bool {
+        Self::holder_sites(st, holder).iter().any(|h| st.fo_poison.contains(&(*h, k)))
     }
 
     /// #470: whether the owner `st.f` names for `l` is proven by the provenance of `l` as well, and if so whether it is an earlier
@@ -2593,7 +2617,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
-                g.fv_poison = site.is_some_and(|site| st.fo_poison.contains(&(site, k)));
+                g.fv_poison = Self::field_may_be_poisoned(st, base, k);
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
             // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
@@ -4089,6 +4113,153 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.is_empty() && st.fo.get(&(7, 0)) == Some(&Own::Dyn(Local(A))));
         });
+    }
+
+    // #470 `fo_poison` is a may-fact: a read must consider every holder it may name, not only an exactly identified one.
+
+    /// A state where the holder (pointing at `pts`) has a protected provenance: its arena A is rooted and a pin of A is held.
+    fn protected_holder(holder: Local, pts: &[u32]) -> S {
+        let mut st = s();
+        st.pts.insert(holder, pts.iter().copied().collect());
+        st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
+        st.rooted.insert(Local(A), Own::Root);
+        st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
+        st
+    }
+
+    /// `holder.f = x` where `x` claims dynamic arena B but its provenance does not prove it (U4's ways), or proves arena `proven`.
+    fn store_claim(cx: &Ctx, st: &mut S, x: Local, store: &Statement, proven: Option<u32>) {
+        match proven {
+            None => {
+                st.f.insert(x, Own::Dyn(Local(B)));
+                st.pv.insert(x, BTreeSet::from([alt(&[(B, Root::Old(None))], &[]), alt(&[], &[])]));
+            }
+            Some(n) => {
+                st.f.insert(x, Own::Dyn(Local(n)));
+                st.pv.insert(x, BTreeSet::from([alt(&[(n, Root::Unrooted)], &[])]));
+            }
+        }
+        run_stmt(cx, st, store);
+    }
+
+    /// The SP findings that say the live `x`, read from `holder.f` in `st`, has no proof of protection.
+    fn unproven_read(cx: &Ctx, st: &mut S, x: Local, load: &Statement) -> bool {
+        run_stmt(cx, st, load);
+        let mut found = Vec::new();
+        cx.sp_check(st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+        let rejected = mentions(&found, &format!("_{} has no proven protection path", x.0));
+        assert!(rejected || found.iter().all(|m| !m.contains(&format!("_{} ", x.0))), "an unrelated finding for x: {found:?}");
+        rejected
+    }
+
+    #[test]
+    fn a_poisoned_field_is_unproven_for_every_holder_it_may_name() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // P1 exact holder.
+            let mut st = protected_holder(holder, &[7]);
+            store_claim(cx, &mut st, x, store, None);
+            assert!(st.fo_poison.contains(&(7, 0)));
+            assert!(unproven_read(cx, &mut st, x, load), "P1");
+            // P2/P3 join of a poisoned holder (site 7) and another one (site 8), both orders: the join is `pts = {7, 8}`, no exact identity.
+            let poisoned = || {
+                let mut st = protected_holder(holder, &[7]);
+                store_claim(cx, &mut st, x, store, None);
+                st
+            };
+            let other = || protected_holder(holder, &[8]);
+            for (a, b) in [(poisoned(), other()), (other(), poisoned())] {
+                let mut j = join(&a, &b);
+                assert_eq!(j.pts[&holder], BTreeSet::from([7, 8]));
+                assert_eq!(Ctx::site_of(&j, holder), None);
+                assert!(j.fo_poison.contains(&(7, 0)), "the join keeps the may-fact");
+                assert!(unproven_read(cx, &mut j, x, load), "P2/P3");
+            }
+            // P4 two holders that are not poisoned: the contained read stays as it was.
+            let mut j = join(&other(), &protected_holder(holder, &[9]));
+            assert!(!unproven_read(cx, &mut j, x, load), "P4");
+            // P9 another field is poisoned, P10 another holder is poisoned: this read is not.
+            let mut st = protected_holder(holder, &[7]);
+            st.fo_poison.insert((7, 1));
+            assert!(!unproven_read(cx, &mut st, x, load), "P9");
+            let mut st = protected_holder(holder, &[7]);
+            st.fo_poison.insert((8, 0));
+            assert!(!unproven_read(cx, &mut st, x, load), "P10");
+        });
+    }
+
+    #[test]
+    fn an_unproven_store_through_a_may_alias_poisons_every_object_it_may_reach() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // P5: the holder may be the object of site 7 or 8: both fields are marked, and a holder that names only one is poisoned.
+            let mut st = protected_holder(holder, &[7, 8]);
+            store_claim(cx, &mut st, x, store, None);
+            assert_eq!(st.fo_poison, BTreeSet::from([(7, 0), (8, 0)]));
+            assert!(st.fo.is_empty());
+            st.pts.insert(holder, BTreeSet::from([8]));
+            assert!(unproven_read(cx, &mut st, x, load), "P5");
+            // An untracked holder: the mark goes to the untracked key, and a holder with no points-to set reads it.
+            let mut st = protected_holder(holder, &[UNTRACKED]);
+            store_claim(cx, &mut st, x, store, None);
+            assert_eq!(st.fo_poison, BTreeSet::from([(UNTRACKED, 0)]));
+            st.pts.remove(&holder);
+            assert!(unproven_read(cx, &mut st, x, load), "no points-to set is an untracked holder");
+            let mut st = protected_holder(holder, &[7]);
+            st.fo_poison.insert((UNTRACKED, 0));
+            assert!(!unproven_read(cx, &mut st, x, load), "a tracked, unrelated holder");
+            // A positive fact for one possible object does not hide the poison of another.
+            let mut st = protected_holder(holder, &[7, 8]);
+            st.fo.insert((7, 0), Own::Dyn(Local(A)));
+            st.fo_poison.insert((8, 0));
+            assert!(unproven_read(cx, &mut st, x, load), "a positive fact for site 7 and a poison for site 8");
+        });
+    }
+
+    #[test]
+    fn poison_goes_only_with_a_proof_that_the_poisoned_value_cannot_be_read() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // P6: a proven store into the exactly identified field of an object of a site that ran once removes the mark.
+            let mut st = protected_holder(holder, &[7]);
+            store_claim(cx, &mut st, x, store, None);
+            store_claim(cx, &mut st, x, store, Some(A));
+            assert!(st.fo_poison.is_empty() && st.fo.get(&(7, 0)) == Some(&Own::Dyn(Local(A))));
+            assert!(!unproven_read(cx, &mut st, x, load), "P6");
+            // P7: the same store through a holder that may be site 7 or 8 is a weak update: the mark stays.
+            let mut st = protected_holder(holder, &[7]);
+            store_claim(cx, &mut st, x, store, None);
+            st.pts.insert(holder, BTreeSet::from([7, 8]));
+            store_claim(cx, &mut st, x, store, Some(A));
+            assert!(st.fo_poison.contains(&(7, 0)), "P7");
+            assert!(unproven_read(cx, &mut st, x, load), "P7 read");
+            // P8: the site allocates again, an earlier object is still named by another local: the mark stays, and so does the read.
+            let mut st = protected_holder(holder, &[7]);
+            store_claim(cx, &mut st, x, store, None);
+            st.alloc_seen.insert(7);
+            st.repeated.insert(7);
+            // The holder is the newest object of site 7 (`oid`), so the store is exact, but the site ran twice.
+            st.oid.insert(holder, 7);
+            assert_eq!(Ctx::site_of(&st, holder), Some(7));
+            store_claim(cx, &mut st, x, store, Some(A));
+            assert!(st.fo_poison.contains(&(7, 0)), "a proven store into a site that ran twice proves nothing about the earlier object");
+            st.oid.clear();
+            assert!(unproven_read(cx, &mut st, x, load), "P8");
+        });
+    }
+
+    #[test]
+    fn allocating_a_site_again_keeps_the_poison_of_its_earlier_objects() {
+        let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let alloc = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap();
+        let mut st = s();
+        st.fo_poison.insert((7, 0));
+        run_stmt(&cx, &mut st, alloc);
+        let next = cx.fo_transfer(&st, alloc, 7);
+        assert!(next.4.contains(&(7, 0)), "P8: the earlier instance of site 7 may still be named by a local");
     }
 
 }
