@@ -1534,6 +1534,15 @@ impl Ctx<'_> {
                 }
             }
         }
+        // `h.f = a.child` / `Parent(a.child)`: a class value read straight out of another field (a projected source, never a bare
+        // local) keeps the mark of the field it came from.
+        if let (Some((base, k)), Some((from, fk)), false) = (Self::class_field(dst), Self::class_field(src), src.is_bare()) {
+            if self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) && self.field_may_be_poisoned(st, from, &self.holder_class(src), fk) {
+                for h in self.poison_sites(st, base, &self.holder_class(dst)) {
+                    fo_poison.insert((h, k));
+                }
+            }
+        }
         (fo, alloc_seen, repeated, fo_old, fo_poison)
     }
 
@@ -1579,11 +1588,12 @@ impl Ctx<'_> {
     fn claims_unproven(st: &S, l: Local, holder: Local) -> bool {
         // Naming a dynamic arena only counts when the holder's own provenance is known and does not name it too: a value of the holder's
         // arena that a call result or a join left without `st.f` is the ordinary contained case.
+        let holder_old: BTreeSet<Local> = st.pv.get(&holder).into_iter().flatten().flat_map(|a| a.pairs.iter().flatten()).filter(|(_, r)| matches!(r, Root::Old(_))).map(|(n, _)| *n).collect();
         let holder_keys: Option<BTreeSet<Local>> = st.pv.get(&holder).filter(|v| !v.is_empty()).and_then(|v| v.iter().map(|a| a.pairs.as_ref().map(|m| m.keys().copied().collect::<BTreeSet<_>>())).collect::<Option<Vec<_>>>()).map(|v| v.into_iter().flatten().collect());
         matches!(st.f.get(&l), Some(Own::Dyn(_)))
             || st.pv.get(&l).is_some_and(|v| {
                 v.iter().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT)))
-                    || holder_keys.is_some_and(|h| v.iter().any(|a| a.pairs.as_ref().is_some_and(|m| m.iter().any(|(n, r)| !h.contains(n) || matches!(r, Root::Old(_))))))
+                    || holder_keys.is_some_and(|h| v.iter().any(|a| a.pairs.as_ref().is_some_and(|m| m.iter().any(|(n, r)| !h.contains(n) || matches!(r, Root::Old(_)) || holder_old.contains(n)))))
             })
     }
 
@@ -2130,7 +2140,7 @@ impl Ctx<'_> {
             };
             for alt in alts.iter().filter(|a| !a.obs.iter().any(held)) {
                 match &alt.pairs {
-                    None => match alt.obs.iter().map(|Pin::Obs(o)| o).next() {
+                    None => match alt.obs.iter().map(|Pin::Obs(o)| o).find(|o| **o != POISON_SLOT) {
                         Some(o) => rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0)),
                         None => rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0)),
                     },
@@ -2138,7 +2148,7 @@ impl Ctx<'_> {
                         for (n, r) in m.iter().filter(|(_, r)| !self.root_ok(st, r)) {
                             let why = if matches!(r, Root::Old(_)) { "belongs to an earlier instance of the arena and has no strong root" } else { "has no protected strong root" };
                             rep(si, format!("SP: _{} points into dynamic arena _{} that {why} at the {what}", l.0, n.0));
-                            if let Some(Pin::Obs(o)) = alt.obs.iter().next() {
+                            if let Some(Pin::Obs(o)) = alt.obs.iter().find(|Pin::Obs(o)| *o != POISON_SLOT) {
                                 rep(si, format!("SP: payload handle _{} is used after the {what} but observation _{} may be released there", l.0, o.0));
                             }
                         }
@@ -2331,7 +2341,9 @@ impl Ctx<'_> {
                 let holder_pv = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)).filter(|v| !v.is_empty());
                 Some(match holder_pv {
                     None => BTreeSet::from([alt(BTreeMap::from([(n, root)]), BTreeSet::new())]),
-                    Some(v) => v.iter().map(|h| alt(BTreeMap::from([(n, root.clone())]), if same_instance(h) { h.obs.clone() } else { BTreeSet::new() })).collect(),
+                    // A pin is inherited only from an observation whose tracked target is exactly this arena: a pin on another arena keeps
+                    // nothing of `n` alive.
+                    Some(v) => v.iter().map(|h| alt(BTreeMap::from([(n, root.clone())]), if same_instance(h) { h.obs.iter().filter(|Pin::Obs(o)| st.obs.get(o).is_some_and(|x| x.target == BTreeSet::from([Own::Dyn(n)]))).copied().collect() } else { BTreeSet::new() })).collect(),
                 })
             }
             Own::Empty | Own::Fresh | Own::RefArg(_) | Own::AnyScoped => None,
@@ -2422,7 +2434,11 @@ impl Ctx<'_> {
                 // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
                 Some(o) => {
                     // A call result is built by the callee in that arena: an argument's pin protects the argument's own payload, not it.
-                    let obs = if fresh || how == Derivation::Bind { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
+                    let mut obs = if fresh || how == Derivation::Bind { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
+                    // The poison marker (#470) is no pin: a result derived from a marked value is still marked.
+                    if parts.iter().flatten().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT))) {
+                        obs.insert(Pin::Obs(POISON_SLOT));
+                    }
                     let mut alt = arena_alt(st, Some(o));
                     // An arena operand that names an earlier instance or cannot be proven overrides what `st.f` says.
                     for x in &arena_override {
@@ -3795,6 +3811,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             st.fo_old.insert((7, 0));
         }
         st.pv.insert(holder, holder_pv.into_iter().collect());
+        // Observation slot 9 pins the arena of the value (the only pin a read may inherit).
+        st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: BTreeSet::from([owner]), st: BTreeSet::from([ObsSt::Pinned]) });
         for n in rooted {
             st.rooted.insert(Local(*n), Own::Root);
         }
@@ -4060,7 +4078,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         with_field_fixture(|cx, holder, x, load, _| {
             let mut st = read_state(holder, holder_pv, Own::Dyn(Local(owner)), old, rooted);
             if let Some(o) = pin_state {
-                st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([o]) });
+                st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: BTreeSet::from([Own::Dyn(Local(owner))]), st: BTreeSet::from([o]) });
             }
             run_stmt(cx, &mut st, load);
             let mut found = Vec::new();
@@ -4443,6 +4461,65 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // An exactly identified holder marks its own site only.
             st.pts.insert(holder, BTreeSet::from([7]));
             assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".to_string())), BTreeSet::from([7]));
+        });
+    }
+
+    #[test]
+    fn a_pin_on_another_arena_is_not_inherited_and_a_projected_source_keeps_the_mark() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // Review of #487: the holder's alternative names A only, but its observation targets arena 30. The pin keeps nothing of A alive.
+            let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[9])], Own::Dyn(Local(A)), false, &[]);
+            st.obs.get_mut(&Local(9)).unwrap().target = BTreeSet::from([Own::Dyn(Local(30))]);
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            // A value stored from a holder with a poisoned field: `h.f = a.f` (a projected source) marks the destination field.
+            let direct = Statement { kind: StmtKind::Assign(Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place { local: x, proj: vec![Proj::Deref, Proj::Field(0)] }))), ..store.clone() };
+            let mut st = protected_holder(holder, &[8]);
+            st.pts.insert(x, BTreeSet::from([7]));
+            st.fo_poison.insert((7, 0));
+            run_stmt(cx, &mut st, &direct);
+            assert!(st.fo_poison.contains(&(8, 0)), "{:?}", st.fo_poison);
+            let mut st = protected_holder(holder, &[8]);
+            st.pts.insert(x, BTreeSet::from([7]));
+            run_stmt(cx, &mut st, &direct);
+            assert!(!st.fo_poison.contains(&(8, 0)), "an unmarked source marks nothing");
+        });
+    }
+
+    #[test]
+    fn a_value_of_the_current_instance_stored_into_an_earlier_instance_holder_is_a_claim() {
+        with_field_fixture(|cx, holder, x, _, store| {
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
+        });
+    }
+
+    #[test]
+    fn the_message_of_a_marked_value_names_no_observation() {
+        with_field_fixture(|cx, holder, x, _, _| {
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            let mut found = Vec::new();
+            cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+            assert!(found.iter().any(|m| m.contains(&format!("_{} has no proven protection path", x.0))) && found.iter().all(|m| !m.contains("4294967295")), "{found:?}");
+        });
+    }
+
+    #[test]
+    fn a_result_derived_from_a_marked_value_stays_marked() {
+        with_field_fixture(|cx, holder, x, _, _| {
+            // Review of #487: `y = f(x)` with a known result arena: the marker is no pin, so the pin intersection must not drop it.
+            let mut st = s();
+            st.f.insert(holder, Own::Dyn(Local(B)));
+            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            let prev = Ctx::snap(&st, &[holder]);
+            let hidden = Input::Alts(BTreeSet::from([alt(&[(B, Root::Unrooted)], &[])]));
+            cx.derive(&mut st, &[holder], &[Input::Local(x), hidden], Derivation::Alias, &prev);
+            assert!(st.pv[&holder].iter().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT))), "{:?}", st.pv[&holder]);
+            assert!(Ctx::claims_unproven(&st, holder, Local(99)));
         });
     }
 
