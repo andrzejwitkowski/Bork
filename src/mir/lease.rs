@@ -199,6 +199,14 @@ type Pv = BTreeSet<Alt>;
 /// More distinct ways than this collapse to "unproven": a sound loss of precision that bounds the lattice.
 const MAX_ALTS: usize = 8;
 
+/// #470: the marker of a value read out of a poisoned field. No observation has this slot, so it never protects; it only lets a copy of
+/// the value say, when it is stored into another field, that the value's provenance was not proven (`claims_unproven`).
+const POISON_SLOT: Local = Local(u32::MAX);
+
+fn poisoned() -> Alt {
+    Alt { pairs: None, obs: BTreeSet::from([Pin::Obs(POISON_SLOT)]) }
+}
+
 fn unproven() -> Alt {
     Alt { pairs: None, obs: BTreeSet::new() }
 }
@@ -1492,6 +1500,7 @@ impl Ctx<'_> {
                 // (`owner_instance`); a bare `st.f` over missing, empty or unproven provenance is no proof of the arena, so it
                 // gives no field fact at all (the write above already dropped the old one).
                 let exact = Self::site_of(st, base);
+                let class = self.holder_class(dst);
                 let proven = Self::owner_fact(st, src.local).and_then(|owner| Some((owner, Self::owner_instance(st, src.local, owner)?)));
                 match (exact, proven) {
                     (Some(holder), Some((owner, old))) => {
@@ -1510,8 +1519,8 @@ impl Ctx<'_> {
                     // The value claims a dynamic arena its provenance does not prove: no `fo` fact, and the read-back must not borrow
                     // the holder's protection (SP). Every object the holder may be is marked (a may-fact, so a weak write marks, and
                     // never clears); a holder that may be untracked marks the untracked key.
-                    (_, None) if matches!(st.f.get(&src.local), Some(Own::Dyn(_))) => {
-                        for h in Self::holder_sites(st, base) {
+                    (_, None) if Self::claims_unproven(st, src.local, base) => {
+                        for h in self.poison_sites(st, base, &class) {
                             fo_poison.insert((h, k));
                         }
                     }
@@ -1522,18 +1531,48 @@ impl Ctx<'_> {
         (fo, alloc_seen, repeated, fo_old, fo_poison)
     }
 
-    /// #470: the keys of `fo_poison` a write to, or a read of, a field of `holder` may concern: its one site when exactly identified,
-    /// else every site `pts` names, and the untracked key for a holder that may be untracked or has no points-to set.
-    fn holder_sites(st: &S, holder: Local) -> BTreeSet<u32> {
+    /// #470: the `fo_poison` site key for fields of untracked objects of one class (a hash of the class name; a collision only marks
+    /// more). Real sites are below `TERM_SITE`.
+    fn untracked_key(class: &Option<String>) -> u32 {
+        let h = class.as_deref().unwrap_or("").bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        0xC000_0000 | (h & 0x3FFF_FFFF)
+    }
+
+    /// #470: the sites a write of an unproven value into a field of `holder` marks, matching what `fo_write` invalidates: the one site of
+    /// an exactly identified holder; otherwise every site `holder` may name, every site of the holder's class (all sites when the class
+    /// is unknown) and the untracked objects of that class.
+    fn poison_sites(&self, st: &S, holder: Local, class: &Option<String>) -> BTreeSet<u32> {
         if let Some(site) = Self::site_of(st, holder) {
             return BTreeSet::from([site]);
         }
-        st.pts.get(&holder).cloned().filter(|m| !m.is_empty()).unwrap_or_else(|| BTreeSet::from([UNTRACKED]))
+        let mut out: BTreeSet<u32> = st.pts.get(&holder).into_iter().flatten().copied().filter(|s| *s != UNTRACKED).collect();
+        out.extend(self.site_class.iter().filter(|(_, c)| class.as_ref().is_none_or(|k| k == *c)).map(|(s, _)| *s));
+        out.insert(Self::untracked_key(class));
+        out
     }
 
-    /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove.
-    fn field_may_be_poisoned(st: &S, holder: Local, k: u32) -> bool {
-        Self::holder_sites(st, holder).iter().any(|h| st.fo_poison.contains(&(*h, k)))
+    /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove:
+    /// the exactly identified site, else any site `pts` names, plus the untracked objects of the class when `holder` may be untracked
+    /// or has no points-to set.
+    fn field_may_be_poisoned(st: &S, holder: Local, class: &Option<String>, k: u32) -> bool {
+        if let Some(site) = Self::site_of(st, holder) {
+            return st.fo_poison.contains(&(site, k));
+        }
+        let pts = st.pts.get(&holder).filter(|m| !m.is_empty());
+        pts.into_iter().flatten().any(|s| *s != UNTRACKED && st.fo_poison.contains(&(*s, k))) || pts.is_none_or(|m| m.contains(&UNTRACKED)) && st.fo_poison.contains(&(Self::untracked_key(class), k))
+    }
+
+    /// #470: a stored value that claims a dynamic arena, by `st.f` or by naming one in `pv`, or whose provenance is unproven: if the owner
+    /// is not proven too, the field it lands in must read back as unproven. No claim at all (no `pv`, or only static storage) is not one.
+    fn claims_unproven(st: &S, l: Local, holder: Local) -> bool {
+        // Naming a dynamic arena only counts when the holder's own provenance is known and does not name it too: a value of the holder's
+        // arena that a call result or a join left without `st.f` is the ordinary contained case.
+        let holder_keys: Option<BTreeSet<Local>> = st.pv.get(&holder).filter(|v| !v.is_empty()).and_then(|v| v.iter().map(|a| a.pairs.as_ref().map(|m| m.keys().copied().collect::<BTreeSet<_>>())).collect::<Option<Vec<_>>>()).map(|v| v.into_iter().flatten().collect());
+        matches!(st.f.get(&l), Some(Own::Dyn(_)))
+            || st.pv.get(&l).is_some_and(|v| {
+                v.iter().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT)))
+                    || holder_keys.is_some_and(|h| v.iter().any(|a| a.pairs.as_ref().is_some_and(|m| m.keys().any(|n| !h.contains(n)))))
+            })
     }
 
     /// #470: whether the owner `st.f` names for `l` is proven by the provenance of `l` as well, and if so whether it is an earlier
@@ -2617,7 +2656,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
-                g.fv_poison = Self::field_may_be_poisoned(st, base, k);
+                g.fv_poison = Self::field_may_be_poisoned(st, base, &src_place.and_then(|p| self.holder_class(p)), k);
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
             // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
@@ -3080,7 +3119,7 @@ impl Ctx<'_> {
             // With neither (`derive` alone) the value is read as contained in its holder's arena, which the corpus relies on.
             let pv = match owner {
                 Some(o) => Self::field_read_pv(st, &prev, holder, o, old),
-                None if poison => Some(BTreeSet::from([unproven()])),
+                None if poison => Some(BTreeSet::from([poisoned()])),
                 None => None,
             };
             if let Some(pv) = pv.filter(|_| st.pv.contains_key(&d)) {
@@ -3707,6 +3746,11 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     /// A `Parent { child: Child }` body, its `Parent` handle (`holder`) and `Child` handle (`x`), and the statements `holder.f = x`
     /// and `x = holder.f`. The holder's allocation site is 7.
     fn with_field_fixture<R>(f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
+        with_field_fixture_in(BTreeMap::new(), f)
+    }
+
+    /// As `with_field_fixture`, with these allocation sites and the classes they build (`site_class`).
+    fn with_field_fixture_in<R>(site_class: BTreeMap<u32, String>, f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
         let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
@@ -3714,7 +3758,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (holder, x) = (local_of("Parent"), local_of("Child"));
         let field = Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] };
@@ -4102,10 +4146,10 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             run_stmt(cx, &mut st, store);
             assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)), "no fact, one poison: {:?} {:?}", st.fo, st.fo_poison);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new() }]));
+            assert_eq!(st.pv[&x], BTreeSet::from([poisoned()]));
             let mut found = Vec::new();
             cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
-            assert!(mentions(&found, &format!("_{} has no proven protection path", x.0)), "{found:?}");
+            assert!(is_unproven_for(&found, x), "{found:?}");
             assert_eq!(cx.resolve_owner(&ArenaTarget::ObjectArena(x), load.region, &st), None);
             // A later store with a proven owner clears the poison.
             st.f.insert(x, Own::Dyn(Local(A)));
@@ -4142,12 +4186,17 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         run_stmt(cx, st, store);
     }
 
+    /// An SP finding that says `x` has no proof of protection (an unproven way, or the poison marker, which no observation holds).
+    fn is_unproven_for(found: &[String], x: Local) -> bool {
+        found.iter().any(|m| m.starts_with("SP: ") && (m.contains(&format!("_{} has no proven protection path", x.0)) || m.contains(&format!("payload handle _{} is used", x.0))))
+    }
+
     /// The SP findings that say the live `x`, read from `holder.f` in `st`, has no proof of protection.
     fn unproven_read(cx: &Ctx, st: &mut S, x: Local, load: &Statement) -> bool {
         run_stmt(cx, st, load);
         let mut found = Vec::new();
         cx.sp_check(st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
-        let rejected = mentions(&found, &format!("_{} has no proven protection path", x.0));
+        let rejected = is_unproven_for(&found, x);
         assert!(rejected || found.iter().all(|m| !m.contains(&format!("_{} ", x.0))), "an unrelated finding for x: {found:?}");
         rejected
     }
@@ -4193,18 +4242,18 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // P5: the holder may be the object of site 7 or 8: both fields are marked, and a holder that names only one is poisoned.
             let mut st = protected_holder(holder, &[7, 8]);
             store_claim(cx, &mut st, x, store, None);
-            assert_eq!(st.fo_poison, BTreeSet::from([(7, 0), (8, 0)]));
-            assert!(st.fo.is_empty());
+            assert!(st.fo_poison.is_superset(&BTreeSet::from([(7, 0), (8, 0)])) && st.fo.is_empty());
             st.pts.insert(holder, BTreeSet::from([8]));
             assert!(unproven_read(cx, &mut st, x, load), "P5");
             // An untracked holder: the mark goes to the untracked key, and a holder with no points-to set reads it.
             let mut st = protected_holder(holder, &[UNTRACKED]);
             store_claim(cx, &mut st, x, store, None);
-            assert_eq!(st.fo_poison, BTreeSet::from([(UNTRACKED, 0)]));
+            let key = Ctx::untracked_key(&Some("Parent".to_string()));
+            assert_eq!(st.fo_poison, BTreeSet::from([(key, 0)]));
             st.pts.remove(&holder);
             assert!(unproven_read(cx, &mut st, x, load), "no points-to set is an untracked holder");
             let mut st = protected_holder(holder, &[7]);
-            st.fo_poison.insert((UNTRACKED, 0));
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
             assert!(!unproven_read(cx, &mut st, x, load), "a tracked, unrelated holder");
             // A positive fact for one possible object does not hide the poison of another.
             let mut st = protected_holder(holder, &[7, 8]);
@@ -4260,6 +4309,70 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         run_stmt(&cx, &mut st, alloc);
         let next = cx.fo_transfer(&st, alloc, 7);
         assert!(next.4.contains(&(7, 0)), "P8: the earlier instance of site 7 may still be named by a local");
+    }
+
+    #[test]
+    fn a_poisoned_value_stays_poisoned_when_it_is_stored_again_or_claims_through_pv() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // Review of #487: read `x = a.f` from a poisoned field, then store it into the field of another tracked object (site 8): the
+            // second field is poisoned too, though `x` has no `st.f` (its `pv` is unproven).
+            let mut st = protected_holder(holder, &[7]);
+            store_claim(cx, &mut st, x, store, None);
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv[&x], BTreeSet::from([poisoned()]));
+            assert!(!st.f.contains_key(&x));
+            st.pts.insert(holder, BTreeSet::from([8]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(8, 0)), "{:?}", st.fo_poison);
+            assert!(unproven_read(cx, &mut st, x, load), "the second read");
+            // The claim may be in `pv` alone (a join dropped `f`): a way naming B beside a way naming nothing.
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(x, BTreeSet::from([alt(&[(B, Root::Unrooted)], &[]), alt(&[], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty(), "claim by pv: {:?}", st.fo_poison);
+            // A write through a holder that may be site 7 or 8 drops the proven fact of site 7 and poisons it, so the exact holder of site 7
+            // does not read the old protection back.
+            let mut st = protected_holder(holder, &[7]);
+            st.fo.insert((7, 0), Own::Dyn(Local(A)));
+            st.pts.insert(holder, BTreeSet::from([7, 8]));
+            store_claim(cx, &mut st, x, store, None);
+            assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)));
+            st.pts.insert(holder, BTreeSet::from([7]));
+            assert!(unproven_read(cx, &mut st, x, load), "exact holder of site 7");
+            // A value with no provenance claim at all (static storage, or none known) poisons nothing.
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(x, BTreeSet::from([alt(&[], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.is_empty());
+        });
+    }
+
+    #[test]
+    fn the_untracked_poison_is_kept_per_class() {
+        let st = {
+            let mut st = s();
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
+            st
+        };
+        let (holder, parent, other) = (Local(1), Some("Parent".to_string()), Some("Other".to_string()));
+        assert!(Ctx::field_may_be_poisoned(&st, holder, &parent, 0));
+        assert!(!Ctx::field_may_be_poisoned(&st, holder, &other, 0), "an untracked object of another class with the same field index");
+        assert!(!Ctx::field_may_be_poisoned(&st, holder, &parent, 1));
+    }
+
+    #[test]
+    fn a_write_through_a_holder_without_one_site_poisons_what_fo_write_would_invalidate() {
+        let classes = BTreeMap::from([(7, "Parent".to_string()), (8, "Parent".to_string()), (9, "Parent".to_string()), (5, "Other".to_string())]);
+        with_field_fixture_in(classes, |cx, holder, _, _, _| {
+            let mut st = s();
+            st.pts.insert(holder, BTreeSet::from([7, 8]));
+            let sites = cx.poison_sites(&st, holder, &Some("Parent".to_string()));
+            // Every `Parent` site (9 too: `fo_write` drops its fact), the untracked `Parent` objects, not the other class.
+            assert_eq!(sites, BTreeSet::from([7, 8, 9, Ctx::untracked_key(&Some("Parent".to_string()))]));
+            // An exactly identified holder marks its own site only.
+            st.pts.insert(holder, BTreeSet::from([7]));
+            assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".to_string())), BTreeSet::from([7]));
+        });
     }
 
 }
