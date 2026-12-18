@@ -63,7 +63,7 @@ fn alloc_stmt(dst: Local) -> Statement {
 }
 
 fn alt(root: Root) -> Pv {
-    BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(9), root)])), obs: BTreeSet::new() }])
+    BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(9), root)])), obs: BTreeSet::new(), poison: false }])
 }
 
 /// A single-step field key of alias class `class` under `base` (lattice-level tests; real places use `cx.field_key`).
@@ -142,7 +142,7 @@ fn a_returned_buffer_is_owned_only_when_exactly_one_new_unpublished_unconsumed_a
         // The owner must be a parameter's arena, proven, and consistent with the pointer facts.
         assert_eq!(variant(&|v| { v.f.insert(r, Own::Dyn(Local(2))); }), None);
         assert_eq!(variant(&|v| { v.f.remove(&r); }), None);
-        assert_eq!(variant(&|v| { v.pv.insert(r, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new() }])); }), None);
+        assert_eq!(variant(&|v| { v.pv.insert(r, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }])); }), None);
     });
 }
 
@@ -279,7 +279,7 @@ fn a_holder_known_only_by_its_result_sink_is_not_the_owner_of_what_is_stored_in_
         assert!(buf_store_findings(cx, &st, holder, owner).is_empty());
         // A forwarded handle (its provenance is unproven) has the sink as `f` but lives elsewhere: no proof, same as
         // the source side of the comparison.
-        st.pv.insert(holder, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new() }]));
+        st.pv.insert(holder, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }]));
         assert_eq!(buf_store_findings(cx, &st, holder, owner).len(), 1);
     });
 }
@@ -308,11 +308,11 @@ fn a_call_result_takes_the_owner_of_the_current_instance_of_the_argument_arena_o
     let call = TermKind::Call { callee: "H.fresh".into(), args: vec![Operand::Copy(Place::local(arg))], hidden: vec![], dest: Place::local(dest), target: None, ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     let mut st = s();
     st.f.insert(arg, Own::Dyn(Local(9)));
-    let current = Alt { pairs: Some(BTreeMap::from([(Local(9), Root::By(BTreeSet::new()))])), obs: BTreeSet::new() };
+    let current = Alt { pairs: Some(BTreeMap::from([(Local(9), Root::By(BTreeSet::new()))])), obs: BTreeSet::new(), poison: false };
     st.pv.insert(arg, BTreeSet::from([current]));
     assert_eq!(cx.call_buf_owner(&st, RegionId(0), &call), Some(Own::Dyn(Local(9))));
     // The handle was read before its arena was re-created: `owner_fact` still names `Dyn(9)`, the current instance is not it.
-    let old = Alt { pairs: Some(BTreeMap::from([(Local(9), Root::Old(None))])), obs: BTreeSet::new() };
+    let old = Alt { pairs: Some(BTreeMap::from([(Local(9), Root::Old(None))])), obs: BTreeSet::new(), poison: false };
     st.pv.insert(arg, BTreeSet::from([old]));
     assert_eq!(Ctx::owner_fact(&st, arg), Some(Own::Dyn(Local(9))));
     assert_eq!(cx.call_buf_owner(&st, RegionId(0), &call), None);
@@ -2012,7 +2012,7 @@ fn with_two_handles(f: impl FnOnce(&Ctx<'_>, Local, Local, S)) {
     st.f.insert(y, Own::Param(Local(3)));
     st.oid.insert(y, 11);
     st.pts.insert(y, BTreeSet::from([11, 12]));
-    st.pv.insert(y, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }]));
+    st.pv.insert(y, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new(), poison: false }]));
     st.f.insert(x, Own::Param(Local(1)));
     st.oid.insert(x, 5);
     st.pts.insert(x, BTreeSet::from([5]));
@@ -2028,7 +2028,7 @@ fn a_deref_handle_copy_gives_the_target_the_facts_of_a_bare_source_like_a_bare_c
             assert_eq!(st.f.get(&x), Some(&Own::Param(Local(3))), "{dst:?}");
             assert_eq!(st.oid.get(&x), Some(&11), "{dst:?}");
             assert_eq!(st.pts.get(&x), Some(&BTreeSet::from([11, 12])), "{dst:?}");
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new() }])), "{dst:?}");
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new(), poison: false }])), "{dst:?}");
         }
     });
 }
