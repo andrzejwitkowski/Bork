@@ -1008,10 +1008,11 @@ lowering does (`arena_of`: nearest pushed region).
     order exemption, no pin; a current root never protects it;
   - *owner arena proven, instance unknown*: not reachable (an exact provenance always says which instance); the verifier would
     treat it as the earlier case, never as current;
-  - *owner arena not proven* (no provenance, an empty or unproven way, another arena): no field fact. Conf then has no owner for `x`
-    and rejects the lease as not proven.
-  Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact (never
-  stored through a tracked holder, or stored with an unproven owner) is still treated as contained in its holder's arena and inherits
+  - *owner arena not proven* (no provenance, an empty or unproven way, another arena) while the value claimed a dynamic arena: no
+    field fact, so Conf has no owner for `x` and rejects the lease as not proven; and the field is marked (`fo_poison`), so a read
+    of it is unproven for SP and never takes the holder's root or pin.
+  Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
+  stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
   the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
   left as it was. This is a bounded rule (no generational arena identity), not a proof that provenance is correct in general.
 
