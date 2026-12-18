@@ -335,6 +335,10 @@ struct S {
     /// fact about scope (the earlier instance keeps its lexical parent), never about the current instance. May-fact: union at
     /// joins; a key without an `fo` entry means nothing.
     fo_old: BTreeSet<(u32, u32)>,
+    /// #470: the `fo` keys whose last stored value claimed a dynamic arena (`st.f`) that its provenance did not prove: no field fact
+    /// was built, and a read of the field is unproven for SP (never the holder's protection). May-fact: union at joins; kept
+    /// (conservatively) until the field is stored with a proven owner or the site allocates again.
+    fo_poison: BTreeSet<(u32, u32)>,
     /// #434: allocation sites that may have run, and the ones that may have run more than once (their objects are not
     /// one identity). May-facts, union at joins.
     alloc_seen: BTreeSet<u32>,
@@ -486,6 +490,7 @@ fn join(a: &S, b: &S) -> S {
         fv: agree(&a.fv, &b.fv),
         fv_old: a.fv_old.union(&b.fv_old).copied().collect(),
         fo_old: a.fo_old.union(&b.fo_old).copied().collect(),
+        fo_poison: a.fo_poison.union(&b.fo_poison).copied().collect(),
         fo: a.fo.iter().filter(|(k, v)| b.fo.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect(),
         alloc_seen: a.alloc_seen.union(&b.alloc_seen).copied().collect(),
         repeated: a.repeated.union(&b.repeated).copied().collect(),
@@ -987,7 +992,7 @@ impl Derivation {
 }
 
 /// `fo`, `alloc_seen` and `repeated` after a statement.
-type FoNext = (BTreeMap<(u32, u32), Own>, BTreeSet<u32>, BTreeSet<u32>, BTreeSet<(u32, u32)>);
+type FoNext = (BTreeMap<(u32, u32), Own>, BTreeSet<u32>, BTreeSet<u32>, BTreeSet<(u32, u32)>, BTreeSet<(u32, u32)>);
 
 /// What a definition does to the buffer facts of its local.
 enum BufOp {
@@ -1018,6 +1023,8 @@ struct Gen {
     fv_old: bool,
     /// #470: the holder the class value was read from, when `fv` is set (`field_read_pv` reads its provenance).
     fv_holder: Option<Local>,
+    /// #470: the field read is of a key in `fo_poison`.
+    fv_poison: bool,
 }
 
 impl Gen {
@@ -1446,12 +1453,13 @@ impl Ctx<'_> {
 
     /// The `fo` and allocation counts after a statement, computed against the state before it.
     fn fo_transfer(&self, st: &S, s: &Statement, site: u32) -> FoNext {
-        let (mut fo, mut alloc_seen, mut repeated, mut fo_old) = (st.fo.clone(), st.alloc_seen.clone(), st.repeated.clone(), st.fo_old.clone());
+        let (mut fo, mut alloc_seen, mut repeated, mut fo_old, mut fo_poison) = (st.fo.clone(), st.alloc_seen.clone(), st.repeated.clone(), st.fo_old.clone(), st.fo_poison.clone());
         match &s.kind {
             StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } | StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => fo.clear(),
             StmtKind::ArenaCreateDynamic { dst, .. } => fo.retain(|_, o| *o != Own::Dyn(*dst)),
             StmtKind::Alloc { .. } => {
                 fo.retain(|(site2, _), _| *site2 != site);
+                fo_poison.retain(|(site2, _)| *site2 != site);
                 if !alloc_seen.insert(site) {
                     repeated.insert(site);
                 }
@@ -1475,7 +1483,7 @@ impl Ctx<'_> {
         // say, never the holder's arena.
         let (dst, src) = match &s.kind {
             StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst: d, src } => (d, src),
-            _ => return (fo, alloc_seen, repeated, fo_old),
+            _ => return (fo, alloc_seen, repeated, fo_old, fo_poison),
         };
         if let (Some((base, k)), true) = (Self::class_field(dst), src.is_bare()) {
             if self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) {
@@ -1483,19 +1491,25 @@ impl Ctx<'_> {
                 // #470: a dynamic owner is recorded only when `pv` itself says the value lives in exactly that arena
                 // (`owner_instance`); a bare `st.f` over missing, empty or unproven provenance is no proof of the arena, so it
                 // gives no field fact at all (the write above already dropped the old one).
-                if let (Some(holder), Some(owner)) = (Self::site_of(st, base), Self::owner_fact(st, src.local)) {
-                    if let Some(old) = Self::owner_instance(st, src.local, owner) {
+                if let Some(holder) = Self::site_of(st, base) {
+                    let proven = Self::owner_fact(st, src.local).and_then(|owner| Some((owner, Self::owner_instance(st, src.local, owner)?)));
+                    if let Some((owner, old)) = proven {
                         fo.insert((holder, k), owner);
+                        fo_poison.remove(&(holder, k));
                         if old {
                             fo_old.insert((holder, k));
                         } else {
                             fo_old.remove(&(holder, k));
                         }
+                    } else if matches!(st.f.get(&src.local), Some(Own::Dyn(_))) {
+                        // The value claims a dynamic arena its provenance does not prove: no `fo` fact, and the read-back must not
+                        // borrow the holder's protection (SP).
+                        fo_poison.insert((holder, k));
                     }
                 }
             }
         }
-        (fo, alloc_seen, repeated, fo_old)
+        (fo, alloc_seen, repeated, fo_old, fo_poison)
     }
 
     /// #470: whether the owner `st.f` names for `l` is proven by the provenance of `l` as well, and if so whether it is an earlier
@@ -2579,6 +2593,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
+                g.fv_poison = site.is_some_and(|site| st.fo_poison.contains(&(site, k)));
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
             // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
@@ -2890,7 +2905,7 @@ impl Ctx<'_> {
             st.bufs.set_same(x, y);
         }
         st.pts.extend(alias_pts);
-        (st.fo, st.alloc_seen, st.repeated, st.fo_old) = fo_next;
+        (st.fo, st.alloc_seen, st.repeated, st.fo_old, st.fo_poison) = fo_next;
         // A store through a name that stands for exactly one allocation completes that slot; with several candidates the
         // slot may still be unwritten in some of them.
         for (b, k) in written {
@@ -2976,7 +2991,7 @@ impl Ctx<'_> {
                 self.fx.cur.borrow_mut().relocates.extend(entries);
             }
         }
-        let field_reads: Vec<(Local, Local, Own, bool)> = gens.iter().filter_map(|g| Some((g.local, g.fv_holder?, g.fv?, g.fv_old))).collect();
+        let field_reads: Vec<(Local, Local, Option<Own>, bool, bool)> = gens.iter().filter(|g| g.fv.is_some() || g.fv_poison).filter_map(|g| Some((g.local, g.fv_holder?, g.fv, g.fv_old, g.fv_poison))).collect();
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
@@ -3036,10 +3051,15 @@ impl Ctx<'_> {
         // closure after a poll, whatever arena the environment itself lives in.
         self.derive(st, &defs, &inputs, if refs_ok { Derivation::Capture } else { Derivation::Alias }, &prev);
         // #470: a class value read out of a field lives where `fo` proved its owner, not where its holder lives.
-        for (d, holder, owner, old) in field_reads {
-            // Without a proven owner (no `fv`) `derive` alone decides: the value is read as contained in its holder's arena, which
-            // the corpus relies on (making it unproven rejects `vec_chain`, `filter_many_rejected`, ...); see the RFC limits.
-            if let Some(pv) = Self::field_read_pv(st, &prev, holder, owner, old).filter(|_| st.pv.contains_key(&d)) {
+        for (d, holder, owner, old, poison) in field_reads {
+            // A proven owner gives the value its own arena; a stored claim its provenance did not prove gives it nothing to stand on.
+            // With neither (`derive` alone) the value is read as contained in its holder's arena, which the corpus relies on.
+            let pv = match owner {
+                Some(o) => Self::field_read_pv(st, &prev, holder, o, old),
+                None if poison => Some(BTreeSet::from([unproven()])),
+                None => None,
+            };
+            if let Some(pv) = pv.filter(|_| st.pv.contains_key(&d)) {
                 st.pv.insert(d, cap(pv));
             }
         }
@@ -4038,6 +4058,36 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert_eq!(check(&st), Vec::<String>::new());
             cx.close(&mut st, RegionId(0), false, &mut |_, _| {}, 0);
             assert!(mentions(&check(&st), &format!("points into dynamic arena _{B} that has no protected strong root")));
+        });
+    }
+
+    #[test]
+    fn sp_rejects_a_value_stored_with_an_owner_its_provenance_does_not_prove() {
+        // U4 with a protected holder (review of #487): one way of `x` is an earlier instance of B, the other names no arena. No field
+        // fact reaches Conf, and the read-back must not take the holder's root or pin as protection.
+        let none = |p: &[(u32, Root)]| alt(p, &[]);
+        let ways = [none(&[(B, Root::Old(None))]), none(&[])];
+        with_field_fixture(|cx, holder, x, load, store| {
+            let mut st = s();
+            st.pts.insert(holder, BTreeSet::from([7]));
+            st.f.insert(x, Own::Dyn(Local(B)));
+            st.pv.insert(x, ways.iter().cloned().collect());
+            st.rooted.insert(Local(A), Own::Root);
+            st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
+            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)), "no fact, one poison: {:?} {:?}", st.fo, st.fo_poison);
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv[&x], BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new() }]));
+            let mut found = Vec::new();
+            cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+            assert!(mentions(&found, &format!("_{} has no proven protection path", x.0)), "{found:?}");
+            assert_eq!(cx.resolve_owner(&ArenaTarget::ObjectArena(x), load.region, &st), None);
+            // A later store with a proven owner clears the poison.
+            st.f.insert(x, Own::Dyn(Local(A)));
+            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.is_empty() && st.fo.get(&(7, 0)) == Some(&Own::Dyn(Local(A))));
         });
     }
 
