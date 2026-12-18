@@ -1055,3 +1055,26 @@ fn field_owner_in_another_dynamic_arena() {
 fn assert_clean_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) {
     assert_eq!(findings_with(source, edit), Vec::<String>::new());
 }
+
+#[test]
+fn the_ordinary_pipeline_lends_the_handle_read_from_a_field_to_create() {
+    // #470, no plan edit: `a.child.next = n` is lowered as store `Parent.child`, load `x = holder.child`, then
+    // `ref_create source=object_arena(x)`, and the verifier accepts it. The lease's owner is the handle read out of the field.
+    // The target is a plain `var` here (not an `ArenaRef`), so the store needs a `Create` from the holder's field value.
+    let source = FIELD_OWNER_IN_ANOTHER_ARENA.replace("val n: ArenaRef<Node> = Node(42)", "var n = Node(42)");
+    let (_, bodies) = bodies_with(&source, |_| {});
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let stmts: Vec<_> = main.blocks.iter().flat_map(|k| &k.stmts).collect();
+    let is_field = |p: &bork::mir::Place| matches!(p.proj.as_slice(), [bork::mir::Proj::Field(0)] | [bork::mir::Proj::Deref, bork::mir::Proj::Field(0)]);
+    let loaded: Vec<_> = stmts
+        .iter()
+        .filter_map(|s| match &s.kind {
+            bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && is_field(src) => Some(d.local),
+            _ => None,
+        })
+        .collect();
+    let stores = stmts.iter().filter(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if is_field(d) && src.is_bare())).count();
+    let created_from_load = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Ref(bork::mir::RefOp::Create { source: bork::mir::ArenaTarget::ObjectArena(l), .. }) if loaded.contains(l)));
+    assert!(stores > 0 && created_from_load, "store {stores}, loads {loaded:?}");
+    assert_clean(&source);
+}
