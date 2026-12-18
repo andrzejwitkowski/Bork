@@ -1000,12 +1000,20 @@ lowering does (`arena_of`: nearest pushed region).
 - Order facts are dropped for any site in a loop, even where the order would hold.
 - A class value read out of a field (`x = h.f`) lives where the value was stored, not where its holder lives (#470), so its
   provenance may differ from the holder's. The owner `fo` proved for the field (`fv`) is **not a proof of protection by itself**.
-  The current instance of a dynamic arena `n` and an earlier one stay apart: only a handle `ident` proved to name the current
-  instance gives `x` the root state of `n` now; an earlier instance, or one the verifier cannot identify (`Ident::Unknown`, never
-  treated as current), keeps a scope-only fact for Conf, `Root::Old(None)` for SP, no order exemption, and no pin. A current root
-  never protects an earlier instance. A pin the holder carries is inherited only by an alternative that names that same arena, as
-  its current instance; two earlier instances of one site are not assumed to be the same instance. Joins keep every way and never
-  strengthen one. This is a bounded rule (no generational arena identity), not a proof that provenance is correct in general.
+  A field fact is built only on an owner that the provenance of the stored value proves: for a dynamic arena `n`, every way of
+  that provenance must name exactly `{n}`. Four cases stay apart:
+  - *owner arena proven, instance current*: the read gives `x` the root state of `n` now; a pin the holder carries is inherited only
+    by a way that names that same arena as its current instance;
+  - *owner arena proven, instance earlier* (some way is `Root::Old`): a scope-only fact for Conf, `Root::Old(None)` for SP, no
+    order exemption, no pin; a current root never protects it;
+  - *owner arena proven, instance unknown*: not reachable (an exact provenance always says which instance); the verifier would
+    treat it as the earlier case, never as current;
+  - *owner arena not proven* (no provenance, an empty or unproven way, another arena): no field fact. Conf then has no owner for `x`
+    and rejects the lease as not proven.
+  Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact (never
+  stored through a tracked holder, or stored with an unproven owner) is still treated as contained in its holder's arena and inherits
+  the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
+  left as it was. This is a bounded rule (no generational arena identity), not a proof that provenance is correct in general.
 
 **Not here, by design**: planner rule P3 and `AdaptivePublication` (#387) choose placement; this verifier checks the result.
 `RefKind::Back` (#388) changes which leases are counted; the `Weak` exemption above assumes today's classification. The
