@@ -995,3 +995,60 @@ fn a_forwarded_result_stays_consumed_when_its_argument_was_consumed_only_as_an_a
     let f = findings_of(&src, "H.two");
     assert!(f.iter().any(|m| m.contains(RELOCATED_USE) && !m.contains("passed to a call")), "the use of the forwarded result is rejected, not only the call: {f:#?}");
 }
+
+/// #470: the owner of a class value read out of a field (`a.child`) is the dynamic arena of the `Child` (B), not the arena of the
+/// holder (A, `Parent`). The store `a.child.next = n` is a counted lease from B into the scoped arena of `n`; B is newer than it, so
+/// the lease is excused by the order, but only if the verifier proves that the value read from `p`'s field lives in B.
+const FIELD_OWNER_IN_ANOTHER_ARENA: &str = "class Node { value: i32 }\nclass Child { next: ArenaRef<Node> }\nclass Parent { child: Child }\nclass Holder { c: ArenaRef<Child> }\n\
+fun main(): i32 {\n    val hr: ArenaRef<Child> = Child()\n    val h = Holder(hr)\n    var total = 0\n    if (true) {\n        val n: ArenaRef<Node> = Node(42)\n        var child = Child()\n        val cr: ArenaRef<Child> = child\n        h.c = cr\n        val p: ArenaRef<Parent> = Parent(child)\n        if val (a = p, b = p) {\n            a.child.next = n\n        }\n        total = 1\n    }\n    return total\n}\n";
+
+/// The dynamic arena `class`'s only allocation in `main` is made in.
+fn arena_of(b: &bork::mir::Body, class: &str) -> bork::mir::Local {
+    b.blocks
+        .iter()
+        .flat_map(|k| &k.stmts)
+        .find_map(|s| match &s.kind {
+            bork::mir::StmtKind::Alloc { kind: bork::mir::AllocKind::Object { class: c }, arena: bork::mir::ArenaTarget::Fresh(a), .. } if c == class => Some(bork::mir::Local(*a)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no allocation of {class} in a fresh arena"))
+}
+
+/// The planner moves `n` to an arena of the root, which `Conf` does not judge, because `child` (B) outlives it. Edit the plan back
+/// (as `scope_node` does): `n` lives in a scoped arena of its region, and B, made after it, is the newer owner of the lease.
+fn scope_the_node_arena(b: &mut bork::mir::Body) {
+    if b.name != "main" {
+        return;
+    }
+    let node = arena_of(b, "Node");
+    for s in b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
+        if let bork::mir::StmtKind::ArenaCreateDynamic { dst, parent, scoped, .. } = &mut s.kind {
+            if *dst == node {
+                (*parent, *scoped) = (bork::mir::ArenaTarget::Current, true);
+            }
+        }
+    }
+}
+
+#[test]
+fn field_owner_in_another_dynamic_arena() {
+    let (_, bodies) = bodies_with(FIELD_OWNER_IN_ANOTHER_ARENA, scope_the_node_arena);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    // Shape: the holder (A), the value read out of its field (B) and the target (n) are three distinct dynamic arenas, A and B made
+    // by `ArenaCreateDynamic`; the program stores `Child` into `Parent.child` and loads it back before the observed store.
+    let (a, b, n) = (arena_of(main, "Parent"), arena_of(main, "Child"), arena_of(main, "Node"));
+    assert!(a != b && b != n && a != n, "{a:?} {b:?} {n:?}");
+    let stmts: Vec<_> = main.blocks.iter().flat_map(|k| &k.stmts).collect();
+    for d in [a, b] {
+        assert!(stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::ArenaCreateDynamic { dst, .. } if *dst == d)));
+    }
+    let is_field = |p: &bork::mir::Place| matches!(p.proj.as_slice(), [bork::mir::Proj::Field(0)] | [bork::mir::Proj::Deref, bork::mir::Proj::Field(0)]);
+    let store = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if is_field(d) && src.is_bare()));
+    let load = stmts.iter().any(|s| matches!(&s.kind, bork::mir::StmtKind::Assign(d, bork::mir::Rvalue::Use(bork::mir::Operand::Copy(src))) if d.is_bare() && is_field(src)));
+    assert!(store && load, "a field store and a field load of a class value");
+    assert_clean_with(FIELD_OWNER_IN_ANOTHER_ARENA, scope_the_node_arena);
+}
+
+fn assert_clean_with(source: &str, edit: impl Fn(&mut bork::mir::Body)) {
+    assert_eq!(findings_with(source, edit), Vec::<String>::new());
+}
