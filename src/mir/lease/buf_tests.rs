@@ -2372,7 +2372,8 @@ fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
 
 /// Follows plain `Assign(x, Use(Move|Copy y))` / `Move` forwarding back to the origin local.
 fn origin(body: &Body, mut l: Local) -> Local {
-    'next: loop {
+    // Bounded: a copy cycle (`a = b; b = a`) must not hang the test.
+    'next: for _ in 0..=body.locals.len() {
         for st in body.blocks.iter().flat_map(|b| &b.stmts) {
             match &st.kind {
                 StmtKind::Assign(d, Rvalue::Use(Operand::Move(src) | Operand::Copy(src))) | StmtKind::Move { dst: d, src }
@@ -2383,8 +2384,9 @@ fn origin(body: &Body, mut l: Local) -> Local {
                 _ => {}
             }
         }
-        return l;
+        break;
     }
+    l
 }
 
 fn intrinsics(body: &Body) -> Vec<(IntrinsicOp, Option<Local>, Vec<Local>)> {
