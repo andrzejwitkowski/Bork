@@ -1024,7 +1024,10 @@ lowering does (`arena_of`: nearest pushed region).
     known provenance is a claim too), or by the poison flag (`Alt::poison`) that a read of a marked field leaves in the value's
     provenance (so storing it into another field marks that field too). The flag is provenance, not protection and not ownership: a
     marked way proves nothing, never strengthens `pairs` or `obs`, survives `both`, `cap` and `derive`, leaves real pins as they were,
-    and is cleared only by redefining the value; a field's mark is cleared only by the proof above. A value with an unproven provenance and no claim is not marked: that is the
+    and is cleared only by redefining the value; a marked value proves no owner even when `st.f` and its other ways say
+    one (`owner_instance`); widening (`cap`) marks a result whose ways were marked or named a dynamic arena; a field's mark is cleared only
+    by the proof above. A store `h.f = a.child` of a class value read straight from another field moves a proven owner (and its
+    earlier-instance state) when both holders are exactly identified, and keeps the mark otherwise. A value with an unproven provenance and no claim is not marked: that is the
     contained-read limit below (tracked in #489), and widening it rejects ordinary programs (`container_in_unreachable_graph`).
   Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
   stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
