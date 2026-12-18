@@ -57,6 +57,9 @@ fun main(): i32 {
             val h = H(0)
             val a = h.built()
             val before = h.capOf(a)
+            if (before != 12) {
+                return 34
+            }
             {
                 val ra = make()
                 h.put(a, ra)

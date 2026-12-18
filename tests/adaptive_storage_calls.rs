@@ -104,7 +104,7 @@ fn raw_storage_growth_keeps_leases_in_every_configuration() {
     }
     assert_eq!(seen.len(), 24);
     assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
-    if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {
+    if let Some(path) = std::env::var_os("BORK_ADAPTIVE_STORAGE_REPORT") {
         let sha = std::env::var("BORK_ADAPTIVE_MATRIX_SHA").unwrap_or_else(|_| "unknown".into());
         std::fs::write(path, format!("# #481 internal matrix (revision {sha})\n\n| fixture | collector | exit | stdout | audit |\n|---|---|---|---|---|\n{}\n", report.join("\n"))).unwrap();
     }

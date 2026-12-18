@@ -368,12 +368,12 @@ mod cli {
         Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n2\n1\n")), min_collections: (1, 1), min_destroyed: (6, 6), ..row("two_observations_independent.bork", 0, "2\n2\n2\n0\n0\n2\n0\n", true) },
         Row { retained_off: true, collected: Some((0, "2\n2\n2\n1\n1\n")), min_collections: (1, 1), min_destroyed: (2, 2), ..row("two_observations_same_cycle.bork", 0, "2\n2\n2\n0\n0\n", true) },
         // #481: growth of a Ref-holding container across a call boundary (relocating helper, callee-created container, forwarded container).
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_relocating_call.bork", 174, "2\n2\n2\n2\n", true) },
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_relocating_call.bork", 174, "2\n2\n2\n2\n", true) },
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
-        Row { retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_relocating_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("vec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_relocating_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
+        Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
     ];
 
     #[test]

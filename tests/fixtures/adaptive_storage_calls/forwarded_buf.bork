@@ -53,14 +53,14 @@ fun main(): i32 {
         unsafe {
             val h = H(0)
             val a0 = h.fresh()
-            val a = h.same(a0)
-            val before = h.capOf(a)
             {
                 val ra = make()
-                h.put(a, ra)
+                h.put(a0, ra)
                 val pa = watch(ra)
                 wa = pa
             }
+            val a = h.same(a0)
+            val before = h.capOf(a)
             val c = h.regrow(a)
             if (h.capOf(c) <= before) {
                 return 33
