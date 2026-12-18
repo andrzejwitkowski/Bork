@@ -1016,8 +1016,12 @@ lowering does (`arena_of`: nearest pushed region).
     holder may be is marked, whether or not the holder has an exact identity; a positive fact for one possible object does not hide
     the mark of another. A mark is cleared only by a proven store into an exactly identified object of a site that ran once; a weak
     update, a site that ran twice, a new allocation of the site, region ends and calls keep it (conservative: an earlier object of the
-    site may still be named by a local). The mark is keyed by site and field index only, so another class's field of the same index
-    at that site may be marked too.
+    site may still be named by a local). Footprint: a write of an unproven value marks what `fo_write` would invalidate: the one site
+    of an exactly identified holder, else every site the holder may name, every site of the holder's class and the untracked objects of
+    that class (a per-class key); a read checks the same keys. A value claims an arena by `st.f`, by `pv` naming a dynamic arena the
+    holder's known provenance does not name, or by the poison marker that a read of a marked field leaves in the value's provenance
+    (so storing it into another field marks that field too). A value with an unproven provenance and no claim is not marked: that is the
+    contained-read limit below, and widening it rejects ordinary programs (`container_in_unreachable_graph`).
   Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
   stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
   the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
