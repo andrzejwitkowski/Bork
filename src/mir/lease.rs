@@ -235,12 +235,18 @@ fn both(a: &Alt, b: &Alt) -> Alt {
         }
         _ => None,
     };
-    Alt { pairs, obs: if a.obs == b.obs { a.obs.clone() } else { BTreeSet::new() } }
+    let mut obs = if a.obs == b.obs { a.obs.clone() } else { BTreeSet::new() };
+    // The poison marker (#470) is not a pin: it says the value came from a marked field, so it outlives the pin intersection.
+    if a.obs.contains(&Pin::Obs(POISON_SLOT)) || b.obs.contains(&Pin::Obs(POISON_SLOT)) {
+        obs.insert(Pin::Obs(POISON_SLOT));
+    }
+    Alt { pairs, obs }
 }
 
 fn cap(mut v: Pv) -> Pv {
     if v.len() > MAX_ALTS {
-        v = BTreeSet::from([unproven()]);
+        // The widened result stays "unproven"; a way that came from a marked field keeps the marker (#470).
+        v = BTreeSet::from([if v.iter().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT))) { poisoned() } else { unproven() }]);
     }
     v
 }
@@ -1554,12 +1560,18 @@ impl Ctx<'_> {
     /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove:
     /// the exactly identified site, else any site `pts` names, plus the untracked objects of the class when `holder` may be untracked
     /// or has no points-to set.
-    fn field_may_be_poisoned(st: &S, holder: Local, class: &Option<String>, k: u32) -> bool {
+    fn field_may_be_poisoned(&self, st: &S, holder: Local, class: &Option<String>, k: u32) -> bool {
         if let Some(site) = Self::site_of(st, holder) {
             return st.fo_poison.contains(&(site, k));
         }
         let pts = st.pts.get(&holder).filter(|m| !m.is_empty());
-        pts.into_iter().flatten().any(|s| *s != UNTRACKED && st.fo_poison.contains(&(*s, k))) || pts.is_none_or(|m| m.contains(&UNTRACKED)) && st.fo_poison.contains(&(Self::untracked_key(class), k))
+        if pts.into_iter().flatten().any(|s| *s != UNTRACKED && st.fo_poison.contains(&(*s, k))) {
+            return true;
+        }
+        // A holder that may be untracked (an alias loaded out of a field carries no points-to set) may be any object of its class,
+        // tracked ones included: the same footprint as `fo_write`.
+        pts.is_none_or(|m| m.contains(&UNTRACKED))
+            && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| x == c) && st.fo_poison.contains(&(*site, k))))
     }
 
     /// #470: a stored value that claims a dynamic arena, by `st.f` or by naming one in `pv`, or whose provenance is unproven: if the owner
@@ -1571,7 +1583,7 @@ impl Ctx<'_> {
         matches!(st.f.get(&l), Some(Own::Dyn(_)))
             || st.pv.get(&l).is_some_and(|v| {
                 v.iter().any(|a| a.obs.contains(&Pin::Obs(POISON_SLOT)))
-                    || holder_keys.is_some_and(|h| v.iter().any(|a| a.pairs.as_ref().is_some_and(|m| m.keys().any(|n| !h.contains(n)))))
+                    || holder_keys.is_some_and(|h| v.iter().any(|a| a.pairs.as_ref().is_some_and(|m| m.iter().any(|(n, r)| !h.contains(n) || matches!(r, Root::Old(_))))))
             })
     }
 
@@ -2656,7 +2668,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
-                g.fv_poison = Self::field_may_be_poisoned(st, base, &src_place.and_then(|p| self.holder_class(p)), k);
+                g.fv_poison = self.field_may_be_poisoned(st, base, &src_place.and_then(|p| self.holder_class(p)), k);
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
             // per-field tracking, so any callable read from a holder with captures is treated as carrying all of them.
@@ -4349,15 +4361,74 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
 
     #[test]
     fn the_untracked_poison_is_kept_per_class() {
-        let st = {
+        with_field_fixture(|cx, _, _, _, _| {
             let mut st = s();
             st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
-            st
-        };
-        let (holder, parent, other) = (Local(1), Some("Parent".to_string()), Some("Other".to_string()));
-        assert!(Ctx::field_may_be_poisoned(&st, holder, &parent, 0));
-        assert!(!Ctx::field_may_be_poisoned(&st, holder, &other, 0), "an untracked object of another class with the same field index");
-        assert!(!Ctx::field_may_be_poisoned(&st, holder, &parent, 1));
+            let (holder, parent, other) = (Local(1), Some("Parent".to_string()), Some("Other".to_string()));
+            assert!(cx.field_may_be_poisoned(&st, holder, &parent, 0));
+            assert!(!cx.field_may_be_poisoned(&st, holder, &other, 0), "an untracked object of another class with the same field index");
+            assert!(!cx.field_may_be_poisoned(&st, holder, &parent, 1));
+        });
+    }
+
+    #[test]
+    fn a_holder_with_no_points_to_set_may_be_a_poisoned_tracked_object_of_its_class() {
+        // Review of #487: `q = outer.parent` carries no `pts`, and `q.child` may be the object of site 7 whose field was marked.
+        let classes = BTreeMap::from([(7, "Parent".to_string()), (5, "Other".to_string())]);
+        with_field_fixture_in(classes, |cx, holder, x, load, _| {
+            let mut st = protected_holder(holder, &[7]);
+            st.fo_poison.insert((7, 0));
+            st.pts.remove(&holder);
+            assert!(unproven_read(cx, &mut st, x, load), "an alias with no pts, class Parent");
+            // A marked site of another class is not this holder's.
+            let mut st = protected_holder(holder, &[7]);
+            st.fo_poison.insert((5, 0));
+            st.pts.remove(&holder);
+            assert!(!unproven_read(cx, &mut st, x, load), "another class");
+            // A holder that names tracked sites only keeps the precise answer.
+            let mut st = protected_holder(holder, &[8]);
+            st.fo_poison.insert((7, 0));
+            assert!(!unproven_read(cx, &mut st, x, load), "a tracked holder of another site");
+        });
+    }
+
+    #[test]
+    fn the_poison_marker_survives_the_cap_and_the_combination_of_ways() {
+        let ordinary = |n: u32| alt(&[(n, Root::Unrooted)], &[]);
+        let nine: Pv = std::iter::once(poisoned()).chain((0..8).map(|n| ordinary(100 + n))).collect();
+        assert_eq!(nine.len(), 9);
+        assert_eq!(cap(nine), BTreeSet::from([poisoned()]), "nine ways, one marked");
+        let eight: Pv = std::iter::once(poisoned()).chain((0..7).map(|n| ordinary(100 + n))).collect();
+        assert_eq!(cap(eight.clone()), eight, "eight ways are kept as they are");
+        let plain: Pv = (0..9).map(|n| ordinary(100 + n)).collect();
+        assert_eq!(cap(plain), BTreeSet::from([unproven()]));
+        assert!(both(&poisoned(), &ordinary(1)).obs.contains(&Pin::Obs(POISON_SLOT)));
+        // And the re-store still marks the destination after the cap: a value of nine ways, one of them marked.
+        with_field_fixture(|cx, holder, x, _, store| {
+            let mut st = protected_holder(holder, &[7]);
+            let mut ways: Pv = (0..8).map(|n| ordinary(100 + n)).collect();
+            ways.insert(poisoned());
+            st.pv.insert(x, cap(ways));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)));
+        });
+    }
+
+    #[test]
+    fn an_earlier_instance_value_stored_into_a_holder_of_the_same_arena_is_still_a_claim() {
+        with_field_fixture(|cx, holder, x, load, store| {
+            // Review of #487: `x` names the earlier instance of A and the holder is in A: the keys match, the instances do not.
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
+            assert!(unproven_read(cx, &mut st, x, load));
+            // The ordinary case: the same current instance, no claim.
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.is_empty());
+        });
     }
 
     #[test]
