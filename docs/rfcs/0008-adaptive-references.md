@@ -1011,6 +1011,13 @@ lowering does (`arena_of`: nearest pushed region).
   - *owner arena not proven* (no provenance, an empty or unproven way, another arena) while the value claimed a dynamic arena: no
     field fact, so Conf has no owner for `x` and rejects the lease as not proven; and the field is marked (`fo_poison`), so a read
     of it is unproven for SP and never takes the holder's root or pin.
+    `fo` is a must-fact (it needs one exactly identified object); `fo_poison` is a may-fact (union at joins). A write of such a
+    value marks the field of every object its holder may be (`pts`, or an untracked key); a read is unproven when any object its
+    holder may be is marked, whether or not the holder has an exact identity; a positive fact for one possible object does not hide
+    the mark of another. A mark is cleared only by a proven store into an exactly identified object of a site that ran once; a weak
+    update, a site that ran twice, a new allocation of the site, region ends and calls keep it (conservative: an earlier object of the
+    site may still be named by a local). The mark is keyed by site and field index only, so another class's field of the same index
+    at that site may be marked too.
   Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
   stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
   the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
