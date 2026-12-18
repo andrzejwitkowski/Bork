@@ -4462,6 +4462,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         assert_eq!(cap(eight.clone()), eight, "eight ways are kept as they are");
         let plain: Pv = (0..9).map(|n| alt(&[], &[9 + n])).collect();
         assert_eq!(cap(plain), BTreeSet::from([unproven()]), "nine ways that name no dynamic arena stay plainly unproven");
+        let marked_only: Pv = std::iter::once(poisoned()).chain((0..8).map(|n| alt(&[], &[9 + n]))).collect();
+        assert_eq!(cap(marked_only), BTreeSet::from([poisoned()]), "nine ways, only the mark makes it a claim");
         let naming: Pv = (0..9).map(|n| ordinary(100 + n)).collect();
         assert_eq!(cap(naming), BTreeSet::from([poisoned()]), "nine ways that name arenas keep that claim");
         assert!(both(&poisoned(), &ordinary(1)).poison);
