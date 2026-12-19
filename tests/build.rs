@@ -1240,3 +1240,91 @@ fn issues_a_b_e_build_and_run() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
     }
 }
+
+#[test]
+fn returned_wrapper_expressions_allocate_in_result_sink() {
+    let source = r#"
+class P { n: i32 }
+class A { x: P }
+fun churn(k: i32): i32 {
+    val a = A(P(k))
+    val b: A? = Some(A(P(k + 1)))
+    val c = A(P(k + 2))
+    return k
+}
+fun spin() {
+    var i = 0
+    while (i < 200) {
+        churn(i + 7000)
+        i = i + 1
+    }
+}
+fun make_elvis(o: A?): A { return o ?: A(P(17)) }
+fun make_elvis_some(o: A?): A? { return Some(o ?: A(P(18))) }
+fun make_local_elvis(o: A?): A {
+    val a = o ?: A(P(19))
+    return a
+}
+fun make_if(c: bool): A {
+    return if (c) { A(P(20)) } else { A(P(21)) }
+}
+fun make_match(x: i32): A {
+    return when x {
+        0 => { A(P(22)) }
+        _ => { A(P(23)) }
+    }
+}
+fun main(): i32 {
+    val none: A? = None
+    val r1 = make_elvis(none)
+    spin()
+    println(r1.x.n)
+
+    val r2 = make_elvis_some(none)
+    spin()
+    when r2 {
+        Some(a) => { println(a.x.n) }
+        None => { println(0 - 1) }
+    }
+
+    val r3 = make_local_elvis(none)
+    spin()
+    println(r3.x.n)
+
+    val r4 = make_if(true)
+    spin()
+    println(r4.x.n)
+
+    val r5 = make_match(0)
+    spin()
+    println(r5.x.n)
+    return 0
+}
+"#;
+    let dir = scratch_dir("returned_wrapper_expressions_allocate_in_result_sink");
+    let src_path = dir.join("main.bork");
+    std::fs::write(&src_path, source).unwrap();
+    let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(mir_out.status.code(), Some(0), "{}", String::from_utf8_lossy(&mir_out.stderr));
+    let mir = String::from_utf8_lossy(&mir_out.stdout);
+    for fn_name in ["make_elvis", "make_elvis_some", "make_local_elvis", "make_if", "make_match"] {
+        let start = mir.find(&format!("fn {fn_name} ")).unwrap_or_else(|| panic!("missing fn {fn_name}"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(
+            body.contains("in result_sink") || body.contains("register_strong_root result_sink"),
+            "{fn_name} must allocate in result_sink or a dynamic arena rooted in result_sink:\n{body}"
+        );
+        assert!(!body.contains("in current"), "{fn_name} must not allocate returned value in current:\n{body}");
+    }
+
+    let (build, binary) = bork_build(&dir, source);
+    assert_eq!(build.status.code(), Some(0), "{}", String::from_utf8_lossy(&build.stderr));
+    let out = Command::new(&binary).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "17\n18\n19\n20\n22\n");
+}

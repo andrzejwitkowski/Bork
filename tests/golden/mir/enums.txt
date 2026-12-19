@@ -4590,7 +4590,6 @@ fn make (parent=true, sink=true) {
     storage_dead _8
     goto bb3
   bb2:
-    region_enter r2
     storage_live _9
     _10 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _10
@@ -4600,8 +4599,6 @@ fn make (parent=true, sink=true) {
     _12.0 = copy _11  // label "A.x": P decl owner=fresh10
     _7 = copy _12
     storage_dead _9
-    region_exit r2
-    collection_safepoint
     goto bb3
   bb3:
     _0 = copy _7
@@ -4746,7 +4743,6 @@ fn make (parent=true, sink=true) {
     _4 = copy _3  // label "p": P decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _6
     _7 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _7
@@ -4754,11 +4750,8 @@ fn make (parent=true, sink=true) {
     _8.0 = copy _4  // label "A.x": P decl owner=fresh7
     _5 = copy _8
     storage_dead _6
-    region_exit r1
-    collection_safepoint
     goto bb3
   bb2:
-    region_enter r2
     storage_live _9
     _10 = arena_create_dynamic parent=root scoped=false
     register_strong_root result_sink <- _10
@@ -4768,8 +4761,6 @@ fn make (parent=true, sink=true) {
     _12.0 = copy _11  // label "A.x": P decl owner=fresh10
     _5 = copy _12
     storage_dead _9
-    region_exit r2
-    collection_safepoint
     goto bb3
   bb3:
     _0 = copy _5

@@ -25,8 +25,22 @@ impl<'a> FnBuilder<'a> {
                 let v = match value.as_ref() {
                     Some(v) => {
                         // A returned closure's environment must outlive the call too.
-                    let to_result = self.abi.result_sink
-                        && (self.tcx.is_callable(v.ty) || (self.moves_handle(v.ty) && (self.lifetimes() || matches!(v.kind, HirExprKind::Ident { .. } | HirExprKind::Call { .. } | HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. }) || self.holds_ref_enum(v.ty))));
+                        let mut tails = Vec::new();
+                        super::sinks::value_tails(v, &mut tails);
+                        let tail_to_result = tails.into_iter().any(|t| {
+                            matches!(
+                                t.kind,
+                                HirExprKind::Ident { .. }
+                                    | HirExprKind::Call { .. }
+                                    | HirExprKind::ObjectConstruct { .. }
+                                    | HirExprKind::EnumConstruct { .. }
+                                    | HirExprKind::Some(_)
+                            )
+                        });
+                        let to_result = self.abi.result_sink
+                            && (self.tcx.is_callable(v.ty)
+                                || (self.moves_handle(v.ty)
+                                    && (self.lifetimes() || tail_to_result || self.holds_ref_enum(v.ty))));
                         Some(if to_result { self.with_sink(ArenaTarget::ResultSink, |b| b.expr(v))? } else { self.expr(v)? })
                     }
                     None => None,

@@ -282,28 +282,29 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
     let mut trace_calls = Vec::new();
     let mut tails: Vec<&HirExpr> = Vec::new();
     for ret in &returns {
-        value_tails(ret, &mut tails);
+        collect_result_tails(ret, &mut tails);
     }
-    for ret in &tails {
-        match &ret.kind {
-            HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
-                collect_idents(fields, tcx, &mut used);
-            }
-            HirExprKind::MakeClosure { captures, .. } => {
-                collect_idents(captures, tcx, &mut used);
-            }
-            HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) => {
-                collect_idents(args, tcx, &mut used);
-            }
-            _ => {}
+    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut Vec<String>| match &ret.kind {
+        HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+            collect_idents(fields, tcx, used);
         }
+        HirExprKind::MakeClosure { captures, .. } => {
+            collect_idents(captures, tcx, used);
+        }
+        HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) => {
+            collect_idents(args, tcx, used);
+        }
+        _ => {}
+    };
+    for ret in &tails {
+        seed_tail(ret, tcx, &mut used);
     }
     let mut decls = Vec::new();
     collect_decls(body, &mut decls);
     for ret in &tails {
         // Only a construct: a call's result may own bytes (a `String?`) that this does not move.
         if let HirExprKind::Ident { name, .. } = &ret.kind {
-            if decls.iter().any(|(n, v)| n == name && (matches!(v.kind, HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. } | HirExprKind::MakeClosure { .. }) || is_vec_factory_call(tcx, v))) {
+            if decls.iter().any(|(n, v)| n == name && is_result_construct(tcx, v)) {
                 used.push(name.clone());
             } else if tcx.is_callable(ret.ty) {
                 trace_calls.push(name.clone());
@@ -314,17 +315,14 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
         let before = used.len() + trace_calls.len();
         for (name, value) in &decls {
             if used.contains(name) {
-                match &value.kind {
-                    HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
-                        collect_idents(fields, tcx, &mut used);
+                let mut vtails = Vec::new();
+                collect_result_tails(value, &mut vtails);
+                for vt in vtails {
+                    if let HirExprKind::Ident { name: inner, .. } = &vt.kind {
+                        used.push(inner.clone());
+                    } else {
+                        seed_tail(vt, tcx, &mut used);
                     }
-                    HirExprKind::MakeClosure { captures, .. } => {
-                        collect_idents(captures, tcx, &mut used);
-                    }
-                    HirExprKind::Call { args, .. } if tcx.is_callable(value.ty) => {
-                        collect_idents(args, tcx, &mut used);
-                    }
-                    _ => {}
                 }
             } else if trace_calls.contains(name) {
                 if let HirExprKind::Call { args, .. } = &value.kind {
@@ -342,23 +340,50 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
             break;
         }
     }
-    mark_decls(body, &used, false, out);
+    mark_decls(body, tcx, &used, false, out);
+}
+
+fn collect_result_tails<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
+    let mut raw = Vec::new();
+    value_tails(expr, &mut raw);
+    for t in raw {
+        if let HirExprKind::Some(inner) = &t.kind {
+            out.push(t);
+            collect_result_tails(inner, out);
+        } else {
+            out.push(t);
+        }
+    }
+}
+
+fn is_result_construct(tcx: &TyCtx, expr: &HirExpr) -> bool {
+    let mut tails = Vec::new();
+    collect_result_tails(expr, &mut tails);
+    tails.into_iter().any(|t| {
+        matches!(
+            t.kind,
+            HirExprKind::ObjectConstruct { .. }
+                | HirExprKind::EnumConstruct { .. }
+                | HirExprKind::MakeClosure { .. }
+                | HirExprKind::Some(_)
+        ) || is_vec_factory_call(tcx, t)
+    })
 }
 
 /// A declaration inside a loop body is left alone: hoisting would allocate in the caller's arena on every iteration and
 /// never free it.
-fn mark_decls(block: &HirBlock, used: &[String], in_loop: bool, out: &mut HashMap<NodeId, Sink>) {
+fn mark_decls(block: &HirBlock, tcx: &TyCtx, used: &[String], in_loop: bool, out: &mut HashMap<NodeId, Sink>) {
     for stmt in &block.stmts {
         match stmt {
             HirStmt::VarDecl { name, value, .. } => {
-                let constructs = matches!(value.kind, HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. } | HirExprKind::Call { .. } | HirExprKind::MakeClosure { .. });
+                let constructs = matches!(value.kind, HirExprKind::Call { .. }) || is_result_construct(tcx, value);
                 if constructs && !in_loop && used.contains(name) {
                     out.entry(value.id).or_insert(Sink::Result);
                 }
             }
-            HirStmt::Block(b) | HirStmt::MoveBlock { body: b, .. } => mark_decls(b, used, in_loop, out),
-            HirStmt::For { body: b, .. } | HirStmt::While { body: b, .. } => mark_decls(b, used, true, out),
-            HirStmt::Expr(e) => expr_blocks(e).into_iter().for_each(|b| mark_decls(b, used, in_loop, out)),
+            HirStmt::Block(b) | HirStmt::MoveBlock { body: b, .. } => mark_decls(b, tcx, used, in_loop, out),
+            HirStmt::For { body: b, .. } | HirStmt::While { body: b, .. } => mark_decls(b, tcx, used, true, out),
+            HirStmt::Expr(e) => expr_blocks(e).into_iter().for_each(|b| mark_decls(b, tcx, used, in_loop, out)),
             _ => {}
         }
     }
@@ -408,8 +433,9 @@ pub(crate) fn collect_decls<'a>(block: &'a HirBlock, out: &mut Vec<(String, &'a 
     }
 }
 
-/// The expressions a returned value can actually be: itself, or for an `if`/`else` the tail
-/// expression of each branch, recursively. `return if (f) { A(p) } else { A(q) }` stores `p` or `q`.
+/// The expressions a returned value can actually be: itself, or for an `if`/`when`/`if val`,
+/// Elvis (`?:`), or `!!`, the tail expressions recursively. `return if (f) { A(p) } else { A(q) }`
+/// stores `p` or `q`; `return o ?: A(P(17))` may return `o` or `A(P(17))`.
 pub(crate) fn value_tails<'a>(expr: &'a crate::hir::HirExpr, out: &mut Vec<&'a crate::hir::HirExpr>) {
     match &expr.kind {
         HirExprKind::If { then_block, else_block, .. } => {
@@ -418,6 +444,27 @@ pub(crate) fn value_tails<'a>(expr: &'a crate::hir::HirExpr, out: &mut Vec<&'a c
                     value_tails(tail, out);
                 }
             }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                if let Some(HirStmt::Expr(tail)) = arm.body.stmts.last() {
+                    value_tails(tail, out);
+                }
+            }
+        }
+        HirExprKind::PresenceMatch { some_block, none_block, .. } => {
+            for block in std::iter::once(some_block).chain(none_block.iter()) {
+                if let Some(HirStmt::Expr(tail)) = block.stmts.last() {
+                    value_tails(tail, out);
+                }
+            }
+        }
+        HirExprKind::Binary { op: crate::ast::BinOp::Elvis, lhs, rhs } => {
+            value_tails(lhs, out);
+            value_tails(rhs, out);
+        }
+        HirExprKind::Unary { op: crate::ast::UnaryOp::NotNullAssert, expr } => {
+            value_tails(expr, out);
         }
         _ => out.push(expr),
     }
@@ -431,6 +478,7 @@ pub(crate) fn collect_idents(fields: &[crate::hir::HirExpr], tcx: &TyCtx, out: &
             HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
                 collect_idents(fields, tcx, out)
             }
+            HirExprKind::Some(inner) => collect_idents(std::slice::from_ref(inner.as_ref()), tcx, out),
             // `local.n` stored in the result still points into `local`'s arena.
             // Only when the field is itself an object handle: a scalar read copies the value.
             HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. }
