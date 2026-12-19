@@ -1098,8 +1098,22 @@ lowering does (`arena_of`: nearest pushed region).
     `lex_encloses(caller, rh, rv)` proves `rv` is a lexical ancestor strictly enclosing `rh` (so `rv` is entered before
     and exits after `rh`, never the reverse); or (iii) `Own::Lex(_)` for the holder and a parameter `CallArena::Arg(_)`
     for the value where `all_callers_lexical` proves every acyclic call path supplies an `Own::Lex(_)` from an ancestor
-    frame (which strictly outlives the callee's local lexical region). Mixed dynamic/lexical call sites, `RegionReset`
-    (which clears `fo`/`fo_old` while preserving `fo_poison`), and cycles fail closed.
+    frame (which strictly outlives the callee's local lexical region). Mixed dynamic/lexical call sites and cycles fail
+    closed.
+
+    *Distinction between lexical nesting, instance lifetime, storage validity, and root/pin protection (`RegionReset`/`RegionExit`):*
+    `mir::verify` (`src/mir/verify.rs:388`) enforces `st.regions.last() == Some(r)` for every `RegionReset { region: r }`,
+    and `mir::build` (`src/mir/build/stmt.rs:220-232`) emits `RegionReset` only in a loop latch after `scope_exit`.
+    Consequently: (a) an enclosing lexical region `rv` cannot be reset while an inner region `rh` is open, and a callee
+    cannot reset a caller's ancestor lexical region; (b) resetting `r` destroys storage allocated in `r` (`Own::Lex(r)` is
+    no longer reachable by any live local under the region/escape checker), while `fo_transfer` clears `fo`/`fo_old` and
+    **preserves `fo_poison`** so a poisoned field never falls back to `contained_fields`/`derive`; (c) for dynamic holders
+    (`Own::Dyn(n)`), `Ctx::close` (`src/mir/lease.rs:2748-2798`) removes `st.rooted`/`st.fv` entries dying with `r`,
+    removes `ObsSt::Pinned` for observations born in `r`, calls `end_instance`, and downgrades every `Root::By(os)` /
+    `Root::Old(Some(os))` whose owner satisfies `dies_with(o, r)` to `Root::Unrooted` / `Root::Old(None)`. A subsequent
+    field read through global `contained_fields` -> `derive` therefore inherits only the holder's downgraded provenance
+    (`Root::Unrooted` or `Root::Old(None)`) and SP rejects it at the next safepoint; it can inherit a current root only
+    when the dynamic arena's root actually survived `r`.
 
   **`ClosureUnknown` contract (#489).** `CallClosure` yields `FieldEffects::ClosureUnknown` (strictly weaker than
   `Unknown`). On `ClosureUnknown`, local `fo`/`fo_old` are cleared and `fo_poison_closure` is set. A field read under

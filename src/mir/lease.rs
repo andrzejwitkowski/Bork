@@ -6260,16 +6260,85 @@ fun main(): i32 {
         // Inner region (1) is enclosed by outer region (0), never the reverse.
         assert!(lex_encloses(body, RegionId(1), RegionId(0)));
         assert!(!lex_encloses(body, RegionId(0), RegionId(1)));
-        // `RegionReset` clears `fo` and `fo_old` while preserving `fo_poison`.
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        // `IfCaller` accepts inner holder / outer value (`lex_encloses`), rejects inverted outer holder / inner value.
+        let unique = BTreeMap::from([("caller", body), ("callee", body)]);
+        let empty_closures = BTreeSet::new();
+        let ok_sites = BTreeMap::from([("callee".to_string(), vec![("caller".to_string(), vec![Some(Own::Lex(RegionId(1))), Some(Own::Lex(RegionId(0)))], None)])]);
+        let bad_sites = BTreeMap::from([("callee".to_string(), vec![("caller".to_string(), vec![Some(Own::Lex(RegionId(0))), Some(Own::Lex(RegionId(1)))], None)])]);
+        let (mut cv, mut cm, mut lv, mut lm) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
+        assert!(resolve_caller_cond("callee", CallArena::Arg(0), CallArena::Arg(1), &ok_sites, &unique, &empty_closures, &mut cv, &mut cm, &mut lv, &mut lm).0);
+        let (mut cv, mut cm, mut lv, mut lm) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
+        assert!(!resolve_caller_cond("callee", CallArena::Arg(0), CallArena::Arg(1), &bad_sites, &unique, &empty_closures, &mut cv, &mut cm, &mut lv, &mut lm).0);
+
+        // Post-`RegionReset` field-read tests WITH `Parent.0` globally proven in `contained_fields`.
+        let holder = body.locals.iter().position(|d| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(d.ty)).as_deref() == Some("Parent")).map(|i| Local(i as u32)).unwrap();
+        let x = body.locals.iter().position(|d| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(d.ty)).as_deref() == Some("Child")).map(|i| Local(i as u32)).unwrap();
+        let load = Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }))), debug: None, region: RegionId(1) };
+        let reset_r1 = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(1), dst: Local(0) }, debug: None, region: RegionId(1) };
+        let mut sums = Summaries::default();
+        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+
+        // Case 1: dynamic holder rooted by `r1` loses its root at `RegionReset(r1)`; subsequent read via `contained_fields`
+        // inherits `Root::Unrooted` (NOT a root!) and SP rejects it.
         let mut st = s();
-        st.fo.insert((7, 0), Own::Lex(RegionId(0)));
-        st.fo_old.insert((7, 0));
-        st.fo_poison.insert((7, 0));
-        let reset = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(0), dst: Local(0) }, debug: None, region: RegionId(0) };
-        let (fo, _, _, fo_old, fo_poison) = cx.fo_transfer(&st, &reset, 0);
-        assert!(fo.is_empty() && fo_old.is_empty());
-        assert!(fo_poison.contains(&(7, 0)), "RegionReset must preserve fo_poison");
+        st.pts.insert(holder, BTreeSet::from([7]));
+        st.f.insert(holder, Own::Dyn(Local(A)));
+        st.rooted.insert(Local(A), Own::Lex(RegionId(1)));
+        st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(1))])))], &[])]));
+        st.fo.insert((7, 0), Own::Dyn(Local(A)));
+        run_stmt(&cx, &mut st, &reset_r1);
+        assert!(st.fo.is_empty() && st.fo_old.is_empty());
+        assert_eq!(st.pv.get(&holder), Some(&BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])])));
+        run_stmt(&cx, &mut st, &load);
+        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])])), "post-reset read must stay Unrooted");
+        let mut msgs = Vec::new();
+        cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| msgs.push(m), None);
+        assert!(msgs.iter().any(|m| m.starts_with("SP:") && m.contains("no protected strong root")), "expected SP unrooted rejection, got {msgs:?}");
+
+        // Case 2: poisoned field stays `poisoned()` across `RegionReset(r1)` even when the holder's root in `r0` survives.
+        let mut st2 = s();
+        st2.pts.insert(holder, BTreeSet::from([7]));
+        st2.f.insert(holder, Own::Dyn(Local(A)));
+        st2.rooted.insert(Local(A), Own::Lex(RegionId(0)));
+        st2.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
+        st2.fo.insert((7, 0), Own::Dyn(Local(A)));
+        st2.fo_old.insert((7, 0));
+        st2.fo_poison.insert((7, 0));
+        run_stmt(&cx, &mut st2, &reset_r1);
+        assert!(st2.fo.is_empty() && st2.fo_old.is_empty());
+        assert!(st2.fo_poison.contains(&(7, 0)), "RegionReset must preserve fo_poison");
+        run_stmt(&cx, &mut st2, &load);
+        assert_eq!(st2.pv.get(&x), Some(&BTreeSet::from([poisoned()])), "poisoned field must stay poisoned after RegionReset");
+        let mut msgs2 = Vec::new();
+        cx.sp_check(&st2, &BTreeSet::from([x]), "call", &mut |_, m| msgs2.push(m), None);
+        assert!(msgs2.iter().any(|m| m.starts_with("SP:")), "expected SP rejection for poisoned post-reset read, got {msgs2:?}");
+
+        // Case 3: unpoisoned `SameArena` holder whose root in `r0` survives `RegionReset(r1)` cleanly keeps `Root::By([Lex(r0)])`.
+        let mut st3 = s();
+        st3.pts.insert(holder, BTreeSet::from([7]));
+        st3.f.insert(holder, Own::Dyn(Local(A)));
+        st3.rooted.insert(Local(A), Own::Lex(RegionId(0)));
+        st3.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
+        run_stmt(&cx, &mut st3, &reset_r1);
+        run_stmt(&cx, &mut st3, &load);
+        assert_eq!(st3.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])])), "surviving outer root remains valid");
+        let mut msgs3 = Vec::new();
+        cx.sp_check(&st3, &BTreeSet::from([x]), "call", &mut |_, m| msgs3.push(m), None);
+        assert!(msgs3.is_empty(), "surviving outer root must pass SP, got {msgs3:?}");
+
+        // Case 4: earlier-instance holder (`Root::Old(Some([Lex(r1)]))`) downgrades to `Root::Old(None)` at `RegionReset(r1)`
+        // and the post-reset read stays `Root::Old(None)` (never upgraded to a current root).
+        let mut st4 = s();
+        st4.pts.insert(holder, BTreeSet::from([7]));
+        st4.f.insert(holder, Own::Dyn(Local(A)));
+        st4.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Old(Some(BTreeSet::from([Own::Lex(RegionId(1))]))))], &[])]));
+        run_stmt(&cx, &mut st4, &reset_r1);
+        run_stmt(&cx, &mut st4, &load);
+        assert_eq!(st4.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::Old(None))], &[])])), "earlier instance must never upgrade on post-reset read");
+        let mut msgs4 = Vec::new();
+        cx.sp_check(&st4, &BTreeSet::from([x]), "call", &mut |_, m| msgs4.push(m), None);
+        assert!(msgs4.iter().any(|m| m.starts_with("SP:")), "expected SP rejection for earlier-instance post-reset read, got {msgs4:?}");
     }
 
     #[test]
