@@ -352,6 +352,12 @@ struct S {
     /// was built, and a read of the field is unproven for SP (never the holder's protection). May-fact: union at joins; kept
     /// (conservatively) until the field is stored with a proven owner or the site allocates again.
     fo_poison: BTreeSet<(u32, u32)>,
+    /// #489: a call with `FieldEffects::Unknown` (non-closure) ran on some path to here: any field without a newer strong `fo`
+    /// update may have been overwritten with an unproven value. May-fact: OR at joins.
+    fo_poison_all: bool,
+    /// #489: a `CallClosure` ran on some path to here: clears `fo` and poisons every field unless the whole-program summary
+    /// independently proves the field's containment invariant across all closure bodies (`Summaries::contained_fields`).
+    fo_poison_closure: bool,
     /// #434: allocation sites that may have run, and the ones that may have run more than once (their objects are not
     /// one identity). May-facts, union at joins.
     alloc_seen: BTreeSet<u32>,
@@ -504,6 +510,8 @@ fn join(a: &S, b: &S) -> S {
         fv_old: a.fv_old.union(&b.fv_old).copied().collect(),
         fo_old: a.fo_old.union(&b.fo_old).copied().collect(),
         fo_poison: a.fo_poison.union(&b.fo_poison).copied().collect(),
+        fo_poison_all: a.fo_poison_all || b.fo_poison_all,
+        fo_poison_closure: a.fo_poison_closure || b.fo_poison_closure,
         fo: a.fo.iter().filter(|(k, v)| b.fo.get(k) == Some(v)).map(|(k, v)| (*k, *v)).collect(),
         alloc_seen: a.alloc_seen.union(&b.alloc_seen).copied().collect(),
         repeated: a.repeated.union(&b.repeated).copied().collect(),
@@ -535,6 +543,8 @@ struct Ctx<'a> {
     fx: calls::Fx,
     /// Liveness at safepoints and calls: present only when checking executable MIR (SP, RFC 0008 8.4).
     sp: Option<&'a super::safepoint::LivePoints>,
+    /// #489: optional whole-program containment audit populated only during `Summaries::of`.
+    audit: Option<std::cell::RefCell<FieldAudit>>,
     /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
     /// path -> id; (terminal class id, terminal field index) -> alias class id.
     classes: std::cell::RefCell<BTreeMap<String, u32>>,
@@ -564,6 +574,81 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
     run(body, tcx, Some(live), sums).0
 }
 
+/// #489: canonical identity of a monomorphized class field (class instance name, field index).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct FieldId {
+    pub(super) class: String,
+    pub(super) index: u32,
+}
+
+/// #489: class fields a callee may write directly or transitively.
+/// Absent summary = `FieldEffects::Unknown` (fail closed), never empty.
+/// `ClosureUnknown` is a verified body whose only unknown effect is a `CallClosure` (still clears `fo`/`fo_old` and poisons
+/// every field not independently proven in `Summaries::contained_fields`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum FieldEffects {
+    Known(BTreeSet<FieldId>),
+    ClosureUnknown,
+    Unknown,
+}
+
+impl FieldEffects {
+    pub(super) fn empty() -> FieldEffects {
+        FieldEffects::Known(BTreeSet::new())
+    }
+
+    pub(super) fn join(&mut self, other: &FieldEffects) {
+        match (&mut *self, other) {
+            (FieldEffects::Unknown, _) => {}
+            (s, FieldEffects::Unknown) => *s = FieldEffects::Unknown,
+            (FieldEffects::ClosureUnknown, _) => {}
+            (s, FieldEffects::ClosureUnknown) => *s = FieldEffects::ClosureUnknown,
+            (FieldEffects::Known(a), FieldEffects::Known(b)) => a.extend(b.iter().cloned()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, FieldEffects::Known(s) if s.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_unknown(&self) -> bool {
+        matches!(self, FieldEffects::Unknown | FieldEffects::ClosureUnknown)
+    }
+}
+
+/// #489: independent whole-program containment audit for a single write to a class field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CallArena {
+    Arg(usize),
+    ResultSink,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WriteProof {
+    SameArena,
+    IfCaller { holder: CallArena, value: CallArena },
+    Unproven,
+}
+
+#[derive(Clone, Debug, Default)]
+struct BlockAudit {
+    writes: Vec<(FieldId, WriteProof)>,
+    /// `(callee, arg_owners, result_sink_owner)`.
+    calls: Vec<(String, Vec<Option<Own>>, Option<Own>)>,
+    has_unknown_call: bool,
+    has_unclassified_write: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct FieldAudit {
+    by_block: BTreeMap<usize, BlockAudit>,
+    cur: BlockAudit,
+    /// Per `Return` block: whether `body.ret` had proven `owner_fact == Own::Sink` and `owner_instance == Some(false)`.
+    ret_sink: BTreeMap<usize, bool>,
+}
+
 /// What a callee's returned `Buf` is, for its callers (#434). Only a buffer the callee allocated itself, never published,
 /// consumed or handed to anything else, in the arena of one of its own arguments is `Owned`; everything else is `Unknown`
 /// and a call result keeps having no owner. Transitive through acyclic calls (callees are summarised first); recursion is `Unknown`.
@@ -573,6 +658,14 @@ pub struct Summaries {
     buf: BTreeMap<String, BufResult>,
     /// #440 case 1: callees whose whole MIR is proven to write no class field of any object (fail closed: absent = unknown).
     field_preserving: BTreeSet<String>,
+    /// #489: callee name -> class fields it may write directly or transitively (absent = `FieldEffects::Unknown`).
+    field_effects: BTreeMap<String, FieldEffects>,
+    /// #489: monomorphized class fields whose containment in their holder's arena is independently proven across the entire
+    /// closed program (never circular: does not rely on `derive`).
+    contained_fields: BTreeSet<FieldId>,
+    /// #489: verified bodies with `abi.result_sink == true` whose every reachable return yields a fresh value whose proven
+    /// owner is `Own::Sink` (`ResultSink`). Used to pick `hidden.last()` instead of conflating with `caller_parent`.
+    ret_in_sink: BTreeSet<String>,
     /// #426.1a: callee name -> where its `Ref` result may come from (an argument, or `FreshFree`). Empty = the
     /// result is `None` on every reachable return. Absent = unknown (fail closed).
     ref_results: BTreeMap<String, BTreeSet<RefTarget>>,
@@ -666,21 +759,113 @@ impl Summaries {
         // A body a closure value names is called by `CallClosure`, which no call edge checks: it exports no contract.
         let closure_bodies: BTreeSet<&str> = bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect();
         let mut sums = Summaries::default();
-        for scc in callee_first_sccs(&unique) {
+        let mut audits: BTreeMap<String, BTreeMap<usize, BlockAudit>> = BTreeMap::new();
+        let sccs = callee_first_sccs(&unique);
+        let all_names_unique = bodies.len() == unique.len() && closure_bodies.iter().all(|c| unique.contains_key(c));
+        // Pass 1 (#489): compute transitive `field_effects` and collect settled containment audits with `contained_fields` empty
+        // (fail-closed, zero circularity: no read uses `derive` fallback during this audit).
+        let mut effect_only = Summaries::default();
+        for scc in &sccs {
             let name = scc[0].as_str();
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
-                continue; // recursion is unknown
+                let members: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
+                let mut scc_fx = FieldEffects::empty();
+                for m in scc {
+                    let b = unique[m.as_str()];
+                    scc_fx.join(&body_field_effects(b, tcx, None));
+                    for t in b.blocks.iter().filter_map(|bl| bl.term.as_ref()) {
+                        match &t.kind {
+                            TermKind::Call { callee, .. } => {
+                                if !members.contains(callee.as_str()) {
+                                    scc_fx.join(&effect_only.field_effects(callee));
+                                }
+                            }
+                            TermKind::CallClosure { .. } => {
+                                scc_fx.join(&FieldEffects::ClosureUnknown);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !matches!(scc_fx, FieldEffects::Unknown) {
+                    for m in scc {
+                        effect_only.field_effects.insert(m.clone(), scc_fx.clone());
+                    }
+                }
+                continue;
+            }
+            let body = unique[name];
+            let fx_fields = body_field_effects(body, tcx, Some(&effect_only));
+            effect_only.field_effects.insert(name.to_string(), fx_fields);
+        }
+        // Discover `ret_in_sink` from Pass 1 settled returns before auditing callers (handles `vecNew`/`segVecNew` + `Bag(v)`).
+        if all_names_unique {
+            for scc in &sccs {
+                for m in scc {
+                    let body = unique[m.as_str()];
+                    let (_, _, _, _, audit) = run_with_audit(body, tcx, None, &effect_only, false, true);
+                    if let Some(a) = audit {
+                        if body.abi.result_sink && !a.ret_sink.is_empty() && a.ret_sink.values().all(|&ok| ok) {
+                            effect_only.ret_in_sink.insert(m.clone());
+                        }
+                    }
+                }
+            }
+            for scc in &sccs {
+                for m in scc {
+                    let (_, _, _, _, audit) = run_with_audit(unique[m.as_str()], tcx, None, &effect_only, false, true);
+                    if let Some(a) = audit {
+                        audits.insert(m.clone(), a.by_block);
+                    }
+                }
+            }
+            sums.ret_in_sink = effect_only.ret_in_sink.clone();
+            sums.contained_fields = compute_contained_fields(&audits, &unique, &closure_bodies);
+        }
+        // Pass 2: real verification and export of `buf`, `ref_results`, `effects`, `field_preserving` and verified `field_effects`.
+        let mut all_verified = all_names_unique;
+        for scc in sccs {
+            let name = scc[0].as_str();
+            if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
+                let Some(scc_fx) = effect_only.field_effects.get(name).cloned() else {
+                    all_verified = false;
+                    continue;
+                };
+                for m in &scc {
+                    sums.field_effects.insert(m.clone(), scc_fx.clone());
+                }
+                let mut ok = true;
+                for m in &scc {
+                    let (found, _, _, _) = run_with(unique[m.as_str()], tcx, None, &sums, false);
+                    if !found.is_empty() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    for m in &scc {
+                        sums.field_effects.remove(m);
+                    }
+                    all_verified = false;
+                }
+                continue; // recursion exports no buf/ref/effects/field_preserving contract
             }
             let body = unique[name];
             if body_preserves_field_owners(body, &sums) {
                 sums.field_preserving.insert(name.to_string());
             }
+            let fx_fields = body_field_effects(body, tcx, Some(&sums));
+            sums.field_effects.insert(name.to_string(), fx_fields);
             // One pass gives the buffer result, the `Ref` result and the effects; owner requirements are candidates here.
             let (found, rets, refs, fx) = run_with(body, tcx, None, &sums, true);
             // A body the verifier rejects proves nothing. A requirement is exported only with the contract that carries it: a
             // body that cannot export one (no normal return, called through a closure) keeps it as a local error.
             let exportable = !rets.is_empty() && !refs.is_empty() && !closure_bodies.contains(name);
             if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
+                if !found.is_empty() {
+                    sums.field_effects.remove(name);
+                    all_verified = false;
+                }
                 continue;
             }
             if let Some(r) = buf_result(body, tcx, &sums, &rets) {
@@ -693,6 +878,10 @@ impl Summaries {
                 sums.effects.insert(name.to_string(), fx);
             }
         }
+        if !all_verified {
+            sums.contained_fields.clear();
+            sums.ret_in_sink.clear();
+        }
         sums
     }
 
@@ -700,6 +889,338 @@ impl Summaries {
     pub fn preserves_field_owners(&self, callee: &str) -> bool {
         self.field_preserving.contains(callee)
     }
+
+    /// #489: class fields `callee` may write directly or transitively (absent = `FieldEffects::Unknown`).
+    pub(super) fn field_effects(&self, callee: &str) -> FieldEffects {
+        self.field_effects.get(callee).cloned().unwrap_or(FieldEffects::Unknown)
+    }
+
+    /// #489: whether a monomorphized class field is independently proven contained in its holder's arena across the closed program.
+    pub(super) fn field_is_contained(&self, field: &FieldId) -> bool {
+        self.contained_fields.contains(field)
+    }
+}
+
+/// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
+/// Anything else (bare, nested, index, variant, unknown class) returns `None`.
+fn class_field_id(body: &Body, tcx: &TyCtx, p: &Place) -> Option<FieldId> {
+    let ([Proj::Field(i)] | [Proj::Deref, Proj::Field(i)]) = p.proj.as_slice() else { return None };
+    let class = body.local(p.local).and_then(|d| crate::mono::class_instance_name(tcx, tcx.deref_ty(d.ty)))?;
+    Some(FieldId { class, index: *i })
+}
+
+/// #489: true for single-step non-class slots (enum variant payload, nullable payload, array element) with a known type.
+/// Such writes cannot modify any class-object field.
+fn is_non_class_slot(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
+    matches!(
+        p.proj.as_slice(),
+        [Proj::Variant(_)]
+            | [Proj::Deref, Proj::Variant(_)]
+            | [Proj::Variant(_), Proj::Field(_)]
+            | [Proj::Deref, Proj::Variant(_), Proj::Field(_)]
+            | [Proj::Some]
+            | [Proj::Deref, Proj::Some]
+            | [Proj::Index(_)]
+            | [Proj::Deref, Proj::Index(_)]
+    ) && place_ty(body, tcx, p).is_some()
+}
+
+/// #489: class-field write effect of touching place `p` (bare or typed non-class slot = empty, single class field = singleton,
+/// anything else = `Unknown`).
+fn place_field_effect(body: &Body, tcx: &TyCtx, p: &Place) -> FieldEffects {
+    if p.is_bare() || is_non_class_slot(body, tcx, p) {
+        return FieldEffects::empty();
+    }
+    class_field_id(body, tcx, p).map_or(FieldEffects::Unknown, |f| FieldEffects::Known(BTreeSet::from([f])))
+}
+
+fn operand_field_effect(body: &Body, tcx: &TyCtx, op: &Operand) -> FieldEffects {
+    match op {
+        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => FieldEffects::empty(),
+        Operand::Move(p) => place_field_effect(body, tcx, p),
+    }
+}
+
+fn rvalue_field_effects(body: &Body, tcx: &TyCtx, r: &Rvalue) -> FieldEffects {
+    match r {
+        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_field_effect(body, tcx, a),
+        Rvalue::Binary(_, a, b) => {
+            let mut fx = operand_field_effect(body, tcx, a);
+            fx.join(&operand_field_effect(body, tcx, b));
+            fx
+        }
+        Rvalue::Len(_) => FieldEffects::empty(),
+        Rvalue::Slice { base, lo, hi } => {
+            let mut fx = operand_field_effect(body, tcx, base);
+            fx.join(&operand_field_effect(body, tcx, lo));
+            fx.join(&operand_field_effect(body, tcx, hi));
+            fx
+        }
+        Rvalue::Closure { .. } => FieldEffects::Unknown,
+    }
+}
+
+fn ref_op_field_effects(body: &Body, tcx: &TyCtx, op: &RefOp) -> FieldEffects {
+    let mut fx = FieldEffects::empty();
+    match op {
+        RefOp::Create { dst, object, .. } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&operand_field_effect(body, tcx, object));
+        }
+        RefOp::Clone { dst, src } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&operand_field_effect(body, tcx, src));
+        }
+        RefOp::Rehome { dst, value, .. } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&operand_field_effect(body, tcx, value));
+        }
+        RefOp::Store { slot, value, .. } => {
+            fx.join(&place_field_effect(body, tcx, slot));
+            fx.join(&operand_field_effect(body, tcx, value));
+        }
+        RefOp::MoveOut { dst, src } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&place_field_effect(body, tcx, src));
+        }
+        RefOp::Drop(v) => {
+            if let Some(p) = v.place() {
+                fx.join(&place_field_effect(body, tcx, p));
+            }
+        }
+        RefOp::Eq { dst, lhs, rhs } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&operand_field_effect(body, tcx, lhs));
+            fx.join(&operand_field_effect(body, tcx, rhs));
+        }
+        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => {
+            fx.join(&place_field_effect(body, tcx, dst));
+            fx.join(&operand_field_effect(body, tcx, value));
+        }
+    }
+    fx
+}
+
+fn stmt_field_effects(body: &Body, tcx: &TyCtx, s: &StmtKind) -> FieldEffects {
+    match s {
+        StmtKind::StorageLive(_)
+        | StmtKind::StorageDead(_)
+        | StmtKind::RegionEnter(_)
+        | StmtKind::RegionExit(_)
+        | StmtKind::RegionReset { .. }
+        | StmtKind::ArenaCreateDynamic { .. }
+        | StmtKind::ObservationRegister { .. }
+        | StmtKind::ObservationRelease(_)
+        | StmtKind::RegisterStrongRoot { .. }
+        | StmtKind::CollectionSafepoint => FieldEffects::empty(),
+        StmtKind::Observe { value, .. } => operand_field_effect(body, tcx, value),
+        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place_field_effect(body, tcx, place),
+        StmtKind::Borrow { dst, src, rw } => {
+            let mut fx = place_field_effect(body, tcx, dst);
+            if *rw {
+                fx.join(&place_field_effect(body, tcx, src));
+            }
+            fx
+        }
+        StmtKind::Move { dst, src } => {
+            let mut fx = place_field_effect(body, tcx, dst);
+            fx.join(&place_field_effect(body, tcx, src));
+            fx
+        }
+        StmtKind::Assign(dst, r) => {
+            let mut fx = if class_handle_slot(body, tcx, dst).is_some() { FieldEffects::empty() } else { place_field_effect(body, tcx, dst) };
+            fx.join(&rvalue_field_effects(body, tcx, r));
+            fx
+        }
+        StmtKind::Ref(op) => ref_op_field_effects(body, tcx, op),
+        // Buffer intrinsics (`SlotStore`/`SlotTake`/`SlotDrop`/`BufGrow`/`SegGrow`) mutate raw buffer slots, not class-object fields;
+        // any projected `dst` or moved operand is still recorded. `intrinsic_preserves_fields` stays false for those 5 for buffer revivals.
+        StmtKind::Intrinsic { dst, args, .. } => {
+            let mut fx = dst.as_ref().map_or_else(FieldEffects::empty, |p| place_field_effect(body, tcx, p));
+            for a in args {
+                fx.join(&operand_field_effect(body, tcx, a));
+            }
+            fx
+        }
+        StmtKind::CopyInto { dst, .. } => place_field_effect(body, tcx, dst),
+        StmtKind::Promote { dst, .. } => {
+            if dst.is_bare() {
+                FieldEffects::empty()
+            } else {
+                FieldEffects::Unknown
+            }
+        }
+    }
+}
+
+fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx) -> FieldEffects {
+    match t {
+        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => FieldEffects::empty(),
+        TermKind::Call { args, dest, .. } => {
+            let mut fx = place_field_effect(body, tcx, dest);
+            for a in args {
+                fx.join(&operand_field_effect(body, tcx, a));
+            }
+            fx
+        }
+        TermKind::CallClosure { .. } => FieldEffects::ClosureUnknown,
+    }
+}
+
+fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
+    let mut fx = term_direct_field_effects(t, body, tcx);
+    if let TermKind::Call { callee, .. } = t {
+        fx.join(&sums.field_effects(callee));
+    }
+    fx
+}
+
+fn body_field_effects(body: &Body, tcx: &TyCtx, sums: Option<&Summaries>) -> FieldEffects {
+    let mut fx = FieldEffects::empty();
+    for b in &body.blocks {
+        for s in &b.stmts {
+            fx.join(&stmt_field_effects(body, tcx, &s.kind));
+        }
+        if let Some(t) = &b.term {
+            let term_fx = match sums {
+                Some(s) => term_field_effects(&t.kind, body, tcx, s),
+                None => term_direct_field_effects(&t.kind, body, tcx),
+            };
+            fx.join(&term_fx);
+        }
+    }
+    fx
+}
+
+fn call_arena_of(body: &Body, o: Own) -> Option<CallArena> {
+    match o {
+        Own::Sink => Some(CallArena::ResultSink),
+        Own::Param(l) => body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).position(|(i, _)| Local(i as u32) == l).map(CallArena::Arg),
+        _ => None,
+    }
+}
+
+fn owner_of_call_arena(ca: &CallArena, args: &[Option<Own>], sink: Option<Own>) -> Option<Own> {
+    match ca {
+        CallArena::Arg(i) => args.get(*i).copied().flatten(),
+        CallArena::ResultSink => sink,
+    }
+}
+
+fn lex_encloses(body: &Body, inner: RegionId, outer: RegionId) -> bool {
+    let mut at = Some(inner);
+    while let Some(x) = at {
+        if x == outer {
+            return true;
+        }
+        at = body.regions.get(x.0 as usize).and_then(|r| r.parent);
+    }
+    false
+}
+
+/// True when every call path reaching `(start_body, start_arg)` passes a lexical arena (acyclic, no closure callers).
+fn all_callers_lexical(
+    start_body: String,
+    start_arg: CallArena,
+    call_sites: &BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
+    unique: &BTreeMap<&str, &Body>,
+    closure_bodies: &BTreeSet<&str>,
+) -> bool {
+    let mut stack = vec![(start_body, start_arg)];
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    while let Some((cur, vc)) = stack.pop() {
+        if !seen.insert((cur.clone(), format!("{vc:?}"))) || closure_bodies.contains(cur.as_str()) {
+            return false;
+        }
+        let Some(sites) = call_sites.get(&cur).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        for (caller, args, sink) in sites {
+            match owner_of_call_arena(&vc, args, *sink) {
+                Some(Own::Lex(_)) => {}
+                Some(o @ Own::Param(_)) => {
+                    let Some(cb) = unique.get(caller.as_str()) else { return false };
+                    let Some(next @ CallArena::Arg(_)) = call_arena_of(cb, o) else { return false };
+                    stack.push((caller.clone(), next));
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Resolves independent whole-program containment proofs from settled audits of a closed, fully verified program.
+/// Never circular: relies only on concrete same-arena allocations/copies and acyclic caller-site owner agreement.
+fn compute_contained_fields(
+    audits: &BTreeMap<String, BTreeMap<usize, BlockAudit>>,
+    unique: &BTreeMap<&str, &Body>,
+    closure_bodies: &BTreeSet<&str>,
+) -> BTreeSet<FieldId> {
+    let mut writes: BTreeMap<FieldId, Vec<(String, WriteProof)>> = BTreeMap::new();
+    let mut call_sites: BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>> = BTreeMap::new();
+    for (body_name, blocks) in audits {
+        for ba in blocks.values() {
+            if ba.has_unknown_call || ba.has_unclassified_write {
+                return BTreeSet::new();
+            }
+            for (f, w) in &ba.writes {
+                writes.entry(f.clone()).or_default().push((body_name.clone(), w.clone()));
+            }
+            for (callee, args, sink) in &ba.calls {
+                call_sites.entry(callee.clone()).or_default().push((body_name.clone(), args.clone(), *sink));
+            }
+        }
+    }
+    let resolve_caller_cond = |body_name: &str, h: &CallArena, v: &CallArena| -> bool {
+        let mut stack: Vec<(String, CallArena, CallArena)> = vec![(body_name.to_string(), h.clone(), v.clone())];
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        while let Some((cur, hc, vc)) = stack.pop() {
+            if !seen.insert((cur.clone(), format!("{hc:?}={vc:?}"))) || closure_bodies.contains(cur.as_str()) {
+                return false; // cycle (I7) or closure target without named call sites
+            }
+            let Some(sites) = call_sites.get(&cur).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            for (caller, args, sink) in sites {
+                let (Some(ho), Some(vo)) = (owner_of_call_arena(&hc, args, *sink), owner_of_call_arena(&vc, args, *sink)) else {
+                    return false;
+                };
+                if ho == vo {
+                    continue;
+                }
+                let Some(caller_body) = unique.get(caller.as_str()) else { return false };
+                if let (Own::Lex(rh), Own::Lex(rv)) = (ho, vo) {
+                    if lex_encloses(caller_body, rh, rv) {
+                        continue;
+                    }
+                }
+                if let (Own::Lex(_), Some(next_v @ CallArena::Arg(_))) = (ho, call_arena_of(caller_body, vo)) {
+                    if all_callers_lexical(caller.clone(), next_v, &call_sites, unique, closure_bodies) {
+                        continue;
+                    }
+                    return false;
+                }
+                let (Some(next_h), Some(next_v)) = (call_arena_of(caller_body, ho), call_arena_of(caller_body, vo)) else {
+                    return false;
+                };
+                stack.push((caller.clone(), next_h, next_v));
+            }
+        }
+        true
+    };
+    writes
+        .into_iter()
+        .filter(|(_, ws)| {
+            !ws.is_empty()
+                && ws.iter().all(|(b, w)| match w {
+                    WriteProof::SameArena => true,
+                    WriteProof::IfCaller { holder, value } => resolve_caller_cond(b, holder, value),
+                    WriteProof::Unproven => false,
+                })
+        })
+        .map(|(field, _)| field)
+        .collect()
 }
 
 // #440 case 1 audit table: an exhaustive allowlist (no wildcard, so a new MIR variant fails to compile until classified).
@@ -879,7 +1400,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -905,7 +1426,15 @@ fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums
 /// `defer`: a requirement that only a parameter's arena can prove is recorded as a candidate of the contract instead of
 /// reported (the caller of `Summaries::of`, which then exports it, or the final verification of an exported body).
 fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool) -> Run {
+    let (found, rets, refs, fx, _) = run_with_audit(body, tcx, sp, sums, defer, false);
+    (found, rets, refs, fx)
+}
+
+fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Option<FieldAudit>) {
     let mut cx = make_ctx(body, tcx, sp, sums);
+    if collect_audit {
+        cx.audit = Some(std::cell::RefCell::new(FieldAudit::default()));
+    }
     cx.fx.defer = defer;
     let mut entry = S::default();
     for (i, l) in body.locals.iter().enumerate() {
@@ -931,7 +1460,8 @@ fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>,
     let found = fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
     let rets = cx.ret_buf.borrow().clone();
     let refs = cx.ret_refs.borrow().clone();
-    (found, rets, refs, cx.fx.total())
+    let audit = cx.audit.take().map(std::cell::RefCell::into_inner);
+    (found, rets, refs, cx.fx.total(), audit)
 }
 
 /// The SP facts of the locals a statement is about to overwrite: `derive` reads what the statement reads, and a statement
@@ -1036,6 +1566,8 @@ struct Gen {
     fv_old: bool,
     /// #470: the holder the class value was read from, when `fv` is set (`field_read_pv` reads its provenance).
     fv_holder: Option<Local>,
+    /// #489: the canonical field identity of the class-value field read (`x = h.f`).
+    fv_field: Option<FieldId>,
     /// #470: the field read is of a key in `fo_poison`.
     fv_poison: bool,
 }
@@ -1464,11 +1996,80 @@ impl Ctx<'_> {
         fo.retain(|(site, k), _| !(fields.contains(k) && class.as_ref().is_none_or(|c| classes.get(site).is_none_or(|sc| sc == c))));
     }
 
+    /// #489: invalidates `fo`/`fo_old` and marks `fo_poison` for every site (tracked or untracked) that may correspond to `field`.
+    /// When a verified callee's `FieldEffects` includes a field whose whole-program containment invariant is independently proven
+    /// (`Summaries::field_is_contained`), the exact `fo`/`fo_old` fact is still dropped, while `fo_poison` is not added because every
+    /// write to that field in the verified callee preserves the containment invariant.
+    fn invalidate_field_id(&self, st: &mut S, field: &FieldId) {
+        let matches_site = |site: u32| self.site_class.get(&site).is_none_or(|sc| sc == &field.class);
+        st.fo.retain(|(site, k), _| !(*k == field.index && matches_site(*site)));
+        st.fo_old.retain(|(site, k)| !(*k == field.index && matches_site(*site)));
+        if self.sums.field_is_contained(field) {
+            return;
+        }
+        for (&site, sc) in &self.site_class {
+            if sc == &field.class {
+                st.fo_poison.insert((site, field.index));
+            }
+        }
+        st.fo_poison.insert((Self::untracked_key(&Some(field.class.clone())), field.index));
+    }
+
+    /// Proven current, non-poisoned owner of a place (`bare` local or exact single-step class field), for containment audits.
+    fn proven_place_owner(&self, st: &S, p: &Place) -> Option<Own> {
+        if p.is_bare() {
+            return Self::owner_fact(st, p.local).filter(|o| Self::owner_instance(st, p.local, *o) == Some(false));
+        }
+        let (b, fk) = Self::class_field(p)?;
+        let site = Self::site_of(st, b)?;
+        (!st.fo_old.contains(&(site, fk)) && !self.field_may_be_poisoned(st, b, &self.holder_class(p), fk))
+            .then(|| st.fo.get(&(site, fk)).copied())
+            .flatten()
+    }
+
+    fn is_vec_copy(&self, dst: &Place, src: &Place) -> bool {
+        dst.is_bare() && self.place_ty(dst).is_some_and(|t| self.tcx.is_vec(t)) && self.place_ty(src).is_some_and(|t| self.tcx.is_vec(t))
+    }
+
+    /// Records the independent containment status of a class-field write into `self.audit` (only during `Summaries::of`).
+    fn audit_field_write(&self, st: &S, dst: &Place, src: Option<&Place>) {
+        let Some(audit) = &self.audit else { return };
+        let mut a = audit.borrow_mut();
+        let Some(field) = class_field_id(self.body, self.tcx, dst) else {
+            if !is_non_class_slot(self.body, self.tcx, dst) {
+                a.cur.has_unclassified_write = true;
+            }
+            return;
+        };
+        if !self.place_ty(dst).is_some_and(|t| self.is_class_value(t)) {
+            return;
+        }
+        let holder_own = Self::owner_fact(st, dst.local).filter(|o| Self::owner_instance(st, dst.local, *o) == Some(false));
+        let val_own = src.and_then(|sp| self.proven_place_owner(st, sp));
+        let proof = match (holder_own, val_own) {
+            (Some(ho), Some(vo)) if ho == vo => WriteProof::SameArena,
+            (Some(ho), Some(vo)) => match (call_arena_of(self.body, ho), call_arena_of(self.body, vo)) {
+                (Some(h), Some(v)) => WriteProof::IfCaller { holder: h, value: v },
+                _ => WriteProof::Unproven,
+            },
+            _ => WriteProof::Unproven,
+        };
+        a.cur.writes.push((field, proof));
+    }
+
     /// The `fo` and allocation counts after a statement, computed against the state before it.
     fn fo_transfer(&self, st: &S, s: &Statement, site: u32) -> FoNext {
         let (mut fo, mut alloc_seen, mut repeated, mut fo_old, mut fo_poison) = (st.fo.clone(), st.alloc_seen.clone(), st.repeated.clone(), st.fo_old.clone(), st.fo_poison.clone());
         match &s.kind {
-            StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } | StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => fo.clear(),
+            StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } | StmtKind::Promote { .. } => {
+                fo.clear();
+                fo_old.clear();
+            }
+            // Bare `CopyInto` allocates new storage and writes no existing object field; non-bare `CopyInto` may overwrite a field.
+            StmtKind::CopyInto { dst, .. } if !dst.is_bare() => {
+                fo.clear();
+                fo_old.clear();
+            }
             StmtKind::ArenaCreateDynamic { dst, .. } => fo.retain(|_, o| *o != Own::Dyn(*dst)),
             StmtKind::Alloc { .. } => {
                 fo.retain(|(site2, _), _| *site2 != site);
@@ -1491,6 +2092,17 @@ impl Ctx<'_> {
         });
         for p in &writes {
             self.fo_write(st, &mut fo, p);
+            if self.audit.is_some() {
+                let copy_src = match &s.kind {
+                    StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst: d, src } if d == *p => Some(src),
+                    _ => None,
+                };
+                if matches!(s.kind, StmtKind::Assign(..) | StmtKind::Move { .. }) {
+                    self.audit_field_write(st, p, copy_src);
+                } else if self.place_ty(p).is_some_and(|t| self.is_class_value(t)) {
+                    self.audit_field_write(st, p, None);
+                }
+            }
         }
         // A class value copied into a field of an object with a proven single site: its owner is what the value's own facts
         // say, never the holder's arena.
@@ -1598,14 +2210,16 @@ impl Ctx<'_> {
             && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| x == c) && st.fo_poison.contains(&(*site, k))))
     }
 
-    /// #470: a stored value that claims a dynamic arena, by `st.f` or by naming one in `pv`, or whose provenance is unproven: if the owner
-    /// is not proven too, the field it lands in must read back as unproven. No claim at all (no `pv`, or only static storage) is not one.
+    /// #489: a stored value whose provenance is unproven (missing `pv`, empty `Pv`, `pairs: None`, `poison: true`) or that claims
+    /// a dynamic arena not provably equal to the holder's single current arena. Static/lexical storage (`pairs: Some({})`, `!poison`)
+    /// on every reachable way is not a claim.
     fn claims_unproven(st: &S, l: Local, holder: Local) -> bool {
         if matches!(st.f.get(&l), Some(Own::Dyn(_))) {
             return true;
         }
-        let Some(value) = st.pv.get(&l).filter(|v| !v.is_empty()) else { return false };
-        if value.iter().any(|a| a.poison) {
+        // Missing `pv` or empty `Pv` is unproven (I1: absence of evidence is not evidence).
+        let Some(value) = st.pv.get(&l).filter(|v| !v.is_empty()) else { return true };
+        if value.iter().any(|a| a.poison || a.pairs.is_none()) {
             return true;
         }
         // Naming a dynamic arena (or an earlier instance of one) is a claim, unless it is provably the holder's own current arena on
@@ -1959,9 +2573,17 @@ impl Ctx<'_> {
     /// they are those of the settled states (`Fx::by_block`), however the block was left.
     fn block(&self, bi: usize, st: &mut S, rep: &mut Report) {
         *self.fx.cur.borrow_mut() = BufEffects::default();
+        if let Some(audit) = &self.audit {
+            audit.borrow_mut().cur = BlockAudit::default();
+        }
         self.block_body(bi, st, rep);
         let fx = std::mem::take(&mut *self.fx.cur.borrow_mut());
         self.fx.by_block.borrow_mut().insert(bi, fx);
+        if let Some(audit) = &self.audit {
+            let mut a = audit.borrow_mut();
+            let cur = std::mem::take(&mut a.cur);
+            a.by_block.insert(bi, cur);
+        }
     }
 
     fn block_body(&self, bi: usize, st: &mut S, rep: &mut Report) {
@@ -1983,10 +2605,43 @@ impl Ctx<'_> {
             TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args,
             _ => &[],
         };
-        // A callee may write any field of any object it can reach: no field-owner fact survives a call, unless the callee's
-        // whole body is proven to write no class field (#440 case 1, fail closed).
-        if !term_preserves_fields(&t.kind, self.sums) {
-            st.fo.clear();
+        // #489: precise interprocedural class-field invalidation. Absent/unknown summary clears `fo` and sets poison so even
+        // fields without a prior `fo` entry fail closed after the call.
+        if t.kind.is_call() {
+            if let Some(audit) = &self.audit {
+                if let TermKind::Call { callee, args, hidden, dest, .. } = &t.kind {
+                    let mut a = audit.borrow_mut();
+                    if !self.sums.field_effects.contains_key(callee) {
+                        a.cur.has_unknown_call = true;
+                    }
+                    if !dest.is_bare() {
+                        a.cur.has_unclassified_write = true;
+                    }
+                    let arg_owners = args.iter().map(|op| op.place().and_then(|p| self.proven_place_owner(st, p))).collect();
+                    let sink_owner = hidden.last().and_then(|target| match self.ident(target, t.region, st) {
+                        Ident::Cur(o) => Some(o),
+                        _ => None,
+                    });
+                    a.cur.calls.push((callee.clone(), arg_owners, sink_owner));
+                }
+            }
+            match term_field_effects(&t.kind, self.body, self.tcx, self.sums) {
+                FieldEffects::Known(fields) => {
+                    for f in &fields {
+                        self.invalidate_field_id(st, f);
+                    }
+                }
+                FieldEffects::ClosureUnknown => {
+                    st.fo.clear();
+                    st.fo_old.clear();
+                    st.fo_poison_closure = true;
+                }
+                FieldEffects::Unknown => {
+                    st.fo.clear();
+                    st.fo_old.clear();
+                    st.fo_poison_all = true;
+                }
+            }
         }
         // SP (amendment 3): a callee may poll before it returns, so every call is a possible collection point for the
         // caller's values and protocol state. A value handed to the call is sealed (its construction is the callee's).
@@ -2010,6 +2665,12 @@ impl Ctx<'_> {
             st.bufs.invalidate_revived_fields();
         }
         if let TermKind::Return = t.kind {
+            if let Some(audit) = &self.audit {
+                let in_sink = self.body.abi.result_sink
+                    && Self::owner_fact(st, self.body.ret) == Some(Own::Sink)
+                    && Self::owner_instance(st, self.body.ret, Own::Sink) == Some(false);
+                audit.borrow_mut().ret_sink.insert(bi, in_sink);
+            }
             self.fx.cur.borrow_mut().fields = st.bufs.field_growth();
             self.check_returned_buf(st, rep);
             let result = self.returned_buf(st);
@@ -2095,6 +2756,15 @@ impl Ctx<'_> {
             } else if let (true, 1, Some(only), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                 // An object or enum result lives in the one arena the call was given.
                 st.f.insert(*d, only);
+            } else if let TermKind::Call { callee, dest, ret_borrows, vec_method, .. } = &t.kind {
+                // #489: a verified callee whose every reachable return has proven `owner_fact == Own::Sink` (`ret_in_sink`) places its
+                // returned object handle itself in `hidden.last()`, even when `hidden` also carries an unused `caller_parent`.
+                // This says where the handle lives, never what its fields reach (`RetOrigin` / `contained_fields` judge fields).
+                if dest.is_bare() && dest.local == *d && ret_borrows.is_empty() && vec_method.is_none() && self.sums.ret_in_sink.contains(callee) && self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty)) {
+                    if let Some(Some(sink_own)) = hidden_own.last().copied() {
+                        st.f.insert(*d, sink_own);
+                    }
+                }
             }
         }
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
@@ -2724,6 +3394,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
+                g.fv_field = src_place.and_then(|p| class_field_id(self.body, self.tcx, p));
                 g.fv_poison = self.field_may_be_poisoned(st, base, &src_place.and_then(|p| self.holder_class(p)), k);
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's closures captured: no
@@ -2857,6 +3528,12 @@ impl Ctx<'_> {
                 self.moved_lease(st, region, dst, &op, rep, si, &mut pend);
             }
             StmtKind::Borrow { dst, src, .. } => self.copy(st, region, dst, &Operand::Reborrow(src.clone()), rep, si, &mut gens, &mut revive),
+            StmtKind::CopyInto { dst, src, arena } if self.is_vec_copy(dst, src) => {
+                // `copy_vec_into` always allocates a new `Vec`/`SegVec` header and its buffer in `arena`, returning `(arena, object)`.
+                let mut g = Gen::new(dst.local);
+                g.own = self.resolve(arena, region, st);
+                gens.push(g);
+            }
             StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.place_ty(src).is_some_and(|t| self.holds_buf(t)) => {
                 rep(Some(si), "T1: a value holding a raw `Buf` is copied across arenas without its slots being re-homed".into());
             }
@@ -3122,7 +3799,7 @@ impl Ctx<'_> {
                 self.fx.cur.borrow_mut().relocates.extend(entries);
             }
         }
-        let field_reads: Vec<(Local, Local, Option<Own>, bool, bool)> = gens.iter().filter(|g| g.fv.is_some() || g.fv_poison).filter_map(|g| Some((g.local, g.fv_holder?, g.fv, g.fv_old, g.fv_poison))).collect();
+        let field_reads: Vec<(Local, Local, Option<FieldId>, Option<Own>, bool, bool)> = gens.iter().filter_map(|g| Some((g.local, g.fv_holder?, g.fv_field.clone(), g.fv, g.fv_old, g.fv_poison))).collect();
         for g in gens {
             if let Some(o) = g.own {
                 st.f.insert(g.local, o);
@@ -3158,6 +3835,14 @@ impl Ctx<'_> {
         // #473: a by-value copy of text, an array or a `Vec` whose elements hold no handle is new storage in the arena it names: it
         // carries nothing of its source, so the source's pin or provenance neither protects nor poisons the copy.
         let value_copy = matches!(&s.kind, StmtKind::CopyInto { src, .. } if self.place_ty(src).is_some_and(|t| !crate::mir::plan::copy_holds_handles(self.tcx, t)));
+        // #489: `copy_vec_into` allocates a fresh `Vec`/`SegVec` header in `arena` even when its elements hold handles; its header
+        // lives in `arena` (elements are opaque and never read via the header's provenance). Preserve poison if the source is marked.
+        let vec_copy_src_poison = match &s.kind {
+            StmtKind::CopyInto { dst, src, .. } if self.is_vec_copy(dst, src) => {
+                Some(src.is_bare() && prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison)))
+            }
+            _ => None,
+        };
         let mut inputs: Vec<Input> = Vec::new();
         s.kind.walk(&mut |u| match u {
             Use::Arena(a) => {
@@ -3173,22 +3858,38 @@ impl Ctx<'_> {
                     inputs.push(Input::Local(*l));
                 }
             }
-            _ if value_copy => {}
+            _ if value_copy || vec_copy_src_poison.is_some() => {}
             u => inputs.extend(self.local_input(u)),
         });
         // A statement that names neither a pointer nor an arena (a constant) writes static storage.
         let refs_ok = matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }));
         // A closure environment holds what it captured: a raw pointer captured from an unprotected arena is reached through the
         // closure after a poll, whatever arena the environment itself lives in.
-        self.derive(st, &defs, &inputs, if refs_ok { Derivation::Capture } else { Derivation::Alias }, &prev);
-        // #470: a class value read out of a field lives where `fo` proved its owner, not where its holder lives.
-        for (d, holder, owner, old, poison) in field_reads {
-            // A proven owner gives the value its own arena; a stored claim its provenance did not prove gives it nothing to stand on.
-            // With neither (`derive` alone) the value is read as contained in its holder's arena, which the corpus relies on.
-            let pv = match owner {
+        let how = if refs_ok { Derivation::Capture } else if vec_copy_src_poison.is_some() { Derivation::Bind } else { Derivation::Alias };
+        self.derive(st, &defs, &inputs, how, &prev);
+        if vec_copy_src_poison == Some(true) {
+            for d in &defs {
+                if let Some(pv) = st.pv.get_mut(d) {
+                    *pv = std::mem::take(pv).into_iter().map(|a| Alt { poison: true, ..a }).collect();
+                }
+            }
+        }
+        // #489: sound contained-read rule (RFC 0008 §17.1). Fail-closed: absence of `fo` and `fo_poison` is NOT evidence of containment.
+        // Precedence:
+        // 1. Valid `fo` (exact site and NOT explicitly poisoned) -> `field_read_pv`.
+        // 2. Explicit field poison, or an unverified unknown call (`fo_poison_all`) -> `poisoned()`.
+        // 3. `CallClosure` (`fo_poison_closure`) without independent containment proof -> `poisoned()`.
+        // 4. Independent whole-program containment proof (`Summaries::field_is_contained`) -> `derive` (`None`).
+        // 5. Otherwise -> `unproven()`.
+        for (d, holder, field, owner, old, poison) in field_reads {
+            let contained = field.as_ref().is_some_and(|f| self.sums.field_is_contained(f));
+            let valid_owner = owner.filter(|_| !poison);
+            let pv = match valid_owner {
                 Some(o) => Self::field_read_pv(st, &prev, holder, o, old),
-                None if poison => Some(BTreeSet::from([poisoned()])),
-                None => None,
+                None if poison || st.fo_poison_all => Some(BTreeSet::from([poisoned()])),
+                None if st.fo_poison_closure && !contained => Some(BTreeSet::from([poisoned()])),
+                None if contained => None,
+                None => Some(BTreeSet::from([unproven()])),
             };
             if let Some(pv) = pv.filter(|_| st.pv.contains_key(&d)) {
                 st.pv.insert(d, cap(pv));
@@ -3584,7 +4285,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -3668,7 +4369,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
@@ -3749,7 +4450,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
         let n = Local(2);
@@ -3782,7 +4483,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
         // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.
@@ -3826,7 +4527,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (holder, x) = (local_of("Parent"), local_of("Child"));
         let field = Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] };
@@ -3928,13 +4629,13 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     #[test]
     fn a_read_without_a_field_owner_fact_keeps_what_the_holder_says() {
         with_field_fixture(|cx, holder, x, load, _| {
-            // N7: no `fo` entry for the field: nothing is proved about the value, `derive` alone decides.
+            // #489: no `fo`, no `fo_poison`, and no independent containment proof -> fail-closed (`unproven()`), never inheriting the holder's root/pin.
             let holder_pv = BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9])]);
             let mut st = s();
             st.pts.insert(holder, BTreeSet::from([7]));
             st.pv.insert(holder, holder_pv.clone());
             run_stmt(cx, &mut st, load);
-            assert_eq!((st.pv.get(&x), st.fv.get(&x)), (Some(&holder_pv), None));
+            assert_eq!((st.pv.get(&x), st.fv.get(&x)), (Some(&BTreeSet::from([unproven()])), None));
             // An owner that proves nothing gives no new provenance either.
             for o in [Own::Empty, Own::Fresh, Own::RefArg(0), Own::AnyScoped] {
                 assert_eq!(Ctx::field_read_pv(&st, &Snap::default(), holder, o, false), None, "{o:?}");
@@ -4061,7 +4762,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
         // A real `Ref` local: the stored value's targets are read from `refs`, never unknown.
         let value = Local(body.locals.iter().position(|l| checked.tcx.is_managed_ref(l.ty)).expect("a Ref local") as u32);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let kind = if store {
             StmtKind::Ref(RefOp::Store { slot: Place { local: Local(1), proj: vec![Proj::Field(0)] }, owner: ArenaTarget::ObjectArena(read), value: Operand::Copy(Place::local(value)), fresh: false, adaptive: false })
@@ -4295,16 +4996,19 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
                 assert!(j.fo_poison.contains(&(7, 0)), "the join keeps the may-fact");
                 assert!(unproven_read(cx, &mut j, x, load), "P2/P3");
             }
-            // P4 two holders that are not poisoned: the contained read stays as it was.
+            // P4 two holders that are not poisoned: #489 fail-closed (no `fo`, no containment proof -> `unproven()`, not `poisoned()`).
             let mut j = join(&other(), &protected_holder(holder, &[9]));
-            assert!(!unproven_read(cx, &mut j, x, load), "P4");
-            // P9 another field is poisoned, P10 another holder is poisoned: this read is not.
+            run_stmt(cx, &mut j, load);
+            assert_eq!(j.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P4: not poisoned, still unproven without a proof");
+            // P9 another field is poisoned, P10 another holder is poisoned: not poisoned (still unproven without a proof).
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((7, 1));
-            assert!(!unproven_read(cx, &mut st, x, load), "P9");
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P9");
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((8, 0));
-            assert!(!unproven_read(cx, &mut st, x, load), "P10");
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P10");
         });
     }
 
@@ -4326,7 +5030,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert!(unproven_read(cx, &mut st, x, load), "no points-to set is an untracked holder");
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
-            assert!(!unproven_read(cx, &mut st, x, load), "a tracked, unrelated holder");
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked, unrelated holder is not poisoned (still unproven without a proof)");
             // A positive fact for one possible object does not hide the poison of another.
             let mut st = protected_holder(holder, &[7, 8]);
             st.fo.insert((7, 0), Own::Dyn(Local(A)));
@@ -4374,7 +5079,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let alloc = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap();
         let mut st = s();
         st.fo_poison.insert((7, 0));
@@ -4440,15 +5145,17 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             st.fo_poison.insert((7, 0));
             st.pts.remove(&holder);
             assert!(unproven_read(cx, &mut st, x, load), "an alias with no pts, class Parent");
-            // A marked site of another class is not this holder's.
+            // A marked site of another class is not this holder's poison (still unproven without a proof).
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((5, 0));
             st.pts.remove(&holder);
-            assert!(!unproven_read(cx, &mut st, x, load), "another class");
-            // A holder that names tracked sites only keeps the precise answer.
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "another class is not poisoned");
+            // A holder that names tracked sites only keeps the precise answer (not poisoned, unproven without a proof).
             let mut st = protected_holder(holder, &[8]);
             st.fo_poison.insert((7, 0));
-            assert!(!unproven_read(cx, &mut st, x, load), "a tracked holder of another site");
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked holder of another site is not poisoned");
         });
     }
 
@@ -4594,7 +5301,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         assert!(claim(Some(vec![a(cur())]), Some(vec![a(Root::Old(None))])), "an earlier instance of the holder");
         assert!(claim(Some(vec![a(cur())]), None), "a holder with no provenance");
         assert!(claim(Some(vec![a(cur())]), Some(vec![unproven()])), "a holder with an unproven way");
-        assert!(!claim(None, Some(vec![a(cur())])), "a value with no provenance claims nothing");
+        assert!(claim(None, Some(vec![a(cur())])), "#489: a value with no provenance is unproven");
         // Review: one way per path, no correlation between the locals: the value's arena is among the holder's ways, not on all of them.
         assert!(claim(Some(vec![b(cur())]), Some(vec![a(Root::By(BTreeSet::from([Own::Root]))), b(cur())])), "holder [{A}, {B}], value [{B}]");
     }
@@ -4690,6 +5397,330 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
             assert!(unproven_read(cx, &mut st, x, load));
         });
+    }
+
+    // --- #489 sound contained-read rule regression tests ---
+
+    fn check_src_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>, Summaries) {
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        (checked.tcx, bodies, sums)
+    }
+
+    #[test]
+    fn reproducer_a_call_clears_fo_and_prevents_fallback_inheritance() {
+        // #489 reproducer A (call case): holder rooted & pinned in A; a real unknown `Call` terminator runs through `block_body`,
+        // clearing `fo` and setting `fo_poison_all`; reads afterwards (with or without prior `fo`) return `poisoned()` and SP rejects.
+        let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val p = Parent(Child(1))\n    val c = p.child\n    return c.n\n}\n";
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let main = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+        let load = main.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap().clone();
+        let (holder, x) = match &load.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) => (src.local, dst.local),
+            _ => unreachable!(),
+        };
+        let call_term = Terminator {
+            span: Default::default(),
+            node: None,
+            kind: TermKind::Call { callee: "unknown_external".into(), args: vec![], hidden: vec![], dest: Place::local(Local(0)), target: None, ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown },
+            region: RegionId(0),
+        };
+        main.blocks = vec![Block { stmts: vec![], term: Some(call_term) }];
+        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let mut st = protected_holder(holder, &[7]);
+        st.fo.insert((7, 0), Own::Dyn(Local(A)));
+        cx.block_body(0, &mut st, &mut |_, _| {});
+        assert!(st.fo.is_empty() && st.fo_poison_all, "unknown call clears fo and sets fo_poison_all");
+        run_stmt(&cx, &mut st, &load);
+        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert!(unproven_read(&cx, &mut st, x, &load), "field with prior fo after unknown call must be rejected");
+        // Field that never had a prior `fo` entry also fails closed after unknown call.
+        let mut st2 = protected_holder(holder, &[7]);
+        cx.block_body(0, &mut st2, &mut |_, _| {});
+        assert!(st2.fo_poison_all);
+        run_stmt(&cx, &mut st2, &load);
+        assert_eq!(st2.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert!(unproven_read(&cx, &mut st2, x, &load), "field without prior fo after unknown call must be rejected");
+    }
+
+    #[test]
+    fn reproducer_b_unproven_store_without_own_dyn_poisons_and_propagates() {
+        // #489 reproducer B (unproven-store case): missing `pv` and `pairs: None` (no `Own::Dyn`) poison the field,
+        // and propagating `x = h1.f; h2.g = x; y = h2.g` never resurrects provenance.
+        with_field_fixture(|cx, holder, x, load, store| {
+            // Case 1: missing `pv` (no `st.f`).
+            let mut st = protected_holder(holder, &[7]);
+            st.pv.remove(&x);
+            st.f.remove(&x);
+            assert!(Ctx::claims_unproven(&st, x, holder));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty());
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert!(unproven_read(cx, &mut st, x, load));
+
+            // Case 2: `pairs: None` without `Own::Dyn` in `st.f`.
+            let mut st = protected_holder(holder, &[7]);
+            st.f.remove(&x);
+            st.pv.insert(x, BTreeSet::from([unproven()]));
+            assert!(Ctx::claims_unproven(&st, x, holder));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty());
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+
+            // Case 3: propagation through a second field (`x = h1.f; h2.g = x; y = h2.g`) never resurrects protection.
+            let mut st = protected_holder(holder, &[7]);
+            st.f.remove(&x);
+            st.pv.remove(&x);
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])));
+            st.pts.insert(holder, BTreeSet::from([8]));
+            run_stmt(cx, &mut st, store);
+            assert!(st.fo_poison.contains(&(8, 0)));
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert!(unproven_read(cx, &mut st, x, load));
+        });
+    }
+
+    #[test]
+    fn field_effects_summaries_track_direct_transitive_recursive_and_closure_effects() {
+        let src = r#"
+class A {
+    f: i32
+    g: i32
+}
+class B {
+    f: i32
+}
+fun pure(a: A): i32 { return a.f }
+fun write_a_f(a: A) { a.f = 1 }
+fun write_a_g(a: A) { a.g = 2 }
+fun write_b_f(b: B) { b.f = 3 }
+fun wrap1(a: A) { write_a_f(a) }
+fun wrap2(a: A) { wrap1(a) }
+fun both_ab(a: A, b: B) {
+    write_a_f(a)
+    write_b_f(b)
+}
+fun rec_write(a: A, n: i32) {
+    if (n > 0) {
+        a.f = n
+        rec_write(a, n - 1)
+    }
+}
+fun call_cb(a: A, cb: () -> i32): i32 { return cb() }
+fun main(): i32 {
+    val a = A(0, 0)
+    val b = B(0)
+    pure(a)
+    write_a_g(a)
+    wrap2(a)
+    both_ab(a, b)
+    rec_write(a, 2)
+    return call_cb(a, { -> 7 })
+}
+"#;
+        let (_tcx, _bodies, sums) = check_src_bodies(src);
+        let fid = |c: &str, i: u32| FieldId { class: c.to_string(), index: i };
+        assert!(sums.field_effects("pure").is_empty(), "pure function has empty field effects");
+        assert_eq!(sums.field_effects("write_a_f"), FieldEffects::Known(BTreeSet::from([fid("A", 0)])));
+        assert_eq!(sums.field_effects("write_a_g"), FieldEffects::Known(BTreeSet::from([fid("A", 1)])));
+        assert_eq!(sums.field_effects("write_b_f"), FieldEffects::Known(BTreeSet::from([fid("B", 0)])));
+        assert_eq!(sums.field_effects("wrap2"), FieldEffects::Known(BTreeSet::from([fid("A", 0)])), "two-level wrapper propagates effect");
+        assert_eq!(sums.field_effects("both_ab"), FieldEffects::Known(BTreeSet::from([fid("A", 0), fid("B", 0)])), "multiple callees union effects");
+        assert_eq!(sums.field_effects("rec_write"), FieldEffects::Known(BTreeSet::from([fid("A", 0)])), "complete recursive SCC converges to exact effect");
+        assert_eq!(sums.field_effects("call_cb"), FieldEffects::ClosureUnknown, "CallClosure yields ClosureUnknown");
+        assert!(sums.field_effects("call_cb").is_unknown());
+        assert_eq!(sums.field_effects("missing_callee"), FieldEffects::Unknown, "absent summary is Unknown, never empty");
+    }
+
+    #[test]
+    fn field_effects_invalidation_keeps_unrelated_fields_and_classes() {
+        let classes = BTreeMap::from([(7, "Parent".to_string()), (8, "Other".to_string())]);
+        with_field_fixture_in(classes, |cx, holder, x, load, _| {
+            let mut st = protected_holder(holder, &[7]);
+            st.fo.insert((7, 0), Own::Dyn(Local(A)));
+            st.fo.insert((7, 1), Own::Dyn(Local(A)));
+            st.fo.insert((8, 0), Own::Dyn(Local(A)));
+            // Invalidating `Parent.1` leaves `Parent.0` and `Other.0` intact.
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 1 });
+            assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
+            assert!(!st.fo.contains_key(&(7, 1)) && st.fo_poison.contains(&(7, 1)));
+            assert_eq!(st.fo.get(&(8, 0)), Some(&Own::Dyn(Local(A))));
+            // Invalidating `Other.0` leaves `Parent.0` intact.
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Other".to_string(), index: 0 });
+            assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
+            assert!(!st.fo.contains_key(&(8, 0)) && st.fo_poison.contains(&(8, 0)));
+            // Invalidating `Parent.0` drops it and poisons it.
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 0 });
+            assert!(!st.fo.contains_key(&(7, 0)) && st.fo_poison.contains(&(7, 0)));
+            run_stmt(cx, &mut st, load);
+            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        });
+    }
+
+    #[test]
+    fn poison_takes_precedence_over_fo_and_contained_fields() {
+        // Explicit `fo_poison` overrides both a coexisting `fo` entry and `contained_fields`.
+        let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val p = Parent(Child(1))\n    val c = p.child\n    return c.n\n}\n";
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let mut sums = Summaries::default();
+        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let load = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap();
+        let (holder, x) = match &load.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) => (src.local, dst.local),
+            _ => unreachable!(),
+        };
+        // With `contained_fields` alone (no poison, no `fo_poison_all`), `derive` inherits the holder's protection.
+        let mut st = protected_holder(holder, &[7]);
+        run_stmt(&cx, &mut st, load);
+        assert_eq!(st.pv.get(&x), st.pv.get(&holder));
+        // With `fo_poison_closure` and `contained_fields`, global containment survives closure call.
+        let mut st = protected_holder(holder, &[7]);
+        st.fo_poison_closure = true;
+        run_stmt(&cx, &mut st, load);
+        assert_eq!(st.pv.get(&x), st.pv.get(&holder));
+        // With `fo_poison` coexisting with `fo`, poison WINS over both `fo` and `contained_fields`.
+        let mut st = protected_holder(holder, &[7]);
+        st.fo.insert((7, 0), Own::Dyn(Local(A)));
+        st.fo_poison.insert((7, 0));
+        run_stmt(&cx, &mut st, load);
+        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        // With `fo_poison_all`, unknown call WINS over `contained_fields`.
+        let mut st = protected_holder(holder, &[7]);
+        st.fo_poison_all = true;
+        run_stmt(&cx, &mut st, load);
+        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+    }
+
+    #[test]
+    fn claims_unproven_classifies_empty_none_poison_mixed_and_dyn() {
+        let mut st = s();
+        let (v, h) = (Local(1), Local(2));
+        st.pv.insert(h, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
+        // Missing pv
+        assert!(Ctx::claims_unproven(&st, v, h));
+        // Empty Pv
+        st.pv.insert(v, BTreeSet::new());
+        assert!(Ctx::claims_unproven(&st, v, h));
+        // `pairs: None` without Own::Dyn
+        st.pv.insert(v, BTreeSet::from([unproven()]));
+        assert!(Ctx::claims_unproven(&st, v, h));
+        // `poison: true`
+        st.pv.insert(v, BTreeSet::from([poisoned()]));
+        assert!(Ctx::claims_unproven(&st, v, h));
+        // Mixed alternatives: safe + unproven -> unproven
+        st.pv.insert(v, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[]), unproven()]));
+        assert!(Ctx::claims_unproven(&st, v, h));
+        // Dynamic value with valid matching owner (accepted by `owner_fact` + `owner_instance`!)
+        st.f.insert(v, Own::Dyn(Local(A)));
+        st.pv.insert(v, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
+        assert_eq!(Ctx::owner_fact(&st, v), Some(Own::Dyn(Local(A))));
+        assert_eq!(Ctx::owner_instance(&st, v, Own::Dyn(Local(A))), Some(false));
+        // Static/lexical provenance with no Own::Dyn -> not a claim
+        st.f.remove(&v);
+        st.pv.insert(v, BTreeSet::from([alt(&[], &[])]));
+        assert!(!Ctx::claims_unproven(&st, v, h));
+    }
+
+    #[test]
+    fn join_preserves_fo_poison_all_and_closure_flags_and_field_effect_lattice() {
+        let mut a = s();
+        let mut b = s();
+        b.fo_poison_all = true;
+        b.fo_poison_closure = true;
+        b.fo.insert((7, 0), Own::Dyn(Local(A)));
+        a.fo.insert((7, 0), Own::Dyn(Local(A)));
+        let j1 = join(&a, &b);
+        let j2 = join(&b, &a);
+        assert!(j1.fo_poison_all && j2.fo_poison_all);
+        assert!(j1.fo_poison_closure && j2.fo_poison_closure);
+        // FieldEffects lattice: Known < ClosureUnknown < Unknown.
+        let mut fx = FieldEffects::empty();
+        fx.join(&FieldEffects::Known(BTreeSet::from([FieldId { class: "C".into(), index: 0 }])));
+        assert_eq!(fx, FieldEffects::Known(BTreeSet::from([FieldId { class: "C".into(), index: 0 }])));
+        fx.join(&FieldEffects::ClosureUnknown);
+        assert_eq!(fx, FieldEffects::ClosureUnknown);
+        fx.join(&FieldEffects::Known(BTreeSet::from([FieldId { class: "D".into(), index: 1 }])));
+        assert_eq!(fx, FieldEffects::ClosureUnknown);
+        fx.join(&FieldEffects::Unknown);
+        assert_eq!(fx, FieldEffects::Unknown);
+        fx.join(&FieldEffects::ClosureUnknown);
+        assert_eq!(fx, FieldEffects::Unknown);
+    }
+
+    #[test]
+    fn end_to_end_containment_proof_for_same_and_cross_arena_fields() {
+        // Same-arena field construction in a closed program is independently proven contained.
+        let ok_src = r#"
+class Inner { n: i32 }
+class Outer { inner: Inner }
+fun make(): Outer { return Outer(Inner(42)) }
+fun main(): i32 {
+    val o = make()
+    val i = o.inner
+    return i.n
+}
+"#;
+        let (tcx, bodies, sums) = check_src_bodies(ok_src);
+        assert!(sums.field_is_contained(&FieldId { class: "Outer".into(), index: 0 }), "Outer.inner allocated in same ResultSink");
+        for b in &bodies {
+            assert!(crate::mir::safepoint::verify_executable_with(b, &tcx, &sums).is_empty(), "fn {}", b.name);
+        }
+
+        // Cross-dynamic-arena field write (Parent in A, Child in B) is NOT contained.
+        let cross_src = r#"
+class Child { n: i32 }
+class Parent { child: Child }
+fun main(): i32 {
+    val c = Child(1)
+    val p = Parent(c)
+    return p.child.n
+}
+"#;
+        let mut checked = crate::frontend::check(cross_src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        // Mutate the MIR plan of `main`: put `Child` in dynamic arena A and `Parent` in dynamic arena B.
+        let main = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+        let r0 = RegionId(0);
+        let a_local = Local(main.locals.len() as u32);
+        main.locals.push(LocalDecl { ty: checked.tcx.unit(), kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: r0 });
+        let b_local = Local(main.locals.len() as u32);
+        main.locals.push(LocalDecl { ty: checked.tcx.unit(), kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: r0 });
+        let mut alloc_i = 0;
+        let mut new_stmts = Vec::new();
+        for st in main.blocks[0].stmts.drain(..) {
+            if matches!(st.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. }) {
+                let (d, mut st) = (if alloc_i == 0 { a_local } else { b_local }, st);
+                alloc_i += 1;
+                new_stmts.push(Statement { kind: StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }, ..st.clone() });
+                new_stmts.push(Statement { kind: StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: d }, ..st.clone() });
+                if let StmtKind::Alloc { arena, .. } = &mut st.kind {
+                    *arena = ArenaTarget::Fresh(d.0);
+                }
+                new_stmts.push(st);
+            } else {
+                new_stmts.push(st);
+            }
+        }
+        main.blocks[0].stmts = new_stmts;
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        assert!(!sums.field_is_contained(&FieldId { class: "Parent".into(), index: 0 }), "Parent.child across two dynamic arenas must NOT be contained");
     }
 
 }

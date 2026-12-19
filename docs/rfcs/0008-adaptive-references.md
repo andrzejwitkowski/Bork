@@ -1027,12 +1027,56 @@ lowering does (`arena_of`: nearest pushed region).
     and is cleared only by redefining the value; a marked value proves no owner even when `st.f` and its other ways say
     one (`owner_instance`); widening (`cap`) marks a result whose ways were marked or named a dynamic arena; a field's mark is cleared only
     by the proof above. A store `h.f = a.child` of a class value read straight from another field moves a proven owner (and its
-    earlier-instance state) when both holders are exactly identified, and keeps the mark otherwise. A value with an unproven provenance and no claim is not marked: that is the
-    contained-read limit below (tracked in #489), and widening it rejects ordinary programs (`container_in_unreachable_graph`).
-  Joins keep every way and never strengthen one. **Remaining limit:** a class value read from a field with no field fact and no mark (never
-  stored through a tracked holder, or stored with no arena claim at all) is still treated as contained in its holder's arena and inherits
-  the holder's roots and pins. Making it unproven rejects ordinary corpus programs (`vec_chain`, `filter_many_rejected`), so it is
-  left as it was. This is a bounded rule (no generational arena identity), not a proof that provenance is correct in general.
+    earlier-instance state) when both holders are exactly identified, and keeps the mark otherwise. A store of a value with
+    missing `pv`, empty `Pv`, `pairs: None`, or `poison: true` marks the destination field (#489). Only static/lexical
+    storage (`pairs: Some({})`, `!poison`) on every reachable way, or a single current dynamic arena provably equal to the
+    holder's single current arena, is not a claim.
+  Joins keep every way and never strengthen one. **Sound contained-read rule (#489).** Absence of `fo` and `fo_poison` is
+  never evidence of containment. For every class-value field read `x = h.f`, the verifier applies the following strict
+  precedence:
+  1. Valid `fo` (the holder resolves to one exact site `site_of(h)`, `fo[(site, k)]` exists, and `(site, k)` is **not**
+     poisoned): `field_read_pv` derives `x`'s provenance from the stored owner (and its `fo_old` instance state).
+  2. Explicit field poison (`field_may_be_poisoned`: exact site, any `pts` site, or untracked/class-site footprint), or a
+     non-closure call with `FieldEffects::Unknown` (`fo_poison_all`): `x` becomes `poisoned()` (unproven and marked, so a
+     later store propagates the mark and never resurrects provenance).
+  3. A `CallClosure` (or a callee with `FieldEffects::ClosureUnknown`, `fo_poison_closure`) when the field is **not** in
+     `Summaries::contained_fields`: `x` becomes `poisoned()`.
+  4. Independent whole-program containment proof (`Summaries::contained_fields`): `x` uses `derive` only within what the
+     holder's own provenance guarantees (keeping `Old`, `Unrooted`, and `poison`).
+  5. Otherwise: `x` becomes `unproven()` (unmarked unproven provenance; blocks inheritance of the holder's root/pin and
+     marks any field it is subsequently stored into).
+  `unproven()` and `poisoned()` stay distinct: an unknown read with no fact and no mark yields `unproven()`; an unproven
+  write, explicit invalidation, or unknown call yields `poisoned()`. Neither automatically rejects the read itself; SP
+  rejects only when a subsequent use requires a protection proof that the value lacks.
+
+  **Interprocedural field effects (#489).** `Summaries` computes canonical per-callee `FieldEffects` over
+  `FieldId { class: String, index: u32 }` (monomorphized class instance name and field index): `Known(BTreeSet<FieldId>) <
+  ClosureUnknown < Unknown`. Absence of a summary is `Unknown`, never empty. Direct effects audit every `StmtKind`,
+  `Rvalue`, `RefOp`, `IntrinsicOp`, and `TermKind` exhaustively (no wildcard): bare locals and typed single-step non-class
+  slots (enum variant payloads, nullable payloads, array elements) produce no class-field effect; buffer intrinsics
+  (`SlotStore`/`SlotTake`/`SlotDrop`/`BufGrow`/`SegGrow`) mutate raw buffer slots, not class-object fields (they remain
+  `false` in `field_preserving`, which stays independent for buffer-revival invalidation); `Promote` into a non-bare place,
+  nested class-field projections, `Rvalue::Closure`, and untyped projections yield `Unknown`; `CallClosure` yields
+  `ClosureUnknown`. Transitive effects propagate monotonically callee-first; a complete recursive SCC of unique verified
+  bodies converges to the union of its members' direct and external effects, while any incomplete call or `CallClosure`
+  widens the SCC accordingly. On a call with `Known(fields)`, the caller invalidates `fo`/`fo_old` for every matching
+  class/index (and marks `fo_poison` unless the field is proven in `contained_fields`), leaving unrelated fields and classes
+  intact. On `ClosureUnknown` or `Unknown`, the caller clears `fo`/`fo_old` and sets `fo_poison_closure` or
+  `fo_poison_all` respectively so fields with no prior `fo` entry also fail closed.
+
+  **Whole-program containment proof (#489).** `Summaries::of` computes `contained_fields` in a separate, non-circular
+  Pass 1 with `contained_fields` empty (no `derive` fallback is ever used). A field enters `contained_fields` only when
+  every body in the program is unique and verified in Pass 2, every `Rvalue::Closure` names a unique verified body, no body
+  contains an unknown named call or an unclassified class-field write, the field has at least one audited write, and every
+  write to the field proves either: (a) `SameArena` (holder and value share the same exact current arena identity, neither
+  `Old` nor poisoned), or (b) `IfCaller` (a `ResultSink`/`Param` relation verified acyclic across every call site in the
+  program: equal arena at the caller, or a caller lexical arena enclosing/outliving a callee lexical arena).
+  `Summaries::ret_in_sink` records verified `result_sink` bodies whose every reachable return yields a handle with proven
+  `owner_fact == Own::Sink` and `owner_instance == Some(false)` (used to resolve `hidden.last()` when `caller_parent` is
+  also present; says nothing about what fields reach). Remaining precision limits: bodies verified in isolation
+  (`Summaries::default()`), programs with external/unverified calls or duplicate names, cross-dynamic-arena writes, and
+  unproven writes get empty `contained_fields` and fail closed; no generational arena identity exists; `#482` and Policy R
+  remain out of scope.
 
 **Not here, by design**: planner rule P3 and `AdaptivePublication` (#387) choose placement; this verifier checks the result.
 `RefKind::Back` (#388) changes which leases are counted; the `Weak` exemption above assumes today's classification. The
