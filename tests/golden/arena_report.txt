@@ -4596,6 +4596,139 @@ Arenas
             ├── IfValSome
             │   └── n [Borrow ← presence guard]
             └── IfValNone
+== programs/build/closures/closure_holder_ref_passed_to_call.bork
+Arenas
+├── fun read
+│   └── f [Local]
+├── fun read_h
+│   └── h [Local]
+├── fun f_proj
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_proj]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_whole
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_whole]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_nested
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   ├── o [Local]
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_nested]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_captured
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   ├── w [Local]
+│   ├── Closure (move)
+│   │   ├── k [Moved ← fun f_captured]
+│   │   ├── IfValSome
+│   │   │   └── m [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── Closure (move)
+│       └── h [Moved ← fun f_captured]
+├── fun f_alias_move
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   ├── h2 [Moved ← fun f_alias_move]
+│   ├── h3 [Local]
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_alias_move]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_field_ref_cap
+│   ├── a [Local]
+│   ├── o [Local]
+│   ├── k [Local]
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_field_ref_cap]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_clean_then_ref
+│   ├── h1 [Local]
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h2 [Local]
+│   ├── Closure
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_clean_then_ref]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_overwrite_in
+│   ├── h [Local]
+│   ├── k [Local]
+│   ├── g [Moved ← fun f_overwrite_in]
+│   ├── Closure
+│   └── Closure (move)
+│       ├── k [Moved ← fun f_overwrite_in]
+│       ├── IfValSome
+│       │   └── m [Borrow ← presence guard]
+│       └── IfValNone
+├── fun f_overwrite_out
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   ├── Closure (move)
+│   │   ├── k [Moved ← fun f_overwrite_out]
+│   │   ├── IfValSome
+│   │   │   └── m [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── Closure
+├── fun f_overwrite_closure
+│   ├── k [Local]
+│   ├── g [Moved ← fun f_overwrite_closure]
+│   ├── f [Moved ← fun f_overwrite_closure]
+│   ├── Closure (move)
+│   │   ├── k [Moved ← fun f_overwrite_closure]
+│   │   ├── IfValSome
+│   │   │   └── m [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── Closure
+├── fun f_two_fields
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h [Local]
+│   ├── Closure (move)
+│   │   ├── k [Moved ← fun f_two_fields]
+│   │   ├── IfValSome
+│   │   │   └── m [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── Closure
+└── fun main
+== programs/build/closures/closure_holder_returned_sibling_ref.bork
+Arenas
+├── fun mk
+│   ├── k [Local]
+│   ├── g [Local]
+│   ├── h0 [Local]
+│   ├── x [Local]
+│   ├── Closure (move)
+│   │   ├── k [Moved ← fun mk]
+│   │   ├── IfValSome
+│   │   │   └── m [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── Closure
+└── fun main
+    └── h [Local]
 == programs/build/closures/closure_in_class_field.bork
 Arenas
 ├── fun fire
@@ -4660,6 +4793,100 @@ Arenas
 └── fun Iterator@0.next
     ├── this [Borrow ← call site]
     └── IfThen
+== programs/build/closures/closure_ref_loop_and_late_caps.bork
+Arenas
+├── fun read
+│   └── f [Local]
+├── fun read_h
+│   └── h [Borrow ← call site]
+└── fun main
+    ├── k1 [Local]
+    ├── g1 [Local]
+    ├── i [Local]
+    ├── node [Local]
+    ├── h [Local]
+    ├── j [Local]
+    ├── flip [Local]
+    ├── Closure (move)
+    │   ├── k1 [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── m [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── WhileLoop
+    │   ├── g1 [Shared ← fun main]
+    │   └── i [Copy]
+    ├── Closure
+    └── WhileLoop
+        ├── h [Borrow ← fun main]
+        ├── j [Copy]
+        ├── flip [Copy]
+        ├── IfThen
+        ├── IfThen
+        │   ├── k2 [Local]
+        │   ├── node [Shared ← fun main]
+        │   └── Closure (move)
+        │       ├── k2 [Moved ← IfThen]
+        │       ├── IfValSome
+        │       │   └── m [Borrow ← presence guard]
+        │       └── IfValNone
+        └── IfElse
+            └── Closure
+== programs/build/closures/closure_ref_passed_to_call.bork
+Arenas
+├── fun read
+│   └── f [Local]
+└── fun main
+    ├── k1 [Local]
+    ├── g1 [Local]
+    ├── k2 [Local]
+    ├── k3 [Local]
+    ├── inner [Local]
+    ├── outer [Local]
+    ├── k4 [Local]
+    ├── g4 [Local]
+    ├── call_it [Local]
+    ├── Closure (move)
+    │   ├── k1 [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── m [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── Closure
+    │   ├── k2 [Shared ← fun main]
+    │   ├── IfValSome
+    │   │   └── m [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── Closure (move)
+    │   ├── k3 [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── m [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── Closure (move)
+    │   └── inner [Moved ← fun main]
+    ├── Closure (move)
+    │   ├── k4 [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── m [Borrow ← presence guard]
+    │   └── IfValNone
+    └── Closure
+        └── f [Local]
+== programs/build/closures/closure_ref_with_object.bork
+Arenas
+├── fun read
+│   └── f [Local]
+└── fun main
+    ├── k1 [Local]
+    ├── p1 [Local]
+    ├── g1 [Local]
+    ├── k2 [Local]
+    ├── p2 [Local]
+    ├── pr [Local]
+    ├── g2 [Local]
+    ├── Closure (move)
+    │   ├── k1 [Moved ← fun main]
+    │   └── p1 [Moved ← fun main]
+    └── Closure (move)
+        ├── k2 [Moved ← fun main]
+        └── p2 [Moved ← fun main]
 == programs/build/closures/doc_example.bork
 Arenas
 ├── fun apply

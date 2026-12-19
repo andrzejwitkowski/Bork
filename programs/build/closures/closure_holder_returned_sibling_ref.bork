@@ -1,0 +1,19 @@
+// exit: 0
+// WHAT THIS TESTS
+// #482 regression for the runtime abort previously seen when returning a holder of a class while
+// another holder of the same class carries a closure capturing an `ArenaRef<Node>`.
+class Node { id: i32 }
+class H { cb: () -> i32 }
+
+fun mk(): H {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h0 = H({ -> 1 })
+    val x = H(g)
+    return h0
+}
+
+fun main(): i32 {
+    val h = mk()
+    return 0
+}

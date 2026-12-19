@@ -1235,6 +1235,9 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
         let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
         if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
             rejected += 1;
+        } else if m.is_empty() {
+            // #482 (B): `frefs` tracks exact stored targets per `(allocation site, field)`, so a field proven to hold only `None`
+            // or unscoped (`Program`) targets is allowed; scoped and unproven fields still hit `rejected` above.
         } else {
             // The extra operand is read where the object may not be assigned yet: the structural pass stops first.
             assert!(m.iter().any(|m| m.contains("before it was assigned") || m.contains("moved")), "neither the lease rule nor a structural error: {m:?}");

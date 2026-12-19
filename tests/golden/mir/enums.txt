@@ -2058,15 +2058,12 @@ fn make (parent=true, sink=true) {
     _6 = copy _5  // label "q": P decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _7
     _8 = alloc Object { class: "A" } in result_sink  // label "A": A
     _8.0 = copy _4  // label "A.x": P decl owner=result_sink
     _0 = copy _8
     storage_dead _7
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2361,15 +2358,12 @@ fn make (parent=true, sink=true) {
     _4 = copy _3  // label "n": N decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _5
     _6 = alloc EnumSlot { enum_name: "E", variant: 0 } in result_sink  // label "E": E
     _6@0.0 = copy _4  // label "E.A.n": N decl owner=result_sink
     _0 = copy _6
     storage_dead _5
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2492,15 +2486,12 @@ fn make (parent=true, sink=true) {
     _5 = copy _4  // label "local": Box decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _6
     _7 = alloc Object { class: "Box" } in result_sink  // label "Box": Box
     _7.0 = copy _5.0  // label "Box.n": N decl owner=result_sink
     _0 = copy _7
     storage_dead _6
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3546,15 +3537,12 @@ fn F.pick (parent=true, sink=true) {
     _5 = copy _4  // label "p": P decl
     switch copy _2 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _6
     _7 = alloc Object { class: "A" } in result_sink  // label "A": A
     _7.0 = copy _5  // label "A.x": P decl owner=result_sink
     _0 = copy _7
     storage_dead _6
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3717,20 +3705,16 @@ fn make (parent=true, sink=true) {
   bb4:
     unreachable
   bb5:
-    region_enter r3
     storage_live _13
     _14 = alloc Object { class: "A" } in result_sink  // label "A": A
     _14.0 = copy _4  // label "A.x": P decl owner=result_sink
     _0 = copy _14
     storage_dead _13
     storage_dead _2
-    region_exit r3
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
   bb6:
-    region_enter r4
     storage_live _15
     _16 = alloc Object { class: "P" } in result_sink  // label "P": P
     _16.0 = 2  // label "P.n": i32 decl owner=result_sink
@@ -3739,8 +3723,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _17
     storage_dead _15
     storage_dead _2
-    region_exit r4
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4243,15 +4225,12 @@ fn make (parent=true, sink=true) {
     _4 = copy _3  // label "local": L decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _5
     _6 = alloc Object { class: "Box" } in result_sink  // label "Box": Box
     _6.0 = copy _4.0  // label "Box.n": i32 decl owner=result_sink
     _0 = copy _6
     storage_dead _5
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4482,10 +4461,10 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
-    _3 = alloc Object { class: "P" } in result_sink  // label "P": P
-    _3.0 = 1  // label "P.n": i32 decl owner=result_sink
-    _4 = alloc Object { class: "A" } in result_sink  // label "A": A
-    _4.0 = copy _3  // label "A.x": P decl owner=result_sink
+    _3 = alloc Object { class: "P" } in current  // label "P": P
+    _3.0 = 1  // label "P.n": i32 decl owner=current
+    _4 = alloc Object { class: "A" } in current  // label "A": A
+    _4.0 = copy _3  // label "A.x": P decl owner=current
     _5 = copy _4  // label "a": A decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:

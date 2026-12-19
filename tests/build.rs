@@ -1171,3 +1171,32 @@ fn nullable_buf_builds_and_runs() {
     build_or_panic("buf_nullable", &checked, &binary);
     assert_eq!(Command::new(&binary).status().unwrap().code(), Some(1));
 }
+
+#[test]
+fn issues_a_b_e_build_and_run() {
+    let cases = [
+        (
+            "issue_a_clean",
+            "class Node { id: i32 }\nfun read(f: () -> i32): i32 { return f() }\nfun mk(): () -> i32 { return { -> 1 } }\nfun main(): i32 { val a: ArenaRef<Node> = Node(1)\n val f = mk()\n println(read(f))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "issue_b_field_ref",
+            "class Node { id: i32 }\nclass R { r: ArenaRef<Node> }\nfun id(a: ArenaRef<Node>): i32 { return 1 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val other: ArenaRef<Node> = Node(1)\n val x = R(a)\n val k = x.r\n println(id(k))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "issue_e_sibling_sink",
+            "class Node { id: i32 }\nclass H { r: ArenaRef<Node> }\nfun mk(): H { val a: ArenaRef<Node> = Node(1)\n val b: ArenaRef<Node> = Node(2)\n val h0 = H(a)\n val x = H(b)\n return h0 }\nfun main(): i32 { val h = mk()\n println(1)\n return 0 }\n",
+            "1\n",
+        ),
+    ];
+    for (name, src, expected) in cases {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}

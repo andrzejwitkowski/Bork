@@ -1,0 +1,40 @@
+// exit: 0
+// stdout: 8 8 1 8 1 8\n
+// WHAT THIS TESTS
+// #482: passing a `Ref`-capturing closure inside a loop, and writing it into a holder after the call
+// in a loop (late `caps` across loop iterations).
+class Node { id: i32 }
+class H { cb: () -> i32 }
+
+fun read(f: () -> i32): i32 { return f() }
+fun read_h(h: &H): i32 { return h.cb() }
+
+fun main(): i32 {
+    val k1: ArenaRef<Node> = Node(8)
+    val g1: () -> i32 = move (k1) { -> if val m = k1 { m.id } else { 0 } }
+    var i = 0
+    while (i < 2) {
+        print(read(g1))
+        print(" ")
+        i = i + 1
+    }
+
+    val node = Node(8)
+    var h = H({ -> 1 })
+    var j = 0
+    var flip = true
+    while (j < 4) {
+        print(read_h(&h))
+        if (j < 3) { print(" ") }
+        if (flip) {
+            val k2: ArenaRef<Node> = node
+            h = H(move (k2) { -> if val m = k2 { m.id } else { 0 } })
+        } else {
+            h = H({ -> 1 })
+        }
+        flip = !flip
+        j = j + 1
+    }
+    println("")
+    return 0
+}

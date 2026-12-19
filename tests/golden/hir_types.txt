@@ -710,6 +710,22 @@ programs/build/closures/capture_unit_option.bork::main() -> i32
 programs/build/closures/closure_field_bounded_param_in_impl.bork::main() -> i32
 programs/build/closures/closure_field_bounded_param_in_impl.bork::Runner@0.run(this: &Holder<T0>, x: i32) -> i32
 programs/build/closures/closure_field_ref_outer_block.bork::main() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::read(f: ()->i32) -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::read_h(h: H) -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_proj() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_whole() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_nested() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_captured() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_alias_move() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_field_ref_cap() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_clean_then_ref() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_overwrite_in() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_overwrite_out() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_overwrite_closure() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::f_two_fields() -> i32
+programs/build/closures/closure_holder_ref_passed_to_call.bork::main() -> i32
+programs/build/closures/closure_holder_returned_sibling_ref.bork::mk() -> H
+programs/build/closures/closure_holder_returned_sibling_ref.bork::main() -> i32
 programs/build/closures/closure_in_class_field.bork::fire(b: &Btn) -> i32
 programs/build/closures/closure_in_class_field.bork::main() -> i32
 programs/build/closures/closure_in_class_field_generic_and_returned.bork::makeNumber() -> Btn
@@ -719,6 +735,13 @@ programs/build/closures/closure_in_val.bork::main() -> i32
 programs/build/closures/closure_param_from_earlier_projection.bork::sum(it: T0, f: T1) -> i32
 programs/build/closures/closure_param_from_earlier_projection.bork::main() -> i32
 programs/build/closures/closure_param_from_earlier_projection.bork::Iterator@0.next(this: &Counter) -> i32?
+programs/build/closures/closure_ref_loop_and_late_caps.bork::read(f: ()->i32) -> i32
+programs/build/closures/closure_ref_loop_and_late_caps.bork::read_h(h: &H) -> i32
+programs/build/closures/closure_ref_loop_and_late_caps.bork::main() -> i32
+programs/build/closures/closure_ref_passed_to_call.bork::read(f: ()->i32) -> i32
+programs/build/closures/closure_ref_passed_to_call.bork::main() -> i32
+programs/build/closures/closure_ref_with_object.bork::read(f: ()->i32) -> i32
+programs/build/closures/closure_ref_with_object.bork::main() -> i32
 programs/build/closures/doc_example.bork::apply(v: i32, f: T0) -> i32
 programs/build/closures/doc_example.bork::main() -> i32
 programs/build/closures/fnmut_assigns_fresh_string.bork::run(f: T0) -> i32

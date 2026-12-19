@@ -1,0 +1,24 @@
+// exit: 0
+// stdout: 12 12\n
+// WHAT THIS TESTS
+// #482: closures capturing both an `ArenaRef` and an object (plain or dynamic via a separate
+// `ArenaRef` not captured by the closure) passed to a call.
+class Node { id: i32 }
+class P { x: i32 }
+
+fun read(f: () -> i32): i32 { return f() }
+
+fun main(): i32 {
+    val k1: ArenaRef<Node> = Node(8)
+    val p1 = P(4)
+    val g1: () -> i32 = move (k1, p1) { -> (k1?.id ?: 0) + p1.x }
+    print(read(g1))
+    print(" ")
+
+    val k2: ArenaRef<Node> = Node(8)
+    val p2 = P(4)
+    val pr: ArenaRef<P> = p2
+    val g2: () -> i32 = move (k2, p2) { -> (k2?.id ?: 0) + p2.x }
+    println(read(g2))
+    return 0
+}
