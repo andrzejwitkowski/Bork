@@ -32,6 +32,7 @@ pub fn check_function(function: &HirFunction, tcx: &TyCtx, diagnostics: &mut Vec
         .collect();
     let mut escape = Escape {
         depth: 0,
+        in_loop: false,
         result_sinks: decl_sinks(function, tcx),
         scopes: vec![params],
         tcx,
@@ -68,6 +69,7 @@ struct Local {
 
 struct Escape<'h, 'd> {
     depth: usize,
+    in_loop: bool,
     /// Which declarations are built in the caller's result arena (`mir::build::sinks`).
     result_sinks: HashMap<NodeId, Sink>,
     scopes: Vec<HashMap<&'h str, Local>>,
@@ -227,11 +229,17 @@ impl<'h> Escape<'h, '_> {
             }
             HirStmt::For { iter, body, .. } => {
                 self.place(iter, None);
+                let prev = self.in_loop;
+                self.in_loop = true;
                 self.region(body, false, None);
+                self.in_loop = prev;
             }
             HirStmt::While { cond, body } => {
                 self.place(cond, None);
+                let prev = self.in_loop;
+                self.in_loop = true;
                 self.region(body, false, None);
+                self.in_loop = prev;
             }
             HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
         }
@@ -370,12 +378,21 @@ impl<'h> Escape<'h, '_> {
             }
             sink.unwrap_or(self.depth)
         } else {
-            let deepest = args.iter().map(|arg| self.place(arg, None)).fold(0, usize::max);
+            let (mut deepest, mut deepest_non_ref) = (0, 0);
+            for arg in args {
+                let d = self.place(arg, None);
+                deepest = deepest.max(d);
+                if !self.tcx.is_managed_ref(arg.ty) {
+                    deepest_non_ref = deepest_non_ref.max(d);
+                }
+            }
             // A directly returned call materializes its result in the caller's result sink (MIR `call_result_sink`),
-            // not in an argument's arena; a reference result stays conservative.
+            // not in an argument's arena; a reference result stays conservative, and a loop-local holder/closure
+            // passed to a returned callable call cannot outlive the loop (`mark_decls` does not hoist loop decls).
             let to_result_sink = sink == Some(0)
                 && crate::mir::build::abi_for_return(self.tcx, expr.ty).result_sink
-                && !self.tcx.is_ref(expr.ty);
+                && !self.tcx.is_ref(expr.ty)
+                && !(self.in_loop && self.tcx.is_callable(expr.ty) && deepest_non_ref > 0);
             if self.maybe_arena(expr.ty) && !to_result_sink {
                 deepest
             } else {

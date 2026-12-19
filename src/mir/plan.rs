@@ -584,6 +584,9 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
     while changed {
         changed = false;
         for (bi, block) in body.blocks.iter().enumerate() {
+            if !visited[bi] {
+                continue;
+            }
             let mut cur = block_in[bi].caps.clone();
             let mut cur_org = block_in[bi].org.clone();
             let mut cur_ct = block_in[bi].ct.clone();
@@ -716,6 +719,9 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                 for succ in t.kind.successors() {
                     let first = !visited[succ.0 as usize];
                     visited[succ.0 as usize] = true;
+                    if first {
+                        changed = true;
+                    }
                     let entry = &mut block_in[succ.0 as usize];
                     for (dst_map, src_map) in [(&mut entry.caps, &cur), (&mut entry.org, &cur_org)] {
                         for (l, c) in src_map.iter().filter(|(_, c)| !c.is_empty()) {

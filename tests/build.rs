@@ -1328,3 +1328,57 @@ fun main(): i32 {
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "17\n18\n19\n20\n22\n");
 }
+
+#[test]
+fn pr491_r2_end_to_end_matrix() {
+    let cases = [
+        (
+            "r2_sk_objfield",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nclass K { f: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n return p.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): K { val a: ArenaRef<Node> = Node(8)\n val g = move (a) { -> a?.id ?: 0 }\n val h = H(g)\n return K(wrap(h)) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f.f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "r2_sk_wraph",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n return p.v }\nfun wh(h: H): H { return H(move (h) { -> h.cb() }) }\nfun mk(): H { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val h = H(g)\n return wh(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f.cb())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r2_fr_ret_ref",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n var x = Box(a)\n val put = { -> x.r = b }\n put()\n println(id(x.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_fo_ret_ref",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass O { b: Box }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n val r1 = Box(a)\n val r2 = Box(b)\n var o = O(r1)\n val put = { -> o.b = move r2 }\n put()\n println(id(o.b.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_fp_holder_and_param",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass OH { h: H }\nfun rh(h: H): i32 { return h.cb() }\nfun mkh(): H { return H({ -> 1 }) }\nfun go(h: H): i32 { val n: ArenaRef<Node> = Node(9)\n val o = OH(h)\n return rh(o.h) + (n?.id ?: 0) }\nfun main(): i32 { val n: ArenaRef<Node> = Node(9)\n val o = OH(mkh())\n println(rh(o.h) + (n?.id ?: 0))\n println(go(H({ -> 1 })))\n return 0 }\n",
+            "10\n10\n",
+        ),
+        (
+            "r2_fp_captured_box_param",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun read(f: () -> i32): i32 { return f() }\nfun go(b: Box): i32 { val n: ArenaRef<Node> = Node(9)\n val g = move (b) { -> b.r?.id ?: 0 }\n return read(g) + (n?.id ?: 0) }\nfun main(): i32 { val a: ArenaRef<Node> = Node(2)\n println(go(Box(a)))\n return 0 }\n",
+            "11\n",
+        ),
+        (
+            "r2_esroot_after",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass O { b: Box }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n val x = Box(a)\n val src = O(x)\n val o = O(Box(None))\n val oa = o\n val w = move (o, b) { -> o.b.r = b\n 0 }\n val put = move (w) { -> w() }\n oa.b = src.b\n val n = put()\n println(id(x.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_d2_separate_arg",
+            "class Node { id: i32 }\nfun take(f: () -> i32, r: ArenaRef<Node>): i32 { return f() + (r?.id ?: 0) }\nfun main(): i32 { val a: ArenaRef<Node> = Node(7)\n val b: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (a) { -> a?.id ?: 0 }\n println(take(g, b))\n return 0 }\n",
+            "15\n",
+        ),
+    ];
+    for (name, src, expected) in cases {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}

@@ -1526,3 +1526,19 @@ fn c482_params_wrappers_field_ref_and_dynamic_object_not_overpromoted() {
     );
     assert_verifies(&proj_ref);
 }
+
+#[test]
+fn c482_d2_exact_closure_and_separate_arena_ref_arg() {
+    let src = format!(
+        "{NODE}fun take(f: () -> i32, r: ArenaRef<Node>): i32 {{ return f() + (r?.id ?: 0) }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(7)\n\
+         val b: ArenaRef<Node> = Node(8)\n\
+         val c: ArenaRef<Node> = Node(9)\n\
+         val g: () -> i32 = move (a) {{ -> a?.id ?: 0 }}\n\
+         return take(g, b) + (c?.id ?: 0) }}"
+    );
+    assert_eq!(domain_at(&src, "Node(7)"), LifetimeDomain::Program);
+    assert_eq!(domain_at(&src, "Node(8)"), LifetimeDomain::Program);
+    assert!(is_scoped(domain_at(&src, "Node(9)")));
+    assert_verifies(&src);
+}

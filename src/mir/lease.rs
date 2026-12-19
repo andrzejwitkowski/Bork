@@ -321,6 +321,8 @@ struct S {
     closure_targets: BTreeMap<Local, BTreeSet<u32>>,
     /// #482 (D): closure locals whose `closure_targets` set may be missing some writable site.
     closure_targets_incomplete: BTreeSet<Local>,
+    /// #482 (D/B): closure locals that may write a class field (absent = proven read-only, preserves `frefs`/`fobjs`).
+    closure_may_write: BTreeSet<Local>,
     /// #482 (E/env): locals carrying a closure environment allocated in a body-local region (must not leave via return).
     local_env: BTreeSet<Local>,
     flocal_env: BTreeSet<(u32, u32)>,
@@ -583,6 +585,7 @@ fn join(a: &S, b: &S) -> S {
         fobjs_untracked_all: a.fobjs_untracked_all || b.fobjs_untracked_all,
         closure_targets,
         closure_targets_incomplete,
+        closure_may_write: a.closure_may_write.union(&b.closure_may_write).copied().collect(),
         local_env: a.local_env.union(&b.local_env).copied().collect(),
         flocal_env: a.flocal_env.union(&b.flocal_env).copied().collect(),
         flocal_env_sites: a.flocal_env_sites.union(&b.flocal_env_sites).copied().collect(),
@@ -3158,6 +3161,12 @@ impl Ctx<'_> {
             if st.fcaps_opaque_sites.contains(&s) {
                 opaque = true;
             }
+            if st.fobjs_untracked_all
+                || self.site_class.get(&s).is_some_and(|c| st.fobjs_untracked_fields.iter().any(|f| f.class == *c))
+            {
+                out.extend(self.widened_fcaps(st, None));
+                opaque = true;
+            }
             if st.escaped_sites.contains(&s) {
                 if st.fcaps_poison_all || st.fcaps_poison_closure {
                     out.extend(self.widened_fcaps(st, None));
@@ -3631,51 +3640,54 @@ impl Ctx<'_> {
                 let is_complete = callee.place().filter(|p| p.is_bare()).is_some_and(|p| {
                     st.closure_targets.contains_key(&p.local) && !st.closure_targets_incomplete.contains(&p.local)
                 });
-                // Compute transitive closure of known targets + argument sites via `fobjs` (Finding 4).
-                let mut writable = BTreeSet::new();
-                let mut work: Vec<u32> = arg_sites.into_iter().filter(|s| *s != UNTRACKED).collect();
-                if let Some(targets) = &known_targets {
-                    work.extend(targets.iter().copied().filter(|s| *s != UNTRACKED));
-                }
-                while let Some(s) = work.pop() {
-                    if !writable.insert(s) {
-                        continue;
+                let may_write = !callee.place().filter(|p| p.is_bare()).is_some_and(|p| !st.closure_may_write.contains(&p.local));
+                if may_write || !is_complete {
+                    // Compute transitive closure of known targets + argument sites via `fobjs` (Finding 4).
+                    let mut writable = BTreeSet::new();
+                    let mut work: Vec<u32> = arg_sites.into_iter().filter(|s| *s != UNTRACKED).collect();
+                    if let Some(targets) = &known_targets {
+                        work.extend(targets.iter().copied().filter(|s| *s != UNTRACKED));
                     }
-                    for ((fs, _), next) in &st.fobjs {
-                        if *fs == s {
-                            work.extend(next.iter().copied().filter(|ns| *ns != UNTRACKED && !writable.contains(ns)));
+                    while let Some(s) = work.pop() {
+                        if !writable.insert(s) {
+                            continue;
+                        }
+                        for ((fs, _), next) in &st.fobjs {
+                            if *fs == s {
+                                work.extend(next.iter().copied().filter(|ns| *ns != UNTRACKED && !writable.contains(ns)));
+                            }
                         }
                     }
-                }
-                self.mark_escaped(st, writable.iter().copied());
-                for &s in &writable {
-                    if !cc.is_empty() {
-                        st.fcaps_poison_sites.entry(s).or_default().extend(cc.iter().copied());
-                    }
-                    if copq {
-                        st.fcaps_opaque_sites.insert(s);
-                    }
-                    if callee_local_env {
-                        st.flocal_env_sites.insert(s);
-                    }
-                    // #482 (B/D): targeted closure calls may also overwrite `Ref` and object fields on writable sites.
-                    st.frefs_poison_sites.insert(s);
-                    st.fobjs_poison_sites.insert(s);
-                }
-                if !is_complete {
-                    st.fcaps_poison_closure = true;
-                    st.frefs_poison_closure = true;
-                    st.fobjs_poison_closure = true;
-                    if copq {
-                        st.fcaps_opaque_closure = true;
-                    }
-                    if callee_local_env {
-                        st.flocal_env_closure = true;
-                    }
-                    if !cc.is_empty() {
-                        st.fcaps_closure_extra.extend(cc.iter().copied());
-                        for s in st.escaped_sites.clone() {
+                    self.mark_escaped(st, writable.iter().copied());
+                    for &s in &writable {
+                        if !cc.is_empty() {
                             st.fcaps_poison_sites.entry(s).or_default().extend(cc.iter().copied());
+                        }
+                        if copq {
+                            st.fcaps_opaque_sites.insert(s);
+                        }
+                        if callee_local_env {
+                            st.flocal_env_sites.insert(s);
+                        }
+                        // #482 (B/D): targeted closure calls may also overwrite `Ref` and object fields on writable sites.
+                        st.frefs_poison_sites.insert(s);
+                        st.fobjs_poison_sites.insert(s);
+                    }
+                    if !is_complete {
+                        st.fcaps_poison_closure = true;
+                        st.frefs_poison_closure = true;
+                        st.fobjs_poison_closure = true;
+                        if copq {
+                            st.fcaps_opaque_closure = true;
+                        }
+                        if callee_local_env {
+                            st.flocal_env_closure = true;
+                        }
+                        if !cc.is_empty() {
+                            st.fcaps_closure_extra.extend(cc.iter().copied());
+                            for s in st.escaped_sites.clone() {
+                                st.fcaps_poison_sites.entry(s).or_default().extend(cc.iter().copied());
+                            }
                         }
                     }
                 }
@@ -4489,6 +4501,7 @@ impl Ctx<'_> {
         st.caps_param_opaque.remove(&l);
         st.closure_targets.remove(&l);
         st.closure_targets_incomplete.remove(&l);
+        st.closure_may_write.remove(&l);
         st.local_env.remove(&l);
         if !same_object {
             st.bufs.forget(l);
@@ -4729,6 +4742,7 @@ impl Ctx<'_> {
             }
         }
         let mut new_ct: Option<(Local, BTreeSet<u32>, bool)> = None;
+        let mut new_may_write: Option<Local> = None;
         let mut gens: Vec<Gen> = Vec::new();
         let mut dead: Vec<Place> = Vec::new();
         let mut revive: Vec<BufKey> = Vec::new();
@@ -4818,15 +4832,19 @@ impl Ctx<'_> {
                         } else if st.closure_targets_incomplete.contains(&src.local) {
                             new_ct = Some((dst.local, BTreeSet::new(), true));
                         }
+                        if st.closure_may_write.contains(&src.local) {
+                            new_may_write = Some(dst.local);
+                        }
                     }
                 }
             }
             // A captured `Ref` the environment owns is a lease from the environment's arena.
-            StmtKind::Assign(dst, Rvalue::Closure { captures, owned_refs, arena, .. }) => {
+            StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, .. }) => {
                 let owner = self.resolve(arena, region, st);
                 let mut is_local_env = !captures.is_empty()
                     && (matches!(owner, Some(Own::Lex(_)))
                         || owner.is_some_and(|o| matches!(o, Own::Dyn(_)) && self.scoped_parent(o).is_some()));
+                let mut may_write = !matches!(self.sums.field_effects_ref(function), Some(FieldEffects::Known(fs)) if fs.is_empty());
                 let mut caps = Tg::new();
                 let mut opaque = false;
                 let mut param_opaque = false;
@@ -4848,6 +4866,7 @@ impl Ctx<'_> {
                         param_opaque |= st.caps_param_opaque.contains(&p.local);
                         let is_callable = self.body.local(p.local).is_some_and(|d| self.tcx.is_callable(d.ty));
                         if is_callable {
+                            may_write |= st.closure_may_write.contains(&p.local);
                             if let Some(ct) = st.closure_targets.get(&p.local) {
                                 target_sites.extend(ct.iter().copied());
                                 if st.closure_targets_incomplete.contains(&p.local) {
@@ -4885,6 +4904,9 @@ impl Ctx<'_> {
                 }
                 if dst.is_bare() {
                     new_ct = Some((dst.local, target_sites, ct_incomplete));
+                    if may_write {
+                        new_may_write = Some(dst.local);
+                    }
                 }
                 if !caps.is_empty() || opaque || param_opaque {
                     self.store_caps_with_param(st, dst, &caps, opaque, param_opaque, &mut gens);
@@ -5020,6 +5042,12 @@ impl Ctx<'_> {
             }
             _ => None,
         };
+        let alias_may_write = match &s.kind {
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } if dst.is_bare() && src.is_bare() && st.closure_may_write.contains(&src.local) => {
+                Some(dst.local)
+            }
+            _ => None,
+        };
         // An unfinished object stored into another object, or captured, is reachable through that holder.
         let mut published: Vec<Local> = Vec::new();
         let field_write = {
@@ -5067,6 +5095,12 @@ impl Ctx<'_> {
             if inc {
                 st.closure_targets_incomplete.insert(l);
             }
+        }
+        if let Some(l) = alias_may_write {
+            st.closure_may_write.insert(l);
+        }
+        if let Some(l) = new_may_write {
+            st.closure_may_write.insert(l);
         }
         (st.fo, st.alloc_seen, st.repeated, st.fo_old, st.fo_poison) = fo_next;
         // A store through a name that stands for exactly one allocation completes that slot; with several candidates the
@@ -8271,7 +8305,8 @@ fun main(): i32 {
         let read_bb = call_block(&main, "read");
         assert!(found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "ct_join_known_unknown must fail Conf on read: {found:?}");
 
-        // 9. `local_env` verifier check: returning a closure wrapping a loop-local closure env must fail `Conf`.
+        // 9. Returning a closure wrapping a loop-local holder/closure env is cleanly rejected by `escape.rs`
+        // before MIR verification (no LLVM ICE and no `--emit-mir` panic).
         let loop_env = r#"
 class Node { id: i32 }
 class H { cb: () -> i32 }
@@ -8289,15 +8324,254 @@ fun mk(): () -> i32 {
 }
 fun main(): i32 { return 0 }
 "#;
-        let mut checked = crate::frontend::check(loop_env);
+        let checked = crate::frontend::check(loop_env);
+        assert!(!checked.is_ok(), "sk_loop_ref must be rejected by frontend escape check");
+        assert!(
+            checked.diagnostics.iter().any(|d| d.message.contains("inner region")),
+            "expected ownership diagnostic for loop-local env return, got {:?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn pr491_hardening_lattice_laws_and_matrix() {
+        // --- 1. Abstract lattice laws for `(closure_targets, closure_targets_incomplete)` ---
+        let mk_ct = |l: Local, val: Option<(BTreeSet<u32>, bool)>| {
+            let mut s = S::default();
+            if let Some((sites, inc)) = val {
+                s.closure_targets.insert(l, sites);
+                if inc {
+                    s.closure_targets_incomplete.insert(l);
+                }
+            }
+            s
+        };
+        let ct_eq = |a: &S, b: &S| {
+            a.closure_targets == b.closure_targets
+                && a.closure_targets_incomplete == b.closure_targets_incomplete
+        };
+        let l = Local(1);
+        let states = [
+            mk_ct(l, None),                                     // Unknown
+            mk_ct(l, Some((BTreeSet::new(), false))),           // Known empty {}
+            mk_ct(l, Some((BTreeSet::from([1]), false))),       // Known {1}
+            mk_ct(l, Some((BTreeSet::from([2]), false))),       // Known {2}
+            mk_ct(l, Some((BTreeSet::from([1]), true))),        // Incomplete {1}
+            mk_ct(l, Some((BTreeSet::from([1, 2]), true))),     // Incomplete {1, 2}
+        ];
+        // Idempotence: x ⊔ x = x
+        for x in &states {
+            assert!(ct_eq(&join(x, x), x), "idempotence failed");
+        }
+        // Commutativity: x ⊔ y = y ⊔ x
+        for x in &states {
+            for y in &states {
+                assert!(ct_eq(&join(x, y), &join(y, x)), "commutativity failed");
+            }
+        }
+        // Associativity: (x ⊔ y) ⊔ z = x ⊔ (y ⊔ z)
+        for x in &states {
+            for y in &states {
+                for z in &states {
+                    let lhs = join(&join(x, y), z);
+                    let rhs = join(x, &join(y, z));
+                    assert!(ct_eq(&lhs, &rhs), "associativity failed");
+                }
+            }
+        }
+        // Specific semantic checks:
+        // Join of proven empty {} and Known {1} stays COMPLETE {1}.
+        let emp_one = join(&states[1], &states[2]);
+        assert_eq!(emp_one.closure_targets.get(&l), Some(&BTreeSet::from([1])));
+        assert!(!emp_one.closure_targets_incomplete.contains(&l));
+        // Join of Unknown and Known {1} becomes Incomplete {1} in both orders.
+        for j in [join(&states[0], &states[2]), join(&states[2], &states[0])] {
+            assert_eq!(j.closure_targets.get(&l), Some(&BTreeSet::from([1])));
+            assert!(j.closure_targets_incomplete.contains(&l));
+        }
+
+        // --- 2. Join of `caps_param_opaque` with local `caps_opaque` keeps both (local wins in `leaves_body`) ---
+        let mut p_only = S::default();
+        p_only.caps_param_opaque.insert(l);
+        let mut l_only = S::default();
+        l_only.caps_opaque.insert(l);
+        let mixed = join(&p_only, &l_only);
+        assert!(mixed.caps_opaque.contains(&l) && mixed.caps_param_opaque.contains(&l));
+
+        // --- 3. `escaped_sites` re-closure across `join` with multi-level chain and cycle ---
+        let mut br_a = S::default();
+        br_a.escaped_sites.insert(1);
+        let mut br_b = S::default();
+        br_b.fobjs.insert((1, 0), BTreeSet::from([2]));
+        br_b.fobjs.insert((2, 0), BTreeSet::from([3]));
+        br_b.fobjs.insert((3, 0), BTreeSet::from([1])); // cycle!
+        let joined = join(&br_a, &br_b);
+        assert_eq!(joined.escaped_sites, BTreeSet::from([1, 2, 3]));
+
+        // --- 4. A.2: Closure mutating nested object `o.b = move r2` invalidates `fobjs` ---
+        let fo_clos = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+class O { b: Box }
+fun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(8)
+    val b: ArenaRef<Node> = Node(1)
+    val r1 = Box(a)
+    val r2 = Box(b)
+    var o = O(r1)
+    val put = { -> o.b = move r2 }
+    put()
+    val x = o.b
+    return id(x.r)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(fo_clos, &["Node(1"]);
+        let id_bb = call_block(&main, "id");
+        assert!(found.iter().any(|f| f.0 == id_bb && f.2.contains("Conf:")), "fo_clos must fail Conf on id: {found:?}");
+
+        // --- 5. A.4: Already-escaped independent `Box` stays clean after targeted `put()` touching only `h` ---
+        let ct_prec_escaped = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+class H { cb: () -> i32 }
+fun peek(b: &Box): i32 { return 1 }
+fun id(a: ArenaRef<Node>): i32 { return 1 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(1)
+    val other: ArenaRef<Node> = Node(2)
+    val b = Box(a)
+    peek(&b)
+    var h = H({ -> 1 })
+    val put = move (h) { -> h.cb() }
+    put()
+    val k = b.r
+    return id(k)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(ct_prec_escaped, &["Node(2"]);
+        let id_bb = call_block(&main, "id");
+        assert!(!found.iter().any(|f| f.0 == id_bb && f.2.contains("Conf:")), "escaped unrelated Box must stay clean after targeted CallClosure: {found:?}");
+
+        // --- 6. C.13/C.14/C.15: Param holder stored in nested object and read back alongside unrelated scoped arena ---
+        let param_field_unrelated = r#"
+class Node { id: i32 }
+class H { cb: () -> i32 }
+class OH { h: H }
+fun read(f: () -> i32): i32 { return f() }
+fun rh(h: H): i32 { return h.cb() }
+fun go(h: H): i32 {
+    val local_scoped: ArenaRef<Node> = Node(9)
+    val o = OH(h)
+    return read(h.cb) + rh(o.h) + (local_scoped?.id ?: 0)
+}
+fun main(): i32 { return go(H({ -> 1 })) }
+"#;
+        let mut checked = crate::frontend::check(param_field_unrelated);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
         let mono = crate::mono::monomorphize_unchecked(&hir, &mut checked.tcx, &report).unwrap();
-        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let mut forced = false;
+        for b in &mut bodies {
+            if b.name == "go" {
+                for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                    if let StmtKind::ArenaCreateDynamic { scoped, parent, .. } = &mut s.kind {
+                        *scoped = true;
+                        *parent = ArenaTarget::Current;
+                        forced = true;
+                    }
+                }
+            }
+        }
+        assert!(forced);
         let sums = Summaries::of(&bodies, &checked.tcx);
-        let mk = bodies.iter().find(|b| b.name == "mk").unwrap();
-        let found = check(mk, &checked.tcx, &sums);
-        assert!(found.iter().any(|f| f.2.contains("closure environment from a local region")), "sk_loop_ref must reject local env return: {found:?}");
+        let go = bodies.iter().find(|b| b.name == "go").unwrap();
+        let found = check(go, &checked.tcx, &sums);
+        assert!(found.iter().all(|f| !f.2.contains("Conf:")), "param callable in field/nested object must not trigger Conf: {found:?}");
+
+        // --- 7. B.11/B.12: Loop back-edge propagation of `closure_targets` + `fcaps` ---
+        let loop_ct = r#"
+class Node { id: i32 }
+class H { cb: () -> i32 }
+fun read(f: () -> i32): i32 { return f() }
+fun main(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> k?.id ?: 0 }
+    var h = H({ -> 1 })
+    val put = { -> h.cb = move g }
+    var i = 0
+    while (i < 2) {
+        put()
+        i = i + 1
+    }
+    return read(h.cb)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(loop_ct, &["Node(8"]);
+        let read_bb = call_block(&main, "read");
+        assert!(found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "loop back-edge CallClosure must fail Conf on read: {found:?}");
+
+        // --- 8. D.20: Multi-level transitive escape (o -> m -> x) without re-passing root ---
+        let multi_escape = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+class Mid { b: Box }
+class Top { m: Mid }
+fun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(8)
+    val b: ArenaRef<Node> = Node(1)
+    val x = Box(a)
+    val m = Mid(x)
+    val src = Top(m)
+    val t = Top(Mid(Box(None)))
+    val ta = t
+    val w = move (t, b) { -> t.m.b.r = b
+        0 }
+    val put = move (w) { -> w() }
+    ta.m = src.m
+    val n = put()
+    return id(x.r)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(multi_escape, &["Node(1"]);
+        let id_bb = call_block(&main, "id");
+        assert!(found.iter().any(|f| f.0 == id_bb && f.2.contains("Conf:")), "multi-level transitive escape must fail Conf on id: {found:?}");
+
+        // --- 9. E.24: Exact D2 (closure passed alongside a separate `ArenaRef` argument) ---
+        let d2_exact = r#"
+class Node { id: i32 }
+fun take(f: () -> i32, r: ArenaRef<Node>): i32 { return f() + (r?.id ?: 0) }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(7)
+    val b: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (a) { -> a?.id ?: 0 }
+    return take(g, b)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(d2_exact, &["Node(7"]);
+        let take_bb = call_block(&main, "take");
+        assert!(found.iter().any(|f| f.0 == take_bb && f.2.contains("Conf:")), "exact D2 must fail Conf on take for captured a: {found:?}");
+
+        // --- 10. Read-only closure capturing `Box` preserves `frefs` even with an unrelated scoped arena ---
+        let readonly_clos = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+fun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(8)
+    val other: ArenaRef<Node> = Node(5)
+    val b = Box(a)
+    val b2 = b
+    val read_box = move (b) { -> b.r?.id ?: 0 }
+    val n = read_box()
+    return id(b2.r) + n + (other?.id ?: 0)
+}
+"#;
+        let (found, _, main) = check_main_with_only_scoped(readonly_clos, &["Node(5"]);
+        let id_bb = call_block(&main, "id");
+        assert!(!found.iter().any(|f| f.0 == id_bb && f.2.contains("Conf:")), "read-only closure must preserve Box.r frefs: {found:?}");
     }
 
 }
