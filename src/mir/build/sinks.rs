@@ -2,7 +2,7 @@
 //! outer binding it is moved into on the next statement, or the caller's result arena when it is returned. Computed
 //! on the monomorphic HIR, one decision per declaration keyed by its initialiser's node id.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::hir::{HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmt, NodeId, UseKind};
 use crate::ty::TyCtx;
@@ -278,69 +278,160 @@ fn assign_moves_ident(value: &HirExpr, name: &str) -> bool {
 fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) {
     let mut returns = Vec::new();
     collect_returns(body, &mut returns);
-    let mut used = Vec::new();
-    let mut trace_calls = Vec::new();
+    let mut decls = Vec::new();
+    collect_decls(body, &mut decls);
+    // Locals declared in this body that actually hold a callable (or an object/call wrapping one).
+    // Only these are hoisted through non-callable `Call` arguments, leaving plain data arguments like
+    // `Node` in `return wrap(n)` to the memory planner's existing promotion rules.
+    let mut callable_locals = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (name, value) in &decls {
+            if callable_locals.contains(name) {
+                continue;
+            }
+            if tcx.is_callable(value.ty) || expr_mentions_callable(value, tcx, &callable_locals) {
+                changed |= callable_locals.insert(name.clone());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut trace_calls = BTreeSet::new();
     let mut tails: Vec<&HirExpr> = Vec::new();
     for ret in &returns {
         collect_result_tails(ret, &mut tails);
     }
-    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut Vec<String>| match &ret.kind {
+    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut BTreeSet<String>| match &ret.kind {
         HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
-            collect_idents(fields, tcx, used);
+            collect_idents_set(fields, tcx, &callable_locals, used);
         }
         HirExprKind::MakeClosure { captures, .. } => {
-            collect_idents(captures, tcx, used);
+            for cap in captures {
+                if !is_copied_closure_capture(tcx, cap.ty) {
+                    collect_idents_set(std::slice::from_ref(cap), tcx, &callable_locals, used);
+                }
+            }
         }
-        HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) => {
-            collect_idents(args, tcx, used);
+        HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) || (can_hold_object(tcx, ret.ty) && expr_mentions_callable(ret, tcx, &callable_locals)) => {
+            for arg in args {
+                if tcx.is_callable(ret.ty) || expr_mentions_callable(arg, tcx, &callable_locals) {
+                    collect_idents_set(std::slice::from_ref(arg), tcx, &callable_locals, used);
+                }
+            }
         }
         _ => {}
     };
     for ret in &tails {
         seed_tail(ret, tcx, &mut used);
     }
-    let mut decls = Vec::new();
-    collect_decls(body, &mut decls);
     for ret in &tails {
         // Only a construct: a call's result may own bytes (a `String?`) that this does not move.
         if let HirExprKind::Ident { name, .. } = &ret.kind {
             if decls.iter().any(|(n, v)| n == name && is_result_construct(tcx, v)) {
-                used.push(name.clone());
-            } else if tcx.is_callable(ret.ty) {
-                trace_calls.push(name.clone());
+                used.insert(name.clone());
+            } else if tcx.is_callable(ret.ty) || callable_locals.contains(name) {
+                trace_calls.insert(name.clone());
             }
         }
     }
     loop {
-        let before = used.len() + trace_calls.len();
+        let mut changed = false;
         for (name, value) in &decls {
             if used.contains(name) {
                 let mut vtails = Vec::new();
                 collect_result_tails(value, &mut vtails);
+                let mut add = BTreeSet::new();
                 for vt in vtails {
                     if let HirExprKind::Ident { name: inner, .. } = &vt.kind {
-                        used.push(inner.clone());
+                        add.insert(inner.clone());
                     } else {
-                        seed_tail(vt, tcx, &mut used);
+                        seed_tail(vt, tcx, &mut add);
                     }
                 }
+                for n in add {
+                    changed |= used.insert(n);
+                }
             } else if trace_calls.contains(name) {
-                if let HirExprKind::Call { args, .. } = &value.kind {
-                    if tcx.is_callable(value.ty) {
-                        collect_idents(args, tcx, &mut used);
+                let mut vtails = Vec::new();
+                collect_result_tails(value, &mut vtails);
+                let mut add_used = BTreeSet::new();
+                let mut add_trace = BTreeSet::new();
+                for vt in vtails {
+                    match &vt.kind {
+                        HirExprKind::Ident { name: inner, .. } => {
+                            if decls.iter().any(|(n, v)| n == inner && is_result_construct(tcx, v)) {
+                                add_used.insert(inner.clone());
+                            } else if tcx.is_callable(vt.ty) || callable_locals.contains(inner) {
+                                add_trace.insert(inner.clone());
+                            }
+                        }
+                        _ => seed_tail(vt, tcx, &mut add_used),
                     }
+                }
+                for n in add_used {
+                    changed |= used.insert(n);
+                }
+                for n in add_trace {
+                    changed |= trace_calls.insert(n);
                 }
             }
         }
-        used.sort();
-        used.dedup();
-        trace_calls.sort();
-        trace_calls.dedup();
-        if used.len() + trace_calls.len() == before {
+        if !changed {
             break;
         }
     }
-    mark_decls(body, tcx, &used, false, out);
+    let used_vec: Vec<String> = used.into_iter().collect();
+    mark_decls(body, tcx, &used_vec, false, out);
+}
+
+fn can_hold_object(tcx: &TyCtx, ty: crate::ty::TyId) -> bool {
+    !tcx.is_managed_ref(ty) && !is_copied_closure_capture(tcx, ty) && (tcx.record_def(ty).is_some() || tcx.enum_args(ty).is_some())
+}
+
+fn expr_mentions_callable(e: &HirExpr, tcx: &TyCtx, callable_locals: &BTreeSet<String>) -> bool {
+    if tcx.is_callable(e.ty) {
+        return true;
+    }
+    match &e.kind {
+        HirExprKind::Ident { name, .. } => callable_locals.contains(name),
+        HirExprKind::MakeClosure { .. } | HirExprKind::Closure { .. } => true,
+        HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+            fields.iter().any(|f| expr_mentions_callable(f, tcx, callable_locals))
+        }
+        HirExprKind::Some(inner) | HirExprKind::Unary { expr: inner, .. } => {
+            expr_mentions_callable(inner, tcx, callable_locals)
+        }
+        HirExprKind::Call { args, .. } => can_hold_object(tcx, e.ty) && args.iter().any(|a| expr_mentions_callable(a, tcx, callable_locals)),
+        HirExprKind::Binary { op: crate::ast::BinOp::Elvis, lhs, rhs } => {
+            expr_mentions_callable(lhs, tcx, callable_locals) || expr_mentions_callable(rhs, tcx, callable_locals)
+        }
+        HirExprKind::If { then_block, else_block, .. } => {
+            std::iter::once(then_block).chain(else_block.iter()).any(|b| {
+                matches!(b.stmts.last(), Some(HirStmt::Expr(t)) if expr_mentions_callable(t, tcx, callable_locals))
+            })
+        }
+        HirExprKind::Match { arms, .. } => arms.iter().any(|arm| {
+            matches!(arm.body.stmts.last(), Some(HirStmt::Expr(t)) if expr_mentions_callable(t, tcx, callable_locals))
+        }),
+        HirExprKind::PresenceMatch { some_block, none_block, .. } => {
+            std::iter::once(some_block).chain(none_block.iter()).any(|b| {
+                matches!(b.stmts.last(), Some(HirStmt::Expr(t)) if expr_mentions_callable(t, tcx, callable_locals))
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Captures that `Rvalue::Closure` always copies via `materialize`/`copy_into`, so hoisting them into `ResultSink`
+/// would only allocate them twice in the caller's arena.
+fn is_copied_closure_capture(tcx: &TyCtx, ty: crate::ty::TyId) -> bool {
+    tcx.is_string(ty)
+        || tcx.is_array(ty)
+        || (tcx.is_nullable(ty)
+            && tcx.enum_args(ty).and_then(|(_, a)| a.first()).is_some_and(|&inner| tcx.is_string(inner) || tcx.is_array(inner)))
 }
 
 fn collect_result_tails<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
@@ -470,21 +561,36 @@ pub(crate) fn value_tails<'a>(expr: &'a crate::hir::HirExpr, out: &mut Vec<&'a c
     }
 }
 
-/// Names used directly as fields of a construct, looking through nested constructs.
-pub(crate) fn collect_idents(fields: &[crate::hir::HirExpr], tcx: &TyCtx, out: &mut Vec<String>) {
+fn collect_idents_set(fields: &[crate::hir::HirExpr], tcx: &TyCtx, callable_locals: &BTreeSet<String>, out: &mut BTreeSet<String>) {
     for field in fields {
         match &field.kind {
-            HirExprKind::Ident { name, .. } => out.push(name.clone()),
-            HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
-                collect_idents(fields, tcx, out)
+            HirExprKind::Ident { name, .. } => {
+                out.insert(name.clone());
             }
-            HirExprKind::Some(inner) => collect_idents(std::slice::from_ref(inner.as_ref()), tcx, out),
+            HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+                collect_idents_set(fields, tcx, callable_locals, out)
+            }
+            HirExprKind::Some(inner) => collect_idents_set(std::slice::from_ref(inner.as_ref()), tcx, callable_locals, out),
+            HirExprKind::MakeClosure { captures, .. } => {
+                for cap in captures {
+                    if !is_copied_closure_capture(tcx, cap.ty) {
+                        collect_idents_set(std::slice::from_ref(cap), tcx, callable_locals, out);
+                    }
+                }
+            }
+            HirExprKind::Call { args, .. } if tcx.is_callable(field.ty) || expr_mentions_callable(field, tcx, callable_locals) => {
+                for arg in args {
+                    if tcx.is_callable(field.ty) || expr_mentions_callable(arg, tcx, callable_locals) {
+                        collect_idents_set(std::slice::from_ref(arg), tcx, callable_locals, out);
+                    }
+                }
+            }
             // `local.n` stored in the result still points into `local`'s arena.
             // Only when the field is itself an object handle: a scalar read copies the value.
             HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. }
                 if tcx.holds_object(field.ty) =>
             {
-                collect_idents(std::slice::from_ref(receiver.as_ref()), tcx, out)
+                collect_idents_set(std::slice::from_ref(receiver.as_ref()), tcx, callable_locals, out)
             }
             _ => {}
         }

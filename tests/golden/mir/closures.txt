@@ -4647,10 +4647,10 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _1
     region_enter r0
-    _2 = alloc EnumSlot { enum_name: "Option<String>", variant: 0 } in result_sink  // label "Option<String>": String?
+    _2 = alloc EnumSlot { enum_name: "Option<String>", variant: 0 } in current  // label "Option<String>": String?
     _3 = "abc"
-    _4 = copy_into _3 in result_sink
-    _2@0.0 = copy _4  // label "Option<String>.Some.value": String decl owner=result_sink
+    _4 = copy_into _3 in current
+    _2@0.0 = copy _4  // label "Option<String>.Some.value": String decl owner=current
     _5 = copy _2  // label "s": String? decl
     _6 = move _5
     _7 = copy_into _6 in result_sink
@@ -5186,7 +5186,7 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
-    _3 = intrinsic Concat("dynamic-", "string") in result_sink
+    _3 = intrinsic Concat("dynamic-", "string") in current
     _4 = copy _3  // label "s": String decl
     _5 = move _4
     _6 = copy_into _5 in result_sink

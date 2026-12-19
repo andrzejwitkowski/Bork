@@ -524,7 +524,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             cur.entry(l).or_default().extend(c.iter().copied());
         }
     };
-    let copy_step = |cur: &mut HashMap<Local, Origins>, cur_org: &mut HashMap<Local, Origins>, cur_ct: &mut HashMap<Local, Origins>, st: &mut State, dst: &Place, src: Option<&Place>| {
+    let copy_step = |cur: &mut HashMap<Local, Origins>, cur_org: &mut HashMap<Local, Origins>, cur_ct: &mut HashMap<Local, Origins>, cur_ct_inc: &mut HashSet<Local>, st: &mut State, dst: &Place, src: Option<&Place>| {
         let direct = dst.is_bare() || class_handle_slot(body, tcx, dst).is_some();
         let follows = src.is_some_and(|p| if direct { carries_caps(body, tcx, p) } else { true });
         let c = match src.filter(|_| follows) {
@@ -547,12 +547,19 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                     } else {
                         cur_ct.remove(&dst.local);
                     }
+                    if cur_ct_inc.contains(&p.local) {
+                        cur_ct_inc.insert(dst.local);
+                    } else {
+                        cur_ct_inc.remove(&dst.local);
+                    }
                 } else {
                     cur_ct.remove(&dst.local);
+                    cur_ct_inc.remove(&dst.local);
                 }
             } else {
                 cur_org.remove(&dst.local);
                 cur_ct.remove(&dst.local);
+                cur_ct_inc.remove(&dst.local);
             }
         }
         if direct || !c.is_empty() {
@@ -565,9 +572,14 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         caps: HashMap<Local, Origins>,
         org: HashMap<Local, Origins>,
         ct: HashMap<Local, Origins>,
+        ct_inc: HashSet<Local>,
     }
 
     let mut block_in: Vec<BlockCaps> = vec![BlockCaps::default(); body.blocks.len()];
+    let mut visited: Vec<bool> = vec![false; body.blocks.len()];
+    if !visited.is_empty() {
+        visited[0] = true;
+    }
     let mut changed = true;
     while changed {
         changed = false;
@@ -575,23 +587,26 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             let mut cur = block_in[bi].caps.clone();
             let mut cur_org = block_in[bi].org.clone();
             let mut cur_ct = block_in[bi].ct.clone();
+            let mut cur_ct_inc = block_in[bi].ct_inc.clone();
             for s in &block.stmts {
                 match &s.kind {
                     StmtKind::Alloc { dst, .. } if dst.is_bare() => {
                         cur.remove(&dst.local);
                         cur_ct.remove(&dst.local);
+                        cur_ct_inc.remove(&dst.local);
                         if let Some(node) = s.node {
                             cur_org.insert(dst.local, Origins::from([node]));
                         } else {
                             cur_org.remove(&dst.local);
                         }
                     }
-                    StmtKind::Assign(dst, Rvalue::Use(op)) => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, op.place()),
-                    StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, Some(src)),
-                    StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, Some(src)),
+                    StmtKind::Assign(dst, Rvalue::Use(op)) => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, op.place()),
+                    StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, Some(src)),
+                    StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, Some(src)),
                     StmtKind::Assign(dst, Rvalue::Closure { captures, .. }) => {
                         let mut c = Origins::new();
                         let mut targets = Origins::new();
+                        let mut ct_inc = false;
                         for p in captures.iter().filter_map(Operand::place).filter(|p| p.is_bare()) {
                             let ty = body.locals[p.local.0 as usize].ty;
                             let p_org = org_of(&cur_org, st, p.local);
@@ -599,17 +614,28 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                                 c.extend(st.copied_origins(tcx, Some(ty), p_org));
                             } else {
                                 c.extend(owners_caps(&cur, st, p.local, p_org.clone()));
-                                if !tcx.is_callable(ty) {
+                                if tcx.is_callable(ty) {
+                                    if let Some(ct) = cur_ct.get(&p.local) {
+                                        targets.extend(ct.iter().copied());
+                                        ct_inc |= cur_ct_inc.contains(&p.local);
+                                    } else {
+                                        ct_inc = true;
+                                    }
+                                } else {
+                                    if p_org.is_empty() && tcx.holds_object(ty) {
+                                        ct_inc = true;
+                                    }
                                     targets.extend(p_org.iter().copied());
                                     c.extend(holder_ref_origins(st, p_org));
                                 }
                             }
                         }
                         if dst.is_bare() {
-                            if targets.is_empty() {
-                                cur_ct.remove(&dst.local);
+                            cur_ct.insert(dst.local, targets);
+                            if ct_inc {
+                                cur_ct_inc.insert(dst.local);
                             } else {
-                                cur_ct.insert(dst.local, targets);
+                                cur_ct_inc.remove(&dst.local);
                             }
                             cur_org.remove(&dst.local);
                         }
@@ -621,6 +647,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                         cur.remove(&dst.local);
                         cur_org.remove(&dst.local);
                         cur_ct.remove(&dst.local);
+                        cur_ct_inc.remove(&dst.local);
                     }
                     _ => {}
                 }
@@ -636,13 +663,39 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                             if let Some(cp) = callee.place() {
                                 let cc = place_caps(&cur, &cur_org, st, cp);
                                 if !cc.is_empty() {
-                                    if let Some(targets) = cur_ct.get(&cp.local) {
-                                        for &o in targets {
-                                            let nfields = st.class_of.get(&o).and_then(|c| body.classes.get(c)).map_or(1, Vec::len);
-                                            for fi in 0..nfields {
-                                                st.fcaps.entry((o, fi as u32)).or_default().extend(cc.iter().copied());
+                                    let is_complete = cp.is_bare() && cur_ct.contains_key(&cp.local) && !cur_ct_inc.contains(&cp.local);
+                                    let mut writable = Origins::new();
+                                    let mut work: Vec<NodeId> = Vec::new();
+                                    for a in args.iter().filter_map(Operand::place) {
+                                        let (o, _) = st.walk_nested(org_of(&cur_org, st, a.local), &a.proj);
+                                        work.extend(o.into_iter());
+                                    }
+                                    if let Some(targets) = cp.is_bare().then(|| cur_ct.get(&cp.local)).flatten() {
+                                        work.extend(targets.iter().copied());
+                                    }
+                                    while let Some(o) = work.pop() {
+                                        if !writable.insert(o) {
+                                            continue;
+                                        }
+                                        for ((no, _), next) in &st.nested_at {
+                                            if *no == o {
+                                                work.extend(next.iter().copied().filter(|ns| !writable.contains(ns)));
                                             }
                                         }
+                                    }
+                                    let mut poisons_ref_or_obj = false;
+                                    for &o in &writable {
+                                        let fields = st.class_of.get(&o).and_then(|c| body.classes.get(c));
+                                        let nfields = fields.map_or(1, Vec::len);
+                                        for fi in 0..nfields {
+                                            st.fcaps.entry((o, fi as u32)).or_default().extend(cc.iter().copied());
+                                        }
+                                        if fields.is_some_and(|fs| fs.iter().any(|&t| tcx.is_managed_ref(t) || (tcx.holds_object(t) && !tcx.is_callable(t)))) {
+                                            poisons_ref_or_obj = true;
+                                        }
+                                    }
+                                    if !is_complete || poisons_ref_or_obj {
+                                        st.mark_program(&cc);
                                     }
                                 }
                             }
@@ -651,6 +704,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                             cur.remove(&dest.local);
                             cur_org.remove(&dest.local);
                             cur_ct.remove(&dest.local);
+                            cur_ct_inc.remove(&dest.local);
                         }
                     }
                     TermKind::Return => {
@@ -660,14 +714,40 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                     _ => {}
                 }
                 for succ in t.kind.successors() {
+                    let first = !visited[succ.0 as usize];
+                    visited[succ.0 as usize] = true;
                     let entry = &mut block_in[succ.0 as usize];
-                    for (dst_map, src_map) in [(&mut entry.caps, &cur), (&mut entry.org, &cur_org), (&mut entry.ct, &cur_ct)] {
+                    for (dst_map, src_map) in [(&mut entry.caps, &cur), (&mut entry.org, &cur_org)] {
                         for (l, c) in src_map.iter().filter(|(_, c)| !c.is_empty()) {
                             let slot = dst_map.entry(*l).or_default();
                             let before = slot.len();
                             slot.extend(c.iter().copied());
                             changed |= slot.len() != before;
                         }
+                    }
+                    let mut all_ct_locals: HashSet<Local> = entry.ct.keys().copied().collect();
+                    all_ct_locals.extend(cur_ct.keys().copied());
+                    for l in all_ct_locals {
+                        let in_entry = entry.ct.contains_key(&l);
+                        let in_cur = cur_ct.contains_key(&l);
+                        if in_entry && in_cur {
+                            let slot = entry.ct.entry(l).or_default();
+                            let before = slot.len();
+                            slot.extend(cur_ct[&l].iter().copied());
+                            changed |= slot.len() != before;
+                        } else if in_cur {
+                            entry.ct.insert(l, cur_ct[&l].clone());
+                            if !first {
+                                entry.ct_inc.insert(l);
+                            }
+                            changed = true;
+                        } else {
+                            // Present in `entry` from another predecessor but absent here => incomplete.
+                            changed |= entry.ct_inc.insert(l);
+                        }
+                    }
+                    for &l in &cur_ct_inc {
+                        changed |= entry.ct_inc.insert(l);
                     }
                 }
             }

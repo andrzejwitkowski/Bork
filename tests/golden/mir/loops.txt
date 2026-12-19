@@ -4351,7 +4351,7 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
-    _3 = intrinsic Concat("dynamic-", "x") in result_sink
+    _3 = intrinsic Concat("dynamic-", "x") in current
     _4 = copy _3  // label "t": String decl
     _5 = move _4
     _6 = copy_into _5 in result_sink

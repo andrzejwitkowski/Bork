@@ -1058,10 +1058,15 @@ fn rehome_into_the_result_sink_carries_the_flag_of_the_returned_type() {
 
 // --- #482: closure carrying captured `Ref`/`ArenaRef` targets escaping via call or return ---
 
-/// Checks that the executable lowering + lease verifier succeed for `src`.
+/// Checks that the executable lowering + full lease verifier succeed for `src`.
 fn assert_verifies(src: &str) {
     let (mono, tcx) = mono_of(src);
-    bork::mir::build::build_program(&mono, &tcx).unwrap_or_else(|e| panic!("build_program failed: {e:?}\n{src}"));
+    let bodies = bork::mir::build::build_program(&mono, &tcx).unwrap_or_else(|e| panic!("build_program failed: {e:?}\n{src}"));
+    let sums = bork::mir::Summaries::of(&bodies, &tcx);
+    for b in &bodies {
+        let errs = bork::mir::safepoint::verify_executable_with(b, &tcx, &sums);
+        assert!(errs.is_empty(), "verifier failed for `{}`: {errs:?}\n{src}", b.name);
+    }
 }
 
 #[test]
