@@ -279,13 +279,23 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
     let mut returns = Vec::new();
     collect_returns(body, &mut returns);
     let mut used = Vec::new();
+    let mut trace_calls = Vec::new();
     let mut tails: Vec<&HirExpr> = Vec::new();
     for ret in &returns {
         value_tails(ret, &mut tails);
     }
     for ret in &tails {
-        if let HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } = &ret.kind {
-            collect_idents(fields, tcx, &mut used);
+        match &ret.kind {
+            HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+                collect_idents(fields, tcx, &mut used);
+            }
+            HirExprKind::MakeClosure { captures, .. } => {
+                collect_idents(captures, tcx, &mut used);
+            }
+            HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) => {
+                collect_idents(args, tcx, &mut used);
+            }
+            _ => {}
         }
     }
     let mut decls = Vec::new();
@@ -295,21 +305,40 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
         if let HirExprKind::Ident { name, .. } = &ret.kind {
             if decls.iter().any(|(n, v)| n == name && (matches!(v.kind, HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. } | HirExprKind::MakeClosure { .. }) || is_vec_factory_call(tcx, v))) {
                 used.push(name.clone());
+            } else if tcx.is_callable(ret.ty) {
+                trace_calls.push(name.clone());
             }
         }
     }
     loop {
-        let before = used.len();
+        let before = used.len() + trace_calls.len();
         for (name, value) in &decls {
             if used.contains(name) {
-                if let HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } = &value.kind {
-                    collect_idents(fields, tcx, &mut used);
+                match &value.kind {
+                    HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+                        collect_idents(fields, tcx, &mut used);
+                    }
+                    HirExprKind::MakeClosure { captures, .. } => {
+                        collect_idents(captures, tcx, &mut used);
+                    }
+                    HirExprKind::Call { args, .. } if tcx.is_callable(value.ty) => {
+                        collect_idents(args, tcx, &mut used);
+                    }
+                    _ => {}
+                }
+            } else if trace_calls.contains(name) {
+                if let HirExprKind::Call { args, .. } = &value.kind {
+                    if tcx.is_callable(value.ty) {
+                        collect_idents(args, tcx, &mut used);
+                    }
                 }
             }
         }
         used.sort();
         used.dedup();
-        if used.len() == before {
+        trace_calls.sort();
+        trace_calls.dedup();
+        if used.len() + trace_calls.len() == before {
             break;
         }
     }

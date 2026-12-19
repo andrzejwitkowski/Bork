@@ -1187,8 +1187,48 @@ fn issues_a_b_e_build_and_run() {
         ),
         (
             "issue_e_sibling_sink",
-            "class Node { id: i32 }\nclass H { r: ArenaRef<Node> }\nfun mk(): H { val a: ArenaRef<Node> = Node(1)\n val b: ArenaRef<Node> = Node(2)\n val h0 = H(a)\n val x = H(b)\n return h0 }\nfun main(): i32 { val h = mk()\n println(1)\n return 0 }\n",
+            "class Node { id: i32 }\nclass H { r: ArenaRef<Node> }\nfun mk(): H { val a: ArenaRef<Node> = Node(1)\n val b: ArenaRef<Node> = Node(2)\n val h0 = H(a)\n val x = H(b)\n return h0 }\nfun main(): i32 { val h = mk()\n println(h.r?.id ?: 0)\n return 0 }\n",
             "1\n",
+        ),
+        (
+            "pr491_n_q1_direct",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n val g = move (a) { -> a?.id ?: 0 }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_n_q2_opaque",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n val o = Box(a)\n val g = move (o) { -> o.r?.id ?: 0 }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_s3_wrap_plain",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n println(noise(3))\n println(f())\n return 0 }\n",
+            "12\n7\n",
+        ),
+        (
+            "pr491_k2_inline_ref",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n return wrap(H(move (a) { -> a?.id ?: 0 })) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_p1_twice_and_loop",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nfun read(f: () -> i32): i32 { return f() }\nfun main(): i32 { val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) { -> k?.id ?: 0 }\n val h1 = H(g)\n val h2 = H({ -> 1 })\n println(read(h2.cb))\n println(read(h2.cb))\n var i = 0\n while (i < 2) { println(read(h2.cb))\n i = i + 1 }\n val z = { -> 3 }\n println(z())\n println(read(h2.cb))\n return 0 }\n",
+            "1\n1\n1\n1\n3\n1\n",
+        ),
+        (
+            "pr491_p2_p3_field_after_calls",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun read(f: () -> i32): i32 { return f() }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun mk(a: ArenaRef<Node>): i32 { val b = Box(a)\n return b.r?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val other: ArenaRef<Node> = Node(1)\n val x = Box(a)\n println(read({ -> 3 }))\n println(mk(a))\n val k = x.r\n println(id(k))\n println(id(x.r))\n return 0 }\n",
+            "3\n8\n8\n8\n",
+        ),
+        (
+            "pr491_f3_opaque_holder",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass H { cb: () -> i32 }\nfun rh(h: H): i32 { return h.cb() }\nfun main(): i32 { val k: ArenaRef<Node> = Node(8)\n val b = Box(k)\n val g: () -> i32 = move (b) { -> b.r?.id ?: 0 }\n val h = H(g)\n println(rh(h))\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_e4_local_holder",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(a: ArenaRef<Node>): () -> i32 { return move (a) { -> a?.id ?: 0 } }\nfun go(): H { val a: ArenaRef<Node> = Node(8)\n var i = 0\n while (true) { val f = mk(a)\n if (i == 2) { return H(f) }\n i = i + 1 }\n return H({ -> 0 }) }\nfun main(): i32 { val h = go()\n val z = noise(3)\n println(h.cb())\n return 0 }\n",
+            "8\n",
         ),
     ];
     for (name, src, expected) in cases {

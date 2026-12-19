@@ -1416,6 +1416,35 @@ fn c482_issues_a_b_e_domains_and_verification() {
 }
 
 #[test]
+fn pr491_review_domains_proj_holder_and_holder_overwrite() {
+    // Projected holder `rh(o.h)` must promote `Node` to Program just like `val z = o.h; rh(z)`.
+    let proj_holder = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nclass OH {{ h: H }}\nfun rh(h: H): i32 {{ return h.cb() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         val h = H(g)\n val o = OH(h)\n return rh(o.h) }}"
+    );
+    let local_holder = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nclass OH {{ h: H }}\nfun rh(h: H): i32 {{ return h.cb() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         val h = H(g)\n val o = OH(h)\n val z = o.h\n return rh(z) }}"
+    );
+    assert_eq!(domain_of(&plan_of(&proj_holder), "Node"), LifetimeDomain::Program);
+    assert_eq!(domain_of(&plan_of(&local_holder), "Node"), LifetimeDomain::Program);
+    assert_verifies(&proj_holder);
+    assert_verifies(&local_holder);
+
+    // D.2 for whole holder overwrite: `var h = H(g); h = H({ -> 1 }); read(h.cb)` keeps `Node` scoped.
+    let holder_over = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         var h = H(g)\n h = H({{ -> 1 }})\n return read(h.cb) }}"
+    );
+    let ho = plan_of(&holder_over);
+    assert!(is_scoped(domain_of(&ho, "Node")), "overwritten holder must stay scoped: {ho:?}");
+    assert_verifies(&holder_over);
+}
+
+#[test]
 fn c482_params_wrappers_field_ref_and_dynamic_object_not_overpromoted() {
     // Captured ArenaRef param promotes caller arg.
     let param_arena_ref = format!(

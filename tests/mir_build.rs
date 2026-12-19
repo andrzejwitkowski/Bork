@@ -1236,8 +1236,11 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
         if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
             rejected += 1;
         } else if m.is_empty() {
-            // #482 (B): `frefs` tracks exact stored targets per `(allocation site, field)`, so a field proven to hold only `None`
-            // or unscoped (`Program`) targets is allowed; scoped and unproven fields still hit `rejected` above.
+            // #482 (B): `frefs` allows a projected `Ref` field only when every stored target is `None` or unscoped (`Program`).
+            // Pin the allowed corpus shape so a regression elsewhere cannot hide behind `rejected > 0`.
+            assert_eq!(b.name, "main", "unexpected allowed projected Ref field in `{}` obj={obj:?} field={field}", b.name);
+            assert_eq!(field, 1, "unexpected allowed projected Ref field index {field} in `{}`", b.name);
+            assert!(b.classes.contains_key("Node"), "unexpected allowed projected Ref field class in `{}`: {:?}", b.name, b.classes.keys().collect::<Vec<_>>());
         } else {
             // The extra operand is read where the object may not be assigned yet: the structural pass stops first.
             assert!(m.iter().any(|m| m.contains("before it was assigned") || m.contains("moved")), "neither the lease rule nor a structural error: {m:?}");

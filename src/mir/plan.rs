@@ -416,15 +416,17 @@ fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut Hash
     analyse_caps(body, id, tcx, st);
 }
 
-/// #482 (D): flow-sensitive forward fixpoint for closure/holder `caps` within one body, paired with per-`(owner, field)`
-/// `State::fcaps` for object holders. Direct redefinition of a bare local kills its old `caps` (D.2); field stores update
-/// only the target allocation's field (D.1, D.3); untracked field bases fall back to `holders_of`.
+/// #482 (D): flow-sensitive forward fixpoint for closure/holder `caps` and holder origins within one body, paired with
+/// per-`(owner, field)` `State::fcaps`. Direct redefinition of a bare local kills its old `caps` and holder origins (D.2);
+/// field stores update only the target allocation's field (D.1, D.3); untracked field bases fall back to `holders_of`.
 fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
-    let local_org = |st: &State, l: Local| st.org.get(&(id, l)).cloned().unwrap_or_default();
-    let holder_caps = |cur: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
+    let org_of = |cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
+        cur_org.get(&l).cloned().unwrap_or_else(|| st.org.get(&(id, l)).cloned().unwrap_or_default())
+    };
+    let owners_caps = |cur: &HashMap<Local, Origins>, st: &State, l: Local, initial: Origins| -> Origins {
         let mut out = cur.get(&l).cloned().unwrap_or_default();
         let mut seen = Origins::new();
-        let mut work: Vec<NodeId> = local_org(st, l).into_iter().collect();
+        let mut work: Vec<NodeId> = initial.into_iter().collect();
         while let Some(n) = work.pop() {
             if !seen.insert(n) {
                 continue;
@@ -442,24 +444,61 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         }
         out
     };
-    let place_caps = |cur: &HashMap<Local, Origins>, st: &State, p: &Place| -> Origins {
-        if p.is_bare() {
-            return holder_caps(cur, st, p.local);
+    let holder_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
+        owners_caps(cur, st, l, org_of(cur_org, st, l))
+    };
+    // Transitively collects all `Ref` origins stored in `st.field` reachable from `seeds` via `st.nested_at` (for opaque object captures).
+    let holder_ref_origins = |st: &State, seeds: Origins| -> Origins {
+        let mut out = Origins::new();
+        let mut seen = Origins::new();
+        let mut work: Vec<NodeId> = seeds.into_iter().collect();
+        while let Some(n) = work.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            for ((o, _), tg) in &st.field {
+                if *o == n {
+                    out.extend(tg.iter().copied());
+                }
+            }
+            for ((o, _), next) in &st.nested_at {
+                if *o == n {
+                    work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
+                }
+            }
         }
-        if !carries_caps(body, tcx, p) {
+        out
+    };
+    let place_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, p: &Place| -> Origins {
+        if p.is_bare() {
+            return holder_caps(cur, cur_org, st, p.local);
+        }
+        let ty = place_ty(body, tcx, p);
+        let is_callable_place = ty.is_none_or(|t| tcx.is_callable(t));
+        let is_obj_place = !is_callable_place && ty.is_some_and(|t| tcx.holds_object(t) && !tcx.is_managed_ref(t));
+        if !is_callable_place && !is_obj_place {
             return Origins::new();
         }
         let Some(k) = p.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) else {
             return cur.get(&p.local).cloned().unwrap_or_default();
         };
         let Proj::Field(i) = p.proj[k] else { unreachable!() };
-        let (owners, complete) = st.walk_nested(local_org(st, p.local), &p.proj[..k]);
+        let (owners, complete) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj[..k]);
         if owners.is_empty() || !complete {
             return cur.get(&p.local).cloned().unwrap_or_default();
         }
+        if is_obj_place {
+            let mut next = Origins::new();
+            for o in owners {
+                if let Some(tg) = st.nested_at.get(&(o, i)) {
+                    next.extend(tg.iter().copied());
+                }
+            }
+            return owners_caps(cur, st, p.local, next);
+        }
         owners.into_iter().filter_map(|o| st.fcaps.get(&(o, i))).flatten().copied().collect()
     };
-    let store_caps = |cur: &mut HashMap<Local, Origins>, st: &mut State, dst: &Place, c: &Origins| {
+    let store_caps = |cur: &mut HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &mut State, dst: &Place, c: &Origins| {
         if dst.is_bare() || class_handle_slot(body, tcx, dst).is_some() {
             if c.is_empty() {
                 cur.remove(&dst.local);
@@ -473,7 +512,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         }
         if let Some(k) = dst.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) {
             let Proj::Field(i) = dst.proj[k] else { unreachable!() };
-            let (owners, complete) = st.walk_nested(local_org(st, dst.local), &dst.proj[..k]);
+            let (owners, complete) = st.walk_nested(org_of(cur_org, st, dst.local), &dst.proj[..k]);
             if !owners.is_empty() && complete {
                 for o in owners {
                     st.fcaps.entry((o, i)).or_default().extend(c.iter().copied());
@@ -485,45 +524,103 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             cur.entry(l).or_default().extend(c.iter().copied());
         }
     };
-    let copy_step = |cur: &mut HashMap<Local, Origins>, st: &mut State, dst: &Place, src: Option<&Place>| {
+    let copy_step = |cur: &mut HashMap<Local, Origins>, cur_org: &mut HashMap<Local, Origins>, cur_ct: &mut HashMap<Local, Origins>, st: &mut State, dst: &Place, src: Option<&Place>| {
         let direct = dst.is_bare() || class_handle_slot(body, tcx, dst).is_some();
-        let follows = src.is_some_and(|p| if direct { carries_caps(body, tcx, p) } else { p.is_bare() });
+        let follows = src.is_some_and(|p| if direct { carries_caps(body, tcx, p) } else { true });
         let c = match src.filter(|_| follows) {
             // Keep only direct `caps` when aliasing a tracked local so `fcaps` are not flattened across fields (D.3).
-            Some(p) if direct && p.is_bare() && !local_org(st, p.local).is_empty() => cur.get(&p.local).cloned().unwrap_or_default(),
-            Some(p) => place_caps(cur, st, p),
+            Some(p) if direct && p.is_bare() && !org_of(cur_org, st, p.local).is_empty() => cur.get(&p.local).cloned().unwrap_or_default(),
+            Some(p) => place_caps(cur, cur_org, st, p),
             None => Origins::new(),
         };
+        if direct {
+            if let Some(p) = src {
+                let (o, _) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj);
+                if o.is_empty() {
+                    cur_org.remove(&dst.local);
+                } else {
+                    cur_org.insert(dst.local, o);
+                }
+                if p.is_bare() {
+                    if let Some(ct) = cur_ct.get(&p.local).cloned() {
+                        cur_ct.insert(dst.local, ct);
+                    } else {
+                        cur_ct.remove(&dst.local);
+                    }
+                } else {
+                    cur_ct.remove(&dst.local);
+                }
+            } else {
+                cur_org.remove(&dst.local);
+                cur_ct.remove(&dst.local);
+            }
+        }
         if direct || !c.is_empty() {
-            store_caps(cur, st, dst, &c);
+            store_caps(cur, cur_org, st, dst, &c);
         }
     };
 
-    let mut block_in: Vec<HashMap<Local, Origins>> = vec![HashMap::new(); body.blocks.len()];
+    #[derive(Clone, Default)]
+    struct BlockCaps {
+        caps: HashMap<Local, Origins>,
+        org: HashMap<Local, Origins>,
+        ct: HashMap<Local, Origins>,
+    }
+
+    let mut block_in: Vec<BlockCaps> = vec![BlockCaps::default(); body.blocks.len()];
     let mut changed = true;
     while changed {
         changed = false;
         for (bi, block) in body.blocks.iter().enumerate() {
-            let mut cur = block_in[bi].clone();
+            let mut cur = block_in[bi].caps.clone();
+            let mut cur_org = block_in[bi].org.clone();
+            let mut cur_ct = block_in[bi].ct.clone();
             for s in &block.stmts {
                 match &s.kind {
-                    StmtKind::Assign(dst, Rvalue::Use(op)) => copy_step(&mut cur, st, dst, op.place()),
-                    StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => copy_step(&mut cur, st, dst, Some(src)),
-                    StmtKind::Assign(dst, Rvalue::Closure { captures, .. }) => {
-                        let mut c = Origins::new();
-                        for p in captures.iter().filter_map(Operand::place).filter(|p| p.is_bare()) {
-                            let ty = body.locals[p.local.0 as usize].ty;
-                            if tcx.is_managed_ref(ty) {
-                                c.extend(st.copied_origins(tcx, Some(ty), local_org(st, p.local)));
-                            }
-                            c.extend(holder_caps(&cur, st, p.local));
-                        }
-                        if dst.is_bare() || !c.is_empty() {
-                            store_caps(&mut cur, st, dst, &c);
+                    StmtKind::Alloc { dst, .. } if dst.is_bare() => {
+                        cur.remove(&dst.local);
+                        cur_ct.remove(&dst.local);
+                        if let Some(node) = s.node {
+                            cur_org.insert(dst.local, Origins::from([node]));
+                        } else {
+                            cur_org.remove(&dst.local);
                         }
                     }
-                    StmtKind::Assign(dst, _) | StmtKind::Alloc { dst, .. } | StmtKind::Promote { dst, .. } | StmtKind::CopyInto { dst, .. } if dst.is_bare() => {
+                    StmtKind::Assign(dst, Rvalue::Use(op)) => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, op.place()),
+                    StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, Some(src)),
+                    StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, st, dst, Some(src)),
+                    StmtKind::Assign(dst, Rvalue::Closure { captures, .. }) => {
+                        let mut c = Origins::new();
+                        let mut targets = Origins::new();
+                        for p in captures.iter().filter_map(Operand::place).filter(|p| p.is_bare()) {
+                            let ty = body.locals[p.local.0 as usize].ty;
+                            let p_org = org_of(&cur_org, st, p.local);
+                            if tcx.is_managed_ref(ty) {
+                                c.extend(st.copied_origins(tcx, Some(ty), p_org));
+                            } else {
+                                c.extend(owners_caps(&cur, st, p.local, p_org.clone()));
+                                if !tcx.is_callable(ty) {
+                                    targets.extend(p_org.iter().copied());
+                                    c.extend(holder_ref_origins(st, p_org));
+                                }
+                            }
+                        }
+                        if dst.is_bare() {
+                            if targets.is_empty() {
+                                cur_ct.remove(&dst.local);
+                            } else {
+                                cur_ct.insert(dst.local, targets);
+                            }
+                            cur_org.remove(&dst.local);
+                        }
+                        if dst.is_bare() || !c.is_empty() {
+                            store_caps(&mut cur, &cur_org, st, dst, &c);
+                        }
+                    }
+                    StmtKind::Assign(dst, _) if dst.is_bare() => {
                         cur.remove(&dst.local);
+                        cur_org.remove(&dst.local);
+                        cur_ct.remove(&dst.local);
                     }
                     _ => {}
                 }
@@ -531,27 +628,46 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             if let Some(t) = &block.term {
                 match &t.kind {
                     TermKind::Call { args, dest, .. } | TermKind::CallClosure { args, dest, .. } => {
-                        for p in args.iter().filter_map(Operand::place).filter(|p| carries_caps(body, tcx, p)) {
-                            let c = place_caps(&cur, st, p);
+                        for p in args.iter().filter_map(Operand::place) {
+                            let c = place_caps(&cur, &cur_org, st, p);
                             st.mark_program(&c);
+                        }
+                        if let TermKind::CallClosure { callee, .. } = &t.kind {
+                            if let Some(cp) = callee.place() {
+                                let cc = place_caps(&cur, &cur_org, st, cp);
+                                if !cc.is_empty() {
+                                    if let Some(targets) = cur_ct.get(&cp.local) {
+                                        for &o in targets {
+                                            let nfields = st.class_of.get(&o).and_then(|c| body.classes.get(c)).map_or(1, Vec::len);
+                                            for fi in 0..nfields {
+                                                st.fcaps.entry((o, fi as u32)).or_default().extend(cc.iter().copied());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if dest.is_bare() {
                             cur.remove(&dest.local);
+                            cur_org.remove(&dest.local);
+                            cur_ct.remove(&dest.local);
                         }
                     }
                     TermKind::Return => {
-                        let c = holder_caps(&cur, st, body.ret);
+                        let c = holder_caps(&cur, &cur_org, st, body.ret);
                         st.mark_program(&c);
                     }
                     _ => {}
                 }
                 for succ in t.kind.successors() {
                     let entry = &mut block_in[succ.0 as usize];
-                    for (l, c) in cur.iter().filter(|(_, c)| !c.is_empty()) {
-                        let slot = entry.entry(*l).or_default();
-                        let before = slot.len();
-                        slot.extend(c.iter().copied());
-                        changed |= slot.len() != before;
+                    for (dst_map, src_map) in [(&mut entry.caps, &cur), (&mut entry.org, &cur_org), (&mut entry.ct, &cur_ct)] {
+                        for (l, c) in src_map.iter().filter(|(_, c)| !c.is_empty()) {
+                            let slot = dst_map.entry(*l).or_default();
+                            let before = slot.len();
+                            slot.extend(c.iter().copied());
+                            changed |= slot.len() != before;
+                        }
                     }
                 }
             }
