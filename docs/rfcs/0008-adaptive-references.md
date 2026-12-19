@@ -1069,9 +1069,13 @@ lowering does (`arena_of`: nearest pushed region).
   - *Phase A*: computes transitive `field_effects` once per SCC (syntactic + external effects only; recursive SCCs
     converge to the exact union when every external callee is known, or widen to `ClosureUnknown`/`Unknown`).
   - *Phase B*: runs a single callee-first `run_with_audit` pass with `contained_fields` empty (no `derive` fallback is
-    ever used). Populates `effect_only.ret_in_sink` and `effect_only.field_preserving` only for verified (`found.is_empty()`)
-    non-recursive bodies, records `had_unproven_field_read` per body, and collects settled `BlockAudit`s.
-  - *Phase C (transactional export)*: builds final summaries in callee-first SCC order via `build_final_summaries`, reusing
+    ever used). Closures never defer buffer requirements (`defer = !is_rec && !is_closure`). Populates
+    `effect_only.ret_in_sink` and `effect_only.field_preserving` only for verified (`found.is_empty()`) non-recursive
+    bodies without unexportable deferred buffer requirements, records `had_unproven_field_read` per body, and collects
+    settled `BlockAudit`s.
+  - *Phase C (transactional export)*: builds final summaries in callee-first SCC order via `build_final_summaries`,
+    recomputing recursive SCC `field_effects` against final `sums` (so if an external callee lost its summary, the SCC
+    widens to `Unknown`) and re-verifying any non-exportable body with deferred requirements with `defer = false`. Reuses
     a Phase B result only when `found` is empty, `had_unproven_field_read` is false, and every callee has no exported
     `buf`/`ref_results`/`effects` summary and matches `field_preserving`, `ret_in_sink`, and `field_effects`. If **any**
     body fails verification (`!all_verified`) while `contained_fields` or `ret_in_sink` was non-empty, the entire Phase C
@@ -1086,9 +1090,10 @@ lowering does (`arena_of`: nearest pushed region).
   - `SameArena`: holder and value share the same exact current arena identity (`owner_fact` equal and `owner_instance ==
     Some(false)` for both — neither `Old`, `Unknown`, nor poisoned).
   - `IfCaller`: a `ResultSink`/`Param` relation verified across every call site in the program by `resolve_caller_cond`
-    using path-local cycle detection (`visiting`) and non-cycle memoization (`memo`, skipping cache insertion whenever
-    `hit_cycle` is true so converging acyclic diamond call paths succeed while true cycles fail closed per I7). Closure
-    bodies always return `false` for `IfCaller` and `all_callers_lexical`. At each call site, `IfCaller` accepts only:
+    using an explicit heap stack (no compiler stack recursion), path-local cycle detection (`visiting`), and non-cycle
+    memoization (`memo`, skipping cache insertion whenever `hit_cycle` is true so converging acyclic diamond call paths
+    succeed while true cycles fail closed per I7). Closure bodies always return `false` for `IfCaller` and
+    `all_callers_lexical`. At each call site, `IfCaller` accepts only:
     (i) equal resolved actual arena owners (`ho == vo`); (ii) `Own::Lex(rh)` and `Own::Lex(rv)` in the caller where
     `lex_encloses(caller, rh, rv)` proves `rv` is a lexical ancestor strictly enclosing `rh` (so `rv` is entered before
     and exits after `rh`, never the reverse); or (iii) `Own::Lex(_)` for the holder and a parameter `CallArena::Arg(_)`
@@ -1110,11 +1115,11 @@ lowering does (`arena_of`: nearest pushed region).
 
   **`CopyInto` header vs element provenance (#489).** `copy_vec_into` allocates a fresh `Vec`/`SegVec` header and buffer
   in `arena`, deep-copying/re-homing `Callable`, `Ref`/`ArenaRef`, and `String` elements while shallow-copying plain
-  values (including class handles: `src/codegen/llvm/value_ops.rs:208-218`). Bare `CopyInto` propagates `poison` from
-  `src`; projected `CopyInto` (`!src.is_bare()`) additionally checks `field_may_be_poisoned`, holder `pv.poison`, and
-  exact non-`Old` `fo` on `src` (else marks the copy poisoned). When the element type satisfies `tcx.holds_object(e)`
-  (shallow-copied object handles), any unproven bare source or any projected source keeps `poison: true` on the copy so
-  header ownership never erases element-handle provenance.
+  values (including class handles: `src/codegen/llvm/value_ops.rs:208-218`). Explicit `poison` propagates from either a
+  bare or projected source; missing `fo` on a handle-free container (e.g. `Vec<i32>`/`SegVec<i32>`) does **not** poison
+  the fresh copy (`value_copy` preserved). When the element type satisfies `tcx.holds_object(e)` (shallow-copied object
+  handles), any unproven bare source or any projected source keeps `poison: true` on the copy so header ownership never
+  erases element-handle provenance.
 
   **Remaining precision limits:** bodies verified in isolation (`Summaries::default()`), programs with external or
   unverified calls, duplicate names, cross-dynamic-arena writes, and unproven writes get empty `contained_fields` and fail

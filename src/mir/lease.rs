@@ -770,28 +770,7 @@ impl Summaries {
         for scc in &sccs {
             let name = scc[0].as_str();
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
-                let members: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
-                let mut scc_fx = FieldEffects::empty();
-                for m in scc {
-                    let b = unique[m.as_str()];
-                    scc_fx.join(&body_field_effects(b, tcx, None));
-                    for t in b.blocks.iter().filter_map(|bl| bl.term.as_ref()) {
-                        match &t.kind {
-                            TermKind::Call { callee, .. } => {
-                                if !members.contains(callee.as_str()) {
-                                    match effect_only.field_effects_ref(callee) {
-                                        Some(c_fx) => scc_fx.join(c_fx),
-                                        None => scc_fx = FieldEffects::Unknown,
-                                    }
-                                }
-                            }
-                            TermKind::CallClosure { .. } => {
-                                scc_fx.join(&FieldEffects::ClosureUnknown);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                let scc_fx = scc_field_effects(scc, &unique, tcx, &effect_only);
                 if !matches!(scc_fx, FieldEffects::Unknown) {
                     for m in scc {
                         effect_only.field_effects.insert(m.clone(), scc_fx.clone());
@@ -804,8 +783,8 @@ impl Summaries {
             effect_only.field_effects.insert(name.to_string(), fx_fields);
         }
         // Phase B (#489): single callee-first `run_with_audit` pass with `contained_fields` empty (non-circular, fail-closed).
-        // Populates `effect_only.ret_in_sink` incrementally (callees before callers; recursive SCCs never export `ret_in_sink` from
-        // themselves), collects settled `audits`, and caches each body's Phase B result so Phase C skips unnecessary re-runs.
+        // Populates `effect_only.ret_in_sink` and `effect_only.field_preserving` only for verified non-recursive bodies that do
+        // not carry unexportable deferred buffer requirements. Closures never defer requirements (they cannot export them).
         let mut phase_b: BTreeMap<String, (Run, bool)> = BTreeMap::new();
         let mut contained_fields = BTreeSet::new();
         let mut ret_in_sink = BTreeSet::new();
@@ -814,10 +793,13 @@ impl Summaries {
                 let is_rec = scc.len() != 1 || calls_in_body(unique[scc[0].as_str()]).contains(&scc[0].as_str());
                 for m in scc {
                     let body = unique[m.as_str()];
-                    let (found, rets, refs, fx, audit) = run_with_audit(body, tcx, None, &effect_only, !is_rec, true);
+                    let is_closure = closure_bodies.contains(m.as_str());
+                    let defer = !is_rec && !is_closure;
+                    let (found, rets, refs, fx, audit) = run_with_audit(body, tcx, None, &effect_only, defer, true);
                     let mut had_unproven = false;
+                    let can_publish = found.is_empty() && !is_rec && (fx.requires.is_empty() || (!rets.is_empty() && !refs.is_empty() && !is_closure));
                     if let Some(a) = audit {
-                        if found.is_empty() && !is_rec {
+                        if can_publish {
                             if body_preserves_field_owners(body, &effect_only) {
                                 effect_only.field_preserving.insert(m.clone());
                             }
@@ -904,12 +886,13 @@ fn build_final_summaries(
         let name = scc[0].as_str();
         let first_calls = calls_in_body(unique[name]);
         if scc.len() != 1 || first_calls.contains(&name) {
-            let Some(scc_fx) = effect_only.field_effects_ref(name).cloned() else {
-                all_verified = false;
-                continue;
-            };
-            for m in scc {
-                sums.field_effects.insert(m.clone(), scc_fx.clone());
+            // Recompute the SCC's field effects against final `sums` (not Phase A `effect_only`), so if any external callee
+            // lost its summary in Phase C, the SCC widens conservatively to `Unknown` (PR #490 thread PRRT_kwDOUjWs-c7GifrO).
+            let scc_fx = scc_field_effects(scc, unique, tcx, &sums);
+            if !matches!(scc_fx, FieldEffects::Unknown) {
+                for m in scc {
+                    sums.field_effects.insert(m.clone(), scc_fx.clone());
+                }
             }
             let mut ok = true;
             for m in scc {
@@ -938,13 +921,17 @@ fn build_final_summaries(
             _ => body_field_effects(body, tcx, Some(&sums)),
         };
         sums.field_effects.insert(name.to_string(), fx_fields);
+        let is_closure = closure_bodies.contains(name);
         let (found, rets, refs, fx) = match phase_b.and_then(|pb| pb.get(name)) {
             Some((res, hu)) if can_reuse(&first_calls, &sums, &res.0, *hu) => res.clone(),
-            _ => run_with(body, tcx, None, &sums, true),
+            _ => run_with(body, tcx, None, &sums, !is_closure),
         };
-        let exportable = !rets.is_empty() && !refs.is_empty() && !closure_bodies.contains(name);
+        let exportable = !rets.is_empty() && !refs.is_empty() && !is_closure;
         if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
-            if !found.is_empty() {
+            // Re-verify non-exportable bodies with deferral disabled before accepting whole-program premises
+            // (PR #490 thread PRRT_kwDOUjWs-c7GifrL).
+            let failed = !found.is_empty() || !run_with(body, tcx, None, &sums, false).0.is_empty();
+            if failed {
                 sums.field_effects.remove(name);
                 sums.field_preserving.remove(name);
                 all_verified = false;
@@ -1184,76 +1171,139 @@ fn lex_encloses(body: &Body, inner: RegionId, outer: RegionId) -> bool {
     false
 }
 
+fn scc_field_effects(scc: &[String], unique: &BTreeMap<&str, &Body>, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
+    let members: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
+    let mut scc_fx = FieldEffects::empty();
+    for m in scc {
+        let b = unique[m.as_str()];
+        scc_fx.join(&body_field_effects(b, tcx, None));
+        for t in b.blocks.iter().filter_map(|bl| bl.term.as_ref()) {
+            match &t.kind {
+                TermKind::Call { callee, .. } => {
+                    if !members.contains(callee.as_str()) {
+                        match sums.field_effects_ref(callee) {
+                            Some(c_fx) => scc_fx.join(c_fx),
+                            None => scc_fx = FieldEffects::Unknown,
+                        }
+                    }
+                }
+                TermKind::CallClosure { .. } => {
+                    scc_fx.join(&FieldEffects::ClosureUnknown);
+                }
+                _ => {}
+            }
+        }
+    }
+    scc_fx
+}
+
 /// True when every acyclic call path reaching `(cur, vc)` passes a lexical arena (no closure callers, no cycles).
-/// Detects cycles only on the active recursion stack (`visiting`) and memoizes resolved non-cycle states (`memo`) so converging
-/// diamond call paths succeed instead of falsely failing as cycles (PR #490 review thread `PRRT_kwDOUjWs-c7GiJw3`).
+/// Uses an explicit heap stack with path-local `visiting` cycle detection and non-cycle `memo` so converging diamond
+/// call paths succeed without compiler stack recursion (PR #490 threads `PRRT_kwDOUjWs-c7GiJw3`, `PRRT_kwDOUjWs-c7GifrQ`).
 fn all_callers_lexical<'a>(
-    cur: &'a str,
-    vc: CallArena,
+    start_cur: &'a str,
+    start_vc: CallArena,
     call_sites: &'a BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
     unique: &BTreeMap<&str, &Body>,
     closure_bodies: &BTreeSet<&str>,
     visiting: &mut BTreeSet<(&'a str, CallArena)>,
     memo: &mut BTreeMap<(&'a str, CallArena), bool>,
 ) -> (bool, bool) {
-    let key = (cur, vc);
-    if let Some(&cached) = memo.get(&key) {
+    let start = (start_cur, start_vc);
+    if let Some(&cached) = memo.get(&start) {
         return (cached, false);
     }
-    if !visiting.insert(key) {
-        return (false, true); // real cycle on current path
+    if !visiting.insert(start) {
+        return (false, true);
     }
-    if closure_bodies.contains(cur) {
-        visiting.remove(&key);
-        memo.insert(key, false);
-        return (false, false);
-    }
-    let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
-        visiting.remove(&key);
-        memo.insert(key, false);
-        return (false, false);
-    };
-    let mut hit_cycle = false;
-    let mut ok = true;
-    for (caller, args, sink) in sites {
+    let mut stack: Vec<((&'a str, CallArena), usize, bool)> = vec![(start, 0, false)];
+    let mut pending: Option<(bool, bool)> = None;
+    loop {
+        if let Some((sub_ok, sub_cyc)) = pending.take() {
+            let (key, idx, hit_cycle) = stack.last_mut().expect("non-empty stack");
+            *hit_cycle |= sub_cyc;
+            if !sub_ok {
+                let (k, hc) = (*key, *hit_cycle);
+                stack.pop();
+                visiting.remove(&k);
+                if !hc {
+                    memo.insert(k, false);
+                }
+                if stack.is_empty() {
+                    return (false, hc);
+                }
+                pending = Some((false, hc));
+                continue;
+            }
+            *idx += 1;
+        }
+        let (key @ (cur, vc), idx, hit_cycle) = *stack.last().expect("non-empty stack");
+        if closure_bodies.contains(cur) {
+            stack.pop();
+            visiting.remove(&key);
+            memo.insert(key, false);
+            if stack.is_empty() {
+                return (false, false);
+            }
+            pending = Some((false, false));
+            continue;
+        }
+        let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
+            stack.pop();
+            visiting.remove(&key);
+            memo.insert(key, false);
+            if stack.is_empty() {
+                return (false, false);
+            }
+            pending = Some((false, false));
+            continue;
+        };
+        if idx >= sites.len() {
+            stack.pop();
+            visiting.remove(&key);
+            if !hit_cycle {
+                memo.insert(key, true);
+            }
+            if stack.is_empty() {
+                return (true, hit_cycle);
+            }
+            pending = Some((true, hit_cycle));
+            continue;
+        }
+        let (caller, args, sink) = &sites[idx];
         match owner_of_call_arena(&vc, args, *sink) {
-            Some(Own::Lex(_)) => {}
+            Some(Own::Lex(_)) => {
+                stack.last_mut().expect("non-empty stack").1 += 1;
+            }
             Some(o @ Own::Param(_)) => {
-                let Some(cb) = unique.get(caller.as_str()) else {
-                    ok = false;
-                    break;
+                let Some(next @ CallArena::Arg(_)) = unique.get(caller.as_str()).and_then(|cb| call_arena_of(cb, o)) else {
+                    pending = Some((false, false));
+                    continue;
                 };
-                let Some(next @ CallArena::Arg(_)) = call_arena_of(cb, o) else {
-                    ok = false;
-                    break;
-                };
-                let (sub_ok, sub_cyc) = all_callers_lexical(caller.as_str(), next, call_sites, unique, closure_bodies, visiting, memo);
-                hit_cycle |= sub_cyc;
-                if !sub_ok {
-                    ok = false;
-                    break;
+                let child = (caller.as_str(), next);
+                if let Some(&cached) = memo.get(&child) {
+                    pending = Some((cached, false));
+                } else if !visiting.insert(child) {
+                    pending = Some((false, true));
+                } else {
+                    stack.push((child, 0, false));
                 }
             }
             _ => {
-                ok = false;
-                break;
+                pending = Some((false, false));
             }
         }
     }
-    visiting.remove(&key);
-    if !hit_cycle {
-        memo.insert(key, ok);
-    }
-    (ok, hit_cycle)
 }
 
-/// Checks `IfCaller(cur, hc, vc)` recursively across all call sites with path-local cycle detection (`visiting`) and memoization
-/// (`memo`), so converging acyclic diamond paths reuse the proven result instead of rejecting as a cycle.
+/// Checks `IfCaller(cur, hc, vc)` iteratively across all call sites with an explicit heap stack, path-local cycle
+/// detection (`visiting`), and non-cycle memoization (`memo`), so converging acyclic diamond paths succeed without
+/// compiler stack overflow (PR #490 threads `PRRT_kwDOUjWs-c7GiJw3`, `PRRT_kwDOUjWs-c7GifrQ`).
 #[allow(clippy::too_many_arguments)]
 fn resolve_caller_cond<'a>(
-    cur: &'a str,
-    hc: CallArena,
-    vc: CallArena,
+    start_cur: &'a str,
+    start_hc: CallArena,
+    start_vc: CallArena,
     call_sites: &'a BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
     unique: &BTreeMap<&str, &Body>,
     closure_bodies: &BTreeSet<&str>,
@@ -1262,67 +1312,104 @@ fn resolve_caller_cond<'a>(
     lex_visiting: &mut BTreeSet<(&'a str, CallArena)>,
     lex_memo: &mut BTreeMap<(&'a str, CallArena), bool>,
 ) -> (bool, bool) {
-    let key = (cur, hc, vc);
-    if let Some(&cached) = memo.get(&key) {
+    let start = (start_cur, start_hc, start_vc);
+    if let Some(&cached) = memo.get(&start) {
         return (cached, false);
     }
-    if !visiting.insert(key) {
-        return (false, true); // real cycle on current path (I7)
+    if !visiting.insert(start) {
+        return (false, true);
     }
-    if closure_bodies.contains(cur) {
-        visiting.remove(&key);
-        memo.insert(key, false);
-        return (false, false);
-    }
-    let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
-        visiting.remove(&key);
-        memo.insert(key, false);
-        return (false, false);
-    };
-    let mut hit_cycle = false;
-    let mut ok = true;
-    for (caller, args, sink) in sites {
+    let mut stack: Vec<((&'a str, CallArena, CallArena), usize, bool)> = vec![(start, 0, false)];
+    let mut pending: Option<(bool, bool)> = None;
+    loop {
+        if let Some((sub_ok, sub_cyc)) = pending.take() {
+            let (key, idx, hit_cycle) = stack.last_mut().expect("non-empty stack");
+            *hit_cycle |= sub_cyc;
+            if !sub_ok {
+                let (k, hc) = (*key, *hit_cycle);
+                stack.pop();
+                visiting.remove(&k);
+                if !hc {
+                    memo.insert(k, false);
+                }
+                if stack.is_empty() {
+                    return (false, hc);
+                }
+                pending = Some((false, hc));
+                continue;
+            }
+            *idx += 1;
+        }
+        let (key @ (cur, hc, vc), idx, hit_cycle) = *stack.last().expect("non-empty stack");
+        if closure_bodies.contains(cur) {
+            stack.pop();
+            visiting.remove(&key);
+            memo.insert(key, false);
+            if stack.is_empty() {
+                return (false, false);
+            }
+            pending = Some((false, false));
+            continue;
+        }
+        let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
+            stack.pop();
+            visiting.remove(&key);
+            memo.insert(key, false);
+            if stack.is_empty() {
+                return (false, false);
+            }
+            pending = Some((false, false));
+            continue;
+        };
+        if idx >= sites.len() {
+            stack.pop();
+            visiting.remove(&key);
+            if !hit_cycle {
+                memo.insert(key, true);
+            }
+            if stack.is_empty() {
+                return (true, hit_cycle);
+            }
+            pending = Some((true, hit_cycle));
+            continue;
+        }
+        let (caller, args, sink) = &sites[idx];
         let (Some(ho), Some(vo)) = (owner_of_call_arena(&hc, args, *sink), owner_of_call_arena(&vc, args, *sink)) else {
-            ok = false;
-            break;
+            pending = Some((false, false));
+            continue;
         };
         if ho == vo {
+            stack.last_mut().expect("non-empty stack").1 += 1;
             continue;
         }
         let Some(caller_body) = unique.get(caller.as_str()) else {
-            ok = false;
-            break;
+            pending = Some((false, false));
+            continue;
         };
         if let (Own::Lex(rh), Own::Lex(rv)) = (ho, vo) {
             if lex_encloses(caller_body, rh, rv) {
+                stack.last_mut().expect("non-empty stack").1 += 1;
                 continue;
             }
         }
         if let (Own::Lex(_), Some(next_v @ CallArena::Arg(_))) = (ho, call_arena_of(caller_body, vo)) {
             let (lex_ok, lex_cyc) = all_callers_lexical(caller.as_str(), next_v, call_sites, unique, closure_bodies, lex_visiting, lex_memo);
-            hit_cycle |= lex_cyc;
-            if lex_ok {
-                continue;
-            }
-            ok = false;
-            break;
+            pending = Some((lex_ok, lex_cyc));
+            continue;
         }
         let (Some(next_h), Some(next_v)) = (call_arena_of(caller_body, ho), call_arena_of(caller_body, vo)) else {
-            ok = false;
-            break;
+            pending = Some((false, false));
+            continue;
         };
-        let (sub_ok, sub_cyc) = resolve_caller_cond(caller.as_str(), next_h, next_v, call_sites, unique, closure_bodies, visiting, memo, lex_visiting, lex_memo);
-        hit_cycle |= sub_cyc;
-        if !sub_ok {
-            ok = false;
-            break;
+        let child = (caller.as_str(), next_h, next_v);
+        if let Some(&cached) = memo.get(&child) {
+            pending = Some((cached, false));
+        } else if !visiting.insert(child) {
+            pending = Some((false, true));
+        } else {
+            stack.push((child, 0, false));
         }
     }
-    visiting.remove(&key);
-    if !hit_cycle {
-        memo.insert(key, ok);
-    }
-    (ok, hit_cycle)
 }
 
 /// Resolves independent whole-program containment proofs from settled audits of a closed, fully verified program.
@@ -3995,6 +4082,12 @@ impl Ctx<'_> {
         // source is projected without a proven non-poisoned field owner, mark the copy as poisoned so storing it cannot forge a fact.
         let vec_copy_src_poison = match &s.kind {
             StmtKind::CopyInto { dst, src, .. } if self.is_vec_copy(dst, src) => {
+                // `copy_vec_into` allocates a fresh header and buffer in `arena`, deep-copying/re-homing `Callable`,
+                // `Ref`/`ArenaRef`, and `String` elements, and shallow-copying plain values (class/enum handles: `value_ops.rs:208-218`).
+                // Missing `fo` on a handle-free container (e.g. `Vec<i32>`/`SegVec<i32>`) must NOT poison the fresh copy
+                // (PR #490 thread PRRT_kwDOUjWs-c7GifrS); explicit poison still propagates, and shallow-copied object handles
+                // stay poisoned unless the source is bare and proven.
+                let shallow_objs = self.place_ty(src).and_then(|t| self.tcx.vec_elem(t)).is_some_and(|e| self.tcx.holds_object(e));
                 let poisoned = if src.is_bare() {
                     prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison))
                 } else {
@@ -4002,15 +4095,12 @@ impl Ctx<'_> {
                         Some((b, fk)) => {
                             let holder_poison = prev.pv.get(&b).or_else(|| st.pv.get(&b)).is_some_and(|v| v.iter().any(|a| a.poison));
                             let field_poison = self.field_may_be_poisoned(st, b, &self.holder_class(src), fk);
-                            let field_unproven = Self::site_of(st, b).is_none_or(|site| !st.fo.contains_key(&(site, fk)) || st.fo_old.contains(&(site, fk)));
+                            let field_unproven = shallow_objs && Self::site_of(st, b).is_none_or(|site| !st.fo.contains_key(&(site, fk)) || st.fo_old.contains(&(site, fk)));
                             holder_poison || field_poison || field_unproven
                         }
-                        None => true,
+                        None => shallow_objs || prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison)),
                     }
                 };
-                // If elements carry object handles (shallow-copied, not re-allocated in `arena`), keep `unproven` on provenance when
-                // the source itself was unproven so element-handle dependence is never erased.
-                let shallow_objs = self.place_ty(src).and_then(|t| self.tcx.vec_elem(t)).is_some_and(|e| self.tcx.holds_object(e));
                 let src_unproven = shallow_objs
                     && (if src.is_bare() {
                         prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_none_or(|v| v.is_empty() || v.iter().any(|a| a.pairs.is_none()))
@@ -5999,10 +6089,11 @@ fun main(): i32 {
         run_stmt(&cx, &mut st, &proj_copy);
         assert!(st.pv[&dst].iter().any(|a| a.poison), "poisoned projected Vec copy must stay poisoned: {:?}", st.pv[&dst]);
         assert!(Ctx::claims_unproven(&st, dst, holder));
-        // Case 2: unpoisoned field with NO `fo` -> conservatively poisoned (no forged provenance).
+        // Case 2: unpoisoned handle-free `Vec<i32>` field with NO `fo` -> fresh header/buffer in `arena` stays clean (PRRT_kwDOUjWs-c7GifrS).
         let mut st2 = protected_holder(holder, &[7]);
         run_stmt(&cx, &mut st2, &proj_copy);
-        assert!(st2.pv[&dst].iter().any(|a| a.poison), "unproven projected Vec copy must stay poisoned: {:?}", st2.pv[&dst]);
+        assert!(st2.pv[&dst].iter().all(|a| !a.poison), "unpoisoned projected Vec<i32> copy stays clean: {:?}", st2.pv[&dst]);
+        assert_eq!(st2.f.get(&dst), Some(&Own::Lex(RegionId(0))));
         // Case 3: exact non-poisoned field with valid `fo` -> clean header provenance in `arena`.
         let mut st3 = protected_holder(holder, &[7]);
         st3.fo.insert((7, 0), Own::Lex(RegionId(0)));
@@ -6235,6 +6326,70 @@ fun main(): i32 {
         let mut st = s();
         run_stmt(&cx, &mut st, &bare_copy);
         assert!(st.pv[&dst].iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);
+    }
+
+    #[test]
+    fn deep_acyclic_call_chain_does_not_overflow_stack() {
+        // PR #490 thread PRRT_kwDOUjWs-c7GifrQ: iterative DFS handles a 5,000-node acyclic chain without compiler stack overflow.
+        let src = "class Inner { n: i32 }\nfun f(x: Inner): i32 { return x.n }\nfun main(): i32 { return f(Inner(1)) }\n";
+        let (_tcx, bodies, _sums) = check_src_bodies(src);
+        let body = bodies.iter().find(|b| b.name == "f").unwrap();
+        let depth = 5000usize;
+        let names: Vec<String> = (0..depth).map(|i| format!("fn_{i}")).collect();
+        let mut unique: BTreeMap<&str, &Body> = BTreeMap::new();
+        let mut sites: BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>> = BTreeMap::new();
+        let mut cond_sites: BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>> = BTreeMap::new();
+        for i in 0..depth {
+            unique.insert(names[i].as_str(), body);
+        }
+        for i in 0..(depth - 1) {
+            sites.insert(names[i].clone(), vec![(names[i + 1].clone(), vec![Some(Own::Param(Local(1)))], None)]);
+            cond_sites.insert(names[i].clone(), vec![(names[i + 1].clone(), vec![Some(Own::Param(Local(1)))], Some(Own::Sink))]);
+        }
+        sites.insert(names[depth - 1].clone(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], None)]);
+        cond_sites.insert(names[depth - 1].clone(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], Some(Own::Lex(RegionId(0))))]);
+        let empty_closures = BTreeSet::new();
+        let (mut v, mut m) = (BTreeSet::new(), BTreeMap::new());
+        assert!(all_callers_lexical(names[0].as_str(), CallArena::Arg(0), &sites, &unique, &empty_closures, &mut v, &mut m).0);
+        let (mut cv, mut cm, mut lv, mut lm) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
+        assert!(resolve_caller_cond(names[0].as_str(), CallArena::ResultSink, CallArena::Arg(0), &cond_sites, &unique, &empty_closures, &mut cv, &mut cm, &mut lv, &mut lm).0);
+    }
+
+    #[test]
+    fn recursive_scc_widens_to_unknown_when_external_callee_fails() {
+        // PR #490 thread PRRT_kwDOUjWs-c7GifrO: when an external callee loses its summary in Phase C,
+        // a recursive SCC calling it must widen to `Unknown` instead of keeping Phase A's `Known`.
+        let src = r#"
+class A { n: i32 }
+fun bad_ext(a: A) { a.n = 1 }
+fun rec_fn(a: A, k: i32) {
+    if (k > 0) {
+        bad_ext(a)
+        rec_fn(a, k - 1)
+    }
+}
+fun main(): i32 {
+    val a = A(0)
+    rec_fn(a, 1)
+    return a.n
+}
+"#;
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let unit = checked.tcx.unit();
+        let ref_ty = checked.tcx.arena_ref(unit);
+        let bad = bodies.iter_mut().find(|b| b.name == "bad_ext").unwrap();
+        let rlocal = Local(bad.locals.len() as u32);
+        bad.locals.push(LocalDecl { ty: ref_ty, kind: LocalKind::Var, name: Some("bad_r".into()), region: RegionId(0) });
+        let reg = Statement { span: Default::default(), node: None, kind: StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: Place::local(rlocal), glue: DropGlue::RefSlot }, debug: None, region: RegionId(0) };
+        let bad_write = Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(rlocal), Rvalue::Use(Operand::Const(Const::Int(0)))), debug: None, region: RegionId(0) };
+        bad.blocks[0].stmts.insert(0, bad_write);
+        bad.blocks[0].stmts.insert(0, reg);
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        assert_eq!(sums.field_effects("bad_ext"), FieldEffects::Unknown);
+        assert_eq!(sums.field_effects("rec_fn"), FieldEffects::Unknown, "recursive SCC must widen to Unknown when external callee failed");
     }
 
 }
