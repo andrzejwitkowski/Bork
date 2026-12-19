@@ -145,11 +145,11 @@ fn a_call_that_writes_no_class_field_keeps_every_field_owner_fact() {
 
 #[test]
 fn a_call_that_writes_a_field_of_an_object_reachable_from_its_argument_drops_every_field_owner_fact() {
-    // Policy negative: the callee mutates a caller-reachable Parent i32 field (`x.n = 1`) through its argument.
+    // #489: precise per-field `FieldEffects` — `touch` writes `Parent.n` (`i32`), not `Parent.child`, so the `Conf` proof for `Parent.child` holds.
     let callee = gate_fixtures::case1_argument_write_callee_only();
     assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
     assert_clean(&callee);
-    assert_rejected(&gate_fixtures::case1_argument_write(), "Conf: Create");
+    assert_clean(&gate_fixtures::case1_argument_write());
 }
 
 #[test]
@@ -163,20 +163,23 @@ fn a_call_that_replaces_the_class_valued_field_used_by_the_conf_proof_drops_the_
 
 #[test]
 fn a_call_that_writes_a_field_of_a_fresh_object_drops_every_field_owner_fact() {
-    // Policy negative (conservative per-callee summary): the callee writes a field of a fresh Box it allocates itself.
+    // #489: precise per-field `FieldEffects` — `touch` writes only a field of a fresh `Box`, not `Parent.child`.
     let callee = gate_fixtures::case1_fresh_write_callee_only();
     assert!(gate_fixtures::body_names(&callee).iter().any(|n| n == "touch"), "helper body reachable");
     assert_clean(&callee);
-    assert_rejected(&gate_fixtures::case1_fresh_write(), "Conf: Create");
+    assert_clean(&gate_fixtures::case1_fresh_write());
 }
 
 #[test]
 fn a_call_through_a_wrapper_that_writes_a_field_drops_every_field_owner_fact() {
-    // `relay` has no local write; it is not preserving only because its callee `touch` writes through the argument.
+    // #489: `relay` calling `touch(Parent.n)` preserves `Parent.child`; `relay` calling `touch(Parent.child)` drops it and fails `Conf: Create`.
     assert_clean(&gate_fixtures::case1_argument_write_callee_only());
-    let src = gate_fixtures::case1_wrapper_argument_write();
-    assert!(gate_fixtures::body_names(&src).iter().any(|n| n == "relay"), "wrapper body reachable");
-    assert_rejected(&src, "Conf: Create");
+    let unrelated = gate_fixtures::case1_wrapper_argument_write();
+    assert!(gate_fixtures::body_names(&unrelated).iter().any(|n| n == "relay"), "wrapper body reachable");
+    assert_clean(&unrelated);
+    let child = gate_fixtures::case1_wrapper_argument_write_child();
+    assert!(gate_fixtures::body_names(&child).iter().any(|n| n == "relay"), "wrapper body reachable");
+    assert_rejected(&child, "Conf: Create");
 }
 
 #[test]

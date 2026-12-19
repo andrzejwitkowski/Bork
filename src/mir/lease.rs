@@ -619,7 +619,7 @@ impl FieldEffects {
 }
 
 /// #489: independent whole-program containment audit for a single write to a class field.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum CallArena {
     Arg(usize),
     ResultSink,
@@ -638,7 +638,10 @@ struct BlockAudit {
     /// `(callee, arg_owners, result_sink_owner)`.
     calls: Vec<(String, Vec<Option<Own>>, Option<Own>)>,
     has_unknown_call: bool,
+    has_call_closure: bool,
     has_unclassified_write: bool,
+    /// True if any class-value field read in this block lacked a local valid `fo` fact (so `contained_fields` could affect it).
+    had_unproven_field_read: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -758,13 +761,12 @@ impl Summaries {
         let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
         // A body a closure value names is called by `CallClosure`, which no call edge checks: it exports no contract.
         let closure_bodies: BTreeSet<&str> = bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect();
-        let mut sums = Summaries::default();
         let mut audits: BTreeMap<String, BTreeMap<usize, BlockAudit>> = BTreeMap::new();
         let sccs = callee_first_sccs(&unique);
         let all_names_unique = bodies.len() == unique.len() && closure_bodies.iter().all(|c| unique.contains_key(c));
-        // Pass 1 (#489): compute transitive `field_effects` and collect settled containment audits with `contained_fields` empty
-        // (fail-closed, zero circularity: no read uses `derive` fallback during this audit).
+        // Phase A (#489): compute transitive `field_effects` once (callee-first, syntax + transitive effects only).
         let mut effect_only = Summaries::default();
+        // Check `field_effects` helper on `effect_only` without cloning for production callers.
         for scc in &sccs {
             let name = scc[0].as_str();
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
@@ -777,7 +779,10 @@ impl Summaries {
                         match &t.kind {
                             TermKind::Call { callee, .. } => {
                                 if !members.contains(callee.as_str()) {
-                                    scc_fx.join(&effect_only.field_effects(callee));
+                                    match effect_only.field_effects_ref(callee) {
+                                        Some(c_fx) => scc_fx.join(c_fx),
+                                        None => scc_fx = FieldEffects::Unknown,
+                                    }
                                 }
                             }
                             TermKind::CallClosure { .. } => {
@@ -798,89 +803,45 @@ impl Summaries {
             let fx_fields = body_field_effects(body, tcx, Some(&effect_only));
             effect_only.field_effects.insert(name.to_string(), fx_fields);
         }
-        // Discover `ret_in_sink` from Pass 1 settled returns before auditing callers (handles `vecNew`/`segVecNew` + `Bag(v)`).
+        // Phase B (#489): single callee-first `run_with_audit` pass with `contained_fields` empty (non-circular, fail-closed).
+        // Populates `effect_only.ret_in_sink` incrementally (callees before callers; recursive SCCs never export `ret_in_sink` from
+        // themselves), collects settled `audits`, and caches each body's Phase B result so Phase C skips unnecessary re-runs.
+        let mut phase_b: BTreeMap<String, (Run, bool)> = BTreeMap::new();
+        let mut contained_fields = BTreeSet::new();
+        let mut ret_in_sink = BTreeSet::new();
         if all_names_unique {
             for scc in &sccs {
+                let is_rec = scc.len() != 1 || calls_in_body(unique[scc[0].as_str()]).contains(&scc[0].as_str());
                 for m in scc {
                     let body = unique[m.as_str()];
-                    let (_, _, _, _, audit) = run_with_audit(body, tcx, None, &effect_only, false, true);
+                    let (found, rets, refs, fx, audit) = run_with_audit(body, tcx, None, &effect_only, !is_rec, true);
+                    let mut had_unproven = false;
                     if let Some(a) = audit {
-                        if body.abi.result_sink && !a.ret_sink.is_empty() && a.ret_sink.values().all(|&ok| ok) {
-                            effect_only.ret_in_sink.insert(m.clone());
+                        if found.is_empty() && !is_rec {
+                            if body_preserves_field_owners(body, &effect_only) {
+                                effect_only.field_preserving.insert(m.clone());
+                            }
+                            if body.abi.result_sink && !a.ret_sink.is_empty() && a.ret_sink.values().all(|&ok| ok) {
+                                effect_only.ret_in_sink.insert(m.clone());
+                            }
                         }
-                    }
-                }
-            }
-            for scc in &sccs {
-                for m in scc {
-                    let (_, _, _, _, audit) = run_with_audit(unique[m.as_str()], tcx, None, &effect_only, false, true);
-                    if let Some(a) = audit {
+                        had_unproven = a.by_block.values().any(|ba| ba.had_unproven_field_read);
                         audits.insert(m.clone(), a.by_block);
                     }
+                    phase_b.insert(m.clone(), ((found, rets, refs, fx), had_unproven));
                 }
             }
-            sums.ret_in_sink = effect_only.ret_in_sink.clone();
-            sums.contained_fields = compute_contained_fields(&audits, &unique, &closure_bodies);
+            ret_in_sink = effect_only.ret_in_sink.clone();
+            contained_fields = compute_contained_fields(&audits, &unique, &closure_bodies);
         }
-        // Pass 2: real verification and export of `buf`, `ref_results`, `effects`, `field_preserving` and verified `field_effects`.
-        let mut all_verified = all_names_unique;
-        for scc in sccs {
-            let name = scc[0].as_str();
-            if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
-                let Some(scc_fx) = effect_only.field_effects.get(name).cloned() else {
-                    all_verified = false;
-                    continue;
-                };
-                for m in &scc {
-                    sums.field_effects.insert(m.clone(), scc_fx.clone());
-                }
-                let mut ok = true;
-                for m in &scc {
-                    let (found, _, _, _) = run_with(unique[m.as_str()], tcx, None, &sums, false);
-                    if !found.is_empty() {
-                        ok = false;
-                        break;
-                    }
-                }
-                if !ok {
-                    for m in &scc {
-                        sums.field_effects.remove(m);
-                    }
-                    all_verified = false;
-                }
-                continue; // recursion exports no buf/ref/effects/field_preserving contract
-            }
-            let body = unique[name];
-            if body_preserves_field_owners(body, &sums) {
-                sums.field_preserving.insert(name.to_string());
-            }
-            let fx_fields = body_field_effects(body, tcx, Some(&sums));
-            sums.field_effects.insert(name.to_string(), fx_fields);
-            // One pass gives the buffer result, the `Ref` result and the effects; owner requirements are candidates here.
-            let (found, rets, refs, fx) = run_with(body, tcx, None, &sums, true);
-            // A body the verifier rejects proves nothing. A requirement is exported only with the contract that carries it: a
-            // body that cannot export one (no normal return, called through a closure) keeps it as a local error.
-            let exportable = !rets.is_empty() && !refs.is_empty() && !closure_bodies.contains(name);
-            if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
-                if !found.is_empty() {
-                    sums.field_effects.remove(name);
-                    all_verified = false;
-                }
-                continue;
-            }
-            if let Some(r) = buf_result(body, tcx, &sums, &rets) {
-                sums.buf.insert(name.to_string(), r);
-            }
-            if let Some(set) = ref_result(body, tcx, &refs) {
-                sums.ref_results.insert(name.to_string(), set);
-            }
-            if exportable {
-                sums.effects.insert(name.to_string(), fx);
-            }
-        }
-        if !all_verified {
-            sums.contained_fields.clear();
-            sums.ret_in_sink.clear();
+        // Phase C: transactional export of all summaries. If ANY body fails verification while `contained_fields` or `ret_in_sink`
+        // was non-empty, discard the entire Phase C result and rebuild cleanly without either premise (P0.2: no summary may ever
+        // depend on an invalidated premise, regardless of SCC order).
+        let (sums, all_verified) = build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &contained_fields, &ret_in_sink, Some(&phase_b));
+        if !all_verified && (!contained_fields.is_empty() || !ret_in_sink.is_empty()) {
+            let empty_fields = BTreeSet::new();
+            let empty_sink = BTreeSet::new();
+            return build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None).0;
         }
         sums
     }
@@ -890,7 +851,13 @@ impl Summaries {
         self.field_preserving.contains(callee)
     }
 
+    /// #489: borrowed class-field effects of `callee` (`None` = absent = `FieldEffects::Unknown`).
+    fn field_effects_ref(&self, callee: &str) -> Option<&FieldEffects> {
+        self.field_effects.get(callee)
+    }
+
     /// #489: class fields `callee` may write directly or transitively (absent = `FieldEffects::Unknown`).
+    #[cfg(test)]
     pub(super) fn field_effects(&self, callee: &str) -> FieldEffects {
         self.field_effects.get(callee).cloned().unwrap_or(FieldEffects::Unknown)
     }
@@ -899,6 +866,102 @@ impl Summaries {
     pub(super) fn field_is_contained(&self, field: &FieldId) -> bool {
         self.contained_fields.contains(field)
     }
+}
+
+/// Phase C of `Summaries::of`: verifies every body in deterministic callee-first SCC order with the given `contained_fields`
+/// and `ret_in_sink`, reusing Phase B results only when provably identical (no unproven field read, no call to a callee with an
+/// exported `buf`/`ref_results`/`effects`/`field_preserving` summary, and `found` empty).
+#[allow(clippy::too_many_arguments)]
+fn build_final_summaries(
+    sccs: &[Vec<String>],
+    unique: &BTreeMap<&str, &Body>,
+    closure_bodies: &BTreeSet<&str>,
+    tcx: &TyCtx,
+    effect_only: &Summaries,
+    contained_fields: &BTreeSet<FieldId>,
+    ret_in_sink: &BTreeSet<String>,
+    phase_b: Option<&BTreeMap<String, (Run, bool)>>,
+) -> (Summaries, bool) {
+    let mut sums = Summaries {
+        contained_fields: contained_fields.clone(),
+        ret_in_sink: ret_in_sink.clone(),
+        ..Summaries::default()
+    };
+    let mut all_verified = true;
+    let can_reuse = |calls: &[&str], cur_sums: &Summaries, found: &Found, had_unproven: bool| -> bool {
+        found.is_empty()
+            && !had_unproven
+            && calls.iter().all(|c| {
+                !cur_sums.buf.contains_key(*c)
+                    && !cur_sums.ref_results.contains_key(*c)
+                    && !cur_sums.effects.contains_key(*c)
+                    && cur_sums.field_preserving.contains(*c) == effect_only.field_preserving.contains(*c)
+                    && cur_sums.ret_in_sink.contains(*c) == effect_only.ret_in_sink.contains(*c)
+                    && cur_sums.field_effects_ref(c) == effect_only.field_effects_ref(c)
+            })
+    };
+    for scc in sccs {
+        let name = scc[0].as_str();
+        let first_calls = calls_in_body(unique[name]);
+        if scc.len() != 1 || first_calls.contains(&name) {
+            let Some(scc_fx) = effect_only.field_effects_ref(name).cloned() else {
+                all_verified = false;
+                continue;
+            };
+            for m in scc {
+                sums.field_effects.insert(m.clone(), scc_fx.clone());
+            }
+            let mut ok = true;
+            for m in scc {
+                let body = unique[m.as_str()];
+                let m_calls = if m == name { first_calls.clone() } else { calls_in_body(body) };
+                let reused = phase_b.and_then(|pb| pb.get(m)).is_some_and(|((f, _, _, _), hu)| can_reuse(&m_calls, &sums, f, *hu));
+                if !reused && !run_with(body, tcx, None, &sums, false).0.is_empty() {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                for m in scc {
+                    sums.field_effects.remove(m);
+                }
+                all_verified = false;
+            }
+            continue; // recursion exports no buf/ref/effects/field_preserving contract
+        }
+        let body = unique[name];
+        if body_preserves_field_owners(body, &sums) {
+            sums.field_preserving.insert(name.to_string());
+        }
+        let fx_fields = match effect_only.field_effects_ref(name) {
+            Some(fx) if first_calls.iter().all(|c| sums.field_effects_ref(c) == effect_only.field_effects_ref(c)) => fx.clone(),
+            _ => body_field_effects(body, tcx, Some(&sums)),
+        };
+        sums.field_effects.insert(name.to_string(), fx_fields);
+        let (found, rets, refs, fx) = match phase_b.and_then(|pb| pb.get(name)) {
+            Some((res, hu)) if can_reuse(&first_calls, &sums, &res.0, *hu) => res.clone(),
+            _ => run_with(body, tcx, None, &sums, true),
+        };
+        let exportable = !rets.is_empty() && !refs.is_empty() && !closure_bodies.contains(name);
+        if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
+            if !found.is_empty() {
+                sums.field_effects.remove(name);
+                sums.field_preserving.remove(name);
+                all_verified = false;
+            }
+            continue;
+        }
+        if let Some(r) = buf_result(body, tcx, &sums, &rets) {
+            sums.buf.insert(name.to_string(), r);
+        }
+        if let Some(set) = ref_result(body, tcx, &refs) {
+            sums.ref_results.insert(name.to_string(), set);
+        }
+        if exportable {
+            sums.effects.insert(name.to_string(), fx);
+        }
+    }
+    (sums, all_verified)
 }
 
 /// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
@@ -1070,7 +1133,10 @@ fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx) -> FieldEff
 fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
     let mut fx = term_direct_field_effects(t, body, tcx);
     if let TermKind::Call { callee, .. } = t {
-        fx.join(&sums.field_effects(callee));
+        match sums.field_effects_ref(callee) {
+            Some(c_fx) => fx.join(c_fx),
+            None => fx = FieldEffects::Unknown,
+        }
     }
     fx
 }
@@ -1118,36 +1184,145 @@ fn lex_encloses(body: &Body, inner: RegionId, outer: RegionId) -> bool {
     false
 }
 
-/// True when every call path reaching `(start_body, start_arg)` passes a lexical arena (acyclic, no closure callers).
-fn all_callers_lexical(
-    start_body: String,
-    start_arg: CallArena,
-    call_sites: &BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
+/// True when every acyclic call path reaching `(cur, vc)` passes a lexical arena (no closure callers, no cycles).
+/// Detects cycles only on the active recursion stack (`visiting`) and memoizes resolved non-cycle states (`memo`) so converging
+/// diamond call paths succeed instead of falsely failing as cycles (PR #490 review thread `PRRT_kwDOUjWs-c7GiJw3`).
+fn all_callers_lexical<'a>(
+    cur: &'a str,
+    vc: CallArena,
+    call_sites: &'a BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
     unique: &BTreeMap<&str, &Body>,
     closure_bodies: &BTreeSet<&str>,
-) -> bool {
-    let mut stack = vec![(start_body, start_arg)];
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    while let Some((cur, vc)) = stack.pop() {
-        if !seen.insert((cur.clone(), format!("{vc:?}"))) || closure_bodies.contains(cur.as_str()) {
-            return false;
-        }
-        let Some(sites) = call_sites.get(&cur).filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        for (caller, args, sink) in sites {
-            match owner_of_call_arena(&vc, args, *sink) {
-                Some(Own::Lex(_)) => {}
-                Some(o @ Own::Param(_)) => {
-                    let Some(cb) = unique.get(caller.as_str()) else { return false };
-                    let Some(next @ CallArena::Arg(_)) = call_arena_of(cb, o) else { return false };
-                    stack.push((caller.clone(), next));
+    visiting: &mut BTreeSet<(&'a str, CallArena)>,
+    memo: &mut BTreeMap<(&'a str, CallArena), bool>,
+) -> (bool, bool) {
+    let key = (cur, vc);
+    if let Some(&cached) = memo.get(&key) {
+        return (cached, false);
+    }
+    if !visiting.insert(key) {
+        return (false, true); // real cycle on current path
+    }
+    if closure_bodies.contains(cur) {
+        visiting.remove(&key);
+        memo.insert(key, false);
+        return (false, false);
+    }
+    let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
+        visiting.remove(&key);
+        memo.insert(key, false);
+        return (false, false);
+    };
+    let mut hit_cycle = false;
+    let mut ok = true;
+    for (caller, args, sink) in sites {
+        match owner_of_call_arena(&vc, args, *sink) {
+            Some(Own::Lex(_)) => {}
+            Some(o @ Own::Param(_)) => {
+                let Some(cb) = unique.get(caller.as_str()) else {
+                    ok = false;
+                    break;
+                };
+                let Some(next @ CallArena::Arg(_)) = call_arena_of(cb, o) else {
+                    ok = false;
+                    break;
+                };
+                let (sub_ok, sub_cyc) = all_callers_lexical(caller.as_str(), next, call_sites, unique, closure_bodies, visiting, memo);
+                hit_cycle |= sub_cyc;
+                if !sub_ok {
+                    ok = false;
+                    break;
                 }
-                _ => return false,
+            }
+            _ => {
+                ok = false;
+                break;
             }
         }
     }
-    true
+    visiting.remove(&key);
+    if !hit_cycle {
+        memo.insert(key, ok);
+    }
+    (ok, hit_cycle)
+}
+
+/// Checks `IfCaller(cur, hc, vc)` recursively across all call sites with path-local cycle detection (`visiting`) and memoization
+/// (`memo`), so converging acyclic diamond paths reuse the proven result instead of rejecting as a cycle.
+#[allow(clippy::too_many_arguments)]
+fn resolve_caller_cond<'a>(
+    cur: &'a str,
+    hc: CallArena,
+    vc: CallArena,
+    call_sites: &'a BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>>,
+    unique: &BTreeMap<&str, &Body>,
+    closure_bodies: &BTreeSet<&str>,
+    visiting: &mut BTreeSet<(&'a str, CallArena, CallArena)>,
+    memo: &mut BTreeMap<(&'a str, CallArena, CallArena), bool>,
+    lex_visiting: &mut BTreeSet<(&'a str, CallArena)>,
+    lex_memo: &mut BTreeMap<(&'a str, CallArena), bool>,
+) -> (bool, bool) {
+    let key = (cur, hc, vc);
+    if let Some(&cached) = memo.get(&key) {
+        return (cached, false);
+    }
+    if !visiting.insert(key) {
+        return (false, true); // real cycle on current path (I7)
+    }
+    if closure_bodies.contains(cur) {
+        visiting.remove(&key);
+        memo.insert(key, false);
+        return (false, false);
+    }
+    let Some(sites) = call_sites.get(cur).filter(|s| !s.is_empty()) else {
+        visiting.remove(&key);
+        memo.insert(key, false);
+        return (false, false);
+    };
+    let mut hit_cycle = false;
+    let mut ok = true;
+    for (caller, args, sink) in sites {
+        let (Some(ho), Some(vo)) = (owner_of_call_arena(&hc, args, *sink), owner_of_call_arena(&vc, args, *sink)) else {
+            ok = false;
+            break;
+        };
+        if ho == vo {
+            continue;
+        }
+        let Some(caller_body) = unique.get(caller.as_str()) else {
+            ok = false;
+            break;
+        };
+        if let (Own::Lex(rh), Own::Lex(rv)) = (ho, vo) {
+            if lex_encloses(caller_body, rh, rv) {
+                continue;
+            }
+        }
+        if let (Own::Lex(_), Some(next_v @ CallArena::Arg(_))) = (ho, call_arena_of(caller_body, vo)) {
+            let (lex_ok, lex_cyc) = all_callers_lexical(caller.as_str(), next_v, call_sites, unique, closure_bodies, lex_visiting, lex_memo);
+            hit_cycle |= lex_cyc;
+            if lex_ok {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        let (Some(next_h), Some(next_v)) = (call_arena_of(caller_body, ho), call_arena_of(caller_body, vo)) else {
+            ok = false;
+            break;
+        };
+        let (sub_ok, sub_cyc) = resolve_caller_cond(caller.as_str(), next_h, next_v, call_sites, unique, closure_bodies, visiting, memo, lex_visiting, lex_memo);
+        hit_cycle |= sub_cyc;
+        if !sub_ok {
+            ok = false;
+            break;
+        }
+    }
+    visiting.remove(&key);
+    if !hit_cycle {
+        memo.insert(key, ok);
+    }
+    (ok, hit_cycle)
 }
 
 /// Resolves independent whole-program containment proofs from settled audits of a closed, fully verified program.
@@ -1157,65 +1332,38 @@ fn compute_contained_fields(
     unique: &BTreeMap<&str, &Body>,
     closure_bodies: &BTreeSet<&str>,
 ) -> BTreeSet<FieldId> {
-    let mut writes: BTreeMap<FieldId, Vec<(String, WriteProof)>> = BTreeMap::new();
+    let mut writes: BTreeMap<FieldId, Vec<(&str, &WriteProof)>> = BTreeMap::new();
     let mut call_sites: BTreeMap<String, Vec<(String, Vec<Option<Own>>, Option<Own>)>> = BTreeMap::new();
+    let mut any_call_closure = false;
     for (body_name, blocks) in audits {
         for ba in blocks.values() {
             if ba.has_unknown_call || ba.has_unclassified_write {
                 return BTreeSet::new();
             }
+            any_call_closure |= ba.has_call_closure;
             for (f, w) in &ba.writes {
-                writes.entry(f.clone()).or_default().push((body_name.clone(), w.clone()));
+                writes.entry(f.clone()).or_default().push((body_name.as_str(), w));
             }
             for (callee, args, sink) in &ba.calls {
                 call_sites.entry(callee.clone()).or_default().push((body_name.clone(), args.clone(), *sink));
             }
         }
     }
-    let resolve_caller_cond = |body_name: &str, h: &CallArena, v: &CallArena| -> bool {
-        let mut stack: Vec<(String, CallArena, CallArena)> = vec![(body_name.to_string(), h.clone(), v.clone())];
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        while let Some((cur, hc, vc)) = stack.pop() {
-            if !seen.insert((cur.clone(), format!("{hc:?}={vc:?}"))) || closure_bodies.contains(cur.as_str()) {
-                return false; // cycle (I7) or closure target without named call sites
-            }
-            let Some(sites) = call_sites.get(&cur).filter(|s| !s.is_empty()) else {
-                return false;
-            };
-            for (caller, args, sink) in sites {
-                let (Some(ho), Some(vo)) = (owner_of_call_arena(&hc, args, *sink), owner_of_call_arena(&vc, args, *sink)) else {
-                    return false;
-                };
-                if ho == vo {
-                    continue;
-                }
-                let Some(caller_body) = unique.get(caller.as_str()) else { return false };
-                if let (Own::Lex(rh), Own::Lex(rv)) = (ho, vo) {
-                    if lex_encloses(caller_body, rh, rv) {
-                        continue;
-                    }
-                }
-                if let (Own::Lex(_), Some(next_v @ CallArena::Arg(_))) = (ho, call_arena_of(caller_body, vo)) {
-                    if all_callers_lexical(caller.clone(), next_v, &call_sites, unique, closure_bodies) {
-                        continue;
-                    }
-                    return false;
-                }
-                let (Some(next_h), Some(next_v)) = (call_arena_of(caller_body, ho), call_arena_of(caller_body, vo)) else {
-                    return false;
-                };
-                stack.push((caller.clone(), next_h, next_v));
-            }
-        }
-        true
-    };
+    // P0.3: a `CallClosure` in a program with no recorded `Rvalue::Closure` bodies has no complete target set.
+    if any_call_closure && closure_bodies.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut visiting = BTreeSet::new();
+    let mut memo = BTreeMap::new();
+    let mut lex_visiting = BTreeSet::new();
+    let mut lex_memo = BTreeMap::new();
     writes
         .into_iter()
         .filter(|(_, ws)| {
             !ws.is_empty()
                 && ws.iter().all(|(b, w)| match w {
                     WriteProof::SameArena => true,
-                    WriteProof::IfCaller { holder, value } => resolve_caller_cond(b, holder, value),
+                    WriteProof::IfCaller { holder, value } => resolve_caller_cond(b, *holder, *value, &call_sites, unique, closure_bodies, &mut visiting, &mut memo, &mut lex_visiting, &mut lex_memo).0,
                     WriteProof::Unproven => false,
                 })
         })
@@ -2609,20 +2757,26 @@ impl Ctx<'_> {
         // fields without a prior `fo` entry fail closed after the call.
         if t.kind.is_call() {
             if let Some(audit) = &self.audit {
-                if let TermKind::Call { callee, args, hidden, dest, .. } = &t.kind {
-                    let mut a = audit.borrow_mut();
-                    if !self.sums.field_effects.contains_key(callee) {
-                        a.cur.has_unknown_call = true;
+                match &t.kind {
+                    TermKind::Call { callee, args, hidden, dest, .. } => {
+                        let mut a = audit.borrow_mut();
+                        if self.sums.field_effects_ref(callee).is_none() {
+                            a.cur.has_unknown_call = true;
+                        }
+                        if !dest.is_bare() {
+                            a.cur.has_unclassified_write = true;
+                        }
+                        let arg_owners = args.iter().map(|op| op.place().and_then(|p| self.proven_place_owner(st, p))).collect();
+                        let sink_owner = hidden.last().and_then(|target| match self.ident(target, t.region, st) {
+                            Ident::Cur(o) => Some(o),
+                            _ => None,
+                        });
+                        a.cur.calls.push((callee.clone(), arg_owners, sink_owner));
                     }
-                    if !dest.is_bare() {
-                        a.cur.has_unclassified_write = true;
+                    TermKind::CallClosure { .. } => {
+                        audit.borrow_mut().cur.has_call_closure = true;
                     }
-                    let arg_owners = args.iter().map(|op| op.place().and_then(|p| self.proven_place_owner(st, p))).collect();
-                    let sink_owner = hidden.last().and_then(|target| match self.ident(target, t.region, st) {
-                        Ident::Cur(o) => Some(o),
-                        _ => None,
-                    });
-                    a.cur.calls.push((callee.clone(), arg_owners, sink_owner));
+                    _ => {}
                 }
             }
             match term_field_effects(&t.kind, self.body, self.tcx, self.sums) {
@@ -3835,11 +3989,35 @@ impl Ctx<'_> {
         // #473: a by-value copy of text, an array or a `Vec` whose elements hold no handle is new storage in the arena it names: it
         // carries nothing of its source, so the source's pin or provenance neither protects nor poisons the copy.
         let value_copy = matches!(&s.kind, StmtKind::CopyInto { src, .. } if self.place_ty(src).is_some_and(|t| !crate::mir::plan::copy_holds_handles(self.tcx, t)));
-        // #489: `copy_vec_into` allocates a fresh `Vec`/`SegVec` header in `arena` even when its elements hold handles; its header
-        // lives in `arena` (elements are opaque and never read via the header's provenance). Preserve poison if the source is marked.
+        // #489: `copy_vec_into` allocates a fresh `Vec`/`SegVec` header and buffer in `arena`, deep-copying/re-homing `Callable`,
+        // `Ref`/`ArenaRef`, and `String` elements, while shallow-copying plain values (including class handles: `value_ops.rs:208-218`).
+        // The header itself lives in `arena`, but poison from either a bare or projected source must still propagate — and when a
+        // source is projected without a proven non-poisoned field owner, mark the copy as poisoned so storing it cannot forge a fact.
         let vec_copy_src_poison = match &s.kind {
             StmtKind::CopyInto { dst, src, .. } if self.is_vec_copy(dst, src) => {
-                Some(src.is_bare() && prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison)))
+                let poisoned = if src.is_bare() {
+                    prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison))
+                } else {
+                    match Self::class_field(src) {
+                        Some((b, fk)) => {
+                            let holder_poison = prev.pv.get(&b).or_else(|| st.pv.get(&b)).is_some_and(|v| v.iter().any(|a| a.poison));
+                            let field_poison = self.field_may_be_poisoned(st, b, &self.holder_class(src), fk);
+                            let field_unproven = Self::site_of(st, b).is_none_or(|site| !st.fo.contains_key(&(site, fk)) || st.fo_old.contains(&(site, fk)));
+                            holder_poison || field_poison || field_unproven
+                        }
+                        None => true,
+                    }
+                };
+                // If elements carry object handles (shallow-copied, not re-allocated in `arena`), keep `unproven` on provenance when
+                // the source itself was unproven so element-handle dependence is never erased.
+                let shallow_objs = self.place_ty(src).and_then(|t| self.tcx.vec_elem(t)).is_some_and(|e| self.tcx.holds_object(e));
+                let src_unproven = shallow_objs
+                    && (if src.is_bare() {
+                        prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_none_or(|v| v.is_empty() || v.iter().any(|a| a.pairs.is_none()))
+                    } else {
+                        true
+                    });
+                Some(poisoned || src_unproven)
             }
             _ => None,
         };
@@ -3884,6 +4062,11 @@ impl Ctx<'_> {
         for (d, holder, field, owner, old, poison) in field_reads {
             let contained = field.as_ref().is_some_and(|f| self.sums.field_is_contained(f));
             let valid_owner = owner.filter(|_| !poison);
+            if valid_owner.is_none() {
+                if let Some(audit) = &self.audit {
+                    audit.borrow_mut().cur.had_unproven_field_read = true;
+                }
+            }
             let pv = match valid_owner {
                 Some(o) => Self::field_read_pv(st, &prev, holder, o, old),
                 None if poison || st.fo_poison_all => Some(BTreeSet::from([poisoned()])),
@@ -5721,6 +5904,337 @@ fun main(): i32 {
         main.blocks[0].stmts = new_stmts;
         let sums = Summaries::of(&bodies, &checked.tcx);
         assert!(!sums.field_is_contained(&FieldId { class: "Parent".into(), index: 0 }), "Parent.child across two dynamic arenas must NOT be contained");
+    }
+
+    #[test]
+    fn converging_diamond_call_paths_resolve_if_caller_and_all_callers_lexical() {
+        // PR #490 review thread PRRT_kwDOUjWs-c7GiJw3: two acyclic paths converging to the same `(body, cond)`
+        // must succeed instead of being rejected as a cycle by a globally shared `seen` set.
+        let src = r#"
+class Inner { n: i32 }
+class Outer { inner: Inner }
+fun make(x: Inner): Outer { return Outer(x) }
+fun path_a(x: Inner): Outer { return make(x) }
+fun path_b(x: Inner): Outer { return make(x) }
+fun main(): i32 {
+    val i = Inner(1)
+    val a = path_a(i)
+    val b = path_b(i)
+    return a.inner.n + b.inner.n
+}
+"#;
+        let (tcx, bodies, sums) = check_src_bodies(src);
+        // In `main`, `i = Inner(1)` is allocated in dynamic arena `_2`, whereas `path_a`/`path_b` receive lexical `r0` as `result_sink`:
+        // `IfCaller` correctly rejects the cross-arena pair (Dyn vs Lex).
+        assert!(!sums.field_is_contained(&FieldId { class: "Outer".into(), index: 0 }), "cross-arena Dyn/Lex call sites must NOT prove containment");
+        for b in &bodies {
+            assert!(crate::mir::safepoint::verify_executable_with(b, &tcx, &sums).is_empty(), "fn {}", b.name);
+        }
+
+        // Direct unit check for `all_callers_lexical` with converging diamond paths AND a real cycle.
+        // `make`'s `Local(1)` is `LocalKind::Arg` (`CallArena::Arg(0)`).
+        let body = bodies.iter().find(|b| b.name == "make").unwrap();
+        let unique = BTreeMap::from([("leaf", body), ("a", body), ("b", body), ("root", body)]);
+        let empty_closures = BTreeSet::new();
+        let diamond_sites = BTreeMap::from([
+            ("leaf".to_string(), vec![("a".to_string(), vec![Some(Own::Param(Local(1)))], None), ("b".to_string(), vec![Some(Own::Param(Local(1)))], None)]),
+            ("a".to_string(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], None)]),
+            ("b".to_string(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], None)]),
+        ]);
+        let (mut v, mut m) = (BTreeSet::new(), BTreeMap::new());
+        assert!(all_callers_lexical("leaf", CallArena::Arg(0), &diamond_sites, &unique, &empty_closures, &mut v, &mut m).0);
+        // Same diamond via `resolve_caller_cond` (a -> leaf and b -> leaf share `leaf`).
+        let cond_sites = BTreeMap::from([
+            ("leaf".to_string(), vec![("a".to_string(), vec![Some(Own::Param(Local(1)))], Some(Own::Sink)), ("b".to_string(), vec![Some(Own::Param(Local(1)))], Some(Own::Sink))]),
+            ("a".to_string(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], Some(Own::Lex(RegionId(0))))]),
+            ("b".to_string(), vec![("root".to_string(), vec![Some(Own::Lex(RegionId(0)))], Some(Own::Lex(RegionId(0))))]),
+        ]);
+        let (mut cv, mut cm, mut lv, mut lm) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
+        assert!(resolve_caller_cond("leaf", CallArena::ResultSink, CallArena::Arg(0), &cond_sites, &unique, &empty_closures, &mut cv, &mut cm, &mut lv, &mut lm).0);
+        // Real cycle must be rejected (I7).
+        let cyclic_sites = BTreeMap::from([
+            ("leaf".to_string(), vec![("a".to_string(), vec![Some(Own::Param(Local(1)))], None)]),
+            ("a".to_string(), vec![("leaf".to_string(), vec![Some(Own::Param(Local(1)))], None)]),
+        ]);
+        let (mut v, mut m) = (BTreeSet::new(), BTreeMap::new());
+        assert!(!all_callers_lexical("leaf", CallArena::Arg(0), &cyclic_sites, &unique, &empty_closures, &mut v, &mut m).0);
+        // Mixed call sites (one lexical, one dynamic) must be rejected.
+        let mixed_sites = BTreeMap::from([
+            ("leaf".to_string(), vec![("a".to_string(), vec![Some(Own::Lex(RegionId(0)))], None), ("b".to_string(), vec![Some(Own::Dyn(Local(1)))], None)]),
+        ]);
+        let (mut v, mut m) = (BTreeSet::new(), BTreeMap::new());
+        assert!(!all_callers_lexical("leaf", CallArena::Arg(0), &mixed_sites, &unique, &empty_closures, &mut v, &mut m).0);
+    }
+
+    #[test]
+    fn projected_vec_copy_into_preserves_source_poison_and_does_not_forge_fo() {
+        // PR #490 review thread PRRT_kwDOUjWs-c7GiJw7: `CopyInto` of a `Vec`/`SegVec` read from a field (`!src.is_bare()`)
+        // must propagate `fo_poison` / missing field proof instead of dropping it on the floor.
+        let src = r#"
+class Holder { items: Vec<i32> }
+fun main(): i32 {
+    val h = Holder(Vec::<i32>())
+    val c = h.items
+    return c.len()
+}
+"#;
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let holder = body.locals.iter().position(|d| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(d.ty)).as_deref() == Some("Holder")).map(|i| Local(i as u32)).unwrap();
+        let dst = body.locals.iter().position(|d| checked.tcx.is_vec(d.ty)).map(|i| Local(i as u32)).unwrap();
+        let proj_copy = Statement {
+            span: Default::default(),
+            node: None,
+            kind: StmtKind::CopyInto { dst: Place::local(dst), src: Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }, arena: ArenaTarget::Current },
+            debug: None,
+            region: RegionId(0),
+        };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        // Case 1: poisoned field -> copy keeps `poison: true` (and `claims_unproven` stays true).
+        let mut st = protected_holder(holder, &[7]);
+        st.fo_poison.insert((7, 0));
+        run_stmt(&cx, &mut st, &proj_copy);
+        assert!(st.pv[&dst].iter().any(|a| a.poison), "poisoned projected Vec copy must stay poisoned: {:?}", st.pv[&dst]);
+        assert!(Ctx::claims_unproven(&st, dst, holder));
+        // Case 2: unpoisoned field with NO `fo` -> conservatively poisoned (no forged provenance).
+        let mut st2 = protected_holder(holder, &[7]);
+        run_stmt(&cx, &mut st2, &proj_copy);
+        assert!(st2.pv[&dst].iter().any(|a| a.poison), "unproven projected Vec copy must stay poisoned: {:?}", st2.pv[&dst]);
+        // Case 3: exact non-poisoned field with valid `fo` -> clean header provenance in `arena`.
+        let mut st3 = protected_holder(holder, &[7]);
+        st3.fo.insert((7, 0), Own::Lex(RegionId(0)));
+        run_stmt(&cx, &mut st3, &proj_copy);
+        assert!(st3.pv[&dst].iter().all(|a| !a.poison), "proven projected Vec copy stays clean: {:?}", st3.pv[&dst]);
+        assert_eq!(st3.f.get(&dst), Some(&Own::Lex(RegionId(0))));
+    }
+
+    #[test]
+    fn summaries_of_invalidates_dependent_summaries_and_is_order_independent() {
+        // P0.2: if a body fails verification in Pass 2 while `contained_fields` / `ret_in_sink` were non-empty,
+        // `Summaries::of` discards Pass 2 and rebuilds with both empty — no summary may depend on an invalidated premise,
+        // and input order of `bodies` must not change the result.
+        let src = r#"
+class Inner { n: i32 }
+class Outer { inner: Inner }
+fun good_make(): Outer { return Outer(Inner(1)) }
+fun bad_fn(): i32 { return 0 }
+fun main(): i32 {
+    val o = good_make()
+    val x = o.inner
+    return x.n + bad_fn()
+}
+"#;
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        // Inject a real T1 violation into `bad_fn` (a registered Ref slot overwritten without Store).
+        let unit = checked.tcx.unit();
+        let ref_ty = checked.tcx.arena_ref(unit);
+        let bad = bodies.iter_mut().find(|b| b.name == "bad_fn").unwrap();
+        let rlocal = Local(bad.locals.len() as u32);
+        bad.locals.push(LocalDecl { ty: ref_ty, kind: LocalKind::Var, name: Some("bad_r".into()), region: RegionId(0) });
+        let reg = Statement { span: Default::default(), node: None, kind: StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: Place::local(rlocal), glue: DropGlue::RefSlot }, debug: None, region: RegionId(0) };
+        let bad_write = Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(rlocal), Rvalue::Use(Operand::Const(Const::Int(0)))), debug: None, region: RegionId(0) };
+        bad.blocks[0].stmts.insert(0, bad_write);
+        bad.blocks[0].stmts.insert(0, reg);
+        let sums_fwd = Summaries::of(&bodies, &checked.tcx);
+        let mut rev = bodies.clone();
+        rev.reverse();
+        let sums_rev = Summaries::of(&rev, &checked.tcx);
+        assert!(sums_fwd.contained_fields.is_empty() && sums_fwd.ret_in_sink.is_empty(), "invalid body must clear contained_fields and ret_in_sink");
+        assert!(!sums_fwd.field_effects.contains_key("bad_fn"), "invalid body must not export field_effects");
+        assert!(!sums_fwd.field_preserving.contains("bad_fn"), "invalid body must not export field_preserving");
+        assert_eq!(sums_fwd.contained_fields, sums_rev.contained_fields, "order independent");
+        assert_eq!(sums_fwd.ret_in_sink, sums_rev.ret_in_sink, "order independent");
+        assert_eq!(sums_fwd.field_effects, sums_rev.field_effects, "order independent");
+        assert_eq!(sums_fwd.field_preserving, sums_rev.field_preserving, "order independent");
+    }
+
+    #[test]
+    fn closure_unknown_disqualifies_containment_when_closure_set_incomplete_or_mutating() {
+        // P0.3a: a `CallClosure` in a program with no `Rvalue::Closure` bodies has no complete target set -> empty `contained_fields`.
+        let src = r#"
+class Inner { n: i32 }
+class Outer { inner: Inner }
+fun make(): Outer { return Outer(Inner(1)) }
+fun main(): i32 {
+    val o = make()
+    return o.inner.n
+}
+"#;
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let unit = checked.tcx.unit();
+        let fn_ty = checked.tcx.add(TyData::Func { params: vec![], ret: unit, kind: crate::hir::ClosureKind::Fn });
+        let main = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+        let _cb = Local(main.locals.len() as u32);
+        main.locals.push(LocalDecl { ty: fn_ty, kind: LocalKind::Arg, name: Some("cb".into()), region: RegionId(0) });
+        let mut ba = BlockAudit::default();
+        ba.has_call_closure = true;
+        ba.writes.push((FieldId { class: "Outer".into(), index: 0 }, WriteProof::SameArena));
+        let audits = BTreeMap::from([("main".to_string(), BTreeMap::from([(0usize, ba)]))]);
+        let unique = BTreeMap::from([("main", &*main)]);
+        let out = compute_contained_fields(&audits, &unique, &BTreeSet::new());
+        assert!(out.is_empty(), "CallClosure with empty closure_bodies must yield empty contained_fields");
+
+        // P0.3b: a closure body that allocates directly in `object_arena(x)` preserves `SameArena` containment,
+        // while a closure body that writes an external parameter `v` into `x.inner` disqualifies `Outer.inner` from `contained_fields`.
+        let same_arena_src = r#"
+class Inner { n: i32 }
+class Outer { inner: Inner }
+fun apply(o: Outer, f: (Outer) -> i32): i32 { return f(o) }
+fun main(): i32 {
+    val o = Outer(Inner(1))
+    return apply(o, { x ->
+        x.inner = Inner(2)
+        x.inner.n
+    })
+}
+"#;
+        let (_tcx, bodies, same_sums) = check_src_bodies(same_arena_src);
+        assert!(same_sums.field_is_contained(&FieldId { class: "Outer".into(), index: 0 }), "closure allocating in object_arena(x) preserves SameArena");
+
+        // A closure body performing an `IfCaller` write into `Outer.inner` MUST disqualify `Outer.inner`
+        // even when every call site has matching lexical arenas, because `resolve_caller_cond` rejects closure bodies.
+        let mut cba = BlockAudit::default();
+        cba.writes.push((FieldId { class: "Outer".into(), index: 0 }, WriteProof::IfCaller { holder: CallArena::Arg(0), value: CallArena::Arg(1) }));
+        let mut call_ba = BlockAudit::default();
+        call_ba.calls.push(("main$closure0".to_string(), vec![Some(Own::Lex(RegionId(0))), Some(Own::Lex(RegionId(0)))], None));
+        let audits = BTreeMap::from([
+            ("main$closure0".to_string(), BTreeMap::from([(0usize, cba)])),
+            ("main".to_string(), BTreeMap::from([(0usize, call_ba)])),
+        ]);
+        let closure_body = bodies.iter().find(|b| b.name == "main$closure0").unwrap();
+        let main_body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let unique = BTreeMap::from([("main$closure0", closure_body), ("main", main_body)]);
+        let cset = BTreeSet::from(["main$closure0"]);
+        assert!(compute_contained_fields(&audits, &unique, &cset).is_empty(), "IfCaller write inside a closure body must disqualify containment");
+    }
+
+    #[test]
+    fn ret_in_sink_rejects_mixed_or_non_sink_returns() {
+        // P0.4: a body returning `ResultSink` on one branch and a parameter on the other must NOT enter `ret_in_sink`.
+        let src = r#"
+class Box { n: i32 }
+fun pick(flag: bool, arg: Box): Box {
+    if (flag) {
+        return Box(1)
+    }
+    return arg
+}
+fun main(): i32 {
+    val b = Box(2)
+    val r = pick(true, b)
+    return r.n
+}
+"#;
+        let (_tcx, _bodies, sums) = check_src_bodies(src);
+        assert!(!sums.ret_in_sink.contains("pick"), "mixed ResultSink/Param return must not enter ret_in_sink");
+        // Pure fresh factory returning from `ResultSink` on every path DOES enter `ret_in_sink`.
+        let ok_src = r#"
+class Box { n: i32 }
+fun make(): Box { return Box(42) }
+fun main(): i32 { return make().n }
+"#;
+        let (_tcx, _bodies, ok_sums) = check_src_bodies(ok_src);
+        assert!(ok_sums.ret_in_sink.contains("make"), "fresh ResultSink factory enters ret_in_sink");
+    }
+
+    #[test]
+    fn region_reset_clears_fo_keeps_poison_and_lex_encloses_is_directional() {
+        let src = r#"
+class Child { n: i32 }
+class Parent { child: Child }
+fun main(): i32 {
+    val p = Parent(Child(1))
+    {
+        val c = p.child
+        return c.n
+    }
+    return 0
+}
+"#;
+        let mut checked = crate::frontend::check(src);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        assert!(body.regions.len() >= 2, "expected nested regions: {:?}", body.regions);
+        // Inner region (1) is enclosed by outer region (0), never the reverse.
+        assert!(lex_encloses(body, RegionId(1), RegionId(0)));
+        assert!(!lex_encloses(body, RegionId(0), RegionId(1)));
+        // `RegionReset` clears `fo` and `fo_old` while preserving `fo_poison`.
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let mut st = s();
+        st.fo.insert((7, 0), Own::Lex(RegionId(0)));
+        st.fo_old.insert((7, 0));
+        st.fo_poison.insert((7, 0));
+        let reset = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(0), dst: Local(0) }, debug: None, region: RegionId(0) };
+        let (fo, _, _, fo_old, fo_poison) = cx.fo_transfer(&st, &reset, 0);
+        assert!(fo.is_empty() && fo_old.is_empty());
+        assert!(fo_poison.contains(&(7, 0)), "RegionReset must preserve fo_poison");
+    }
+
+    #[test]
+    fn generic_instances_produce_distinct_field_ids_and_vec_of_class_stays_poisoned() {
+        let src = r#"
+class A { x: i32 }
+class B { y: i32 }
+class Box<T> { value: T }
+class Holder { items: Vec<i32> }
+fun write_a(b: Box<A>) { b.value = A(3) }
+fun write_b(b: Box<B>) { b.value = B(4) }
+fun main(): i32 {
+    val a = A(1)
+    val b = B(2)
+    val ba: Box<A> = Box(a)
+    val bb: Box<B> = Box(b)
+    write_a(ba)
+    write_b(bb)
+    val h = Holder(Vec::<i32>())
+    val c = h.items
+    return c.len()
+}
+"#;
+        let (mut tcx, bodies, sums) = {
+            let mut checked = crate::frontend::check(src);
+            let (hir, report) = (checked.hir.take().unwrap_or_else(|| panic!("diags: {:?}", checked.diagnostics)), checked.report.take().unwrap());
+            let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+            let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+            let sums = Summaries::of(&bodies, &checked.tcx);
+            (checked.tcx, bodies, sums)
+        };
+        let fx_a = sums.field_effects("write_a");
+        let fx_b = sums.field_effects("write_b");
+        assert_ne!(fx_a, fx_b, "monomorphized Box<A>.value and Box<B>.value must have distinct FieldIds");
+        assert!(!fx_a.is_unknown() && !fx_b.is_unknown());
+
+        // MIR-level guard: a bare `CopyInto` of `Vec<A>` (shallow-copied object handles) with unproven source `pv` stays poisoned.
+        let mut body = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+        let a_ty = body.locals.iter().find(|d| crate::mono::class_instance_name(&tcx, tcx.deref_ty(d.ty)).as_deref() == Some("A")).map(|d| tcx.deref_ty(d.ty)).unwrap();
+        let dst = body.locals.iter().position(|d| tcx.is_vec(d.ty)).map(|i| Local(i as u32)).unwrap();
+        let TyData::Class(vec_def, _) = tcx.data(body.locals[dst.0 as usize].ty).clone() else { panic!("expected Vec class") };
+        let vec_a_ty = tcx.add(TyData::Class(vec_def, vec![a_ty]));
+        let src_l = Local(body.locals.len() as u32);
+        body.locals[dst.0 as usize].ty = vec_a_ty;
+        body.locals.push(LocalDecl { ty: vec_a_ty, kind: LocalKind::Var, name: Some("src_va".into()), region: RegionId(0) });
+        let bare_copy = Statement {
+            span: Default::default(),
+            node: None,
+            kind: StmtKind::CopyInto { dst: Place::local(dst), src: Place::local(src_l), arena: ArenaTarget::Current },
+            debug: None,
+            region: RegionId(0),
+        };
+        let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let mut st = s();
+        run_stmt(&cx, &mut st, &bare_copy);
+        assert!(st.pv[&dst].iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);
     }
 
 }

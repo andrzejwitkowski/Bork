@@ -146,7 +146,8 @@ fn case1_callee_only_controls_emit() {
 
 #[test]
 fn case1_argument_write_is_not_emitted() {
-    assert_rejected_and_not_emitted("case1_argument_write", &gate_fixtures::case1_argument_write(), "Conf: Create");
+    // #489: `touch` writes `Parent.n`, not `Parent.child`, so `Parent.child`'s `Conf` proof is preserved.
+    assert_emits("case1_argument_write", &gate_fixtures::case1_argument_write());
 }
 
 #[test]
@@ -156,12 +157,15 @@ fn case1_argument_write_child_is_not_emitted() {
 
 #[test]
 fn case1_fresh_write_is_not_emitted() {
-    assert_rejected_and_not_emitted("case1_fresh_write", &gate_fixtures::case1_fresh_write(), "Conf: Create");
+    // #489: `touch` writes only a field of a fresh `Box`, not `Parent.child`.
+    assert_emits("case1_fresh_write", &gate_fixtures::case1_fresh_write());
 }
 
 #[test]
 fn case1_wrapper_argument_write_is_not_emitted() {
-    assert_rejected_and_not_emitted("case1_wrapper_argument_write", &gate_fixtures::case1_wrapper_argument_write(), "Conf: Create");
+    // #489: `relay` calling `touch(Parent.n)` preserves `Parent.child`; `relay` calling `touch(Parent.child)` is rejected and not emitted.
+    assert_emits("case1_wrapper_argument_write", &gate_fixtures::case1_wrapper_argument_write());
+    assert_rejected_and_not_emitted("case1_wrapper_argument_write_child", &gate_fixtures::case1_wrapper_argument_write_child(), "Conf: Create");
 }
 
 /// Plain regression negative, NOT loop-identity evidence: the loop's region exits drop every field-owner fact, so this
