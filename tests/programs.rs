@@ -262,8 +262,8 @@ mod codegen {
                 .arg(&path)
                 .output()
                 .expect("spawn bork build");
-            assert_ne!(check.status.code(), Some(0), "{rel}: expected check failure");
-            assert_ne!(build.status.code(), Some(0), "{rel}: expected build failure");
+            assert_eq!(check.status.code(), Some(1), "{rel}: expected check exit code 1, got {:?}", check.status);
+            assert_eq!(build.status.code(), Some(1), "{rel}: expected build exit code 1, got {:?}", build.status);
             assert!(!bin.exists(), "{rel}: binary should not exist");
             assert_eq!(build.stderr, check.stderr, "{rel}: check and build diagnostics differ");
             let stderr = String::from_utf8_lossy(&build.stderr);
