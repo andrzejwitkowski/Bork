@@ -58,6 +58,24 @@ fn user_span(source: Option<&'static str>, span: Span) -> Option<Span> {
     source.is_none().then_some(span)
 }
 
+/// The storing method name (`"push"` / `"set"`) when `callee(args)` is a static call to the
+/// prelude's `Vec.{push,set}` or `SegVec.{push,set}` on a verified vector receiver.
+fn vec_store_method(tcx: &TyCtx, callee: &HirExpr, args: &[HirExpr]) -> Option<&'static str> {
+    let HirExprKind::Ident { name, use_kind } = &callee.kind else { return None };
+    if *use_kind == hir::UseKind::Copy {
+        return None;
+    }
+    let recv = args.first()?;
+    if !tcx.is_vec_class(recv.ty) {
+        return None;
+    }
+    match (tcx.is_segvec(tcx.deref_ty(recv.ty)), name.as_str()) {
+        (false, "Vec.push") | (true, "SegVec.push") if args.len() == 2 => Some("push"),
+        (false, "Vec.set") | (true, "SegVec.set") if args.len() == 3 => Some("set"),
+        _ => None,
+    }
+}
+
 fn mangle(base: &str, tcx: &TyCtx, args: &[TyId]) -> String {
     if args.is_empty() {
         return base.to_string();
@@ -589,10 +607,25 @@ impl<'a> Collector<'a> {
         let (hir, mut unnormalized) = (self.hir, Vec::<String>::new());
         // A read of a `T` is a plain `Local`/`Shared` read (typeck cannot know `T` is a `Ref`); once `T` is a `Ref`
         // it must clone the handle like every other `Ref` read (`RefCopy`).
+        // Stored-closure sites are keyed by post-order visit ordinal rather than `e.id`, because
+        // `check_instances` runs before `hir::number_nodes` (when every `e.id` is `NodeId::DUMMY`).
         let mut generic_reads = HashSet::new();
+        let mut stored_closure_sites = HashMap::new();
+        let mut visit = 0usize;
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
+            let at = visit;
+            visit += 1;
             if matches!(e.kind, HirExprKind::Ident { use_kind: hir::UseKind::Local | hir::UseKind::Shared, .. }) && tcx.has_param(e.ty) {
                 generic_reads.insert(e.id);
+            }
+            if let HirExprKind::Call { callee, args } = &e.kind {
+                if let Some(method) = vec_store_method(tcx, callee, args) {
+                    if let Some(arg) = args.last() {
+                        if !tcx.is_callable(arg.ty) {
+                            stored_closure_sites.insert(at, (method, e.span));
+                        }
+                    }
+                }
             }
         });
         let mut substitute = |ty: TyId| {
@@ -612,10 +645,23 @@ impl<'a> Collector<'a> {
         function.params.iter_mut().for_each(|param| param.ty = substitute(param.ty));
         function.return_ty = substitute(function.return_ty);
         hir::resolve_types(&mut function.body, &mut substitute);
+        let mut stored_closure_errors = Vec::new();
+        let mut visit = 0usize;
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
+            let at = visit;
+            visit += 1;
             if let HirExprKind::Ident { use_kind, .. } = &mut e.kind {
                 if generic_reads.contains(&e.id) && tcx.is_handle_clone(e.ty) {
                     *use_kind = hir::UseKind::RefCopy;
+                }
+            }
+            if let Some(&(method, site_span)) = stored_closure_sites.get(&at) {
+                if let HirExprKind::Call { args, .. } = &e.kind {
+                    if let Some(arg) = args.last() {
+                        if tcx.is_callable(arg.ty) && !tcx.is_captureless_closure(arg.ty) && !tcx.is_unknown(arg.ty) {
+                            stored_closure_errors.push((method, site_span));
+                        }
+                    }
                 }
             }
         });
@@ -631,6 +677,12 @@ impl<'a> Collector<'a> {
         for rule in ill_formed {
             let span = call_span.or(Some(function.name_span));
             self.diagnostics.push(error(format!("`{}`: {rule}", function.name), span).with_note(user_span(function.source, function.name_span), INSTANTIATED_FROM));
+        }
+        for (method, site_span) in stored_closure_errors {
+            let span = call_span.or(Some(function.name_span));
+            let note_span = site_span.and_then(|s| user_span(function.source, s)).or_else(|| user_span(function.source, function.name_span));
+            let message = format!("`{}`: {}", function.name, crate::typeck::STORED_CLOSURE_ERROR);
+            self.diagnostics.push(error(message, span).with_note(note_span, format!("`{method}` stores a closure in this generic definition")));
         }
     }
 

@@ -6,6 +6,8 @@ use crate::span::Span;
 
 use super::super::env::{Checked, Env};
 
+pub(crate) const STORED_CLOSURE_ERROR: &str = "a closure that captures can only be pushed into a `Vec` as a closure literal on a named vector; its environment must live in the vector's arena";
+
 /// The closure stored by `push` / `set` on the Bork `Vec` lives in the vector's arena, so only a closure literal on a named
 /// vector (or one that captures nothing) may be stored, and not one that borrows its captures.
 pub(super) fn check_stored_closure(receiver: &Expr, call: &Checked, span: Span, env: &mut Env<'_>) {
@@ -14,9 +16,9 @@ pub(super) fn check_stored_closure(receiver: &Expr, call: &Checked, span: Span, 
     let value = Checked { hir: arg.clone(), ty: arg.ty };
     env.reject_stored_view_closure(&value, "a `Vec`", arg.span.or(Some(span)));
     let owned = matches!(arg.kind, HirExprKind::Closure { .. }) && is_named(receiver);
-    let captureless = matches!(env.tcx.data(arg.ty), crate::ty::TyData::Closure { captures, .. } if captures.is_empty());
+    let captureless = env.tcx.is_captureless_closure(arg.ty);
     if !owned && !captureless && !env.tcx.is_unknown(arg.ty) {
-        env.error("a closure that captures can only be pushed into a `Vec` as a closure literal on a named vector; its environment must live in the vector's arena", arg.span.or(Some(span)));
+        env.error(STORED_CLOSURE_ERROR, arg.span.or(Some(span)));
     }
 }
 

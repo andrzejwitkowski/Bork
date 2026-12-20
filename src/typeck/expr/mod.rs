@@ -19,7 +19,7 @@ mod field;
 mod method;
 mod object;
 mod pat;
-mod vec;
+pub(super) mod vec;
 
 use crate::ast::{BinOp, BindingKind, Expr, UnaryOp};
 use crate::hir::{HirExpr, HirExprKind, Prim, UseKind};

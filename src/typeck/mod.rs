@@ -20,6 +20,7 @@ use crate::ty::{FnSig, FnSigs, TyCtx, TyId};
 
 use env::{ClassFieldInfo, ClassInfo, ClassTable, EnumInfo, EnumTable, Env, PendingParam, VariantInfo};
 use lower::lower_type;
+pub(crate) use expr::vec::STORED_CLOSURE_ERROR;
 
 /// Types used by sema, keyed by the AST node of a declaration name or field assignment.
 pub type NodeTypes = HashMap<AstId, TyId>;
