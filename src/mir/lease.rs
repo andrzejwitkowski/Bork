@@ -310,13 +310,10 @@ struct S {
     /// #482 (D/B): sites whose `frefs`/`fobjs` were invalidated by a targeted `CallClosure`.
     frefs_poison_sites: BTreeSet<u32>,
     fobjs_poison_sites: BTreeSet<u32>,
-    /// #482 (D): `fobjs` invalidation for calls and untracked object stores.
+    /// #482 (D): `fobjs` invalidation for calls and untracked object stores (applies to `escaped_sites` only).
     fobjs_poison_fields: BTreeSet<FieldId>,
     fobjs_poison_all: bool,
     fobjs_poison_closure: bool,
-    /// #482 (D): `fobjs` written through an untracked/mixed base (checked independently of `escaped_sites`).
-    fobjs_untracked_fields: BTreeSet<FieldId>,
-    fobjs_untracked_all: bool,
     /// #482 (D): holder sites captured by a closure local (for targeted `CallClosure` write invalidation).
     closure_targets: BTreeMap<Local, BTreeSet<u32>>,
     /// #482 (D): closure locals whose `closure_targets` set may be missing some writable site.
@@ -581,8 +578,6 @@ fn join(a: &S, b: &S) -> S {
         fobjs_poison_fields: a.fobjs_poison_fields.union(&b.fobjs_poison_fields).cloned().collect(),
         fobjs_poison_all: a.fobjs_poison_all || b.fobjs_poison_all,
         fobjs_poison_closure: a.fobjs_poison_closure || b.fobjs_poison_closure,
-        fobjs_untracked_fields: a.fobjs_untracked_fields.union(&b.fobjs_untracked_fields).cloned().collect(),
-        fobjs_untracked_all: a.fobjs_untracked_all || b.fobjs_untracked_all,
         closure_targets,
         closure_targets_incomplete,
         closure_may_write: a.closure_may_write.union(&b.closure_may_write).copied().collect(),
@@ -2878,16 +2873,13 @@ impl Ctx<'_> {
     }
 
     fn fobjs_poisoned(&self, st: &S, site: u32, field: u32) -> bool {
-        let fid = self.site_field_id(site, field);
-        if st.fobjs_poison_sites.contains(&site)
-            || st.fobjs_untracked_all
-            || fid.as_ref().is_some_and(|f| st.fobjs_untracked_fields.contains(f))
-        {
+        if st.fobjs_poison_sites.contains(&site) {
             return true;
         }
         if !st.escaped_sites.contains(&site) {
             return false;
         }
+        let fid = self.site_field_id(site, field);
         st.fobjs_poison_all
             || st.fobjs_poison_closure
             || fid.is_some_and(|f| st.fobjs_poison_fields.contains(&f))
@@ -3159,12 +3151,6 @@ impl Ctx<'_> {
                 out.extend(tg.iter().copied());
             }
             if st.fcaps_opaque_sites.contains(&s) {
-                opaque = true;
-            }
-            if st.fobjs_untracked_all
-                || self.site_class.get(&s).is_some_and(|c| st.fobjs_untracked_fields.iter().any(|f| f.class == *c))
-            {
-                out.extend(self.widened_fcaps(st, None));
                 opaque = true;
             }
             if st.escaped_sites.contains(&s) {
@@ -4627,10 +4613,12 @@ impl Ctx<'_> {
                             self.mark_escaped(st, newly_escaped);
                         }
                         if fell_back {
+                            // Any local object stored through an untracked/mixed base escapes through it.
+                            self.mark_escaped(st, s_pts.iter().copied());
                             if let Some(fid) = class_field_id(self.body, self.tcx, dst) {
-                                st.fobjs_untracked_fields.insert(fid);
+                                st.fobjs_poison_fields.insert(fid);
                             } else {
-                                st.fobjs_untracked_all = true;
+                                st.fobjs_poison_all = true;
                             }
                         }
                     }
@@ -8572,6 +8560,82 @@ fun main(): i32 {
         let (found, _, main) = check_main_with_only_scoped(readonly_clos, &["Node(5"]);
         let id_bb = call_block(&main, "id");
         assert!(!found.iter().any(|f| f.0 == id_bb && f.2.contains("Conf:")), "read-only closure must preserve Box.r frefs: {found:?}");
+
+        // --- 11. P2 (`fobjs_poison` precision): param field write must NOT poison fresh or unescaped independent OH ---
+        let param_write_fresh = r#"
+class Node { id: i32 }
+class H { cb: () -> i32 }
+class OH { h: H }
+fun read(f: () -> i32): i32 { return f() }
+fun go(p: OH): i32 {
+    val n: ArenaRef<Node> = Node(9)
+    val before = OH(H({ -> 3 }))
+    p.h = H({ -> 1 })
+    val fresh = OH(H({ -> 2 }))
+    return read(before.h.cb) + read(fresh.h.cb) + (n?.id ?: 0)
+}
+fun main(): i32 { return go(OH(H({ -> 0 }))) }
+"#;
+        let mut checked = crate::frontend::check(param_write_fresh);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize_unchecked(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let mut forced = false;
+        for b in &mut bodies {
+            if b.name == "go" {
+                for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                    if let StmtKind::ArenaCreateDynamic { scoped, parent, .. } = &mut s.kind {
+                        *scoped = true;
+                        *parent = ArenaTarget::Current;
+                        forced = true;
+                    }
+                }
+            }
+        }
+        assert!(forced);
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        let go = bodies.iter().find(|b| b.name == "go").unwrap();
+        let found = check(go, &checked.tcx, &sums);
+        assert!(found.iter().all(|f| !f.2.contains("Conf:")), "param write must not poison unescaped independent OH: {found:?}");
+
+        // --- 12. P2 (`fobjs_poison` soundness): escaped OH written via param MUST still fail `Conf` ---
+        let param_write_escaped = r#"
+class Node { id: i32 }
+class H { cb: () -> i32 }
+class OH { h: H }
+fun peek(o: &OH): i32 { return 1 }
+fun read(f: () -> i32): i32 { return f() }
+fun go(p: OH): i32 {
+    val k: ArenaRef<Node> = Node(9)
+    val g: () -> i32 = move (k) { -> k?.id ?: 0 }
+    val o = OH(H({ -> 3 }))
+    peek(&o)
+    p.h = H({ -> 1 })
+    return read(o.h.cb)
+}
+fun main(): i32 { return go(OH(H({ -> 0 }))) }
+"#;
+        let mut checked = crate::frontend::check(param_write_escaped);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize_unchecked(&hir, &mut checked.tcx, &report).unwrap();
+        let mut bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        for b in &mut bodies {
+            if b.name == "go" {
+                for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                    if let StmtKind::ArenaCreateDynamic { scoped, parent, .. } = &mut s.kind {
+                        *scoped = true;
+                        *parent = ArenaTarget::Current;
+                    }
+                }
+            }
+        }
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        let go = bodies.iter().find(|b| b.name == "go").unwrap();
+        let found = check(go, &checked.tcx, &sums);
+        let read_bb = call_block(go, "read");
+        assert!(found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "escaped OH after param write must fail Conf on read: {found:?}");
     }
 
 }

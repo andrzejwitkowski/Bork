@@ -382,7 +382,7 @@ impl<'h> Escape<'h, '_> {
             for arg in args {
                 let d = self.place(arg, None);
                 deepest = deepest.max(d);
-                if !self.tcx.is_managed_ref(arg.ty) {
+                if self.maybe_arena(arg.ty) && !self.tcx.is_managed_ref(arg.ty) {
                     deepest_non_ref = deepest_non_ref.max(d);
                 }
             }

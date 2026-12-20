@@ -328,9 +328,10 @@ impl<'a> FnBuilder<'a> {
         // (`return`, or a `val` that is returned: `sinks::result_hoists`), the current region otherwise.
         let arena = if is_move && !captures.is_empty() {
             match &self.sink {
-                // A closure value does not name its variable's arena (as an object handle does): use the region the variable was declared in.
-                // A `Vec` header names its arena at run time (it may be a `&rw` parameter).
-                                // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
+                // A closure value does not name its variable's arena (as an object handle does): use the region the variable was declared in,
+                // or `ResultSink` when the owner binding was itself placed in `ResultSink` (e.g. a returned `Vec<()->T>`).
+                // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
+                ArenaTarget::Home(h) if matches!(self.decl_sinks.get(h), Some(super::SinkKey::Other(ArenaTarget::ResultSink))) => ArenaTarget::ResultSink,
                 ArenaTarget::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaTarget::ObjectArena(*h),
                 ArenaTarget::Home(h) => ArenaTarget::Region(self.locals[h.0 as usize].region),
                 other => other.clone(),

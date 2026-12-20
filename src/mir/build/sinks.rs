@@ -304,25 +304,8 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
     for ret in &returns {
         collect_result_tails(ret, &mut tails);
     }
-    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut BTreeSet<String>| match &ret.kind {
-        HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
-            collect_idents_set(fields, tcx, &callable_locals, used);
-        }
-        HirExprKind::MakeClosure { captures, .. } => {
-            for cap in captures {
-                if !is_copied_closure_capture(tcx, cap.ty) {
-                    collect_idents_set(std::slice::from_ref(cap), tcx, &callable_locals, used);
-                }
-            }
-        }
-        HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) || (can_hold_object(tcx, ret.ty) && expr_mentions_callable(ret, tcx, &callable_locals)) => {
-            for arg in args {
-                if tcx.is_callable(ret.ty) || expr_mentions_callable(arg, tcx, &callable_locals) {
-                    collect_idents_set(std::slice::from_ref(arg), tcx, &callable_locals, used);
-                }
-            }
-        }
-        _ => {}
+    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut BTreeSet<String>| {
+        seed_tail_rec(ret, tcx, &callable_locals, used);
     };
     for ret in &tails {
         seed_tail(ret, tcx, &mut used);
@@ -337,8 +320,21 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
             }
         }
     }
+    let mut vec_pushes = Vec::new();
+    collect_vec_pushes(body, tcx, &mut vec_pushes);
     loop {
         let mut changed = false;
+        for (recv, args) in &vec_pushes {
+            if used.contains(recv) {
+                for arg in *args {
+                    let mut add = BTreeSet::new();
+                    seed_tail_rec(arg, tcx, &callable_locals, &mut add);
+                    for n in add {
+                        changed |= used.insert(n);
+                    }
+                }
+            }
+        }
         for (name, value) in &decls {
             if used.contains(name) {
                 let mut vtails = Vec::new();
@@ -388,7 +384,11 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
 }
 
 fn can_hold_object(tcx: &TyCtx, ty: crate::ty::TyId) -> bool {
-    !tcx.is_managed_ref(ty) && !is_copied_closure_capture(tcx, ty) && (tcx.record_def(ty).is_some() || tcx.enum_args(ty).is_some())
+    let mut inner = tcx.deref_ty(ty);
+    while let crate::ty::TyData::ArenaRef(t) | crate::ty::TyData::AdapRef(t) = tcx.data(tcx.base(inner)) {
+        inner = *t;
+    }
+    !is_copied_closure_capture(tcx, inner) && (tcx.record_def(inner).is_some() || tcx.enum_args(inner).is_some())
 }
 
 fn expr_mentions_callable(e: &HirExpr, tcx: &TyCtx, callable_locals: &BTreeSet<String>) -> bool {
@@ -401,7 +401,11 @@ fn expr_mentions_callable(e: &HirExpr, tcx: &TyCtx, callable_locals: &BTreeSet<S
         HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
             fields.iter().any(|f| expr_mentions_callable(f, tcx, callable_locals))
         }
-        HirExprKind::Some(inner) | HirExprKind::Unary { expr: inner, .. } => {
+        HirExprKind::Some(inner)
+        | HirExprKind::RefCreate(inner)
+        | HirExprKind::ArenaToRef(inner)
+        | HirExprKind::RefToArena(inner)
+        | HirExprKind::Unary { expr: inner, .. } => {
             expr_mentions_callable(inner, tcx, callable_locals)
         }
         HirExprKind::Call { args, .. } => can_hold_object(tcx, e.ty) && args.iter().any(|a| expr_mentions_callable(a, tcx, callable_locals)),
@@ -432,6 +436,68 @@ fn is_copied_closure_capture(tcx: &TyCtx, ty: crate::ty::TyId) -> bool {
         || tcx.is_array(ty)
         || (tcx.is_nullable(ty)
             && tcx.enum_args(ty).and_then(|(_, a)| a.first()).is_some_and(|&inner| tcx.is_string(inner) || tcx.is_array(inner)))
+}
+
+fn seed_tail_rec(ret: &HirExpr, tcx: &TyCtx, callable_locals: &BTreeSet<String>, used: &mut BTreeSet<String>) {
+    match &ret.kind {
+        HirExprKind::RefCreate(inner) | HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) => {
+            seed_tail_rec(inner, tcx, callable_locals, used);
+        }
+        HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
+            collect_idents_set(fields, tcx, callable_locals, used);
+        }
+        HirExprKind::MakeClosure { captures, .. } => {
+            for cap in captures {
+                if !is_copied_closure_capture(tcx, cap.ty) {
+                    collect_idents_set(std::slice::from_ref(cap), tcx, callable_locals, used);
+                }
+            }
+        }
+        HirExprKind::Closure { captures, .. } => {
+            for cap in captures {
+                if !is_copied_closure_capture(tcx, cap.ty) {
+                    used.insert(cap.name.clone());
+                }
+            }
+        }
+        HirExprKind::Call { args, .. } if tcx.is_callable(ret.ty) || (can_hold_object(tcx, ret.ty) && expr_mentions_callable(ret, tcx, callable_locals)) => {
+            for arg in args {
+                if tcx.is_callable(ret.ty) || expr_mentions_callable(arg, tcx, callable_locals) {
+                    collect_idents_set(std::slice::from_ref(arg), tcx, callable_locals, used);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collects `(vec_name, args)` for `Vec.push` / `Vec.set` calls so captures pushed into a
+/// returned `Vec` are hoisted into `ResultSink` together with the vector's closures.
+fn collect_vec_pushes<'a>(block: &'a HirBlock, tcx: &TyCtx, out: &mut Vec<(String, &'a [HirExpr])>) {
+    for stmt in &block.stmts {
+        if let HirStmt::Expr(e) = stmt {
+            if let HirExprKind::Call { callee, args } = &e.kind {
+                let is_store = matches!(
+                    &callee.kind,
+                    HirExprKind::Ident { name, .. } if matches!(name.as_str(), "push" | "set") || name.starts_with("Vec.push") || name.starts_with("Vec.set")
+                );
+                if is_store && args.len() > 1 {
+                    let recv = match &args[0].kind {
+                        HirExprKind::Unary { expr, .. } => expr.as_ref(),
+                        _ => &args[0],
+                    };
+                    if let HirExprKind::Ident { name: vname, .. } = &recv.kind {
+                        if tcx.is_vec(tcx.deref_ty(recv.ty)) {
+                            out.push((vname.clone(), &args[1..]));
+                        }
+                    }
+                }
+            }
+        }
+        for inner in nested_blocks(stmt) {
+            collect_vec_pushes(inner, tcx, out);
+        }
+    }
 }
 
 fn collect_result_tails<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
@@ -570,11 +636,21 @@ fn collect_idents_set(fields: &[crate::hir::HirExpr], tcx: &TyCtx, callable_loca
             HirExprKind::ObjectConstruct { fields, .. } | HirExprKind::EnumConstruct { fields, .. } => {
                 collect_idents_set(fields, tcx, callable_locals, out)
             }
-            HirExprKind::Some(inner) => collect_idents_set(std::slice::from_ref(inner.as_ref()), tcx, callable_locals, out),
+            HirExprKind::Some(inner)
+            | HirExprKind::RefCreate(inner)
+            | HirExprKind::ArenaToRef(inner)
+            | HirExprKind::RefToArena(inner) => collect_idents_set(std::slice::from_ref(inner.as_ref()), tcx, callable_locals, out),
             HirExprKind::MakeClosure { captures, .. } => {
                 for cap in captures {
                     if !is_copied_closure_capture(tcx, cap.ty) {
                         collect_idents_set(std::slice::from_ref(cap), tcx, callable_locals, out);
+                    }
+                }
+            }
+            HirExprKind::Closure { captures, .. } => {
+                for cap in captures {
+                    if !is_copied_closure_capture(tcx, cap.ty) {
+                        out.insert(cap.name.clone());
                     }
                 }
             }

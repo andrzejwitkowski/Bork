@@ -1372,6 +1372,31 @@ fn pr491_r2_end_to_end_matrix() {
             "class Node { id: i32 }\nfun take(f: () -> i32, r: ArenaRef<Node>): i32 { return f() + (r?.id ?: 0) }\nfun main(): i32 { val a: ArenaRef<Node> = Node(7)\n val b: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (a) { -> a?.id ?: 0 }\n println(take(g, b))\n return 0 }\n",
             "15\n",
         ),
+        (
+            "r3_scalar_loop_fields",
+            "class P { v: i32\n f: bool\n d: f64 }\nfun mk_i(x: i32): () -> i32 { return move (x) { -> x } }\nfun mk_b(b: bool): () -> i32 { return move (b) { -> if (b) { 1 } else { 0 } } }\nfun mk_cl(): () -> i32 {\n var i = 0\n while (true) {\n  val p = P(7, true, 1.5)\n  if (i == 2) { return mk_i(p.v) }\n  i = i + 1\n }\n return { -> 0 } }\nfun mk_cb(): () -> i32 {\n var i = 0\n while (true) {\n  val p = P(7, true, 1.5)\n  if (i == 2) { return mk_b(p.f) }\n  i = i + 1\n }\n return { -> 0 } }\nfun main(): i32 {\n val f1 = mk_cl()\n val f2 = mk_cb()\n println(f1() + f2())\n println(f1())\n return 0 }\n",
+            "8\n7\n",
+        ),
+        (
+            "r3_param_write_fresh",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass OH { h: H }\nfun read(f: () -> i32): i32 { return f() }\nfun go(p: OH): i32 {\n val n: ArenaRef<Node> = Node(9)\n p.h = H({ -> 1 })\n val fresh = OH(H({ -> 2 }))\n return read(fresh.h.cb) + (n?.id ?: 0) }\nfun main(): i32 { println(go(OH(H({ -> 0 }))))\n return 0 }\n",
+            "11\n",
+        ),
+        (
+            "r3_arenaref_holder",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_ret",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_shadow_holder",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 {\n val h = H({ -> 1 })\n {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  return wrap(h)\n }\n}\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
     ];
     for (name, src, expected) in cases {
         let dir = scratch_dir(name);
