@@ -1487,3 +1487,81 @@ fn pr491_r2_end_to_end_matrix() {
         );
     }
 }
+
+#[test]
+fn vec_row_if_push_and_set_do_not_hoist_copied_string_buffer() {
+    // Plain `class Row { name: String }` is not a valid `Vec` element in Bork; verify the diagnostic,
+    // then exercise the valid `Vec<ArenaRef<Row>>` and `Vec<Ref<Row>>` forms (plus `Vec<String>`)
+    // end-to-end through the real frontend, monomorphizer, MIR builder, and codegen.
+    let plain_row_src = "class Row { name: String }\nfun mk(flag: bool): Vec<Row> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<Row> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 { return 0 }\n";
+    let dir = scratch_dir("vec_row_plain_rejected");
+    let (build, _) = bork_build(&dir, plain_row_src);
+    assert_ne!(build.status.code(), Some(0), "plain Vec<Row> should be rejected");
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        stderr.contains("`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `Row`"),
+        "unexpected plain Vec<Row> diagnostic: {stderr}"
+    );
+
+    let cases = [
+        (
+            "vec_arenaref_row_if_push",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<ArenaRef<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<ArenaRef<Row>> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_arenaref_row_if_set",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<ArenaRef<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<ArenaRef<Row>> = vecNew()\n v.push(Row(\"init\"))\n v.set(0, if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_ref_row_if_push",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<Ref<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<Ref<Row>> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_string_if_push",
+            "fun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<String> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<String> = vecNew()\n v.push(if (flag) { s } else { \"world\" })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0])\n println(v2[0])\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            false,
+        ),
+        (
+            "vec_string_if_set",
+            "fun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<String> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<String> = vecNew()\n v.push(\"init\")\n v.set(0, if (flag) { s } else { \"world\" })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0])\n println(v2[0])\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            false,
+        ),
+    ];
+
+    for (name, src, expected, check_row_copy) in cases {
+        let dir = scratch_dir(name);
+        let src_path = dir.join("main.bork");
+        std::fs::write(&src_path, src).unwrap();
+        let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(mir_out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&mir_out.stderr));
+        let mir = String::from_utf8_lossy(&mir_out.stdout);
+        let start = mir.find("fn mk ").unwrap_or_else(|| panic!("{name}: missing fn mk"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(
+            body.contains("intrinsic Concat(\"he\", \"llo\") in current"),
+            "{name}: source String buffer must stay in current (not hoisted to result_sink):\n{body}"
+        );
+        if check_row_copy {
+            assert!(body.contains("alloc Object { class: \"Row\" } in fresh"), "{name}: Row must live in its own dynamic arena:\n{body}");
+            assert!(body.contains("copy_into "), "{name}: Row.name must copy source String bytes into Row's arena:\n{body}");
+        }
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}
