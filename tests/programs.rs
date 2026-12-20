@@ -245,7 +245,9 @@ mod codegen {
         for rel in [
             "programs/check_fail/vec/generic_push_closure.bork",
             "programs/check_fail/vec/generic_set_closure.bork",
+            "programs/check_fail/vec/generic_index_assign_closure.bork",
             "programs/check_fail/vec/generic_segvec_push_closure.bork",
+            "programs/check_fail/vec/generic_segvec_set_closure.bork",
         ] {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
             let source = fs::read_to_string(&path).unwrap();

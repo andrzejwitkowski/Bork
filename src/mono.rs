@@ -654,8 +654,14 @@ impl<'a> Collector<'a> {
                 }
             }
             if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
-                if args.last().is_some_and(|arg| tcx.is_callable(arg.ty) && !tcx.is_captureless_closure(arg.ty)) {
-                    stored_closure_errors.push((method, e.span));
+                if let (Some(recv), Some(arg)) = (args.first(), args.last()) {
+                    if tcx.is_callable(arg.ty)
+                        && !tcx.is_captureless_closure(arg.ty)
+                        && tcx.ill_formed(recv.ty).is_none()
+                        && tcx.ill_formed(arg.ty).is_none()
+                    {
+                        stored_closure_errors.push((method, e.span));
+                    }
                 }
             }
         });

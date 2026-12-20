@@ -571,12 +571,17 @@ fn generic_push_normalizes_projection_before_checking_stored_closure() {
     let tcx = &mut checked.tcx;
     let param0 = tcx.param(crate::ty::ParamIdx(0));
     let proj = tcx.projection(param0, Some("Maker"), "Item");
+    let vec_proj = tcx.vec_of(proj);
+    let rw_vec_proj = tcx.ref_to_flag(vec_proj, true);
     let fn_maker = hir.impls.iter().find(|i| i.trait_name == "Maker").unwrap().self_ty;
     let push_fn = hir.functions.iter_mut().find(|f| f.name == "push_g").unwrap();
+    push_fn.params[0].ty = rw_vec_proj;
+    push_fn.params[1].ty = proj;
     hir::rewrite(&mut push_fn.body, &mut |ty| ty, &mut |e| {
         if let HirExprKind::Call { args, .. } = &mut e.kind {
-            if let Some(arg) = args.last_mut() {
-                arg.ty = proj;
+            if args.len() == 2 {
+                args[0].ty = rw_vec_proj;
+                args[1].ty = proj;
             }
         }
     });
@@ -587,10 +592,83 @@ fn generic_push_normalizes_projection_before_checking_stored_closure() {
     collector.origins.push(origin);
     collector.spans.push(None);
     let _ = collector.specialize(tcx, index);
+    let diag = collector
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("push_g<FnMaker>") && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR))
+        .unwrap_or_else(|| panic!("expected stored closure error, got {:?}", collector.diagnostics));
+    assert!(diag.span.is_some(), "expected primary span: {diag:?}");
     assert!(
-        collector.diagnostics.iter().any(|d| d.message.contains("push_g<FnMaker>") && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR)),
-        "{:?}",
+        diag.notes.iter().any(|n| n.message == "`push` stores a closure in this generic definition" && n.span.is_some()),
+        "expected `push` note with span: {diag:?}"
+    );
+}
+
+#[test]
+fn generic_push_checks_concrete_closure_captures_and_suppresses_ill_formed_redundancy() {
+    let base = "fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                fun main() {\n\
+                    var v = Vec::<i32>()\n\
+                    push_g(&rw v, 7)\n\
+                }\n";
+    let run_case = |instance_name: &str, vec_elem_kind: u8, arg_capturing: bool| -> Vec<Diagnostic> {
+        let mut checked = check(base);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let mut hir = checked.hir.take().unwrap();
+        let tcx = &mut checked.tcx;
+        let i32_ty = tcx.i32();
+        let func_ty = tcx.func(vec![], i32_ty);
+        let captures = if arg_capturing { vec![i32_ty] } else { vec![] };
+        let closure_ty = tcx.closure(vec![], i32_ty, crate::ty::ClosureKind::Fn, arg_capturing, captures);
+        let (recv_elem, arg_ty) = match vec_elem_kind {
+            0 => (func_ty, closure_ty),
+            _ => (closure_ty, closure_ty),
+        };
+        let vec_ty = tcx.vec_of(recv_elem);
+        let rw_vec_ty = tcx.ref_to_flag(vec_ty, true);
+        let push_fn = hir.functions.iter_mut().find(|f| f.name == "push_g").unwrap();
+        let param0 = tcx.param(crate::ty::ParamIdx(0));
+        let old_vec_ty = tcx.vec_of(param0);
+        let old_rw_vec_ty = tcx.ref_to_flag(old_vec_ty, true);
+        push_fn.params[0].ty = rw_vec_ty;
+        push_fn.params[1].ty = param0;
+        let unit_ty = tcx.prim(crate::hir::Prim::Unit);
+        let new_callee_ty = tcx.func(vec![rw_vec_ty, param0], unit_ty);
+        hir::rewrite(&mut push_fn.body, &mut |ty| {
+            if ty == old_rw_vec_ty {
+                rw_vec_ty
+            } else if ty == old_vec_ty {
+                vec_ty
+            } else {
+                ty
+            }
+        }, &mut |e| {
+            if let HirExprKind::Call { callee, .. } = &mut e.kind {
+                callee.ty = new_callee_ty;
+            }
+        });
+        let mut function = hir.functions[hir.functions.iter().position(|f| f.name == "push_g").unwrap()].clone();
+        function.name = instance_name.to_string();
+        function.generics = Vec::new();
+        let mut collector = Collector::new(&hir);
+        collector.substitute_type_arguments(tcx, &mut function, &[arg_ty], None);
         collector.diagnostics
+    };
+
+    let capturing_diags = run_case("push_g<closure_cap>", 0, true);
+    assert!(
+        capturing_diags.iter().any(|d| d.message.contains("push_g<closure_cap>") && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR)),
+        "{capturing_diags:?}"
+    );
+
+    let captureless_diags = run_case("push_g<closure_empty>", 0, false);
+    assert!(captureless_diags.is_empty(), "{captureless_diags:?}");
+
+    let ill_formed_diags = run_case("push_g<vec_of_closure>", 1, true);
+    assert!(ill_formed_diags.iter().any(|d| d.message.contains("`Vec` element")), "{ill_formed_diags:?}");
+    assert!(
+        ill_formed_diags.iter().all(|d| !d.message.contains(crate::typeck::STORED_CLOSURE_ERROR)),
+        "expected no redundant stored-closure error on ill-formed Vec: {ill_formed_diags:?}"
     );
 }
 
