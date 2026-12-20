@@ -1611,4 +1611,56 @@ fn vec_row_if_push_and_set_do_not_hoist_copied_string_buffer() {
             "{name}: expected clean ownership inner-region diagnostic, got: {stderr}"
         );
     }
+
+    // Confirming checks for PR #491 review items 2A (returned Vec aliases/calls) and 2B (closure field projections).
+    let ok_2a = [
+        (
+            "vec_alias_wrap_call_churn",
+            "class P { v: i32 }\nfun noise(x: i32): i32 {\n val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n val s = P(x + 3)\n val g = move (p, q) { -> p.v + q.v }\n return g() + r.v + s.v }\nfun wrap(v: Vec<() -> i32>): Vec<() -> i32> { return move v }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n return wrap(move v) }\nfun main(): i32 {\n val v = mk()\n var i = 0\n var sum = 0\n while (i < 50) {\n  sum = sum + noise(i)\n  i = i + 1\n }\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "vec_alias_assign_from_churn",
+            "class P { v: i32 }\nfun noise(x: i32): i32 {\n val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n val s = P(x + 3)\n val g = move (p, q) { -> p.v + q.v }\n return g() + r.v + s.v }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n var w: Vec<() -> i32> = vecNew()\n w = move v\n return w }\nfun main(): i32 {\n val v = mk()\n var i = 0\n var sum = 0\n while (i < 50) {\n  sum = sum + noise(i)\n  i = i + 1\n }\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+    ];
+    for (name, src, expected) in ok_2a {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    let rejected_2ab = [
+        (
+            "vec_move_alias_rejected",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n val w = move v\n return w }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `Vec<()->i32>` whose bytes live in an inner region is not supported",
+        ),
+        (
+            "vec_copy_alias_rejected",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n val w = v\n return w }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: use `move v` to transfer ownership",
+        ),
+        (
+            "holder_proj_direct_rejected",
+            "class P { v: i32 }\nclass Holder { cl: () -> i32 }\nfun mk(): () -> i32 {\n val p = P(7)\n val holder = Holder(move (p) { -> p.v })\n return holder.cl }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `()->i32` whose bytes live in an inner region is not supported",
+        ),
+        (
+            "holder_proj_local_rejected",
+            "class P { v: i32 }\nclass Holder { cl: () -> i32 }\nfun mk(): () -> i32 {\n val p = P(7)\n val holder = Holder(move (p) { -> p.v })\n val g = holder.cl\n return g }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `()->i32` whose bytes live in an inner region is not supported",
+        ),
+    ];
+    for (name, src, expected_msg) in rejected_2ab {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(stderr.contains(expected_msg), "{name}: expected {expected_msg:?}, got: {stderr}");
+    }
 }
