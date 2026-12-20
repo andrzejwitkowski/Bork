@@ -335,9 +335,10 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
                     let mut atails = Vec::new();
                     collect_result_tails(arg, &mut atails);
                     for at in atails {
-                        // Only trace callable/wrapper locals passed by Ident so plain Vec elements
-                        // (scalars, copied Strings, managed refs) are not hoisted blindly.
-                        if matches!(&at.kind, HirExprKind::Ident { name, .. } if !(tcx.is_callable(at.ty) || callable_locals.contains(name))) {
+                        // Only trace values that actually carry a callable so plain Vec elements
+                        // (scalars, copied Strings, managed refs, or plain records like `Row(s)` behind `if`)
+                        // are not hoisted blindly into the caller's result arena.
+                        if !expr_mentions_callable(at, tcx, &callable_locals) {
                             continue;
                         }
                         changed |= record_tail(at, &mut used, &mut trace_calls);
@@ -902,6 +903,51 @@ fun mk(): i32 {
         let sinks = decl_sinks(&f, &tcx);
         assert_eq!(sinks.get(&p_id), None, "unreturned Vec must not hoist capture p");
         assert_eq!(sinks.get(&g_id), None, "unreturned Vec must not hoist closure g");
+
+        // 9. Plain record constructed behind `if` (`if (true) { Row(s) } else { Row(s) }`) passed to
+        //    `Vec.push` must NOT hoist the copied `String` buffer `s` into `ResultSink`.
+        let row_src = r#"
+class Row { name: String }
+fun mk_s(): String { return "hello" }
+fun mk(): Vec<() -> i32> {
+    val s = mk_s()
+    val r = Row(s)
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    println(r.name)
+    return v
+}
+"#;
+        let (mut f, tcx) = mono_fn(row_src, "mk");
+        let s_id = decl_value_id(&f, "s");
+        let r_expr = {
+            let mut decls = Vec::new();
+            collect_decls(&f.body, &mut decls);
+            decls.into_iter().find(|(n, _)| n == "r").unwrap().1.clone()
+        };
+        let row_if = HirExpr {
+            kind: HirExprKind::If {
+                cond: Box::new(HirExpr { kind: HirExprKind::Bool { value: true }, ty: r_expr.ty, span: None, id: NodeId::synthetic(9011) }),
+                then_block: HirBlock {
+                    stmts: vec![HirStmt::Expr(r_expr.clone())],
+                    span: None,
+                    statement_spans: vec![],
+                    unsafe_: false,
+                },
+                else_block: Some(HirBlock {
+                    stmts: vec![HirStmt::Expr(r_expr.clone())],
+                    span: None,
+                    statement_spans: vec![],
+                    unsafe_: false,
+                }),
+            },
+            ty: r_expr.ty,
+            span: None,
+            id: NodeId::synthetic(9012),
+        };
+        rewrite_vec_store_arg(&mut f, "Vec.push", row_if);
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&s_id), None, "plain Row(s) behind `if` in Vec.push must not hoist s");
     }
 }
 
