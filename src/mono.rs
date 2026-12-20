@@ -65,11 +65,11 @@ fn vec_store_method(tcx: &TyCtx, callee: &HirExpr, args: &[HirExpr]) -> Option<&
     if *use_kind == hir::UseKind::Copy {
         return None;
     }
-    let recv = args.first()?;
-    if !tcx.is_vec_class(recv.ty) {
+    let recv_ty = tcx.deref_ty(args.first()?.ty);
+    if !tcx.is_vec(recv_ty) {
         return None;
     }
-    match (tcx.is_segvec(tcx.deref_ty(recv.ty)), name.as_str()) {
+    match (tcx.is_segvec(recv_ty), name.as_str()) {
         (false, "Vec.push") | (true, "SegVec.push") if args.len() == 2 => Some("push"),
         (false, "Vec.set") | (true, "SegVec.set") if args.len() == 3 => Some("set"),
         _ => None,
@@ -619,12 +619,10 @@ impl<'a> Collector<'a> {
                 generic_reads.insert(e.id);
             }
             if let HirExprKind::Call { callee, args } = &e.kind {
-                if let Some(method) = vec_store_method(tcx, callee, args) {
-                    if let Some(arg) = args.last() {
-                        if !tcx.is_callable(arg.ty) {
-                            stored_closure_sites.insert(at, (method, e.span));
-                        }
-                    }
+                if let Some(method) = vec_store_method(tcx, callee, args)
+                    .filter(|_| args.last().is_some_and(|arg| !tcx.is_callable(arg.ty)))
+                {
+                    stored_closure_sites.insert(at, method);
                 }
             }
         });
@@ -655,13 +653,9 @@ impl<'a> Collector<'a> {
                     *use_kind = hir::UseKind::RefCopy;
                 }
             }
-            if let Some(&(method, site_span)) = stored_closure_sites.get(&at) {
-                if let HirExprKind::Call { args, .. } = &e.kind {
-                    if let Some(arg) = args.last() {
-                        if tcx.is_callable(arg.ty) && !tcx.is_captureless_closure(arg.ty) && !tcx.is_unknown(arg.ty) {
-                            stored_closure_errors.push((method, site_span));
-                        }
-                    }
+            if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
+                if args.last().is_some_and(|arg| tcx.is_callable(arg.ty) && !tcx.is_captureless_closure(arg.ty)) {
+                    stored_closure_errors.push((method, e.span));
                 }
             }
         });
