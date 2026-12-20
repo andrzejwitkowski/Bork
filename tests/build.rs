@@ -1555,13 +1555,60 @@ fn vec_row_if_push_and_set_do_not_hoist_copied_string_buffer() {
             "{name}: source String buffer must stay in current (not hoisted to result_sink):\n{body}"
         );
         if check_row_copy {
-            assert!(body.contains("alloc Object { class: \"Row\" } in fresh"), "{name}: Row must live in its own dynamic arena:\n{body}");
-            assert!(body.contains("copy_into "), "{name}: Row.name must copy source String bytes into Row's arena:\n{body}");
+            let s_local = body
+                .lines()
+                .find(|l| l.contains("// label \"s\": String decl"))
+                .and_then(|l| l.trim().split(" = ").next())
+                .unwrap_or_else(|| panic!("{name}: missing decl for s in:\n{body}"));
+            let branch_copy = body
+                .lines()
+                .find(|l| l.trim().contains(&format!("= copy_into {s_local} in fresh")))
+                .unwrap_or_else(|| panic!("{name}: missing copy_into {s_local} in fresh arena for Row(s) branch:\n{body}"));
+            let arena = branch_copy
+                .rsplit(" in ")
+                .next()
+                .unwrap()
+                .trim();
+            assert!(
+                body.contains(&format!("alloc Object {{ class: \"Row\" }} in {arena}")),
+                "{name}: Row(s) branch must allocate Row in {arena} (the same fresh arena as copy_into {s_local}):\n{body}"
+            );
+            // Make sure the Row(s) allocation is inside the `if`-then branch (`region_enter r1`), not `Row("init")`.
+            let then_start = body.find("region_enter r1").unwrap_or_else(|| panic!("{name}: missing then region r1:\n{body}"));
+            let then_end = body[then_start..].find("region_exit r1").map_or(body.len(), |i| then_start + i);
+            let then_body = &body[then_start..then_end];
+            assert!(
+                then_body.contains(&format!("alloc Object {{ class: \"Row\" }} in {arena}"))
+                    && then_body.contains(&format!("= copy_into {s_local} in {arena}")),
+                "{name}: Row(s) alloc and copy_into {s_local} in {arena} must be inside then-branch r1:\n{then_body}"
+            );
         }
         let (build, binary) = bork_build(&dir, src);
         assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
         let out = Command::new(&binary).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    // Nested callable calls inside returned constructs in a loop (`return H(wrap(h))`, `return Some(H(wrap(h)))`)
+    // must be rejected cleanly by `escape.rs` ownership checking instead of hitting `Conf` ICE or dangling.
+    for (name, src) in [
+        (
+            "loop_nested_H_wrap_h",
+            "class H { cb: () -> i32 }\nclass P { v: i32 }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): H {\n var i = 0\n while (true) {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  if (i == 2) { return H(wrap(h)) }\n  i = i + 1\n }\n return H({ -> 0 }) }\nfun main(): i32 { val h = mk()\n println(h.cb())\n return 0 }\n",
+        ),
+        (
+            "loop_nested_Some_H_wrap_h",
+            "class H { cb: () -> i32 }\nclass P { v: i32 }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): H? {\n var i = 0\n while (true) {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  if (i == 2) { return Some(H(wrap(h))) }\n  i = i + 1\n }\n return None }\nfun main(): i32 { val opt = mk()\n return 0 }\n",
+        ),
+    ] {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected ownership rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("error: ownership:") && stderr.contains("inner region"),
+            "{name}: expected clean ownership inner-region diagnostic, got: {stderr}"
+        );
     }
 }

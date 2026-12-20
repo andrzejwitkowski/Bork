@@ -33,6 +33,7 @@ pub fn check_function(function: &HirFunction, tcx: &TyCtx, diagnostics: &mut Vec
     let mut escape = Escape {
         depth: 0,
         in_loop: false,
+        loop_call_escape: 0,
         result_sinks: decl_sinks(function, tcx),
         scopes: vec![params],
         tcx,
@@ -70,6 +71,9 @@ struct Local {
 struct Escape<'h, 'd> {
     depth: usize,
     in_loop: bool,
+    /// Set when a nested callable call inside a `return` construct (`H(wrap(h))`, `Some(H(wrap(h)))`)
+    /// takes a loop-local non-Ref arena argument and cannot safely allocate in `result_sink`.
+    loop_call_escape: usize,
     /// Which declarations are built in the caller's result arena (`mir::build::sinks`).
     result_sinks: HashMap<NodeId, Sink>,
     scopes: Vec<HashMap<&'h str, Local>>,
@@ -158,7 +162,9 @@ impl<'h> Escape<'h, '_> {
                 if !self.maybe_arena(value.ty) {
                     return;
                 }
-                if self.place(value, Some(0)) > 0 {
+                self.loop_call_escape = 0;
+                let returned_depth = self.place(value, Some(0)).max(self.loop_call_escape);
+                if returned_depth > 0 {
                     let note = self.param_note(value.ty);
                     reject(
                         self.diagnostics,
@@ -389,10 +395,14 @@ impl<'h> Escape<'h, '_> {
             // A directly returned call materializes its result in the caller's result sink (MIR `call_result_sink`),
             // not in an argument's arena; a reference result stays conservative, and a loop-local holder/closure
             // passed to a returned callable call cannot outlive the loop (`mark_decls` does not hoist loop decls).
+            let blocked_loop_call = self.in_loop && self.tcx.is_callable(expr.ty) && deepest_non_ref > 0;
+            if blocked_loop_call && sink == Some(0) {
+                self.loop_call_escape = self.loop_call_escape.max(deepest_non_ref);
+            }
             let to_result_sink = sink == Some(0)
                 && crate::mir::build::abi_for_return(self.tcx, expr.ty).result_sink
                 && !self.tcx.is_ref(expr.ty)
-                && !(self.in_loop && self.tcx.is_callable(expr.ty) && deepest_non_ref > 0);
+                && !blocked_loop_call;
             if self.maybe_arena(expr.ty) && !to_result_sink {
                 deepest
             } else {
