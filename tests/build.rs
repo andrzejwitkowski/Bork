@@ -1393,6 +1393,31 @@ fn pr491_r2_end_to_end_matrix() {
             "7\n",
         ),
         (
+            "r3_vec_closure_local_wrap",
+            "class Node { id: i32 }\nclass P { v: i32 }\nclass Q { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val q = Q(99)\n val n: ArenaRef<Node> = Node(5)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g) { -> g() })\n println(q.v + (n?.id ?: 0))\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "104\n7\n",
+        ),
+        (
+            "r3_vec_closure_alias_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val g2 = move g\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g2) { -> g2() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_set_direct",
+            "class Node { id: i32 }\nclass P { v: i32 }\nclass Q { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val q = Q(99)\n val n: ArenaRef<Node> = Node(5)\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move (p) { -> p.v })\n println(q.v + (n?.id ?: 0))\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "104\n7\n",
+        ),
+        (
+            "r3_vec_closure_set_local_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move (g) { -> g() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_call_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g = mk_cl(p)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g) { -> g() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
             "r3_shadow_holder",
             "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 {\n val h = H({ -> 1 })\n {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  return wrap(h)\n }\n}\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
             "7\n",
@@ -1405,5 +1430,60 @@ fn pr491_r2_end_to_end_matrix() {
         let out = Command::new(&binary).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    // Verify MIR placement for Vec closure variants: captured `P` and capturing closures outlive `mk`,
+    // while unrelated `Q` stays in `current` and unrelated `ArenaRef<Node>` stays `scoped=true`.
+    for name in ["r3_vec_closure_local_wrap", "r3_vec_closure_set_direct"] {
+        let src = cases.iter().find(|(n, _, _)| *n == name).unwrap().1;
+        let dir = scratch_dir(&format!("{name}_mir"));
+        let src_path = dir.join("main.bork");
+        std::fs::write(&src_path, src).unwrap();
+        let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(mir_out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&mir_out.stderr));
+        let mir = String::from_utf8_lossy(&mir_out.stdout);
+        let start = mir.find("fn mk ").unwrap_or_else(|| panic!("{name}: missing fn mk"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(body.contains("parent=root scoped=false"), "{name}: expected hoisted result arena:\n{body}");
+        assert!(body.contains("alloc Object { class: \"P\" } in fresh"), "{name}: P must be hoisted:\n{body}");
+        assert!(body.contains("alloc Object { class: \"Q\" } in current"), "{name}: unrelated Q must stay in current:\n{body}");
+        assert!(body.contains("parent=current scoped=true"), "{name}: unrelated Node arena must stay scoped:\n{body}");
+        assert!(body.contains("in result_sink"), "{name}: capturing closure must live in result_sink:\n{body}");
+    }
+
+    // Capturing closures passed directly as a local, alias, or call result into `Vec.push` / `Vec.set`
+    // are rejected by `typeck::expr::vec::check_stored_closure` with a user diagnostic.
+    let rejected_vec = [
+        (
+            "r3_vec_reject_local_push",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push(move g)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_alias_push",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val g2 = move g\n var v: Vec<() -> i32> = vecNew()\n v.push(move g2)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_local_set",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move g)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_call_push",
+            "class P { v: i32 }\nfun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }\nfun mk(): Vec<() -> i32> { val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(mk_cl(p))\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+    ];
+    for (name, src) in rejected_vec {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("a closure that captures can only be pushed into a `Vec` as a closure literal on a named vector"),
+            "{name}: unexpected diagnostic: {stderr}"
+        );
     }
 }

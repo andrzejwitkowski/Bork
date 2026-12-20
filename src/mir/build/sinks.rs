@@ -304,21 +304,26 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
     for ret in &returns {
         collect_result_tails(ret, &mut tails);
     }
-    let seed_tail = |ret: &HirExpr, tcx: &TyCtx, used: &mut BTreeSet<String>| {
-        seed_tail_rec(ret, tcx, &callable_locals, used);
-    };
-    for ret in &tails {
-        seed_tail(ret, tcx, &mut used);
-    }
-    for ret in &tails {
-        // Only a construct: a call's result may own bytes (a `String?`) that this does not move.
-        if let HirExprKind::Ident { name, .. } = &ret.kind {
+    let record_tail = |t: &HirExpr, used: &mut BTreeSet<String>, trace_calls: &mut BTreeSet<String>| -> bool {
+        let mut changed = false;
+        if let HirExprKind::Ident { name, .. } = &t.kind {
             if decls.iter().any(|(n, v)| n == name && is_result_construct(tcx, v)) {
-                used.insert(name.clone());
-            } else if tcx.is_callable(ret.ty) || callable_locals.contains(name) {
-                trace_calls.insert(name.clone());
+                changed |= used.insert(name.clone());
+            } else if tcx.is_callable(t.ty) || callable_locals.contains(name) {
+                changed |= trace_calls.insert(name.clone());
+            }
+        } else {
+            let mut add = BTreeSet::new();
+            seed_tail_rec(t, tcx, &callable_locals, &mut add);
+            for n in add {
+                changed |= used.insert(n);
             }
         }
+        changed
+    };
+    for ret in &tails {
+        // Only a construct: a call's result may own bytes (a `String?`) that this does not move.
+        record_tail(ret, &mut used, &mut trace_calls);
     }
     let mut vec_pushes = Vec::new();
     collect_vec_pushes(body, tcx, &mut vec_pushes);
@@ -327,10 +332,15 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
         for (recv, args) in &vec_pushes {
             if used.contains(recv) {
                 for arg in *args {
-                    let mut add = BTreeSet::new();
-                    seed_tail_rec(arg, tcx, &callable_locals, &mut add);
-                    for n in add {
-                        changed |= used.insert(n);
+                    let mut atails = Vec::new();
+                    collect_result_tails(arg, &mut atails);
+                    for at in atails {
+                        // Only trace callable/wrapper locals passed by Ident so plain Vec elements
+                        // (scalars, copied Strings, managed refs) are not hoisted blindly.
+                        if matches!(&at.kind, HirExprKind::Ident { name, .. } if !(tcx.is_callable(at.ty) || callable_locals.contains(name))) {
+                            continue;
+                        }
+                        changed |= record_tail(at, &mut used, &mut trace_calls);
                     }
                 }
             }
@@ -344,7 +354,7 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
                     if let HirExprKind::Ident { name: inner, .. } = &vt.kind {
                         add.insert(inner.clone());
                     } else {
-                        seed_tail(vt, tcx, &mut add);
+                        seed_tail_rec(vt, tcx, &callable_locals, &mut add);
                     }
                 }
                 for n in add {
@@ -353,25 +363,8 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
             } else if trace_calls.contains(name) {
                 let mut vtails = Vec::new();
                 collect_result_tails(value, &mut vtails);
-                let mut add_used = BTreeSet::new();
-                let mut add_trace = BTreeSet::new();
                 for vt in vtails {
-                    match &vt.kind {
-                        HirExprKind::Ident { name: inner, .. } => {
-                            if decls.iter().any(|(n, v)| n == inner && is_result_construct(tcx, v)) {
-                                add_used.insert(inner.clone());
-                            } else if tcx.is_callable(vt.ty) || callable_locals.contains(inner) {
-                                add_trace.insert(inner.clone());
-                            }
-                        }
-                        _ => seed_tail(vt, tcx, &mut add_used),
-                    }
-                }
-                for n in add_used {
-                    changed |= used.insert(n);
-                }
-                for n in add_trace {
-                    changed |= trace_calls.insert(n);
+                    changed |= record_tail(vt, &mut used, &mut trace_calls);
                 }
             }
         }
@@ -670,6 +663,245 @@ fn collect_idents_set(fields: &[crate::hir::HirExpr], tcx: &TyCtx, callable_loca
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mono_fn(src: &str, name: &str) -> (HirFunction, TyCtx) {
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize_unchecked(&hir, &mut checked.tcx, &report).unwrap();
+        let func = mono.hir.functions.into_iter().find(|f| f.name == name).unwrap();
+        (func, checked.tcx)
+    }
+
+    fn decl_value_id(func: &HirFunction, name: &str) -> NodeId {
+        let mut decls = Vec::new();
+        collect_decls(&func.body, &mut decls);
+        decls.into_iter().find(|(n, _)| n == name).map(|(_, v)| v.id).unwrap()
+    }
+
+    /// Rewrites the last argument of the first `Vec.push` / `Vec.set` statement in `func` to `new_arg`.
+    fn rewrite_vec_store_arg(func: &mut HirFunction, method_prefix: &str, new_arg: HirExpr) {
+        for stmt in &mut func.body.stmts {
+            if let HirStmt::Expr(HirExpr { kind: HirExprKind::Call { callee, args }, .. }) = stmt {
+                if matches!(&callee.kind, HirExprKind::Ident { name, .. } if name.starts_with(method_prefix)) {
+                    *args.last_mut().unwrap() = new_arg;
+                    return;
+                }
+            }
+        }
+        panic!("no call starting with {method_prefix} in {}", func.name);
+    }
+
+    fn ident_expr(name: &str, ty: crate::ty::TyId, id: u32) -> HirExpr {
+        HirExpr { kind: HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Move }, ty, span: None, id: NodeId::synthetic(id) }
+    }
+
+    #[test]
+    fn vec_store_traces_ident_alias_call_and_wrapper_without_blind_hoisting() {
+        let base_src = r#"
+class P { v: i32 }
+class Q { v: i32 }
+fun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }
+fun mk(): Vec<() -> i32> {
+    val p = P(7)
+    val q = Q(99)
+    val g: () -> i32 = move (p) { -> p.v }
+    val g2 = move g
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    println(q.v)
+    return v
+}
+"#;
+        // 1. Local closure variable passed by Ident to Vec.push.
+        let (mut f, tcx) = mono_fn(base_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        let g_id = decl_value_id(&f, "g");
+        let g_ty = {
+            let mut decls = Vec::new();
+            collect_decls(&f.body, &mut decls);
+            decls.into_iter().find(|(n, _)| n == "g").unwrap().1.ty
+        };
+        rewrite_vec_store_arg(&mut f, "Vec.push", ident_expr("g", g_ty, 9001));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p of pushed local closure must hoist");
+        assert_eq!(sinks.get(&g_id), Some(&Sink::Result), "pushed local closure must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        // 2. Alias of local closure passed by Ident to Vec.push.
+        let (mut f, tcx) = mono_fn(base_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        let g_id = decl_value_id(&f, "g");
+        rewrite_vec_store_arg(&mut f, "Vec.push", ident_expr("g2", g_ty, 9002));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p of aliased closure must hoist");
+        assert_eq!(sinks.get(&g_id), Some(&Sink::Result), "original closure g behind alias must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        // 3. Local closure variable passed by Ident to Vec.set.
+        let set_src = r#"
+class P { v: i32 }
+class Q { v: i32 }
+fun mk(): Vec<() -> i32> {
+    val p = P(7)
+    val q = Q(99)
+    val g: () -> i32 = move (p) { -> p.v }
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    v.set(0, { -> 0 })
+    println(q.v)
+    return v
+}
+"#;
+        let (mut f, tcx) = mono_fn(set_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        let g_id = decl_value_id(&f, "g");
+        rewrite_vec_store_arg(&mut f, "Vec.set", ident_expr("g", g_ty, 9003));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p of Vec.set local closure must hoist");
+        assert_eq!(sinks.get(&g_id), Some(&Sink::Result), "Vec.set local closure must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        // 4. Function call returning a closure passed directly and via local variable.
+        let call_src = r#"
+class P { v: i32 }
+class Q { v: i32 }
+fun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }
+fun mk(): Vec<() -> i32> {
+    val p = P(7)
+    val q = Q(99)
+    val gc = mk_cl(p)
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    println(q.v)
+    return v
+}
+"#;
+        let (mut f, tcx) = mono_fn(call_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        let gc_expr = {
+            let mut decls = Vec::new();
+            collect_decls(&f.body, &mut decls);
+            decls.into_iter().find(|(n, _)| n == "gc").unwrap().1.clone()
+        };
+        rewrite_vec_store_arg(&mut f, "Vec.push", ident_expr("gc", gc_expr.ty, 9004));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p of call-returned local gc must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        let (mut f, tcx) = mono_fn(call_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        rewrite_vec_store_arg(&mut f, "Vec.push", gc_expr.clone());
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p of direct call result must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        // 5. `if` wrapper containing a closure local passed to Vec.push.
+        let (mut f, tcx) = mono_fn(base_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let q_id = decl_value_id(&f, "q");
+        let g_id = decl_value_id(&f, "g");
+        let wrapper = HirExpr {
+            kind: HirExprKind::If {
+                cond: Box::new(HirExpr { kind: HirExprKind::Bool { value: true }, ty: g_ty, span: None, id: NodeId::synthetic(9005) }),
+                then_block: HirBlock {
+                    stmts: vec![HirStmt::Expr(ident_expr("g", g_ty, 9006))],
+                    span: None,
+                    statement_spans: vec![],
+                    unsafe_: false,
+                },
+                else_block: Some(HirBlock {
+                    stmts: vec![HirStmt::Expr(ident_expr("missing", g_ty, 9007))],
+                    span: None,
+                    statement_spans: vec![],
+                    unsafe_: false,
+                }),
+            },
+            ty: g_ty,
+            span: None,
+            id: NodeId::synthetic(9008),
+        };
+        rewrite_vec_store_arg(&mut f, "Vec.push", wrapper);
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), Some(&Sink::Result), "capture p inside if-wrapped closure must hoist");
+        assert_eq!(sinks.get(&g_id), Some(&Sink::Result), "closure g inside if wrapper must hoist");
+        assert_eq!(sinks.get(&q_id), None, "unrelated q must not hoist");
+
+        // 6. Copied String capture inside a pushed local closure must NOT be hoisted (avoids double allocation).
+        let str_cap_src = r#"
+fun mk_s(): String { return "hello" }
+fun use_s(x: String): i32 { return 1 }
+fun mk(): Vec<() -> i32> {
+    val s = mk_s()
+    val g: () -> i32 = move (s) { -> use_s(s) }
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    return v
+}
+"#;
+        let (mut f, tcx) = mono_fn(str_cap_src, "mk");
+        let s_id = decl_value_id(&f, "s");
+        rewrite_vec_store_arg(&mut f, "Vec.push", ident_expr("g", g_ty, 9009));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&s_id), None, "copied String capture must not be hoisted");
+
+        // 7. Plain non-callable Vec elements (String, ArenaRef<P>) are NOT hoisted by Vec.push.
+        let ref_src = r#"
+class P { v: i32 }
+fun mk(): Vec<ArenaRef<P>> {
+    val p: ArenaRef<P> = P(7)
+    var v: Vec<ArenaRef<P>> = vecNew()
+    v.push(p)
+    return v
+}
+"#;
+        let (f, tcx) = mono_fn(ref_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), None, "ArenaRef element in Vec.push must not be blindly hoisted by sinks");
+
+        let str_src = r#"
+fun mk(): Vec<String> {
+    val s = "hello"
+    var v: Vec<String> = vecNew()
+    v.push(s)
+    return v
+}
+"#;
+        let (f, tcx) = mono_fn(str_src, "mk");
+        let s_id = decl_value_id(&f, "s");
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&s_id), None, "String element in Vec.push must not be blindly hoisted by sinks");
+
+        // 8. Non-returned Vec must NOT hoist pushed closures or their captures.
+        let unret_src = r#"
+class P { v: i32 }
+fun mk(): i32 {
+    val p = P(7)
+    val g: () -> i32 = move (p) { -> p.v }
+    var v: Vec<() -> i32> = vecNew()
+    v.push({ -> 0 })
+    return 0
+}
+"#;
+        let (mut f, tcx) = mono_fn(unret_src, "mk");
+        let p_id = decl_value_id(&f, "p");
+        let g_id = decl_value_id(&f, "g");
+        rewrite_vec_store_arg(&mut f, "Vec.push", ident_expr("g", g_ty, 9010));
+        let sinks = decl_sinks(&f, &tcx);
+        assert_eq!(sinks.get(&p_id), None, "unreturned Vec must not hoist capture p");
+        assert_eq!(sinks.get(&g_id), None, "unreturned Vec must not hoist closure g");
     }
 }
 
