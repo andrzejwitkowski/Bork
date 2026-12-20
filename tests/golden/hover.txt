@@ -795,6 +795,11 @@ programs/check_fail/vec/element_view_cannot_be_returned.bork: hits=2 hash=49e5b4
 programs/check_fail/vec/element_view_of_scalar.bork: hits=8 hash=7022f3fd56e39036
 programs/check_fail/vec/element_view_of_val_as_rw.bork: hits=3 hash=1e1cff43f996da84
 programs/check_fail/vec/element_view_through_alias_locks_vec.bork: hits=24 hash=6af5e4913d3b650c
+programs/check_fail/vec/generic_index_assign_closure.bork: hits=21 hash=ecfc675849992216
+programs/check_fail/vec/generic_push_closure.bork: hits=19 hash=52948d43eeb3513a
+programs/check_fail/vec/generic_segvec_push_closure.bork: hits=19 hash=cdca9c5cdfd09836
+programs/check_fail/vec/generic_segvec_set_closure.bork: hits=25 hash=d9c5cbb424157f52
+programs/check_fail/vec/generic_set_closure.bork: hits=25 hash=6fddc8771e7ecc53
 programs/check_fail/vec/nullable.bork: hits=1 hash=bb6180a2a25568ea
 programs/check_fail/vec/private_helper.bork: hits=11 hash=346eb0882feb3e45
 programs/check_fail/vec/push_on_val.bork: hits=10 hash=667092e735ec2ae8

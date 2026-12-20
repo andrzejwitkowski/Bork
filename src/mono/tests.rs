@@ -417,3 +417,335 @@ fn a_concrete_projection_in_a_callable_bound_selects_the_impl() {
     let src = "class Concrete {\n    value: i32\n}\ntrait Shape {\n    type Output\n}\nimpl Shape for Concrete {\n    type Output = i32\n}\ntrait Run {\n    fun run(): i32\n}\nclass Runner<F> {\n    f: F\n}\nimpl<F: Fn() -> Concrete::Output> Run for Runner<F> {\n    fun run(): i32 { return 7 }\n}\nfun main(): i32 {\n    val runner = Runner({ -> 42 })\n    return runner.run()\n}\n";
     mono(src);
 }
+
+fn assert_stored_closure_rejected(
+    src: &str,
+    instance_needle: &str,
+    method: &str,
+    call_needle: &str,
+    note_needle: &str,
+) {
+    let diagnostics = rejected(src);
+    let diag = diagnostics
+        .iter()
+        .find(|d| d.message.contains(instance_needle) && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR))
+        .unwrap_or_else(|| panic!("expected stored closure error for `{instance_needle}`, got {diagnostics:?}"));
+    let call_span = diag.span.unwrap_or_else(|| panic!("expected primary instantiation span: {diag:?}"));
+    let call_start = src.rfind(call_needle).unwrap_or_else(|| panic!("missing `{call_needle}` in:\n{src}"));
+    assert_eq!(
+        call_span.start, call_start,
+        "wrong primary span `{}` for `{instance_needle}`: {diag:?}",
+        &src[call_span.start..call_span.end]
+    );
+    assert!(call_span.end > call_span.start, "empty primary span: {diag:?}");
+    let expected_note = format!("`{method}` stores a closure in this generic definition");
+    let note = diag
+        .notes
+        .iter()
+        .find(|n| n.message == expected_note)
+        .unwrap_or_else(|| panic!("expected note `{expected_note}`, got {diag:?}"));
+    let note_span = note.span.unwrap_or_else(|| panic!("expected note span: {diag:?}"));
+    let note_start = src.find(note_needle).unwrap_or_else(|| panic!("missing `{note_needle}` in:\n{src}"));
+    assert_eq!(
+        note_span.start, note_start,
+        "wrong note span `{}` for `{instance_needle}`: {diag:?}",
+        &src[note_span.start..note_span.end]
+    );
+    assert!(note_span.end > note_span.start, "empty note span: {diag:?}");
+}
+
+#[test]
+fn generic_vec_push_rejects_capturing_closure_values() {
+    let by_var = "class P { v: i32 }\n\
+                  fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                  fun main() {\n\
+                      val p = P(7)\n\
+                      val g: () -> i32 = move (p) { -> p.v }\n\
+                      var v = Vec::<() -> i32>()\n\
+                      push_g(&rw v, move g)\n\
+                  }\n";
+    assert_stored_closure_rejected(by_var, "push_g<()->i32>", "push", "push_g(&rw v, move g)", "v.push(x)");
+
+    let by_lit = "class P { v: i32 }\n\
+                  fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                  fun main() {\n\
+                      val p = P(7)\n\
+                      var v = Vec::<() -> i32>()\n\
+                      push_g(&rw v, move (p) { -> p.v })\n\
+                  }\n";
+    assert_stored_closure_rejected(by_lit, "push_g<()->i32>", "push", "push_g(&rw v, move (p) { -> p.v })", "v.push(x)");
+}
+
+#[test]
+fn generic_vec_set_and_index_assign_reject_closures() {
+    let set_src = "class P { v: i32 }\n\
+                   fun set_g<T>(v: &rw Vec<T>, i: i32, x: T) { v.set(i, x) }\n\
+                   fun main() {\n\
+                       val p = P(7)\n\
+                       val g: () -> i32 = move (p) { -> p.v }\n\
+                       var v = Vec::<() -> i32>()\n\
+                       v.push({ -> 0 })\n\
+                       set_g(&rw v, 0, move g)\n\
+                   }\n";
+    assert_stored_closure_rejected(set_src, "set_g<()->i32>", "set", "set_g(&rw v, 0, move g)", "v.set(i, x)");
+
+    let idx_src = "class P { v: i32 }\n\
+                   fun set_idx<T>(v: &rw Vec<T>, i: i32, x: T) { v[i] = move x }\n\
+                   fun main() {\n\
+                       val p = P(7)\n\
+                       val g: () -> i32 = move (p) { -> p.v }\n\
+                       var v = Vec::<() -> i32>()\n\
+                       v.push({ -> 0 })\n\
+                       set_idx(&rw v, 0, move g)\n\
+                   }\n";
+    assert_stored_closure_rejected(idx_src, "set_idx<()->i32>", "set", "set_idx(&rw v, 0, move g)", "v[i] = move x");
+}
+
+#[test]
+fn generic_segvec_push_set_and_index_assign_reject_closures() {
+    let push_src = "class P { v: i32 }\n\
+                    fun push_s<T>(v: &rw SegVec<T>, x: T) { v.push(x) }\n\
+                    fun main() {\n\
+                        val p = P(7)\n\
+                        val g: () -> i32 = move (p) { -> p.v }\n\
+                        var v = SegVec::<() -> i32>()\n\
+                        push_s(&rw v, move g)\n\
+                    }\n";
+    assert_stored_closure_rejected(push_src, "push_s<()->i32>", "push", "push_s(&rw v, move g)", "v.push(x)");
+
+    let set_src = "class P { v: i32 }\n\
+                   fun set_s<T>(v: &rw SegVec<T>, i: i32, x: T) { v.set(i, x) }\n\
+                   fun main() {\n\
+                       val p = P(7)\n\
+                       val g: () -> i32 = move (p) { -> p.v }\n\
+                       var v = SegVec::<() -> i32>()\n\
+                       v.push({ -> 0 })\n\
+                       set_s(&rw v, 0, move g)\n\
+                   }\n";
+    assert_stored_closure_rejected(set_src, "set_s<()->i32>", "set", "set_s(&rw v, 0, move g)", "v.set(i, x)");
+
+    let idx_src = "class P { v: i32 }\n\
+                   fun set_s_idx<T>(v: &rw SegVec<T>, i: i32, x: T) { v[i] = move x }\n\
+                   fun main() {\n\
+                       val p = P(7)\n\
+                       val g: () -> i32 = move (p) { -> p.v }\n\
+                       var v = SegVec::<() -> i32>()\n\
+                       v.push({ -> 0 })\n\
+                       set_s_idx(&rw v, 0, move g)\n\
+                   }\n";
+    assert_stored_closure_rejected(idx_src, "set_s_idx<()->i32>", "set", "set_s_idx(&rw v, 0, move g)", "v[i] = move x");
+}
+
+#[test]
+fn generic_nested_helpers_and_class_methods_reject_closures() {
+    let nested_src = "class P { v: i32 }\n\
+                      fun inner<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                      fun outer<T>(v: &rw Vec<T>, x: T) { inner(&rw v, x) }\n\
+                      fun main() {\n\
+                          val p = P(7)\n\
+                          val g: () -> i32 = move (p) { -> p.v }\n\
+                          var v = Vec::<() -> i32>()\n\
+                          outer(&rw v, move g)\n\
+                      }\n";
+    assert_stored_closure_rejected(nested_src, "inner<()->i32>", "push", "inner(&rw v, x)", "v.push(x)");
+
+    let method_src = "class P { v: i32 }\n\
+                      class Pusher<T> {\n\
+                          tag: i32\n\
+                          fun add(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                      }\n\
+                      fun main() {\n\
+                          val p = P(7)\n\
+                          val g: () -> i32 = move (p) { -> p.v }\n\
+                          var v = Vec::<() -> i32>()\n\
+                          val h: Pusher<() -> i32> = Pusher(1)\n\
+                          h.add(&rw v, move g)\n\
+                      }\n";
+    assert_stored_closure_rejected(method_src, "Pusher.add<()->i32>", "push", "h.add(&rw v, move g)", "v.push(x)");
+}
+
+#[test]
+fn generic_push_rejects_captureless_closure_erased_to_func() {
+    let src = "fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+               fun main() {\n\
+                   val f: () -> i32 = { -> 7 }\n\
+                   var v = Vec::<() -> i32>()\n\
+                   push_g(&rw v, f)\n\
+               }\n";
+    assert_stored_closure_rejected(src, "push_g<()->i32>", "push", "push_g(&rw v, f)", "v.push(x)");
+}
+
+#[test]
+fn generic_push_normalizes_projection_before_checking_stored_closure() {
+    // `Vec<M::Item>` is rejected by `lower_type` in source today, so build the generic HIR body
+    // with a projection argument type directly and verify `substitute_type_arguments` normalizes it.
+    let base = "trait Maker {\n    type Item\n}\n\
+                class FnMaker { n: i32 }\n\
+                impl Maker for FnMaker {\n    type Item = () -> i32\n}\n\
+                fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                fun main() {\n\
+                    var v = Vec::<i32>()\n\
+                    push_g(&rw v, 7)\n\
+                }\n";
+    let mut checked = check(base);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let mut hir = checked.hir.take().unwrap();
+    let tcx = &mut checked.tcx;
+    let param0 = tcx.param(crate::ty::ParamIdx(0));
+    let proj = tcx.projection(param0, Some("Maker"), "Item");
+    let vec_proj = tcx.vec_of(proj);
+    let rw_vec_proj = tcx.ref_to_flag(vec_proj, true);
+    let fn_maker = hir.impls.iter().find(|i| i.trait_name == "Maker").unwrap().self_ty;
+    let push_fn = hir.functions.iter_mut().find(|f| f.name == "push_g").unwrap();
+    push_fn.params[0].ty = rw_vec_proj;
+    push_fn.params[1].ty = proj;
+    hir::rewrite(&mut push_fn.body, &mut |ty| ty, &mut |e| {
+        if let HirExprKind::Call { args, .. } = &mut e.kind {
+            if args.len() == 2 {
+                args[0].ty = rw_vec_proj;
+                args[1].ty = proj;
+            }
+        }
+    });
+    let mut collector = Collector::new(&hir);
+    let origin = *collector.by_name.get("push_g").unwrap();
+    let index = collector.instances.len();
+    collector.instances.push(Instance { name: "push_g<FnMaker>".to_string(), origin: "push_g".to_string(), args: vec![fn_maker] });
+    collector.origins.push(origin);
+    collector.spans.push(None);
+    let _ = collector.specialize(tcx, index);
+    let diag = collector
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("push_g<FnMaker>") && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR))
+        .unwrap_or_else(|| panic!("expected stored closure error, got {:?}", collector.diagnostics));
+    let call_span = diag.span.unwrap_or_else(|| panic!("expected primary span: {diag:?}"));
+    assert_eq!(call_span.start, base.find("push_g<T>").unwrap(), "expected fallback to generic definition name: {diag:?}");
+    let note = diag
+        .notes
+        .iter()
+        .find(|n| n.message == "`push` stores a closure in this generic definition")
+        .unwrap_or_else(|| panic!("expected `push` note: {diag:?}"));
+    let note_span = note.span.unwrap_or_else(|| panic!("expected note span: {diag:?}"));
+    assert_eq!(note_span.start, base.find("v.push(x)").unwrap(), "wrong note span: {diag:?}");
+}
+
+#[test]
+fn generic_push_checks_concrete_closure_captures_and_suppresses_ill_formed_redundancy() {
+    let base = "fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+                fun main() {\n\
+                    var v = Vec::<i32>()\n\
+                    push_g(&rw v, 7)\n\
+                }\n";
+    let run_case = |instance_name: &str, vec_elem_kind: u8, arg_capturing: bool| -> Vec<Diagnostic> {
+        let mut checked = check(base);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let mut hir = checked.hir.take().unwrap();
+        let tcx = &mut checked.tcx;
+        let i32_ty = tcx.i32();
+        let func_ty = tcx.func(vec![], i32_ty);
+        let captures = if arg_capturing { vec![i32_ty] } else { vec![] };
+        let closure_ty = tcx.closure(vec![], i32_ty, crate::ty::ClosureKind::Fn, arg_capturing, captures);
+        let (recv_elem, arg_ty) = match vec_elem_kind {
+            0 => (func_ty, closure_ty),
+            _ => (closure_ty, closure_ty),
+        };
+        let vec_ty = tcx.vec_of(recv_elem);
+        let rw_vec_ty = tcx.ref_to_flag(vec_ty, true);
+        let push_fn = hir.functions.iter_mut().find(|f| f.name == "push_g").unwrap();
+        let param0 = tcx.param(crate::ty::ParamIdx(0));
+        let old_vec_ty = tcx.vec_of(param0);
+        let old_rw_vec_ty = tcx.ref_to_flag(old_vec_ty, true);
+        push_fn.params[0].ty = rw_vec_ty;
+        push_fn.params[1].ty = param0;
+        let unit_ty = tcx.prim(crate::hir::Prim::Unit);
+        let new_callee_ty = tcx.func(vec![rw_vec_ty, param0], unit_ty);
+        hir::rewrite(&mut push_fn.body, &mut |ty| {
+            if ty == old_rw_vec_ty {
+                rw_vec_ty
+            } else if ty == old_vec_ty {
+                vec_ty
+            } else {
+                ty
+            }
+        }, &mut |e| {
+            if let HirExprKind::Call { callee, .. } = &mut e.kind {
+                callee.ty = new_callee_ty;
+            }
+        });
+        let mut function = hir.functions[hir.functions.iter().position(|f| f.name == "push_g").unwrap()].clone();
+        function.name = instance_name.to_string();
+        function.generics = Vec::new();
+        let mut collector = Collector::new(&hir);
+        collector.substitute_type_arguments(tcx, &mut function, &[arg_ty], None);
+        collector.diagnostics
+    };
+
+    let capturing_diags = run_case("push_g<closure_cap>", 0, true);
+    assert!(
+        capturing_diags.iter().any(|d| d.message.contains("push_g<closure_cap>") && d.message.contains(crate::typeck::STORED_CLOSURE_ERROR)),
+        "{capturing_diags:?}"
+    );
+
+    let captureless_diags = run_case("push_g<closure_empty>", 0, false);
+    assert!(captureless_diags.is_empty(), "{captureless_diags:?}");
+
+    let ill_formed_diags = run_case("push_g<vec_of_closure>", 1, true);
+    assert!(ill_formed_diags.iter().any(|d| d.message.contains("`Vec` element")), "{ill_formed_diags:?}");
+    assert!(
+        ill_formed_diags.iter().all(|d| !d.message.contains(crate::typeck::STORED_CLOSURE_ERROR)),
+        "expected no redundant stored-closure error on ill-formed Vec: {ill_formed_diags:?}"
+    );
+}
+
+#[test]
+fn generic_vec_helpers_keep_valid_cases_working() {
+    let src = "class P { v: i32 }\n\
+               class Bag<T> {\n\
+                   n: i32\n\
+                   fun push(x: T) {}\n\
+                   fun set(i: i32, x: T) {}\n\
+               }\n\
+               fun push_g<T>(v: &rw Vec<T>, x: T) { v.push(x) }\n\
+               fun set_g<T>(v: &rw Vec<T>, i: i32, x: T) { v.set(i, x) }\n\
+               fun call_g<F: Fn() -> i32>(f: F): i32 { return f() }\n\
+               fun pass_g<T>(x: T): T { return x }\n\
+               fun main() {\n\
+                   var vi = Vec::<i32>()\n\
+                   push_g(&rw vi, 1)\n\
+                   set_g(&rw vi, 0, 2)\n\
+                   var vs = Vec::<String>()\n\
+                   push_g(&rw vs, \"hi\")\n\
+                   val p = P(3)\n\
+                   val a: ArenaRef<P> = p\n\
+                   var va = Vec::<ArenaRef<P>>()\n\
+                   push_g(&rw va, a)\n\
+                   val r: Ref<P> = p\n\
+                   var vr = Vec::<Ref<P>>()\n\
+                   push_g(&rw vr, r)\n\
+                   var vf = Vec::<() -> i32>()\n\
+                   val q = P(5)\n\
+                   vf.push(move (q) { -> q.v })\n\
+                   val c: () -> i32 = { -> 9 }\n\
+                   val ignored = call_g({ -> 1 })\n\
+                   val passed = pass_g(c)\n\
+                   val bag: Bag<() -> i32> = Bag(0)\n\
+                   bag.push(passed)\n\
+                   bag.set(0, { -> 2 })\n\
+               }\n";
+    mono(src);
+}
+
+#[test]
+fn generic_function_accepts_legal_closure_literal_into_named_vec() {
+    let src = "fun push_lit<T>(v: &rw Vec<() -> T>, x: T) {\n\
+                   val c = x\n\
+                   v.push(move (c) { -> c })\n\
+               }\n\
+               fun main() {\n\
+                   var v = Vec::<() -> i32>()\n\
+                   push_lit(&rw v, 7)\n\
+               }\n";
+    let m = mono(src);
+    assert!(names(&m).contains(&"push_lit<i32>"), "{:?}", names(&m));
+}

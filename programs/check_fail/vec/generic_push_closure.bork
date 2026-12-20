@@ -1,0 +1,14 @@
+// diag: a closure that captures can only be pushed into a `Vec` as a closure literal
+class P { v: i32 }
+
+fun push_g<T>(v: &rw Vec<T>, x: T) {
+    v.push(x)
+}
+
+fun main(): i32 {
+    val p = P(7)
+    val g: () -> i32 = move (p) { -> p.v }
+    var v = Vec::<() -> i32>()
+    push_g(&rw v, move g)
+    return v.len()
+}

@@ -585,6 +585,11 @@ impl TyCtx {
         matches!(self.data(id), TyData::Func { .. } | TyData::Closure { .. })
     }
 
+    /// A concrete closure with no captures: it holds no environment pointer, so storing it in a `Vec` is safe.
+    pub fn is_captureless_closure(&self, id: TyId) -> bool {
+        matches!(self.data(id), TyData::Closure { captures, .. } if captures.is_empty())
+    }
+
     /// Whether `def` is `Fn`, `FnMut` or `FnOnce`.
     pub fn is_fn_trait(&self, def: DefId) -> bool {
         self.fn_traits.contains(&Some(def))
@@ -712,5 +717,18 @@ mod tests {
         }
         let unknown = c.error();
         assert_eq!(c.with_nullable(unknown, true), unknown);
+    }
+
+    #[test]
+    fn captureless_closure_distinguishes_func_and_captures() {
+        let mut c = ctx();
+        let i = c.i32();
+        let func = c.func(vec![], i);
+        let empty = c.closure(vec![], i, crate::ty::ClosureKind::Fn, false, vec![]);
+        let capturing = c.closure(vec![], i, crate::ty::ClosureKind::Fn, true, vec![i]);
+        assert!(c.is_captureless_closure(empty));
+        assert!(!c.is_captureless_closure(capturing));
+        assert!(!c.is_captureless_closure(func));
+        assert!(!c.is_captureless_closure(i));
     }
 }
