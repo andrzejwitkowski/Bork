@@ -3051,17 +3051,16 @@ fn find (parent=true, sink=true) {
   let _7: i32 [Var] i
   let _8: bool [Temp]
   let _9: unit [Hidden(DebugScope)]
-  let _10: unit [Hidden(RegionArena)]
-  let _11: unit [Hidden(DebugScope)]
-  let _12: bool [Temp]
-  let _13: unit [Hidden(DebugScope)]
-  let _14: ArenaRef<P> [Temp]
-  let _15: RA [Temp]
-  let _16: i32 [Temp]
-  let _17: unit [Hidden(DynamicArena)]
-  let _18: P [Temp]
-  let _19: ArenaRef<P> [Temp]
-  let _20: RA [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: ArenaRef<P> [Temp]
+  let _14: RA [Temp]
+  let _15: i32 [Temp]
+  let _16: unit [Hidden(DynamicArena)]
+  let _17: P [Temp]
+  let _18: ArenaRef<P> [Temp]
+  let _19: RA [Temp]
   region r0 Block
   region r1 While in r0
   region r2 IfThen in r1
@@ -3076,60 +3075,51 @@ fn find (parent=true, sink=true) {
     _6 = move _5  // label "keep": ArenaRef<P> decl
     register_drop current _6 RefSlot
     _7 = 0  // label "i": i32 decl
-    region_enter r1
     storage_live _9
     goto bb1
   bb1:
     _8 = lt(copy _7, copy _1)
     switch copy _8 [ 1 -> bb2, else -> bb4]
   bb2:
-    storage_live _11
-    _12 = eq(copy _7, 3)
-    switch copy _12 [ 1 -> bb5, else -> bb6]
+    storage_live _10
+    _11 = eq(copy _7, 3)
+    switch copy _11 [ 1 -> bb5, else -> bb6]
   bb3:
-    _10 = region_reset r1
     collection_safepoint
     goto bb1
   bb4:
     storage_dead _9
-    region_exit r1
-    collection_safepoint
-    _17 = arena_create_dynamic parent=root scoped=false
-    register_strong_root result_sink <- _17
-    _18 = alloc Object { class: "P" } in fresh17  // label "P": P
-    _18.0 = 0  // label "P.n": i32 decl owner=fresh17
-    _19 = ref_create source=result_sink target=object_arena(_18) copy _18
-    _20 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
-    ref_store_fresh _20.0 owner=result_sink move _19  // label "RA.x": ArenaRef<P> decl owner=result_sink
-    register_drop result_sink _20.0 RefSlot
-    _0 = copy _20
+    _16 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _16
+    _17 = alloc Object { class: "P" } in fresh16  // label "P": P
+    _17.0 = 0  // label "P.n": i32 decl owner=fresh16
+    _18 = ref_create source=result_sink target=object_arena(_17) copy _17
+    _19 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
+    ref_store_fresh _19.0 owner=result_sink move _18  // label "RA.x": ArenaRef<P> decl owner=result_sink
+    register_drop result_sink _19.0 RefSlot
+    _0 = copy _19
     storage_dead _2
     region_exit r0
     collection_safepoint
     return
   bb5:
-    region_enter r2
-    storage_live _13
-    _14 = ref_clone copy _6
-    _15 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
-    ref_store_fresh _15.0 owner=result_sink move _14  // label "RA.x": ArenaRef<P> decl owner=result_sink
-    register_drop result_sink _15.0 RefSlot
-    _0 = copy _15
-    storage_dead _13
-    storage_dead _11
+    storage_live _12
+    _13 = ref_clone copy _6
+    _14 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
+    ref_store_fresh _14.0 owner=result_sink move _13  // label "RA.x": ArenaRef<P> decl owner=result_sink
+    register_drop result_sink _14.0 RefSlot
+    _0 = copy _14
+    storage_dead _12
+    storage_dead _10
     storage_dead _9
     storage_dead _2
-    region_exit r2
-    collection_safepoint
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
   bb6:
-    _16 = add(copy _7, 1)
-    _7 = copy _16
-    storage_dead _11
+    _15 = add(copy _7, 1)
+    _7 = copy _15
+    storage_dead _10
     goto bb3
 }
 
@@ -3372,7 +3362,6 @@ fn find (parent=true, sink=true) {
     collection_safepoint
     return
   bb5:
-    region_enter r2
     storage_live _14
     _15 = ref_clone copy _12
     _16 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -3383,8 +3372,6 @@ fn find (parent=true, sink=true) {
     storage_dead _7
     storage_dead _5
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -3577,24 +3564,22 @@ fn find (parent=true, sink=true) {
   let _7: i32 [Var] i
   let _8: unit [Hidden(DebugScope)]
   let _9: bool [Temp]
-  let _10: unit [Hidden(RegionArena)]
-  let _11: unit [Hidden(DebugScope)]
-  let _12: i32 [Temp]
-  let _13: i32 [Var] j
-  let _14: unit [Hidden(DebugScope)]
-  let _15: bool [Temp]
-  let _16: unit [Hidden(RegionArena)]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: i32 [Temp]
+  let _12: i32 [Var] j
+  let _13: unit [Hidden(DebugScope)]
+  let _14: bool [Temp]
+  let _15: unit [Hidden(DebugScope)]
+  let _16: bool [Temp]
   let _17: unit [Hidden(DebugScope)]
   let _18: bool [Temp]
   let _19: unit [Hidden(DebugScope)]
-  let _20: bool [Temp]
-  let _21: unit [Hidden(DebugScope)]
-  let _22: ArenaRef<P> [Temp]
-  let _23: RA [Temp]
-  let _24: unit [Hidden(DynamicArena)]
-  let _25: P [Temp]
-  let _26: ArenaRef<P> [Temp]
-  let _27: RA [Temp]
+  let _20: ArenaRef<P> [Temp]
+  let _21: RA [Temp]
+  let _22: unit [Hidden(DynamicArena)]
+  let _23: P [Temp]
+  let _24: ArenaRef<P> [Temp]
+  let _25: RA [Temp]
   region r0 Block
   region r1 For in r0
   region r2 For in r1
@@ -3612,97 +3597,77 @@ fn find (parent=true, sink=true) {
     register_drop current _5 RefSlot
     _6 = 4
     _7 = 0  // label "i": i32 decl
-    region_enter r1
     storage_live _8
     goto bb1
   bb1:
     _9 = lt(copy _7, copy _6)
     switch copy _9 [ 1 -> bb2, else -> bb4]
   bb2:
-    storage_live _11
-    _12 = 4
-    _13 = 0  // label "j": i32 decl
-    region_enter r2
-    storage_live _14
+    storage_live _10
+    _11 = 4
+    _12 = 0  // label "j": i32 decl
+    storage_live _13
     goto bb5
   bb3:
     _7 = add(copy _7, 1)
-    _10 = region_reset r1
     collection_safepoint
     goto bb1
   bb4:
     storage_dead _8
-    region_exit r1
-    collection_safepoint
-    _24 = arena_create_dynamic parent=root scoped=false
-    register_strong_root result_sink <- _24
-    _25 = alloc Object { class: "P" } in fresh24  // label "P": P
-    _25.0 = 0  // label "P.n": i32 decl owner=fresh24
-    _26 = ref_create source=result_sink target=object_arena(_25) copy _25
-    _27 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
-    ref_store_fresh _27.0 owner=result_sink move _26  // label "RA.x": ArenaRef<P> decl owner=result_sink
-    register_drop result_sink _27.0 RefSlot
-    _0 = copy _27
+    _22 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _22
+    _23 = alloc Object { class: "P" } in fresh22  // label "P": P
+    _23.0 = 0  // label "P.n": i32 decl owner=fresh22
+    _24 = ref_create source=result_sink target=object_arena(_23) copy _23
+    _25 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
+    ref_store_fresh _25.0 owner=result_sink move _24  // label "RA.x": ArenaRef<P> decl owner=result_sink
+    register_drop result_sink _25.0 RefSlot
+    _0 = copy _25
     storage_dead _1
     region_exit r0
     collection_safepoint
     return
   bb5:
-    _15 = lt(copy _13, copy _12)
-    switch copy _15 [ 1 -> bb6, else -> bb8]
+    _14 = lt(copy _12, copy _11)
+    switch copy _14 [ 1 -> bb6, else -> bb8]
   bb6:
-    storage_live _17
-    _18 = eq(copy _7, 2)
-    switch copy _18 [ 1 -> bb9, else -> bb10]
+    storage_live _15
+    _16 = eq(copy _7, 2)
+    switch copy _16 [ 1 -> bb9, else -> bb10]
   bb7:
-    _13 = add(copy _13, 1)
-    _16 = region_reset r2
+    _12 = add(copy _12, 1)
     collection_safepoint
     goto bb5
   bb8:
-    storage_dead _14
-    region_exit r2
-    collection_safepoint
-    storage_dead _11
+    storage_dead _13
+    storage_dead _10
     goto bb3
   bb9:
-    region_enter r3
-    storage_live _19
-    _20 = eq(copy _13, 3)
-    switch copy _20 [ 1 -> bb11, else -> bb12]
+    storage_live _17
+    _18 = eq(copy _12, 3)
+    switch copy _18 [ 1 -> bb11, else -> bb12]
   bb10:
-    storage_dead _17
+    storage_dead _15
     goto bb7
   bb11:
-    region_enter r4
-    storage_live _21
-    _22 = ref_clone copy _5
-    _23 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
-    ref_store_fresh _23.0 owner=result_sink move _22  // label "RA.x": ArenaRef<P> decl owner=result_sink
-    register_drop result_sink _23.0 RefSlot
-    _0 = copy _23
-    storage_dead _21
+    storage_live _19
+    _20 = ref_clone copy _5
+    _21 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
+    ref_store_fresh _21.0 owner=result_sink move _20  // label "RA.x": ArenaRef<P> decl owner=result_sink
+    register_drop result_sink _21.0 RefSlot
+    _0 = copy _21
     storage_dead _19
     storage_dead _17
-    storage_dead _14
-    storage_dead _11
+    storage_dead _15
+    storage_dead _13
+    storage_dead _10
     storage_dead _8
     storage_dead _1
-    region_exit r4
-    collection_safepoint
-    region_exit r3
-    collection_safepoint
-    region_exit r2
-    collection_safepoint
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
   bb12:
-    storage_dead _19
-    region_exit r3
-    collection_safepoint
+    storage_dead _17
     goto bb10
 }
 
@@ -4232,7 +4197,6 @@ fn Holder.mixed (parent=true, sink=true) {
     register_drop current _8 RefSlot
     switch copy _2 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _9
     _10 = ref_clone copy _8
     _11 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -4241,8 +4205,6 @@ fn Holder.mixed (parent=true, sink=true) {
     _0 = copy _11
     storage_dead _9
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4647,15 +4609,12 @@ fn Counter.pick (parent=true, sink=true) {
     _6 = copy _5  // label "p": P decl
     switch copy _2 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _7
     _8 = alloc Object { class: "A" } in result_sink  // label "A": A
     _8.0 = copy _6  // label "A.x": P decl owner=result_sink
     _0 = copy _8
     storage_dead _7
     storage_dead _3
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5162,7 +5121,6 @@ fn make (parent=true, sink=true) {
     register_drop current _10 RefSlot
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _11
     _12 = ref_clone copy _6
     _13 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -5171,8 +5129,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _11
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -5872,7 +5828,6 @@ fn make (parent=true, sink=true) {
   bb1:
     unreachable
   bb2:
-    region_enter r1
     storage_live _11
     _12 = ref_clone copy _6
     _13 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -5881,13 +5836,10 @@ fn make (parent=true, sink=true) {
     _0 = copy _13
     storage_dead _11
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
   bb3:
-    region_enter r2
     storage_live _14
     _15 = ref_clone copy _10
     _16 = alloc Object { class: "RA" } in result_sink  // label "RA": RA
@@ -5896,8 +5848,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _16
     storage_dead _14
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return

@@ -93,10 +93,15 @@ programs/build/classes/walkthrough_point.bork
 programs/build/closures/capture_unit_option.bork
 programs/build/closures/closure_field_bounded_param_in_impl.bork
 programs/build/closures/closure_field_ref_outer_block.bork
+programs/build/closures/closure_holder_ref_passed_to_call.bork
+programs/build/closures/closure_holder_returned_sibling_ref.bork
 programs/build/closures/closure_in_class_field.bork
 programs/build/closures/closure_in_class_field_generic_and_returned.bork
 programs/build/closures/closure_in_val.bork
 programs/build/closures/closure_param_from_earlier_projection.bork
+programs/build/closures/closure_ref_loop_and_late_caps.bork
+programs/build/closures/closure_ref_passed_to_call.bork
+programs/build/closures/closure_ref_with_object.bork
 programs/build/closures/doc_example.bork
 programs/build/closures/fnmut_assigns_fresh_string.bork
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork

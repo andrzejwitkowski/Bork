@@ -7086,7 +7086,7 @@ fn SegVec.pop<()->i32> (parent=true, sink=true) {
   bb1:
     region_enter r1
     storage_live _4
-    _5 = alloc EnumSlot { enum_name: "Option<()->i32>", variant: 1 } in result_sink  // label "Option<()->i32>": ()->i32?
+    _5 = alloc EnumSlot { enum_name: "Option<()->i32>", variant: 1 } in current  // label "Option<()->i32>": ()->i32?
     _6 = copy_into _5 in result_sink
     _0 = copy _6
     storage_dead _4
@@ -7113,8 +7113,8 @@ fn SegVec.pop<()->i32> (parent=true, sink=true) {
     switch copy _13 [ 1 -> bb5, else -> bb3]
   bb5:
     _14 = intrinsic SlotLoad(reborrow _9, copy _10)
-    _15 = alloc EnumSlot { enum_name: "Option<()->i32>", variant: 0 } in result_sink  // label "Option<()->i32>": ()->i32?
-    _15@0.0 = copy _14  // label "Option<()->i32>.Some.value": ()->i32 decl owner=result_sink
+    _15 = alloc EnumSlot { enum_name: "Option<()->i32>", variant: 0 } in current  // label "Option<()->i32>": ()->i32?
+    _15@0.0 = copy _14  // label "Option<()->i32>.Some.value": ()->i32 decl owner=current
     _16 = copy_into _15 in result_sink
     _0 = copy _16
     storage_dead _8
@@ -12178,7 +12178,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
   bb1:
     region_enter r1
     storage_live _4
-    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _6 = copy_into _5 in result_sink
     _0 = copy _6
     storage_dead _4
@@ -12205,8 +12205,8 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     switch copy _13 [ 1 -> bb5, else -> bb3]
   bb5:
     _14 = intrinsic SlotLoad(reborrow _9, copy _10)
-    _15 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _15@0.0 = copy _14  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _15 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _15@0.0 = copy _14  // label "Option<i32>.Some.value": i32 decl owner=current
     _16 = copy_into _15 in result_sink
     _0 = copy _16
     storage_dead _8
@@ -14008,7 +14008,7 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
   bb1:
     region_enter r1
     storage_live _4
-    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _6 = copy_into _5 in result_sink
     _0 = copy _6
     storage_dead _4
@@ -14035,8 +14035,8 @@ fn SegVec.pop<i32> (parent=true, sink=true) {
     switch copy _13 [ 1 -> bb5, else -> bb3]
   bb5:
     _14 = intrinsic SlotLoad(reborrow _9, copy _10)
-    _15 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _15@0.0 = copy _14  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _15 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _15@0.0 = copy _14  // label "Option<i32>.Some.value": i32 decl owner=current
     _16 = copy_into _15 in result_sink
     _0 = copy _16
     storage_dead _8

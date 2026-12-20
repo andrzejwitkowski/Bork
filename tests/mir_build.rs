@@ -1235,6 +1235,62 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
         let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
         if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
             rejected += 1;
+        } else if m.is_empty() {
+            // #482 (B): `frefs` allows a projected `Ref` field only when every stored target is `None` or unscoped (`Program`).
+            // Trace each `RefOp::Store` into `field` back through local copies/moves to its `ArenaCreateDynamic` and confirm `scoped=false`.
+            assert_eq!(b.name, "main", "unexpected allowed projected Ref field in `{}` obj={obj:?} field={field}", b.name);
+            assert_eq!(field, 1, "unexpected allowed projected Ref field index {field} in `{}`", b.name);
+            let mut scoped_arenas = std::collections::HashSet::new();
+            let mut obj_arena = std::collections::HashMap::new();
+            let mut ref_target_arena = std::collections::HashMap::new();
+            for s in b.blocks.iter().flat_map(|bl| &bl.stmts) {
+                match &s.kind {
+                    bork::mir::body::StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } => {
+                        scoped_arenas.insert(dst.0);
+                    }
+                    bork::mir::body::StmtKind::Alloc { dst, arena, .. } if dst.is_bare() => {
+                        obj_arena.insert(dst.local, arena.clone());
+                    }
+                    bork::mir::body::StmtKind::Assign(dst, bork::mir::body::Rvalue::Use(Operand::Copy(src) | Operand::Move(src)))
+                        if dst.is_bare() && src.is_bare() =>
+                    {
+                        if let Some(a) = obj_arena.get(&src.local).cloned() {
+                            obj_arena.insert(dst.local, a);
+                        }
+                        if let Some(a) = ref_target_arena.get(&src.local).cloned() {
+                            ref_target_arena.insert(dst.local, a);
+                        }
+                    }
+                    bork::mir::body::StmtKind::Ref(bork::mir::body::RefOp::Create { dst, target, .. }) if dst.is_bare() => {
+                        let a = match target {
+                            bork::mir::body::ArenaTarget::ObjectArena(l) | bork::mir::body::ArenaTarget::Home(l) => {
+                                obj_arena.get(l).cloned().unwrap_or_else(|| target.clone())
+                            }
+                            other => other.clone(),
+                        };
+                        ref_target_arena.insert(dst.local, a);
+                    }
+                    bork::mir::body::StmtKind::Ref(bork::mir::body::RefOp::Clone { dst, src }) if dst.is_bare() => {
+                        if let Some(a) = src.place().and_then(|p| ref_target_arena.get(&p.local)).cloned() {
+                            ref_target_arena.insert(dst.local, a);
+                        }
+                    }
+                    bork::mir::body::StmtKind::Ref(bork::mir::body::RefOp::Store { slot, value, .. })
+                        if slot.local == obj && slot.proj.as_slice() == [bork::mir::body::Proj::Field(field)] =>
+                    {
+                        if let Some(p) = value.place() {
+                            if let Some(bork::mir::body::ArenaTarget::Fresh(id)) = ref_target_arena.get(&p.local) {
+                                assert!(
+                                    !scoped_arenas.contains(id),
+                                    "allowed projected Ref field {field} in `{}` stored scoped arena Fresh({id}):\n{b:?}",
+                                    b.name
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         } else {
             // The extra operand is read where the object may not be assigned yet: the structural pass stops first.
             assert!(m.iter().any(|m| m.contains("before it was assigned") || m.contains("moved")), "neither the lease rule nor a structural error: {m:?}");

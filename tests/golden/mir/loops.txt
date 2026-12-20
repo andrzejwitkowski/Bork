@@ -6051,7 +6051,6 @@ fn loopW (parent=true, sink=true) {
     _8 = eq(copy _2, 2)
     switch copy _8 [ 1 -> bb6, else -> bb7]
   bb6:
-    region_enter r2
     storage_live _9
     _10 = alloc Object { class: "W" } in result_sink  // label "W": W
     _11 = copy_into _7 in result_sink
@@ -6061,8 +6060,6 @@ fn loopW (parent=true, sink=true) {
     storage_dead _5
     storage_dead _3
     storage_dead _1
-    region_exit r2
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -6141,7 +6138,6 @@ fn loopH (parent=true, sink=true) {
     _10 = eq(copy _3, 2)
     switch copy _10 [ 1 -> bb6, else -> bb7]
   bb6:
-    region_enter r2
     storage_live _11
     _12 = alloc Object { class: "H" } in result_sink  // label "H": H
     _13 = copy_into _9 in result_sink
@@ -6151,8 +6147,6 @@ fn loopH (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0
@@ -6208,21 +6202,18 @@ fn pick (parent=true, sink=true) {
   let _0: Option<ArenaRef<Node>> [Return]
   let _1: ArenaRef<Node> [Arg] r
   let _2: unit [Hidden(DebugScope)]
-  let _3: unit [Hidden(DynamicArena)]
-  let _4: ArenaRef<Node> [Temp]
-  let _5: Option<ArenaRef<Node>> [Temp]
+  let _3: ArenaRef<Node> [Temp]
+  let _4: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   bb0:
     storage_live _2
     region_enter r0
     register_drop current _1 RefSlot
-    _3 = arena_create_dynamic parent=root scoped=false
-    register_strong_root result_sink <- _3
-    _4 = ref_clone copy _1
-    _5 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in fresh3  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    ref_store_fresh _5@0.0 owner=fresh3 move _4  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=fresh3
-    register_drop fresh3 _5 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _5
+    _3 = ref_clone copy _1
+    _4 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _4@0.0 owner=result_sink move _3  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
+    register_drop result_sink _4 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _4
     storage_dead _2
     region_exit r0
     collection_safepoint

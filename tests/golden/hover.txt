@@ -132,10 +132,15 @@ programs/build/classes/walkthrough_point.bork: hits=12 hash=67bd1ad83a870c4a
 programs/build/closures/capture_unit_option.bork: hits=4 hash=f61f40fb71833f2b
 programs/build/closures/closure_field_bounded_param_in_impl.bork: hits=14 hash=853d96449fb024dd
 programs/build/closures/closure_field_ref_outer_block.bork: hits=22 hash=54beec1491ab82bc
+programs/build/closures/closure_holder_ref_passed_to_call.bork: hits=303 hash=6ee2e3499bf67f47
+programs/build/closures/closure_holder_returned_sibling_ref.bork: hits=32 hash=9efd05a596871540
 programs/build/closures/closure_in_class_field.bork: hits=46 hash=889308e01f277f68
 programs/build/closures/closure_in_class_field_generic_and_returned.bork: hits=28 hash=f326993c5c1e7e2c
 programs/build/closures/closure_in_val.bork: hits=18 hash=15c3b9715de884ed
 programs/build/closures/closure_param_from_earlier_projection.bork: hits=52 hash=4c2d1331558230b1
+programs/build/closures/closure_ref_loop_and_late_caps.bork: hits=86 hash=6022b6e688e892b6
+programs/build/closures/closure_ref_passed_to_call.bork: hits=133 hash=da1a95514d2d3b41
+programs/build/closures/closure_ref_with_object.bork: hits=64 hash=33b4ca19a14a3841
 programs/build/closures/doc_example.bork: hits=26 hash=a5ff3ad279ff8204
 programs/build/closures/fnmut_assigns_fresh_string.bork: hits=41 hash=d0b9ba70aa0cae5e
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork: hits=45 hash=984b3bd2e316f9ce

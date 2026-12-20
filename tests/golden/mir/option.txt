@@ -1679,7 +1679,7 @@ fn half (parent=true, sink=true) {
     _5 = eq(2, 0)
     switch copy _5 [ 1 -> bb3, else -> bb4]
   bb2:
-    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _12 = copy_into _11 in result_sink
     _0 = copy _12
     storage_dead _2
@@ -1696,8 +1696,8 @@ fn half (parent=true, sink=true) {
     switch copy _7 [ 1 -> bb3, else -> bb6]
   bb6:
     _8 = div(copy _1, 2)
-    _9 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _9@0.0 = copy _8  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _9 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _9@0.0 = copy _8  // label "Option<i32>.Some.value": i32 decl owner=current
     _10 = copy_into _9 in result_sink
     _0 = copy _10
     storage_dead _4
@@ -1763,15 +1763,12 @@ fn parse (parent=true, sink=true) {
     _3 = gt(copy _1, 0)
     switch copy _3 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _4
     _5 = alloc EnumSlot { enum_name: "Result<i32,String>", variant: 0 } in result_sink  // label "Result<i32,String>": Result<i32, String>
     _5@0.0 = copy _1  // label "Result<i32,String>.Ok.value": i32 decl owner=result_sink
     _0 = copy _5
     storage_dead _4
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -2615,7 +2612,6 @@ fn make (parent=true, sink=true) {
     region_enter r0
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _3
     _4 = alloc Object { class: "P" } in result_sink  // label "P": P
     _4.0 = 7  // label "P.n": i32 decl owner=result_sink
@@ -2627,8 +2623,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _7
     storage_dead _3
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3169,7 +3163,6 @@ fn make (parent=true, sink=true) {
     region_enter r0
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _3
     _4 = alloc Object { class: "P" } in result_sink  // label "P": P
     _4.0 = 12  // label "P.n": i32 decl owner=result_sink
@@ -3182,8 +3175,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _8
     storage_dead _3
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -3945,7 +3936,6 @@ fn make (parent=true, sink=true) {
     _5 = copy _4  // label "keep": A decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _6
     _7 = alloc EnumSlot { enum_name: "Option<A>", variant: 0 } in result_sink  // label "Option<A>": A?
     _7@0.0 = copy _5  // label "Option<A>.Some.value": A decl owner=result_sink
@@ -3953,8 +3943,6 @@ fn make (parent=true, sink=true) {
     _0 = copy _8
     storage_dead _6
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4593,7 +4581,6 @@ fn fails (parent=true, sink=true) {
     storage_dead _8
     goto bb2
   bb4:
-    region_enter r2
     storage_live _9
     _10 = alloc EnumSlot { enum_name: "Result<String,String>", variant: 1 } in result_sink  // label "Result<String,String>": Result<String, String>
     _11 = copy_into _7 in result_sink
@@ -4601,8 +4588,6 @@ fn fails (parent=true, sink=true) {
     _0 = copy _10
     storage_dead _9
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4654,7 +4639,6 @@ fn name (parent=true, sink=true) {
     storage_dead _8
     goto bb2
   bb4:
-    region_enter r2
     storage_live _9
     _10 = alloc EnumSlot { enum_name: "Result<String,String>", variant: 1 } in result_sink  // label "Result<String,String>": Result<String, String>
     _11 = copy_into _7 in result_sink
@@ -4662,8 +4646,6 @@ fn name (parent=true, sink=true) {
     _0 = copy _10
     storage_dead _9
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4713,7 +4695,6 @@ fn label (parent=true, sink=true) {
     storage_dead _7
     goto bb2
   bb4:
-    region_enter r2
     storage_live _8
     _9 = alloc EnumSlot { enum_name: "Result<String,String>", variant: 1 } in result_sink  // label "Result<String,String>": Result<String, String>
     _10 = copy_into _6 in result_sink
@@ -4721,8 +4702,6 @@ fn label (parent=true, sink=true) {
     _0 = copy _9
     storage_dead _8
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4861,15 +4840,12 @@ fn twice (parent=true, sink=true) {
     storage_dead _7
     goto bb2
   bb4:
-    region_enter r2
     storage_live _8
     _9 = alloc EnumSlot { enum_name: "Result<i32,i32>", variant: 1 } in result_sink  // label "Result<i32,i32>": Result<i32, i32>
     _9@1.0 = copy _6  // label "Result<i32,i32>.Err.error": i32 decl owner=result_sink
     _0 = copy _9
     storage_dead _8
     storage_dead _2
-    region_exit r2
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4894,15 +4870,12 @@ fn twice (parent=true, sink=true) {
     storage_dead _16
     goto bb6
   bb8:
-    region_enter r4
     storage_live _17
     _18 = alloc EnumSlot { enum_name: "Result<i32,i32>", variant: 1 } in result_sink  // label "Result<i32,i32>": Result<i32, i32>
     _18@1.0 = copy _15  // label "Result<i32,i32>.Err.error": i32 decl owner=result_sink
     _0 = copy _18
     storage_dead _17
     storage_dead _2
-    region_exit r4
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return
@@ -4959,15 +4932,12 @@ fn parse (parent=true, sink=true) {
     _3 = lt(copy _1, 0)
     switch copy _3 [ 1 -> bb1, else -> bb2]
   bb1:
-    region_enter r1
     storage_live _4
     _5 = alloc EnumSlot { enum_name: "Result<i32,i32>", variant: 1 } in result_sink  // label "Result<i32,i32>": Result<i32, i32>
     _5@1.0 = copy _1  // label "Result<i32,i32>.Err.error": i32 decl owner=result_sink
     _0 = copy _5
     storage_dead _4
     storage_dead _2
-    region_exit r1
-    collection_safepoint
     region_exit r0
     collection_safepoint
     return

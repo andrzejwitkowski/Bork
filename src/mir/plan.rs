@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::body::*;
-use super::lease::place_ty;
+use super::lease::{carries_caps, class_handle_slot, holders_of, place_ty};
 use crate::hir::NodeId;
 use crate::sema::ArenaNode;
 use crate::span::Span;
@@ -53,6 +53,8 @@ type Origins = HashSet<NodeId>;
 #[derive(Default)]
 struct State {
     org: HashMap<(usize, Local), Origins>,
+    /// #482 (D): origins of `Ref` targets stored in closures inside field `i` of allocation `owner` (may-union, monotonic).
+    fcaps: HashMap<(NodeId, u32), Origins>,
     field: HashMap<(NodeId, u32), Origins>,
     dynamic: HashSet<NodeId>,
     program: HashSet<NodeId>,
@@ -241,8 +243,55 @@ impl State {
 }
 
 impl State {
+    /// The allocations `base` reaches after `proj`: a field step goes to the objects stored in *that* field of every
+    /// possible owner; other steps keep the set. The flag is false unless every owner has a known, non-empty
+    /// content for the requested field that was never overwritten with an unresolved value. Otherwise the result is the
+    /// owner's own set (legacy fallback) and the read is *unresolved*.
+    fn walk_nested(&self, base: Origins, proj: &[Proj]) -> (Origins, bool) {
+        let (mut cur, mut complete) = (base, true);
+        for p in proj {
+            let Proj::Field(i) = p else { continue };
+            let mut next = Origins::new();
+            let mut known = !cur.is_empty() && !self.bad_all.contains(i);
+            for o in &cur {
+                let stored = self.nested_at.get(&(*o, *i));
+                known &= stored.is_some_and(|t| !t.is_empty()) && !self.bad.contains(&(*o, *i));
+                next.extend(stored.into_iter().flatten().copied());
+                // A parameter's object also reaches whatever it held before the call.
+                if let Some(i) = self.contents_of(o) {
+                    next.insert(i);
+                    known = false;
+                }
+            }
+            complete &= known;
+            if !next.is_empty() {
+                cur = next;
+            }
+        }
+        (cur, complete)
+    }
+
+    /// What a by-value copy of a value of type `ty` (origins `v`) holds. `copy_value_into` makes a new text, array or
+    /// `Vec` in the destination: the copy refers to what the source referred to, never to the source itself.
+    fn copied_origins(&self, tcx: &TyCtx, ty: Option<TyId>, v: Origins) -> Origins {
+        match ty {
+            Some(t) if tcx.is_vec(t) || tcx.is_text(t) || tcx.is_array(t) => self.reach(&v),
+            // An enum slot is copied into a new slot; a node-less `Some(..)` wrapper is its payload, which is kept.
+            Some(t) if tcx.enum_args(t).is_some() => {
+                let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.enum_slots.contains(n));
+                rest.extend(self.reach(&slots));
+                // A parameter's own slot stands for the caller's: the copy keeps what the parameter holds (its contents).
+                let held: Vec<NodeId> = rest.iter().filter_map(|n| self.inner_of.get(n).copied()).collect();
+                rest.extend(held);
+                rest
+            }
+            _ => v,
+        }
+    }
+
     fn size(&self) -> usize {
         self.org.values().map(HashSet::len).sum::<usize>()
+            + self.fcaps.values().map(HashSet::len).sum::<usize>()
             + self.field.values().map(HashSet::len).sum::<usize>()
             + self.dynamic.len()
             + self.program.len()
@@ -361,6 +410,352 @@ fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut Hash
         if let Some(Terminator { kind: TermKind::Call { args, vec_method, .. }, .. }) = &block.term {
             if matches!(vec_method.as_deref(), Some("push" | "set")) {
                 pass.vec_store(args);
+            }
+        }
+    }
+    analyse_caps(body, id, tcx, st);
+}
+
+/// #482 (D): flow-sensitive forward fixpoint for closure/holder `caps` and holder origins within one body, paired with
+/// per-`(owner, field)` `State::fcaps`. Direct redefinition of a bare local kills its old `caps` and holder origins (D.2);
+/// field stores update only the target allocation's field (D.1, D.3); untracked field bases fall back to `holders_of`.
+fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
+    let org_of = |cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
+        cur_org.get(&l).cloned().unwrap_or_else(|| st.org.get(&(id, l)).cloned().unwrap_or_default())
+    };
+    let owners_caps = |cur: &HashMap<Local, Origins>, st: &State, l: Local, initial: Origins| -> Origins {
+        let mut out = cur.get(&l).cloned().unwrap_or_default();
+        let mut seen = Origins::new();
+        let mut work: Vec<NodeId> = initial.into_iter().collect();
+        while let Some(n) = work.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            for ((o, _), tg) in &st.fcaps {
+                if *o == n {
+                    out.extend(tg.iter().copied());
+                }
+            }
+            for ((o, _), next) in &st.nested_at {
+                if *o == n {
+                    work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
+                }
+            }
+        }
+        out
+    };
+    let holder_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
+        owners_caps(cur, st, l, org_of(cur_org, st, l))
+    };
+    // Transitively collects all `Ref` origins stored in `st.field` reachable from `seeds` via `st.nested_at` (for opaque object captures).
+    let holder_ref_origins = |st: &State, seeds: Origins| -> Origins {
+        let mut out = Origins::new();
+        let mut seen = Origins::new();
+        let mut work: Vec<NodeId> = seeds.into_iter().collect();
+        while let Some(n) = work.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            for ((o, _), tg) in &st.field {
+                if *o == n {
+                    out.extend(tg.iter().copied());
+                }
+            }
+            for ((o, _), next) in &st.nested_at {
+                if *o == n {
+                    work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
+                }
+            }
+        }
+        out
+    };
+    let place_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, p: &Place| -> Origins {
+        if p.is_bare() {
+            return holder_caps(cur, cur_org, st, p.local);
+        }
+        let ty = place_ty(body, tcx, p);
+        let is_callable_place = ty.is_none_or(|t| tcx.is_callable(t));
+        let is_obj_place = !is_callable_place && ty.is_some_and(|t| tcx.holds_object(t) && !tcx.is_managed_ref(t));
+        if !is_callable_place && !is_obj_place {
+            return Origins::new();
+        }
+        let Some(k) = p.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) else {
+            return cur.get(&p.local).cloned().unwrap_or_default();
+        };
+        let Proj::Field(i) = p.proj[k] else { unreachable!() };
+        let (owners, complete) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj[..k]);
+        if owners.is_empty() || !complete {
+            return cur.get(&p.local).cloned().unwrap_or_default();
+        }
+        if is_obj_place {
+            let mut next = Origins::new();
+            for o in owners {
+                if let Some(tg) = st.nested_at.get(&(o, i)) {
+                    next.extend(tg.iter().copied());
+                }
+            }
+            return owners_caps(cur, st, p.local, next);
+        }
+        owners.into_iter().filter_map(|o| st.fcaps.get(&(o, i))).flatten().copied().collect()
+    };
+    let store_caps = |cur: &mut HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &mut State, dst: &Place, c: &Origins| {
+        if dst.is_bare() || class_handle_slot(body, tcx, dst).is_some() {
+            if c.is_empty() {
+                cur.remove(&dst.local);
+            } else {
+                cur.insert(dst.local, c.clone());
+            }
+            return;
+        }
+        if c.is_empty() {
+            return;
+        }
+        if let Some(k) = dst.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) {
+            let Proj::Field(i) = dst.proj[k] else { unreachable!() };
+            let (owners, complete) = st.walk_nested(org_of(cur_org, st, dst.local), &dst.proj[..k]);
+            if !owners.is_empty() && complete {
+                for o in owners {
+                    st.fcaps.entry((o, i)).or_default().extend(c.iter().copied());
+                }
+                return;
+            }
+        }
+        for l in holders_of(body, dst.local) {
+            cur.entry(l).or_default().extend(c.iter().copied());
+        }
+    };
+    let copy_step = |cur: &mut HashMap<Local, Origins>, cur_org: &mut HashMap<Local, Origins>, cur_ct: &mut HashMap<Local, Origins>, cur_ct_inc: &mut HashSet<Local>, st: &mut State, dst: &Place, src: Option<&Place>| {
+        let direct = dst.is_bare() || class_handle_slot(body, tcx, dst).is_some();
+        let follows = src.is_some_and(|p| if direct { carries_caps(body, tcx, p) } else { true });
+        let c = match src.filter(|_| follows) {
+            // Keep only direct `caps` when aliasing a tracked local so `fcaps` are not flattened across fields (D.3).
+            Some(p) if direct && p.is_bare() && !org_of(cur_org, st, p.local).is_empty() => cur.get(&p.local).cloned().unwrap_or_default(),
+            Some(p) => place_caps(cur, cur_org, st, p),
+            None => Origins::new(),
+        };
+        if direct {
+            if let Some(p) = src {
+                let (o, _) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj);
+                if o.is_empty() {
+                    cur_org.remove(&dst.local);
+                } else {
+                    cur_org.insert(dst.local, o);
+                }
+                if p.is_bare() {
+                    if let Some(ct) = cur_ct.get(&p.local).cloned() {
+                        cur_ct.insert(dst.local, ct);
+                    } else {
+                        cur_ct.remove(&dst.local);
+                    }
+                    if cur_ct_inc.contains(&p.local) {
+                        cur_ct_inc.insert(dst.local);
+                    } else {
+                        cur_ct_inc.remove(&dst.local);
+                    }
+                } else {
+                    cur_ct.remove(&dst.local);
+                    cur_ct_inc.remove(&dst.local);
+                }
+            } else {
+                cur_org.remove(&dst.local);
+                cur_ct.remove(&dst.local);
+                cur_ct_inc.remove(&dst.local);
+            }
+        }
+        if direct || !c.is_empty() {
+            store_caps(cur, cur_org, st, dst, &c);
+        }
+    };
+
+    #[derive(Clone, Default)]
+    struct BlockCaps {
+        caps: HashMap<Local, Origins>,
+        org: HashMap<Local, Origins>,
+        ct: HashMap<Local, Origins>,
+        ct_inc: HashSet<Local>,
+    }
+
+    let mut block_in: Vec<BlockCaps> = vec![BlockCaps::default(); body.blocks.len()];
+    let mut visited: Vec<bool> = vec![false; body.blocks.len()];
+    if !visited.is_empty() {
+        visited[0] = true;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (bi, block) in body.blocks.iter().enumerate() {
+            if !visited[bi] {
+                continue;
+            }
+            let mut cur = block_in[bi].caps.clone();
+            let mut cur_org = block_in[bi].org.clone();
+            let mut cur_ct = block_in[bi].ct.clone();
+            let mut cur_ct_inc = block_in[bi].ct_inc.clone();
+            for s in &block.stmts {
+                match &s.kind {
+                    StmtKind::Alloc { dst, .. } if dst.is_bare() => {
+                        cur.remove(&dst.local);
+                        cur_ct.remove(&dst.local);
+                        cur_ct_inc.remove(&dst.local);
+                        if let Some(node) = s.node {
+                            cur_org.insert(dst.local, Origins::from([node]));
+                        } else {
+                            cur_org.remove(&dst.local);
+                        }
+                    }
+                    StmtKind::Assign(dst, Rvalue::Use(op)) => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, op.place()),
+                    StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, Some(src)),
+                    StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => copy_step(&mut cur, &mut cur_org, &mut cur_ct, &mut cur_ct_inc, st, dst, Some(src)),
+                    StmtKind::Assign(dst, Rvalue::Closure { captures, .. }) => {
+                        let mut c = Origins::new();
+                        let mut targets = Origins::new();
+                        let mut ct_inc = false;
+                        for p in captures.iter().filter_map(Operand::place).filter(|p| p.is_bare()) {
+                            let ty = body.locals[p.local.0 as usize].ty;
+                            let p_org = org_of(&cur_org, st, p.local);
+                            if tcx.is_managed_ref(ty) {
+                                c.extend(st.copied_origins(tcx, Some(ty), p_org));
+                            } else {
+                                c.extend(owners_caps(&cur, st, p.local, p_org.clone()));
+                                if tcx.is_callable(ty) {
+                                    if let Some(ct) = cur_ct.get(&p.local) {
+                                        targets.extend(ct.iter().copied());
+                                        ct_inc |= cur_ct_inc.contains(&p.local);
+                                    } else {
+                                        ct_inc = true;
+                                    }
+                                } else {
+                                    if p_org.is_empty() && tcx.holds_object(ty) {
+                                        ct_inc = true;
+                                    }
+                                    targets.extend(p_org.iter().copied());
+                                    c.extend(holder_ref_origins(st, p_org));
+                                }
+                            }
+                        }
+                        if dst.is_bare() {
+                            cur_ct.insert(dst.local, targets);
+                            if ct_inc {
+                                cur_ct_inc.insert(dst.local);
+                            } else {
+                                cur_ct_inc.remove(&dst.local);
+                            }
+                            cur_org.remove(&dst.local);
+                        }
+                        if dst.is_bare() || !c.is_empty() {
+                            store_caps(&mut cur, &cur_org, st, dst, &c);
+                        }
+                    }
+                    StmtKind::Assign(dst, _) if dst.is_bare() => {
+                        cur.remove(&dst.local);
+                        cur_org.remove(&dst.local);
+                        cur_ct.remove(&dst.local);
+                        cur_ct_inc.remove(&dst.local);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(t) = &block.term {
+                match &t.kind {
+                    TermKind::Call { args, dest, .. } | TermKind::CallClosure { args, dest, .. } => {
+                        for p in args.iter().filter_map(Operand::place) {
+                            let c = place_caps(&cur, &cur_org, st, p);
+                            st.mark_program(&c);
+                        }
+                        if let TermKind::CallClosure { callee, .. } = &t.kind {
+                            if let Some(cp) = callee.place() {
+                                let cc = place_caps(&cur, &cur_org, st, cp);
+                                if !cc.is_empty() {
+                                    let is_complete = cp.is_bare() && cur_ct.contains_key(&cp.local) && !cur_ct_inc.contains(&cp.local);
+                                    let mut writable = Origins::new();
+                                    let mut work: Vec<NodeId> = Vec::new();
+                                    for a in args.iter().filter_map(Operand::place) {
+                                        let (o, _) = st.walk_nested(org_of(&cur_org, st, a.local), &a.proj);
+                                        work.extend(o.into_iter());
+                                    }
+                                    if let Some(targets) = cp.is_bare().then(|| cur_ct.get(&cp.local)).flatten() {
+                                        work.extend(targets.iter().copied());
+                                    }
+                                    while let Some(o) = work.pop() {
+                                        if !writable.insert(o) {
+                                            continue;
+                                        }
+                                        for ((no, _), next) in &st.nested_at {
+                                            if *no == o {
+                                                work.extend(next.iter().copied().filter(|ns| !writable.contains(ns)));
+                                            }
+                                        }
+                                    }
+                                    let mut poisons_ref_or_obj = false;
+                                    for &o in &writable {
+                                        let fields = st.class_of.get(&o).and_then(|c| body.classes.get(c));
+                                        let nfields = fields.map_or(1, Vec::len);
+                                        for fi in 0..nfields {
+                                            st.fcaps.entry((o, fi as u32)).or_default().extend(cc.iter().copied());
+                                        }
+                                        if fields.is_some_and(|fs| fs.iter().any(|&t| tcx.is_managed_ref(t) || (tcx.holds_object(t) && !tcx.is_callable(t)))) {
+                                            poisons_ref_or_obj = true;
+                                        }
+                                    }
+                                    if !is_complete || poisons_ref_or_obj {
+                                        st.mark_program(&cc);
+                                    }
+                                }
+                            }
+                        }
+                        if dest.is_bare() {
+                            cur.remove(&dest.local);
+                            cur_org.remove(&dest.local);
+                            cur_ct.remove(&dest.local);
+                            cur_ct_inc.remove(&dest.local);
+                        }
+                    }
+                    TermKind::Return => {
+                        let c = holder_caps(&cur, &cur_org, st, body.ret);
+                        st.mark_program(&c);
+                    }
+                    _ => {}
+                }
+                for succ in t.kind.successors() {
+                    let first = !visited[succ.0 as usize];
+                    visited[succ.0 as usize] = true;
+                    if first {
+                        changed = true;
+                    }
+                    let entry = &mut block_in[succ.0 as usize];
+                    for (dst_map, src_map) in [(&mut entry.caps, &cur), (&mut entry.org, &cur_org)] {
+                        for (l, c) in src_map.iter().filter(|(_, c)| !c.is_empty()) {
+                            let slot = dst_map.entry(*l).or_default();
+                            let before = slot.len();
+                            slot.extend(c.iter().copied());
+                            changed |= slot.len() != before;
+                        }
+                    }
+                    let mut all_ct_locals: HashSet<Local> = entry.ct.keys().copied().collect();
+                    all_ct_locals.extend(cur_ct.keys().copied());
+                    for l in all_ct_locals {
+                        let in_entry = entry.ct.contains_key(&l);
+                        let in_cur = cur_ct.contains_key(&l);
+                        if in_entry && in_cur {
+                            let slot = entry.ct.entry(l).or_default();
+                            let before = slot.len();
+                            slot.extend(cur_ct[&l].iter().copied());
+                            changed |= slot.len() != before;
+                        } else if in_cur {
+                            entry.ct.insert(l, cur_ct[&l].clone());
+                            if !first {
+                                entry.ct_inc.insert(l);
+                            }
+                            changed = true;
+                        } else {
+                            // Present in `entry` from another predecessor but absent here => incomplete.
+                            changed |= entry.ct_inc.insert(l);
+                        }
+                    }
+                    for &l in &cur_ct_inc {
+                        changed |= entry.ct_inc.insert(l);
+                    }
+                }
             }
         }
     }
@@ -505,19 +900,7 @@ impl Pass<'_> {
     /// What a by-value copy of a value of type `ty` (origins `v`) holds. `copy_value_into` makes a new text, array or
     /// `Vec` in the destination: the copy refers to what the source referred to, never to the source itself.
     fn copied(&self, ty: Option<TyId>, v: Origins) -> Origins {
-        match ty {
-            Some(t) if self.tcx.is_vec(t) || self.tcx.is_text(t) || self.tcx.is_array(t) => self.st.reach(&v),
-            // An enum slot is copied into a new slot; a node-less `Some(..)` wrapper is its payload, which is kept.
-            Some(t) if self.tcx.enum_args(t).is_some() => {
-                let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.st.enum_slots.contains(n));
-                rest.extend(self.st.reach(&slots));
-                // A parameter's own slot stands for the caller's: the copy keeps what the parameter holds (its contents).
-                let held: Vec<NodeId> = rest.iter().filter_map(|n| self.st.inner_of.get(n).copied()).collect();
-                rest.extend(held);
-                rest
-            }
-            _ => v,
-        }
+        self.st.copied_origins(self.tcx, ty, v)
     }
 
     fn ty_of(&self, l: Local) -> TyId {
@@ -899,27 +1282,7 @@ impl Pass<'_> {
     /// content for the requested field that was never overwritten with an unresolved value. Otherwise the result is the
     /// owner's own set (legacy fallback) and the read is *unresolved*.
     fn walk(&self, base: Origins, proj: &[Proj]) -> (Origins, bool) {
-        let (mut cur, mut complete) = (base, true);
-        for p in proj {
-            let Proj::Field(i) = p else { continue };
-            let mut next = Origins::new();
-            let mut known = !cur.is_empty() && !self.st.bad_all.contains(i);
-            for o in &cur {
-                let stored = self.st.nested_at.get(&(*o, *i));
-                known &= stored.is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, *i));
-                next.extend(stored.into_iter().flatten().copied());
-                // A parameter's object also reaches whatever it held before the call.
-                if let Some(i) = self.st.contents_of(o) {
-                    next.insert(i);
-                    known = false;
-                }
-            }
-            complete &= known;
-            if !next.is_empty() {
-                cur = next;
-            }
-        }
-        (cur, complete)
+        self.st.walk_nested(base, proj)
     }
 
     /// What a place read may reach, and whether that is complete.
@@ -1418,4 +1781,22 @@ fn mark(body: &Body, out: &mut HashSet<usize>, region: RegionId) {
 pub fn stamp_push(node: &mut ArenaNode, pushed: &HashSet<usize>) {
     node.codegen_push = pushed.contains(&node.id);
     node.children.iter_mut().for_each(|c| stamp_push(c, pushed));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_insertion_changes_state_size() {
+        let mut st = State::default();
+        let before = st.size();
+        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(1));
+        assert_eq!(st.size(), before + 1);
+        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(2));
+        assert_eq!(st.size(), before + 2);
+        // Duplicate insertion does not increase size.
+        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(2));
+        assert_eq!(st.size(), before + 2);
+    }
 }

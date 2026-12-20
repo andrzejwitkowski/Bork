@@ -32,6 +32,8 @@ pub fn check_function(function: &HirFunction, tcx: &TyCtx, diagnostics: &mut Vec
         .collect();
     let mut escape = Escape {
         depth: 0,
+        in_loop: false,
+        loop_call_escape: 0,
         result_sinks: decl_sinks(function, tcx),
         scopes: vec![params],
         tcx,
@@ -68,6 +70,10 @@ struct Local {
 
 struct Escape<'h, 'd> {
     depth: usize,
+    in_loop: bool,
+    /// Set when a nested callable call inside a `return` construct (`H(wrap(h))`, `Some(H(wrap(h)))`)
+    /// takes a loop-local non-Ref arena argument and cannot safely allocate in `result_sink`.
+    loop_call_escape: usize,
     /// Which declarations are built in the caller's result arena (`mir::build::sinks`).
     result_sinks: HashMap<NodeId, Sink>,
     scopes: Vec<HashMap<&'h str, Local>>,
@@ -156,7 +162,10 @@ impl<'h> Escape<'h, '_> {
                 if !self.maybe_arena(value.ty) {
                     return;
                 }
-                if self.place(value, Some(0)) > 0 {
+                let prev_loop_call_escape = std::mem::replace(&mut self.loop_call_escape, 0);
+                let returned_depth = self.place(value, Some(0)).max(self.loop_call_escape);
+                self.loop_call_escape = prev_loop_call_escape;
+                if returned_depth > 0 {
                     let note = self.param_note(value.ty);
                     reject(
                         self.diagnostics,
@@ -227,11 +236,17 @@ impl<'h> Escape<'h, '_> {
             }
             HirStmt::For { iter, body, .. } => {
                 self.place(iter, None);
+                let prev = self.in_loop;
+                self.in_loop = true;
                 self.region(body, false, None);
+                self.in_loop = prev;
             }
             HirStmt::While { cond, body } => {
                 self.place(cond, None);
+                let prev = self.in_loop;
+                self.in_loop = true;
                 self.region(body, false, None);
+                self.in_loop = prev;
             }
             HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
         }
@@ -370,12 +385,25 @@ impl<'h> Escape<'h, '_> {
             }
             sink.unwrap_or(self.depth)
         } else {
-            let deepest = args.iter().map(|arg| self.place(arg, None)).fold(0, usize::max);
+            let (mut deepest, mut deepest_non_ref) = (0, 0);
+            for arg in args {
+                let d = self.place(arg, None);
+                deepest = deepest.max(d);
+                if self.maybe_arena(arg.ty) && !self.tcx.is_managed_ref(arg.ty) {
+                    deepest_non_ref = deepest_non_ref.max(d);
+                }
+            }
             // A directly returned call materializes its result in the caller's result sink (MIR `call_result_sink`),
-            // not in an argument's arena; a reference result stays conservative.
+            // not in an argument's arena; a reference result stays conservative, and a loop-local holder/closure
+            // passed to a returned callable call cannot outlive the loop (`mark_decls` does not hoist loop decls).
+            let blocked_loop_call = self.in_loop && self.tcx.is_callable(expr.ty) && deepest_non_ref > 0;
+            if blocked_loop_call && sink == Some(0) {
+                self.loop_call_escape = self.loop_call_escape.max(deepest_non_ref);
+            }
             let to_result_sink = sink == Some(0)
                 && crate::mir::build::abi_for_return(self.tcx, expr.ty).result_sink
-                && !self.tcx.is_ref(expr.ty);
+                && !self.tcx.is_ref(expr.ty)
+                && !blocked_loop_call;
             if self.maybe_arena(expr.ty) && !to_result_sink {
                 deepest
             } else {
@@ -673,5 +701,57 @@ fun main() {
     fn allows_class_fields_within_guard_and_fresh_owned_results() {
         let checked = crate::frontend::check("class Leaf { value: i32 }\nclass Node { child: Leaf }\nfun use(r: ArenaRef<Node>) {\n val out = if val (a = r, b = r) {\n val child: &Leaf = a.child\n println(child.value)\n Leaf(child.value)\n } else { Leaf(0) }\n println(out.value)\n}");
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    }
+
+    #[test]
+    fn loop_call_escape_is_isolated_per_return() {
+        let header = "class H { cb: () -> i32 }\nclass P { v: i32 }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\n";
+        let is_inner_region = |d: &super::Diagnostic| d.phase == super::Phase::Ownership && d.message.contains("inner region");
+
+        // 1. Nested valid return in `else` branch must NOT clear `loop_call_escape` from `then` branch.
+        let nested_ok_after_bad = format!(
+            "{header}fun mk(flag: bool): H {{\n var i = 0\n while (true) {{\n  val p = P(7)\n  val g: () -> i32 = move (p) {{ -> p.v }}\n  val h = H(g)\n  if (i == 2) {{\n   return if (flag) {{ H(wrap(h)) }} else {{ return H({{ -> 0 }})\n H({{ -> 1 }}) }}\n  }}\n  i = i + 1\n }}\n return H({{ -> 0 }})\n}}"
+        );
+        let c1 = crate::frontend::check(&nested_ok_after_bad);
+        let errs1: Vec<_> = c1.diagnostics.iter().filter(|d| is_inner_region(d)).collect();
+        assert_eq!(errs1.len(), 1, "outer return must still be rejected: {:?}", c1.diagnostics);
+        if let Some(span1) = errs1[0].span {
+            let text1 = &nested_ok_after_bad[span1.start as usize..span1.end as usize];
+            assert!(text1.starts_with("if (flag)"), "diagnostic must point at outer return expr, got {text1:?}");
+        }
+        assert!(errs1[0].message.contains("returning a `H`"), "{:?}", errs1[0]);
+
+        // 2. Reversed branch order: nested valid return in `then` branch, bad `H(wrap(h))` in `else` branch.
+        let nested_ok_before_bad = format!(
+            "{header}fun mk(flag: bool): H {{\n var i = 0\n while (true) {{\n  val p = P(7)\n  val g: () -> i32 = move (p) {{ -> p.v }}\n  val h = H(g)\n  if (i == 2) {{\n   return if (flag) {{ return H({{ -> 0 }})\n H({{ -> 1 }}) }} else {{ H(wrap(h)) }}\n  }}\n  i = i + 1\n }}\n return H({{ -> 0 }})\n}}"
+        );
+        let c2 = crate::frontend::check(&nested_ok_before_bad);
+        let errs2: Vec<_> = c2.diagnostics.iter().filter(|d| is_inner_region(d)).collect();
+        assert_eq!(errs2.len(), 1, "outer return must be rejected regardless of branch order: {:?}", c2.diagnostics);
+        if let Some(span2) = errs2[0].span {
+            let text2 = &nested_ok_before_bad[span2.start as usize..span2.end as usize];
+            assert!(text2.starts_with("if (flag)"), "diagnostic must point at outer return expr, got {text2:?}");
+        }
+        assert!(errs2[0].message.contains("returning a `H`"), "{:?}", errs2[0]);
+
+        // 3. Nested bad return must NOT pollute a valid outer return.
+        let nested_bad_valid_outer = format!(
+            "{header}fun mk(flag: bool): H {{\n var i = 0\n while (true) {{\n  val p = P(7)\n  val g: () -> i32 = move (p) {{ -> p.v }}\n  val h = H(g)\n  if (i == 2) {{\n   return if (flag) {{ return H(wrap(h))\n H({{ -> 1 }}) }} else {{ H({{ -> 0 }}) }}\n  }}\n  i = i + 1\n }}\n return H({{ -> 0 }})\n}}"
+        );
+        let c3 = crate::frontend::check(&nested_bad_valid_outer);
+        let errs3: Vec<_> = c3.diagnostics.iter().filter(|d| is_inner_region(d)).collect();
+        assert_eq!(errs3.len(), 1, "only nested return should be rejected, not valid outer: {:?}", c3.diagnostics);
+        assert!(errs3[0].span.is_some(), "nested return must have a span (unlike outer `if`): {:?}", errs3[0]);
+        let span3 = errs3[0].span.unwrap();
+        let text3 = &nested_bad_valid_outer[span3.start as usize..span3.end as usize];
+        let nested_pos = nested_bad_valid_outer.find("return H(wrap(h))").unwrap() + "return ".len();
+        assert_eq!((span3.start as usize, text3), (nested_pos, "H"), "diagnostic must attach to nested return expr, got {text3:?} at {}", span3.start);
+
+        // 4. Valid nested return inside a valid outer return stays accepted.
+        let nested_ok_valid_outer = format!(
+            "{header}fun mk(flag: bool): H {{\n var i = 0\n while (true) {{\n  if (i == 2) {{\n   return if (flag) {{ return H({{ -> 0 }})\n H({{ -> 1 }}) }} else {{ H({{ -> 2 }}) }}\n  }}\n  i = i + 1\n }}\n return H({{ -> 0 }})\n}}"
+        );
+        let c4 = crate::frontend::check(&nested_ok_valid_outer);
+        assert!(c4.is_ok(), "valid nested return must stay accepted: {:?}", c4.diagnostics);
     }
 }

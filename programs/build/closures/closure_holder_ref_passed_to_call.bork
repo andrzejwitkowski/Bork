@@ -1,0 +1,128 @@
+// exit: 0
+// stdout: 8 8 8 8 8 8 1 8 8 1 1 1\n
+// WHAT THIS TESTS
+// #482: closures carrying captured `ArenaRef` values inside holder class fields passed to calls
+// (field projection, whole holder, nested holder, captured holder, alias/move, both holder orders,
+// field overwrites in both directions, and two-field holder).
+class Node { id: i32 }
+class H { cb: () -> i32 }
+class H2 { a: () -> i32
+           b: () -> i32 }
+class O { h: H }
+
+fun read(f: () -> i32): i32 { return f() }
+fun read_h(h: H): i32 { return h.cb() }
+
+fun f_proj(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H(g)
+    return read(h.cb)
+}
+
+fun f_whole(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H(g)
+    return read_h(h)
+}
+
+fun f_nested(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H(g)
+    val o = O(h)
+    return read(o.h.cb)
+}
+
+fun f_captured(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H(g)
+    val w: () -> i32 = move (h) { -> h.cb() }
+    return read(w)
+}
+
+fun f_alias_move(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H(g)
+    val h2 = h
+    val h3 = move h2
+    return read(h3.cb)
+}
+
+fun f_field_ref_cap(): i32 {
+    val a: ArenaRef<Node> = Node(8)
+    val o = R(a)
+    val k = o.r
+    return read(move (k) { -> if val m = k { m.id } else { 0 } })
+}
+
+class R { r: ArenaRef<Node> }
+
+fun f_clean_then_ref(): i32 {
+    val h1 = H({ -> 1 })
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h2 = H(g)
+    print(read(h1.cb))
+    print(" ")
+    return read(h2.cb)
+}
+
+fun f_overwrite_in(): i32 {
+    var h = H({ -> 1 })
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    h.cb = move g
+    return read(h.cb)
+}
+
+fun f_overwrite_out(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    var h = H(g)
+    h.cb = { -> 1 }
+    return read(h.cb)
+}
+
+fun f_overwrite_closure(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    var f = move g
+    f = { -> 1 }
+    return read(move f)
+}
+
+fun f_two_fields(): i32 {
+    val k: ArenaRef<Node> = Node(8)
+    val g: () -> i32 = move (k) { -> if val m = k { m.id } else { 0 } }
+    val h = H2(g, { -> 1 })
+    return read(h.b)
+}
+
+fun main(): i32 {
+    print(f_proj())
+    print(" ")
+    print(f_whole())
+    print(" ")
+    print(f_nested())
+    print(" ")
+    print(f_captured())
+    print(" ")
+    print(f_alias_move())
+    print(" ")
+    print(f_field_ref_cap())
+    print(" ")
+    print(f_clean_then_ref())
+    print(" ")
+    print(f_overwrite_in())
+    print(" ")
+    print(f_overwrite_out())
+    print(" ")
+    print(f_overwrite_closure())
+    print(" ")
+    println(f_two_fields())
+    return 0
+}

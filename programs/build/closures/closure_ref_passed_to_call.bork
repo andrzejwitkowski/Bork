@@ -1,0 +1,31 @@
+// exit: 0
+// stdout: 8 8 8 8\n
+// WHAT THIS TESTS
+// #482: direct `move` closure (D7), non-`move` closure, nested closure, and `CallClosure`
+// carrying captured `ArenaRef` targets passed to a call.
+class Node { id: i32 }
+
+fun read(f: () -> i32): i32 { return f() }
+
+fun main(): i32 {
+    val k1: ArenaRef<Node> = Node(8)
+    val g1: () -> i32 = move (k1) { -> if val m = k1 { m.id } else { 0 } }
+    print(read(g1))
+    print(" ")
+
+    val k2: ArenaRef<Node> = Node(8)
+    print(read({ -> if val m = k2 { m.id } else { 0 } }))
+    print(" ")
+
+    val k3: ArenaRef<Node> = Node(8)
+    val inner: () -> i32 = move (k3) { -> if val m = k3 { m.id } else { 0 } }
+    val outer: () -> i32 = move (inner) { -> inner() }
+    print(read(outer))
+    print(" ")
+
+    val k4: ArenaRef<Node> = Node(8)
+    val g4: () -> i32 = move (k4) { -> if val m = k4 { m.id } else { 0 } }
+    val call_it: (() -> i32) -> i32 = { f -> f() }
+    println(call_it(g4))
+    return 0
+}

@@ -1171,3 +1171,496 @@ fn nullable_buf_builds_and_runs() {
     build_or_panic("buf_nullable", &checked, &binary);
     assert_eq!(Command::new(&binary).status().unwrap().code(), Some(1));
 }
+
+#[test]
+fn issues_a_b_e_build_and_run() {
+    let cases = [
+        (
+            "issue_a_clean",
+            "class Node { id: i32 }\nfun read(f: () -> i32): i32 { return f() }\nfun mk(): () -> i32 { return { -> 1 } }\nfun main(): i32 { val a: ArenaRef<Node> = Node(1)\n val f = mk()\n println(read(f))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "issue_b_field_ref",
+            "class Node { id: i32 }\nclass R { r: ArenaRef<Node> }\nfun id(a: ArenaRef<Node>): i32 { return 1 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val other: ArenaRef<Node> = Node(1)\n val x = R(a)\n val k = x.r\n println(id(k))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "issue_e_sibling_sink",
+            "class Node { id: i32 }\nclass H { r: ArenaRef<Node> }\nfun mk(): H { val a: ArenaRef<Node> = Node(1)\n val b: ArenaRef<Node> = Node(2)\n val h0 = H(a)\n val x = H(b)\n return h0 }\nfun main(): i32 { val h = mk()\n println(h.r?.id ?: 0)\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "pr491_n_q1_direct",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n val g = move (a) { -> a?.id ?: 0 }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_n_q2_opaque",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n val o = Box(a)\n val g = move (o) { -> o.r?.id ?: 0 }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_s3_wrap_plain",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n return p.v + q.v + r.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val h = H(g)\n return wrap(h) }\nfun main(): i32 { val f = mk()\n println(noise(3))\n println(f())\n return 0 }\n",
+            "12\n7\n",
+        ),
+        (
+            "pr491_k2_inline_ref",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 { val a: ArenaRef<Node> = Node(8)\n return wrap(H(move (a) { -> a?.id ?: 0 })) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_p1_twice_and_loop",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nfun read(f: () -> i32): i32 { return f() }\nfun main(): i32 { val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) { -> k?.id ?: 0 }\n val h1 = H(g)\n val h2 = H({ -> 1 })\n println(read(h2.cb))\n println(read(h2.cb))\n var i = 0\n while (i < 2) { println(read(h2.cb))\n i = i + 1 }\n val z = { -> 3 }\n println(z())\n println(read(h2.cb))\n return 0 }\n",
+            "1\n1\n1\n1\n3\n1\n",
+        ),
+        (
+            "pr491_p2_p3_field_after_calls",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun read(f: () -> i32): i32 { return f() }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun mk(a: ArenaRef<Node>): i32 { val b = Box(a)\n return b.r?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val other: ArenaRef<Node> = Node(1)\n val x = Box(a)\n println(read({ -> 3 }))\n println(mk(a))\n val k = x.r\n println(id(k))\n println(id(x.r))\n return 0 }\n",
+            "3\n8\n8\n8\n",
+        ),
+        (
+            "pr491_f3_opaque_holder",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass H { cb: () -> i32 }\nfun rh(h: H): i32 { return h.cb() }\nfun main(): i32 { val k: ArenaRef<Node> = Node(8)\n val b = Box(k)\n val g: () -> i32 = move (b) { -> b.r?.id ?: 0 }\n val h = H(g)\n println(rh(h))\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "pr491_e4_local_holder",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(a: ArenaRef<Node>): () -> i32 { return move (a) { -> a?.id ?: 0 } }\nfun go(): H { val a: ArenaRef<Node> = Node(8)\n var i = 0\n while (true) { val f = mk(a)\n if (i == 2) { return H(f) }\n i = i + 1 }\n return H({ -> 0 }) }\nfun main(): i32 { val h = go()\n val z = noise(3)\n println(h.cb())\n return 0 }\n",
+            "8\n",
+        ),
+    ];
+    for (name, src, expected) in cases {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+}
+
+#[test]
+fn returned_wrapper_expressions_allocate_in_result_sink() {
+    let source = r#"
+class P { n: i32 }
+class A { x: P }
+fun churn(k: i32): i32 {
+    val a = A(P(k))
+    val b: A? = Some(A(P(k + 1)))
+    val c = A(P(k + 2))
+    return k
+}
+fun spin() {
+    var i = 0
+    while (i < 200) {
+        churn(i + 7000)
+        i = i + 1
+    }
+}
+fun make_elvis(o: A?): A { return o ?: A(P(17)) }
+fun make_elvis_some(o: A?): A? { return Some(o ?: A(P(18))) }
+fun make_local_elvis(o: A?): A {
+    val a = o ?: A(P(19))
+    return a
+}
+fun make_if(c: bool): A {
+    return if (c) { A(P(20)) } else { A(P(21)) }
+}
+fun make_match(x: i32): A {
+    return when x {
+        0 => { A(P(22)) }
+        _ => { A(P(23)) }
+    }
+}
+fun main(): i32 {
+    val none: A? = None
+    val r1 = make_elvis(none)
+    spin()
+    println(r1.x.n)
+
+    val r2 = make_elvis_some(none)
+    spin()
+    when r2 {
+        Some(a) => { println(a.x.n) }
+        None => { println(0 - 1) }
+    }
+
+    val r3 = make_local_elvis(none)
+    spin()
+    println(r3.x.n)
+
+    val r4 = make_if(true)
+    spin()
+    println(r4.x.n)
+
+    val r5 = make_match(0)
+    spin()
+    println(r5.x.n)
+    return 0
+}
+"#;
+    let dir = scratch_dir("returned_wrapper_expressions_allocate_in_result_sink");
+    let src_path = dir.join("main.bork");
+    std::fs::write(&src_path, source).unwrap();
+    let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(mir_out.status.code(), Some(0), "{}", String::from_utf8_lossy(&mir_out.stderr));
+    let mir = String::from_utf8_lossy(&mir_out.stdout);
+    for fn_name in ["make_elvis", "make_elvis_some", "make_local_elvis", "make_if", "make_match"] {
+        let start = mir.find(&format!("fn {fn_name} ")).unwrap_or_else(|| panic!("missing fn {fn_name}"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(
+            body.contains("in result_sink") || body.contains("register_strong_root result_sink"),
+            "{fn_name} must allocate in result_sink or a dynamic arena rooted in result_sink:\n{body}"
+        );
+        assert!(!body.contains("in current"), "{fn_name} must not allocate returned value in current:\n{body}");
+    }
+
+    let (build, binary) = bork_build(&dir, source);
+    assert_eq!(build.status.code(), Some(0), "{}", String::from_utf8_lossy(&build.stderr));
+    let out = Command::new(&binary).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "17\n18\n19\n20\n22\n");
+}
+
+#[test]
+fn pr491_r2_end_to_end_matrix() {
+    let cases = [
+        (
+            "r2_sk_objfield",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nclass K { f: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n return p.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): K { val a: ArenaRef<Node> = Node(8)\n val g = move (a) { -> a?.id ?: 0 }\n val h = H(g)\n return K(wrap(h)) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f.f())\n return 0 }\n",
+            "8\n",
+        ),
+        (
+            "r2_sk_wraph",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n return p.v }\nfun wh(h: H): H { return H(move (h) { -> h.cb() }) }\nfun mk(): H { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val h = H(g)\n return wh(h) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f.cb())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r2_fr_ret_ref",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n var x = Box(a)\n val put = { -> x.r = b }\n put()\n println(id(x.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_fo_ret_ref",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass O { b: Box }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n val r1 = Box(a)\n val r2 = Box(b)\n var o = O(r1)\n val put = { -> o.b = move r2 }\n put()\n println(id(o.b.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_fp_holder_and_param",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass OH { h: H }\nfun rh(h: H): i32 { return h.cb() }\nfun mkh(): H { return H({ -> 1 }) }\nfun go(h: H): i32 { val n: ArenaRef<Node> = Node(9)\n val o = OH(h)\n return rh(o.h) + (n?.id ?: 0) }\nfun main(): i32 { val n: ArenaRef<Node> = Node(9)\n val o = OH(mkh())\n println(rh(o.h) + (n?.id ?: 0))\n println(go(H({ -> 1 })))\n return 0 }\n",
+            "10\n10\n",
+        ),
+        (
+            "r2_fp_captured_box_param",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nfun read(f: () -> i32): i32 { return f() }\nfun go(b: Box): i32 { val n: ArenaRef<Node> = Node(9)\n val g = move (b) { -> b.r?.id ?: 0 }\n return read(g) + (n?.id ?: 0) }\nfun main(): i32 { val a: ArenaRef<Node> = Node(2)\n println(go(Box(a)))\n return 0 }\n",
+            "11\n",
+        ),
+        (
+            "r2_esroot_after",
+            "class Node { id: i32 }\nclass Box { r: ArenaRef<Node> }\nclass O { b: Box }\nfun id(a: ArenaRef<Node>): i32 { return a?.id ?: 0 }\nfun main(): i32 { val a: ArenaRef<Node> = Node(8)\n val b: ArenaRef<Node> = Node(1)\n val x = Box(a)\n val src = O(x)\n val o = O(Box(None))\n val oa = o\n val w = move (o, b) { -> o.b.r = b\n 0 }\n val put = move (w) { -> w() }\n oa.b = src.b\n val n = put()\n println(id(x.r))\n return 0 }\n",
+            "1\n",
+        ),
+        (
+            "r2_d2_separate_arg",
+            "class Node { id: i32 }\nfun take(f: () -> i32, r: ArenaRef<Node>): i32 { return f() + (r?.id ?: 0) }\nfun main(): i32 { val a: ArenaRef<Node> = Node(7)\n val b: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (a) { -> a?.id ?: 0 }\n println(take(g, b))\n return 0 }\n",
+            "15\n",
+        ),
+        (
+            "r3_scalar_loop_fields",
+            "class P { v: i32\n f: bool\n d: f64 }\nfun mk_i(x: i32): () -> i32 { return move (x) { -> x } }\nfun mk_b(b: bool): () -> i32 { return move (b) { -> if (b) { 1 } else { 0 } } }\nfun mk_cl(): () -> i32 {\n var i = 0\n while (true) {\n  val p = P(7, true, 1.5)\n  if (i == 2) { return mk_i(p.v) }\n  i = i + 1\n }\n return { -> 0 } }\nfun mk_cb(): () -> i32 {\n var i = 0\n while (true) {\n  val p = P(7, true, 1.5)\n  if (i == 2) { return mk_b(p.f) }\n  i = i + 1\n }\n return { -> 0 } }\nfun main(): i32 {\n val f1 = mk_cl()\n val f2 = mk_cb()\n println(f1() + f2())\n println(f1())\n return 0 }\n",
+            "8\n7\n",
+        ),
+        (
+            "r3_param_write_fresh",
+            "class Node { id: i32 }\nclass H { cb: () -> i32 }\nclass OH { h: H }\nfun read(f: () -> i32): i32 { return f() }\nfun go(p: OH): i32 {\n val n: ArenaRef<Node> = Node(9)\n p.h = H({ -> 1 })\n val fresh = OH(H({ -> 2 }))\n return read(fresh.h.cb) + (n?.id ?: 0) }\nfun main(): i32 { println(go(OH(H({ -> 0 }))))\n return 0 }\n",
+            "11\n",
+        ),
+        (
+            "r3_arenaref_holder",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_ret",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_local_wrap",
+            "class Node { id: i32 }\nclass P { v: i32 }\nclass Q { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val q = Q(99)\n val n: ArenaRef<Node> = Node(5)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g) { -> g() })\n println(q.v + (n?.id ?: 0))\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "104\n7\n",
+        ),
+        (
+            "r3_vec_closure_alias_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val g2 = move g\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g2) { -> g2() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_set_direct",
+            "class Node { id: i32 }\nclass P { v: i32 }\nclass Q { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val q = Q(99)\n val n: ArenaRef<Node> = Node(5)\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move (p) { -> p.v })\n println(q.v + (n?.id ?: 0))\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "104\n7\n",
+        ),
+        (
+            "r3_vec_closure_set_local_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move (g) { -> g() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_vec_closure_call_wrap",
+            "class P { v: i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g = mk_cl(p)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (g) { -> g() })\n return v }\nfun main(): i32 { val v = mk()\n val z = noise(3)\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_shadow_holder",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 {\n val h = H({ -> 1 })\n {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  return wrap(h)\n }\n}\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+    ];
+    for (name, src, expected) in cases {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    // Verify MIR placement for Vec closure variants: captured `P` and capturing closures outlive `mk`,
+    // while unrelated `Q` stays in `current` and unrelated `ArenaRef<Node>` stays `scoped=true`.
+    for name in ["r3_vec_closure_local_wrap", "r3_vec_closure_set_direct"] {
+        let src = cases.iter().find(|(n, _, _)| *n == name).unwrap().1;
+        let dir = scratch_dir(&format!("{name}_mir"));
+        let src_path = dir.join("main.bork");
+        std::fs::write(&src_path, src).unwrap();
+        let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(mir_out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&mir_out.stderr));
+        let mir = String::from_utf8_lossy(&mir_out.stdout);
+        let start = mir.find("fn mk ").unwrap_or_else(|| panic!("{name}: missing fn mk"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(body.contains("parent=root scoped=false"), "{name}: expected hoisted result arena:\n{body}");
+        assert!(body.contains("alloc Object { class: \"P\" } in fresh"), "{name}: P must be hoisted:\n{body}");
+        assert!(body.contains("alloc Object { class: \"Q\" } in current"), "{name}: unrelated Q must stay in current:\n{body}");
+        assert!(body.contains("parent=current scoped=true"), "{name}: unrelated Node arena must stay scoped:\n{body}");
+        assert!(body.contains("in result_sink"), "{name}: capturing closure must live in result_sink:\n{body}");
+    }
+
+    // Capturing closures passed directly as a local, alias, or call result into `Vec.push` / `Vec.set`
+    // are rejected by `typeck::expr::vec::check_stored_closure` with a user diagnostic.
+    let rejected_vec = [
+        (
+            "r3_vec_reject_local_push",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push(move g)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_alias_push",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val g2 = move g\n var v: Vec<() -> i32> = vecNew()\n v.push(move g2)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_local_set",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> { val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 0 })\n v.set(0, move g)\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+        (
+            "r3_vec_reject_call_push",
+            "class P { v: i32 }\nfun mk_cl(p: P): () -> i32 { return move (p) { -> p.v } }\nfun mk(): Vec<() -> i32> { val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(mk_cl(p))\n return v }\nfun main(): i32 { return 0 }\n",
+        ),
+    ];
+    for (name, src) in rejected_vec {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("a closure that captures can only be pushed into a `Vec` as a closure literal on a named vector"),
+            "{name}: unexpected diagnostic: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn vec_row_if_push_and_set_do_not_hoist_copied_string_buffer() {
+    // Plain `class Row { name: String }` is not a valid `Vec` element in Bork; verify the diagnostic,
+    // then exercise the valid `Vec<ArenaRef<Row>>` and `Vec<Ref<Row>>` forms (plus `Vec<String>`)
+    // end-to-end through the real frontend, monomorphizer, MIR builder, and codegen.
+    let plain_row_src = "class Row { name: String }\nfun mk(flag: bool): Vec<Row> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<Row> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 { return 0 }\n";
+    let dir = scratch_dir("vec_row_plain_rejected");
+    let (build, _) = bork_build(&dir, plain_row_src);
+    assert_ne!(build.status.code(), Some(0), "plain Vec<Row> should be rejected");
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        stderr.contains("`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `Row`"),
+        "unexpected plain Vec<Row> diagnostic: {stderr}"
+    );
+
+    let cases = [
+        (
+            "vec_arenaref_row_if_push",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<ArenaRef<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<ArenaRef<Row>> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_arenaref_row_if_set",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<ArenaRef<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<ArenaRef<Row>> = vecNew()\n v.push(Row(\"init\"))\n v.set(0, if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_ref_row_if_push",
+            "class Row { name: String }\nfun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<Ref<Row>> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<Ref<Row>> = vecNew()\n v.push(if (flag) { Row(s) } else { Row(\"world\") })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0]?.name ?: \"\")\n println(v2[0]?.name ?: \"\")\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            true,
+        ),
+        (
+            "vec_string_if_push",
+            "fun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<String> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<String> = vecNew()\n v.push(if (flag) { s } else { \"world\" })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0])\n println(v2[0])\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            false,
+        ),
+        (
+            "vec_string_if_set",
+            "fun noise(): i32 { val z = concat(\"xx\", \"yy\")\n println(z)\n return 1 }\nfun mk(flag: bool): Vec<String> {\n val s = concat(\"he\", \"llo\")\n var v: Vec<String> = vecNew()\n v.push(\"init\")\n v.set(0, if (flag) { s } else { \"world\" })\n return v }\nfun main(): i32 {\n val v1 = mk(true)\n val v2 = mk(false)\n val z = noise()\n println(v1[0])\n println(v2[0])\n return 0 }\n",
+            "xxyy\nhello\nworld\n",
+            false,
+        ),
+    ];
+
+    for (name, src, expected, check_row_copy) in cases {
+        let dir = scratch_dir(name);
+        let src_path = dir.join("main.bork");
+        std::fs::write(&src_path, src).unwrap();
+        let mir_out = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "--emit-mir", src_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(mir_out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&mir_out.stderr));
+        let mir = String::from_utf8_lossy(&mir_out.stdout);
+        let start = mir.find("fn mk ").unwrap_or_else(|| panic!("{name}: missing fn mk"));
+        let body = &mir[start..];
+        let end = body[1..].find("\nfn ").map_or(body.len(), |i| i + 1);
+        let body = &body[..end];
+        assert!(
+            body.contains("intrinsic Concat(\"he\", \"llo\") in current"),
+            "{name}: source String buffer must stay in current (not hoisted to result_sink):\n{body}"
+        );
+        if check_row_copy {
+            let s_local = body
+                .lines()
+                .find(|l| l.contains("// label \"s\": String decl"))
+                .and_then(|l| l.trim().split(" = ").next())
+                .unwrap_or_else(|| panic!("{name}: missing decl for s in:\n{body}"));
+            let branch_copy = body
+                .lines()
+                .find(|l| l.trim().contains(&format!("= copy_into {s_local} in fresh")))
+                .unwrap_or_else(|| panic!("{name}: missing copy_into {s_local} in fresh arena for Row(s) branch:\n{body}"));
+            let arena = branch_copy
+                .rsplit(" in ")
+                .next()
+                .unwrap()
+                .trim();
+            assert!(
+                body.contains(&format!("alloc Object {{ class: \"Row\" }} in {arena}")),
+                "{name}: Row(s) branch must allocate Row in {arena} (the same fresh arena as copy_into {s_local}):\n{body}"
+            );
+            // Make sure the Row(s) allocation is inside the `if`-then branch (`region_enter r1`), not `Row("init")`.
+            let then_start = body.find("region_enter r1").unwrap_or_else(|| panic!("{name}: missing then region r1:\n{body}"));
+            let then_end = body[then_start..].find("region_exit r1").map_or(body.len(), |i| then_start + i);
+            let then_body = &body[then_start..then_end];
+            assert!(
+                then_body.contains(&format!("alloc Object {{ class: \"Row\" }} in {arena}"))
+                    && then_body.contains(&format!("= copy_into {s_local} in {arena}")),
+                "{name}: Row(s) alloc and copy_into {s_local} in {arena} must be inside then-branch r1:\n{then_body}"
+            );
+        }
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    // Nested callable calls inside returned constructs in a loop (`return H(wrap(h))`, `return Some(H(wrap(h)))`)
+    // must be rejected cleanly by `escape.rs` ownership checking instead of hitting `Conf` ICE or dangling.
+    for (name, src) in [
+        (
+            "loop_nested_H_wrap_h",
+            "class H { cb: () -> i32 }\nclass P { v: i32 }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): H {\n var i = 0\n while (true) {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  if (i == 2) { return H(wrap(h)) }\n  i = i + 1\n }\n return H({ -> 0 }) }\nfun main(): i32 { val h = mk()\n println(h.cb())\n return 0 }\n",
+        ),
+        (
+            "loop_nested_Some_H_wrap_h",
+            "class H { cb: () -> i32 }\nclass P { v: i32 }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): H? {\n var i = 0\n while (true) {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  if (i == 2) { return Some(H(wrap(h))) }\n  i = i + 1\n }\n return None }\nfun main(): i32 { val opt = mk()\n return 0 }\n",
+        ),
+    ] {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected ownership rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("error: ownership:") && stderr.contains("inner region"),
+            "{name}: expected clean ownership inner-region diagnostic, got: {stderr}"
+        );
+    }
+
+    // Confirming checks for PR #491 review items 2A (returned Vec aliases/calls) and 2B (closure field projections).
+    let ok_2a = [
+        (
+            "vec_alias_wrap_call_churn",
+            "class P { v: i32 }\nfun noise(x: i32): i32 {\n val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n val s = P(x + 3)\n val g = move (p, q) { -> p.v + q.v }\n return g() + r.v + s.v }\nfun wrap(v: Vec<() -> i32>): Vec<() -> i32> { return move v }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n return wrap(move v) }\nfun main(): i32 {\n val v = mk()\n var i = 0\n var sum = 0\n while (i < 50) {\n  sum = sum + noise(i)\n  i = i + 1\n }\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "vec_alias_assign_from_churn",
+            "class P { v: i32 }\nfun noise(x: i32): i32 {\n val p = P(x)\n val q = P(x + 1)\n val r = P(x + 2)\n val s = P(x + 3)\n val g = move (p, q) { -> p.v + q.v }\n return g() + r.v + s.v }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n var w: Vec<() -> i32> = vecNew()\n w = move v\n return w }\nfun main(): i32 {\n val v = mk()\n var i = 0\n var sum = 0\n while (i < 50) {\n  sum = sum + noise(i)\n  i = i + 1\n }\n val f = v[0]\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+    ];
+    for (name, src, expected) in ok_2a {
+        let dir = scratch_dir(name);
+        let (build, binary) = bork_build(&dir, src);
+        assert_eq!(build.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+        let out = Command::new(&binary).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
+    }
+
+    let rejected_2ab = [
+        (
+            "vec_move_alias_rejected",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n val w = move v\n return w }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `Vec<()->i32>` whose bytes live in an inner region is not supported",
+        ),
+        (
+            "vec_copy_alias_rejected",
+            "class P { v: i32 }\nfun mk(): Vec<() -> i32> {\n val p = P(7)\n var v: Vec<() -> i32> = vecNew()\n v.push(move (p) { -> p.v })\n val w = v\n return w }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: use `move v` to transfer ownership",
+        ),
+        (
+            "holder_proj_direct_rejected",
+            "class P { v: i32 }\nclass Holder { cl: () -> i32 }\nfun mk(): () -> i32 {\n val p = P(7)\n val holder = Holder(move (p) { -> p.v })\n return holder.cl }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `()->i32` whose bytes live in an inner region is not supported",
+        ),
+        (
+            "holder_proj_local_rejected",
+            "class P { v: i32 }\nclass Holder { cl: () -> i32 }\nfun mk(): () -> i32 {\n val p = P(7)\n val holder = Holder(move (p) { -> p.v })\n val g = holder.cl\n return g }\nfun main(): i32 { return 0 }\n",
+            "error: ownership: returning a `()->i32` whose bytes live in an inner region is not supported",
+        ),
+    ];
+    for (name, src, expected_msg) in rejected_2ab {
+        let dir = scratch_dir(name);
+        let (build, _) = bork_build(&dir, src);
+        assert_ne!(build.status.code(), Some(0), "{name}: expected rejection");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(stderr.contains(expected_msg), "{name}: expected {expected_msg:?}, got: {stderr}");
+    }
+}

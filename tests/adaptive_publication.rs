@@ -1055,3 +1055,490 @@ fn rehome_into_the_result_sink_carries_the_flag_of_the_returned_type() {
     assert!(lines_with(&adaptive, "ref_rehome")[0].contains("ref_rehome_adaptive owner=result_sink"), "{adaptive}");
     assert!(lines_with(&plain, "ref_rehome").iter().all(|l| l.contains("ref_rehome owner=result_sink")), "{plain}");
 }
+
+// --- #482: closure carrying captured `Ref`/`ArenaRef` targets escaping via call or return ---
+
+/// Checks that the executable lowering + full lease verifier succeed for `src`.
+fn assert_verifies(src: &str) {
+    let (mono, tcx) = mono_of(src);
+    let bodies = bork::mir::build::build_program(&mono, &tcx).unwrap_or_else(|e| panic!("build_program failed: {e:?}\n{src}"));
+    let sums = bork::mir::Summaries::of(&bodies, &tcx);
+    for b in &bodies {
+        let errs = bork::mir::safepoint::verify_executable_with(b, &tcx, &sums);
+        assert!(errs.is_empty(), "verifier failed for `{}`: {errs:?}\n{src}", b.name);
+    }
+}
+
+#[test]
+fn c482_closure_capturing_arena_ref_passed_to_call_promotes_target() {
+    // D7: direct move closure capturing `ArenaRef` passed to a known callee.
+    let src = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         return read(g) }}"
+    );
+    let plan = plan_of(&src);
+    assert_published(&plan);
+    assert_verifies(&src);
+}
+
+#[test]
+fn c482_closure_capturing_two_arena_refs_promotes_both() {
+    // D2-style: closure capturing two `ArenaRef<Node>` values passed to a call.
+    let src = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(7)\n\
+         val b: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (a, b) {{ -> (a?.id ?: 0) + (b?.id ?: 0) }}\n\
+         return read(g) }}"
+    );
+    let plan = plan_of(&src);
+    assert_eq!(plan.iter().filter(|(c, ..)| c == "Node").count(), 2, "{plan:?}");
+    assert_published(&plan);
+    assert_verifies(&src);
+}
+
+#[test]
+fn c482_non_move_closure_and_adaptive_ref_and_object_only_and_local_call() {
+    // Non-move closure capturing `ArenaRef` passed to a call -> Program.
+    let non_move = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         return read({{ -> if val m = k {{ m.id }} else {{ 0 }} }}) }}"
+    );
+    assert_published(&plan_of(&non_move));
+    assert_verifies(&non_move);
+
+    // Adaptive `Ref<Node>` captured and passed -> Program (P1').
+    let adaptive = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(8)\n\
+         val k: Ref<Node> = a\n\
+         return read(move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}) }}"
+    );
+    assert_published(&plan_of(&adaptive));
+    assert_verifies(&adaptive);
+
+    // Closure capturing only a plain object, passed to a call -> stays scoped.
+    let obj_only = "class P { x: i32 }\nfun read(f: () -> i32): i32 { return f() }\n\
+        fun main(): i32 { val p = P(4)\n val g: () -> i32 = move (p) { -> p.x }\n return read(g) }";
+    let p = plan_of(obj_only);
+    assert!(is_scoped(domain_of(&p, "P")), "{p:?}");
+    assert_verifies(obj_only);
+
+    // Closure capturing `ArenaRef`, called locally (never passed or returned) -> stays scoped (D4).
+    let local_only = format!(
+        "{NODE}fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         return g() }}"
+    );
+    let lp = plan_of(&local_only);
+    assert!(is_scoped(domain_of(&lp, "Node")), "{lp:?}");
+    assert_verifies(&local_only);
+}
+
+#[test]
+fn c482_nested_closure_and_call_closure_promote_target() {
+    let nested = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val inner: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val outer: () -> i32 = move (inner) {{ -> inner() }}\n\
+         return read(outer) }}"
+    );
+    assert_published(&plan_of(&nested));
+    assert_verifies(&nested);
+
+    let via_closure = format!(
+        "{NODE}fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val call_it: (() -> i32) -> i32 = {{ f -> f() }}\n\
+         return call_it(g) }}"
+    );
+    assert_published(&plan_of(&via_closure));
+    assert_verifies(&via_closure);
+}
+
+#[test]
+fn c482_unknown_callee_and_borrow_mir_mutations_promote_target() {
+    use bork::mir::body::{Operand, Rvalue, StmtKind, TermKind};
+    let src = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         return read(g) }}"
+    );
+    let (mono, tcx) = mono_of(&src);
+
+    // Unknown callee: rename `callee` in `TermKind::Call` to a name absent from `bodies`.
+    let mut unknown_bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    let main = unknown_bodies.iter_mut().find(|b| b.name == "main").unwrap();
+    let mut renamed = false;
+    for block in &mut main.blocks {
+        if let Some(t) = &mut block.term {
+            if let TermKind::Call { callee, .. } = &mut t.kind {
+                if callee == "read" {
+                    *callee = "unknown_external_callee".into();
+                    renamed = true;
+                }
+            }
+        }
+    }
+    assert!(renamed, "expected call to `read`");
+    let unknown_plan = derive_memory_plan(&unknown_bodies, &tcx);
+    assert_published(&summarize(&unknown_plan));
+
+    // Borrow: replace `Assign(dst, Rvalue::Use(op))` of a callable local with `StmtKind::Borrow`.
+    let mut borrow_bodies = bork::mir::build::build_program_for_planner(&mono, &tcx).unwrap();
+    let main = borrow_bodies.iter_mut().find(|b| b.name == "main").unwrap();
+    let mut replaced = false;
+    for block in &mut main.blocks {
+        for s in &mut block.stmts {
+            if let StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(p) | Operand::Move(p))) = &s.kind {
+                if tcx.is_callable(main.locals[p.local.0 as usize].ty) && dst.is_bare() && p.is_bare() {
+                    s.kind = StmtKind::Borrow { dst: dst.clone(), src: p.clone(), rw: false };
+                    replaced = true;
+                }
+            }
+        }
+    }
+    assert!(replaced, "expected callable Use assignment to rewrite into Borrow");
+    let borrow_plan = derive_memory_plan(&borrow_bodies, &tcx);
+    assert_published(&summarize(&borrow_plan));
+}
+
+#[test]
+fn c482_holder_projection_whole_nested_captured_alias_and_move() {
+    let cases = [
+        // read(h.cb)
+        format!(
+            "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+             fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+             val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+             val h = H(g)\n return read(h.cb) }}"
+        ),
+        // holder passed whole
+        format!(
+            "{NODE}class H {{ cb: () -> i32 }}\nfun read_h(h: H): i32 {{ return h.cb() }}\n\
+             fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+             val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+             val h = H(g)\n return read_h(h) }}"
+        ),
+        // read(o.h.cb)
+        format!(
+            "{NODE}class H {{ cb: () -> i32 }}\nclass O {{ h: H }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+             fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+             val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+             val h = H(g)\n val o = O(h)\n return read(o.h.cb) }}"
+        ),
+        // holder captured by another closure
+        format!(
+            "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+             fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+             val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+             val h = H(g)\n val w: () -> i32 = move (h) {{ -> h.cb() }}\n return read(w) }}"
+        ),
+        // alias and move of holder
+        format!(
+            "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+             fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+             val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+             val h = H(g)\n val h2 = h\n val h3 = move h2\n return read(h3.cb) }}"
+        ),
+    ];
+    for src in cases {
+        assert_published(&plan_of(&src));
+        assert_verifies(&src);
+    }
+}
+
+#[test]
+fn c482_holder_precision_orders_overwrites_and_two_fields() {
+    // Different holder types: passing the clean one leaves `Node` scoped.
+    let diff_types = format!(
+        "{NODE}class H1 {{ cb: () -> i32 }}\nclass H2 {{ cb: () -> i32 }}\n\
+         fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val h1 = H1(g)\n val h2 = H2({{ -> 1 }})\n return read(h2.cb) }}"
+    );
+    let dp = plan_of(&diff_types);
+    assert!(is_scoped(domain_of(&dp, "Node")), "{dp:?}");
+    assert_verifies(&diff_types);
+
+    // Same holder type, "with Ref, then clean" (fixed by D.1: stays scoped).
+    let ref_then_clean = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val h1 = H(g)\n val h2 = H({{ -> 1 }})\n return read(h2.cb) }}"
+    );
+    let rtc = plan_of(&ref_then_clean);
+    assert!(is_scoped(domain_of(&rtc, "Node")), "{rtc:?}");
+    assert_verifies(&ref_then_clean);
+
+    // Same holder type, "clean, then with Ref" (fixed by D.1: stays scoped).
+    let clean_then_ref = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val h1 = H({{ -> 1 }})\n\
+         val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val h2 = H(g)\n return read(h1.cb) }}"
+    );
+    let ctr = plan_of(&clean_then_ref);
+    assert!(is_scoped(domain_of(&ctr, "Node")), "{ctr:?}");
+    assert_verifies(&clean_then_ref);
+
+    // Field overwrite into holder (clean -> Ref) and out of holder (Ref -> clean).
+    let overwrite_in = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ var h = H({{ -> 1 }})\n\
+         val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         h.cb = move g\n return read(h.cb) }}"
+    );
+    assert_published(&plan_of(&overwrite_in));
+    assert_verifies(&overwrite_in);
+
+    let overwrite_out = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         var h = H(g)\n h.cb = {{ -> 1 }}\n return read(h.cb) }}"
+    );
+    assert_published(&plan_of(&overwrite_out));
+    assert_verifies(&overwrite_out);
+
+    // Overwriting whole closure (fixed by D.2: flow-sensitive kill keeps Node scoped).
+    let overwrite_closure = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         var f = move g\n f = {{ -> 1 }}\n return read(move f) }}"
+    );
+    let oc = plan_of(&overwrite_closure);
+    assert!(is_scoped(domain_of(&oc, "Node")), "{oc:?}");
+    assert_verifies(&overwrite_closure);
+
+    // Two fields in holder, reading the clean field (fixed by D.3: per-field fcaps keeps Node scoped).
+    let two_fields = format!(
+        "{NODE}class H {{ a: () -> i32\n b: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val h = H(g, {{ -> 1 }})\n return read(h.b) }}"
+    );
+    let tf = plan_of(&two_fields);
+    assert!(is_scoped(domain_of(&tf, "Node")), "{tf:?}");
+    assert_verifies(&two_fields);
+}
+
+#[test]
+fn c482_cfg_join_loop_late_caps_and_issue_c() {
+    let join = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         var f: () -> i32 = {{ -> 1 }}\n if (true) {{ f = move g }}\n return read(move f) }}"
+    );
+    assert_published(&plan_of(&join));
+    assert_verifies(&join);
+
+    let in_loop = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         var i = 0\n var s = 0\n while (i < 2) {{ s = s + read(g)\n i = i + 1 }}\n return s }}"
+    );
+    assert_published(&plan_of(&in_loop));
+    assert_verifies(&in_loop);
+
+    let late_caps = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read_h(h: &H): i32 {{ return h.cb() }}\n\
+         fun main(): i32 {{ val node = Node(8)\n var h = H({{ -> 1 }})\n\
+         var i = 0\n var s = 0\n var flip = true\n\
+         while (i < 4) {{ s = s + read_h(&h)\n\
+         if (flip) {{ val k: ArenaRef<Node> = node\n h = H(move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}) }} else {{ h = H({{ -> 1 }}) }}\n\
+         flip = !flip\n i = i + 1 }}\n return s }}"
+    );
+    assert_published(&plan_of(&late_caps));
+    assert_verifies(&late_caps);
+
+    // Issue C (fixed by E + D.1): sibling holder stays in `current` and `Node` stays scoped.
+    let issue_c = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\n\
+         fun mk(): H {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n\
+         val h0 = H({{ -> 1 }})\n val x = H(g)\n return h0 }}\n\
+         fun main(): i32 {{ val h = mk()\n return 0 }}"
+    );
+    let ic = plan_of(&issue_c);
+    assert!(is_scoped(domain_of(&ic, "Node")), "{ic:?}");
+    assert_verifies(&issue_c);
+}
+
+#[test]
+fn c482_issues_a_b_e_domains_and_verification() {
+    // Issue A: callable returned by a call does not poison unrelated scoped arena (both clean and FreshFree-capturing).
+    let a_clean = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun mk(): () -> i32 {{ return {{ -> 1 }} }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(1)\n val f = mk()\n return read(f) }}"
+    );
+    let ap = plan_of(&a_clean);
+    assert!(is_scoped(domain_of(&ap, "Node")), "{ap:?}");
+    assert_verifies(&a_clean);
+
+    let a_fresh = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun mk(): () -> i32 {{ val n: ArenaRef<Node> = Node(2)\n return move (n) {{ -> n?.id ?: 0 }} }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(1)\n val f = mk()\n return read(f) }}"
+    );
+    assert!(is_scoped(domain_at(&a_fresh, "Node(1)")), "unrelated Node(1) in main must stay scoped");
+    assert_eq!(domain_at(&a_fresh, "Node(2)"), LifetimeDomain::Program, "captured Node(2) in mk is Program");
+    assert_verifies(&a_fresh);
+
+    // Issue B: field-read `Ref` passed to a call promotes only the stored target; `other` stays scoped.
+    let b_src = format!(
+        "{NODE}class R {{ r: ArenaRef<Node> }}\nfun id(a: ArenaRef<Node>): i32 {{ return 1 }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(8)\n val other: ArenaRef<Node> = Node(1)\n\
+         val x = R(a)\n val k = x.r\n return id(k) }}"
+    );
+    assert_eq!(domain_at(&b_src, "Node(8)"), LifetimeDomain::Program);
+    assert!(is_scoped(domain_at(&b_src, "Node(1)")), "unrelated `other` must stay scoped");
+    assert_verifies(&b_src);
+
+    // Issue E: non-returned sibling holder of return type stays in `current`; its target stays scoped.
+    let e_src = format!(
+        "{NODE}class H {{ r: ArenaRef<Node> }}\n\
+         fun mk(): H {{ val a: ArenaRef<Node> = Node(1)\n val b: ArenaRef<Node> = Node(2)\n\
+         val h0 = H(a)\n val x = H(b)\n return h0 }}\n\
+         fun main(): i32 {{ val h = mk()\n return 1 }}"
+    );
+    assert_eq!(domain_at(&e_src, "Node(1)"), LifetimeDomain::Program);
+    assert!(is_scoped(domain_at(&e_src, "Node(2)")), "non-returned sibling target must stay scoped");
+    assert_verifies(&e_src);
+}
+
+#[test]
+fn pr491_review_domains_proj_holder_and_holder_overwrite() {
+    // Projected holder `rh(o.h)` must promote `Node` to Program just like `val z = o.h; rh(z)`.
+    let proj_holder = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nclass OH {{ h: H }}\nfun rh(h: H): i32 {{ return h.cb() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         val h = H(g)\n val o = OH(h)\n return rh(o.h) }}"
+    );
+    let local_holder = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nclass OH {{ h: H }}\nfun rh(h: H): i32 {{ return h.cb() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         val h = H(g)\n val o = OH(h)\n val z = o.h\n return rh(z) }}"
+    );
+    assert_eq!(domain_of(&plan_of(&proj_holder), "Node"), LifetimeDomain::Program);
+    assert_eq!(domain_of(&plan_of(&local_holder), "Node"), LifetimeDomain::Program);
+    assert_verifies(&proj_holder);
+    assert_verifies(&local_holder);
+
+    // D.2 for whole holder overwrite: `var h = H(g); h = H({ -> 1 }); read(h.cb)` keeps `Node` scoped.
+    let holder_over = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val g: () -> i32 = move (k) {{ -> k?.id ?: 0 }}\n\
+         var h = H(g)\n h = H({{ -> 1 }})\n return read(h.cb) }}"
+    );
+    let ho = plan_of(&holder_over);
+    assert!(is_scoped(domain_of(&ho, "Node")), "overwritten holder must stay scoped: {ho:?}");
+    assert_verifies(&holder_over);
+}
+
+#[test]
+fn c482_params_wrappers_field_ref_and_dynamic_object_not_overpromoted() {
+    // Captured ArenaRef param promotes caller arg.
+    let param_arena_ref = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun pass(a: ArenaRef<Node>): i32 {{ return read(move (a) {{ -> a?.id ?: 0 }}) }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(3)\n return pass(k) }}"
+    );
+    assert_published(&plan_of(&param_arena_ref));
+    assert_verifies(&param_arena_ref);
+
+    // Wrapper calling wrapper promotes caller arg.
+    let wrapper = format!(
+        "{NODE}fun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun inner(a: ArenaRef<Node>): i32 {{ return read(move (a) {{ -> a?.id ?: 0 }}) }}\n\
+         fun outer(a: ArenaRef<Node>): i32 {{ return inner(a) }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(3)\n return outer(k) }}"
+    );
+    assert_published(&plan_of(&wrapper));
+    assert_verifies(&wrapper);
+
+    // `val k = x.r` captured and passed -> Program.
+    let field_ref_cap = format!(
+        "{NODE}class R {{ r: ArenaRef<Node> }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(8)\n val x = R(a)\n val k = x.r\n\
+         return read(move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}) }}"
+    );
+    assert_published(&plan_of(&field_ref_cap));
+    assert_verifies(&field_ref_cap);
+
+    // Ref + plain object: only `Node` is promoted, `P` stays scoped.
+    let ref_plus_obj = format!(
+        "{NODE}class P {{ x: i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val p = P(4)\n\
+         val g: () -> i32 = move (k, p) {{ -> (k?.id ?: 0) + p.x }}\n return read(g) }}"
+    );
+    let po = plan_of(&ref_plus_obj);
+    assert_published(&po);
+    assert!(is_scoped(domain_of(&po, "P")), "{po:?}");
+    assert_verifies(&ref_plus_obj);
+
+    // Ref + dynamic object (`val pr: ArenaRef<P> = p` NOT captured): `Node` is Program, `P` is Dynamic and scoped!
+    // This proves `caps` is strictly narrower than `org ∩ dynamic`.
+    let ref_plus_dyn_obj = format!(
+        "{NODE}class P {{ x: i32 }}\nfun read(f: () -> i32): i32 {{ return f() }}\n\
+         fun main(): i32 {{ val k: ArenaRef<Node> = Node(8)\n val p = P(4)\n val pr: ArenaRef<P> = p\n\
+         val g: () -> i32 = move (k, p) {{ -> (k?.id ?: 0) + p.x }}\n return read(g) }}"
+    );
+    let pdo = plan_of(&ref_plus_dyn_obj);
+    assert_published(&pdo);
+    assert_eq!(class_of(&pdo, "P"), ArenaClass::Dynamic, "{pdo:?}");
+    assert!(is_scoped(domain_of(&pdo, "P")), "P must stay scoped (not promoted via org ∩ dynamic): {pdo:?}");
+    assert_verifies(&ref_plus_dyn_obj);
+
+    // Closure returned from function (no other arena) and holder with closure returned from function.
+    let ret_closure = format!(
+        "{NODE}fun mk(): () -> i32 {{ val k: ArenaRef<Node> = Node(8)\n\
+         return move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }} }}\n\
+         fun main(): i32 {{ val f = mk()\n return f() }}"
+    );
+    assert_verifies(&ret_closure);
+
+    let ret_holder = format!(
+        "{NODE}class H {{ cb: () -> i32 }}\nfun mk(): H {{ val k: ArenaRef<Node> = Node(8)\n\
+         val g: () -> i32 = move (k) {{ -> if val m = k {{ m.id }} else {{ 0 }} }}\n return H(g) }}\n\
+         fun main(): i32 {{ val h = mk()\n return h.cb() }}"
+    );
+    assert_published(&plan_of(&ret_holder));
+    assert_verifies(&ret_holder);
+
+    // `id(x.r)` (projected Ref, single arena) compiles cleanly.
+    let proj_ref = format!(
+        "{NODE}class R {{ r: ArenaRef<Node> }}\nfun id(a: ArenaRef<Node>): i32 {{ return 1 }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(8)\n val x = R(a)\n return id(x.r) }}"
+    );
+    assert_verifies(&proj_ref);
+}
+
+#[test]
+fn c482_d2_exact_closure_and_separate_arena_ref_arg() {
+    let src = format!(
+        "{NODE}fun take(f: () -> i32, r: ArenaRef<Node>): i32 {{ return f() + (r?.id ?: 0) }}\n\
+         fun main(): i32 {{ val a: ArenaRef<Node> = Node(7)\n\
+         val b: ArenaRef<Node> = Node(8)\n\
+         val c: ArenaRef<Node> = Node(9)\n\
+         val g: () -> i32 = move (a) {{ -> a?.id ?: 0 }}\n\
+         return take(g, b) + (c?.id ?: 0) }}"
+    );
+    assert_eq!(domain_at(&src, "Node(7)"), LifetimeDomain::Program);
+    assert_eq!(domain_at(&src, "Node(8)"), LifetimeDomain::Program);
+    assert!(is_scoped(domain_at(&src, "Node(9)")));
+    assert_verifies(&src);
+}

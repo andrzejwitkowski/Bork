@@ -1515,7 +1515,7 @@ fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
   bb4:
     region_enter r2
     storage_live _10
-    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _12 = copy_into _11 in result_sink
     _0 = copy _12
     storage_dead _10
@@ -1526,8 +1526,8 @@ fn Iterator@1.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     collection_safepoint
     return
   bb5:
-    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=current
     _9 = copy_into _8 in result_sink
     _0 = copy _9
     storage_dead _6
@@ -1569,7 +1569,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
   bb2:
     region_enter r1
     storage_live _6
-    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _8 = copy_into _7 in result_sink
     _0 = copy _8
     storage_dead _6
@@ -1586,8 +1586,8 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     _11 = copy _10  // label "x": i32 decl
     _12 = add(copy _1.1, 1)
     _1.1 = copy _12  // label "VecIter<i32>.i": i32 decl owner=object_arena(_1)
-    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=current
     _14 = copy_into _13 in result_sink
     _0 = copy _14
     storage_dead _2
@@ -2000,7 +2000,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
   bb4:
     region_enter r2
     storage_live _10
-    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _12 = copy_into _11 in result_sink
     _0 = copy _12
     storage_dead _10
@@ -2011,8 +2011,8 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     collection_safepoint
     return
   bb5:
-    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=current
     _9 = copy_into _8 in result_sink
     _0 = copy _9
     storage_dead _6
@@ -2054,7 +2054,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
   bb2:
     region_enter r1
     storage_live _6
-    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _8 = copy_into _7 in result_sink
     _0 = copy _8
     storage_dead _6
@@ -2071,8 +2071,8 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     _11 = copy _10  // label "x": i32 decl
     _12 = add(copy _1.1, 1)
     _1.1 = copy _12  // label "VecIter<i32>.i": i32 decl owner=object_arena(_1)
-    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=current
     _14 = copy_into _13 in result_sink
     _0 = copy _14
     storage_dead _2
@@ -2470,7 +2470,7 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
   bb4:
     region_enter r2
     storage_live _10
-    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _12 = copy_into _11 in result_sink
     _0 = copy _12
     storage_dead _10
@@ -2481,8 +2481,8 @@ fn Iterator@2.next<VecIter<i32>,closure#0(i32)->i32,i32> (parent=true, sink=true
     collection_safepoint
     return
   bb5:
-    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=current
     _9 = copy_into _8 in result_sink
     _0 = copy _9
     storage_dead _6
@@ -2524,7 +2524,7 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
   bb2:
     region_enter r1
     storage_live _6
-    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _7 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _8 = copy_into _7 in result_sink
     _0 = copy _8
     storage_dead _6
@@ -2541,8 +2541,8 @@ fn Iterator@0.next<i32> (parent=true, sink=true) {
     _11 = copy _10  // label "x": i32 decl
     _12 = add(copy _1.1, 1)
     _1.1 = copy _12  // label "VecIter<i32>.i": i32 decl owner=object_arena(_1)
-    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _13 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _13@0.0 = copy _11  // label "Option<i32>.Some.value": i32 decl owner=current
     _14 = copy_into _13 in result_sink
     _0 = copy _14
     storage_dead _2
@@ -2761,7 +2761,7 @@ fn Iterator@0.next (parent=true, sink=true) {
   bb1:
     region_enter r1
     storage_live _4
-    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in result_sink  // label "Option<i32>": i32?
+    _5 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
     _6 = copy_into _5 in result_sink
     _0 = copy _6
     storage_dead _4
@@ -2774,8 +2774,8 @@ fn Iterator@0.next (parent=true, sink=true) {
   bb2:
     _7 = add(copy _1.0, 1)
     _1.0 = copy _7  // label "Counter.n": i32 decl owner=object_arena(_1)
-    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in result_sink  // label "Option<i32>": i32?
-    _8@0.0 = copy _1.0  // label "Option<i32>.Some.value": i32 decl owner=result_sink
+    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _8@0.0 = copy _1.0  // label "Option<i32>.Some.value": i32 decl owner=current
     _9 = copy_into _8 in result_sink
     _0 = copy _9
     storage_dead _2

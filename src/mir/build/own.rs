@@ -81,13 +81,7 @@ impl<'a> FnBuilder<'a> {
         let Some(plan) = self.mono.memory_plan.allocation_at(e.id) else { return self.sink.clone() };
         let sink_or_result = if self.abi.result_sink { ArenaTarget::ResultSink } else { self.sink.clone() };
         match plan.class {
-            ArenaClass::Lexical => {
-                if self.abi.result_sink && e.ty == self.function.return_ty {
-                    ArenaTarget::ResultSink
-                } else {
-                    self.sink.clone()
-                }
-            }
+            ArenaClass::Lexical => self.sink.clone(),
             ArenaClass::Dynamic => {
                 let (owner, parent, scoped) = match plan.lifetime_domain {
                     LifetimeDomain::Program => (sink_or_result, ArenaTarget::Root, false),
