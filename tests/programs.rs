@@ -240,6 +240,38 @@ mod codegen {
     }
 
     #[test]
+    fn generic_vec_closure_check_fail_also_fails_build() {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        for rel in [
+            "programs/check_fail/vec/generic_push_closure.bork",
+            "programs/check_fail/vec/generic_set_closure.bork",
+            "programs/check_fail/vec/generic_segvec_push_closure.bork",
+        ] {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let source = fs::read_to_string(&path).unwrap();
+            let expect = parse_directives(&source);
+            let bin = scratch.path().join(path.file_stem().unwrap());
+            let check = Command::new(env!("CARGO_BIN_EXE_bork"))
+                .arg(&path)
+                .output()
+                .expect("spawn bork check");
+            let build = build_command(false)
+                .arg(&bin)
+                .arg(&path)
+                .output()
+                .expect("spawn bork build");
+            assert_ne!(check.status.code(), Some(0), "{rel}: expected check failure");
+            assert_ne!(build.status.code(), Some(0), "{rel}: expected build failure");
+            assert!(!bin.exists(), "{rel}: binary should not exist");
+            assert_eq!(build.stderr, check.stderr, "{rel}: check and build diagnostics differ");
+            let stderr = String::from_utf8_lossy(&build.stderr);
+            for needle in &expect.diag {
+                assert!(stderr.contains(needle), "{rel}: build stderr missing `{needle}`:\n{stderr}");
+            }
+        }
+    }
+
+    #[test]
     fn programs_corpus_debug_build_and_build_fail() {
         run_build_corpus(true, false);
     }
