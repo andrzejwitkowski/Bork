@@ -390,7 +390,7 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
         ctls.push(c);
         #[cfg(feature = "debug-runtime")]
         let mut traced = Vec::new();
-        for e in &c.drops {
+        for e in c.drops() {
             stats.registry_entries += 1;
             stats.enum_entries += usize::from(e.kind == GlueKind::Enum);
             // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.

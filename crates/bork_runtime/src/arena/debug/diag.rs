@@ -442,6 +442,22 @@ pub(super) struct Failure {
     pub previous: Option<DebugDiag>,
 }
 
+#[cfg(test)]
+pub(in crate::arena) fn is_invalid(start: usize, size: usize, owner: usize) -> bool {
+    failure(start, size, owner).is_some()
+}
+
+/// Logical requested size of a live allocation starting at `start`, if tracked.
+pub(in crate::arena) fn live_size(start: usize) -> Option<usize> {
+    DIAG.with(|d| {
+        d.borrow()
+            .ranges
+            .get(&start)
+            .filter(|r| r.current.state == MemoryState::Live)
+            .map(|r| r.current.size)
+    })
+}
+
 pub(super) fn failure(start: usize, size: usize, owner: usize) -> Option<Failure> {
     // shortcut: raw pointers cannot identify reused live bytes; that requires a pointer ABI change.
     if size == 0 {

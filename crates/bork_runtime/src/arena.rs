@@ -17,6 +17,8 @@ mod policy_r_tests;
 mod destroy_set;
 #[cfg(test)]
 mod destroy_tests;
+#[cfg(test)]
+mod small_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -91,6 +93,8 @@ struct Arena {
     peak_footprint: usize,
     #[cfg(test)]
     probes: usize,
+    #[cfg(test)]
+    free_probes: usize,
 }
 
 #[repr(u8)]
@@ -197,6 +201,229 @@ impl ArenaId {
     }
 }
 
+const SMALL_BLOCKS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct BlockRef {
+    ptr: *mut u8,
+    class: u8,
+}
+
+impl BlockRef {
+    const EMPTY: Self = Self {
+        ptr: std::ptr::null_mut(),
+        class: 0,
+    };
+}
+
+struct SmallPayload {
+    blocks: [BlockRef; SMALL_BLOCKS],
+    live: usize,
+    len: u8,
+}
+
+impl SmallPayload {
+    const fn empty() -> Self {
+        Self {
+            blocks: [BlockRef::EMPTY; SMALL_BLOCKS],
+            live: 0,
+            len: 0,
+        }
+    }
+
+    fn find(&self, ptr: *mut u8) -> Option<usize> {
+        (0..self.len as usize).find(|&i| self.blocks[i].ptr == ptr)
+    }
+
+    fn push(&mut self, ptr: *mut u8, class: u8) {
+        let len = self.len as usize;
+        debug_assert!(len < SMALL_BLOCKS, "SmallPayload overflow");
+        self.blocks[len] = BlockRef { ptr, class };
+        self.len += 1;
+    }
+
+    fn remove_at(&mut self, idx: usize) -> BlockRef {
+        let last = self.len as usize - 1;
+        let removed = self.blocks[idx];
+        self.blocks[idx] = self.blocks[last];
+        self.blocks[last] = BlockRef::EMPTY;
+        self.len -= 1;
+        removed
+    }
+}
+
+struct Payload {
+    small: SmallPayload,
+    paged: Option<Box<Arena>>,
+    drops: Vec<DropEntry>,
+}
+
+impl Payload {
+    fn empty() -> Self {
+        Self {
+            small: SmallPayload::empty(),
+            paged: None,
+            drops: Vec::new(),
+        }
+    }
+
+    fn with_paged(arena: Box<Arena>) -> Self {
+        Self {
+            small: SmallPayload::empty(),
+            paged: Some(arena),
+            drops: Vec::new(),
+        }
+    }
+
+    fn new_dynamic(pool: &mut ArenaPool) -> Self {
+        if pool.force_paged {
+            pool.dynamic_paged += 1;
+            Self::with_paged(pool.acquire())
+        } else {
+            pool.dynamic_small += 1;
+            Self::empty()
+        }
+    }
+
+    fn live_bytes(&self) -> usize {
+        self.small.live + self.paged.as_deref().map_or(0, |a| a.live_bytes)
+    }
+
+    fn promote(&mut self, pool: &mut ArenaPool) {
+        debug_assert!(self.paged.is_none(), "arena is already Paged");
+        debug_assert!(pool.dynamic_small > 0, "promoted arena was not counted as dynamic_small");
+        pool.dynamic_small -= 1;
+        pool.dynamic_paged += 1;
+        self.paged = Some(pool.acquire());
+    }
+
+    fn note_small_alloc(
+        small: &mut SmallPayload,
+        pool: &mut ArenaPool,
+        live_delta: usize,
+        allocated_add: usize,
+    ) {
+        small.live += live_delta;
+        pool.small_live += live_delta;
+        pool.small_allocated += allocated_add;
+        pool.small_peak_live = pool.small_peak_live.max(pool.small_live);
+    }
+
+    fn note_small_free(small: &mut SmallPayload, pool: &mut ArenaPool, logical: usize) {
+        debug_assert!(small.live >= logical, "small live underflow");
+        debug_assert!(pool.small_live >= logical, "pool small_live underflow");
+        small.live -= logical;
+        pool.small_live -= logical;
+    }
+
+    fn alloc(&mut self, pool: &mut ArenaPool, size: usize, align: usize) -> *mut u8 {
+        assert!(align.is_power_of_two(), "align must be a power of two");
+        if let Some(paged) = self.paged.as_mut() {
+            return paged.alloc(size, align);
+        }
+        let Some(class) = small_class(size, align).filter(|_| (self.small.len as usize) < SMALL_BLOCKS) else {
+            self.promote(pool);
+            return self.paged.as_mut().unwrap().alloc(size, align);
+        };
+        let ptr = pool.alloc_class_block(class);
+        self.small.push(ptr, class as u8);
+        let logical = block_size(size);
+        Self::note_small_alloc(&mut self.small, pool, logical, logical);
+        ptr
+    }
+
+    fn free(&mut self, pool: &mut ArenaPool, ptr: *mut u8, size: usize) {
+        if size == 0 {
+            return;
+        }
+        if let Some(idx) = self.small.find(ptr) {
+            let blk = self.small.remove_at(idx);
+            Self::note_small_free(&mut self.small, pool, block_size(size));
+            pool.release_class_block(blk.ptr, blk.class as usize);
+            return;
+        }
+        self.paged
+            .as_mut()
+            .expect("free of a block this arena does not own")
+            .free(ptr, size);
+    }
+
+    fn grow(&mut self, pool: &mut ArenaPool, ptr: *mut u8, old: usize, new: usize, align: usize) -> *mut u8 {
+        assert!(align.is_power_of_two(), "align must be a power of two");
+        if new <= old {
+            return ptr;
+        }
+        if let Some(idx) = self.small.find(ptr) {
+            let old_blk = self.small.blocks[idx];
+            let old_class = old_blk.class as usize;
+            let cap = MIN_CLASS << old_class;
+            let old_logical = block_size(storage_size(old));
+            let new_logical = block_size(new);
+            if new_logical <= cap && (ptr as usize) % align == 0 && small_class(new, align).is_some() {
+                let delta = new_logical - old_logical;
+                Self::note_small_alloc(&mut self.small, pool, delta, delta);
+                return ptr;
+            }
+            // Replacing one live slot does not increase the slot count, so do not promote for that alone.
+            if self.paged.is_none() {
+                if let Some(new_class) = small_class(new, align) {
+                    let moved = pool.alloc_class_block(new_class);
+                    // SAFETY: both blocks are live, distinct and at least `old` bytes.
+                    unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
+                    self.small.blocks[idx] = BlockRef {
+                        ptr: moved,
+                        class: new_class as u8,
+                    };
+                    // Count the full new block in `allocated_bytes` to match Paged's moving grow.
+                    Self::note_small_alloc(&mut self.small, pool, new_logical - old_logical, new_logical);
+                    pool.release_class_block(old_blk.ptr, old_class);
+                    return moved;
+                }
+                self.promote(pool);
+            }
+            let moved = self.paged.as_mut().unwrap().alloc(new, align);
+            // SAFETY: both blocks are live, distinct and at least `old` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
+            self.small.remove_at(idx);
+            Self::note_small_free(&mut self.small, pool, old_logical);
+            pool.release_class_block(old_blk.ptr, old_class);
+            return moved;
+        }
+        self.paged
+            .as_mut()
+            .expect("grow of a block this arena does not own")
+            .grow(ptr, old, new, align)
+    }
+
+    #[cfg(feature = "debug-runtime")]
+    fn debug_page(&self, pool: &ArenaPool, ptr: *mut u8) -> (usize, usize) {
+        if let Some(idx) = self.small.find(ptr) {
+            let class = self.small.blocks[idx].class as usize;
+            return pool.classes[class]
+                .as_ref()
+                .expect("small block must have class allocator")
+                .debug_page(ptr);
+        }
+        self.paged
+            .as_ref()
+            .expect("allocation must belong to an arena page or large block")
+            .debug_page(ptr)
+    }
+
+    #[cfg(feature = "debug-runtime")]
+    fn debug_pages(&self, out: &mut Vec<(usize, usize, usize)>) {
+        for i in 0..self.small.len as usize {
+            let blk = self.small.blocks[i];
+            let cap = MIN_CLASS << (blk.class as usize);
+            let used = debug::diag::live_size(blk.ptr as usize).unwrap_or(0).min(cap);
+            out.push((blk.ptr as usize, used, cap));
+        }
+        if let Some(paged) = self.paged.as_deref() {
+            paged.debug_pages(out);
+        }
+    }
+}
+
 struct ArenaControl {
     arena_id: ArenaId,
     parent: Option<ArenaId>,
@@ -204,12 +431,26 @@ struct ArenaControl {
     strong_count: usize,
     weak_count: usize,
     live_scoped_children: usize,
+    payload: Option<Box<Payload>>,
     state: ArenaState,
     mode: ArenaMode,
-    payload: Option<Box<Arena>>,
-    drops: Vec<DropEntry>,
     /// Drops ran but scoped children are still live; the last one re-queues Finalize.
     awaiting_children: bool,
+}
+
+impl ArenaControl {
+    fn drops(&self) -> &[DropEntry] {
+        self.payload.as_deref().map_or(&[], |p| &p.drops)
+    }
+
+    fn drops_mut(&mut self) -> &mut Vec<DropEntry> {
+        &mut self.payload.as_mut().expect("arena has no payload").drops
+    }
+}
+
+/// Bytes allocated for `size`: `debug-runtime` reserves at least 1 byte so zero-sized objects stay distinct.
+fn storage_size(size: usize) -> usize {
+    if cfg!(feature = "debug-runtime") { size.max(1) } else { size }
 }
 
 /// Page blocks are at least `MIN_CLASS` bytes, so every freed block can join a free list.
@@ -231,6 +472,14 @@ fn floor_class(size: usize) -> usize {
     (size.ilog2() as usize - MIN_CLASS.trailing_zeros() as usize).min(CLASSES - 1)
 }
 
+fn small_class(size: usize, align: usize) -> Option<usize> {
+    let need = block_size(size).max(align);
+    if need > LARGE_THRESHOLD {
+        return None;
+    }
+    Some(ceil_class(need))
+}
+
 impl Arena {
     fn new() -> Self {
         Self {
@@ -246,7 +495,41 @@ impl Arena {
             peak_footprint: PAGE_SIZE,
             #[cfg(test)]
             probes: 0,
+            #[cfg(test)]
+            free_probes: 0,
         }
+    }
+
+    /// Allocates a single block of `MIN_CLASS << class` bytes aligned to its full
+    /// capacity. Never scans older pages or skips misaligned free-list entries.
+    // ponytail: Box<Page> is only 16-byte aligned, so class 1024/2048 can waste up to 1 block per page;
+    // switch to page-aligned ClassBuf only if memory budget requires it.
+    fn alloc_class_block(&mut self, class: usize) -> *mut u8 {
+        let cap = MIN_CLASS << class;
+        self.live_bytes += cap;
+        let ptr = if let Some(p) = self.take_free_block(cap, cap) {
+            p
+        } else {
+            let last = self.pages.len() - 1;
+            #[cfg(test)]
+            {
+                self.probes += 1;
+            }
+            if let Some(p) = self.pages[last].bump(cap, cap) {
+                p
+            } else {
+                let mut page = Page::new();
+                let p = page
+                    .bump(cap, cap)
+                    .expect("fresh page must fit any class block");
+                self.pages.push(page);
+                self.note_footprint();
+                p
+            }
+        };
+        debug_assert_eq!(ptr as usize % cap, 0);
+        debug_assert!(self.large.is_empty());
+        ptr
     }
 
     fn alloc(&mut self, size: usize, align: usize) -> *mut u8 {
@@ -281,6 +564,10 @@ impl Arena {
                 let block = link.read_unaligned();
                 if block.is_null() {
                     return None;
+                }
+                #[cfg(test)]
+                {
+                    self.free_probes += 1;
                 }
                 let next = block.cast::<*mut u8>().read_unaligned();
                 if block as usize % align == 0 {
@@ -372,6 +659,27 @@ impl Arena {
         true
     }
 
+    /// Pushes `ptr` onto the free list of `class`.
+    fn push_free(&mut self, ptr: *mut u8, class: usize) {
+        // SAFETY: page blocks are at least MIN_CLASS bytes, enough for a pointer.
+        unsafe {
+            ptr.cast::<*mut u8>()
+                .write_unaligned(self.free_lists[class])
+        };
+        self.free_lists[class] = ptr;
+    }
+
+    /// Returns a block of a class allocator directly to its free list without scanning pages or `large`.
+    fn release_class_block(&mut self, ptr: *mut u8, cap: usize) {
+        debug_assert!(
+            cap >= MIN_CLASS && cap <= LARGE_THRESHOLD && cap.is_power_of_two(),
+            "invalid class block capacity {cap}"
+        );
+        debug_assert!(self.live_bytes >= cap, "release of more bytes than the class allocator has live");
+        self.live_bytes -= cap;
+        self.push_free(ptr, floor_class(cap));
+    }
+
     /// Returns a block of `size` bytes obtained from this arena for reuse.
     /// `size` must be what the block was allocated or last grown to.
     fn free(&mut self, ptr: *mut u8, size: usize) {
@@ -394,56 +702,73 @@ impl Arena {
         if self.rewind_if_last(ptr, size) {
             return;
         }
-        let class = floor_class(size);
-        // SAFETY: page blocks are at least MIN_CLASS bytes, enough for a pointer.
-        unsafe {
-            ptr.cast::<*mut u8>()
-                .write_unaligned(self.free_lists[class])
-        };
-        self.free_lists[class] = ptr;
+        self.push_free(ptr, floor_class(size));
     }
 
-    /// Resizes a block, in place when it is the last one on its page. Otherwise
-    /// the block moves: callers must not keep the old address.
+    /// Resizes a block, in place when it is the last one on its page and still
+    /// meets `align`. Otherwise the block moves: callers must not keep the old address.
     fn grow(&mut self, ptr: *mut u8, old: usize, new: usize, align: usize) -> *mut u8 {
+        assert!(align.is_power_of_two(), "align must be a power of two");
         if new <= old {
             return ptr;
         }
         debug_assert!(self.owns(ptr), "grow of a block this arena does not own");
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (_, layout) = self.large[i];
-            // SAFETY: ptr/layout come from alloc_large.
-            let grown =
-                unsafe { std::alloc::realloc(ptr, layout, new.next_multiple_of(PAGE_SIZE)) };
-            if grown.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-            let new_layout =
-                Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
-            self.large[i] = (grown, new_layout);
-            self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
-            self.live_bytes += block_size(new) - block_size(old);
-            self.allocated_total += block_size(new) - block_size(old);
+            let delta = block_size(new) - block_size(storage_size(old));
+            let (grown, allocated_add) = if align <= layout.align() {
+                let new_size = new.next_multiple_of(PAGE_SIZE);
+                // SAFETY: ptr/layout come from alloc_large and align fits the existing layout.
+                let grown = unsafe { std::alloc::realloc(ptr, layout, new_size) };
+                if grown.is_null() {
+                    std::alloc::handle_alloc_error(layout);
+                }
+                let new_layout = Layout::from_size_align(new_size, layout.align()).unwrap();
+                self.large[i] = (grown, new_layout);
+                self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
+                self.note_footprint();
+                // realloc extends in place or moves internally; keep delta accounting here.
+                (grown, delta)
+            } else {
+                // Increasing alignment cannot rely on realloc keeping the stricter alignment.
+                let moved = self.alloc_large(new, align);
+                // SAFETY: both blocks are live, distinct and at least `old` bytes.
+                unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
+                let (_, old_layout) = self.large.swap_remove(i);
+                self.large_bytes -= old_layout.size();
+                // SAFETY: ptr/old_layout come from alloc_large.
+                unsafe { std::alloc::dealloc(ptr, old_layout) };
+                (moved, block_size(new))
+            };
+            self.live_bytes += delta;
+            self.allocated_total += allocated_add;
             self.peak_live = self.peak_live.max(self.live_bytes);
-            self.note_footprint();
             return grown;
         }
-        if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
-            let start = ptr as usize - page.base();
-            let (old_end, new_end) = (start + block_size(old), start + block_size(new));
-            if old_end == page.offset && new_end <= PAGE_SIZE {
-                page.offset = new_end;
-                self.older_max_tail = PAGE_SIZE;
-                self.live_bytes += new_end - old_end;
-                self.allocated_total += new_end - old_end;
-                self.peak_live = self.peak_live.max(self.live_bytes);
-                return ptr;
+        if ptr as usize % align == 0 {
+            if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
+                let start = ptr as usize - page.base();
+                let (old_end, new_end) = (
+                    start + block_size(storage_size(old)),
+                    start + block_size(new),
+                );
+                if old_end == page.offset && new_end <= PAGE_SIZE {
+                    page.offset = new_end;
+                    self.older_max_tail = PAGE_SIZE;
+                    self.live_bytes += new_end - old_end;
+                    self.allocated_total += new_end - old_end;
+                    self.peak_live = self.peak_live.max(self.live_bytes);
+                    return ptr;
+                }
             }
         }
+        let peak_before = self.peak_live;
         let moved = self.alloc(new, align);
         // SAFETY: both blocks are live, distinct and at least `old` bytes.
         unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
-        self.free(ptr, old);
+        self.free(ptr, storage_size(old));
+        // Keep peak_live aligned with Small/Large moving grow (logical peak, not transient old + new).
+        self.peak_live = peak_before.max(self.live_bytes);
         moved
     }
 
@@ -486,13 +811,13 @@ impl Arena {
     }
 
     #[cfg(feature = "debug-runtime")]
-    fn debug_pages(&self) -> Vec<(usize, usize, usize)> {
-        let pages = self.pages.iter().map(|p| (p.base(), p.offset, PAGE_SIZE));
-        let large = self
-            .large
-            .iter()
-            .map(|(p, l)| (*p as usize, l.size(), l.size()));
-        pages.chain(large).collect()
+    fn debug_pages(&self, out: &mut Vec<(usize, usize, usize)>) {
+        out.extend(self.pages.iter().map(|p| (p.base(), p.offset, PAGE_SIZE)));
+        out.extend(
+            self.large
+                .iter()
+                .map(|(p, l)| (*p as usize, l.size(), l.size())),
+        );
     }
 }
 
@@ -502,12 +827,46 @@ impl Drop for Arena {
     }
 }
 
-#[derive(Default)]
+#[cfg(test)]
+thread_local! {
+    static FORCE_PAGED_OVERRIDE: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn force_paged_from_env() -> bool {
+    #[cfg(test)]
+    if let Some(v) = FORCE_PAGED_OVERRIDE.get() {
+        return v;
+    }
+    std::env::var_os("BORK_ARENA_PAGED").is_some()
+}
+
 struct ArenaPool {
     free: Vec<Box<Arena>>,
+    /// Backing class pages stay retained for the lifetime of the domain (reclaimed only on drop).
+    classes: [Option<Arena>; CLASSES],
+    small_live: usize,
+    small_peak_live: usize,
+    small_allocated: usize,
+    /// Dynamic arenas created that stayed Small vs started or promoted to Paged (excludes lexical/DomainRoot).
+    dynamic_small: usize,
+    dynamic_paged: usize,
+    force_paged: bool,
 }
 
 impl ArenaPool {
+    fn new(force_paged: bool) -> Self {
+        Self {
+            free: Vec::new(),
+            classes: std::array::from_fn(|_| None),
+            small_live: 0,
+            small_peak_live: 0,
+            small_allocated: 0,
+            dynamic_small: 0,
+            dynamic_paged: 0,
+            force_paged,
+        }
+    }
+
     fn acquire(&mut self) -> Box<Arena> {
         self.free.pop().unwrap_or_else(|| Box::new(Arena::new()))
     }
@@ -516,12 +875,59 @@ impl ArenaPool {
         arena.reset();
         self.free.push(arena);
     }
+
+    fn alloc_class_block(&mut self, class: usize) -> *mut u8 {
+        self.classes[class]
+            .get_or_insert_with(Arena::new)
+            .alloc_class_block(class)
+    }
+
+    fn release_class_block(&mut self, ptr: *mut u8, class: usize) {
+        let cap = MIN_CLASS << class;
+        self.classes[class]
+            .as_mut()
+            .expect("small block returned to uninitialized class")
+            .release_class_block(ptr, cap);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArenaStats {
+    arenas: usize,
+    allocated_bytes: usize,
+    peak_live_bytes: usize,
+    peak_footprint_bytes: usize,
+    peak_controls: usize,
+    controls_capacity: usize,
+    peak_controls_capacity: usize,
+    live_payloads: usize,
+    peak_payloads: usize,
+    class_reserved_bytes: usize,
+    class_live_bytes: usize,
+    drop_capacity_bytes: usize,
+    peak_drop_capacity_bytes: usize,
+    meta_bytes: usize,
+    dynamic_small: usize,
+    dynamic_paged: usize,
+}
+
+fn arena_dynamic_meta(a: &Arena) -> usize {
+    a.pages.capacity() * std::mem::size_of::<Box<Page>>()
+        + a.spare.capacity() * std::mem::size_of::<Box<Page>>()
+        + a.large.capacity() * std::mem::size_of::<(*mut u8, Layout)>()
+        + (a.pages.len() + a.spare.len()) * (std::mem::size_of::<Page>() - PAGE_SIZE)
 }
 
 struct RuntimeState {
     pool: ArenaPool,
     next_arena_id: usize,
     controls: HashMap<ArenaId, ArenaControl>,
+    peak_controls: usize,
+    peak_controls_capacity: usize,
+    live_payloads: usize,
+    peak_payloads: usize,
+    drop_capacity_bytes: usize,
+    peak_drop_capacity_bytes: usize,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
     /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
@@ -541,21 +947,102 @@ impl RuntimeState {
         }
     }
 
-    /// `BORK_ARENA_STATS=1`: one line on stderr when the runtime goes away. Sums over every arena the program used; peaks are
-    /// per arena, so for a program that fills one arena they are the program's peaks (#364).
+    fn note_drop_capacity_change(&mut self, before: usize, after: usize) {
+        let entry = std::mem::size_of::<DropEntry>();
+        if after >= before {
+            self.drop_capacity_bytes += (after - before) * entry;
+        } else {
+            self.drop_capacity_bytes = self.drop_capacity_bytes.saturating_sub((before - after) * entry);
+        }
+        self.peak_drop_capacity_bytes = self.peak_drop_capacity_bytes.max(self.drop_capacity_bytes);
+    }
+
+    fn stats_snapshot(&self) -> ArenaStats {
+        let paged_iter = self.pool.free.iter().map(|a| &**a).chain(
+            self.controls
+                .values()
+                .filter_map(|c| c.payload.as_deref().and_then(|p| p.paged.as_deref())),
+        );
+        let mut arenas = 0usize;
+        let mut allocated_bytes = self.pool.small_allocated;
+        let mut peak_live_bytes = self.pool.small_peak_live;
+        let mut peak_footprint_bytes = 0usize;
+        let mut paged_allocator_metadata = 0usize;
+        for a in paged_iter {
+            arenas += 1;
+            allocated_bytes += a.allocated_total;
+            peak_live_bytes += a.peak_live;
+            peak_footprint_bytes += a.peak_footprint;
+            paged_allocator_metadata += std::mem::size_of::<Arena>() + arena_dynamic_meta(a);
+        }
+
+        let mut class_reserved_bytes = 0usize;
+        let mut class_live_bytes = 0usize;
+        let mut class_allocator_metadata = 0usize;
+        for a in self.pool.classes.iter().filter_map(|c| c.as_ref()) {
+            class_reserved_bytes += a.peak_footprint;
+            class_live_bytes += a.live_bytes;
+            peak_footprint_bytes += a.peak_footprint;
+            class_allocator_metadata += arena_dynamic_meta(a);
+        }
+
+        let controls_capacity = self.controls.capacity();
+        // Approximation: 1 hashbrown control byte per slot plus key/value inline storage.
+        let estimated_hashmap_bytes = controls_capacity
+            * (std::mem::size_of::<ArenaId>() + std::mem::size_of::<ArenaControl>() + 1);
+        let arena_pool_metadata = self.pool.free.capacity() * std::mem::size_of::<Box<Arena>>();
+        let meta_bytes = estimated_hashmap_bytes
+            + self.live_payloads * std::mem::size_of::<Payload>()
+            + self.drop_capacity_bytes
+            + paged_allocator_metadata
+            + class_allocator_metadata
+            + arena_pool_metadata;
+
+        ArenaStats {
+            arenas,
+            allocated_bytes,
+            peak_live_bytes,
+            peak_footprint_bytes,
+            peak_controls: self.peak_controls,
+            controls_capacity,
+            peak_controls_capacity: self.peak_controls_capacity,
+            live_payloads: self.live_payloads,
+            peak_payloads: self.peak_payloads,
+            class_reserved_bytes,
+            class_live_bytes,
+            drop_capacity_bytes: self.drop_capacity_bytes,
+            peak_drop_capacity_bytes: self.peak_drop_capacity_bytes,
+            meta_bytes,
+            dynamic_small: self.pool.dynamic_small,
+            dynamic_paged: self.pool.dynamic_paged,
+        }
+    }
+
+    /// `BORK_ARENA_STATS=1`: prints arena byte and metadata lines on stderr when the runtime goes away.
     fn report_stats(&self) {
         if std::env::var_os("BORK_ARENA_STATS").is_none() {
             return;
         }
-        let arenas = self.pool.free.iter().map(|a| &**a).chain(self.controls.values().filter_map(|c| c.payload.as_deref()));
-        let (mut n, mut allocated, mut peak_live, mut peak_footprint) = (0usize, 0usize, 0usize, 0usize);
-        for a in arenas {
-            n += 1;
-            allocated += a.allocated_total;
-            peak_live += a.peak_live;
-            peak_footprint += a.peak_footprint;
-        }
-        eprintln!("bork arena stats: arenas={n} allocated_bytes={allocated} peak_live_bytes={peak_live} peak_footprint_bytes={peak_footprint}");
+        let s = self.stats_snapshot();
+        eprintln!(
+            "bork arena stats: arenas={} allocated_bytes={} peak_live_bytes={} peak_footprint_bytes={}",
+            s.arenas, s.allocated_bytes, s.peak_live_bytes, s.peak_footprint_bytes
+        );
+        eprintln!(
+            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={}",
+            s.peak_controls,
+            s.controls_capacity,
+            s.peak_controls_capacity,
+            s.live_payloads,
+            s.peak_payloads,
+            s.class_reserved_bytes,
+            s.class_live_bytes,
+            s.drop_capacity_bytes,
+            s.peak_drop_capacity_bytes,
+            s.meta_bytes,
+            s.dynamic_small,
+            s.dynamic_paged
+        );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
             eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
@@ -571,7 +1058,7 @@ impl Drop for RuntimeState {
             // Teardown: every arena still Alive (cycles that never reached destruction included) must trace what the
             // ledger holds. Not fatal: a panic in a TLS destructor would abort the process; the counter is kept.
             for (id, c) in self.controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
-                check_trace(id.as_usize(), &c.drops, false);
+                check_trace(id.as_usize(), c.drops(), false);
             }
             debug::ledger::verify_live(&self.live_strong_counts(), false);
         }
@@ -597,21 +1084,27 @@ impl RuntimeState {
                 strong_count: 0,
                 weak_count: 0,
                 live_scoped_children: 0,
+                payload: Some(Box::new(Payload::empty())),
                 state: ArenaState::Alive,
                 mode: ArenaMode::DomainRoot,
-                payload: None,
-                drops: Vec::new(),
                 awaiting_children: false,
             },
         );
+        let initial_cap = controls.capacity();
         #[cfg(feature = "debug-runtime")]
         debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
         let config = gc_config::config();
         let domain = collector::claim_domain(config);
         Self {
-            pool: ArenaPool::default(),
+            pool: ArenaPool::new(force_paged_from_env()),
             next_arena_id: 2,
             controls,
+            peak_controls: 1,
+            peak_controls_capacity: initial_cap,
+            live_payloads: 1,
+            peak_payloads: 1,
+            drop_capacity_bytes: 0,
+            peak_drop_capacity_bytes: 0,
             backward_seen: false,
             policy: policy::ActivePolicy::new(config.mode),
             config,
@@ -798,7 +1291,11 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
             parent.as_usize() < id.as_usize(),
             "parent arena_id must be smaller than child arena_id"
         );
-        let payload = runtime.pool.acquire();
+        let payload = Box::new(match mode {
+            ArenaMode::Lexical => Payload::with_paged(runtime.pool.acquire()),
+            ArenaMode::DynamicFree | ArenaMode::DynamicScoped => Payload::new_dynamic(&mut runtime.pool),
+            ArenaMode::DomainRoot => unreachable!("DomainRoot is created in RuntimeState::new"),
+        });
         #[cfg(feature = "debug-runtime")]
         debug::diag::arena_created(id.as_usize(), parent.as_usize());
         policy::CyclePolicy::on_create(&mut runtime.policy, id, mode);
@@ -811,13 +1308,16 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 strong_count,
                 weak_count: 0,
                 live_scoped_children: 0,
+                payload: Some(payload),
                 state: ArenaState::Alive,
                 mode,
-                payload: Some(payload),
-                drops: Vec::new(),
                 awaiting_children: false,
             },
         );
+        runtime.peak_controls = runtime.peak_controls.max(runtime.controls.len());
+        runtime.peak_controls_capacity = runtime.peak_controls_capacity.max(runtime.controls.capacity());
+        runtime.live_payloads += 1;
+        runtime.peak_payloads = runtime.peak_payloads.max(runtime.live_payloads);
         id.token()
     })
 }
@@ -917,7 +1417,7 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
 pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> {
     with_control_mut(arena, |c| {
         let (mut out, mut scratch) = (Vec::new(), Vec::new());
-        for e in &c.drops {
+        for e in c.drops() {
             // SAFETY: registered values are initialized and live while the entry exists.
             unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| out.push(l)) };
         }
@@ -928,7 +1428,7 @@ pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> 
 /// The trace function stored in each registry entry of `arena` (tests).
 #[cfg(test)]
 pub(crate) fn registered_trace_fns(arena: *mut c_void) -> Vec<Option<TraceFn>> {
-    with_control_mut(arena, |c| c.drops.iter().map(|e| e.trace).collect())
+    with_control_mut(arena, |c| c.drops().iter().map(|e| e.trace).collect())
 }
 
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
@@ -938,7 +1438,7 @@ pub(crate) fn verify_trace_all() {
     // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.
     RUNTIME.with(|runtime| {
         for (id, c) in runtime.borrow().controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
-            check_trace(id.as_usize(), &c.drops, true);
+            check_trace(id.as_usize(), c.drops(), true);
         }
     });
 }
@@ -966,7 +1466,19 @@ fn drain() {
 /// Runs `id`'s registered drops in reverse registration order, with no `RUNTIME` borrow held. Shared by the RC worklist
 /// (`drain`) and `destroy_set`. Does not retire the arena's diagnostics and does not reclaim its payload.
 fn run_drops(id: ArenaId) {
-    let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
+    let mut drops = RUNTIME.with(|runtime| {
+        #[cfg(feature = "debug-runtime")]
+        let _mutation = debug::Mutation::begin();
+        let mut runtime = runtime.borrow_mut();
+        let control = runtime
+            .controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+        let taken = std::mem::take(control.drops_mut());
+        let cap = taken.capacity();
+        runtime.note_drop_capacity_change(cap, 0);
+        taken
+    });
     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
     #[cfg(feature = "debug-runtime")]
     check_trace(id.as_usize(), &drops, true);
@@ -987,8 +1499,17 @@ fn run_drops(id: ArenaId) {
 /// Takes the payload of a destroyed arena back into the pool and marks it `Dead`; the control block stays.
 fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
     let payload = control.payload.take().expect("Alive arena has no payload");
+    debug_assert_eq!(payload.drops.capacity(), 0, "drops must be drained before recycle");
     control.state = ArenaState::Dead;
-    pool.release(payload);
+    for i in 0..payload.small.len as usize {
+        let blk = payload.small.blocks[i];
+        pool.release_class_block(blk.ptr, blk.class as usize);
+    }
+    debug_assert!(pool.small_live >= payload.small.live, "pool small_live underflow");
+    pool.small_live = pool.small_live.saturating_sub(payload.small.live);
+    if let Some(arena) = payload.paged {
+        pool.release(arena);
+    }
 }
 
 /// Drains the worklist to quiescence. The caller has already set `IN_DESTRUCTION`; the guard clears it on the way out.
@@ -1008,8 +1529,8 @@ fn drain_to_quiescence() {
 fn finalize(id: ArenaId) {
     let should_free = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let RuntimeState { controls, pool, .. } = &mut *runtime;
         let (parent, mode, weak_count) = {
+            let RuntimeState { controls, pool, .. } = &mut *runtime;
             let control = controls
                 .get_mut(&id)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
@@ -1029,9 +1550,11 @@ fn finalize(id: ArenaId) {
             recycle_payload(control, pool);
             (parent, mode, weak_count)
         };
+        runtime.live_payloads -= 1;
         if mode == ArenaMode::DynamicScoped {
             let parent = parent.expect("scoped arena has no parent");
-            let parent_control = controls
+            let parent_control = runtime
+                .controls
                 .get_mut(&parent)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", parent.as_u64()));
             assert!(
@@ -1056,14 +1579,26 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
-    with_control_mut(arena, |control| {
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        #[cfg(feature = "debug-runtime")]
+        let _mutation = debug::Mutation::begin();
+        let mut runtime = runtime.borrow_mut();
+        let control = runtime
+            .controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
-        control.drops.push(DropEntry {
+        let drops = control.drops_mut();
+        let cap_before = drops.capacity();
+        drops.push(DropEntry {
             value,
             drop_fn,
             kind,
             trace,
         });
+        let cap_after = drops.capacity();
+        runtime.note_drop_capacity_change(cap_before, cap_after);
     });
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
@@ -1571,24 +2106,36 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
     classify_internal(source, target)
 }
 
-fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Arena) -> R) -> R {
-    with_control_mut(arena, |control| {
+fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPool) -> R) -> R {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = debug::Mutation::begin();
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let RuntimeState { controls, pool, .. } = &mut *runtime;
+        let control = controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
-        f(control.payload.as_mut().expect("arena has no payload"))
+        assert_ne!(
+            control.mode,
+            ArenaMode::DomainRoot,
+            "domain root has no allocatable payload"
+        );
+        f(control.payload.as_mut().expect("arena has no payload"), pool)
     })
 }
 
 pub(crate) fn alloc_internal(arena: *mut c_void, size: usize, align: usize) -> *mut c_void {
-    with_payload(arena, |payload| {
+    with_payload(arena, |payload, pool| {
         // Give zero-sized debug objects distinct identities without making bytes readable.
-        let storage_size = if cfg!(feature = "debug-runtime") { size.max(1) } else { size };
-        let ptr: *mut c_void = payload.alloc(storage_size, align).cast();
+        let ptr: *mut c_void = payload.alloc(pool, storage_size(size), align).cast();
         #[cfg(feature = "debug-runtime")]
         debug::diag::allocated(
             arena as usize,
             ptr as usize,
             size,
-            payload.debug_page(ptr.cast()),
+            payload.debug_page(pool, ptr.cast()),
         );
         ptr
     })
@@ -1612,8 +2159,8 @@ pub(crate) fn grow_internal(
 ) -> *mut c_void {
     #[cfg(feature = "debug-runtime")]
     debug::diag::check(ptr as usize, old, false);
-    with_payload(arena, |payload| {
-        let grown: *mut c_void = payload.grow(ptr.cast(), old, new, align).cast();
+    with_payload(arena, |payload, pool| {
+        let grown: *mut c_void = payload.grow(pool, ptr.cast(), old, new, align).cast();
         #[cfg(feature = "debug-runtime")]
         if new > old {
             debug::diag::grown(
@@ -1621,7 +2168,7 @@ pub(crate) fn grow_internal(
                 ptr as usize,
                 grown as usize,
                 new,
-                payload.debug_page(grown.cast()),
+                payload.debug_page(pool, grown.cast()),
             );
         }
         grown
@@ -1643,7 +2190,15 @@ pub unsafe extern "C" fn bork_arena_grow(
 /// Bytes allocated from the arena and not freed yet (block sizes); for tests (#369).
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_live_bytes(arena: *mut c_void) -> usize {
-    with_payload(arena, |payload| payload.live_bytes)
+    with_control(arena, |control| {
+        assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+        assert_ne!(
+            control.mode,
+            ArenaMode::DomainRoot,
+            "domain root has no allocatable payload"
+        );
+        control.payload.as_deref().expect("arena has no payload").live_bytes()
+    })
 }
 
 /// Returns a block (with the size it was allocated or last grown to) for reuse.
@@ -1655,7 +2210,7 @@ pub unsafe extern "C" fn bork_arena_free(arena: *mut c_void, ptr: *mut c_void, s
         debug::diag::check(ptr as usize, size, true);
         debug::diag::freed(ptr as usize);
     }
-    with_payload(arena, |payload| payload.free(ptr.cast(), size));
+    with_payload(arena, |payload, pool| payload.free(pool, ptr.cast(), size));
 }
 
 #[cfg(test)]
@@ -2032,6 +2587,108 @@ mod tests {
             bork_arena_free(arena, g, 64);
             bork_arena_pop(arena);
         }
+    }
+
+    #[test]
+    fn grow_honors_increased_alignment_for_page_and_large() {
+        let mut arena = Arena::new();
+        // Force a misaligned offset relative to 64 inside the page regardless of base address.
+        arena.alloc(16, 64);
+        let p = arena.alloc(32, 1);
+        assert_ne!(p as usize % 64, 0, "precondition: p must not already be 64-byte aligned");
+        fill(p, 32, 0xAB);
+        let g = arena.grow(p, 32, 64, 64);
+        assert_ne!(g, p);
+        assert_eq!(g as usize % 64, 0);
+        assert_eq!(arena.peak_live, 16 + 64, "moving grow peak_live excludes transient old + new");
+        assert!(all(g, 32, 0xAB));
+        arena.free(g, 64);
+
+        let big = arena.alloc(PAGE_SIZE * 2, 16);
+        fill(big, PAGE_SIZE * 2, 0xCD);
+        let before = arena.allocated_total;
+        let gbig = arena.grow(big, PAGE_SIZE * 2, PAGE_SIZE * 3, 8192);
+        assert_eq!(gbig as usize % 8192, 0);
+        assert_eq!(arena.large[0].1.align(), 8192);
+        assert_eq!(arena.allocated_total, before + PAGE_SIZE * 3);
+        assert!(all(gbig, PAGE_SIZE * 2, 0xCD));
+        assert_eq!(arena.large.len(), 1);
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 3);
+        arena.free(gbig, PAGE_SIZE * 3);
+        assert_eq!(arena.large_bytes, 0);
+        assert!(arena.large.is_empty());
+    }
+
+    #[test]
+    fn hot_metadata_sizes() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<BlockRef>(), 2 * size_of::<usize>());
+        assert_eq!(
+            size_of::<SmallPayload>(),
+            (2 * SMALL_BLOCKS + 2) * size_of::<usize>()
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(
+                size_of::<ArenaControl>() <= 64,
+                "ArenaControl is {} bytes",
+                size_of::<ArenaControl>()
+            );
+            assert!(
+                size_of::<Payload>() <= 112,
+                "Payload is {} bytes",
+                size_of::<Payload>()
+            );
+        }
+    }
+
+    #[test]
+    fn control_table_growth_is_bounded() {
+        std::thread::spawn(|| {
+            let mut round_caps = Vec::new();
+            for _ in 0..5 {
+                let mut arenas = Vec::with_capacity(1000);
+                let mut max_cap = 0;
+                for _ in 0..1000 {
+                    let a = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+                    arenas.push(a);
+                    let cap = RUNTIME.with(|r| r.borrow().controls.capacity());
+                    max_cap = max_cap.max(cap);
+                }
+                for a in arenas {
+                    unsafe { bork_arena_release_strong(a) };
+                }
+                assert_eq!(control_count(), 1, "only DomainRoot must remain");
+                round_caps.push(max_cap);
+            }
+            assert!(
+                round_caps[4] <= round_caps[0] * 2 + 16,
+                "control table grew across steady rounds: {round_caps:?}"
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn dead_control_with_weak_drops_payload() {
+        std::thread::spawn(|| unsafe {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let id = ArenaId::from_token(a);
+            bork_arena_retain_weak(a);
+            bork_arena_release_strong(a);
+            RUNTIME.with(|r| {
+                let r = r.borrow();
+                let c = r.controls.get(&id).expect("weak keeps control alive");
+                assert_eq!(c.state, ArenaState::Dead);
+                assert!(c.payload.is_none(), "dead control must not hold payload");
+                assert_eq!(c.weak_count, 1);
+            });
+            bork_arena_release_weak(a);
+            assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&id)));
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -105,6 +105,7 @@ impl Drop for Mutation {
                     .labels
                     .retain(|id, _| runtime.controls.contains_key(&ArenaId::new(*id)));
                 let mut pages = Vec::new();
+                let mut scratch = Vec::new();
                 let mut arenas: Vec<(DebugArena, usize)> = runtime
                     .controls
                     .values()
@@ -115,17 +116,17 @@ impl Drop for Mutation {
                             .copied()
                             .unwrap_or_default();
                         let first = pages.len();
-                        for (base, used, capacity) in c
-                            .payload
-                            .as_ref()
-                            .map_or_else(Vec::new, |a| a.debug_pages())
-                        {
-                            pages.push(DebugPage {
+                        scratch.clear();
+                        if let Some(p) = c.payload.as_deref() {
+                            p.debug_pages(&mut scratch);
+                        }
+                        pages.extend(scratch.iter().copied().map(|(base, used, capacity)| {
+                            DebugPage {
                                 base,
                                 used,
                                 capacity,
-                            });
-                        }
+                            }
+                        }));
                         let own = &pages[first..];
                         (
                             DebugArena {
