@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Reproducible benchmark harness for RFC 0008 §12.1 / §13 (issue #394).
+#
+#   tools/bench_adaptive.sh \
+#       --mode smoke|calib|accept \
+#       --bork BIN \
+#       --runtime-lib LIB \
+#       --runs N \
+#       [--workloads RE] \
+#       [--allocs paged,small] \
+#       [--policies off,rc,rc-hybrid,tracing] \
+#       [--k K --work W] \
+#       [--expect-k K --expect-work W] \
+#       [--out FILE]
+set -euo pipefail
+export LC_ALL=C
+
+mode=""
+bork=""
+runtime_lib=""
+runs=1
+workloads_re=""
+allocs="paged,small"
+policies="off,rc,rc-hybrid,tracing"
+override_k=""
+override_work=""
+expect_k=""
+expect_work=""
+out_file=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode) mode=$2; shift 2 ;;
+        --bork) bork=$2; shift 2 ;;
+        --runtime-lib) runtime_lib=$2; shift 2 ;;
+        --runs) runs=$2; shift 2 ;;
+        --workloads) workloads_re=$2; shift 2 ;;
+        --allocs) allocs=$2; shift 2 ;;
+        --policies) policies=$2; shift 2 ;;
+        --k) override_k=$2; shift 2 ;;
+        --work) override_work=$2; shift 2 ;;
+        --expect-k) expect_k=$2; shift 2 ;;
+        --expect-work) expect_work=$2; shift 2 ;;
+        --out) out_file=$2; shift 2 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+case "$mode" in
+    smoke|calib|accept) ;;
+    *) echo "invalid --mode: $mode (expected smoke|calib|accept)" >&2; exit 2 ;;
+esac
+[[ -x "$bork" ]] || { echo "compiler not executable: $bork" >&2; exit 2; }
+[[ -f "$runtime_lib" ]] || { echo "runtime lib not found: $runtime_lib" >&2; exit 2; }
+[[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "invalid --runs: $runs" >&2; exit 2; }
+
+if [[ "$mode" == "accept" ]]; then
+    if [[ -n "$workloads_re" || "$allocs" != "paged,small" || "$policies" != "off,rc,rc-hybrid,tracing" ]]; then
+        echo "accept mode forbids filters" >&2
+        exit 2
+    fi
+    if [[ -n "$override_k" || -n "$override_work" ]]; then
+        echo "accept mode forbids --k/--work overrides" >&2
+        exit 2
+    fi
+    if (( runs < 5 )); then
+        echo "accept mode requires --runs >= 5" >&2
+        exit 2
+    fi
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+wdir="$root/tools/bench_adaptive"
+helper="$root/tools/bench_adaptive_helper.py"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+IFS=',' read -r -a alloc_list <<< "$allocs"
+IFS=',' read -r -a policy_list <<< "$policies"
+
+# Default scales (REP, L). Smoke uses smaller scales for fast functional checks.
+if [[ "$mode" == "smoke" ]]; then
+    rep_default=20
+    rep_steady=20000
+    l_default=1000
+else
+    rep_default=300
+    rep_steady=50000000
+    l_default=100000
+fi
+
+# Collect workloads in deterministic order.
+mapfile -t all_files < <(find "$wdir" -maxdepth 1 -name '*.bork.in' | sort)
+if [[ ${#all_files[@]} -eq 0 ]]; then
+    echo "no workloads found in $wdir" >&2
+    exit 1
+fi
+
+bork_hash_pre=$(sha256sum "$bork" | awk '{print $1}')
+lib_hash_pre=$(sha256sum "$runtime_lib" | awk '{print $1}')
+echo "# bench_adaptive mode=$mode runs=$runs bork_sha256=$bork_hash_pre lib_sha256=$lib_hash_pre"
+
+if [[ -n "$out_file" ]]; then
+    : > "$out_file"
+fi
+
+emit() {
+    echo "$1"
+    if [[ -n "$out_file" ]]; then
+        echo "$1" >> "$out_file"
+    fi
+}
+
+header_val() {
+    local file=$1 key=$2
+    awk -v k="// ${key}:" 'index($0, k) == 1 { sub(k, ""); sub(/^ +/, ""); print; exit }' "$file"
+}
+
+failures=0
+cells=0
+
+for f in "${all_files[@]}"; do
+    name=$(basename "$f" .bork.in)
+    if [[ -n "$workloads_re" ]] && ! [[ "$name" =~ $workloads_re ]]; then
+        continue
+    fi
+    steady=$(header_val "$f" steady)
+    rlat=$(header_val "$f" rlat)
+    check=$(header_val "$f" check)
+    expect_exit=$(header_val "$f" expect-exit)
+    expect_exit=${expect_exit:-0}
+    ops_raw=$(header_val "$f" ops)
+    rep=$rep_default
+    if [[ "$steady" == "1" ]]; then
+        rep=$rep_steady
+    fi
+    ops_expr=${ops_raw//REP/$rep}
+    ops_expr=${ops_expr//L/$l_default}
+    ops=$(python3 -c "print(int(eval('$ops_expr')))")
+    check_eff=${check//REP/$rep}
+    check_eff=${check_eff//L/$l_default}
+
+    src="$work/${name}.bork"
+    bin="$work/${name}"
+    sed -e "s/\bREP\b/$rep/g" -e "s/\bL\b/$l_default/g" "$f" > "$src"
+    BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
+
+    args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff")
+    [[ "$steady" == "1" ]] && args_base+=(--steady)
+    [[ "$rlat" == "1" ]] && args_base+=(--rlat)
+    [[ -n "$override_k" ]] && args_base+=(--k "$override_k")
+    [[ -n "$override_work" ]] && args_base+=(--work "$override_work")
+    [[ -n "$expect_k" ]] && args_base+=(--expect-k "$expect_k")
+    [[ -n "$expect_work" ]] && args_base+=(--expect-work "$expect_work")
+
+    for alloc in "${alloc_list[@]}"; do
+        for policy in "${policy_list[@]}"; do
+            cells=$((cells + 1))
+            if res=$(python3 "$helper" run-cell "${args_base[@]}" --alloc "$alloc" --policy "$policy"); then
+                emit "$res"
+            else
+                emit "$res"
+                failures=$((failures + 1))
+            fi
+        done
+    done
+done
+
+bork_hash_post=$(sha256sum "$bork" | awk '{print $1}')
+lib_hash_post=$(sha256sum "$runtime_lib" | awk '{print $1}')
+if [[ "$bork_hash_pre" != "$bork_hash_post" || "$lib_hash_pre" != "$lib_hash_post" ]]; then
+    echo "ERROR: artifact hash changed during benchmark run!" >&2
+    exit 1
+fi
+echo "# done cells=$cells failures=$failures hash_ok=1"
+(( failures == 0 ))
