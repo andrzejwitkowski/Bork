@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Benchmark SmallArena vs Paged on a linked object graph (#393 / RFC 0008 A6).
 #
-#   tools/bench_ref_graph.sh BORK [runs=5] NODES
+#   tools/bench_ref_graph.sh BORK RUNS NODES
 set -euo pipefail
 export LC_ALL=C
 
-bork=${1:?usage: $0 BORK [runs=5] NODES}
-runs=${2:-5}
-nodes=${3:?usage: $0 BORK [runs=5] NODES}
+bork=${1:?usage: $0 BORK RUNS NODES}
+runs=${2:?usage: $0 BORK RUNS NODES}
+nodes=${3:?usage: $0 BORK RUNS NODES}
 
 if ! [[ "$runs" =~ ^[1-9][0-9]*$ ]]; then
     echo "invalid runs: $runs" >&2
@@ -53,7 +53,15 @@ sample() {
     tail -1 "$work/time"
 }
 
-median() { printf '%s\n' "$@" | sort -g | sed -n "$((($# + 1) / 2))p"; }
+median() {
+    printf '%s\n' "$@" | sort -g | awk '
+        { a[NR] = $1 }
+        END {
+            if (NR == 0) exit 1
+            if (NR % 2 == 1) printf "%s\n", a[(NR + 1) / 2]
+            else printf "%.2f\n", (a[NR / 2] + a[NR / 2 + 1]) / 2
+        }'
+}
 max_val() { printf '%s\n' "$@" | sort -n | tail -1; }
 
 extract_kv() {
@@ -94,7 +102,8 @@ stats_report() {
         echo "missing stats lines for $mode: $out" >&2
         exit 1
     fi
-    local alloc peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payloads peak_drop meta
+    local arenas alloc peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payloads peak_drop meta
+    arenas=$(extract_kv "$stats_line" arenas)
     alloc=$(extract_kv "$stats_line" allocated_bytes)
     peak_live=$(extract_kv "$stats_line" peak_live_bytes)
     reserved=$(extract_kv "$stats_line" peak_footprint_bytes)
@@ -105,7 +114,7 @@ stats_report() {
     peak_payloads=$(extract_kv "$meta_line" peak_payloads)
     peak_drop=$(extract_kv "$meta_line" peak_drop_capacity_bytes)
     meta=$(extract_kv "$meta_line" meta_bytes)
-    for v in "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta"; do
+    for v in "$arenas" "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta"; do
         if [[ -z "$v" ]]; then
             echo "incomplete stats output for $mode: $out" >&2
             exit 1
@@ -115,8 +124,16 @@ stats_report() {
         echo "expected class_reserved_bytes=0 for paged, got $class_res" >&2
         exit 1
     fi
+    if [[ "$mode" == "paged" && "$arenas" -lt "$nodes" ]]; then
+        echo "expected arenas >= $nodes for paged, got $arenas" >&2
+        exit 1
+    fi
     if [[ "$mode" == "small" && "$class_res" -eq 0 ]]; then
         echo "expected class_reserved_bytes>0 for small, got 0" >&2
+        exit 1
+    fi
+    if [[ "$mode" == "small" && "$arenas" -ge "$nodes" ]]; then
+        echo "expected arenas < $nodes for small (too many Paged arenas), got $arenas" >&2
         exit 1
     fi
     if [[ "$peak_ctrl" -lt "$nodes" ]]; then

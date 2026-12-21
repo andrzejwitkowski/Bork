@@ -99,9 +99,15 @@ class DecoderTests(unittest.TestCase):
 
     def test_adjacent_small_extents_select_containing_block(self):
         m=Memory().fixture()
-        # Two adjacent 32-byte blocks with logical used < capacity: [4096, 4120) and [4128, 4152).
+        # Two adjacent 32-byte blocks with logical used < capacity: [4096, 4128) and [4128, 4152).
         m.words(6000,4096,32,32,4128,24,32)
         m.words(256+9*8,2)
+        # Exactly on the boundary: must select the second block, not the first block's exclusive end.
+        m.words(2048+32+8,4128)
+        snap=d.Decoder(m.read,8,'little').snapshot(64)
+        self.assertEqual(snap.slots[1].ref.status,'alive')
+        self.assertEqual(snap.slots[1].ref.available,24)
+        # Strictly inside the second block.
         m.words(2048+32+8,4136)
         snap=d.Decoder(m.read,8,'little').snapshot(64)
         self.assertEqual(snap.slots[1].ref.status,'alive')

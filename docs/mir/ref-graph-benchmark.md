@@ -98,14 +98,14 @@ Paged 1M was **not executed** because only ~3.9 GiB of RAM was available (below 
 ## Results: `small_arena_churn` & 1M complexity check (`--release`)
 
 - `small_arena_churn` (10,000 live arenas × 100 replacement rounds = 1,010,000 arenas, mixed classes 16–2048 B + promoted arenas):
-  - `elapsed=0.160s`
+  - `elapsed=0.171s`, `peak_rss_kb=17776` (17.4 MiB)
   - `pages_after_fill=1939`, `pages_end=2193`, `max_pages=2193`
   - `pages_per_class=[9, 11, 22, 44, 89, 199, 448, 1371]`
   - `reused_pops=1092832`, `page_bumps=11857` (98.9% free-list reuse)
-  - `controls_cap=14445`, `peak_controls_cap=28672`
+  - `controls_cap=15476`, `peak_controls_cap=28672`
   - After full teardown: `live_payloads=1`, `class_live=0`, `small_live=0`
 - `small_allocator_mixed_classes_scale_linearly_1m`: passed in `0.15s` with bounded probes (`free_probes + page_probes <= 2 * 1_000_000`).
 
 ## Remaining status for A6
 
-Run `tools/bench_ref_graph.sh target/debug/bork 5 1000000` on a host with ≥ 6 GiB available RAM to record paired Paged vs Small 1M samples before closing A6.
+Run `tools/bench_ref_graph.sh target/debug/bork 5 1000000` on a host with ≥ 6 GiB available RAM to record paired Paged vs Small 1M samples before closing A6. (Both `RUNS` and `NODES` are required arguments.)

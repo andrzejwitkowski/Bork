@@ -757,10 +757,13 @@ impl Arena {
                 }
             }
         }
+        let peak_before = self.peak_live;
         let moved = self.alloc(new, align);
         // SAFETY: both blocks are live, distinct and at least `old` bytes.
         unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
         self.free(ptr, storage_size(old));
+        // Keep peak_live aligned with Small/Large moving grow (logical peak, not transient old + new).
+        self.peak_live = peak_before.max(self.live_bytes);
         moved
     }
 
@@ -2581,6 +2584,7 @@ mod tests {
         let g = arena.grow(p, 32, 64, 64);
         assert_ne!(g, p);
         assert_eq!(g as usize % 64, 0);
+        assert_eq!(arena.peak_live, 16 + 64, "moving grow peak_live excludes transient old + new");
         assert!(all(g, 32, 0xAB));
         arena.free(g, 64);
 

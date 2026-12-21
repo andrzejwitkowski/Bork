@@ -650,9 +650,20 @@ fn small_arena_churn() {
         let final_snap = RUNTIME.with(|r| r.borrow().stats_snapshot());
         let elapsed = t0.elapsed();
 
+        let peak_rss_kb = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("VmHWM:"))
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "n/a".to_owned());
+
         eprintln!(
-            "small_arena_churn: elapsed={:.3}s total_arenas={} pages_after_fill={} pages_end={} max_pages={} pages_per_class={:?} reused_pops={} page_bumps={} controls_cap={} peak_controls_cap={} live_payloads={} class_live={} small_live={}",
+            "small_arena_churn: elapsed={:.3}s peak_rss_kb={} total_arenas={} pages_after_fill={} pages_end={} max_pages={} pages_per_class={:?} reused_pops={} page_bumps={} controls_cap={} peak_controls_cap={} live_payloads={} class_live={} small_live={}",
             elapsed.as_secs_f64(),
+            peak_rss_kb,
             LIVE * (ROUNDS + 1),
             total_after_fill,
             total_end,
