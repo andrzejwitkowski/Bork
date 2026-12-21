@@ -122,8 +122,11 @@ if [[ -n "$out_file" ]]; then
     : > "$out_file"
 fi
 
+results_tmp="$work/results.jsonl"
+: > "$results_tmp"
 emit() {
     echo "$1"
+    echo "$1" >> "$results_tmp"
     if [[ -n "$out_file" ]]; then
         echo "$1" >> "$out_file"
     fi
@@ -138,7 +141,7 @@ failures=0
 cells=0
 
 subst_scales() {
-    local expr=$1 rep=$2 l=$3
+    local expr=${1//\\n/$'\n'} rep=$2 l=$3
     sed -e "s/\bREP\b/$rep/g" -e "s/\bL\b/$l/g" <<< "$expr"
 }
 
@@ -193,6 +196,10 @@ for f in "${all_files[@]}"; do
         done
     done
 done
+
+if ! python3 "$helper" validate-survivors --mode "$mode" --jsonl "$results_tmp"; then
+    failures=$((failures + 1))
+fi
 
 bork_hash_post=$(sha256sum "$bork" | awk '{print $1}')
 lib_hash_post=$(sha256sum "$runtime_lib" | awk '{print $1}')

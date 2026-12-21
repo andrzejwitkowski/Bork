@@ -3,8 +3,8 @@
 // mem-gib: 0.7
 // steady: 0
 // rlat: 0
-// expect-off-stdout: REP
-// expect-gc-stdout: REP
+// expect-off-stdout: 1002\nREP\n
+// expect-gc-stdout: 1002\nREP\n
 // expect-exit: 0
 // check: live_at_1002==100001
 class Node {

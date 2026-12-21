@@ -67,7 +67,7 @@ pub(super) const CONFIG_MARKER: &str = "bork: gc config:";
 
 fn parse_u64_strict(name: &str, raw: Option<&str>, default: u64, min: u64) -> Result<u64, String> {
     let Some(s) = raw else { return Ok(default) };
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
         return Err(format!("{name}={s:?}: expected strict decimal u64"));
     }
     let val = s
@@ -209,7 +209,7 @@ mod tests {
             assert!(parse(None, Some(bad), None, None, None).is_err(), "BORK_ADAPTIVE_GC_EAGER={bad:?} must be rejected");
             assert!(parse(None, None, None, None, Some(bad)).is_err(), "BORK_ADAPTIVE_GC_TIMING={bad:?} must be rejected");
         }
-        for bad in ["", " 1", "1 ", "-1", "+1", "1e3", "0x10", "18446744073709551616"] {
+        for bad in ["", " 1", "1 ", "-1", "+1", "1e3", "0x10", "01", "00", "18446744073709551616"] {
             assert!(parse(None, None, Some(bad), None, None).is_err(), "BORK_ADAPTIVE_GC_K={bad:?} must be rejected");
             assert!(parse(None, None, None, Some(bad), None).is_err(), "BORK_ADAPTIVE_GC_WORK={bad:?} must be rejected");
         }

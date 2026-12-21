@@ -3,8 +3,8 @@
 // mem-gib: 0.2
 // steady: 0
 // rlat: 0
-// expect-off-stdout: REP
-// expect-gc-stdout: REP
+// expect-off-stdout: 1001\n1002\nREP\n
+// expect-gc-stdout: 1001\n1002\nREP\n
 // expect-exit: 0
 // check: noalloc
 class Node {

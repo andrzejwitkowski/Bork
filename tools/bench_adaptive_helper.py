@@ -229,7 +229,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     ops_per_s = (args.ops * 1e9 / med_ns) if med_ns > 0 else 0.0
 
     # 2. Memory run (stats + snapshots + peak RSS, NO timing)
-    snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check == "noalloc" or args.check.startswith("live_at_1002==")) else None
+    snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check in ("noalloc", "small_dead_cycle") or args.check.startswith("live_at_1002==")) else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
     rc, _, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
@@ -294,6 +294,16 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             got = int(m2["live_dynamic_arenas"])
             if got != want:
                 errs.append(f"live_at_1002 {got} != {want}")
+    elif args.check == "small_dead_cycle" and args.policy != "off":
+        m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
+        if m2 is None:
+            errs.append("INCOMPLETE(live_at_1002_snapshot)")
+        elif int(m2["live_dynamic_arenas"]) != 100001:
+            errs.append(f"live_at_1002 {m2['live_dynamic_arenas']} != 100001")
+        if timing_st is None:
+            errs.append("INCOMPLETE(small_dead_cycle_timing)")
+        elif timing_st.get("first_destroyed") != "2":
+            errs.append(f"first_destroyed {timing_st.get('first_destroyed')} != 2")
     elif args.check == "destroyed==0" and args.policy != "off" and gc_st is not None:
         got = int(gc_st.get("arenas_destroyed", "0"))
         if got != 0:
@@ -402,6 +412,51 @@ def cmd_paired_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate_survivors(args: argparse.Namespace) -> int:
+    rows: dict[tuple[str, str, str], dict] = {}
+    with open(args.jsonl, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if "workload" in obj and "alloc" in obj and "policy" in obj:
+                rows[(obj["workload"], obj["alloc"], obj["policy"])] = obj
+
+    errs = []
+    for (wl, alloc, policy), s_row in sorted(rows.items()):
+        m = re.fullmatch(r"survivors_(\d+)", wl)
+        if not m:
+            continue
+        n = int(m.group(1))
+        c_row = rows.get((f"survivors_ctl_{n}", alloc, policy))
+        if c_row is None:
+            if args.mode == "accept":
+                errs.append(f"{wl}/{alloc}/{policy}: missing survivors_ctl_{n}")
+            continue
+        s1 = next((s for s in s_row.get("snapshots", []) if s.get("marker") == "1001"), None)
+        c1 = next((s for s in c_row.get("snapshots", []) if s.get("marker") == "1001"), None)
+        if not s1 or not c1:
+            errs.append(f"{wl}/{alloc}/{policy}: INCOMPLETE(survivors_snapshot_1001)")
+            continue
+        d_live = int(s1["live_dynamic_arenas"]) - int(c1["live_dynamic_arenas"])
+        if d_live != n:
+            errs.append(f"{wl}/{alloc}/{policy}: d_live_dynamic_arenas={d_live} != {n}")
+        if alloc == "small":
+            d_small = int(s1["dynamic_small"]) - int(c1["dynamic_small"])
+            d_paged = int(s1["dynamic_paged"]) - int(c1["dynamic_paged"])
+            d_cls = int(s1["class_live_bytes"]) - int(c1["class_live_bytes"])
+            if d_small != 10 * n or d_paged != 0 or d_cls != 16 * n:
+                errs.append(f"{wl}/{alloc}/{policy}: d_small={d_small} d_paged={d_paged} d_class_live={d_cls} (want {10*n}, 0, {16*n})")
+        else:
+            d_paged = int(s1["dynamic_paged"]) - int(c1["dynamic_paged"])
+            if d_paged != 10 * n:
+                errs.append(f"{wl}/{alloc}/{policy}: d_paged={d_paged} != {10*n}")
+    for e in errs:
+        print(f"ERROR: {e}", file=sys.stderr)
+    return 1 if errs else 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -436,6 +491,11 @@ def main() -> int:
     d.add_argument("--k", default=None)
     d.add_argument("--work", default=None)
     d.set_defaults(func=cmd_paired_diff)
+
+    v = sub.add_parser("validate-survivors")
+    v.add_argument("--mode", required=True, choices=["smoke", "calib", "accept"])
+    v.add_argument("--jsonl", required=True)
+    v.set_defaults(func=cmd_validate_survivors)
 
     args = p.parse_args()
     return args.func(args)

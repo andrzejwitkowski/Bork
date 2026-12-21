@@ -3,10 +3,10 @@
 // mem-gib: 0.7
 // steady: 0
 // rlat: 0
-// expect-off-stdout: 2
-// expect-gc-stdout: 2
+// expect-off-stdout: 1002\n2\n
+// expect-gc-stdout: 1002\n2\n
 // expect-exit: 0
-// check: live_at_1002==100001
+// check: small_dead_cycle
 class Node {
     id: i32
     next: Ref<Node>
