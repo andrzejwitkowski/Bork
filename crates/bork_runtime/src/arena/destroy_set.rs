@@ -90,7 +90,16 @@ fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
 /// Entry order: borrow check (fatal) → `IN_DESTRUCTION`/`PENDING`/`AWAITING` (fatal, so a re-entrant call from a drop
 /// aborts whatever ids it passes, an empty set included) → empty set (`Ok`, no-op: it never enters a transaction) →
 /// `validate` (`Err`, no mutation) → transaction.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
+    destroy_set_timed(g, false).map(|_| ())
+}
+
+/// Same transaction as `destroy_set`, optionally measuring Phase 4 (`recycle_payload`) duration and end instant.
+pub(super) fn destroy_set_timed(
+    g: &[ArenaId],
+    timing: bool,
+) -> Result<(u64, Option<std::time::Instant>), DestroySetError> {
     if RUNTIME.with(|runtime| runtime.try_borrow_mut().is_err()) {
         fatal_abort("RUNTIME is borrowed");
     }
@@ -98,7 +107,7 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
         fatal_abort("not a stable, non-reentrant state");
     }
     if g.is_empty() {
-        return Ok(()); // a valid stable state, but nothing to destroy: no flag, no guard
+        return Ok((0, None)); // a valid stable state, but nothing to destroy: no flag, no guard
     }
     validate(g)?;
 
@@ -154,6 +163,7 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     }
 
     // Phase 4: payloads back to the pool; control blocks stay alive on the pins.
+    let reclaim_t0 = timing.then(std::time::Instant::now);
     for &id in g {
         RUNTIME.with(|runtime| {
             let mut runtime = runtime.borrow_mut();
@@ -162,6 +172,11 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
             runtime.live_payloads -= 1;
         });
     }
+    let reclaim_end = reclaim_t0.map(|_| std::time::Instant::now());
+    let reclaim_ns = match (reclaim_t0, reclaim_end) {
+        (Some(t0), Some(t1)) => u64::try_from(t1.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX),
+        _ => 0,
+    };
     #[cfg(feature = "debug-runtime")]
     for (&id, site) in g.iter().zip(sites) {
         debug::diag::retired(id.as_usize(), site);
@@ -180,5 +195,5 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     #[cfg(feature = "debug-runtime")]
     verify_live_leases();
     guard.commit();
-    Ok(())
+    Ok((reclaim_ns, reclaim_end))
 }

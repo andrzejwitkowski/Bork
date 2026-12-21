@@ -19,6 +19,8 @@ mod destroy_set;
 mod destroy_tests;
 #[cfg(test)]
 mod small_tests;
+#[cfg(test)]
+mod trigger_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -1064,7 +1066,7 @@ impl RuntimeState {
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
             eprintln!(
-                "bork gc stats: polls={} counted_polls={} blocked={} skipped={} deferred={} activations={} collections={} arenas_destroyed={} backward_seen={} cause_forced={} cause_eager={} cause_active={} cause_pressure={} cause_pressure_empty={} mode={} k={} work={}",
+                "bork gc stats: polls={} counted_polls={} blocked={} skipped={} deferred={} activations={} collections={} arenas_destroyed={} backward_seen={} cause_forced={} cause_eager={} cause_active={} cause_pressure={} cause_pressure_empty={} mode={} k={} work={} timing={}",
                 c.polls,
                 c.counted_polls,
                 c.blocked,
@@ -1081,10 +1083,128 @@ impl RuntimeState {
                 c.cause_pressure_empty,
                 self.config.mode.as_str(),
                 self.config.k,
-                self.config.work_threshold
+                self.config.work_threshold,
+                u8::from(self.config.timing)
             );
+            if self.config.timing {
+                let t = collector::timing_summary();
+                let status = if t.samples_overflow {
+                    "INCOMPLETE(timing_samples)"
+                } else {
+                    "ok"
+                };
+                eprintln!(
+                    "bork gc timing: status={} analysis_ns={} destroy_ns={} reclaim_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} pause_n={} pause_samples_bytes={} gen_age_sp_max={} gen_age_sp_mean={} gen_age_ns_max={} gen_n={} rlat_sp={} rlat_ns={} prev_left_pending={} first_gen_events={} first_destroyed={} coll_before_first_destroy={}",
+                    status,
+                    t.analysis_ns,
+                    t.destroy_ns,
+                    t.reclaim_ns,
+                    collector::fmt_opt_u64(t.pause_p50_ns),
+                    collector::fmt_opt_u64(t.pause_p95_ns),
+                    collector::fmt_opt_u64(t.pause_p99_ns),
+                    collector::fmt_opt_u64(t.pause_max_ns),
+                    t.pause_n,
+                    t.pause_samples_bytes,
+                    collector::fmt_opt_u64(t.gen_age_sp_max),
+                    collector::fmt_opt_f64(t.gen_age_sp_mean),
+                    collector::fmt_opt_u64(t.gen_age_ns_max),
+                    t.gen_n,
+                    collector::fmt_opt_u64(t.rlat_sp),
+                    collector::fmt_opt_u64(t.rlat_ns),
+                    t.prev_left_pending,
+                    t.first_gen_events,
+                    t.first_destroyed,
+                    t.coll_before_first_destroy
+                );
+            }
         }
     }
+
+    fn memory_snapshot(&self, marker: i64) {
+        let mut class_pages = 0usize;
+        let mut class_live_bytes = 0usize;
+        let mut allocated_bytes = self.pool.small_allocated;
+        for a in self.pool.classes.iter().filter_map(|c| c.as_ref()) {
+            class_pages += a.pages.len() + a.spare.len();
+            class_live_bytes += a.live_bytes;
+        }
+        let mut paged_active_pages = 0usize;
+        let mut paged_spare_pages = 0usize;
+        let mut large_bytes = 0usize;
+        let mut live_dynamic_arenas = 0usize;
+        let mut live_dynamic_bytes = 0usize;
+        for a in &self.pool.free {
+            paged_spare_pages += a.pages.len() + a.spare.len();
+            large_bytes += a.large_bytes;
+            allocated_bytes += a.allocated_total;
+        }
+        for c in self.controls.values() {
+            if let Some(p) = c.payload.as_deref() {
+                let is_dyn_alive = c.state == ArenaState::Alive
+                    && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
+                if is_dyn_alive {
+                    live_dynamic_arenas += 1;
+                    live_dynamic_bytes += p.live_bytes();
+                }
+                if let Some(a) = p.paged.as_deref() {
+                    paged_active_pages += a.pages.len();
+                    paged_spare_pages += a.spare.len();
+                    large_bytes += a.large_bytes;
+                    allocated_bytes += a.allocated_total;
+                }
+            }
+        }
+        use std::io::Write;
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(
+            stderr,
+            "bork arena snapshot: marker={} class_pages={} paged_active_pages={} paged_spare_pages={} paged_pool_arenas={} large_bytes={} live_dynamic_arenas={} live_dynamic_bytes={} class_live_bytes={} allocated_bytes={} dynamic_small={} dynamic_paged={}",
+            marker,
+            class_pages,
+            paged_active_pages,
+            paged_spare_pages,
+            self.pool.free.len(),
+            large_bytes,
+            live_dynamic_arenas,
+            live_dynamic_bytes,
+            class_live_bytes,
+            allocated_bytes,
+            self.pool.dynamic_small,
+            self.pool.dynamic_paged
+        );
+        let _ = stderr.flush();
+    }
+}
+
+pub(crate) fn maybe_snapshot(marker: i64) {
+    use std::sync::OnceLock;
+    static MARKERS: OnceLock<Vec<i64>> = OnceLock::new();
+    let markers = MARKERS.get_or_init(|| match std::env::var("BORK_ARENA_SNAPSHOT_ON") {
+        Err(std::env::VarError::NotPresent) => Vec::new(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            gc_config::fatal("BORK_ARENA_SNAPSHOT_ON: value is not valid unicode")
+        }
+        Ok(raw) => {
+            if raw.is_empty() {
+                gc_config::fatal("BORK_ARENA_SNAPSHOT_ON=\"\": expected comma-separated i64 markers");
+            }
+            raw.split(',')
+                .map(|tok| {
+                    tok.parse::<i64>().unwrap_or_else(|_| {
+                        gc_config::fatal(&format!("BORK_ARENA_SNAPSHOT_ON={raw:?}: invalid marker {tok:?}"))
+                    })
+                })
+                .collect()
+        }
+    });
+    if markers.is_empty() || !markers.contains(&marker) {
+        return;
+    }
+    RUNTIME.with(|r| {
+        if let Ok(state) = r.try_borrow() {
+            state.memory_snapshot(marker);
+        }
+    });
 }
 
 impl Drop for RuntimeState {

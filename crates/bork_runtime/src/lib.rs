@@ -45,6 +45,8 @@ pub extern "C" fn bork_println_i64(value: i64) {
     let mut stdout = io::stdout().lock();
     let _ = writeln!(stdout, "{value}");
     let _ = stdout.flush();
+    drop(stdout);
+    arena::maybe_snapshot(value);
 }
 
 #[no_mangle]

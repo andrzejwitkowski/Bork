@@ -29,6 +29,9 @@ pub(super) const BYTES_PER_WORK: u64 = 4096;
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
+/// Explicit cap on per-pause samples kept in memory during timing runs (1M × 8 B ≈ 8 MiB).
+pub(super) const MAX_TIMING_SAMPLES: usize = 1_000_000;
+
 thread_local! {
     /// This thread's domain identity (0 = not an owner), a const-initialised mirror of `RuntimeState::domain`.
     /// It exists so a poll can tell "I am not the owner" without touching `RUNTIME`: on a thread that never created a
@@ -36,6 +39,178 @@ thread_local! {
     /// `release_domain` only, both called from `RuntimeState`'s constructor and destructor.
     static DOMAIN_MIRROR: Cell<u64> = const { Cell::new(0) };
     static STATS: Cell<CollectorStats> = const { Cell::new(CollectorStats::ZERO) };
+    static TIMING: RefCell<TimingState> = const { RefCell::new(TimingState::new()) };
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct TimingState {
+    pub analysis_ns: u64,
+    pub destroy_ns: u64,
+    pub reclaim_ns: u64,
+    pub pause_samples: Vec<u64>,
+    pub pause_max_ns: u64,
+    pub samples_overflow: bool,
+    pub gen_n: u64,
+    pub gen_age_sp_sum: u128,
+    pub gen_age_sp_max: u64,
+    pub gen_age_ns_max: u64,
+    pub last_left_pending: u64,
+    pub coll_before_first_destroy: u64,
+    pub first_destroy_seen: bool,
+    pub first_prev_left_pending: u64,
+    pub first_gen_events: u64,
+    pub first_destroyed: usize,
+    pub rlat_sp: Option<u64>,
+    pub rlat_ns: Option<u64>,
+}
+
+impl TimingState {
+    const fn new() -> Self {
+        Self {
+            analysis_ns: 0,
+            destroy_ns: 0,
+            reclaim_ns: 0,
+            pause_samples: Vec::new(),
+            pause_max_ns: 0,
+            samples_overflow: false,
+            gen_n: 0,
+            gen_age_sp_sum: 0,
+            gen_age_sp_max: 0,
+            gen_age_ns_max: 0,
+            last_left_pending: 0,
+            coll_before_first_destroy: 0,
+            first_destroy_seen: false,
+            first_prev_left_pending: 0,
+            first_gen_events: 0,
+            first_destroyed: 0,
+            rlat_sp: None,
+            rlat_ns: None,
+        }
+    }
+
+    pub(super) fn push_pause(&mut self, ns: u64, cap: usize) {
+        self.pause_max_ns = self.pause_max_ns.max(ns);
+        if self.pause_samples.len() < cap {
+            self.pause_samples.push(ns);
+        } else {
+            self.samples_overflow = true;
+        }
+    }
+
+    pub(super) fn record_generation(&mut self, age_sp: u64, age_ns: Option<u64>) {
+        self.gen_n = self.gen_n.saturating_add(1);
+        self.gen_age_sp_sum = self.gen_age_sp_sum.saturating_add(age_sp as u128);
+        self.gen_age_sp_max = self.gen_age_sp_max.max(age_sp);
+        if let Some(ns) = age_ns {
+            self.gen_age_ns_max = self.gen_age_ns_max.max(ns);
+        }
+    }
+}
+
+/// Nearest-rank percentile (`p` in `1..=100`) on a sorted slice.
+pub(super) fn nearest_rank_percentile(sorted: &[u64], p: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (p * sorted.len()).div_ceil(100).saturating_sub(1).min(sorted.len() - 1);
+    Some(sorted[idx])
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TimingSummary {
+    pub analysis_ns: u64,
+    pub destroy_ns: u64,
+    pub reclaim_ns: u64,
+    pub pause_p50_ns: Option<u64>,
+    pub pause_p95_ns: Option<u64>,
+    pub pause_p99_ns: Option<u64>,
+    pub pause_max_ns: Option<u64>,
+    pub pause_n: usize,
+    pub pause_samples_bytes: usize,
+    pub samples_overflow: bool,
+    pub gen_n: u64,
+    pub gen_age_sp_max: Option<u64>,
+    pub gen_age_sp_mean: Option<f64>,
+    pub gen_age_ns_max: Option<u64>,
+    pub rlat_sp: Option<u64>,
+    pub rlat_ns: Option<u64>,
+    pub prev_left_pending: u64,
+    pub first_gen_events: u64,
+    pub first_destroyed: usize,
+    pub coll_before_first_destroy: u64,
+}
+
+impl TimingSummary {
+    pub(super) fn from_state(t: &TimingState) -> Self {
+        let mut sorted = t.pause_samples.clone();
+        sorted.sort_unstable();
+        let pause_n = sorted.len();
+        let pause_max_ns = if pause_n > 0 || t.samples_overflow {
+            Some(t.pause_max_ns)
+        } else {
+            None
+        };
+        let (gen_age_sp_max, gen_age_sp_mean, gen_age_ns_max) = if t.gen_n > 0 {
+            (
+                Some(t.gen_age_sp_max),
+                Some(t.gen_age_sp_sum as f64 / t.gen_n as f64),
+                Some(t.gen_age_ns_max),
+            )
+        } else {
+            (None, None, None)
+        };
+        Self {
+            analysis_ns: t.analysis_ns,
+            destroy_ns: t.destroy_ns,
+            reclaim_ns: t.reclaim_ns,
+            pause_p50_ns: nearest_rank_percentile(&sorted, 50),
+            pause_p95_ns: nearest_rank_percentile(&sorted, 95),
+            pause_p99_ns: nearest_rank_percentile(&sorted, 99),
+            pause_max_ns,
+            pause_n,
+            pause_samples_bytes: t.pause_samples.capacity() * std::mem::size_of::<u64>(),
+            samples_overflow: t.samples_overflow,
+            gen_n: t.gen_n,
+            gen_age_sp_max,
+            gen_age_sp_mean,
+            gen_age_ns_max,
+            rlat_sp: t.rlat_sp,
+            rlat_ns: t.rlat_ns,
+            prev_left_pending: t.first_prev_left_pending,
+            first_gen_events: t.first_gen_events,
+            first_destroyed: t.first_destroyed,
+            coll_before_first_destroy: t.coll_before_first_destroy,
+        }
+    }
+}
+
+pub(super) fn timing_summary() -> TimingSummary {
+    TIMING.with(|t| TimingSummary::from_state(&t.borrow()))
+}
+
+pub(super) fn fmt_opt_u64(v: Option<u64>) -> String {
+    v.map_or_else(|| "none".to_string(), |x| x.to_string())
+}
+
+pub(super) fn fmt_opt_f64(v: Option<f64>) -> String {
+    v.map_or_else(|| "none".to_string(), |x| format!("{x:.3}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TIMING_SAMPLE_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn timing_sample_cap() -> usize {
+    #[cfg(test)]
+    if let Some(c) = TIMING_SAMPLE_CAP_OVERRIDE.get() {
+        return c;
+    }
+    MAX_TIMING_SAMPLES
+}
+
+fn elapsed_ns(t0: Instant, t1: Instant) -> u64 {
+    u64::try_from(t1.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Trigger and generation state held inside `RuntimeState` (#394, RFC 0008 §12.1).
@@ -405,12 +580,13 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    let (batch, _taken) = RUNTIME.with(|runtime| {
+    let (batch, taken, timing, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
         let taken = runtime.trigger.take_generation();
-        (batch, taken)
+        (batch, taken, runtime.config.timing, runtime.trigger.safepoints)
     });
+    let pause_t0 = timing.then(Instant::now);
     let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
@@ -421,17 +597,55 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         Err(e) => collector_abort(&format!("{e:?}")),
     };
     RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
-    if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
-        collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
-    }
-    RUNTIME.with(|runtime| {
+    let destroy_t0 = timing.then(Instant::now);
+    let (reclaim_ns, reclaim_end) = match destroy_set::destroy_set_timed(&analysis.garbage, timing) {
+        Ok(r) => r,
+        Err(e) => collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}")),
+    };
+    let destroy_end = timing.then(Instant::now);
+    let left_pending = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let has_pending = CyclePolicy::has_pending(&runtime.policy);
         let timing = runtime.config.timing;
         runtime.trigger.after_collection(has_pending, timing);
         sync_pending_of(&runtime);
+        has_pending
     });
     let destroyed = analysis.garbage.len();
+    if let (Some(p0), Some(d0), Some(d1)) = (pause_t0, destroy_t0, destroy_end) {
+        let analysis_ns = elapsed_ns(p0, d0);
+        let destroy_ns = elapsed_ns(d0, d1);
+        let pause_ns = elapsed_ns(p0, d1);
+        let cap = timing_sample_cap();
+        TIMING.with(|t| {
+            let mut t = t.borrow_mut();
+            t.analysis_ns = t.analysis_ns.saturating_add(analysis_ns);
+            t.destroy_ns = t.destroy_ns.saturating_add(destroy_ns);
+            t.reclaim_ns = t.reclaim_ns.saturating_add(reclaim_ns);
+            t.push_pause(pause_ns, cap);
+            if let Some(since) = taken.pending_since {
+                let age_sp = sp_now.saturating_sub(since);
+                let age_ns = taken.gen_t0.map(|g0| elapsed_ns(g0, p0));
+                t.record_generation(age_sp, age_ns);
+            }
+            if !t.first_destroy_seen {
+                if destroyed > 0 {
+                    t.first_destroy_seen = true;
+                    t.first_prev_left_pending = t.last_left_pending;
+                    t.first_gen_events = taken.gen_events;
+                    t.first_destroyed = destroyed;
+                    t.rlat_sp = taken.pending_since.map(|since| sp_now.saturating_sub(since));
+                    t.rlat_ns = match (taken.gen_t0, reclaim_end) {
+                        (Some(g0), Some(rend)) => Some(elapsed_ns(g0, rend)),
+                        _ => None,
+                    };
+                } else {
+                    t.coll_before_first_destroy = t.coll_before_first_destroy.saturating_add(1);
+                }
+            }
+            t.last_left_pending = u64::from(left_pending);
+        });
+    }
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;
