@@ -1,6 +1,6 @@
 //! Collector activation (RFC 0008 §8.4, §9.1, §9.3, §10.2; issue #438).
 //!
-//! Collection is off unless `BORK_ADAPTIVE_GC=tracing` (see `gc_config`). At most one runtime domain per process owns
+//! Collection is off unless `BORK_ADAPTIVE_GC` is `tracing`, `rc` or `rc-hybrid` (see `gc_config`). At most one runtime domain per process owns
 //! it: the global `bork_gc_pending` flag is shared by every thread, the runtime state is thread-local, and a flag that
 //! several domains wrote could lose one domain's work. The owner is the only writer of the flag; every other domain
 //! (collection disabled, or another thread) never touches it.
@@ -10,7 +10,7 @@
 //! continues with a consumed batch.
 //!
 //! Pending-work events (`CyclePolicy`): E1 a nonzero decrement (`release_strong_internal`), E2 an external lease that
-//! became an internal edge without a count change (`register_glue`), E3 the gate flip (`open_gate`).
+//! became an internal edge without a count change (`register_glue`), E3 (Policy T) the gate flip (`open_gate`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,7 +133,7 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
         return;
     }
     // EAGER: once the gate is open every safepoint polls (before it the graph is acyclic and there is nothing to find).
-    let pending = state.config.mode == GcMode::Tracing
+    let pending = state.config.mode != GcMode::Off
         && state.backward_seen
         && (state.config.eager || CyclePolicy::has_pending(&state.policy));
     super::bork_gc_pending.store(u8::from(pending), Ordering::Relaxed);
@@ -208,15 +208,17 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy));
+    let batch = RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy, entry == Entry::Force));
+    let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
         panic!("test: panic after the work batch was taken");
     }
-    let analysis = match policy::analyze_now() {
+    let analysis = match policy::analyze_with(batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
+    RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
     if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
         collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
     }
@@ -240,7 +242,7 @@ pub(super) fn poll() {
     let _ = collect_once(Entry::Poll);
 }
 
-/// Test harness: a full collection at a stable operation boundary the caller establishes (no open observation under
+/// Test harness: a Full collection at a stable operation boundary the caller establishes (no open observation under
 /// construction, no drain, no borrow). Returns the number of arenas destroyed, `-1` before the gate, `-2` when blocked.
 /// It runs the production pipeline; a domain that is not the owner never writes the global pending flag.
 #[cfg(test)]

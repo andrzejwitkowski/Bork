@@ -760,3 +760,123 @@ fn hidden_backward_ownership_is_an_internal_edge() {
         cleanup(&Model::default(), &b);
     });
 }
+
+// ---- D completeness and Incremental analysis (#392, Annex v6 §9.3) ------------------------------------------------
+
+fn inc(ids: &[ArenaId]) -> Batch {
+    let mut m = Membership::default();
+    for &id in ids {
+        m.insert(id);
+    }
+    Batch::Incremental(m)
+}
+
+#[test]
+fn incremental_analysis_accepts_strict_subset_of_valid_d() {
+    run(|| unsafe {
+        // Disconnected graph: cycle {0, 1} and separate rooted pair {2, 3}. Gate opened by 1 -> 0.
+        let m = model(4, &[(0, 1), (1, 0), (2, 3), (3, 2)], &[2]);
+        let b = build(&m);
+        let a = analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).expect("valid D and S < D");
+        assert_eq!(a.stats.members, 2, "only ForwardClosure({{0}}) = {{0, 1}} is analyzed");
+        assert_eq!(garbage_nodes(&b, &a), BTreeSet::from([0, 1]));
+        // Full sees all 4.
+        let full = analyze_now().expect("valid full D");
+        assert_eq!(full.stats.members, 4);
+        assert_eq!(garbage_nodes(&b, &full), BTreeSet::from([0, 1]));
+        cleanup(&m, &b);
+    });
+}
+
+#[test]
+fn incremental_treats_edge_from_outside_s_as_external_root() {
+    run(|| unsafe {
+        // 0 (rooted, outside S) -> 1 <-> 2. Seed {1} gives S = {1, 2}; edge 0 -> 1 keeps rc(1) > internal(1).
+        let m = model(3, &[(0, 1), (1, 2), (2, 1)], &[0]);
+        let b = build(&m);
+        let a = analyze_with(inc(&[ArenaId::from_token(b.nodes[1])])).expect("consistent");
+        assert_eq!(a.stats.members, 2, "S must stay {{1, 2}}");
+        assert!(a.garbage.is_empty(), "external owner 0 keeps cycle {{1, 2}} live");
+        cleanup(&m, &b);
+    });
+}
+
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn incomplete_d_is_rejected_in_full_and_incremental() {
+    run(|| unsafe {
+        let m = model(4, &[(0, 1), (1, 0), (2, 3), (3, 2)], &[2]);
+        let b = build(&m);
+        let outside = ArenaId::from_token(b.nodes[3]);
+        // Remove an arena that is NOT in S = ForwardClosure({0}) = {0, 1}.
+        RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(outside));
+        assert_eq!(analyze_now().unwrap_err(), PolicyError::IncompleteSnapshot { members: 3, live: 4 });
+        assert_eq!(analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).unwrap_err(), PolicyError::IncompleteSnapshot { members: 3, live: 4 });
+        RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().insert(outside));
+        assert!(analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).is_ok());
+        cleanup(&m, &b);
+    });
+}
+
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn invalid_member_in_d_with_matching_cardinality_is_rejected_in_incremental() {
+    run(|| unsafe {
+        let m = model(4, &[(0, 1), (1, 0), (2, 3), (3, 2)], &[2]);
+        let b = build(&m);
+        let real = ArenaId::from_token(b.nodes[3]);
+        let ghost = ArenaId::new(usize::MAX / 2);
+        // Replace a real member outside S with a nonexistent id so |D| == live still holds.
+        RUNTIME.with(|r| {
+            let mut r = r.borrow_mut();
+            let mem = r.policy.membership_mut().unwrap();
+            mem.remove(real);
+            mem.insert(ghost);
+        });
+        assert_eq!(analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).unwrap_err(), PolicyError::StaleMember(ghost.as_usize()));
+        RUNTIME.with(|r| {
+            let mut r = r.borrow_mut();
+            let mem = r.policy.membership_mut().unwrap();
+            mem.remove(ghost);
+            mem.insert(real);
+        });
+        assert!(analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).is_ok());
+        cleanup(&m, &b);
+    });
+}
+
+#[test]
+fn dead_token_in_incremental_batch_is_skipped() {
+    run(|| unsafe {
+        let m = model(2, &[(1, 0)], &[0, 1]);
+        let b = build(&m);
+        let extra = dynamic();
+        let dead = ArenaId::from_token(extra);
+        bork_arena_release_strong(extra);
+        assert!(!alive(extra));
+        let a = analyze_with(inc(&[dead])).expect("dead seed must be filtered out");
+        assert_eq!(a.stats.members, 0);
+        assert_eq!(a.stats.edges, 0);
+        assert!(a.garbage.is_empty());
+        cleanup(&m, &b);
+    });
+}
+
+#[test]
+fn incremental_preserves_multiplicity_of_edges_to_newly_discovered_target() {
+    run(|| unsafe {
+        // 0 -> 1 twice (discovered during ForwardClosure from seed {0}), 1 -> 0 once.
+        let m_unrooted = model(2, &[(0, 1), (0, 1), (1, 0)], &[]);
+        let b = build(&m_unrooted);
+        let a = analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).expect("consistent");
+        assert_eq!((a.stats.members, a.stats.edges), (2, 3));
+        assert_eq!(garbage_nodes(&b, &a), BTreeSet::from([0, 1]));
+        // Root 1 with an external lease: trial[1] must be 1 (3 - 2), keeping both live.
+        bork_arena_retain_strong(b.nodes[1]);
+        let a2 = analyze_with(inc(&[ArenaId::from_token(b.nodes[0])])).expect("consistent");
+        assert_eq!((a2.stats.members, a2.stats.edges), (2, 3));
+        assert!(a2.garbage.is_empty());
+        bork_arena_release_strong(b.nodes[1]);
+        cleanup(&m_unrooted, &b);
+    });
+}

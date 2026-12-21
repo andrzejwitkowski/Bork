@@ -11,6 +11,8 @@ mod gc_config;
 mod collector;
 #[cfg(test)]
 mod collector_tests;
+#[cfg(test)]
+mod policy_r_tests;
 // RFC 0008 §10.2: transactional destruction of a garbage set; called by the collector (#438).
 mod destroy_set;
 #[cfg(test)]
@@ -522,7 +524,7 @@ struct RuntimeState {
     controls: HashMap<ArenaId, ArenaControl>,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
-    /// Membership of the live dynamic arenas (RFC 0008 §9.1); lazily initialised when the backward gate opens.
+    /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
     /// Effective collector configuration of this domain, fixed at construction (#438).
     config: gc_config::GcConfig,
@@ -611,7 +613,7 @@ impl RuntimeState {
             next_arena_id: 2,
             controls,
             backward_seen: false,
-            policy: policy::ActivePolicy::default(),
+            policy: policy::ActivePolicy::new(config.mode),
             config,
             domain,
         }
@@ -1238,7 +1240,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
             }
         }
     });
-    // E3: the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
+    // E3 (Policy T): the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
     collector::sync_pending();
     #[cfg(feature = "debug-runtime")]
     {
