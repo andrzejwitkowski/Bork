@@ -531,19 +531,23 @@ fn small_arena_churn() {
             seed
         };
 
-        // Phase 1: initial fill.
-        for i in 0..LIVE {
+        let mut make_arena = |idx: usize| {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let class = (next() as usize) % CLASSES;
             let size = MIN_CLASS << class;
             bork_arena_alloc(a, size, size);
-            if i % 32 == 0 {
+            if idx % 32 == 0 {
                 // Promote a fraction of arenas by exceeding SMALL_BLOCKS.
                 for _ in 0..SMALL_BLOCKS {
                     bork_arena_alloc(a, 16, 8);
                 }
             }
-            live.push(a);
+            a
+        };
+
+        // Phase 1: initial fill.
+        for i in 0..LIVE {
+            live.push(make_arena(i));
         }
 
         let pages_after_fill: [usize; CLASSES] = RUNTIME.with(|r| {
@@ -556,18 +560,8 @@ fn small_arena_churn() {
         let mut max_pages_total = total_after_fill;
         for round in 0..ROUNDS {
             for i in 0..LIVE {
-                let old = live[i];
-                bork_arena_release_strong(old);
-                let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
-                let class = (next() as usize) % CLASSES;
-                let size = MIN_CLASS << class;
-                bork_arena_alloc(a, size, size);
-                if (round * LIVE + i) % 32 == 0 {
-                    for _ in 0..SMALL_BLOCKS {
-                        bork_arena_alloc(a, 16, 8);
-                    }
-                }
-                live[i] = a;
+                bork_arena_release_strong(live[i]);
+                live[i] = make_arena(round * LIVE + i);
             }
             let cur_total: usize = RUNTIME.with(|r| {
                 r.borrow().pool.classes.iter().filter_map(|c| c.as_ref()).map(|a| a.pages.len()).sum()
@@ -768,7 +762,7 @@ fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let pa = make_ref_edge(a, b);
-            make_ref_edge(b, a);
+            let pb = make_ref_edge(b, a);
             let id_a = bork_arena_id(a);
             bork_arena_retain_weak(a);
             bork_arena_release_strong(a);
@@ -779,8 +773,12 @@ fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
             let c = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let id_c = bork_arena_id(c);
             assert_ne!(id_a, id_c);
-            let pc = bork_arena_alloc(c, std::mem::size_of::<crate::refs::RefHandle>(), std::mem::align_of::<crate::refs::RefHandle>());
-            assert!(pc == pa || !bork_arena_weak_upgrade(a));
+            let pc = bork_arena_alloc(
+                c,
+                std::mem::size_of::<crate::refs::RefHandle>(),
+                std::mem::align_of::<crate::refs::RefHandle>(),
+            );
+            assert!(pc == pa || pc == pb, "expected reuse of a collected SCC block");
             assert!(!bork_arena_weak_upgrade(a), "expired Weak must never reach new arena");
             bork_arena_release_strong(c);
             bork_arena_release_weak(a);
@@ -814,7 +812,7 @@ fn stats_snapshot_matches_definitions_and_tracks_domain_root() {
         assert_eq!(mid.class_live_bytes, 64);
         assert_eq!(mid.class_reserved_bytes, PAGE_SIZE);
         assert!(mid.drop_capacity_bytes >= std::mem::size_of::<DropEntry>());
-        assert!(mid.peak_drop_capacity_bytes == mid.drop_capacity_bytes);
+        assert_eq!(mid.peak_drop_capacity_bytes, mid.drop_capacity_bytes);
         // Verify meta_bytes excludes physical page data buffers and does not double-count inline class Arena.
         let expected_hm = mid.controls_capacity
             * (std::mem::size_of::<ArenaId>() + std::mem::size_of::<ArenaControl>() + 1);
@@ -860,9 +858,28 @@ fn stats_snapshot_matches_definitions_and_tracks_domain_root() {
     });
 }
 
+thread_local! {
+    static SCOPED_WAIT_STATE: RefCell<Option<(*mut c_void, *mut c_void, *mut u8, *mut u8)>> = const { RefCell::new(None) };
+    static SCOPED_WAIT_OK: Cell<bool> = const { Cell::new(false) };
+}
+
+extern "C" fn release_scoped_children_during_parent_drop(_: *mut c_void) {
+    let Some((sc_small, sc_promoted, p, q)) = SCOPED_WAIT_STATE.with(|s| s.borrow_mut().take()) else {
+        return;
+    };
+    unsafe {
+        // Both children must still hold intact bytes while the parent waits to finalize.
+        let ok = all(p, 20, 0x1A) && all(q, 20, 0x2B) && class_live_bytes() == 64;
+        SCOPED_WAIT_OK.set(ok);
+        bork_arena_release_strong(sc_small);
+        bork_arena_release_strong(sc_promoted);
+    }
+}
+
 #[test]
 fn gc5_dynamic_scoped_parent_waits_for_small_and_promoted_children() {
     in_fresh_thread(|| unsafe {
+        SCOPED_WAIT_OK.set(false);
         let lex = bork_arena_push();
         let sc_small = bork_arena_create_dynamic(lex, 1);
         let sc_promoted = bork_arena_create_dynamic(lex, 1);
@@ -873,11 +890,13 @@ fn gc5_dynamic_scoped_parent_waits_for_small_and_promoted_children() {
         fill(q, 20, 0x2B);
         assert_eq!(payload_shape(sc_small).1, false);
         assert_eq!(payload_shape(sc_promoted).1, true);
-        // Dropping strong counts destroys the scoped arenas cleanly and frees all blocks.
-        bork_arena_release_strong(sc_small);
-        bork_arena_release_strong(sc_promoted);
-        assert_eq!(class_live_bytes(), 0);
+        SCOPED_WAIT_STATE.with(|s| *s.borrow_mut() = Some((sc_small, sc_promoted, p, q)));
+        bork_arena_register_drop(lex, lex, Some(release_scoped_children_during_parent_drop));
         bork_arena_pop(lex);
+        assert!(SCOPED_WAIT_OK.get(), "children must stay alive until parent drop releases them");
+        assert_eq!(class_live_bytes(), 0);
+        assert_eq!(small_pool_counters().0, 0);
+        assert_eq!(control_count(), 1);
     });
 }
 

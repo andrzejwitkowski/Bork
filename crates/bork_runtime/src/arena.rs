@@ -311,14 +311,10 @@ impl Payload {
         if let Some(paged) = self.paged.as_mut() {
             return paged.alloc(size, align);
         }
-        let Some(class) = small_class(size, align) else {
+        let Some(class) = small_class(size, align).filter(|_| (self.small.len as usize) < SMALL_BLOCKS) else {
             self.promote(pool);
             return self.paged.as_mut().unwrap().alloc(size, align);
         };
-        if (self.small.len as usize) >= SMALL_BLOCKS {
-            self.promote(pool);
-            return self.paged.as_mut().unwrap().alloc(size, align);
-        }
         let ptr = pool.alloc_class_block(class);
         self.small.push(ptr, class as u8);
         Self::note_small_alloc(&mut self.small, pool, block_size(size));
@@ -497,36 +493,33 @@ impl Arena {
         self.peak_live = self.peak_live.max(self.live_bytes);
 
         let head = self.free_lists[class];
-        if !head.is_null() {
+        let ptr = if !head.is_null() {
             #[cfg(test)]
             {
                 self.free_probes += 1;
             }
             // SAFETY: every block on a class allocator's free list is aligned to `cap`
             // and stores its next pointer in its first bytes.
-            let next = unsafe { head.cast::<*mut u8>().read_unaligned() };
-            self.free_lists[class] = next;
-            debug_assert_eq!(head as usize % cap, 0);
-            debug_assert!(self.large.is_empty());
-            return head;
-        }
-
-        let last = self.pages.len() - 1;
-        #[cfg(test)]
-        {
-            self.probes += 1;
-        }
-        if let Some(ptr) = self.pages[last].bump(cap, cap) {
-            debug_assert_eq!(ptr as usize % cap, 0);
-            debug_assert!(self.large.is_empty());
-            return ptr;
-        }
-        let mut page = self.spare.pop().unwrap_or_else(Page::new);
-        let ptr = page
-            .bump(cap, cap)
-            .expect("fresh page must fit any class block");
-        self.pages.push(page);
-        self.note_footprint();
+            self.free_lists[class] = unsafe { head.cast::<*mut u8>().read_unaligned() };
+            head
+        } else {
+            let last = self.pages.len() - 1;
+            #[cfg(test)]
+            {
+                self.probes += 1;
+            }
+            if let Some(p) = self.pages[last].bump(cap, cap) {
+                p
+            } else {
+                let mut page = self.spare.pop().unwrap_or_else(Page::new);
+                let p = page
+                    .bump(cap, cap)
+                    .expect("fresh page must fit any class block");
+                self.pages.push(page);
+                self.note_footprint();
+                p
+            }
+        };
         debug_assert_eq!(ptr as usize % cap, 0);
         debug_assert!(self.large.is_empty());
         ptr
@@ -715,35 +708,34 @@ impl Arena {
         debug_assert!(self.owns(ptr), "grow of a block this arena does not own");
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (_, layout) = self.large[i];
-            if align <= layout.align() {
+            let grown = if align <= layout.align() {
+                let new_size = new.next_multiple_of(PAGE_SIZE);
                 // SAFETY: ptr/layout come from alloc_large and align fits the existing layout.
-                let grown =
-                    unsafe { std::alloc::realloc(ptr, layout, new.next_multiple_of(PAGE_SIZE)) };
+                let grown = unsafe { std::alloc::realloc(ptr, layout, new_size) };
                 if grown.is_null() {
                     std::alloc::handle_alloc_error(layout);
                 }
-                let new_layout =
-                    Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
+                let new_layout = Layout::from_size_align(new_size, layout.align()).unwrap();
                 self.large[i] = (grown, new_layout);
                 self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
-                self.live_bytes += block_size(new) - block_size(old);
-                self.allocated_total += block_size(new) - block_size(old);
-                self.peak_live = self.peak_live.max(self.live_bytes);
                 self.note_footprint();
-                return grown;
-            }
-            // Increasing alignment cannot rely on realloc keeping the stricter alignment.
-            let moved = self.alloc_large(new, align);
-            // SAFETY: both blocks are live, distinct and at least `old` bytes.
-            unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
-            let (_, old_layout) = self.large.swap_remove(i);
-            self.large_bytes -= old_layout.size();
-            // SAFETY: ptr/old_layout come from alloc_large.
-            unsafe { std::alloc::dealloc(ptr, old_layout) };
-            self.live_bytes += block_size(new) - block_size(old);
-            self.allocated_total += block_size(new) - block_size(old);
+                grown
+            } else {
+                // Increasing alignment cannot rely on realloc keeping the stricter alignment.
+                let moved = self.alloc_large(new, align);
+                // SAFETY: both blocks are live, distinct and at least `old` bytes.
+                unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
+                let (_, old_layout) = self.large.swap_remove(i);
+                self.large_bytes -= old_layout.size();
+                // SAFETY: ptr/old_layout come from alloc_large.
+                unsafe { std::alloc::dealloc(ptr, old_layout) };
+                moved
+            };
+            let delta = block_size(new) - block_size(old);
+            self.live_bytes += delta;
+            self.allocated_total += delta;
             self.peak_live = self.peak_live.max(self.live_bytes);
-            return moved;
+            return grown;
         }
         if ptr as usize % align == 0 {
             if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
@@ -2175,7 +2167,15 @@ pub unsafe extern "C" fn bork_arena_grow(
 /// Bytes allocated from the arena and not freed yet (block sizes); for tests (#369).
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_live_bytes(arena: *mut c_void) -> usize {
-    with_payload(arena, |payload, _| payload.live_bytes())
+    with_control(arena, |control| {
+        assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+        assert_ne!(
+            control.mode,
+            ArenaMode::DomainRoot,
+            "domain root has no allocatable payload"
+        );
+        control.payload.as_deref().expect("arena has no payload").live_bytes()
+    })
 }
 
 /// Returns a block (with the size it was allocated or last grown to) for reuse.

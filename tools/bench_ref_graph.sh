@@ -29,21 +29,27 @@ trap 'rm -rf "$work"' EXIT
 sed "s/NODES/$nodes/g" "$root/tools/bench/ref_graph.bork.in" > "$work/ref_graph.bork"
 "$bork" build -o "$work/ref_graph" "$work/ref_graph.bork"
 
+mode_env() {
+    local mode=$1 stats=$2
+    if [[ "$mode" == "paged" ]]; then
+        MODE_ENV=(BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0 BORK_ARENA_PAGED=1)
+    else
+        MODE_ENV=(-u BORK_ARENA_PAGED BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0)
+    fi
+    if [[ "$stats" == "1" ]]; then
+        MODE_ENV+=(BORK_ARENA_STATS=1)
+    else
+        MODE_ENV=(-u BORK_ARENA_STATS "${MODE_ENV[@]}")
+    fi
+}
+
 sample() {
     local mode=$1
-    if [[ "$mode" == "paged" ]]; then
-        env -u BORK_ARENA_STATS BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0 BORK_ARENA_PAGED=1 \
-            /usr/bin/time -o "$work/time" -f '%e %M' "$work/ref_graph" >/dev/null 2>&1 || {
-                echo "FAILED ($mode run)" >&2
-                exit 1
-            }
-    else
-        env -u BORK_ARENA_STATS -u BORK_ARENA_PAGED BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0 \
-            /usr/bin/time -o "$work/time" -f '%e %M' "$work/ref_graph" >/dev/null 2>&1 || {
-                echo "FAILED ($mode run)" >&2
-                exit 1
-            }
-    fi
+    mode_env "$mode" 0
+    env "${MODE_ENV[@]}" /usr/bin/time -o "$work/time" -f '%e %M' "$work/ref_graph" >/dev/null 2>&1 || {
+        echo "FAILED ($mode run)" >&2
+        exit 1
+    }
     tail -1 "$work/time"
 }
 
@@ -77,13 +83,8 @@ done
 
 stats_report() {
     local mode=$1 out stats_line meta_line
-    if [[ "$mode" == "paged" ]]; then
-        out=$(env BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0 BORK_ARENA_PAGED=1 BORK_ARENA_STATS=1 \
-            "$work/ref_graph" 2>&1 >/dev/null)
-    else
-        out=$(env -u BORK_ARENA_PAGED BORK_ADAPTIVE_GC=off BORK_ADAPTIVE_GC_EAGER=0 BORK_ARENA_STATS=1 \
-            "$work/ref_graph" 2>&1 >/dev/null)
-    fi
+    mode_env "$mode" 1
+    out=$(env "${MODE_ENV[@]}" "$work/ref_graph" 2>&1 >/dev/null)
     stats_line=$(printf '%s\n' "$out" | grep '^bork arena stats:' || true)
     meta_line=$(printf '%s\n' "$out" | grep '^bork arena meta:' || true)
     if [[ -z "$stats_line" || -z "$meta_line" ]]; then
@@ -101,6 +102,12 @@ stats_report() {
     peak_payloads=$(extract_kv "$meta_line" peak_payloads)
     peak_drop=$(extract_kv "$meta_line" peak_drop_capacity_bytes)
     meta=$(extract_kv "$meta_line" meta_bytes)
+    for v in "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta"; do
+        if [[ -z "$v" ]]; then
+            echo "incomplete stats output for $mode: $out" >&2
+            exit 1
+        fi
+    done
     if [[ "$mode" == "paged" && "$class_res" -ne 0 ]]; then
         echo "expected class_reserved_bytes=0 for paged, got $class_res" >&2
         exit 1
