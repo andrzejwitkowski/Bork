@@ -419,41 +419,58 @@ impl Arena {
         self.push_free(ptr, floor_class(size));
     }
 
-    /// Resizes a block, in place when it is the last one on its page. Otherwise
-    /// the block moves: callers must not keep the old address.
+    /// Resizes a block, in place when it is the last one on its page and still
+    /// meets `align`. Otherwise the block moves: callers must not keep the old address.
     fn grow(&mut self, ptr: *mut u8, old: usize, new: usize, align: usize) -> *mut u8 {
+        assert!(align.is_power_of_two(), "align must be a power of two");
         if new <= old {
             return ptr;
         }
         debug_assert!(self.owns(ptr), "grow of a block this arena does not own");
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (_, layout) = self.large[i];
-            // SAFETY: ptr/layout come from alloc_large.
-            let grown =
-                unsafe { std::alloc::realloc(ptr, layout, new.next_multiple_of(PAGE_SIZE)) };
-            if grown.is_null() {
-                std::alloc::handle_alloc_error(layout);
+            if align <= layout.align() {
+                // SAFETY: ptr/layout come from alloc_large and align fits the existing layout.
+                let grown =
+                    unsafe { std::alloc::realloc(ptr, layout, new.next_multiple_of(PAGE_SIZE)) };
+                if grown.is_null() {
+                    std::alloc::handle_alloc_error(layout);
+                }
+                let new_layout =
+                    Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
+                self.large[i] = (grown, new_layout);
+                self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
+                self.live_bytes += block_size(new) - block_size(old);
+                self.allocated_total += block_size(new) - block_size(old);
+                self.peak_live = self.peak_live.max(self.live_bytes);
+                self.note_footprint();
+                return grown;
             }
-            let new_layout =
-                Layout::from_size_align(new.next_multiple_of(PAGE_SIZE), layout.align()).unwrap();
-            self.large[i] = (grown, new_layout);
-            self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
+            // Increasing alignment cannot rely on realloc keeping the stricter alignment.
+            let moved = self.alloc_large(new, align);
+            // SAFETY: both blocks are live, distinct and at least `old` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
+            let (_, old_layout) = self.large.swap_remove(i);
+            self.large_bytes -= old_layout.size();
+            // SAFETY: ptr/old_layout come from alloc_large.
+            unsafe { std::alloc::dealloc(ptr, old_layout) };
             self.live_bytes += block_size(new) - block_size(old);
             self.allocated_total += block_size(new) - block_size(old);
             self.peak_live = self.peak_live.max(self.live_bytes);
-            self.note_footprint();
-            return grown;
+            return moved;
         }
-        if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
-            let start = ptr as usize - page.base();
-            let (old_end, new_end) = (start + block_size(old), start + block_size(new));
-            if old_end == page.offset && new_end <= PAGE_SIZE {
-                page.offset = new_end;
-                self.older_max_tail = PAGE_SIZE;
-                self.live_bytes += new_end - old_end;
-                self.allocated_total += new_end - old_end;
-                self.peak_live = self.peak_live.max(self.live_bytes);
-                return ptr;
+        if ptr as usize % align == 0 {
+            if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
+                let start = ptr as usize - page.base();
+                let (old_end, new_end) = (start + block_size(old), start + block_size(new));
+                if old_end == page.offset && new_end <= PAGE_SIZE {
+                    page.offset = new_end;
+                    self.older_max_tail = PAGE_SIZE;
+                    self.live_bytes += new_end - old_end;
+                    self.allocated_total += new_end - old_end;
+                    self.peak_live = self.peak_live.max(self.live_bytes);
+                    return ptr;
+                }
             }
         }
         let moved = self.alloc(new, align);
@@ -2048,6 +2065,30 @@ mod tests {
             bork_arena_free(arena, g, 64);
             bork_arena_pop(arena);
         }
+    }
+
+    #[test]
+    fn grow_honors_increased_alignment_for_page_and_large() {
+        let mut arena = Arena::new();
+        // Force a misaligned offset relative to 64 inside the page.
+        arena.alloc(1, 1);
+        let p = arena.alloc(32, 1);
+        fill(p, 32, 0xAB);
+        let g = arena.grow(p, 32, 64, 64);
+        assert_eq!(g as usize % 64, 0);
+        assert!(all(g, 32, 0xAB));
+        arena.free(g, 64);
+
+        let big = arena.alloc(PAGE_SIZE * 2, 16);
+        fill(big, PAGE_SIZE * 2, 0xCD);
+        let gbig = arena.grow(big, PAGE_SIZE * 2, PAGE_SIZE * 3, 8192);
+        assert_eq!(gbig as usize % 8192, 0);
+        assert!(all(gbig, PAGE_SIZE * 2, 0xCD));
+        assert_eq!(arena.large.len(), 1);
+        assert_eq!(arena.large_bytes, PAGE_SIZE * 3);
+        arena.free(gbig, PAGE_SIZE * 3);
+        assert_eq!(arena.large_bytes, 0);
+        assert!(arena.large.is_empty());
     }
 
     #[test]
