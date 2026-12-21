@@ -634,6 +634,35 @@ fn invalid_k_and_work_abort_in_child_process() {
 }
 
 #[test]
+fn timing_child_body() {
+    if std::env::var_os("BORK_TRIGGER_TIMING_CHILD").is_none() {
+        return;
+    }
+    unsafe {
+        let (a, b) = drained_live_cycle();
+        bork_arena_release_strong(b);
+        safepoint();
+        assert!(!alive(a) && !alive(b));
+    }
+}
+
+#[test]
+fn timing_enabled_reaches_teardown_and_prints_summary() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["arena::trigger_tests::timing_child_body", "--exact", "--nocapture"])
+        .env("BORK_TRIGGER_TIMING_CHILD", "1")
+        .env("BORK_ADAPTIVE_GC", "tracing")
+        .env("BORK_ADAPTIVE_GC_TIMING", "1")
+        .env("BORK_ARENA_STATS", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "timing teardown must not abort:\n{stderr}");
+    assert!(stderr.contains("bork gc timing: status=ok "), "missing timing line:\n{stderr}");
+    assert!(stderr.contains("timing=1"), "{stderr}");
+}
+
+#[test]
 fn config_child_body() {
     if std::env::var_os("BORK_TRIGGER_CONFIG_CHILD").is_none() {
         return;

@@ -1251,6 +1251,9 @@ impl RuntimeState {
         #[cfg(feature = "debug-runtime")]
         debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
         let config = gc_config::config();
+        if config.timing {
+            collector::touch_timing();
+        }
         let domain = collector::claim_domain(config);
         Self {
             pool: ArenaPool::new(force_paged_from_env()),

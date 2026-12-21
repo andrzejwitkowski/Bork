@@ -33,10 +33,12 @@ fun main(): i32 {
     while (r < REP) {
         val idx = r - (r / n) * n
         val nextIdx = (idx + 1) - ((idx + 1) / n) * n
+        val rNext = right.get(nextIdx)
+        val rSame = right.get(idx)
         val item = left.get(idx)
         if val a = item {
-            a.peer = right.get(nextIdx)
-            a.peer = right.get(idx)
+            a.peer = move rNext
+            a.peer = move rSame
         }
         r = r + 1
     }

@@ -184,6 +184,11 @@ impl TimingSummary {
     }
 }
 
+/// Registers `TIMING`'s TLS destructor before `RUNTIME`'s so `report_stats` can read it during teardown.
+pub(super) fn touch_timing() {
+    TIMING.with(|_| {});
+}
+
 pub(super) fn timing_summary() -> TimingSummary {
     TIMING.with(|t| TimingSummary::from_state(&t.borrow()))
 }
