@@ -681,6 +681,78 @@ fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
 }
 
 #[test]
+fn stats_snapshot_matches_definitions_and_tracks_domain_root() {
+    in_fresh_thread(|| unsafe {
+        let initial = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        assert_eq!(initial.peak_controls, 1);
+        assert_eq!(initial.live_payloads, 1);
+        assert_eq!(initial.peak_payloads, 1);
+        assert_eq!(initial.peak_controls_capacity, initial.controls_capacity);
+        assert_eq!(initial.class_reserved_bytes, 0);
+        assert_eq!(initial.class_live_bytes, 0);
+        assert_eq!(initial.drop_capacity_bytes, 0);
+
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let _pa = bork_arena_alloc(a, 20, 4);
+        let _pb = bork_arena_alloc(b, 20, 4);
+        bork_arena_register_drop(a, a, Some(record_drop));
+        let mid = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        assert_eq!(mid.peak_controls, 3);
+        assert_eq!(mid.live_payloads, 3);
+        assert_eq!(mid.peak_payloads, 3);
+        assert_eq!(mid.allocated_bytes, 40);
+        assert_eq!(mid.peak_live_bytes, 40);
+        assert_eq!(mid.class_live_bytes, 64);
+        assert_eq!(mid.class_reserved_bytes, PAGE_SIZE);
+        assert!(mid.drop_capacity_bytes >= std::mem::size_of::<DropEntry>());
+        assert!(mid.peak_drop_capacity_bytes == mid.drop_capacity_bytes);
+        // Verify meta_bytes excludes physical page data buffers and does not double-count inline class Arena.
+        let expected_hm = mid.controls_capacity
+            * (std::mem::size_of::<ArenaId>() + std::mem::size_of::<ArenaControl>() + 1);
+        let expected_class_meta = RUNTIME.with(|r| {
+            r.borrow()
+                .pool
+                .classes
+                .iter()
+                .filter_map(|c| c.as_ref())
+                .map(arena_dynamic_meta)
+                .sum::<usize>()
+        });
+        assert_eq!(
+            mid.meta_bytes,
+            expected_hm
+                + mid.live_payloads * std::mem::size_of::<Payload>()
+                + mid.drop_capacity_bytes
+                + expected_class_meta
+        );
+
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        let after = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        assert_eq!(after.live_payloads, 1);
+        assert_eq!(after.peak_payloads, 3);
+        assert_eq!(after.class_live_bytes, 0);
+        assert_eq!(after.class_reserved_bytes, PAGE_SIZE);
+        assert_eq!(after.drop_capacity_bytes, 0);
+        assert_eq!(after.peak_drop_capacity_bytes, mid.peak_drop_capacity_bytes);
+        assert_eq!(after.peak_live_bytes, 40);
+    });
+
+    in_fresh_thread(|| unsafe {
+        with_force_paged(true, || {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            bork_arena_alloc(a, 20, 4);
+            let s = RUNTIME.with(|r| r.borrow().stats_snapshot());
+            assert_eq!(s.class_reserved_bytes, 0);
+            assert_eq!(s.class_live_bytes, 0);
+            assert_eq!(s.arenas, 1);
+            bork_arena_release_strong(a);
+        });
+    });
+}
+
+#[test]
 fn gc5_dynamic_scoped_parent_waits_for_small_and_promoted_children() {
     in_fresh_thread(|| unsafe {
         let lex = bork_arena_push();

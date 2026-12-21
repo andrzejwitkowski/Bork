@@ -879,10 +879,41 @@ impl ArenaPool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArenaStats {
+    arenas: usize,
+    allocated_bytes: usize,
+    peak_live_bytes: usize,
+    peak_footprint_bytes: usize,
+    peak_controls: usize,
+    controls_capacity: usize,
+    peak_controls_capacity: usize,
+    live_payloads: usize,
+    peak_payloads: usize,
+    class_reserved_bytes: usize,
+    class_live_bytes: usize,
+    drop_capacity_bytes: usize,
+    peak_drop_capacity_bytes: usize,
+    meta_bytes: usize,
+}
+
+fn arena_dynamic_meta(a: &Arena) -> usize {
+    a.pages.capacity() * std::mem::size_of::<Box<Page>>()
+        + a.spare.capacity() * std::mem::size_of::<Box<Page>>()
+        + a.large.capacity() * std::mem::size_of::<(*mut u8, Layout)>()
+        + (a.pages.len() + a.spare.len()) * (std::mem::size_of::<Page>() - PAGE_SIZE)
+}
+
 struct RuntimeState {
     pool: ArenaPool,
     next_arena_id: usize,
     controls: HashMap<ArenaId, ArenaControl>,
+    peak_controls: usize,
+    peak_controls_capacity: usize,
+    live_payloads: usize,
+    peak_payloads: usize,
+    drop_capacity_bytes: usize,
+    peak_drop_capacity_bytes: usize,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
     /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
@@ -902,25 +933,98 @@ impl RuntimeState {
         }
     }
 
-    /// `BORK_ARENA_STATS=1`: one line on stderr when the runtime goes away. Sums over every arena the program used; peaks are
-    /// per arena, so for a program that fills one arena they are the program's peaks (#364).
-    fn report_stats(&self) {
-        if std::env::var_os("BORK_ARENA_STATS").is_none() {
-            return;
+    fn note_drop_capacity_change(&mut self, before: usize, after: usize) {
+        let entry = std::mem::size_of::<DropEntry>();
+        if after >= before {
+            self.drop_capacity_bytes += (after - before) * entry;
+        } else {
+            self.drop_capacity_bytes = self.drop_capacity_bytes.saturating_sub((before - after) * entry);
         }
-        let arenas = self.pool.free.iter().map(|a| &**a).chain(
+        self.peak_drop_capacity_bytes = self.peak_drop_capacity_bytes.max(self.drop_capacity_bytes);
+    }
+
+    fn stats_snapshot(&self) -> ArenaStats {
+        let paged_iter = self.pool.free.iter().map(|a| &**a).chain(
             self.controls
                 .values()
                 .filter_map(|c| c.payload.as_deref().and_then(|p| p.paged.as_deref())),
         );
-        let (mut n, mut allocated, mut peak_live, mut peak_footprint) = (0usize, 0usize, 0usize, 0usize);
-        for a in arenas {
-            n += 1;
-            allocated += a.allocated_total;
-            peak_live += a.peak_live;
-            peak_footprint += a.peak_footprint;
+        let mut arenas = 0usize;
+        let mut allocated_bytes = self.pool.small_allocated;
+        let mut peak_live_bytes = self.pool.small_peak_live;
+        let mut peak_footprint_bytes = 0usize;
+        let mut paged_allocator_metadata = 0usize;
+        for a in paged_iter {
+            arenas += 1;
+            allocated_bytes += a.allocated_total;
+            peak_live_bytes += a.peak_live;
+            peak_footprint_bytes += a.peak_footprint;
+            paged_allocator_metadata += std::mem::size_of::<Arena>() + arena_dynamic_meta(a);
         }
-        eprintln!("bork arena stats: arenas={n} allocated_bytes={allocated} peak_live_bytes={peak_live} peak_footprint_bytes={peak_footprint}");
+
+        let mut class_reserved_bytes = 0usize;
+        let mut class_live_bytes = 0usize;
+        let mut class_allocator_metadata = 0usize;
+        for a in self.pool.classes.iter().filter_map(|c| c.as_ref()) {
+            class_reserved_bytes += a.peak_footprint;
+            class_live_bytes += a.live_bytes;
+            peak_footprint_bytes += a.peak_footprint;
+            class_allocator_metadata += arena_dynamic_meta(a);
+        }
+
+        let controls_capacity = self.controls.capacity();
+        // Approximation: 1 hashbrown control byte per slot plus key/value inline storage.
+        let estimated_hashmap_bytes = controls_capacity
+            * (std::mem::size_of::<ArenaId>() + std::mem::size_of::<ArenaControl>() + 1);
+        let arena_pool_metadata = self.pool.free.capacity() * std::mem::size_of::<Box<Arena>>();
+        let meta_bytes = estimated_hashmap_bytes
+            + self.live_payloads * std::mem::size_of::<Payload>()
+            + self.drop_capacity_bytes
+            + paged_allocator_metadata
+            + class_allocator_metadata
+            + arena_pool_metadata;
+
+        ArenaStats {
+            arenas,
+            allocated_bytes,
+            peak_live_bytes,
+            peak_footprint_bytes,
+            peak_controls: self.peak_controls,
+            controls_capacity,
+            peak_controls_capacity: self.peak_controls_capacity,
+            live_payloads: self.live_payloads,
+            peak_payloads: self.peak_payloads,
+            class_reserved_bytes,
+            class_live_bytes,
+            drop_capacity_bytes: self.drop_capacity_bytes,
+            peak_drop_capacity_bytes: self.peak_drop_capacity_bytes,
+            meta_bytes,
+        }
+    }
+
+    /// `BORK_ARENA_STATS=1`: prints arena byte and metadata lines on stderr when the runtime goes away.
+    fn report_stats(&self) {
+        if std::env::var_os("BORK_ARENA_STATS").is_none() {
+            return;
+        }
+        let s = self.stats_snapshot();
+        eprintln!(
+            "bork arena stats: arenas={} allocated_bytes={} peak_live_bytes={} peak_footprint_bytes={}",
+            s.arenas, s.allocated_bytes, s.peak_live_bytes, s.peak_footprint_bytes
+        );
+        eprintln!(
+            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={}",
+            s.peak_controls,
+            s.controls_capacity,
+            s.peak_controls_capacity,
+            s.live_payloads,
+            s.peak_payloads,
+            s.class_reserved_bytes,
+            s.class_live_bytes,
+            s.drop_capacity_bytes,
+            s.peak_drop_capacity_bytes,
+            s.meta_bytes
+        );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
             eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
@@ -968,6 +1072,7 @@ impl RuntimeState {
                 awaiting_children: false,
             },
         );
+        let initial_cap = controls.capacity();
         #[cfg(feature = "debug-runtime")]
         debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
         let config = gc_config::config();
@@ -976,6 +1081,12 @@ impl RuntimeState {
             pool: ArenaPool::new(force_paged_from_env()),
             next_arena_id: 2,
             controls,
+            peak_controls: 1,
+            peak_controls_capacity: initial_cap,
+            live_payloads: 1,
+            peak_payloads: 1,
+            drop_capacity_bytes: 0,
+            peak_drop_capacity_bytes: 0,
             backward_seen: false,
             policy: policy::ActivePolicy::new(config.mode),
             config,
@@ -1185,6 +1296,10 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 awaiting_children: false,
             },
         );
+        runtime.peak_controls = runtime.peak_controls.max(runtime.controls.len());
+        runtime.peak_controls_capacity = runtime.peak_controls_capacity.max(runtime.controls.capacity());
+        runtime.live_payloads += 1;
+        runtime.peak_payloads = runtime.peak_payloads.max(runtime.live_payloads);
         id.token()
     })
 }
@@ -1333,7 +1448,19 @@ fn drain() {
 /// Runs `id`'s registered drops in reverse registration order, with no `RUNTIME` borrow held. Shared by the RC worklist
 /// (`drain`) and `destroy_set`. Does not retire the arena's diagnostics and does not reclaim its payload.
 fn run_drops(id: ArenaId) {
-    let mut drops = with_control_mut(id.token(), |c| std::mem::take(c.drops_mut()));
+    let mut drops = RUNTIME.with(|runtime| {
+        #[cfg(feature = "debug-runtime")]
+        let _mutation = debug::Mutation::begin();
+        let mut runtime = runtime.borrow_mut();
+        let control = runtime
+            .controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+        let taken = std::mem::take(control.drops_mut());
+        let cap = taken.capacity();
+        runtime.note_drop_capacity_change(cap, 0);
+        taken
+    });
     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
     #[cfg(feature = "debug-runtime")]
     check_trace(id.as_usize(), &drops, true);
@@ -1352,7 +1479,8 @@ fn run_drops(id: ArenaId) {
 }
 
 /// Takes the payload of a destroyed arena back into the pool and marks it `Dead`; the control block stays.
-fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
+/// Returns the drop-registry capacity (in entries) released along with the payload.
+fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) -> usize {
     let payload = control.payload.take().expect("Alive arena has no payload");
     control.state = ArenaState::Dead;
     for i in 0..payload.small.len as usize {
@@ -1364,6 +1492,7 @@ fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
     if let Some(arena) = payload.paged {
         pool.release(arena);
     }
+    payload.drops.capacity()
 }
 
 /// Drains the worklist to quiescence. The caller has already set `IN_DESTRUCTION`; the guard clears it on the way out.
@@ -1383,8 +1512,8 @@ fn drain_to_quiescence() {
 fn finalize(id: ArenaId) {
     let should_free = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let RuntimeState { controls, pool, .. } = &mut *runtime;
-        let (parent, mode, weak_count) = {
+        let (parent, mode, weak_count, freed_drops) = {
+            let RuntimeState { controls, pool, .. } = &mut *runtime;
             let control = controls
                 .get_mut(&id)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
@@ -1401,12 +1530,15 @@ fn finalize(id: ArenaId) {
                 AWAITING.set(AWAITING.get() - 1);
             }
             let (parent, mode, weak_count) = (control.parent, control.mode, control.weak_count);
-            recycle_payload(control, pool);
-            (parent, mode, weak_count)
+            let freed_drops = recycle_payload(control, pool);
+            (parent, mode, weak_count, freed_drops)
         };
+        runtime.live_payloads -= 1;
+        runtime.note_drop_capacity_change(freed_drops, 0);
         if mode == ArenaMode::DynamicScoped {
             let parent = parent.expect("scoped arena has no parent");
-            let parent_control = controls
+            let parent_control = runtime
+                .controls
                 .get_mut(&parent)
                 .unwrap_or_else(|| panic!("unknown arena handle {}", parent.as_u64()));
             assert!(
@@ -1431,14 +1563,26 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
-    with_control_mut(arena, |control| {
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        #[cfg(feature = "debug-runtime")]
+        let _mutation = debug::Mutation::begin();
+        let mut runtime = runtime.borrow_mut();
+        let control = runtime
+            .controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
-        control.drops_mut().push(DropEntry {
+        let drops = control.drops_mut();
+        let cap_before = drops.capacity();
+        drops.push(DropEntry {
             value,
             drop_fn,
             kind,
             trace,
         });
+        let cap_after = drops.capacity();
+        runtime.note_drop_capacity_change(cap_before, cap_after);
     });
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
