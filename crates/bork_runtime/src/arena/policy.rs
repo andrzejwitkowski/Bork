@@ -1,4 +1,6 @@
-//! Policy T (RFC 0008 §9.3, issue #436): membership of the live dynamic arenas D and the count-rooted graph analysis.
+//! Policy T (RFC 0008 §9.3, issue #436) and Policy R / R-hybrid (RFC 0008 §9.2, §9.4, issue #392): membership of the
+//! live dynamic arenas D and count-rooted graph analysis (full D for T / Full, `ForwardClosure(alive(batch))` for
+//! Incremental).
 //!
 //! Analysis only. Nothing here changes a reference count, the registry or the arena graph, and nothing is dropped:
 //! destroying the garbage set is `destroy_set` (M6c); the collector (M6d) drives both. The analysis reads the counted leases through
@@ -8,11 +10,20 @@
 //! `trial > 0` are held from outside the snapshot (observations, temporaries, lexical or external owners); everything
 //! reachable from them over the snapshot's edges is live, and the rest is garbage.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
+use super::collector;
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, IN_DESTRUCTION};
 use crate::trace::{for_each_lease, Lease};
+
+/// Soft threshold on buffered candidates that requests a Full collection without dropping any candidate.
+/// ponytail: tune in #394.
+pub(super) const CANDIDATE_CAP: usize = 1024;
+/// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
+/// ponytail: tune in #394.
+const HYBRID_BETA: u64 = 1;
 
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +61,7 @@ pub(super) struct Stats {
     pub visited_slots: usize,
     /// `Enum` entries: their glue scans fields we cannot measure, so only the entry count and the emitted edges are known.
     pub enum_entries: usize,
-    /// Edges between members: |E_D|.
+    /// Edges between members of S: |E_S|.
     pub edges: usize,
     /// Largest `Enum` scratch capacity (pairs) the enumeration needed.
     pub enum_scratch_peak: usize,
@@ -63,7 +74,18 @@ pub(super) struct Analysis {
     pub stats: Stats,
 }
 
-/// RFC 0008 §9.1, reduced to what Policy T needs; R-pure / R-hybrid (#392) extend it.
+/// Local work batch taken from the policy for one collection run.
+#[derive(Debug)]
+pub(super) struct Batch {
+    pub full: bool,
+    pub seeds: Vec<ArenaId>,
+}
+
+impl Batch {
+    pub(super) const FULL: Batch = Batch { full: true, seeds: Vec::new() };
+}
+
+/// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
 pub(super) trait CyclePolicy {
     /// The backward gate just opened: collect the arenas that already exist.
     fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>);
@@ -79,20 +101,23 @@ pub(super) trait CyclePolicy {
     fn has_pending(&self) -> bool;
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
     /// passed; work generated while the batch is destroyed accumulates into the next one.
-    fn take_work(&mut self) -> u64;
+    fn take_work(&mut self, force_full: bool) -> Batch;
     /// Read-only analysis of the frozen snapshot.
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError>;
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: &Batch) -> Result<Analysis, PolicyError>;
+    /// Updates policy accounting once after a successful analysis, before `destroy_set`.
+    fn charge(&mut self, batch: &Batch, stats: Stats);
 }
 
-/// Static dispatch: the one policy there is.
+/// Static dispatch: T, R-pure and R-hybrid share `TracingT` (with an optional `Trial` state for R).
 pub(super) type ActivePolicy = TracingT;
 
 fn is_dynamic(mode: ArenaMode) -> bool {
     matches!(mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
 }
 
-/// D: a dense vector plus an index map, so insert and `swap_remove` are O(1) and the snapshot needs no sorting.
-#[derive(Default)]
+/// D (and the candidate buffer in R): a dense vector plus an index map, so insert and `swap_remove` are O(1) and the
+/// snapshot needs no sorting.
+#[derive(Default, Clone)]
 pub(super) struct Membership {
     ids: Vec<ArenaId>,
     pos: HashMap<ArenaId, usize>,
@@ -119,13 +144,30 @@ impl Membership {
     }
 }
 
-/// Policy T. `members` is `None` until the backward gate opens: before that the counted-edge graph is acyclic
-/// (§7.2) and no analysis is needed, and an uninitialised membership must never pass for a complete snapshot.
+/// Per-policy state for R-pure (`hybrid = false`) and R-hybrid (`hybrid = true`).
+#[derive(Default)]
+struct Trial {
+    hybrid: bool,
+    /// Deduplicated candidate buffer (`pos` plays the role of the `buffered` bit). Dead tokens remain until `take_work`.
+    next: Membership,
+    /// Soft-cap overflow request for a Full collection; never drops entries from `next`.
+    full_requested: bool,
+    /// Accumulated `|S| + |E_S|` across executed Incremental runs since the last executed Full.
+    spent: u64,
+    /// Sampled heuristic budget `HYBRID_BETA * (|D| + |E_D|)` from the last executed Full (0 before the first Full).
+    budget: u64,
+}
+
+/// Policy T, plus optional `Trial` state for R-pure / R-hybrid. `members` is `None` until the backward gate opens:
+/// before that the counted-edge graph is acyclic (§7.2) and no analysis is needed, and an uninitialised membership
+/// must never pass for a complete snapshot.
 #[derive(Default)]
 pub(super) struct TracingT {
     members: Option<Membership>,
-    /// Events since the last `take_work`. Counted only after the gate: before it nothing can be a dead cycle (§7.2).
+    /// Events since the last `take_work` (Policy T). Counted only after the gate: before it nothing can be a dead cycle (§7.2).
     work: u64,
+    /// `Some` for R-pure / R-hybrid, `None` for Policy T.
+    rc: Option<Trial>,
 }
 
 impl TracingT {
@@ -133,6 +175,20 @@ impl TracingT {
         if self.members.is_some() {
             // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
             self.work = self.work.checked_add(1).expect("collector work overflow");
+        }
+    }
+
+    fn buffer(&mut self, id: ArenaId) {
+        let Some(members) = self.members.as_ref() else { return };
+        if !members.pos.contains_key(&id) {
+            return;
+        }
+        let Some(rc) = self.rc.as_mut() else { return };
+        if !rc.next.pos.contains_key(&id) {
+            rc.next.insert(id);
+        }
+        if rc.next.ids.len() > CANDIDATE_CAP {
+            rc.full_requested = true;
         }
     }
 
@@ -150,6 +206,26 @@ impl TracingT {
     pub(super) fn membership_mut(&mut self) -> Option<&mut Membership> {
         self.members.as_mut()
     }
+
+    #[cfg(test)]
+    pub(super) fn candidates(&self) -> Option<Vec<ArenaId>> {
+        self.rc.as_ref().map(|r| r.next.ids.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn full_requested(&self) -> bool {
+        self.rc.as_ref().is_some_and(|r| r.full_requested)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spent(&self) -> u64 {
+        self.rc.as_ref().map_or(0, |r| r.spent)
+    }
+
+    #[cfg(test)]
+    pub(super) fn budget(&self) -> u64 {
+        self.rc.as_ref().map_or(0, |r| r.budget)
+    }
 }
 
 impl CyclePolicy for TracingT {
@@ -164,9 +240,10 @@ impl CyclePolicy for TracingT {
             }
         }
         self.members = Some(m);
-        // The lease that flipped the gate may itself close a cycle among arenas that existed before it (event E3); they
-        // produced no events while the gate was off.
-        self.work = 1;
+        // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
+        if self.rc.is_none() {
+            self.work = 1;
+        }
     }
 
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode) {
@@ -181,42 +258,99 @@ impl CyclePolicy for TracingT {
         }
     }
 
-    fn on_decrement_nonzero(&mut self, _id: ArenaId) {
-        self.note_event();
+    fn on_decrement_nonzero(&mut self, id: ArenaId) {
+        if self.rc.is_some() {
+            self.buffer(id);
+        } else {
+            self.note_event();
+        }
     }
 
-    fn on_internalize(&mut self, _owner: ArenaId) {
-        self.note_event();
+    fn on_internalize(&mut self, owner: ArenaId) {
+        if self.rc.is_some() {
+            self.buffer(owner);
+        } else {
+            self.note_event();
+        }
     }
 
     fn has_pending(&self) -> bool {
-        self.members.is_some() && self.work > 0
+        self.members.is_some()
+            && match &self.rc {
+                None => self.work > 0,
+                Some(r) => r.full_requested || !r.next.ids.is_empty(),
+            }
     }
 
-    fn take_work(&mut self) -> u64 {
-        std::mem::take(&mut self.work)
+    fn take_work(&mut self, force_full: bool) -> Batch {
+        let _ = std::mem::take(&mut self.work);
+        let Some(r) = self.rc.as_mut() else {
+            return Batch::FULL;
+        };
+        let requested = std::mem::take(&mut r.full_requested);
+        let full = force_full || requested || (r.hybrid && r.spent > r.budget);
+        let seeds = std::mem::take(&mut r.next).ids;
+        if full {
+            Batch::FULL
+        } else {
+            Batch { full: false, seeds }
+        }
     }
 
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError> {
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: &Batch) -> Result<Analysis, PolicyError> {
         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
         }
-        analyze(members, controls)
+        if batch.full {
+            analyze(Cow::Borrowed(members), None, controls)
+        } else {
+            let mut seed = Membership::default();
+            for &id in &batch.seeds {
+                if members.pos.contains_key(&id) && !seed.pos.contains_key(&id) {
+                    seed.insert(id);
+                }
+            }
+            analyze(Cow::Owned(seed), Some(members), controls)
+        }
+    }
+
+    fn charge(&mut self, batch: &Batch, stats: Stats) {
+        let Some(r) = self.rc.as_mut() else { return };
+        if !r.hybrid {
+            return;
+        }
+        let cost = u64::try_from(stats.members)
+            .and_then(|m| u64::try_from(stats.edges).map(|e| (m, e)))
+            .ok()
+            .and_then(|(m, e)| m.checked_add(e))
+            .unwrap_or_else(|| collector::collector_abort("R-hybrid cost overflow"));
+        if batch.full {
+            r.budget = HYBRID_BETA
+                .checked_mul(cost)
+                .unwrap_or_else(|| collector::collector_abort("R-hybrid budget overflow"));
+            r.spent = 0;
+        } else {
+            r.spent = r
+                .spent
+                .checked_add(cost)
+                .unwrap_or_else(|| collector::collector_abort("R-hybrid spent overflow"));
+        }
     }
 }
 
-fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError> {
-    let n = members.ids.len();
-    // Every dense index below is `< n`, so this one check makes the later `as u32` casts lossless.
-    u32::try_from(n).map_err(|_| PolicyError::IndexOverflow)?;
-    let mut stats = Stats { members: n, ..Stats::default() };
-    // One pass over the registry: the whole edge list. Targets outside the snapshot (lexical, root, dead, destroying)
-    // are not internal edges; their leases are simply not subtracted from anything.
-    let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(n);
+fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError> {
+    // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
+    u32::try_from(d.map_or(s.ids.len(), |d| d.ids.len())).map_err(|_| PolicyError::IndexOverflow)?;
+    let mut stats = Stats::default();
+    // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
+    // not in D) are not internal edges; their leases are simply not subtracted from anything.
+    let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
     let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut scratch: Vec<(usize, usize)> = Vec::new();
-    for (i, &id) in members.ids.iter().enumerate() {
+    let mut i = 0;
+    while i < s.ids.len() {
+        let id = s.ids[i];
         let c = controls
             .get(&id)
             .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
@@ -239,8 +373,22 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
                         let kind = if _slot.is_some() { crate::arena::debug::ledger::Kind::Handle } else { crate::arena::debug::ledger::Kind::Root };
                         traced.push((_slot, target, kind));
                     }
-                    if let Some(&j) = NonZeroUsize::new(target).and_then(|t| members.pos.get(&ArenaId(t))) {
-                        edges.push((i as u32, j as u32));
+                    if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
+                        let j = match s.pos.get(&tid) {
+                            Some(&j) => Some(j),
+                            None => match d.filter(|d| d.pos.contains_key(&tid)) {
+                                Some(_) => {
+                                    let sm = s.to_mut();
+                                    let j = sm.ids.len();
+                                    sm.insert(tid);
+                                    Some(j)
+                                }
+                                None => None,
+                            },
+                        };
+                        if let Some(j) = j {
+                            edges.push((i as u32, j as u32));
+                        }
                     }
                 })
             };
@@ -248,7 +396,7 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         }
         #[cfg(feature = "debug-runtime")]
         {
-            // Debug-only ledger comparison (hash lookups and sorts per owner), also outside the O(|D| + |E_D|) bound.
+            // Debug-only ledger comparison (hash lookups and sorts per owner), also outside the O(|S| + |E_S|) bound.
             // TE+ (RFC 0008 §11.1): the full owner/slot/target/kind multiset must equal the independent ledger, and the
             // ledger's cardinality per target must equal `strong_count`; `trial >= 0` alone proves neither.
             traced.sort_unstable();
@@ -260,15 +408,42 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
                 return Err(PolicyError::CountMismatch { id: id.as_usize(), rc: c.strong_count, ledger });
             }
         }
+        i += 1;
     }
+    let n = s.ids.len();
+    stats.members = n;
     stats.edges = edges.len();
-    // Debug-only registry scan (O(controls)), outside the graph-analysis bound: members are unique and each was verified
-    // Alive and dynamic above, so equal counts mean the snapshot is complete.
+    // Debug-only completeness verification of D for both Full and Incremental (O(|controls| + |D|)), outside the
+    // O(|S| + |E_S|) graph-analysis bound. Full already checked every member of D above; Incremental checks the full
+    // membership here so a stale or replaced member cannot pass via matching counts alone.
     #[cfg(feature = "debug-runtime")]
     {
-        let live = controls.values().filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode)).count();
-        if live != n {
-            return Err(PolicyError::IncompleteSnapshot { members: n, live });
+        let full_d = d.unwrap_or(&*s);
+        if d.is_some() {
+            for (idx, &id) in full_d.ids.iter().enumerate() {
+                assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
+                controls
+                    .get(&id)
+                    .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
+                    .ok_or(PolicyError::StaleMember(id.as_usize()))?;
+            }
+        } else {
+            for (idx, &id) in full_d.ids.iter().enumerate() {
+                assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
+            }
+        }
+        let mut live = 0usize;
+        let mut missing = false;
+        for (&id, c) in controls {
+            if c.state == ArenaState::Alive && is_dynamic(c.mode) {
+                live += 1;
+                if !full_d.pos.contains_key(&id) {
+                    missing = true;
+                }
+            }
+        }
+        if missing || live != full_d.ids.len() {
+            return Err(PolicyError::IncompleteSnapshot { members: full_d.ids.len(), live });
         }
     }
 
@@ -284,7 +459,7 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
         let trial = c
             .strong_count
             .checked_sub(internal[i])
-            .ok_or(PolicyError::Inconsistent { id: members.ids[i].as_usize(), rc: c.strong_count, internal: internal[i] })?;
+            .ok_or(PolicyError::Inconsistent { id: s.ids[i].as_usize(), rc: c.strong_count, internal: internal[i] })?;
         if trial > 0 {
             marked[i] = true;
             stack.push(i as u32);
@@ -317,18 +492,23 @@ fn analyze(members: &Membership, controls: &HashMap<ArenaId, ArenaControl>) -> R
     for (i, &m) in marked.iter().enumerate() {
         if !m {
             if ctls[i].mode == ArenaMode::DynamicScoped {
-                return Err(PolicyError::ScopedGarbage(members.ids[i].as_usize()));
+                return Err(PolicyError::ScopedGarbage(s.ids[i].as_usize()));
             }
-            garbage.push(members.ids[i]);
+            garbage.push(s.ids[i]);
         }
     }
     Ok(Analysis { garbage, stats })
 }
 
-/// Runs the analysis on the thread's runtime. A test and (later) collector entry.
-pub(super) fn analyze_now() -> Result<Analysis, PolicyError> {
+/// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
+pub(super) fn analyze_with(batch: &Batch) -> Result<Analysis, PolicyError> {
     super::RUNTIME.with(|r| {
         let r = r.borrow();
-        CyclePolicy::collect(&r.policy, &r.controls)
+        CyclePolicy::collect(&r.policy, &r.controls, batch)
     })
+}
+
+/// Runs a full read-only analysis on the thread's runtime without charging policy accounting.
+pub(super) fn analyze_now() -> Result<Analysis, PolicyError> {
+    analyze_with(&Batch::FULL)
 }

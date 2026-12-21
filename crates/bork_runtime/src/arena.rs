@@ -1238,7 +1238,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
             }
         }
     });
-    // E3: the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
+    // E3 (Policy T): the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
     collector::sync_pending();
     #[cfg(feature = "debug-runtime")]
     {

@@ -10,7 +10,7 @@
 //! continues with a consumed batch.
 //!
 //! Pending-work events (`CyclePolicy`): E1 a nonzero decrement (`release_strong_internal`), E2 an external lease that
-//! became an internal edge without a count change (`register_glue`), E3 the gate flip (`open_gate`).
+//! became an internal edge without a count change (`register_glue`), E3 (Policy T) the gate flip (`open_gate`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -208,15 +208,16 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy));
+    let batch = RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy, entry == Entry::Force));
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
         panic!("test: panic after the work batch was taken");
     }
-    let analysis = match policy::analyze_now() {
+    let analysis = match policy::analyze_with(&batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
+    RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, &batch, analysis.stats));
     if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
         collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
     }
@@ -240,7 +241,7 @@ pub(super) fn poll() {
     let _ = collect_once(Entry::Poll);
 }
 
-/// Test harness: a full collection at a stable operation boundary the caller establishes (no open observation under
+/// Test harness: a Full collection at a stable operation boundary the caller establishes (no open observation under
 /// construction, no drain, no borrow). Returns the number of arenas destroyed, `-1` before the gate, `-2` when blocked.
 /// It runs the production pipeline; a domain that is not the owner never writes the global pending flag.
 #[cfg(test)]
