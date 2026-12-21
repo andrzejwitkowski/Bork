@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use super::collector::{self, domain_view};
 use super::gc_config::{with_config, GcConfig, GcMode};
-use super::policy::CyclePolicy;
+use super::policy::{CyclePolicy, CANDIDATE_CAP};
 use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
 use super::*;
 use crate::refs::*;
@@ -24,6 +24,34 @@ static COLLECTOR_LOCK: Mutex<()> = Mutex::new(());
 const OFF: GcConfig = GcConfig { mode: GcMode::Off, eager: false };
 const TRACING: GcConfig = GcConfig { mode: GcMode::Tracing, eager: false };
 const EAGER: GcConfig = GcConfig { mode: GcMode::Tracing, eager: true };
+const RC: GcConfig = GcConfig { mode: GcMode::Rc, eager: false };
+const RC_HYBRID: GcConfig = GcConfig { mode: GcMode::RcHybrid, eager: false };
+
+fn cands() -> BTreeSet<usize> {
+    RUNTIME.with(|r| r.borrow().policy.candidates().expect("R policy").into_iter().map(|id| id.as_usize()).collect())
+}
+
+fn full_requested() -> bool {
+    RUNTIME.with(|r| r.borrow().policy.full_requested())
+}
+
+fn spent() -> u64 {
+    RUNTIME.with(|r| r.borrow().policy.spent())
+}
+
+fn budget() -> u64 {
+    RUNTIME.with(|r| r.borrow().policy.budget())
+}
+
+/// Deliberately violates CI (E2 hook disabled) so a dead cycle is invisible to Incremental and visible only to Full.
+/// Used solely to prove mode selection (Full vs Incremental), never to test CI.
+unsafe fn x_hidden() -> (*mut c_void, *mut c_void) {
+    let (a, b) = gated_pair();
+    tests_hooks::E2_DISABLED.set(true);
+    bork_arena_register_strong_root(a, b);
+    tests_hooks::E2_DISABLED.set(false);
+    (a, b)
+}
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     COLLECTOR_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -300,45 +328,51 @@ const SLOT_BYTES: usize = std::mem::size_of::<RefHandle>();
 
 #[test]
 fn register_strong_root_closes_a_cycle_and_the_next_ordinary_safepoint_collects_it() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = make_garbage_by_strong_root();
-        assert_eq!(flag(), 1, "the transfer must publish pending work");
-        safepoint();
-        assert!(!alive(a) && !alive(b));
-        assert_eq!(flag(), 0);
-    });
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, || unsafe {
+            let (a, b) = make_garbage_by_strong_root();
+            assert_eq!(flag(), 1, "the transfer must publish pending work");
+            safepoint();
+            assert!(!alive(a) && !alive(b));
+            assert_eq!(flag(), 0);
+        });
+    }
 }
 
 #[test]
 fn adopting_an_in_flight_handle_into_a_registered_slot_closes_a_cycle_the_same_way() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = gated_pair();
-        let in_flight = bork_ref_create_adaptive(a, b, object(b)); // external lease on b held by a local
-        bork_arena_release_strong(b); // b's creator count goes; the in-flight handle keeps it
-        settle();
-        assert!(alive(a) && alive(b), "the in-flight handle is an external root");
-        let slot = slot_in(a);
-        slot.write(in_flight);
-        bork_arena_register_ref_drop(a, slot); // the local lease becomes a's internal edge: no count changes
-        assert_eq!(flag(), 1, "adoption must publish pending work");
-        safepoint();
-        assert!(!alive(a) && !alive(b));
-    });
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, || unsafe {
+            let (a, b) = gated_pair();
+            let in_flight = bork_ref_create_adaptive(a, b, object(b)); // external lease on b held by a local
+            bork_arena_release_strong(b); // b's creator count goes; the in-flight handle keeps it
+            settle();
+            assert!(alive(a) && alive(b), "the in-flight handle is an external root");
+            let slot = slot_in(a);
+            slot.write(in_flight);
+            bork_arena_register_ref_drop(a, slot); // the local lease becomes a's internal edge: no count changes
+            assert_eq!(flag(), 1, "adoption must publish pending work");
+            safepoint();
+            assert!(!alive(a) && !alive(b));
+        });
+    }
 }
 
 /// Mutation guard: without the E2 hook the same scenario stays unscheduled. This proves the tests above are not
 /// vacuous (they fail exactly when `register_glue` stops notifying the policy).
 #[test]
 fn without_the_internalize_hook_the_cycle_is_never_scheduled() {
-    collector_test(TRACING, || unsafe {
-        tests_hooks::E2_DISABLED.set(true);
-        let (a, b) = make_garbage_by_strong_root();
-        assert_eq!(flag(), 0);
-        safepoint();
-        assert!(alive(a) && alive(b), "an ordinary safepoint cannot find it");
-        assert_eq!(collector::force_collect(), 2, "only a forced collection finds the cycle");
-        tests_hooks::E2_DISABLED.set(false);
-    });
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, || unsafe {
+            tests_hooks::E2_DISABLED.set(true);
+            let (a, b) = make_garbage_by_strong_root();
+            assert_eq!(flag(), 0);
+            safepoint();
+            assert!(alive(a) && alive(b), "an ordinary safepoint cannot find it");
+            assert_eq!(collector::force_collect(), 2, "only a forced collection finds the cycle");
+            tests_hooks::E2_DISABLED.set(false);
+        });
+    }
 }
 
 // ---- fixed cases through the production pipeline ------------------------------------------------------------------
@@ -507,55 +541,157 @@ fn assert_untouched(a: *mut c_void, b: *mut c_void, what: &str) {
     assert!(pending(), "{what}: the work batch must not be consumed");
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockedSnapshot {
+    cands: Option<BTreeSet<usize>>,
+    full_requested: bool,
+    spent: u64,
+    budget: u64,
+    flag: u8,
+    pending: bool,
+    collections: u64,
+}
+
+fn blocked_snapshot() -> BlockedSnapshot {
+    let (cands, full_requested, spent, budget) = RUNTIME.with(|r| {
+        let p = &r.borrow().policy;
+        (p.candidates().map(|v| v.into_iter().map(|id| id.as_usize()).collect()), p.full_requested(), p.spent(), p.budget())
+    });
+    BlockedSnapshot { cands, full_requested, spent, budget, flag: flag(), pending: pending(), collections: collector::stats().collections }
+}
+
+/// Arms an R policy with both a live candidate batch and a pending `full_requested` (overflow via CAP+1 arenas),
+/// returning `(cycle_a, cycle_b, keepers)`.
+unsafe fn armed_overflow() -> (*mut c_void, *mut c_void, Vec<*mut c_void>) {
+    let (a, b) = armed();
+    let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
+    for _ in 0..=CANDIDATE_CAP {
+        let k = dynamic();
+        bork_arena_retain_strong(k);
+        bork_arena_release_strong(k);
+        keepers.push(k);
+    }
+    assert!(full_requested(), "CAP+1 candidates must raise full_requested");
+    assert_eq!(flag(), 1);
+    (a, b, keepers)
+}
+
+unsafe fn release_keepers(keepers: &[*mut c_void]) {
+    for &k in keepers {
+        if alive(k) {
+            bork_arena_release_strong(k);
+        }
+    }
+}
+
 #[test]
 fn an_active_shared_borrow_blocks_the_poll() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = armed();
-        let before = collector::stats();
-        RUNTIME.with(|r| {
-            let _shared = r.borrow();
-            bork_gc_poll();
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, move || unsafe {
+            let (a, b) = armed();
+            let before = collector::stats();
+            let snap = blocked_snapshot();
+            RUNTIME.with(|r| {
+                let _shared = r.borrow();
+                bork_gc_poll();
+                assert_eq!(collector::force_collect(), -2);
+            });
+            assert_untouched(a, b, &format!("{cfg:?} shared borrow"));
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} shared borrow mutated policy state");
+            assert!(collector::stats().blocked >= before.blocked + 2);
+            safepoint();
+            assert!(!alive(a) && !alive(b));
         });
-        assert_untouched(a, b, "shared borrow");
-        assert_eq!(collector::stats().blocked, before.blocked + 1);
-        safepoint();
-        assert!(!alive(a) && !alive(b));
-    });
+    }
 }
 
 #[test]
 fn an_active_exclusive_borrow_blocks_the_poll_and_never_reaches_destroy_set() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = armed();
-        RUNTIME.with(|r| {
-            let _exclusive = r.borrow_mut();
-            bork_gc_poll(); // destroy_set would abort on a held borrow: reaching it would kill this test process
-            assert_eq!(collector::force_collect(), -2);
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, move || unsafe {
+            let (a, b) = armed();
+            let snap = blocked_snapshot();
+            RUNTIME.with(|r| {
+                let _exclusive = r.borrow_mut();
+                bork_gc_poll(); // destroy_set would abort on a held borrow: reaching it would kill this test process
+                assert_eq!(collector::force_collect(), -2);
+            });
+            assert_untouched(a, b, &format!("{cfg:?} exclusive borrow"));
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} exclusive borrow mutated policy state");
         });
-        assert_untouched(a, b, "exclusive borrow");
-    });
+    }
 }
 
 #[test]
 fn destruction_in_progress_an_undrained_queue_and_awaiting_children_block_the_poll() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = armed();
-        IN_DESTRUCTION.set(true);
-        bork_gc_poll();
-        assert_eq!(collector::force_collect(), -2);
-        IN_DESTRUCTION.set(false);
-        assert_untouched(a, b, "IN_DESTRUCTION");
-        PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
-        bork_gc_poll();
-        PENDING.with(|q| q.borrow_mut().clear());
-        assert_untouched(a, b, "PENDING");
-        AWAITING.set(1);
-        bork_gc_poll();
-        AWAITING.set(0);
-        assert_untouched(a, b, "AWAITING");
-        safepoint();
-        assert!(!alive(a) && !alive(b));
-    });
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, move || unsafe {
+            let (a, b) = armed();
+            let snap = blocked_snapshot();
+            IN_DESTRUCTION.set(true);
+            bork_gc_poll();
+            assert_eq!(collector::force_collect(), -2);
+            IN_DESTRUCTION.set(false);
+            assert_untouched(a, b, &format!("{cfg:?} IN_DESTRUCTION"));
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} IN_DESTRUCTION mutated policy state");
+            PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
+            bork_gc_poll();
+            assert_eq!(collector::force_collect(), -2);
+            PENDING.with(|q| q.borrow_mut().clear());
+            assert_untouched(a, b, &format!("{cfg:?} PENDING"));
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} PENDING mutated policy state");
+            AWAITING.set(1);
+            bork_gc_poll();
+            assert_eq!(collector::force_collect(), -2);
+            AWAITING.set(0);
+            assert_untouched(a, b, &format!("{cfg:?} AWAITING"));
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} AWAITING mutated policy state");
+            safepoint();
+            assert!(!alive(a) && !alive(b));
+        });
+    }
+}
+
+#[test]
+fn blocked_polls_preserve_pending_full_requested_and_budget() {
+    for cfg in [RC, RC_HYBRID] {
+        collector_test(cfg, move || unsafe {
+            let (a, b, keepers) = armed_overflow();
+            let snap = blocked_snapshot();
+            assert!(snap.full_requested);
+            RUNTIME.with(|r| {
+                let _shared = r.borrow();
+                bork_gc_poll();
+                assert_eq!(collector::force_collect(), -2);
+            });
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} shared borrow with overflow");
+            RUNTIME.with(|r| {
+                let _exclusive = r.borrow_mut();
+                bork_gc_poll();
+                assert_eq!(collector::force_collect(), -2);
+            });
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} exclusive borrow with overflow");
+            IN_DESTRUCTION.set(true);
+            bork_gc_poll();
+            assert_eq!(collector::force_collect(), -2);
+            IN_DESTRUCTION.set(false);
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} IN_DESTRUCTION with overflow");
+            PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
+            bork_gc_poll();
+            PENDING.with(|q| q.borrow_mut().clear());
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} PENDING with overflow");
+            AWAITING.set(1);
+            bork_gc_poll();
+            AWAITING.set(0);
+            assert_eq!(blocked_snapshot(), snap, "{cfg:?} AWAITING with overflow");
+            assert_untouched(a, b, &format!("{cfg:?} overflow blocked"));
+            safepoint();
+            assert!(!alive(a) && !alive(b));
+            assert!(!full_requested());
+            assert!(cands().is_empty());
+            release_keepers(&keepers);
+        });
+    }
 }
 
 static REENTRANT_RAN: AtomicBool = AtomicBool::new(false);
@@ -567,32 +703,352 @@ unsafe extern "C" fn poll_from_drop_glue(_: *mut c_void) {
 
 #[test]
 fn a_poll_from_drop_glue_is_turned_away_and_the_pending_work_survives_it() {
-    collector_test(TRACING, || unsafe {
-        let (a, b) = armed();
-        let x = dynamic();
-        bork_arena_register_drop(x, object(x), Some(poll_from_drop_glue));
-        REENTRANT_RAN.store(false, Relaxed);
-        let blocked = collector::stats().blocked;
-        bork_arena_release_strong(x); // destroy_control -> run_drops -> the glue polls
-        assert!(REENTRANT_RAN.load(Relaxed));
-        assert!(collector::stats().blocked > blocked, "the reentrant poll was counted as blocked");
-        assert_untouched(a, b, "reentrant poll");
-        safepoint();
-        assert!(!alive(a) && !alive(b));
-    });
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, move || unsafe {
+            let (a, b) = armed();
+            let x = dynamic();
+            bork_arena_register_drop(x, object(x), Some(poll_from_drop_glue));
+            REENTRANT_RAN.store(false, Relaxed);
+            let blocked = collector::stats().blocked;
+            bork_arena_release_strong(x); // destroy_control -> run_drops -> the glue polls
+            assert!(REENTRANT_RAN.load(Relaxed));
+            assert!(collector::stats().blocked > blocked, "the reentrant poll was counted as blocked");
+            assert_untouched(a, b, &format!("{cfg:?} reentrant poll"));
+            safepoint();
+            assert!(!alive(a) && !alive(b));
+        });
+    }
 }
 
 #[test]
 fn before_the_gate_a_hand_set_flag_is_neither_collected_nor_consumed() {
-    collector_test(TRACING, || unsafe {
-        let _a = dynamic();
-        bork_gc_pending.store(1, Relaxed);
-        let before = collector::stats();
-        bork_gc_poll();
-        assert_eq!(flag(), 1);
-        assert_eq!(collector::stats().collections, before.collections);
-        bork_gc_pending.store(0, Relaxed);
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        collector_test(cfg, || unsafe {
+            let _a = dynamic();
+            bork_gc_pending.store(1, Relaxed);
+            let before = collector::stats();
+            bork_gc_poll();
+            assert_eq!(collector::force_collect(), -1);
+            assert_eq!(flag(), 1);
+            assert_eq!(collector::stats().collections, before.collections);
+            bork_gc_pending.store(0, Relaxed);
+        });
+    }
+}
+
+// ---- Policy R and R-hybrid deterministic tests (#392, step 3a-3h & Annex v6 §11.3) -------------------------------
+
+/// 3a: Incremental mode collects a candidate cycle without seeing the hidden cycle X.
+#[test]
+fn rc_incremental_collects_candidate_closure_without_seeing_hidden_cycle() {
+    collector_test(RC, || unsafe {
+        let (xa, xb) = x_hidden();
+        let c = dynamic();
+        let d = dynamic();
+        handle(d, c);
+        handle(c, d);
+        bork_arena_release_strong(d);
+        assert!(cands().contains(&c.addr()) && cands().contains(&d.addr()));
+        safepoint();
+        assert!(alive(c) && alive(d), "c still holds its creator count");
+        bork_arena_release_strong(c);
+        assert_eq!(cands(), BTreeSet::from([c.addr()]));
+        safepoint();
+        assert!(!alive(c) && !alive(d), "Incremental collected the candidate cycle");
+        assert!(alive(xa) && alive(xb), "X must survive Incremental: proves mode was Incremental");
+        assert_eq!(collector::force_collect(), 2, "only Full finds X");
     });
+}
+
+/// 3b: A dead token remains buffered until `take_work` filters it against D.
+#[test]
+fn rc_dead_token_is_filtered_at_take_work() {
+    collector_test(RC, || unsafe {
+        let _pair = gated_pair();
+        let x = dynamic();
+        bork_arena_retain_strong(x);
+        bork_arena_release_strong(x);
+        assert!(cands().contains(&x.addr()));
+        bork_arena_release_strong(x); // 1 -> 0: destroyed by RC
+        assert!(!alive(x));
+        assert!(cands().contains(&x.addr()), "dead token stays in buffer until take_work");
+        assert!(pending());
+        assert_eq!(flag(), 1);
+        let y = dynamic();
+        assert!(y.addr() > x.addr());
+        assert!(!cands().contains(&y.addr()));
+        let before = collector::stats();
+        safepoint();
+        let after = collector::stats();
+        assert_eq!(after.collections, before.collections + 1);
+        assert_eq!(after.arenas_destroyed, before.arenas_destroyed);
+        assert!(cands().is_empty());
+        assert_eq!(flag(), 0);
+        assert!(alive(y));
+        bork_arena_release_strong(y);
+    });
+}
+
+/// 3d: Deduplication within a generation; candidates emitted during destruction survive into the next generation.
+#[test]
+fn rc_deduplicates_within_generation_and_preserves_candidates_from_destruction() {
+    collector_test(RC, || unsafe {
+        let (a, b) = gated_pair();
+        let survivor = dynamic();
+        handle(a, survivor);
+        bork_arena_register_strong_root(a, b); // E2 buffers a
+        bork_arena_retain_strong(survivor);
+        bork_arena_release_strong(survivor); // E1 buffers survivor
+        let buffered = cands();
+        assert!(buffered.contains(&a.addr()) && buffered.contains(&survivor.addr()));
+        bork_gc_poll();
+        assert!(!alive(a) && !alive(b) && alive(survivor));
+        assert_eq!(cands(), BTreeSet::from([survivor.addr()]), "drop of a produced E1 on survivor in the new generation");
+        assert_eq!(flag(), 1);
+        bork_gc_poll();
+        assert!(cands().is_empty());
+        assert_eq!(flag(), 0);
+        bork_arena_release_strong(survivor);
+    });
+}
+
+/// 3e: Overflow selects Full (proven by X), consumes `full_requested`, and leaves live arenas intact.
+#[test]
+fn rc_overflow_requests_full_without_dropping_candidates() {
+    collector_test(RC, || unsafe {
+        let (xa, xb) = x_hidden();
+        let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
+        for _ in 0..CANDIDATE_CAP {
+            let k = dynamic();
+            bork_arena_retain_strong(k);
+            bork_arena_release_strong(k);
+            keepers.push(k);
+        }
+        assert_eq!(cands().len(), CANDIDATE_CAP);
+        assert!(!full_requested());
+        // Re-buffering an existing candidate deduplicates and stays at CAP.
+        bork_arena_retain_strong(keepers[0]);
+        bork_arena_release_strong(keepers[0]);
+        assert_eq!(cands().len(), CANDIDATE_CAP);
+        assert!(!full_requested());
+        // CAP+1 triggers full_requested without dropping any entry.
+        let extra = dynamic();
+        bork_arena_retain_strong(extra);
+        bork_arena_release_strong(extra);
+        keepers.push(extra);
+        assert_eq!(cands().len(), CANDIDATE_CAP + 1);
+        assert!(full_requested());
+        let before = collector::stats().arenas_destroyed;
+        safepoint();
+        // Mode: X is collected (Incremental cannot see X).
+        assert!(!alive(xa) && !alive(xb), "overflow must run Full");
+        // Consumption: request and buffer cleared.
+        assert!(!full_requested());
+        assert!(cands().is_empty());
+        assert_eq!(flag(), 0);
+        // Outcome: every keeper survived, exactly X destroyed.
+        assert!(keepers.iter().all(|&k| alive(k)));
+        assert_eq!(collector::stats().arenas_destroyed, before + 2);
+        release_keepers(&keepers);
+    });
+}
+
+/// 3f: `force_collect` always runs Full and consumes any pending `full_requested`.
+#[test]
+fn rc_force_collect_runs_full_and_consumes_full_requested() {
+    // Variant 1: after CAP+1 candidates, force_collect consumes full_requested and clears the buffer.
+    collector_test(RC, || unsafe {
+        let (_a, _b, keepers) = armed_overflow();
+        assert_eq!(collector::force_collect(), 2);
+        assert!(!full_requested());
+        assert!(cands().is_empty());
+        assert!(!pending());
+        let collections = collector::stats().collections;
+        safepoint();
+        assert_eq!(collector::stats().collections, collections);
+        release_keepers(&keepers);
+    });
+    // Variant 2: hidden X with only one live candidate buffered; force_collect still runs Full and finds X.
+    collector_test(RC, || unsafe {
+        let (xa, xb) = x_hidden();
+        let l = dynamic();
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        assert!(!full_requested());
+        assert_eq!(collector::force_collect(), 2);
+        assert!(!alive(xa) && !alive(xb));
+        assert!(alive(l));
+        bork_arena_release_strong(l);
+    });
+}
+
+/// 3g: R-hybrid budget starts at 0, triggers first automatic Full, enforces strict `>`, and resets `spent`.
+#[test]
+fn rc_hybrid_budget_start_strict_threshold_and_reset() {
+    collector_test(RC_HYBRID, || unsafe {
+        let l = dynamic();
+        let m = dynamic();
+        handle(l, m); // forward edge before the gate: ignored
+        let (a, b) = gated_pair(); // D = {l, m, a, b}; settle() ran Incr on {a, b} with edge b->a (cost 3)
+        assert_eq!(budget(), 0, "start budget is 0");
+        assert_eq!(spent(), 3, "settle charged |S| + |E_S| = 2 + 1");
+        // poll A: 3 > 0 -> first automatic Full: D = 4, edges l->m and b->a (cost 6), spent reset to 0.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert_eq!(budget(), 6, "only Full sets budget");
+        assert_eq!(spent(), 0);
+        assert!(alive(a) && alive(b) && alive(l) && alive(m));
+        // Hide X = {a, b} (edge a->b added).
+        tests_hooks::E2_DISABLED.set(true);
+        bork_arena_register_strong_root(a, b);
+        tests_hooks::E2_DISABLED.set(false);
+        // poll 1: 0 > 6? no -> Incr on seed {l}, S = {l, m}, E_S = {l->m}, cost 3.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert!(alive(a) && alive(b), "poll 1 is Incremental");
+        assert_eq!(spent(), 3);
+        // poll 2: 3 > 6? no -> Incr, spent == budget == 6.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert!(alive(a) && alive(b), "poll 2 is Incremental");
+        assert_eq!(spent(), 6);
+        // poll 3: 6 > 6? no (strict >) -> Incr, spent == 9.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert!(alive(a) && alive(b), "poll 3 must still be Incremental (strict >)");
+        assert_eq!(spent(), 9);
+        // poll 4: 9 > 6 -> Full, X collected, reset spent = 0, budget = 4 + 3 = 7.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert!(!alive(a) && !alive(b), "poll 4 must be Full");
+        assert_eq!(spent(), 0);
+        assert_eq!(budget(), 7, "D = 4 (l, m, a, b) + 3 edges (l->m, b->a, a->b); charge runs before destroy_set");
+        // poll 5: 0 > 7? no -> Incr, spent == 3.
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert_eq!(spent(), 3);
+        assert!(alive(l) && alive(m));
+        bork_arena_release_strong(l);
+        bork_arena_release_strong(m);
+    });
+    // Same sequence under RC-pure: never charges, never runs Full automatically.
+    collector_test(RC, || unsafe {
+        let l = dynamic();
+        let m = dynamic();
+        handle(l, m);
+        let (a, b) = gated_pair();
+        assert_eq!((spent(), budget()), (0, 0));
+        bork_arena_retain_strong(l);
+        bork_arena_release_strong(l);
+        safepoint();
+        assert_eq!((spent(), budget()), (0, 0));
+        tests_hooks::E2_DISABLED.set(true);
+        bork_arena_register_strong_root(a, b);
+        tests_hooks::E2_DISABLED.set(false);
+        for _ in 0..5 {
+            bork_arena_retain_strong(l);
+            bork_arena_release_strong(l);
+            safepoint();
+            assert!(alive(a) && alive(b), "R-pure never switches to Full on budget");
+            assert_eq!((spent(), budget()), (0, 0));
+        }
+        assert_eq!(collector::force_collect(), 2);
+        bork_arena_release_strong(l);
+        bork_arena_release_strong(m);
+    });
+}
+
+/// 3h: Gate flip under R seeds nothing (Theorem G2) and pre-gate cycles are collected once their roots drop.
+#[test]
+fn rc_gate_flip_does_not_seed_and_collects_pre_gate_ring() {
+    for cfg in [RC, RC_HYBRID] {
+        // Part 1: in-flight Back handle opens the gate without seeding.
+        collector_test(cfg, || unsafe {
+            let a = dynamic();
+            let b = dynamic();
+            let mut in_flight = bork_ref_create_adaptive(b, a, object(a));
+            assert!(backward_seen());
+            assert!(!pending());
+            assert!(!full_requested());
+            assert_eq!(flag(), 0);
+            assert!(cands().is_empty());
+            bork_ref_drop(&mut in_flight);
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            settle();
+            assert!(!alive(a) && !alive(b));
+        });
+        // Part 2: ring of 4 pre-gate arenas collected via Incremental after creators drop.
+        collector_test(cfg, move || unsafe {
+            let early: Vec<_> = (0..4).map(|_| dynamic()).collect();
+            handle(early[0], early[1]);
+            handle(early[1], early[2]);
+            handle(early[2], early[3]);
+            handle(early[3], early[0]);
+            assert!(backward_seen());
+            for &n in &early {
+                bork_arena_release_strong(n);
+            }
+            settle();
+            assert!(early.iter().all(|&n| !alive(n)));
+            if cfg == RC_HYBRID {
+                assert_eq!(budget(), 0, "collected via Incremental, not Full");
+            }
+        });
+    }
+}
+
+/// Annex v6 §11.3: a new `full_requested` raised by destruction stays armed after the current Full finishes.
+#[test]
+fn rc_new_full_requested_during_destruction_survives_the_finished_collection() {
+    for cfg in [RC, RC_HYBRID] {
+        collector_test(cfg, || unsafe {
+            let (a, b) = gated_pair();
+            let mut survivors = Vec::with_capacity(CANDIDATE_CAP + 1);
+            for _ in 0..=CANDIDATE_CAP {
+                let s = dynamic();
+                handle(a, s); // forward Strong edge: s has rc = 2 (creator + handle from a)
+                survivors.push(s);
+            }
+            settle();
+            assert!(cands().is_empty());
+            // Close the dead cycle {a, b}.
+            bork_arena_register_strong_root(a, b);
+            // Overflow the current generation so the upcoming poll consumes a pending full_requested.
+            for &s in &survivors {
+                bork_arena_retain_strong(s);
+                bork_arena_release_strong(s);
+            }
+            assert!(full_requested(), "current generation must overflow");
+            let expected_next: BTreeSet<usize> = survivors.iter().map(|s| s.addr()).collect();
+            let before = collector::stats().collections;
+            bork_gc_poll();
+            // Old collection finished: {a, b} destroyed, all survivors alive.
+            assert_eq!(collector::stats().collections, before + 1);
+            assert!(!alive(a) && !alive(b));
+            assert!(survivors.iter().all(|&s| alive(s)));
+            // Destruction of `a` released CAP+1 handles onto survivors (2 -> 1 each), overflowing the NEW generation.
+            assert_eq!(cands(), expected_next, "new generation candidates must not be cleared");
+            assert!(full_requested(), "new generation full_requested must survive the finished collection");
+            assert!(pending());
+            assert_eq!(flag(), 1);
+            // The next poll executes the required collection and clears the new generation.
+            bork_gc_poll();
+            assert_eq!(collector::stats().collections, before + 2);
+            assert!(cands().is_empty());
+            assert!(!full_requested());
+            assert!(!pending());
+            assert_eq!(flag(), 0);
+            assert!(survivors.iter().all(|&s| alive(s)));
+            release_keepers(&survivors);
+        });
+    }
 }
 
 #[test]
