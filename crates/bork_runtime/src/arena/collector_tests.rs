@@ -1368,6 +1368,7 @@ impl World {
         self.sim.exists.push(true);
         self.sim.creator.push(true);
         self.sim.obs.push(0);
+        self.check("new_node");
     }
 
     unsafe fn add_handle(&mut self, from: usize, to: usize) {
@@ -1382,6 +1383,7 @@ impl World {
         self.weak_handles.push(None);
         self.sim.weaks.push(None);
         self.sim.gate |= from > to;
+        self.check("add_handle");
     }
 
     /// A real Weak: `from` newer than `to`, non-adaptive create, registered slot. Contributes nothing
@@ -1402,14 +1404,16 @@ impl World {
         self.weak_handles.push(Some((slot, obj)));
         self.sim.weaks.push(Some((from, to)));
         self.stats.created += 1;
+        self.check("add_weak");
     }
 
-    unsafe fn observe_weak(&mut self, k: usize) {
+    unsafe fn observe_weak(&mut self, k: usize) -> bool {
         self.sync_weak_handles();
         let (slot, obj) = self.weak_handles[k].expect("live weak handle");
         let (_, to) = self.sim.weaks[k].expect("live weak in model");
         let o = bork_ref_observe(*slot);
-        if self.sim.exists[to] {
+        let lived = self.sim.exists[to];
+        if lived {
             self.stats.observed_live += 1;
             assert_eq!(o.object, obj, "weak observation object");
             assert_eq!(o.guard, self.nodes[to], "weak observation pins its target");
@@ -1422,6 +1426,8 @@ impl World {
             assert!(o.object.is_null() && o.guard.is_null(), "observing a collected Weak yields None");
             bork_ref_release_observation(o);
         }
+        self.check("observe_weak");
+        lived
     }
 
     unsafe fn drop_weak(&mut self, k: usize) {
@@ -1429,6 +1435,7 @@ impl World {
         let (slot, _) = self.weak_handles[k].take().expect("live weak handle (owner alive, model entry present)");
         bork_ref_drop(slot);
         self.sim.weaks[k] = None;
+        self.check("drop_weak");
     }
 
     unsafe fn register_root(&mut self, from: usize, to: usize) {
@@ -1439,6 +1446,7 @@ impl World {
         self.objects.push(std::ptr::null_mut());
         self.weak_handles.push(None);
         self.sim.weaks.push(None);
+        self.check("register_root");
     }
 
     unsafe fn release_creator(&mut self, i: usize) {
@@ -1446,6 +1454,7 @@ impl World {
         self.sim.creator[i] = false;
         self.sim.cascade(i);
         self.sync_weak_handles();
+        self.check("release_creator");
     }
 
     unsafe fn drop_slot(&mut self, k: usize) {
@@ -1453,6 +1462,7 @@ impl World {
         let (_, to, _) = self.sim.edges[k].take().unwrap();
         self.sim.cascade(to);
         self.sync_weak_handles();
+        self.check("drop_slot");
     }
 
     unsafe fn observe(&mut self, k: usize) {
@@ -1467,6 +1477,7 @@ impl World {
         self.observations.push(Some((to, o)));
         self.sim.obs[to] += 1;
         assert_eq!(bork_arena_strong_count(self.nodes[to]), before + 1, "an observation adds exactly one lease");
+        self.check("observe");
     }
 
     unsafe fn release_observation(&mut self, j: usize) {
@@ -1475,18 +1486,29 @@ impl World {
         self.sim.obs[to] -= 1;
         self.sim.cascade(to);
         self.sync_weak_handles();
+        self.check("release_observation");
     }
 
     /// Ordinary safepoints until the flag is down: each one collects exactly when the flag is up, and `check` ties the
-    /// flag to existing garbage. Settling matters: later events must not be hidden by work that is still pending.
+    /// flag (and R's candidate coverage) to existing garbage. Settling matters: later events must not be hidden by work
+    /// that is still pending.
     unsafe fn safepoint(&mut self) {
-        for _ in 0..4 {
+        for k in 0..4 {
             let was_up = flag() == 1;
+            let before = collector::stats();
             safepoint();
+            let after = collector::stats();
             if was_up {
                 assert!(self.sim.gate, "the flag is never up before the gate");
+                assert_eq!(after.blocked, before.blocked, "poll {k}: safepoint at stable boundary must not be blocked");
+                assert_eq!(after.collections, before.collections + 1, "poll {k}: pending flag must execute exactly one collection");
                 self.sim.collect();
                 self.sync_weak_handles();
+                // Completeness of the executed poll and CI for the next generation. (Does not unconditionally assert
+                // `!full_requested()`: destruction may have overflowed the new generation; see Annex v6 §11.2.)
+                self.check(&format!("poll {k}"));
+            } else {
+                assert_eq!(after.collections, before.collections, "poll {k}: no collection without pending flag");
             }
             if flag() == 0 {
                 break;
@@ -1494,15 +1516,23 @@ impl World {
         }
     }
 
-    unsafe fn force(&mut self) {
+    unsafe fn force(&mut self) -> (i64, bool) {
+        let before = collector::stats();
         let r = collector::force_collect();
-        if self.sim.gate {
+        let after = collector::stats();
+        let executed = if self.sim.gate {
+            assert_eq!(after.collections, before.collections + 1, "forced collection must execute");
             assert_eq!(r, self.sim.collect() as i64, "forced collection count");
             self.sync_weak_handles();
+            true
         } else {
             assert_eq!(r, -1);
+            assert_eq!(after.collections, before.collections, "pre-gate force must not execute");
             assert!(self.sim.garbage().is_empty(), "no garbage can exist before the gate");
-        }
+            false
+        };
+        self.check("force");
+        (r, executed)
     }
 
     unsafe fn check(&self, what: &str) {
@@ -1523,6 +1553,26 @@ impl World {
             }
         }
         let garbage = self.sim.garbage();
+        // Policy R coverage invariant (CI), checked independently of `full_requested()` using only the model graph.
+        if let Some(tokens) = RUNTIME.with(|r| r.borrow().policy.candidates()) {
+            let mut cov: BTreeSet<usize> = BTreeSet::new();
+            let mut work: Vec<usize> = Vec::new();
+            for id in tokens {
+                if let Some(idx) = self.nodes.iter().position(|n| n.addr() == id.as_usize()) {
+                    if self.sim.exists[idx] && cov.insert(idx) {
+                        work.push(idx);
+                    }
+                }
+            }
+            while let Some(v) = work.pop() {
+                for &(from, to, _) in self.sim.edges.iter().flatten() {
+                    if from == v && self.sim.exists[to] && cov.insert(to) {
+                        work.push(to);
+                    }
+                }
+            }
+            assert!(garbage.is_subset(&cov), "{what}: CI violated: garbage={garbage:?} not subset of ForwardClosure(candidates)={cov:?}");
+        }
         if self.sim.gate {
             if !garbage.is_empty() {
                 assert_eq!(flag(), 1, "{what}: garbage {garbage:?} exists but no pending work is published");
@@ -1580,26 +1630,47 @@ impl World {
     }
 }
 
-unsafe fn run_sequence(seed: u64, steps: usize) -> WeakStats {
+struct SeqRun {
+    weak: WeakStats,
+    /// `(pick, args, observation_outcome)` recorded per step (empty args when the branch was a no-op).
+    ops: Vec<(u64, Vec<usize>, Option<bool>)>,
+    /// `(step, survivors)` for actually executed Full collections after the gate opened (branch `94..=99`).
+    fulls: Vec<(usize, Vec<usize>)>,
+    pre_gate_force_attempts: u64,
+    post_gate_collections: u64,
+}
+
+unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new();
+    let start_collections = collector::stats().collections;
+    let mut ops = Vec::with_capacity(steps);
+    let mut fulls = Vec::new();
+    let mut pre_gate_force_attempts = 0u64;
     for step in 0..steps {
         let live = w.live_vec();
         let pick = rng.below(100);
         let what = format!("seed {seed} step {step} op {pick}");
+        let mut args = Vec::new();
+        let mut obs = None;
         match pick {
             // Disjoint ranges (the Weak branch must not be shadowed by node creation).
-            0..=9 if w.nodes.len() < 12 => w.new_node(),
+            0..=9 if w.nodes.len() < 12 => {
+                args.push(w.nodes.len());
+                w.new_node();
+            }
             10..=19 if live.len() >= 2 => {
                 // Real Weak: newer owner -> older arena. No counted edge; observation outcomes compared to model.
                 let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
                 if from > to {
+                    args.extend([from, to]);
                     w.add_weak(from, to);
                 }
             }
             20..=29 if live.len() >= 2 => {
                 let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
                 if from != to {
+                    args.extend([from, to]);
                     w.add_handle(from, to);
                 }
             }
@@ -1614,6 +1685,7 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> WeakStats {
                     }
                 }
                 ring.sort_unstable();
+                args.extend_from_slice(&ring);
                 for pair in ring.windows(2) {
                     w.add_handle(pair[0], pair[1]);
                 }
@@ -1622,43 +1694,62 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> WeakStats {
             40..=46 if live.len() >= 2 => {
                 let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
                 if from < to && w.sim.creator[to] {
+                    args.extend([from, to]);
                     w.register_root(from, to);
                 }
             }
             47..=66 if !live.is_empty() => {
                 let i = live[rng.below(live.len())];
                 if w.sim.creator[i] {
+                    args.push(i);
                     w.release_creator(i);
                 }
             }
             67..=72 => {
                 let ks = w.handle_edges_from_live();
                 if !ks.is_empty() {
-                    w.drop_slot(ks[rng.below(ks.len())]);
+                    let k = ks[rng.below(ks.len())];
+                    args.push(k);
+                    w.drop_slot(k);
                 }
             }
             73..=74 => {
                 let ks = w.handle_edges_from_live();
                 if !ks.is_empty() {
-                    w.observe(ks[rng.below(ks.len())]);
+                    let k = ks[rng.below(ks.len())];
+                    args.push(k);
+                    w.observe(k);
+                    obs = Some(true);
                 }
             }
             75..=76 => {
                 let ks = w.weak_handles_from_live();
                 if !ks.is_empty() {
-                    w.observe_weak(ks[rng.below(ks.len())]);
+                    let k = ks[rng.below(ks.len())];
+                    args.push(k);
+                    obs = Some(w.observe_weak(k));
                 }
             }
             77..=81 => {
                 let js: Vec<usize> = (0..w.observations.len()).filter(|&j| w.observations[j].is_some()).collect();
                 if !js.is_empty() {
-                    w.release_observation(js[rng.below(js.len())]);
+                    let j = js[rng.below(js.len())];
+                    args.push(j);
+                    w.release_observation(j);
                 }
             }
             82..=93 => w.safepoint(), // settles
-            94..=99 => w.force(),
+            94..=99 => {
+                let (_, executed) = w.force();
+                if executed {
+                    fulls.push((step, w.live_vec()));
+                } else {
+                    pre_gate_force_attempts += 1;
+                }
+            }
             _ => {}
         }
+        ops.push((pick as u64, args, obs));
         w.check(&what);
     }
     // Quiesce through ordinary safepoints only: the pending protocol alone must reach the model's final state.
@@ -1669,35 +1760,160 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> WeakStats {
         w.safepoint();
         w.check(&format!("seed {seed} quiesce"));
     }
+    let post_gate_collections = collector::stats().collections - start_collections;
     assert!(w.sim.garbage().is_empty(), "seed {seed}: pending-driven collection left garbage {:?}", w.sim.garbage());
-    let stats = WeakStats {
+    let weak = WeakStats {
         owner_rc_destroyed: w.sim.rc_owner_weaks_lost,
         owner_collected: w.sim.collected_owner_weaks_lost,
         ..w.stats
     };
     w.tear_down(&format!("seed {seed}"));
-    stats
+    SeqRun { weak, ops, fulls, pre_gate_force_attempts, post_gate_collections }
+}
+
+fn assert_weak_coverage(label: &str, total: WeakStats) {
+    assert!(total.created > 0, "{label}: no Weak was ever created in 300 seeds: {total:?}");
+    assert!(total.observed_live > 0, "{label}: no successful Weak observation in 300 seeds: {total:?}");
+    assert!(total.observed_expired > 0, "{label}: no expired Weak observation in 300 seeds: {total:?}");
+    assert!(total.owner_rc_destroyed > 0, "{label}: no Weak owner destroyed by ordinary RC in 300 seeds: {total:?}");
+    assert!(total.owner_collected > 0, "{label}: no Weak owner destroyed by collection in 300 seeds: {total:?}");
+}
+
+#[derive(Default, Debug)]
+struct DiffCoverage {
+    pre_gate_force_attempts: u64,
+    post_gate_collections: u64,
+    compared_fulls: u64,
+    skipped_diverged: u64,
+    weak: WeakStats,
+}
+
+impl DiffCoverage {
+    fn add_weak(&mut self, s: WeakStats) {
+        self.weak.created += s.created;
+        self.weak.observed_live += s.observed_live;
+        self.weak.observed_expired += s.observed_expired;
+        self.weak.owner_rc_destroyed += s.owner_rc_destroyed;
+        self.weak.owner_collected += s.owner_collected;
+    }
 }
 
 #[test]
 fn random_operation_sequences_match_the_independent_model() {
     let _lock = lock();
-    let mut total = WeakStats::default();
+    let mut t_total = WeakStats::default();
+    let mut rc_cov = DiffCoverage::default();
+    let mut hyb_cov = DiffCoverage::default();
     for seed in 1..=300u64 {
-        let s = run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
-        total.created += s.created;
-        total.observed_live += s.observed_live;
-        total.observed_expired += s.observed_expired;
-        total.owner_rc_destroyed += s.owner_rc_destroyed;
-        total.owner_collected += s.owner_collected;
+        let t = run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
+        t_total.created += t.weak.created;
+        t_total.observed_live += t.weak.observed_live;
+        t_total.observed_expired += t.weak.observed_expired;
+        t_total.owner_rc_destroyed += t.weak.owner_rc_destroyed;
+        t_total.owner_collected += t.weak.owner_collected;
+        for (label, cfg, cov) in [("rc", RC, &mut rc_cov), ("rc-hybrid", RC_HYBRID, &mut hyb_cov)] {
+            let r = run(move || with_config(cfg, || unsafe { run_sequence(seed, 60) }));
+            cov.add_weak(r.weak);
+            cov.pre_gate_force_attempts += r.pre_gate_force_attempts;
+            cov.post_gate_collections += r.post_gate_collections;
+            for (step, r_surv) in &r.fulls {
+                if r.ops[..=*step] == t.ops[..=*step] {
+                    let (_, t_surv) = t.fulls.iter().find(|(s, _)| s == step).unwrap_or_else(|| {
+                        panic!("seed {seed} {label} step {step}: matching ops prefix must also execute Full in T");
+                    });
+                    assert_eq!(r_surv, t_surv, "seed {seed} {label} step {step}");
+                    cov.compared_fulls += 1;
+                } else {
+                    cov.skipped_diverged += 1;
+                }
+            }
+        }
     }
-    // Aggregate coverage: every Weak transition must actually happen somewhere in the 300 seeds.
-    assert!(total.created > 0, "no Weak was ever created in 300 seeds: {total:?}");
-    assert!(total.observed_live > 0, "no successful Weak observation in 300 seeds: {total:?}");
-    assert!(total.observed_expired > 0, "no expired Weak observation in 300 seeds: {total:?}");
-    assert!(total.owner_rc_destroyed > 0, "no Weak owner destroyed by ordinary RC in 300 seeds: {total:?}");
-    assert!(total.owner_collected > 0, "no Weak owner destroyed by collection in 300 seeds: {total:?}");
-    eprintln!("level-B Weak coverage over 300 seeds: {total:?}");
+    // Aggregate Weak coverage across every policy.
+    assert_weak_coverage("tracing", t_total);
+    assert_weak_coverage("rc", rc_cov.weak);
+    assert_weak_coverage("rc-hybrid", hyb_cov.weak);
+    // Nonzero differential and post-gate collection coverage for both R policies.
+    assert!(rc_cov.compared_fulls > 0, "no comparable Full for rc: {rc_cov:?}");
+    assert!(hyb_cov.compared_fulls > 0, "no comparable Full for rc-hybrid: {hyb_cov:?}");
+    assert!(rc_cov.post_gate_collections > 0, "no post-gate collections for rc: {rc_cov:?}");
+    assert!(hyb_cov.post_gate_collections > 0, "no post-gate collections for rc-hybrid: {hyb_cov:?}");
+    eprintln!("level-B Weak coverage (tracing): {t_total:?}");
+    eprintln!("level-B diff coverage (rc): {rc_cov:?}");
+    eprintln!("level-B diff coverage (rc-hybrid): {hyb_cov:?}");
+}
+
+/// 4g: At CAP+1, the overflow token is the sole CI coverage of a dead cycle; overflow must keep it and run Full.
+#[test]
+fn rc_overflow_ci_token_cap_plus_one_is_sole_coverage() {
+    collector_test(RC, || unsafe {
+        let mut w = World::new();
+        w.new_node(); // 0
+        w.new_node(); // 1
+        w.add_handle(0, 1);
+        w.add_handle(1, 0); // gate opens; E2 buffers 0 and 1
+        w.release_creator(0); // node 1 keeps its creator; cycle lives
+        w.safepoint();
+        assert!(cands().is_empty());
+        let mut expected: BTreeSet<usize> = BTreeSet::new();
+        for _ in 0..CANDIDATE_CAP {
+            let idx = w.nodes.len();
+            w.new_node();
+            let n = w.nodes[idx];
+            bork_arena_retain_strong(n);
+            bork_arena_release_strong(n); // balanced; model unchanged
+            expected.insert(n.addr());
+        }
+        assert_eq!(cands(), expected);
+        assert!(!full_requested());
+        w.check("at CAP");
+        // Node 1 still has rc=1 via edge 0->1: E1 buffers node 1 as token CAP+1, the SOLE coverage of cycle {0, 1}.
+        expected.insert(w.nodes[1].addr());
+        w.release_creator(1);
+        assert_eq!(cands(), expected);
+        assert!(full_requested());
+        w.safepoint();
+        assert!(!w.sim.exists[0] && !w.sim.exists[1]);
+        assert!(!full_requested());
+        assert!(cands().is_empty());
+        w.tear_down("overflow CAP+1 CI");
+    });
+}
+
+/// 4h: Deterministic shared Full collection with a dead cycle beside a rooted component matches T exactly.
+#[test]
+fn forced_full_survivors_match_t_dead_cycle_beside_rooted_component() {
+    let mut results = Vec::new();
+    for cfg in [TRACING, RC, RC_HYBRID] {
+        let _lock = lock();
+        let survivors = run(move || {
+            with_config(cfg, || unsafe {
+                let mut w = World::new();
+                for _ in 0..4 {
+                    w.new_node();
+                }
+                w.add_handle(0, 1);
+                w.add_handle(1, 0);
+                w.add_handle(2, 3);
+                w.add_handle(3, 2);
+                w.release_creator(0);
+                w.release_creator(1);
+                w.release_creator(3);
+                let (destroyed, executed) = w.force();
+                assert!(executed);
+                assert_eq!(destroyed, 2);
+                let live = w.live_vec();
+                assert_eq!(live, vec![2, 3]);
+                w.tear_down(&format!("{cfg:?} forced full"));
+                live
+            })
+        });
+        results.push((cfg, survivors));
+    }
+    let tracing_surv = &results[0].1;
+    for (cfg, surv) in &results[1..] {
+        assert_eq!(surv, tracing_surv, "{cfg:?} survivors disagree with T");
+    }
 }
 
 /// Deterministic regression (r4890487043/r4890488464): a Weak owner destroyed by ordinary RC must leave
@@ -1783,39 +1999,41 @@ fn weak_observe_live_then_expired_through_the_model() {
 #[test]
 fn under_eager_every_safepoint_leaves_the_model_without_garbage() {
     let _lock = lock();
-    for seed in 1..=60u64 {
-        run(move || {
-            with_config(EAGER, || unsafe {
-                let mut w = World::new();
-                let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
-                for _ in 0..8 {
-                    w.new_node();
-                }
-                for _ in 0..30 {
-                    let live = w.live_vec();
-                    if live.len() >= 2 {
-                        let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
-                        if from != to {
-                            w.add_handle(from, to);
+    for cfg in [EAGER, GcConfig { mode: GcMode::Rc, eager: true }, GcConfig { mode: GcMode::RcHybrid, eager: true }] {
+        for seed in 1..=60u64 {
+            run(move || {
+                with_config(cfg, || unsafe {
+                    let mut w = World::new();
+                    let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
+                    for _ in 0..8 {
+                        w.new_node();
+                    }
+                    for _ in 0..30 {
+                        let live = w.live_vec();
+                        if live.len() >= 2 {
+                            let (from, to) = (live[rng.below(live.len())], live[rng.below(live.len())]);
+                            if from != to {
+                                w.add_handle(from, to);
+                            }
                         }
-                    }
-                    let live = w.live_vec();
-                    if !live.is_empty() {
-                        let i = live[rng.below(live.len())];
-                        if w.sim.creator[i] {
-                            w.release_creator(i);
+                        let live = w.live_vec();
+                        if !live.is_empty() {
+                            let i = live[rng.below(live.len())];
+                            if w.sim.creator[i] {
+                                w.release_creator(i);
+                            }
                         }
+                        if w.sim.gate {
+                            assert_eq!(flag(), 1, "EAGER keeps the flag up");
+                            w.safepoint();
+                            assert!(w.sim.garbage().is_empty());
+                        }
+                        w.check(&format!("{cfg:?} eager seed {seed}"));
                     }
-                    if w.sim.gate {
-                        assert_eq!(flag(), 1, "EAGER keeps the flag up");
-                        w.safepoint();
-                        assert!(w.sim.garbage().is_empty());
-                    }
-                    w.check(&format!("eager seed {seed}"));
-                }
-                w.tear_down(&format!("eager seed {seed}"));
-            })
-        });
+                    w.tear_down(&format!("{cfg:?} eager seed {seed}"));
+                })
+            });
+        }
     }
 }
 
