@@ -513,6 +513,114 @@ fn small_allocator_mixed_classes_scale_linearly_1m() {
     run_mixed_scale(1_000_000);
 }
 
+// --- Section 18: small_arena_churn (10k live arenas x 100 rounds = 1M create/reclaim cycles) ---
+
+#[test]
+#[ignore = "explicit 1M churn benchmark"]
+fn small_arena_churn() {
+    in_fresh_thread(|| unsafe {
+        const LIVE: usize = 10_000;
+        const ROUNDS: usize = 100;
+        let t0 = std::time::Instant::now();
+        let mut live: Vec<*mut c_void> = Vec::with_capacity(LIVE);
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        // Phase 1: initial fill.
+        for i in 0..LIVE {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let class = (next() as usize) % CLASSES;
+            let size = MIN_CLASS << class;
+            bork_arena_alloc(a, size, size);
+            if i % 32 == 0 {
+                // Promote a fraction of arenas by exceeding SMALL_BLOCKS.
+                for _ in 0..SMALL_BLOCKS {
+                    bork_arena_alloc(a, 16, 8);
+                }
+            }
+            live.push(a);
+        }
+
+        let pages_after_fill: [usize; CLASSES] = RUNTIME.with(|r| {
+            let r = r.borrow();
+            std::array::from_fn(|c| r.pool.classes[c].as_ref().map_or(0, |a| a.pages.len()))
+        });
+        let total_after_fill: usize = pages_after_fill.iter().sum();
+
+        // Phase 2 & 3: steady-state replacement (1M cycles) + block reuse.
+        let mut max_pages_total = total_after_fill;
+        for round in 0..ROUNDS {
+            for i in 0..LIVE {
+                let old = live[i];
+                bork_arena_release_strong(old);
+                let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+                let class = (next() as usize) % CLASSES;
+                let size = MIN_CLASS << class;
+                bork_arena_alloc(a, size, size);
+                if (round * LIVE + i) % 32 == 0 {
+                    for _ in 0..SMALL_BLOCKS {
+                        bork_arena_alloc(a, 16, 8);
+                    }
+                }
+                live[i] = a;
+            }
+            let cur_total: usize = RUNTIME.with(|r| {
+                r.borrow().pool.classes.iter().filter_map(|c| c.as_ref()).map(|a| a.pages.len()).sum()
+            });
+            max_pages_total = max_pages_total.max(cur_total);
+        }
+
+        let mid = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        let (pages_end, reused_pops, page_bumps): ([usize; CLASSES], usize, usize) = RUNTIME.with(|r| {
+            let r = r.borrow();
+            let pages = std::array::from_fn(|c| r.pool.classes[c].as_ref().map_or(0, |a| a.pages.len()));
+            let fp = r.pool.classes.iter().filter_map(|c| c.as_ref()).map(|a| a.free_probes).sum();
+            let pp = r.pool.classes.iter().filter_map(|c| c.as_ref()).map(|a| a.probes).sum();
+            (pages, fp, pp)
+        });
+        let total_end: usize = pages_end.iter().sum();
+
+        // Phase 4: free everything.
+        for a in live {
+            bork_arena_release_strong(a);
+        }
+        let final_snap = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        let elapsed = t0.elapsed();
+
+        eprintln!(
+            "small_arena_churn: elapsed={:.3}s total_arenas={} pages_after_fill={} pages_end={} max_pages={} pages_per_class={:?} reused_pops={} page_bumps={} controls_cap={} peak_controls_cap={} live_payloads={} class_live={} small_live={}",
+            elapsed.as_secs_f64(),
+            LIVE * (ROUNDS + 1),
+            total_after_fill,
+            total_end,
+            max_pages_total,
+            pages_end,
+            reused_pops,
+            page_bumps,
+            final_snap.controls_capacity,
+            final_snap.peak_controls_capacity,
+            final_snap.live_payloads,
+            final_snap.class_live_bytes,
+            RUNTIME.with(|r| r.borrow().pool.small_live),
+        );
+        // Steady-state high-water mark must stay bounded (not proportional to 1M historical arenas).
+        assert!(
+            total_end <= total_after_fill * 2,
+            "held class pages grew unboundedly: fill={total_after_fill} end={total_end}"
+        );
+        assert_eq!(mid.live_payloads, LIVE + 1);
+        assert_eq!(final_snap.class_live_bytes, 0);
+        assert_eq!(RUNTIME.with(|r| r.borrow().pool.small_live), 0);
+        assert_eq!(final_snap.live_payloads, 1);
+        assert_eq!(control_count(), 1);
+    });
+}
+
 // --- Section 14: M6/M7 GC integration tests (GC1-GC5) across Tracing, Rc, RcHybrid ---
 
 const GC_POLICIES: [gc_config::GcConfig; 3] = [
