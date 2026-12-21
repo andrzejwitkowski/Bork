@@ -1,4 +1,4 @@
-//! Collector activation (RFC 0008 §8.4, §9.1, §9.3, §10.2; issue #438).
+//! Collector activation and triggers (RFC 0008 §8.4, §9.1, §9.3, §10.2, §12.1; issues #438, #394).
 //!
 //! Collection is off unless `BORK_ADAPTIVE_GC` is `tracing`, `rc` or `rc-hybrid` (see `gc_config`). At most one runtime domain per process owns
 //! it: the global `bork_gc_pending` flag is shared by every thread, the runtime state is thread-local, and a flag that
@@ -13,6 +13,7 @@
 //! became an internal edge without a count change (`register_glue`), E3 (Policy T) the gate flip (`open_gate`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use super::gc_config::{self, GcConfig, GcMode};
 use super::policy::{self, CyclePolicy};
@@ -20,6 +21,9 @@ use super::*;
 
 /// Printed before every collector abort.
 pub(super) const COLLECTOR_MARKER: &str = "bork: collector aborted:";
+
+/// Bytes allocated in D per unit of pressure work (RFC 0008 §12.1).
+pub(super) const BYTES_PER_WORK: u64 = 4096;
 
 /// Identity of the one domain that may collect (0 = none).
 static OWNER: AtomicU64 = AtomicU64::new(0);
@@ -34,18 +38,144 @@ thread_local! {
     static STATS: Cell<CollectorStats> = const { Cell::new(CollectorStats::ZERO) };
 }
 
+/// Trigger and generation state held inside `RuntimeState` (#394, RFC 0008 §12.1).
+///
+/// Separates: (1) pressure work (`alloc_bytes`, `decrements`), (2) policy-accepted generation
+/// (`gen_events`, `pending_since`, `gen_t0`), and (3) scheduling state (`safepoints`, `active`).
+pub(super) struct Trigger {
+    pub decrements: u64,
+    pub alloc_bytes: u64,
+    pub safepoints: u64,
+    pub gen_events: u64,
+    pub active: bool,
+    pub pending_since: Cell<Option<u64>>,
+    pub gen_t0: Cell<Option<Instant>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TakenGeneration {
+    pub pending_since: Option<u64>,
+    pub gen_t0: Option<Instant>,
+    pub gen_events: u64,
+    pub decrements: u64,
+    pub alloc_bytes: u64,
+}
+
+impl Trigger {
+    pub(super) const fn new() -> Self {
+        Self {
+            decrements: 0,
+            alloc_bytes: 0,
+            safepoints: 0,
+            gen_events: 0,
+            active: false,
+            pending_since: Cell::new(None),
+            gen_t0: Cell::new(None),
+        }
+    }
+
+    pub(super) fn work(&self) -> u64 {
+        // Sum bytes before dividing so many small allocations accumulate accurately.
+        (self.alloc_bytes / BYTES_PER_WORK)
+            .checked_add(self.decrements)
+            .expect("collector pressure work overflow")
+    }
+
+    pub(super) fn pressure_due(&self, work_threshold: u64) -> bool {
+        work_threshold > 0 && self.work() >= work_threshold
+    }
+
+    pub(super) fn note_decrement(&mut self) {
+        self.decrements = self.decrements.checked_add(1).expect("collector decrements overflow");
+    }
+
+    pub(super) fn note_alloc(&mut self, bytes: u64) {
+        self.alloc_bytes = self.alloc_bytes.checked_add(bytes).expect("collector alloc_bytes overflow");
+    }
+
+    /// Records a policy-accepted event in the current generation; never resets an existing stamp.
+    pub(super) fn note_event(&mut self, has_pending: bool, timing: bool) {
+        self.gen_events = self.gen_events.checked_add(1).expect("collector gen_events overflow");
+        if has_pending && self.pending_since.get().is_none() {
+            self.pending_since.set(Some(self.safepoints));
+            if timing {
+                self.gen_t0.set(Some(Instant::now()));
+            }
+        }
+    }
+
+    /// Consumes the current generation and pressure counters without clearing `safepoints` or `active`.
+    pub(super) fn take_generation(&mut self) -> TakenGeneration {
+        TakenGeneration {
+            pending_since: self.pending_since.take(),
+            gen_t0: self.gen_t0.take(),
+            gen_events: std::mem::take(&mut self.gen_events),
+            decrements: std::mem::take(&mut self.decrements),
+            alloc_bytes: std::mem::take(&mut self.alloc_bytes),
+        }
+    }
+
+    /// Updates active drain and preserves any new generation created during destruction.
+    pub(super) fn after_collection(&mut self, has_pending: bool, timing: bool) {
+        if !has_pending {
+            self.active = false;
+        } else if self.pending_since.get().is_none() {
+            self.pending_since.set(Some(self.safepoints));
+            if timing {
+                self.gen_t0.set(Some(Instant::now()));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CollectorStats {
     /// Polls of the owner domain that reached the collector (EAGER: one per safepoint once the gate is open).
     pub polls: u64,
-    /// Polls or forced collections turned away by a borrow, the gate or a destruction in progress.
+    /// Polls that qualified as counted safepoints (`eager || has_pending || pressure_due`).
+    pub counted_polls: u64,
+    /// Polls or forced collections turned away by a borrow or a destruction in progress.
     pub blocked: u64,
+    /// Polls that did not qualify as counted safepoints.
+    pub skipped: u64,
+    /// Counted polls that neither activated active drain nor hit pressure/eager.
+    pub deferred: u64,
+    /// Transitions from `!active` to `active` (progress trigger).
+    pub activations: u64,
     pub collections: u64,
     pub arenas_destroyed: u64,
+    pub cause_forced: u64,
+    pub cause_eager: u64,
+    pub cause_active: u64,
+    pub cause_pressure: u64,
+    pub cause_pressure_empty: u64,
 }
 
 impl CollectorStats {
-    const ZERO: CollectorStats = CollectorStats { polls: 0, blocked: 0, collections: 0, arenas_destroyed: 0 };
+    const ZERO: CollectorStats = CollectorStats {
+        polls: 0,
+        counted_polls: 0,
+        blocked: 0,
+        skipped: 0,
+        deferred: 0,
+        activations: 0,
+        collections: 0,
+        arenas_destroyed: 0,
+        cause_forced: 0,
+        cause_eager: 0,
+        cause_active: 0,
+        cause_pressure: 0,
+        cause_pressure_empty: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    Forced,
+    Eager,
+    Active,
+    Pressure,
+    PressureEmpty,
 }
 
 pub(super) fn stats() -> CollectorStats {
@@ -120,7 +250,8 @@ pub(super) fn current_owner() -> u64 {
 
 /// Publishes whether the owner domain has work: the ONLY writer of `bork_gc_pending` besides `release_domain`.
 /// A domain that is not the owner does nothing, so it can never clear another domain's flag.
-/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()`.
+/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()` or `pressure_due`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn sync_pending() {
     if DOMAIN_MIRROR.get() == 0 {
         return;
@@ -132,10 +263,11 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
     if state.domain.is_none() {
         return;
     }
-    // EAGER: once the gate is open every safepoint polls (before it the graph is acyclic and there is nothing to find).
     let pending = state.config.mode != GcMode::Off
         && state.backward_seen
-        && (state.config.eager || CyclePolicy::has_pending(&state.policy));
+        && (state.config.eager
+            || CyclePolicy::has_pending(&state.policy)
+            || state.trigger.pressure_due(state.config.work_threshold));
     super::bork_gc_pending.store(u8::from(pending), Ordering::Relaxed);
 }
 
@@ -156,6 +288,10 @@ pub(super) enum Outcome {
     Blocked,
     /// The backward gate has not opened; there is nothing to collect.
     PreGate,
+    /// Poll did not qualify as a counted safepoint (`!(eager || has_pending || pressure_due)`).
+    Skipped,
+    /// Counted safepoint, but neither eager, active drain nor pressure fired.
+    Deferred,
     /// Arenas destroyed by this collection.
     Collected(usize),
 }
@@ -198,6 +334,67 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         return blocked();
     }
 
+    let cause = if entry == Entry::Force {
+        Cause::Forced
+    } else {
+        enum Decision {
+            Skipped,
+            Deferred,
+            Collect(Cause),
+        }
+        let decision = RUNTIME.with(|runtime| {
+            let mut runtime = runtime.borrow_mut();
+            let has_pending = CyclePolicy::has_pending(&runtime.policy);
+            let work = runtime.trigger.work();
+            let pressure_due = runtime.config.work_threshold > 0 && work >= runtime.config.work_threshold;
+            let counted = runtime.config.eager || has_pending || pressure_due;
+            if !counted {
+                return Decision::Skipped;
+            }
+            bump(|s| s.counted_polls += 1);
+            runtime.trigger.safepoints = runtime
+                .trigger
+                .safepoints
+                .checked_add(1)
+                .expect("collector safepoints overflow");
+            let pressure = work >= runtime.config.work_threshold;
+            let progress = has_pending
+                && runtime
+                    .trigger
+                    .pending_since
+                    .get()
+                    .is_some_and(|since| runtime.trigger.safepoints.saturating_sub(since) >= runtime.config.k);
+            if progress && !runtime.trigger.active {
+                runtime.trigger.active = true;
+                bump(|s| s.activations += 1);
+            }
+            if !(runtime.config.eager || runtime.trigger.active || pressure) {
+                return Decision::Deferred;
+            }
+            let cause = if runtime.config.eager {
+                Cause::Eager
+            } else if runtime.trigger.active {
+                Cause::Active
+            } else if has_pending {
+                Cause::Pressure
+            } else {
+                Cause::PressureEmpty
+            };
+            Decision::Collect(cause)
+        });
+        match decision {
+            Decision::Skipped => {
+                bump(|s| s.skipped += 1);
+                return Outcome::Skipped;
+            }
+            Decision::Deferred => {
+                bump(|s| s.deferred += 1);
+                return Outcome::Deferred;
+            }
+            Decision::Collect(cause) => cause,
+        }
+    };
+
     let guard = CollectorGuard;
     #[cfg(feature = "debug-runtime")]
     {
@@ -208,7 +405,12 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    let batch = RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy, entry == Entry::Force));
+    let (batch, _taken) = RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
+        let taken = runtime.trigger.take_generation();
+        (batch, taken)
+    });
     let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
@@ -222,11 +424,24 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
         collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
     }
-    sync_pending();
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let has_pending = CyclePolicy::has_pending(&runtime.policy);
+        let timing = runtime.config.timing;
+        runtime.trigger.after_collection(has_pending, timing);
+        sync_pending_of(&runtime);
+    });
     let destroyed = analysis.garbage.len();
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;
+        match cause {
+            Cause::Forced => s.cause_forced += 1,
+            Cause::Eager => s.cause_eager += 1,
+            Cause::Active => s.cause_active += 1,
+            Cause::Pressure => s.cause_pressure += 1,
+            Cause::PressureEmpty => s.cause_pressure_empty += 1,
+        }
     });
     std::mem::forget(guard);
     Outcome::Collected(destroyed)
@@ -252,5 +467,6 @@ pub(super) fn force_collect() -> i64 {
         Outcome::PreGate => -1,
         Outcome::Blocked => -2,
         Outcome::NotOwner => unreachable!("a forced collection does not need ownership"),
+        Outcome::Skipped | Outcome::Deferred => unreachable!("a forced collection is never skipped or deferred"),
     }
 }

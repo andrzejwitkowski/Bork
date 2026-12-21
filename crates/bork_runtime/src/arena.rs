@@ -934,6 +934,8 @@ struct RuntimeState {
     policy: policy::ActivePolicy,
     /// Effective collector configuration of this domain, fixed at construction (#438).
     config: gc_config::GcConfig,
+    /// Trigger state for pressure, progress and active drain scheduling (#394).
+    trigger: collector::Trigger,
     /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
     domain: Option<u64>,
 }
@@ -943,7 +945,11 @@ impl RuntimeState {
     fn open_gate(&mut self) {
         if !self.backward_seen {
             self.backward_seen = true;
-            policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+            let accepted = policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+            if accepted && self.config.mode != gc_config::GcMode::Off {
+                let has_pending = policy::CyclePolicy::has_pending(&self.policy);
+                self.trigger.note_event(has_pending, self.config.timing);
+            }
         }
     }
 
@@ -1045,7 +1051,26 @@ impl RuntimeState {
         );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
-            eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
+            eprintln!(
+                "bork gc stats: polls={} counted_polls={} blocked={} skipped={} deferred={} activations={} collections={} arenas_destroyed={} backward_seen={} cause_forced={} cause_eager={} cause_active={} cause_pressure={} cause_pressure_empty={} mode={} k={} work={}",
+                c.polls,
+                c.counted_polls,
+                c.blocked,
+                c.skipped,
+                c.deferred,
+                c.activations,
+                c.collections,
+                c.arenas_destroyed,
+                u8::from(self.backward_seen),
+                c.cause_forced,
+                c.cause_eager,
+                c.cause_active,
+                c.cause_pressure,
+                c.cause_pressure_empty,
+                self.config.mode.as_str(),
+                self.config.k,
+                self.config.work_threshold
+            );
         }
     }
 }
@@ -1108,6 +1133,7 @@ impl RuntimeState {
             backward_seen: false,
             policy: policy::ActivePolicy::new(config.mode),
             config,
+            trigger: collector::Trigger::new(),
             domain,
         }
     }
@@ -1609,9 +1635,18 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             return;
         }
         RUNTIME.with(|runtime| {
-            policy::CyclePolicy::on_internalize(&mut runtime.borrow_mut().policy, id_from_token(arena));
+            let mut runtime = runtime.borrow_mut();
+            if runtime.config.mode == gc_config::GcMode::Off || !runtime.backward_seen {
+                return;
+            }
+            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id);
+            if accepted {
+                let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                let timing = runtime.config.timing;
+                runtime.trigger.note_event(has_pending, timing);
+            }
+            collector::sync_pending_of(&runtime);
         });
-        collector::sync_pending();
     }
 }
 
@@ -1985,13 +2020,19 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
         control.strong_count -= 1;
         let alive = control.state == ArenaState::Alive;
         let destroy = control.strong_count == 0 && alive;
-        if control.strong_count > 0 && alive {
+        if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
             // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
-            policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+            runtime.trigger.note_decrement();
+            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+            if accepted {
+                let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                let timing = runtime.config.timing;
+                runtime.trigger.note_event(has_pending, timing);
+            }
+            collector::sync_pending_of(runtime);
         }
         destroy
     });
-    collector::sync_pending();
     if destroy {
         destroy_control(id);
     }
@@ -2126,10 +2167,69 @@ fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPo
     })
 }
 
+fn with_payload_charged<R>(
+    arena: *mut c_void,
+    promo_bytes: u64,
+    f: impl FnOnce(&mut Payload, &mut ArenaPool) -> R,
+) -> R {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = debug::Mutation::begin();
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let tracking = runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen;
+        let (out, need_sync) = {
+            let RuntimeState { controls, pool, trigger, config, .. } = &mut *runtime;
+            let control = controls
+                .get_mut(&id)
+                .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+            assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+            assert_ne!(
+                control.mode,
+                ArenaMode::DomainRoot,
+                "domain root has no allocatable payload"
+            );
+            let is_dyn = matches!(control.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
+            let payload = control.payload.as_mut().expect("arena has no payload");
+            if !(tracking && is_dyn) {
+                (f(payload, pool), false)
+            } else {
+                let small_before = pool.small_allocated;
+                let paged_before = payload.paged.as_deref().map(|a| a.allocated_total);
+                let out = f(payload, pool);
+                let small_delta = pool
+                    .small_allocated
+                    .checked_sub(small_before)
+                    .expect("small_allocated underflow") as u64;
+                let paged_delta = match (paged_before, payload.paged.as_deref().map(|a| a.allocated_total)) {
+                    (Some(b), Some(a)) => a.checked_sub(b).expect("paged allocated_total underflow") as u64,
+                    (None, Some(_)) => promo_bytes,
+                    (_, None) => 0,
+                };
+                let delta = small_delta.checked_add(paged_delta).expect("alloc delta overflow");
+                let need_sync = if delta > 0 {
+                    let was_due = trigger.pressure_due(config.work_threshold);
+                    trigger.note_alloc(delta);
+                    !was_due && trigger.pressure_due(config.work_threshold)
+                } else {
+                    false
+                };
+                (out, need_sync)
+            }
+        };
+        if need_sync {
+            collector::sync_pending_of(&runtime);
+        }
+        out
+    })
+}
+
 pub(crate) fn alloc_internal(arena: *mut c_void, size: usize, align: usize) -> *mut c_void {
-    with_payload(arena, |payload, pool| {
+    let stored = storage_size(size);
+    let promo_bytes = block_size(stored) as u64;
+    with_payload_charged(arena, promo_bytes, |payload, pool| {
         // Give zero-sized debug objects distinct identities without making bytes readable.
-        let ptr: *mut c_void = payload.alloc(pool, storage_size(size), align).cast();
+        let ptr: *mut c_void = payload.alloc(pool, stored, align).cast();
         #[cfg(feature = "debug-runtime")]
         debug::diag::allocated(
             arena as usize,
@@ -2159,7 +2259,8 @@ pub(crate) fn grow_internal(
 ) -> *mut c_void {
     #[cfg(feature = "debug-runtime")]
     debug::diag::check(ptr as usize, old, false);
-    with_payload(arena, |payload, pool| {
+    let promo_bytes = if new > old { block_size(new) as u64 } else { 0 };
+    with_payload_charged(arena, promo_bytes, |payload, pool| {
         let grown: *mut c_void = payload.grow(pool, ptr.cast(), old, new, align).cast();
         #[cfg(feature = "debug-runtime")]
         if new > old {

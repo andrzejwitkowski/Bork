@@ -85,16 +85,18 @@ pub(super) enum Batch {
 
 /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
 pub(super) trait CyclePolicy {
-    /// The backward gate just opened: collect the arenas that already exist.
-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>);
+    /// The backward gate just opened: collect the arenas that already exist. Returns whether work was seeded.
+    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool;
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode);
     /// `id` leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
     fn on_destroy(&mut self, id: ArenaId);
     /// A counted lease on `id` was released and `id` is still Alive: some arena may have become unreachable (event E1).
-    fn on_decrement_nonzero(&mut self, id: ArenaId);
+    /// Returns whether the policy accepted the event into the current generation.
+    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool;
     /// An external lease became an internal edge of `owner` without any count changing: a creator count consumed by
     /// `register_strong_root`, an in-flight handle adopted by a registered slot, a registered `Buf`/`Enum` (event E2).
-    fn on_internalize(&mut self, owner: ArenaId);
+    /// Returns whether the policy accepted the event into the current generation.
+    fn on_internalize(&mut self, owner: ArenaId) -> bool;
     /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
     fn has_pending(&self) -> bool;
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
@@ -188,16 +190,17 @@ impl TracingT {
         Self { state, ..Self::default() }
     }
 
-    fn note(&mut self, id: ArenaId) {
-        let Some(members) = self.members.as_ref() else { return };
+    fn note(&mut self, id: ArenaId) -> bool {
+        let Some(members) = self.members.as_ref() else { return false };
         match &mut self.state {
             PolicyState::Tracing { work } => {
                 // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
                 *work = work.checked_add(1).expect("collector work overflow");
+                true
             }
             PolicyState::Trial(rc) => {
                 if !members.pos.contains_key(&id) {
-                    return;
+                    return false;
                 }
                 if !rc.next.pos.contains_key(&id) {
                     rc.next.insert(id);
@@ -205,6 +208,7 @@ impl TracingT {
                 if rc.next.ids.len() > CANDIDATE_CAP {
                     rc.full_requested = true;
                 }
+                true
             }
         }
     }
@@ -261,9 +265,9 @@ impl TracingT {
 }
 
 impl CyclePolicy for TracingT {
-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) {
+    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool {
         if self.members.is_some() {
-            return;
+            return false;
         }
         let mut m = Membership::default();
         for (&id, c) in controls {
@@ -275,6 +279,9 @@ impl CyclePolicy for TracingT {
         // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
         if let PolicyState::Tracing { work } = &mut self.state {
             *work = 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -290,12 +297,12 @@ impl CyclePolicy for TracingT {
         }
     }
 
-    fn on_decrement_nonzero(&mut self, id: ArenaId) {
-        self.note(id);
+    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool {
+        self.note(id)
     }
 
-    fn on_internalize(&mut self, owner: ArenaId) {
-        self.note(owner);
+    fn on_internalize(&mut self, owner: ArenaId) -> bool {
+        self.note(owner)
     }
 
     fn has_pending(&self) -> bool {
