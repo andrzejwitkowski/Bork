@@ -234,7 +234,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     ops_per_s = (args.ops * 1e9 / med_ns) if med_ns > 0 else 0.0
 
     # 2. Memory run (stats + snapshots + peak RSS, NO timing)
-    snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check == "noalloc") else None
+    snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check == "noalloc" or args.check.startswith("live_at_1002==")) else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
     rc, mem_out, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
@@ -290,6 +290,15 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         got = int(gc_st.get("arenas_destroyed", "0"))
         if got < want:
             errs.append(f"reclaim {got} < {want}")
+    elif args.check.startswith("live_at_1002==") and args.policy != "off":
+        want = int(args.check.split("==", 1)[1])
+        m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
+        if m2 is None:
+            errs.append("INCOMPLETE(live_at_1002_snapshot)")
+        else:
+            got = int(m2["live_dynamic_arenas"])
+            if got != want:
+                errs.append(f"live_at_1002 {got} != {want}")
     elif args.check == "destroyed==0" and args.policy != "off" and gc_st is not None:
         got = int(gc_st.get("arenas_destroyed", "0"))
         if got != 0:

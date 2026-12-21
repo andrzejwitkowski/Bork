@@ -33,8 +33,9 @@ fun makeScc(n: i32) {
         h.next = move tail
     }
     val tail2 = nodes.get(n - 1)
+    val head0 = nodes.get(0)
     if val t = tail2 {
-        t.back = nodes.get(0)
+        t.back = move head0
     }
 }
 

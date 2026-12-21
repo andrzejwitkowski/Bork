@@ -6,7 +6,7 @@
 // expect-off-stdout: 2
 // expect-gc-stdout: 2
 // expect-exit: 0
-// check: destroyed==2
+// check: live_at_1002==100001
 class Node {
     id: i32
     next: Ref<Node>
@@ -40,14 +40,16 @@ fun main(): i32 {
         h.next = move tail
     }
     val tail2 = nodes.get(n - 1)
+    val head0 = nodes.get(0)
     if val t = tail2 {
-        t.back = nodes.get(0)
+        t.back = move head0
     }
     makeDeadPair()
     var sp = 0
     while (sp < 8192) {
         sp = sp + 1
     }
+    println(1002)
     println(2)
     return 0
 }

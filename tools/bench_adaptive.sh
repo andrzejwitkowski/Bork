@@ -79,14 +79,32 @@ IFS=',' read -r -a alloc_list <<< "$allocs"
 IFS=',' read -r -a policy_list <<< "$policies"
 
 # Default scales (REP, L). Smoke uses smaller scales for fast functional checks.
+workload_rep() {
+    local name=$1 mode=$2
+    if [[ "$mode" == "smoke" ]]; then
+        case "$name" in
+            adaptive_cycles) echo 1 ;;
+            last_root_then_idle_loop|adaptive_large_group_retention|survivors_*) echo 20000 ;;
+            *) echo 20 ;;
+        esac
+        return
+    fi
+    case "$name" in
+        adaptive_cycles) echo 5 ;;
+        arena_baseline) echo 300 ;;
+        adaptive_churn) echo 10000 ;;
+        adaptive_churn_noalloc) echo 200000 ;;
+        repeat_decrement_big_live_graph) echo 5000 ;;
+        weak_observation_heavy) echo 200000 ;;
+        last_root_then_idle_loop|adaptive_large_group_retention|survivors_*) echo 1000000000 ;;
+        *) echo 100 ;;
+    esac
+}
+
 if [[ "$mode" == "smoke" ]]; then
-    rep_default=20
-    rep_steady=20000
     l_default=1000
 else
-    rep_default=300
-    rep_steady=50000000
-    l_default=100000
+    l_default=50000
 fi
 
 # Collect workloads in deterministic order.
@@ -130,15 +148,18 @@ for f in "${all_files[@]}"; do
     expect_exit=$(header_val "$f" expect-exit)
     expect_exit=${expect_exit:-0}
     ops_raw=$(header_val "$f" ops)
-    rep=$rep_default
-    if [[ "$steady" == "1" ]]; then
-        rep=$rep_steady
-    fi
+    rep=$(workload_rep "$name" "$mode")
     ops_expr=${ops_raw//REP/$rep}
     ops_expr=${ops_expr//L/$l_default}
     ops=$(python3 -c "print(int(eval('$ops_expr')))")
     check_eff=${check//REP/$rep}
     check_eff=${check_eff//L/$l_default}
+    if [[ "$check_eff" == *"*"* ]]; then
+        check_prefix=${check_eff%%=*}
+        check_rhs=${check_eff#*=}
+        check_rhs=$(python3 -c "print(int(eval('$check_rhs')))")
+        check_eff="${check_prefix}=${check_rhs}"
+    fi
 
     src="$work/${name}.bork"
     bin="$work/${name}"
