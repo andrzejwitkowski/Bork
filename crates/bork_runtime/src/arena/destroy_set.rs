@@ -174,7 +174,7 @@ pub(super) fn destroy_set_timed(
     }
     let reclaim_end = reclaim_t0.map(|_| std::time::Instant::now());
     let reclaim_ns = match (reclaim_t0, reclaim_end) {
-        (Some(t0), Some(t1)) => u64::try_from(t1.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX),
+        (Some(t0), Some(t1)) => super::collector::elapsed_ns(t0, t1),
         _ => 0,
     };
     #[cfg(feature = "debug-runtime")]

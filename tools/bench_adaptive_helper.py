@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import statistics
@@ -12,10 +11,20 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 
 
 KV_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)=([^\s]+)")
+SCRUB_ENV = (
+    "BORK_ARENA_PAGED",
+    "BORK_ADAPTIVE_GC",
+    "BORK_ADAPTIVE_GC_EAGER",
+    "BORK_ADAPTIVE_GC_K",
+    "BORK_ADAPTIVE_GC_WORK",
+    "BORK_ADAPTIVE_GC_TIMING",
+    "BORK_ARENA_STATS",
+    "BORK_ARENA_SNAPSHOT_ON",
+    "BORK_LEASE_AUDIT",
+)
 
 
 def parse_prefixed_kv(text: str, prefix: str) -> list[dict[str, str]]:
@@ -45,18 +54,7 @@ def median_mad(values: list[int | float]) -> tuple[float, float]:
 
 
 def build_env(alloc: str, policy: str, k: str | None, work: str | None, stats: bool, timing: bool, snapshots: str | None) -> dict[str, str]:
-    scrub = [
-        "BORK_ARENA_PAGED",
-        "BORK_ADAPTIVE_GC",
-        "BORK_ADAPTIVE_GC_EAGER",
-        "BORK_ADAPTIVE_GC_K",
-        "BORK_ADAPTIVE_GC_WORK",
-        "BORK_ADAPTIVE_GC_TIMING",
-        "BORK_ARENA_STATS",
-        "BORK_ARENA_SNAPSHOT_ON",
-        "BORK_LEASE_AUDIT",
-    ]
-    env = {key: val for key, val in os.environ.items() if key not in scrub}
+    env = {key: val for key, val in os.environ.items() if key not in SCRUB_ENV}
     if alloc == "paged":
         env["BORK_ARENA_PAGED"] = "1"
     env["BORK_ADAPTIVE_GC"] = policy
@@ -97,9 +95,6 @@ def run_once(binary: str, env: dict[str, str], use_time: bool = False) -> tuple[
 
 def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
     """Samples /proc/<pid>/status:VmRSS strictly between markers 1001 and 1002."""
-    env = dict(env)
-    env["BORK_ARENA_SNAPSHOT_ON"] = "1000,1001,1002"
-    env["BORK_ARENA_STATS"] = "1"
     t_start = time.perf_counter_ns()
     proc = subprocess.Popen(
         [binary],
@@ -236,7 +231,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     # 2. Memory run (stats + snapshots + peak RSS, NO timing)
     snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check == "noalloc" or args.check.startswith("live_at_1002==")) else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
-    rc, mem_out, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
+    rc, _, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
         print(json.dumps({"status": f"FAIL(mem_exit:{rc})", "stderr": mem_err}))
         return 1
@@ -259,7 +254,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     # Optional steady RSS run
     steady_info = {"rss_steady_kb": "na", "steady_n": 0, "steady_duration_ns": 0}
     if args.steady:
-        env_st = build_env(args.alloc, args.policy, args.k, args.work, stats=False, timing=False, snapshots="1000,1001,1002")
+        env_st = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots="1000,1001,1002")
         sres = run_steady_rss(args.binary, env_st)
         steady_info = {
             "rss_steady_kb": sres["rss_steady_kb"],
@@ -345,9 +340,15 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             elif int(rlat_sp) > k_eff:
                 errs.append(f"rlat_sp={rlat_sp} > K={k_eff}")
 
+    expect_out = args.expect_off_stdout if args.policy == "off" else args.expect_gc_stdout
+    if expect_out is not None and first_stdout is not None:
+        want_out = expect_out.replace("\\n", "\n").strip()
+        got_out = first_stdout.strip()
+        if got_out != want_out:
+            errs.append(f"stdout mismatch: got {got_out!r}, want {want_out!r}")
+
     if args.mode == "accept" and med_ns < 50_000_000:
-        # Warn in metadata instead of hiding; accept requires >= 50ms for throughput workloads.
-        pass
+        errs.append(f"INCOMPLETE(median_lt_50ms:{int(med_ns)})")
 
     result = {
         "workload": args.workload,
@@ -413,6 +414,8 @@ def main() -> int:
     c.add_argument("--runs", type=int, required=True)
     c.add_argument("--ops", type=float, required=True)
     c.add_argument("--expect-exit", type=int, default=0)
+    c.add_argument("--expect-off-stdout", default=None)
+    c.add_argument("--expect-gc-stdout", default=None)
     c.add_argument("--steady", action="store_true")
     c.add_argument("--rlat", action="store_true")
     c.add_argument("--check", default="none")

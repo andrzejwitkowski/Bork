@@ -137,6 +137,11 @@ header_val() {
 failures=0
 cells=0
 
+subst_scales() {
+    local expr=$1 rep=$2 l=$3
+    sed -e "s/\bREP\b/$rep/g" -e "s/\bL\b/$l/g" <<< "$expr"
+}
+
 for f in "${all_files[@]}"; do
     name=$(basename "$f" .bork.in)
     if [[ -n "$workloads_re" ]] && ! [[ "$name" =~ $workloads_re ]]; then
@@ -149,17 +154,17 @@ for f in "${all_files[@]}"; do
     expect_exit=${expect_exit:-0}
     ops_raw=$(header_val "$f" ops)
     rep=$(workload_rep "$name" "$mode")
-    ops_expr=${ops_raw//REP/$rep}
-    ops_expr=${ops_expr//L/$l_default}
-    ops=$(python3 -c "print(int(eval('$ops_expr')))")
-    check_eff=${check//REP/$rep}
-    check_eff=${check_eff//L/$l_default}
-    if [[ "$check_eff" == *"*"* ]]; then
-        check_prefix=${check_eff%%=*}
-        check_rhs=${check_eff#*=}
-        check_rhs=$(python3 -c "print(int(eval('$check_rhs')))")
-        check_eff="${check_prefix}=${check_rhs}"
+    ops_expr=$(subst_scales "$ops_raw" "$rep" "$l_default")
+    [[ "$ops_expr" =~ ^[0-9]+([*+][0-9]+)*$ ]] || { echo "invalid ops expr for $name: $ops_expr" >&2; exit 2; }
+    ops=$(( ops_expr ))
+    check_eff=$(subst_scales "$check" "$rep" "$l_default")
+    if [[ "$check_eff" =~ ^([a-zA-Z0-9_]+(>=|<=|==|>|<|=))([0-9]+([*+][0-9]+)+)$ ]]; then
+        check_eff="${BASH_REMATCH[1]}$(( BASH_REMATCH[3] ))"
     fi
+    expect_off=$(subst_scales "$(header_val "$f" expect-off-stdout)" "$rep" "$l_default")
+    expect_gc=$(subst_scales "$(header_val "$f" expect-gc-stdout)" "$rep" "$l_default")
+    if [[ "$expect_off" =~ ^[0-9]+([*+][0-9]+)+$ ]]; then expect_off=$(( expect_off )); fi
+    if [[ "$expect_gc" =~ ^[0-9]+([*+][0-9]+)+$ ]]; then expect_gc=$(( expect_gc )); fi
 
     src="$work/${name}.bork"
     bin="$work/${name}"
@@ -167,6 +172,8 @@ for f in "${all_files[@]}"; do
     BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff")
+    [[ -n "$expect_off" ]] && args_base+=(--expect-off-stdout "$expect_off")
+    [[ -n "$expect_gc" ]] && args_base+=(--expect-gc-stdout "$expect_gc")
     [[ "$steady" == "1" ]] && args_base+=(--steady)
     [[ "$rlat" == "1" ]] && args_base+=(--rlat)
     [[ -n "$override_k" ]] && args_base+=(--k "$override_k")

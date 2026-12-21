@@ -214,7 +214,7 @@ fn timing_sample_cap() -> usize {
     MAX_TIMING_SAMPLES
 }
 
-fn elapsed_ns(t0: Instant, t1: Instant) -> u64 {
+pub(super) fn elapsed_ns(t0: Instant, t1: Instant) -> u64 {
     u64::try_from(t1.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX)
 }
 
@@ -273,14 +273,20 @@ impl Trigger {
         self.alloc_bytes = self.alloc_bytes.checked_add(bytes).expect("collector alloc_bytes overflow");
     }
 
-    /// Records a policy-accepted event in the current generation; never resets an existing stamp.
-    pub(super) fn note_event(&mut self, has_pending: bool, timing: bool) {
-        self.gen_events = self.gen_events.checked_add(1).expect("collector gen_events overflow");
-        if has_pending && self.pending_since.get().is_none() {
+    fn stamp_if_missing(&self, timing: bool) {
+        if self.pending_since.get().is_none() {
             self.pending_since.set(Some(self.safepoints));
             if timing {
                 self.gen_t0.set(Some(Instant::now()));
             }
+        }
+    }
+
+    /// Records a policy-accepted event in the current generation; never resets an existing stamp.
+    pub(super) fn note_event(&mut self, has_pending: bool, timing: bool) {
+        self.gen_events = self.gen_events.checked_add(1).expect("collector gen_events overflow");
+        if has_pending {
+            self.stamp_if_missing(timing);
         }
     }
 
@@ -299,11 +305,8 @@ impl Trigger {
     pub(super) fn after_collection(&mut self, has_pending: bool, timing: bool) {
         if !has_pending {
             self.active = false;
-        } else if self.pending_since.get().is_none() {
-            self.pending_since.set(Some(self.safepoints));
-            if timing {
-                self.gen_t0.set(Some(Instant::now()));
-            }
+        } else {
+            self.stamp_if_missing(timing);
         }
     }
 }
@@ -431,7 +434,6 @@ pub(super) fn current_owner() -> u64 {
 /// Publishes whether the owner domain has work: the ONLY writer of `bork_gc_pending` besides `release_domain`.
 /// A domain that is not the owner does nothing, so it can never clear another domain's flag.
 /// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()` or `pressure_due`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn sync_pending() {
     if DOMAIN_MIRROR.get() == 0 {
         return;

@@ -1599,13 +1599,6 @@ fn bench_workload_placement() {
                     failures.push(format!("{name}: no Dynamic Node in {plan:?}"));
                 }
             }
-            "last_root_then_idle_loop" => {
-                for (c, cls, dom) in &plan {
-                    if c == "Node" {
-                        check_dyn(&mut failures, *cls, *dom, c);
-                    }
-                }
-            }
             _ => {
                 for (c, cls, dom) in &plan {
                     if c == "Node" {

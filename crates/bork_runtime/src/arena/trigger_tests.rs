@@ -535,10 +535,10 @@ fn timing_disabled_records_no_samples_and_reclamation_latency_validates_clean_ca
     });
     // Negative case: extra E1 event makes first_gen_events == 2.
     collector_test(cfg(GcMode::Tracing, false, 2, u64::MAX, true), || unsafe {
-        let (_a, b) = drained_live_cycle();
+        let (a, b) = drained_live_cycle();
         bork_arena_release_strong(b);
-        bork_arena_retain_strong(_a);
-        bork_arena_release_strong(_a); // extra E1 event
+        bork_arena_retain_strong(a);
+        bork_arena_release_strong(a); // extra E1 event
         assert_eq!(collect_once(Entry::Poll), Outcome::Deferred);
         assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
         let t = collector::timing_summary();
