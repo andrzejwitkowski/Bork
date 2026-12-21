@@ -909,6 +909,9 @@ struct ArenaStats {
     meta_bytes: usize,
     dynamic_small: usize,
     dynamic_paged: usize,
+    adaptive_backward: u64,
+    hidden_backward: u64,
+    force_paged: bool,
 }
 
 fn arena_dynamic_meta(a: &Arena) -> usize {
@@ -930,6 +933,9 @@ struct RuntimeState {
     peak_drop_capacity_bytes: usize,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
+    /// RFC 0008 §7.3, §13: backward lease counters reported in both Off and GC-enabled modes.
+    adaptive_backward: u64,
+    hidden_backward: u64,
     /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
     /// Effective collector configuration of this domain, fixed at construction (#438).
@@ -1021,6 +1027,9 @@ impl RuntimeState {
             meta_bytes,
             dynamic_small: self.pool.dynamic_small,
             dynamic_paged: self.pool.dynamic_paged,
+            adaptive_backward: self.adaptive_backward,
+            hidden_backward: self.hidden_backward,
+            force_paged: self.pool.force_paged,
         }
     }
 
@@ -1035,7 +1044,7 @@ impl RuntimeState {
             s.arenas, s.allocated_bytes, s.peak_live_bytes, s.peak_footprint_bytes
         );
         eprintln!(
-            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={}",
+            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={} adaptive_backward={} hidden_backward={} allocator={}",
             s.peak_controls,
             s.controls_capacity,
             s.peak_controls_capacity,
@@ -1047,7 +1056,10 @@ impl RuntimeState {
             s.peak_drop_capacity_bytes,
             s.meta_bytes,
             s.dynamic_small,
-            s.dynamic_paged
+            s.dynamic_paged,
+            s.adaptive_backward,
+            s.hidden_backward,
+            if s.force_paged { "paged" } else { "small" }
         );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
@@ -1131,6 +1143,8 @@ impl RuntimeState {
             drop_capacity_bytes: 0,
             peak_drop_capacity_bytes: 0,
             backward_seen: false,
+            adaptive_backward: 0,
+            hidden_backward: 0,
             policy: policy::ActivePolicy::new(config.mode),
             config,
             trigger: collector::Trigger::new(),
@@ -1786,6 +1800,17 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                 );
                 assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
                 runtime.open_gate();
+                if origin == LeaseOrigin::Back {
+                    runtime.adaptive_backward = runtime
+                        .adaptive_backward
+                        .checked_add(1)
+                        .expect("adaptive_backward overflow");
+                } else {
+                    runtime.hidden_backward = runtime
+                        .hidden_backward
+                        .checked_add(1)
+                        .expect("hidden_backward overflow");
+                }
                 #[cfg(feature = "debug-runtime")]
                 {
                     class = if origin == LeaseOrigin::Back {
