@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use super::collector::{self, domain_view};
 use super::gc_config::{with_config, GcConfig, GcMode};
-use super::policy::{CyclePolicy, CANDIDATE_CAP};
+use super::policy::CyclePolicy;
 use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
 use super::*;
 use crate::refs::*;
@@ -24,62 +24,36 @@ static COLLECTOR_LOCK: Mutex<()> = Mutex::new(());
 const OFF: GcConfig = GcConfig { mode: GcMode::Off, eager: false };
 const TRACING: GcConfig = GcConfig { mode: GcMode::Tracing, eager: false };
 const EAGER: GcConfig = GcConfig { mode: GcMode::Tracing, eager: true };
-const RC: GcConfig = GcConfig { mode: GcMode::Rc, eager: false };
-const RC_HYBRID: GcConfig = GcConfig { mode: GcMode::RcHybrid, eager: false };
-
-fn cands() -> BTreeSet<usize> {
-    RUNTIME.with(|r| r.borrow().policy.candidates().expect("R policy").into_iter().map(|id| id.as_usize()).collect())
-}
-
-fn full_requested() -> bool {
-    RUNTIME.with(|r| r.borrow().policy.full_requested())
-}
-
-fn spent() -> u64 {
-    RUNTIME.with(|r| r.borrow().policy.spent())
-}
-
-fn budget() -> u64 {
-    RUNTIME.with(|r| r.borrow().policy.budget())
-}
-
-/// Deliberately violates CI (E2 hook disabled) so a dead cycle is invisible to Incremental and visible only to Full.
-/// Used solely to prove mode selection (Full vs Incremental), never to test CI.
-unsafe fn x_hidden() -> (*mut c_void, *mut c_void) {
-    let (a, b) = gated_pair();
-    tests_hooks::E2_DISABLED.set(true);
-    bork_arena_register_strong_root(a, b);
-    tests_hooks::E2_DISABLED.set(false);
-    (a, b)
-}
+pub(super) const RC: GcConfig = GcConfig { mode: GcMode::Rc, eager: false };
+pub(super) const RC_HYBRID: GcConfig = GcConfig { mode: GcMode::RcHybrid, eager: false };
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     COLLECTOR_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Runs `f` on a fresh thread (fresh runtime) whose domain has configuration `cfg`.
-fn collector_test(cfg: GcConfig, f: impl FnOnce() + Send + 'static) {
+pub(super) fn collector_test(cfg: GcConfig, f: impl FnOnce() + Send + 'static) {
     let _lock = lock();
     run(move || with_config(cfg, f));
 }
 
-fn flag() -> u8 {
+pub(super) fn flag() -> u8 {
     bork_gc_pending.load(Relaxed)
 }
 
-fn pending() -> bool {
+pub(super) fn pending() -> bool {
     RUNTIME.with(|r| CyclePolicy::has_pending(&r.borrow().policy))
 }
 
 /// The code the compiler emits at a `CollectionSafepoint`.
-fn safepoint() {
+pub(super) fn safepoint() {
     if bork_gc_pending.load(Relaxed) != 0 {
         bork_gc_poll();
     }
 }
 
 /// Ordinary safepoints until the flag clears (bounded): what a running program does.
-fn settle() {
+pub(super) fn settle() {
     for _ in 0..8 {
         if flag() == 0 {
             return;
@@ -90,7 +64,7 @@ fn settle() {
 }
 
 /// A counted handle `from -> to` stored in a registered slot of `from`.
-unsafe fn handle(from: *mut c_void, to: *mut c_void) -> *mut RefHandle {
+pub(super) unsafe fn handle(from: *mut c_void, to: *mut c_void) -> *mut RefHandle {
     let slot = slot_in(from);
     bork_ref_store_take_adaptive(slot, from, bork_ref_create_adaptive(from, to, object(to)));
     bork_arena_register_ref_drop(from, slot);
@@ -99,7 +73,7 @@ unsafe fn handle(from: *mut c_void, to: *mut c_void) -> *mut RefHandle {
 
 /// `a` older, `b` newer; `b -Back-> a` opens the gate; `a`'s creator count is released, `b` keeps its own. A settled
 /// poll finds nothing: `b` is held from outside.
-unsafe fn gated_pair() -> (*mut c_void, *mut c_void) {
+pub(super) unsafe fn gated_pair() -> (*mut c_void, *mut c_void) {
     let a = dynamic();
     let b = dynamic();
     handle(b, a);
@@ -529,59 +503,35 @@ fn a_chain_cycle_is_collected_without_recursion() {
 // ---- blocked polls consume nothing --------------------------------------------------------------------------------
 
 /// A garbage cycle with the flag up: any poll that is allowed to run would collect it.
-unsafe fn armed() -> (*mut c_void, *mut c_void) {
+pub(super) unsafe fn armed() -> (*mut c_void, *mut c_void) {
     let (a, b) = make_garbage_by_strong_root();
     assert_eq!(flag(), 1);
     (a, b)
 }
 
-fn assert_untouched(a: *mut c_void, b: *mut c_void, what: &str) {
+pub(super) fn assert_untouched(a: *mut c_void, b: *mut c_void, what: &str) {
     assert!(alive(a) && alive(b), "{what}: nothing may be destroyed");
     assert_eq!(flag(), 1, "{what}: the flag must stay up");
     assert!(pending(), "{what}: the work batch must not be consumed");
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct BlockedSnapshot {
-    cands: Option<BTreeSet<usize>>,
-    full_requested: bool,
-    spent: u64,
-    budget: u64,
-    flag: u8,
-    pending: bool,
-    collections: u64,
+pub(super) struct BlockedSnapshot {
+    pub cands: Option<BTreeSet<usize>>,
+    pub full_requested: bool,
+    pub spent: u64,
+    pub budget: u64,
+    pub flag: u8,
+    pub pending: bool,
+    pub collections: u64,
 }
 
-fn blocked_snapshot() -> BlockedSnapshot {
+pub(super) fn blocked_snapshot() -> BlockedSnapshot {
     let (cands, full_requested, spent, budget) = RUNTIME.with(|r| {
         let p = &r.borrow().policy;
         (p.candidates().map(|v| v.into_iter().map(|id| id.as_usize()).collect()), p.full_requested(), p.spent(), p.budget())
     });
     BlockedSnapshot { cands, full_requested, spent, budget, flag: flag(), pending: pending(), collections: collector::stats().collections }
-}
-
-/// Arms an R policy with both a live candidate batch and a pending `full_requested` (overflow via CAP+1 arenas),
-/// returning `(cycle_a, cycle_b, keepers)`.
-unsafe fn armed_overflow() -> (*mut c_void, *mut c_void, Vec<*mut c_void>) {
-    let (a, b) = armed();
-    let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
-    for _ in 0..=CANDIDATE_CAP {
-        let k = dynamic();
-        bork_arena_retain_strong(k);
-        bork_arena_release_strong(k);
-        keepers.push(k);
-    }
-    assert!(full_requested(), "CAP+1 candidates must raise full_requested");
-    assert_eq!(flag(), 1);
-    (a, b, keepers)
-}
-
-unsafe fn release_keepers(keepers: &[*mut c_void]) {
-    for &k in keepers {
-        if alive(k) {
-            bork_arena_release_strong(k);
-        }
-    }
 }
 
 #[test]
@@ -622,7 +572,7 @@ fn an_active_exclusive_borrow_blocks_the_poll_and_never_reaches_destroy_set() {
     }
 }
 
-unsafe fn assert_blocked_state_preserved(a: *mut c_void, b: *mut c_void, snap: &BlockedSnapshot, what: &str) {
+pub(super) unsafe fn assert_blocked_state_preserved(a: *mut c_void, b: *mut c_void, snap: &BlockedSnapshot, what: &str) {
     IN_DESTRUCTION.set(true);
     bork_gc_poll();
     assert_eq!(collector::force_collect(), -2);
@@ -654,35 +604,6 @@ fn destruction_in_progress_an_undrained_queue_and_awaiting_children_block_the_po
             assert_blocked_state_preserved(a, b, &snap, &format!("{cfg:?}"));
             safepoint();
             assert!(!alive(a) && !alive(b));
-        });
-    }
-}
-
-#[test]
-fn blocked_polls_preserve_pending_full_requested_and_budget() {
-    for cfg in [RC, RC_HYBRID] {
-        collector_test(cfg, move || unsafe {
-            let (a, b, keepers) = armed_overflow();
-            let snap = blocked_snapshot();
-            assert!(snap.full_requested);
-            RUNTIME.with(|r| {
-                let _shared = r.borrow();
-                bork_gc_poll();
-                assert_eq!(collector::force_collect(), -2);
-            });
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} shared borrow with overflow");
-            RUNTIME.with(|r| {
-                let _exclusive = r.borrow_mut();
-                bork_gc_poll();
-                assert_eq!(collector::force_collect(), -2);
-            });
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} exclusive borrow with overflow");
-            assert_blocked_state_preserved(a, b, &snap, &format!("{cfg:?} overflow"));
-            safepoint();
-            assert!(!alive(a) && !alive(b));
-            assert!(!full_requested());
-            assert!(cands().is_empty());
-            release_keepers(&keepers);
         });
     }
 }
@@ -729,345 +650,6 @@ fn before_the_gate_a_hand_set_flag_is_neither_collected_nor_consumed() {
     }
 }
 
-// ---- Policy R and R-hybrid deterministic tests (#392, step 3a-3h & Annex v6 §11.3) -------------------------------
-
-/// 3a: Incremental mode collects a candidate cycle without seeing the hidden cycle X.
-#[test]
-fn rc_incremental_collects_candidate_closure_without_seeing_hidden_cycle() {
-    collector_test(RC, || unsafe {
-        let (xa, xb) = x_hidden();
-        let c = dynamic();
-        let d = dynamic();
-        handle(d, c);
-        handle(c, d);
-        bork_arena_release_strong(d);
-        assert!(cands().contains(&c.addr()) && cands().contains(&d.addr()));
-        safepoint();
-        assert!(alive(c) && alive(d), "c still holds its creator count");
-        bork_arena_release_strong(c);
-        assert_eq!(cands(), BTreeSet::from([c.addr()]));
-        safepoint();
-        assert!(!alive(c) && !alive(d), "Incremental collected the candidate cycle");
-        assert!(alive(xa) && alive(xb), "X must survive Incremental: proves mode was Incremental");
-        assert_eq!(collector::force_collect(), 2, "only Full finds X");
-    });
-}
-
-/// Completeness across multiple disconnected seeds: a live candidate buffered before an unrooted cycle must not hide it.
-#[test]
-fn rc_incremental_processes_all_seeds_in_batch() {
-    collector_test(RC, || unsafe {
-        let mut w = World::new();
-        w.new_node(); // 0: live bystander, buffered first
-        w.new_node(); // 1: dead cycle
-        w.new_node(); // 2: dead cycle
-        w.add_handle(1, 2);
-        w.add_handle(2, 1);
-        w.safepoint();
-        assert!(cands().is_empty());
-        // Buffer node 0 first (unrelated live node).
-        bork_arena_retain_strong(w.nodes[0]);
-        bork_arena_release_strong(w.nodes[0]);
-        // Then make disconnected cycle {1, 2} unreachable (buffered after node 0).
-        w.release_creator(1);
-        w.release_creator(2);
-        assert_eq!(cands().len(), 3);
-        w.safepoint();
-        assert!(w.sim.exists[0] && !w.sim.exists[1] && !w.sim.exists[2]);
-        w.tear_down("multi-seed incremental");
-    });
-}
-
-/// 3b: A dead token remains buffered until `take_work` filters it against D.
-#[test]
-fn rc_dead_token_is_filtered_at_take_work() {
-    collector_test(RC, || unsafe {
-        let _pair = gated_pair();
-        let x = dynamic();
-        bork_arena_retain_strong(x);
-        bork_arena_release_strong(x);
-        assert!(cands().contains(&x.addr()));
-        bork_arena_release_strong(x); // 1 -> 0: destroyed by RC
-        assert!(!alive(x));
-        assert!(cands().contains(&x.addr()), "dead token stays in buffer until take_work");
-        assert!(pending());
-        assert_eq!(flag(), 1);
-        let y = dynamic();
-        assert!(y.addr() > x.addr());
-        assert!(!cands().contains(&y.addr()));
-        let before = collector::stats();
-        safepoint();
-        let after = collector::stats();
-        assert_eq!(after.collections, before.collections + 1);
-        assert_eq!(after.arenas_destroyed, before.arenas_destroyed);
-        assert!(cands().is_empty());
-        assert_eq!(flag(), 0);
-        assert!(alive(y));
-        bork_arena_release_strong(y);
-    });
-}
-
-/// 3d: Deduplication within a generation; candidates emitted during destruction survive into the next generation.
-#[test]
-fn rc_deduplicates_within_generation_and_preserves_candidates_from_destruction() {
-    collector_test(RC, || unsafe {
-        let (a, b) = gated_pair();
-        let survivor = dynamic();
-        handle(a, survivor);
-        bork_arena_register_strong_root(a, b); // E2 buffers a
-        bork_arena_retain_strong(survivor);
-        bork_arena_release_strong(survivor); // E1 buffers survivor
-        let buffered = cands();
-        assert!(buffered.contains(&a.addr()) && buffered.contains(&survivor.addr()));
-        bork_gc_poll();
-        assert!(!alive(a) && !alive(b) && alive(survivor));
-        assert_eq!(cands(), BTreeSet::from([survivor.addr()]), "drop of a produced E1 on survivor in the new generation");
-        assert_eq!(flag(), 1);
-        bork_gc_poll();
-        assert!(cands().is_empty());
-        assert_eq!(flag(), 0);
-        bork_arena_release_strong(survivor);
-    });
-}
-
-/// 3e: Overflow selects Full (proven by X), consumes `full_requested`, and leaves live arenas intact.
-#[test]
-fn rc_overflow_requests_full_without_dropping_candidates() {
-    collector_test(RC, || unsafe {
-        let (xa, xb) = x_hidden();
-        let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
-        for _ in 0..CANDIDATE_CAP {
-            let k = dynamic();
-            bork_arena_retain_strong(k);
-            bork_arena_release_strong(k);
-            keepers.push(k);
-        }
-        assert_eq!(cands().len(), CANDIDATE_CAP);
-        assert!(!full_requested());
-        // Re-buffering an existing candidate deduplicates and stays at CAP.
-        bork_arena_retain_strong(keepers[0]);
-        bork_arena_release_strong(keepers[0]);
-        assert_eq!(cands().len(), CANDIDATE_CAP);
-        assert!(!full_requested());
-        // CAP+1 triggers full_requested without dropping any entry.
-        let extra = dynamic();
-        bork_arena_retain_strong(extra);
-        bork_arena_release_strong(extra);
-        keepers.push(extra);
-        assert_eq!(cands().len(), CANDIDATE_CAP + 1);
-        assert!(full_requested());
-        let before = collector::stats().arenas_destroyed;
-        safepoint();
-        // Mode: X is collected (Incremental cannot see X).
-        assert!(!alive(xa) && !alive(xb), "overflow must run Full");
-        // Consumption: request and buffer cleared.
-        assert!(!full_requested());
-        assert!(cands().is_empty());
-        assert_eq!(flag(), 0);
-        // Outcome: every keeper survived, exactly X destroyed.
-        assert!(keepers.iter().all(|&k| alive(k)));
-        assert_eq!(collector::stats().arenas_destroyed, before + 2);
-        release_keepers(&keepers);
-    });
-}
-
-/// 3f: `force_collect` always runs Full and consumes any pending `full_requested`.
-#[test]
-fn rc_force_collect_runs_full_and_consumes_full_requested() {
-    // Variant 1: after CAP+1 candidates, force_collect consumes full_requested and clears the buffer.
-    collector_test(RC, || unsafe {
-        let (_a, _b, keepers) = armed_overflow();
-        assert_eq!(collector::force_collect(), 2);
-        assert!(!full_requested());
-        assert!(cands().is_empty());
-        assert!(!pending());
-        let collections = collector::stats().collections;
-        safepoint();
-        assert_eq!(collector::stats().collections, collections);
-        release_keepers(&keepers);
-    });
-    // Variant 2: hidden X with only one live candidate buffered; force_collect still runs Full and finds X.
-    collector_test(RC, || unsafe {
-        let (xa, xb) = x_hidden();
-        let l = dynamic();
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        assert!(!full_requested());
-        assert_eq!(collector::force_collect(), 2);
-        assert!(!alive(xa) && !alive(xb));
-        assert!(alive(l));
-        bork_arena_release_strong(l);
-    });
-}
-
-/// 3g: R-hybrid budget starts at 0, triggers first automatic Full, enforces strict `>`, and resets `spent`.
-#[test]
-fn rc_hybrid_budget_start_strict_threshold_and_reset() {
-    collector_test(RC_HYBRID, || unsafe {
-        let l = dynamic();
-        let m = dynamic();
-        handle(l, m); // forward edge before the gate: ignored
-        let (a, b) = gated_pair(); // D = {l, m, a, b}; settle() ran Incr on {a, b} with edge b->a (cost 3)
-        assert_eq!(budget(), 0, "start budget is 0");
-        assert_eq!(spent(), 3, "settle charged |S| + |E_S| = 2 + 1");
-        // poll A: 3 > 0 -> first automatic Full: D = 4, edges l->m and b->a (cost 6), spent reset to 0.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert_eq!(budget(), 6, "only Full sets budget");
-        assert_eq!(spent(), 0);
-        assert!(alive(a) && alive(b) && alive(l) && alive(m));
-        // Hide X = {a, b} (edge a->b added).
-        tests_hooks::E2_DISABLED.set(true);
-        bork_arena_register_strong_root(a, b);
-        tests_hooks::E2_DISABLED.set(false);
-        // poll 1: 0 > 6? no -> Incr on seed {l}, S = {l, m}, E_S = {l->m}, cost 3.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert!(alive(a) && alive(b), "poll 1 is Incremental");
-        assert_eq!(spent(), 3);
-        // poll 2: 3 > 6? no -> Incr, spent == budget == 6.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert!(alive(a) && alive(b), "poll 2 is Incremental");
-        assert_eq!(spent(), 6);
-        // poll 3: 6 > 6? no (strict >) -> Incr, spent == 9.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert!(alive(a) && alive(b), "poll 3 must still be Incremental (strict >)");
-        assert_eq!(spent(), 9);
-        // poll 4: 9 > 6 -> Full, X collected, reset spent = 0, budget = 4 + 3 = 7.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert!(!alive(a) && !alive(b), "poll 4 must be Full");
-        assert_eq!(spent(), 0);
-        assert_eq!(budget(), 7, "D = 4 (l, m, a, b) + 3 edges (l->m, b->a, a->b); charge runs before destroy_set");
-        // poll 5: 0 > 7? no -> Incr, spent == 3.
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert_eq!(spent(), 3);
-        assert!(alive(l) && alive(m));
-        bork_arena_release_strong(l);
-        bork_arena_release_strong(m);
-    });
-    // Same sequence under RC-pure: never charges, never runs Full automatically.
-    collector_test(RC, || unsafe {
-        let l = dynamic();
-        let m = dynamic();
-        handle(l, m);
-        let (a, b) = gated_pair();
-        assert_eq!((spent(), budget()), (0, 0));
-        bork_arena_retain_strong(l);
-        bork_arena_release_strong(l);
-        safepoint();
-        assert_eq!((spent(), budget()), (0, 0));
-        tests_hooks::E2_DISABLED.set(true);
-        bork_arena_register_strong_root(a, b);
-        tests_hooks::E2_DISABLED.set(false);
-        for _ in 0..5 {
-            bork_arena_retain_strong(l);
-            bork_arena_release_strong(l);
-            safepoint();
-            assert!(alive(a) && alive(b), "R-pure never switches to Full on budget");
-            assert_eq!((spent(), budget()), (0, 0));
-        }
-        assert_eq!(collector::force_collect(), 2);
-        bork_arena_release_strong(l);
-        bork_arena_release_strong(m);
-    });
-}
-
-/// 3h: Gate flip under R seeds nothing (Theorem G2) and pre-gate cycles are collected once their roots drop.
-#[test]
-fn rc_gate_flip_does_not_seed_and_collects_pre_gate_ring() {
-    for cfg in [RC, RC_HYBRID] {
-        // Part 1: in-flight Back handle opens the gate without seeding.
-        collector_test(cfg, || unsafe {
-            let a = dynamic();
-            let b = dynamic();
-            let mut in_flight = bork_ref_create_adaptive(b, a, object(a));
-            assert!(backward_seen());
-            assert!(!pending());
-            assert!(!full_requested());
-            assert_eq!(flag(), 0);
-            assert!(cands().is_empty());
-            bork_ref_drop(&mut in_flight);
-            bork_arena_release_strong(a);
-            bork_arena_release_strong(b);
-            settle();
-            assert!(!alive(a) && !alive(b));
-        });
-        // Part 2: ring of 4 pre-gate arenas collected via Incremental after creators drop.
-        collector_test(cfg, move || unsafe {
-            let early: Vec<_> = (0..4).map(|_| dynamic()).collect();
-            handle(early[0], early[1]);
-            handle(early[1], early[2]);
-            handle(early[2], early[3]);
-            handle(early[3], early[0]);
-            assert!(backward_seen());
-            for &n in &early {
-                bork_arena_release_strong(n);
-            }
-            settle();
-            assert!(early.iter().all(|&n| !alive(n)));
-            if cfg == RC_HYBRID {
-                assert_eq!(budget(), 0, "collected via Incremental, not Full");
-            }
-        });
-    }
-}
-
-/// Annex v6 §11.3: a new `full_requested` raised by destruction stays armed after the current Full finishes.
-#[test]
-fn rc_new_full_requested_during_destruction_survives_the_finished_collection() {
-    for cfg in [RC, RC_HYBRID] {
-        collector_test(cfg, || unsafe {
-            let (a, b) = gated_pair();
-            let mut survivors = Vec::with_capacity(CANDIDATE_CAP + 1);
-            for _ in 0..=CANDIDATE_CAP {
-                let s = dynamic();
-                handle(a, s); // forward Strong edge: s has rc = 2 (creator + handle from a)
-                survivors.push(s);
-            }
-            settle();
-            assert!(cands().is_empty());
-            // Close the dead cycle {a, b}.
-            bork_arena_register_strong_root(a, b);
-            // Overflow the current generation so the upcoming poll consumes a pending full_requested.
-            for &s in &survivors {
-                bork_arena_retain_strong(s);
-                bork_arena_release_strong(s);
-            }
-            assert!(full_requested(), "current generation must overflow");
-            let expected_next: BTreeSet<usize> = survivors.iter().map(|s| s.addr()).collect();
-            let before = collector::stats().collections;
-            bork_gc_poll();
-            // Old collection finished: {a, b} destroyed, all survivors alive.
-            assert_eq!(collector::stats().collections, before + 1);
-            assert!(!alive(a) && !alive(b));
-            assert!(survivors.iter().all(|&s| alive(s)));
-            // Destruction of `a` released CAP+1 handles onto survivors (2 -> 1 each), overflowing the NEW generation.
-            assert_eq!(cands(), expected_next, "new generation candidates must not be cleared");
-            assert!(full_requested(), "new generation full_requested must survive the finished collection");
-            assert!(pending());
-            assert_eq!(flag(), 1);
-            // The next poll executes the required collection and clears the new generation.
-            bork_gc_poll();
-            assert_eq!(collector::stats().collections, before + 2);
-            assert!(cands().is_empty());
-            assert!(!full_requested());
-            assert!(!pending());
-            assert_eq!(flag(), 0);
-            assert!(survivors.iter().all(|&s| alive(s)));
-            release_keepers(&survivors);
-        });
-    }
-}
 
 #[test]
 fn a_domain_without_collection_never_touches_the_flag_and_a_non_owner_thread_never_polls() {
@@ -1254,8 +836,8 @@ fn a_new_owners_pending_work_survives_the_old_owners_teardown() {
 
 // ---- level B: operation sequences against an independent model -----------------------------------------------------
 
-struct Sim {
-    exists: Vec<bool>,
+pub(super) struct Sim {
+    pub(super) exists: Vec<bool>,
     creator: Vec<bool>,
     obs: Vec<usize>,
     /// `(from, to, is_root)`.
@@ -1340,8 +922,8 @@ impl Sim {
     }
 }
 
-struct World {
-    nodes: Vec<*mut c_void>,
+pub(super) struct World {
+    pub(super) nodes: Vec<*mut c_void>,
     slots: Vec<Option<*mut RefHandle>>,
     /// The object pointer the TEST allocated for each handle: what an observation must report.
     objects: Vec<*mut c_void>,
@@ -1352,7 +934,7 @@ struct World {
     weak_handles: Vec<Option<(*mut RefHandle, *mut c_void)>>,
     observations: Vec<Option<(usize, RefObservation)>>,
     stats: WeakStats,
-    sim: Sim,
+    pub(super) sim: Sim,
 }
 
 /// Aggregate Level-B Weak coverage (asserted by `random_operation_sequences_match_the_independent_model`).
@@ -1366,7 +948,7 @@ struct WeakStats {
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
     }
 
@@ -1381,7 +963,7 @@ impl World {
         }
     }
 
-    unsafe fn new_node(&mut self) {
+    pub(super) unsafe fn new_node(&mut self) {
         self.nodes.push(dynamic());
         self.sim.exists.push(true);
         self.sim.creator.push(true);
@@ -1389,7 +971,7 @@ impl World {
         self.check("new_node");
     }
 
-    unsafe fn add_handle(&mut self, from: usize, to: usize) {
+    pub(super) unsafe fn add_handle(&mut self, from: usize, to: usize) {
         let (a, t) = (self.nodes[from], self.nodes[to]);
         let obj = object(t);
         let slot = slot_in(a);
@@ -1467,7 +1049,7 @@ impl World {
         self.check("register_root");
     }
 
-    unsafe fn release_creator(&mut self, i: usize) {
+    pub(super) unsafe fn release_creator(&mut self, i: usize) {
         bork_arena_release_strong(self.nodes[i]);
         self.sim.creator[i] = false;
         self.sim.cascade(i);
@@ -1510,7 +1092,7 @@ impl World {
     /// Ordinary safepoints until the flag is down: each one collects exactly when the flag is up, and `check` ties the
     /// flag (and R's candidate coverage) to existing garbage. Settling matters: later events must not be hidden by work
     /// that is still pending.
-    unsafe fn safepoint(&mut self) {
+    pub(super) unsafe fn safepoint(&mut self) {
         for k in 0..4 {
             let was_up = flag() == 1;
             let before = collector::stats();
@@ -1553,7 +1135,7 @@ impl World {
         (r, executed)
     }
 
-    unsafe fn check(&self, what: &str) {
+    pub(super) unsafe fn check(&self, what: &str) {
         for (i, &node) in self.nodes.iter().enumerate() {
             assert_eq!(alive(node), self.sim.exists[i], "{what}: node {i} existence");
             if self.sim.exists[i] {
@@ -1573,10 +1155,11 @@ impl World {
         let garbage = self.sim.garbage();
         // Policy R coverage invariant (CI), checked independently of `full_requested()` using only the model graph.
         if let Some(tokens) = RUNTIME.with(|r| r.borrow().policy.candidates()) {
+            let index: HashMap<usize, usize> = self.nodes.iter().enumerate().map(|(i, n)| (n.addr(), i)).collect();
             let mut cov: BTreeSet<usize> = BTreeSet::new();
             let mut work: Vec<usize> = Vec::new();
             for id in tokens {
-                if let Some(idx) = self.nodes.iter().position(|n| n.addr() == id.as_usize()) {
+                if let Some(&idx) = index.get(&id.as_usize()) {
                     if self.sim.exists[idx] && cov.insert(idx) {
                         work.push(idx);
                     }
@@ -1601,7 +1184,7 @@ impl World {
     }
 
     /// Releases every observation and creator count, then one forced collection for what only a collector can free.
-    unsafe fn tear_down(&mut self, what: &str) {
+    pub(super) unsafe fn tear_down(&mut self, what: &str) {
         for j in 0..self.observations.len() {
             if self.observations[j].is_some() {
                 self.release_observation(j);
@@ -1857,42 +1440,6 @@ fn random_operation_sequences_match_the_independent_model() {
     eprintln!("level-B diff coverage (rc-hybrid): {hyb_cov:?}");
 }
 
-/// 4g: At CAP+1, the overflow token is the sole CI coverage of a dead cycle; overflow must keep it and run Full.
-#[test]
-fn rc_overflow_ci_token_cap_plus_one_is_sole_coverage() {
-    collector_test(RC, || unsafe {
-        let mut w = World::new();
-        w.new_node(); // 0
-        w.new_node(); // 1
-        w.add_handle(0, 1);
-        w.add_handle(1, 0); // gate opens; E2 buffers 0 and 1
-        w.release_creator(0); // node 1 keeps its creator; cycle lives
-        w.safepoint();
-        assert!(cands().is_empty());
-        let mut expected: BTreeSet<usize> = BTreeSet::new();
-        for _ in 0..CANDIDATE_CAP {
-            let idx = w.nodes.len();
-            w.new_node();
-            let n = w.nodes[idx];
-            bork_arena_retain_strong(n);
-            bork_arena_release_strong(n); // balanced; model unchanged
-            expected.insert(n.addr());
-        }
-        assert_eq!(cands(), expected);
-        assert!(!full_requested());
-        w.check("at CAP");
-        // Node 1 still has rc=1 via edge 0->1: E1 buffers node 1 as token CAP+1, the SOLE coverage of cycle {0, 1}.
-        expected.insert(w.nodes[1].addr());
-        w.release_creator(1);
-        assert_eq!(cands(), expected);
-        assert!(full_requested());
-        w.safepoint();
-        assert!(!w.sim.exists[0] && !w.sim.exists[1]);
-        assert!(!full_requested());
-        assert!(cands().is_empty());
-        w.tear_down("overflow CAP+1 CI");
-    });
-}
 
 /// 4h: Deterministic shared Full collection with a dead cycle beside a rooted component matches T exactly.
 #[test]

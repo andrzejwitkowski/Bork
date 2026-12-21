@@ -11,6 +11,8 @@ mod gc_config;
 mod collector;
 #[cfg(test)]
 mod collector_tests;
+#[cfg(test)]
+mod policy_r_tests;
 // RFC 0008 §10.2: transactional destruction of a garbage set; called by the collector (#438).
 mod destroy_set;
 #[cfg(test)]

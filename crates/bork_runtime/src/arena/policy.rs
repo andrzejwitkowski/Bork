@@ -159,35 +159,46 @@ struct Trial {
     budget: u64,
 }
 
-/// Policy T, plus optional `Trial` state for R-pure / R-hybrid. `members` is `None` until the backward gate opens:
+/// Per-policy state inside `TracingT`: T counts events; R-pure / R-hybrid buffer candidates.
+enum PolicyState {
+    /// Events since the last `take_work` (Policy T). Counted only after the gate: before it nothing can be a dead cycle (§7.2).
+    Tracing { work: u64 },
+    /// State for R-pure (`hybrid = false`) and R-hybrid (`hybrid = true`).
+    Trial(Trial),
+}
+
+impl Default for PolicyState {
+    fn default() -> Self {
+        Self::Tracing { work: 0 }
+    }
+}
+
+/// Policy T, R-pure and R-hybrid behind static dispatch. `members` is `None` until the backward gate opens:
 /// before that the counted-edge graph is acyclic (§7.2) and no analysis is needed, and an uninitialised membership
 /// must never pass for a complete snapshot.
 #[derive(Default)]
 pub(super) struct TracingT {
     members: Option<Membership>,
-    /// Events since the last `take_work` (Policy T). Counted only after the gate: before it nothing can be a dead cycle (§7.2).
-    work: u64,
-    /// `Some` for R-pure / R-hybrid, `None` for Policy T.
-    rc: Option<Trial>,
+    state: PolicyState,
 }
 
 impl TracingT {
     pub(super) fn new(mode: GcMode) -> Self {
-        let rc = match mode {
-            GcMode::Off | GcMode::Tracing => None,
-            GcMode::Rc | GcMode::RcHybrid => Some(Trial { hybrid: mode == GcMode::RcHybrid, ..Trial::default() }),
+        let state = match mode {
+            GcMode::Off | GcMode::Tracing => PolicyState::Tracing { work: 0 },
+            GcMode::Rc | GcMode::RcHybrid => PolicyState::Trial(Trial { hybrid: mode == GcMode::RcHybrid, ..Trial::default() }),
         };
-        Self { rc, ..Self::default() }
+        Self { state, ..Self::default() }
     }
 
     fn note(&mut self, id: ArenaId) {
         let Some(members) = self.members.as_ref() else { return };
-        match self.rc.as_mut() {
-            None => {
+        match &mut self.state {
+            PolicyState::Tracing { work } => {
                 // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
-                self.work = self.work.checked_add(1).expect("collector work overflow");
+                *work = work.checked_add(1).expect("collector work overflow");
             }
-            Some(rc) => {
+            PolicyState::Trial(rc) => {
                 if !members.pos.contains_key(&id) {
                     return;
                 }
@@ -203,7 +214,10 @@ impl TracingT {
 
     #[cfg(test)]
     pub(super) fn work(&self) -> u64 {
-        self.work
+        match &self.state {
+            PolicyState::Tracing { work } => *work,
+            PolicyState::Trial(_) => 0,
+        }
     }
 
     #[cfg(test)]
@@ -218,22 +232,34 @@ impl TracingT {
 
     #[cfg(test)]
     pub(super) fn candidates(&self) -> Option<Vec<ArenaId>> {
-        self.rc.as_ref().map(|r| r.next.ids.clone())
+        match &self.state {
+            PolicyState::Tracing { .. } => None,
+            PolicyState::Trial(r) => Some(r.next.ids.clone()),
+        }
     }
 
     #[cfg(test)]
     pub(super) fn full_requested(&self) -> bool {
-        self.rc.as_ref().is_some_and(|r| r.full_requested)
+        match &self.state {
+            PolicyState::Tracing { .. } => false,
+            PolicyState::Trial(r) => r.full_requested,
+        }
     }
 
     #[cfg(test)]
     pub(super) fn spent(&self) -> u64 {
-        self.rc.as_ref().map_or(0, |r| r.spent)
+        match &self.state {
+            PolicyState::Tracing { .. } => 0,
+            PolicyState::Trial(r) => r.spent,
+        }
     }
 
     #[cfg(test)]
     pub(super) fn budget(&self) -> u64 {
-        self.rc.as_ref().map_or(0, |r| r.budget)
+        match &self.state {
+            PolicyState::Tracing { .. } => 0,
+            PolicyState::Trial(r) => r.budget,
+        }
     }
 }
 
@@ -250,8 +276,8 @@ impl CyclePolicy for TracingT {
         }
         self.members = Some(m);
         // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
-        if self.rc.is_none() {
-            self.work = 1;
+        if let PolicyState::Tracing { work } = &mut self.state {
+            *work = 1;
         }
     }
 
@@ -277,24 +303,29 @@ impl CyclePolicy for TracingT {
 
     fn has_pending(&self) -> bool {
         self.members.is_some()
-            && match &self.rc {
-                None => self.work > 0,
-                Some(r) => r.full_requested || !r.next.ids.is_empty(),
+            && match &self.state {
+                PolicyState::Tracing { work } => *work > 0,
+                PolicyState::Trial(r) => r.full_requested || !r.next.ids.is_empty(),
             }
     }
 
     fn take_work(&mut self, force_full: bool) -> Batch {
-        let _ = std::mem::take(&mut self.work);
-        let Some(r) = self.rc.as_mut() else {
-            return Batch::FULL;
-        };
-        let requested = std::mem::take(&mut r.full_requested);
-        let full = force_full || requested || (r.hybrid && r.spent > r.budget);
-        let seeds = std::mem::take(&mut r.next).ids;
-        if full {
-            Batch::FULL
-        } else {
-            Batch { full: false, seeds }
+        match &mut self.state {
+            PolicyState::Tracing { work } => {
+                let _ = std::mem::take(work);
+                Batch::FULL
+            }
+            PolicyState::Trial(r) => {
+                let requested = std::mem::take(&mut r.full_requested);
+                // shortcut: over-budget waits for the next E1/E2 event (or EAGER safepoint) to run Full; tune in #394.
+                let full = force_full || requested || (r.hybrid && r.spent > r.budget);
+                let seeds = std::mem::take(&mut r.next).ids;
+                if full {
+                    Batch::FULL
+                } else {
+                    Batch { full: false, seeds }
+                }
+            }
         }
     }
 
@@ -317,10 +348,11 @@ impl CyclePolicy for TracingT {
     }
 
     fn charge(&mut self, batch: &Batch, stats: Stats) {
-        let Some(r) = self.rc.as_mut() else { return };
+        let PolicyState::Trial(r) = &mut self.state else { return };
         if !r.hybrid {
             return;
         }
+        // shortcut: budget uses pre-destroy |D|+|E_D| from the last Full (can over-estimate after big reclaims); tune in #394.
         let cost = u64::try_from(stats.members)
             .ok()
             .zip(u64::try_from(stats.edges).ok())
@@ -410,14 +442,16 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
     stats.members = n;
     stats.edges = edges.len();
     // Debug-only completeness verification of D for both Full and Incremental (O(|controls| + |D|)), outside the
-    // O(|S| + |E_S|) graph-analysis bound. Full already checked every member of D above; Incremental checks the full
-    // membership here so a stale or replaced member cannot pass via matching counts alone.
+    // O(|S| + |E_S|) graph-analysis bound. Kept here (even though `collect_once` also scans controls) so standalone
+    // `analyze_now` / `analyze_with` callers get the same check.
     #[cfg(feature = "debug-runtime")]
     {
         let full_d = d.unwrap_or(&*s);
         assert_eq!(full_d.ids.len(), full_d.pos.len(), "duplicate or desynced member in D");
         for (idx, &id) in full_d.ids.iter().enumerate() {
-            assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
+            if full_d.pos.get(&id) != Some(&idx) {
+                return Err(PolicyError::StaleMember(id.as_usize()));
+            }
             if d.is_some() {
                 controls
                     .get(&id)
