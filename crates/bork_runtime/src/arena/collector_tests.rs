@@ -760,6 +760,31 @@ fn rc_incremental_collects_candidate_closure_without_seeing_hidden_cycle() {
     });
 }
 
+/// Completeness across multiple disconnected seeds: a live candidate buffered before an unrooted cycle must not hide it.
+#[test]
+fn rc_incremental_processes_all_seeds_in_batch() {
+    collector_test(RC, || unsafe {
+        let mut w = World::new();
+        w.new_node(); // 0: live bystander, buffered first
+        w.new_node(); // 1: dead cycle
+        w.new_node(); // 2: dead cycle
+        w.add_handle(1, 2);
+        w.add_handle(2, 1);
+        w.safepoint();
+        assert!(cands().is_empty());
+        // Buffer node 0 first (unrelated live node).
+        bork_arena_retain_strong(w.nodes[0]);
+        bork_arena_release_strong(w.nodes[0]);
+        // Then make disconnected cycle {1, 2} unreachable (buffered after node 0).
+        w.release_creator(1);
+        w.release_creator(2);
+        assert_eq!(cands().len(), 3);
+        w.safepoint();
+        assert!(w.sim.exists[0] && !w.sim.exists[1] && !w.sim.exists[2]);
+        w.tear_down("multi-seed incremental");
+    });
+}
+
 /// 3b: A dead token remains buffered until `take_work` filters it against D.
 #[test]
 fn rc_dead_token_is_filtered_at_take_work() {
