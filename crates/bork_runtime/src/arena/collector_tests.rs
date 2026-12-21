@@ -21,11 +21,11 @@ use crate::refs::*;
 /// Collection ownership is process-unique, so every test that enables it runs under this lock.
 static COLLECTOR_LOCK: Mutex<()> = Mutex::new(());
 
-const OFF: GcConfig = GcConfig { mode: GcMode::Off, eager: false };
-const TRACING: GcConfig = GcConfig { mode: GcMode::Tracing, eager: false };
-const EAGER: GcConfig = GcConfig { mode: GcMode::Tracing, eager: true };
-pub(super) const RC: GcConfig = GcConfig { mode: GcMode::Rc, eager: false };
-pub(super) const RC_HYBRID: GcConfig = GcConfig { mode: GcMode::RcHybrid, eager: false };
+const OFF: GcConfig = GcConfig::with_mode(GcMode::Off, false);
+const TRACING: GcConfig = GcConfig::with_mode(GcMode::Tracing, false);
+const EAGER: GcConfig = GcConfig::with_mode(GcMode::Tracing, true);
+pub(super) const RC: GcConfig = GcConfig::with_mode(GcMode::Rc, false);
+pub(super) const RC_HYBRID: GcConfig = GcConfig::with_mode(GcMode::RcHybrid, false);
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     COLLECTOR_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -682,7 +682,7 @@ fn a_domain_without_collection_never_touches_the_flag_and_a_non_owner_thread_nev
 #[test]
 fn off_mode_keeps_the_flag_down_and_eager_without_collection_is_a_no_op() {
     for eager in [false, true] {
-        collector_test(GcConfig { mode: GcMode::Off, eager }, move || unsafe {
+        collector_test(GcConfig::with_mode(GcMode::Off, eager), move || unsafe {
             let a = dynamic();
             let b = dynamic();
             handle(b, a); // the gate opens in the policy, but there is no owner
@@ -1565,7 +1565,7 @@ fn weak_observe_live_then_expired_through_the_model() {
 #[test]
 fn under_eager_every_safepoint_leaves_the_model_without_garbage() {
     let _lock = lock();
-    for cfg in [EAGER, GcConfig { mode: GcMode::Rc, eager: true }, GcConfig { mode: GcMode::RcHybrid, eager: true }] {
+    for cfg in [EAGER, GcConfig::with_mode(GcMode::Rc, true), GcConfig::with_mode(GcMode::RcHybrid, true)] {
         for seed in 1..=60u64 {
             run(move || {
                 with_config(cfg, || unsafe {
@@ -1612,7 +1612,12 @@ fn child(case: &str, envs: &[(&str, &str)], audit: bool) -> std::process::Output
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command.args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"]).env(CHILD_ENV, case);
     // Never inherit: the result must not depend on the parent's environment.
-    command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER");
+    command
+        .env_remove("BORK_ADAPTIVE_GC")
+        .env_remove("BORK_ADAPTIVE_GC_EAGER")
+        .env_remove("BORK_ADAPTIVE_GC_K")
+        .env_remove("BORK_ADAPTIVE_GC_WORK")
+        .env_remove("BORK_ADAPTIVE_GC_TIMING");
     for (k, v) in envs {
         command.env(k, v);
     }
