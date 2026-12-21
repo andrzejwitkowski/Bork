@@ -1,0 +1,49 @@
+// ops: 100000
+// scalable: REP
+// mem-gib: 0.3
+// steady: 1
+// rlat: 0
+// expect-off-stdout: 1001\n1002\n42\n
+// expect-gc-stdout: 1001\n1002\n42\n
+// expect-exit: 0
+// check: retention>=400000
+class Big {
+    data: Vec<i32>
+}
+
+class Small {
+    id: i32
+    big: Ref<Big>
+}
+
+fun makeShared(n: i32): Ref<Small> {
+    var data: Vec<i32> = vecWithCapacity(n)
+    var i = 0
+    while (i < n) {
+        data.push(i)
+        i = i + 1
+    }
+    val b: Ref<Big> = Big(data)
+    val s: Ref<Small> = Small(42, b)
+    return s
+}
+
+fun main(): i32 {
+    val n = 100000
+    var keep: Ref<Small> = makeShared(n)
+    println(1001)
+    var s = 0
+    var acc = 0
+    while (s < REP) {
+        acc = acc + s
+        s = s + 1
+    }
+    if (acc < 0) { return 1 }
+    println(1002)
+    var out = 0
+    if val sm = keep {
+        out = sm.id
+    }
+    println(out)
+    return 0
+}

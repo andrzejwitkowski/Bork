@@ -1,0 +1,27 @@
+// ops: 1000000
+// scalable: 0
+// mem-gib: 6.0
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 1000000
+// expect-gc-stdout: 1000000
+// expect-exit: 0
+// check: cascade
+class Node {
+    id: i32
+    next: ArenaRef<Node>
+}
+
+fun main(): i32 {
+    val n = 1000000
+    var head: ArenaRef<Node> = None
+    var i = 0
+    while (i < n) {
+        val cur = Node(i, head)
+        head = cur
+        i = i + 1
+    }
+    head = None
+    println(n)
+    return 0
+}

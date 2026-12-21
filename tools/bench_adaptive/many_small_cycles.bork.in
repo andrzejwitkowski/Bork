@@ -1,0 +1,34 @@
+// ops: 200000
+// scalable: 0
+// mem-gib: 1.4
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 100000
+// expect-gc-stdout: 100000
+// expect-exit: 0
+// check: reclaim>=200000
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+
+fun makePair(id: i32) {
+    val a = Node(id, None)
+    val b: ArenaRef<Node> = Node(id + 1, a)
+    a.peer = b
+}
+
+fun main(): i32 {
+    val n = 100000
+    var i = 0
+    while (i < n) {
+        makePair(i)
+        i = i + 1
+    }
+    var sp = 0
+    while (sp < 8192) {
+        sp = sp + 1
+    }
+    println(n)
+    return 0
+}

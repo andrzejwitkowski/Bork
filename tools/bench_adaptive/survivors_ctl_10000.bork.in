@@ -1,0 +1,43 @@
+// ops: 10000
+// scalable: REP
+// mem-gib: 0.2
+// steady: 1
+// rlat: 0
+// expect-off-stdout: 1001\n1002\n0\n
+// expect-gc-stdout: 1001\n1002\n0\n
+// expect-exit: 0
+// check: helper
+class Tiny {
+    a: i64
+    b: i64
+}
+
+fun main(): i32 {
+    val n = 10000
+    var holder: Vec<Ref<Tiny>> = vecWithCapacity(n)
+    var i = 0
+    while (i < n) {
+        holder.push(None)
+        i = i + 1
+    }
+    println(1001)
+    var s = 0
+    var acc = 0
+    while (s < REP) {
+        acc = acc + s
+        s = s + 1
+    }
+    if (acc < 0) { return 1 }
+    println(1002)
+    var sum: i64 = 0
+    var k = 0
+    while (k < holder.len()) {
+        val item = holder.get(k)
+        if val x = item {
+            sum = sum + x.a
+        }
+        k = k + 1
+    }
+    println(sum)
+    return 0
+}

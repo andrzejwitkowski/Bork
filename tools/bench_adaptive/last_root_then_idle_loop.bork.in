@@ -1,0 +1,64 @@
+// ops: 1
+// scalable: REP
+// mem-gib: 0.2
+// steady: 1
+// rlat: 1
+// expect-off-stdout: 1000\n0\n1001\n1002\n
+// expect-gc-stdout: 1000\n1\n1001\n1002\n
+// expect-exit: 0
+// check: rlat
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+
+class Holder {
+    slot: Ref<Node>
+}
+
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+
+fun watch(w: ArenaRef<Node>): Node {
+    return Node(99, None, w)
+}
+
+fun main(): i32 {
+    val h = Holder(None)
+    {
+        val root = make()
+        h.slot = root
+    }
+    val probe = watch(h.slot)
+    // Drain any generation created during cycle construction.
+    var d = 0
+    while (d < 8192) {
+        d = d + 1
+    }
+    // Marker 1000 strictly before dropping the last external root.
+    println(1000)
+    h.slot = None
+    // Progress window of controlled safepoints.
+    var sp = 0
+    while (sp < 8192) {
+        sp = sp + 1
+    }
+    val gone = if (probe.child == None) { 1 } else { 0 }
+    println(gone)
+    // Steady phase for RSS sampling.
+    println(1001)
+    var s = 0
+    var acc = 0
+    while (s < REP) {
+        acc = acc + s
+        s = s + 1
+    }
+    if (acc < 0) { return 1 }
+    println(1002)
+    return 0
+}

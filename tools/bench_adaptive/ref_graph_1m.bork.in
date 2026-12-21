@@ -1,0 +1,41 @@
+// ops: 1000000
+// scalable: 0
+// mem-gib: 5.5
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 999999
+// expect-gc-stdout: 999999
+// expect-exit: 0
+// check: baseline
+class Node {
+    id: i32
+    next: ArenaRef<Node>
+}
+
+fun main(): i32 {
+    val n = 1000000
+    var nodes: Vec<ArenaRef<Node>> = vecWithCapacity(n)
+    nodes.push(Node(0, None))
+    var i = 1
+    while (i < n) {
+        val prev = nodes.get(i - 1)
+        nodes.push(Node(i, prev))
+        i = i + 1
+    }
+    var edges = 0
+    var j = 1
+    while (j < nodes.len()) {
+        val item = nodes.get(j)
+        if val a = item {
+            if val b = a.next {
+                if (b.id + 1 == a.id) {
+                    edges = edges + 1
+                }
+            }
+        }
+        j = j + 1
+    }
+    println(edges)
+    if (edges != n - 1) { return 2 }
+    return 0
+}
