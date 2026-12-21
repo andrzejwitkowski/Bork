@@ -372,6 +372,28 @@ impl Arena {
         true
     }
 
+    /// Pushes `ptr` onto the free list of `class`.
+    fn push_free(&mut self, ptr: *mut u8, class: usize) {
+        // SAFETY: page blocks are at least MIN_CLASS bytes, enough for a pointer.
+        unsafe {
+            ptr.cast::<*mut u8>()
+                .write_unaligned(self.free_lists[class])
+        };
+        self.free_lists[class] = ptr;
+    }
+
+    /// Returns a block of a class allocator directly to its free list without scanning pages or `large`.
+    #[allow(dead_code)]
+    fn release_class_block(&mut self, ptr: *mut u8, cap: usize) {
+        debug_assert!(
+            cap >= MIN_CLASS && cap <= LARGE_THRESHOLD && cap.is_power_of_two(),
+            "invalid class block capacity {cap}"
+        );
+        debug_assert!(self.live_bytes >= cap, "release of more bytes than the class allocator has live");
+        self.live_bytes -= cap;
+        self.push_free(ptr, floor_class(cap));
+    }
+
     /// Returns a block of `size` bytes obtained from this arena for reuse.
     /// `size` must be what the block was allocated or last grown to.
     fn free(&mut self, ptr: *mut u8, size: usize) {
@@ -394,13 +416,7 @@ impl Arena {
         if self.rewind_if_last(ptr, size) {
             return;
         }
-        let class = floor_class(size);
-        // SAFETY: page blocks are at least MIN_CLASS bytes, enough for a pointer.
-        unsafe {
-            ptr.cast::<*mut u8>()
-                .write_unaligned(self.free_lists[class])
-        };
-        self.free_lists[class] = ptr;
+        self.push_free(ptr, floor_class(size));
     }
 
     /// Resizes a block, in place when it is the last one on its page. Otherwise
