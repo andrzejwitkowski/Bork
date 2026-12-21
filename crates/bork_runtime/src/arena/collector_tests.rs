@@ -622,30 +622,36 @@ fn an_active_exclusive_borrow_blocks_the_poll_and_never_reaches_destroy_set() {
     }
 }
 
+unsafe fn assert_blocked_state_preserved(a: *mut c_void, b: *mut c_void, snap: &BlockedSnapshot, what: &str) {
+    IN_DESTRUCTION.set(true);
+    bork_gc_poll();
+    assert_eq!(collector::force_collect(), -2);
+    IN_DESTRUCTION.set(false);
+    assert_untouched(a, b, &format!("{what} IN_DESTRUCTION"));
+    assert_eq!(&blocked_snapshot(), snap, "{what} IN_DESTRUCTION mutated policy state");
+
+    PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
+    bork_gc_poll();
+    assert_eq!(collector::force_collect(), -2);
+    PENDING.with(|q| q.borrow_mut().clear());
+    assert_untouched(a, b, &format!("{what} PENDING"));
+    assert_eq!(&blocked_snapshot(), snap, "{what} PENDING mutated policy state");
+
+    AWAITING.set(1);
+    bork_gc_poll();
+    assert_eq!(collector::force_collect(), -2);
+    AWAITING.set(0);
+    assert_untouched(a, b, &format!("{what} AWAITING"));
+    assert_eq!(&blocked_snapshot(), snap, "{what} AWAITING mutated policy state");
+}
+
 #[test]
 fn destruction_in_progress_an_undrained_queue_and_awaiting_children_block_the_poll() {
     for cfg in [TRACING, RC, RC_HYBRID] {
         collector_test(cfg, move || unsafe {
             let (a, b) = armed();
             let snap = blocked_snapshot();
-            IN_DESTRUCTION.set(true);
-            bork_gc_poll();
-            assert_eq!(collector::force_collect(), -2);
-            IN_DESTRUCTION.set(false);
-            assert_untouched(a, b, &format!("{cfg:?} IN_DESTRUCTION"));
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} IN_DESTRUCTION mutated policy state");
-            PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
-            bork_gc_poll();
-            assert_eq!(collector::force_collect(), -2);
-            PENDING.with(|q| q.borrow_mut().clear());
-            assert_untouched(a, b, &format!("{cfg:?} PENDING"));
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} PENDING mutated policy state");
-            AWAITING.set(1);
-            bork_gc_poll();
-            assert_eq!(collector::force_collect(), -2);
-            AWAITING.set(0);
-            assert_untouched(a, b, &format!("{cfg:?} AWAITING"));
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} AWAITING mutated policy state");
+            assert_blocked_state_preserved(a, b, &snap, &format!("{cfg:?}"));
             safepoint();
             assert!(!alive(a) && !alive(b));
         });
@@ -671,20 +677,7 @@ fn blocked_polls_preserve_pending_full_requested_and_budget() {
                 assert_eq!(collector::force_collect(), -2);
             });
             assert_eq!(blocked_snapshot(), snap, "{cfg:?} exclusive borrow with overflow");
-            IN_DESTRUCTION.set(true);
-            bork_gc_poll();
-            assert_eq!(collector::force_collect(), -2);
-            IN_DESTRUCTION.set(false);
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} IN_DESTRUCTION with overflow");
-            PENDING.with(|q| q.borrow_mut().push_back(Task::Finalize(ArenaId::new(usize::MAX / 2))));
-            bork_gc_poll();
-            PENDING.with(|q| q.borrow_mut().clear());
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} PENDING with overflow");
-            AWAITING.set(1);
-            bork_gc_poll();
-            AWAITING.set(0);
-            assert_eq!(blocked_snapshot(), snap, "{cfg:?} AWAITING with overflow");
-            assert_untouched(a, b, &format!("{cfg:?} overflow blocked"));
+            assert_blocked_state_preserved(a, b, &snap, &format!("{cfg:?} overflow"));
             safepoint();
             assert!(!alive(a) && !alive(b));
             assert!(!full_requested());
@@ -1804,6 +1797,16 @@ fn assert_weak_coverage(label: &str, total: WeakStats) {
     assert!(total.owner_collected > 0, "{label}: no Weak owner destroyed by collection in 300 seeds: {total:?}");
 }
 
+impl WeakStats {
+    fn add(&mut self, other: WeakStats) {
+        self.created += other.created;
+        self.observed_live += other.observed_live;
+        self.observed_expired += other.observed_expired;
+        self.owner_rc_destroyed += other.owner_rc_destroyed;
+        self.owner_collected += other.owner_collected;
+    }
+}
+
 #[derive(Default, Debug)]
 struct DiffCoverage {
     pre_gate_force_attempts: u64,
@@ -1811,16 +1814,6 @@ struct DiffCoverage {
     compared_fulls: u64,
     skipped_diverged: u64,
     weak: WeakStats,
-}
-
-impl DiffCoverage {
-    fn add_weak(&mut self, s: WeakStats) {
-        self.weak.created += s.created;
-        self.weak.observed_live += s.observed_live;
-        self.weak.observed_expired += s.observed_expired;
-        self.weak.owner_rc_destroyed += s.owner_rc_destroyed;
-        self.weak.owner_collected += s.owner_collected;
-    }
 }
 
 #[test]
@@ -1831,14 +1824,10 @@ fn random_operation_sequences_match_the_independent_model() {
     let mut hyb_cov = DiffCoverage::default();
     for seed in 1..=300u64 {
         let t = run(move || with_config(TRACING, || unsafe { run_sequence(seed, 60) }));
-        t_total.created += t.weak.created;
-        t_total.observed_live += t.weak.observed_live;
-        t_total.observed_expired += t.weak.observed_expired;
-        t_total.owner_rc_destroyed += t.weak.owner_rc_destroyed;
-        t_total.owner_collected += t.weak.owner_collected;
+        t_total.add(t.weak);
         for (label, cfg, cov) in [("rc", RC, &mut rc_cov), ("rc-hybrid", RC_HYBRID, &mut hyb_cov)] {
             let r = run(move || with_config(cfg, || unsafe { run_sequence(seed, 60) }));
-            cov.add_weak(r.weak);
+            cov.weak.add(r.weak);
             cov.pre_gate_force_attempts += r.pre_gate_force_attempts;
             cov.post_gate_collections += r.post_gate_collections;
             for (step, r_surv) in &r.fulls {

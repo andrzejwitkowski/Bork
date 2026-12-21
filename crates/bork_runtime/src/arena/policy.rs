@@ -51,7 +51,7 @@ pub(super) enum PolicyError {
     CountMismatch { id: usize, rc: usize, ledger: usize },
 }
 
-/// Work done by one analysis, kept apart so the O(|D| + |E_D|) graph part is not mixed with the registry scan.
+/// Work done by one analysis, kept apart so the O(|S| + |E_S|) graph part is not mixed with the registry scan.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Stats {
     /// |S|.
@@ -175,30 +175,29 @@ impl TracingT {
     pub(super) fn new(mode: GcMode) -> Self {
         let rc = match mode {
             GcMode::Off | GcMode::Tracing => None,
-            GcMode::Rc => Some(Trial { hybrid: false, ..Trial::default() }),
-            GcMode::RcHybrid => Some(Trial { hybrid: true, ..Trial::default() }),
+            GcMode::Rc | GcMode::RcHybrid => Some(Trial { hybrid: mode == GcMode::RcHybrid, ..Trial::default() }),
         };
         Self { rc, ..Self::default() }
     }
 
-    fn note_event(&mut self) {
-        if self.members.is_some() {
-            // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
-            self.work = self.work.checked_add(1).expect("collector work overflow");
-        }
-    }
-
-    fn buffer(&mut self, id: ArenaId) {
+    fn note(&mut self, id: ArenaId) {
         let Some(members) = self.members.as_ref() else { return };
-        if !members.pos.contains_key(&id) {
-            return;
-        }
-        let Some(rc) = self.rc.as_mut() else { return };
-        if !rc.next.pos.contains_key(&id) {
-            rc.next.insert(id);
-        }
-        if rc.next.ids.len() > CANDIDATE_CAP {
-            rc.full_requested = true;
+        match self.rc.as_mut() {
+            None => {
+                // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
+                self.work = self.work.checked_add(1).expect("collector work overflow");
+            }
+            Some(rc) => {
+                if !members.pos.contains_key(&id) {
+                    return;
+                }
+                if !rc.next.pos.contains_key(&id) {
+                    rc.next.insert(id);
+                }
+                if rc.next.ids.len() > CANDIDATE_CAP {
+                    rc.full_requested = true;
+                }
+            }
         }
     }
 
@@ -269,19 +268,11 @@ impl CyclePolicy for TracingT {
     }
 
     fn on_decrement_nonzero(&mut self, id: ArenaId) {
-        if self.rc.is_some() {
-            self.buffer(id);
-        } else {
-            self.note_event();
-        }
+        self.note(id);
     }
 
     fn on_internalize(&mut self, owner: ArenaId) {
-        if self.rc.is_some() {
-            self.buffer(owner);
-        } else {
-            self.note_event();
-        }
+        self.note(owner);
     }
 
     fn has_pending(&self) -> bool {
@@ -331,8 +322,8 @@ impl CyclePolicy for TracingT {
             return;
         }
         let cost = u64::try_from(stats.members)
-            .and_then(|m| u64::try_from(stats.edges).map(|e| (m, e)))
             .ok()
+            .zip(u64::try_from(stats.edges).ok())
             .and_then(|(m, e)| m.checked_add(e))
             .unwrap_or_else(|| collector::collector_abort("R-hybrid cost overflow"));
         if batch.full {
@@ -384,18 +375,13 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
                         traced.push((_slot, target, kind));
                     }
                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
-                        let j = match s.pos.get(&tid) {
-                            Some(&j) => Some(j),
-                            None => match d.filter(|d| d.pos.contains_key(&tid)) {
-                                Some(_) => {
-                                    let sm = s.to_mut();
-                                    let j = sm.ids.len();
-                                    sm.insert(tid);
-                                    Some(j)
-                                }
-                                None => None,
-                            },
-                        };
+                        let j = s.pos.get(&tid).copied().or_else(|| {
+                            d.filter(|d| d.pos.contains_key(&tid))?;
+                            let sm = s.to_mut();
+                            let j = sm.ids.len();
+                            sm.insert(tid);
+                            Some(j)
+                        });
                         if let Some(j) = j {
                             edges.push((i as u32, j as u32));
                         }
@@ -429,17 +415,14 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
     #[cfg(feature = "debug-runtime")]
     {
         let full_d = d.unwrap_or(&*s);
-        if d.is_some() {
-            for (idx, &id) in full_d.ids.iter().enumerate() {
-                assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
+        assert_eq!(full_d.ids.len(), full_d.pos.len(), "duplicate or desynced member in D");
+        for (idx, &id) in full_d.ids.iter().enumerate() {
+            assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
+            if d.is_some() {
                 controls
                     .get(&id)
                     .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
                     .ok_or(PolicyError::StaleMember(id.as_usize()))?;
-            }
-        } else {
-            for (idx, &id) in full_d.ids.iter().enumerate() {
-                assert_eq!(full_d.pos.get(&id), Some(&idx), "duplicate or desynced member in D");
             }
         }
         let mut live = 0usize;
