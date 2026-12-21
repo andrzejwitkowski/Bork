@@ -209,15 +209,16 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_live_leases();
     }
     let batch = RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy, entry == Entry::Force));
+    let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
         panic!("test: panic after the work batch was taken");
     }
-    let analysis = match policy::analyze_with(&batch) {
+    let analysis = match policy::analyze_with(batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
-    RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, &batch, analysis.stats));
+    RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
     if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
         collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
     }

@@ -115,9 +115,9 @@ Konwersja jest niejawna i działa tylko tam, gdzie slot oczekuje uchwytu drugieg
 
 ### Cykle
 
-Cykl z krawędzią `Back` zbiera Policy T (mark-sweep) w safepointach. Jest włączana `BORK_ADAPTIVE_GC=tracing` i
-domyślnie wyłączona; nie ma publicznego `collect()`. Policy R/hybryda, `SmallArena` i triggery (#392, #393, #394)
-pozostają otwarte. Obserwacja po tym, jak obiekt stał się nieosiągalny, może jeszcze się udać do czasu zbioru
+Cykl z krawędzią `Back` zbiera kolektor (Policy T pod `tracing`, Policy R pod `rc`/`rc-hybrid`) w safepointach. Jest włączany
+`BORK_ADAPTIVE_GC=tracing|rc|rc-hybrid` i domyślnie wyłączony; nie ma publicznego `collect()`. `SmallArena` i triggery
+(#393, #394) pozostają otwarte. Obserwacja po tym, jak obiekt stał się nieosiągalny, może jeszcze się udać do czasu zbioru
 (RFC §3.5).
 
 ### Błędy kompilatora
@@ -905,7 +905,7 @@ fun bad(r: ArenaRef<Box>): i32 {
 - `ArenaRef<ArenaRef<T>>`, `Ref<Ref<T>>` i mieszane zagnieżdżenia nie są wspierane.
 - Bork świadomie nie ma osobnego typu `Weak<T>` — weak back-edges wybiera
   compiler automatycznie.
-- Cykle `ArenaRef<T>` nie powstają dzięki kolejności aren i weak back-edges; cykle z krawędzią `Back` (`Ref<T>`) zbiera tylko Policy T pod `BORK_ADAPTIVE_GC=tracing` (domyślnie wyłączona, bez publicznego `collect()`).
+- Cykle `ArenaRef<T>` nie powstają dzięki kolejności aren i weak back-edges; cykle z krawędzią `Back` (`Ref<T>`) zbiera kolektor (Policy T pod `tracing`, Policy R pod `rc`/`rc-hybrid`, domyślnie wyłączony, bez publicznego `collect()`).
 - `&T` nie może być polem ani typem zwracanym.
 - Nie można przechowywać borrows z child arena w parent field.
 - Analiza ucieczki przez zwykłe wywołania i ref-array jest konserwatywna i może

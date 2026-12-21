@@ -1220,6 +1220,11 @@ impl World {
         self.sim.live().into_iter().collect()
     }
 
+    /// Surviving arena indices read directly from runtime state (for runtime↔runtime differential checks).
+    fn runtime_live(&self) -> Vec<usize> {
+        (0..self.nodes.len()).filter(|&i| alive(self.nodes[i])).collect()
+    }
+
     fn handle_edges_from_live(&self) -> Vec<usize> {
         let live = self.sim.live();
         (0..self.sim.edges.len()).filter(|&k| matches!(self.sim.edges[k], Some((f, _, false)) if live.contains(&f))).collect()
@@ -1343,7 +1348,7 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
             94..=99 => {
                 let (_, executed) = w.force();
                 if executed {
-                    fulls.push((step, w.live_vec()));
+                    fulls.push((step, w.runtime_live()));
                 } else {
                     pre_gate_force_attempts += 1;
                 }
@@ -1463,7 +1468,7 @@ fn forced_full_survivors_match_t_dead_cycle_beside_rooted_component() {
                 let (destroyed, executed) = w.force();
                 assert!(executed);
                 assert_eq!(destroyed, 2);
-                let live = w.live_vec();
+                let live = w.runtime_live();
                 assert_eq!(live, vec![2, 3]);
                 w.tear_down(&format!("{cfg:?} forced full"));
                 live

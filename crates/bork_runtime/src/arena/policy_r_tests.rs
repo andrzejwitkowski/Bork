@@ -9,6 +9,7 @@ use super::collector_tests::{
     armed, assert_blocked_state_preserved, assert_untouched, blocked_snapshot, collector_test, flag, gated_pair, handle, pending,
     safepoint, settle, World, RC, RC_HYBRID,
 };
+use super::gc_config::{GcConfig, GcMode};
 use super::policy::CANDIDATE_CAP;
 use super::policy_tests::{alive, dynamic, object};
 use super::*;
@@ -40,10 +41,7 @@ unsafe fn x_hidden() -> (*mut c_void, *mut c_void) {
     (a, b)
 }
 
-/// Arms an R policy with both a live candidate batch and a pending `full_requested` (overflow via CAP+1 arenas),
-/// returning `(cycle_a, cycle_b, keepers)`.
-unsafe fn armed_overflow() -> (*mut c_void, *mut c_void, Vec<*mut c_void>) {
-    let (a, b) = armed();
+unsafe fn buffer_cap_plus_one() -> Vec<*mut c_void> {
     let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
     for _ in 0..=CANDIDATE_CAP {
         let k = dynamic();
@@ -51,6 +49,14 @@ unsafe fn armed_overflow() -> (*mut c_void, *mut c_void, Vec<*mut c_void>) {
         bork_arena_release_strong(k);
         keepers.push(k);
     }
+    keepers
+}
+
+/// Arms an R policy with both a live candidate batch and a pending `full_requested` (overflow via CAP+1 arenas),
+/// returning `(cycle_a, cycle_b, keepers)`.
+unsafe fn armed_overflow() -> (*mut c_void, *mut c_void, Vec<*mut c_void>) {
+    let (a, b) = armed();
+    let keepers = buffer_cap_plus_one();
     assert!(full_requested(), "CAP+1 candidates must raise full_requested");
     assert_eq!(flag(), 1);
     (a, b, keepers)
@@ -70,23 +76,21 @@ fn blocked_polls_preserve_pending_full_requested_and_budget() {
         collector_test(cfg, move || unsafe {
             let (a, b) = gated_pair();
             if cfg == RC_HYBRID {
-                // Establish a nonzero sampled budget so a blocked poll resetting `budget` to 0 is caught.
+                // Establish nonzero `budget` (3) and `spent` (3) so a blocked poll resetting either is caught.
                 assert_eq!(collector::force_collect(), 0);
-                assert!(budget() > 0);
+                assert_eq!((budget(), spent()), (3, 0));
+                bork_arena_retain_strong(b);
+                bork_arena_release_strong(b);
+                safepoint();
+                assert_eq!((budget(), spent()), (3, 3));
             }
             bork_arena_register_strong_root(a, b);
-            let mut keepers = Vec::with_capacity(CANDIDATE_CAP + 1);
-            for _ in 0..=CANDIDATE_CAP {
-                let k = dynamic();
-                bork_arena_retain_strong(k);
-                bork_arena_release_strong(k);
-                keepers.push(k);
-            }
+            let keepers = buffer_cap_plus_one();
             let snap = blocked_snapshot();
             assert!(snap.full_requested);
             assert_eq!(snap.flag, 1);
             if cfg == RC_HYBRID {
-                assert!(snap.budget > 0);
+                assert_eq!((snap.budget, snap.spent), (3, 3));
             }
             RUNTIME.with(|r| {
                 let _shared = r.borrow();
@@ -106,6 +110,11 @@ fn blocked_polls_preserve_pending_full_requested_and_budget() {
             assert!(!alive(a) && !alive(b));
             assert!(!full_requested());
             assert!(cands().is_empty());
+            if cfg == RC_HYBRID {
+                // Overflow ran Full: |D| = 2 + (CAP+1), |E_D| = 2 (sampled before destroy_set).
+                assert_eq!(spent(), 0);
+                assert_eq!(budget(), CANDIDATE_CAP as u64 + 5);
+            }
             release_keepers(&keepers);
         });
     }
@@ -158,9 +167,9 @@ fn rc_incremental_processes_all_seeds_in_batch() {
     });
 }
 
-/// 3b: A dead token remains buffered until `take_work` filters it against D.
+/// 3b: A dead token remains buffered until the batch is analysed: `collect` filters it against D for Incremental.
 #[test]
-fn rc_dead_token_is_filtered_at_take_work() {
+fn rc_dead_token_is_filtered_at_analysis() {
     collector_test(RC, || unsafe {
         let _pair = gated_pair();
         let x = dynamic();
@@ -319,6 +328,9 @@ fn rc_hybrid_budget_start_strict_threshold_and_reset() {
         safepoint();
         assert!(alive(a) && alive(b), "poll 3 must still be Incremental (strict >)");
         assert_eq!(spent(), 9);
+        // Over budget with an empty buffer: `has_pending()` stays false until the next event (or EAGER safepoint).
+        assert_eq!(flag(), 0);
+        assert!(!pending());
         // poll 4: 9 > 6 -> Full, X collected, reset spent = 0, budget = 4 + 3 = 7.
         bork_arena_retain_strong(l);
         bork_arena_release_strong(l);
@@ -483,5 +495,23 @@ fn rc_overflow_ci_token_cap_plus_one_is_sole_coverage() {
         assert!(!full_requested());
         assert!(cands().is_empty());
         w.tear_down("overflow CAP+1 CI");
+    });
+}
+
+#[test]
+fn rc_hybrid_eager_runs_full_on_next_safepoint_without_new_candidates() {
+    collector_test(GcConfig { mode: GcMode::RcHybrid, eager: true }, || unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        handle(b, a); // gate opens; E2 buffers b
+        safepoint();
+        assert_eq!(spent(), 3, "first safepoint runs Incremental on {{b, a}} with edge b->a");
+        assert_eq!(budget(), 0);
+        assert!(cands().is_empty());
+        safepoint();
+        assert_eq!(budget(), 3, "second EAGER safepoint runs Full despite empty candidate buffer");
+        assert_eq!(spent(), 0);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
     });
 }

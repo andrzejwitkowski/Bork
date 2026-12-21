@@ -77,13 +77,10 @@ pub(super) struct Analysis {
 
 /// Local work batch taken from the policy for one collection run.
 #[derive(Debug)]
-pub(super) struct Batch {
-    pub full: bool,
-    pub seeds: Vec<ArenaId>,
-}
-
-impl Batch {
-    pub(super) const FULL: Batch = Batch { full: true, seeds: Vec::new() };
+pub(super) enum Batch {
+    Full,
+    /// Candidate buffer detached from `Trial::next` with its `pos` index intact.
+    Incremental(Membership),
 }
 
 /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
@@ -103,10 +100,10 @@ pub(super) trait CyclePolicy {
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
     /// passed; work generated while the batch is destroyed accumulates into the next one.
     fn take_work(&mut self, force_full: bool) -> Batch;
-    /// Read-only analysis of the frozen snapshot.
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: &Batch) -> Result<Analysis, PolicyError>;
+    /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map).
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch) -> Result<Analysis, PolicyError>;
     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
-    fn charge(&mut self, batch: &Batch, stats: Stats);
+    fn charge(&mut self, full: bool, stats: Stats);
 }
 
 /// Static dispatch: T, R-pure and R-hybrid share `TracingT` (with an optional `Trial` state for R).
@@ -118,7 +115,7 @@ fn is_dynamic(mode: ArenaMode) -> bool {
 
 /// D (and the candidate buffer in R): a dense vector plus an index map, so insert and `swap_remove` are O(1) and the
 /// snapshot needs no sorting.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub(super) struct Membership {
     ids: Vec<ArenaId>,
     pos: HashMap<ArenaId, usize>,
@@ -313,41 +310,43 @@ impl CyclePolicy for TracingT {
         match &mut self.state {
             PolicyState::Tracing { work } => {
                 let _ = std::mem::take(work);
-                Batch::FULL
+                Batch::Full
             }
             PolicyState::Trial(r) => {
                 let requested = std::mem::take(&mut r.full_requested);
                 // shortcut: over-budget waits for the next E1/E2 event (or EAGER safepoint) to run Full; tune in #394.
                 let full = force_full || requested || (r.hybrid && r.spent > r.budget);
-                let seeds = std::mem::take(&mut r.next).ids;
+                let next = std::mem::take(&mut r.next);
                 if full {
-                    Batch::FULL
+                    Batch::Full
                 } else {
-                    Batch { full: false, seeds }
+                    Batch::Incremental(next)
                 }
             }
         }
     }
 
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: &Batch) -> Result<Analysis, PolicyError> {
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch) -> Result<Analysis, PolicyError> {
         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
         }
-        if batch.full {
-            analyze(Cow::Borrowed(members), None, controls)
-        } else {
-            let mut seed = Membership::default();
-            for &id in &batch.seeds {
-                if members.pos.contains_key(&id) && !seed.pos.contains_key(&id) {
-                    seed.insert(id);
+        match batch {
+            Batch::Full => analyze(Cow::Borrowed(members), None, controls),
+            Batch::Incremental(mut seed) => {
+                // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
+                for i in (0..seed.ids.len()).rev() {
+                    let id = seed.ids[i];
+                    if !members.pos.contains_key(&id) {
+                        seed.remove(id);
+                    }
                 }
+                analyze(Cow::Owned(seed), Some(members), controls)
             }
-            analyze(Cow::Owned(seed), Some(members), controls)
         }
     }
 
-    fn charge(&mut self, batch: &Batch, stats: Stats) {
+    fn charge(&mut self, full: bool, stats: Stats) {
         let PolicyState::Trial(r) = &mut self.state else { return };
         if !r.hybrid {
             return;
@@ -358,7 +357,7 @@ impl CyclePolicy for TracingT {
             .zip(u64::try_from(stats.edges).ok())
             .and_then(|(m, e)| m.checked_add(e))
             .unwrap_or_else(|| collector::collector_abort("R-hybrid cost overflow"));
-        if batch.full {
+        if full {
             r.budget = HYBRID_BETA
                 .checked_mul(cost)
                 .unwrap_or_else(|| collector::collector_abort("R-hybrid budget overflow"));
@@ -528,7 +527,7 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
-pub(super) fn analyze_with(batch: &Batch) -> Result<Analysis, PolicyError> {
+pub(super) fn analyze_with(batch: Batch) -> Result<Analysis, PolicyError> {
     super::RUNTIME.with(|r| {
         let r = r.borrow();
         CyclePolicy::collect(&r.policy, &r.controls, batch)
@@ -536,6 +535,7 @@ pub(super) fn analyze_with(batch: &Batch) -> Result<Analysis, PolicyError> {
 }
 
 /// Runs a full read-only analysis on the thread's runtime without charging policy accounting.
+#[cfg(test)]
 pub(super) fn analyze_now() -> Result<Analysis, PolicyError> {
-    analyze_with(&Batch::FULL)
+    analyze_with(Batch::Full)
 }
