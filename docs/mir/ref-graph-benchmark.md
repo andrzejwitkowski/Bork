@@ -27,7 +27,8 @@ Printed on stderr when `BORK_ARENA_STATS` is set:
   - `allocated_bytes`: cumulative logical `block_size` bytes across Paged and Small.
   - `peak_live_bytes`: sum of per-arena Paged `peak_live` + shared Small logical `small_peak_live` (not a global simultaneous peak across both).
   - `peak_footprint_bytes`: sum of per-arena Paged `peak_footprint` + per-class `peak_footprint`.
-- `bork arena meta: peak_controls= controls_capacity= peak_controls_capacity= live_payloads= peak_payloads= class_reserved_bytes= class_live_bytes= drop_capacity_bytes= peak_drop_capacity_bytes= meta_bytes=`
+- `bork arena meta: peak_controls= controls_capacity= peak_controls_capacity= live_payloads= peak_payloads= class_reserved_bytes= class_live_bytes= drop_capacity_bytes= peak_drop_capacity_bytes= meta_bytes= dynamic_small= dynamic_paged=`
+  - `dynamic_small` / `dynamic_paged`: counts of dynamic arenas (excluding lexical and `DomainRoot`) that stayed Small vs started or promoted to Paged.
   - `meta_bytes` (reported below as `meta_at_teardown`) is measured at `RuntimeState::drop`, so it reflects teardown state (peaks are reported separately). Structural lower-bound estimate: `controls.capacity() * (size_of::<ArenaId>() + size_of::<ArenaControl>() + 1) + live_payloads * size_of::<Payload>() + drop_capacity_bytes + paged_allocator_metadata + class_allocator_metadata + arena_pool_metadata`.
   - Class backing pages remain retained inside the runtime domain until `RuntimeState::drop` even when `class_live_bytes = 0` (span reclamation is out of scope for #393).
   - Because `Box<Page>` is only 16-byte aligned, classes 1024 B and 2048 B can waste up to 1 block per page (`ref_graph` nodes use classes ≤ 256 B and are unaffected).

@@ -342,6 +342,7 @@ fn grow_past_small_alignment_promotes_even_when_pointer_is_already_aligned() {
         .get_or_insert_with(Arena::new)
         .push_free(buf_ptr, 7);
     let mut payload = Payload::empty();
+    pool.dynamic_small += 1;
     let p = payload.alloc(&mut pool, 1, 2048);
     assert_eq!((p, p as usize % 4096), (buf_ptr, 0));
     let q = payload.grow(&mut pool, p, 1, 2, 4096);
@@ -918,6 +919,15 @@ fn stats_snapshot_matches_definitions_and_tracks_domain_root() {
         assert_eq!(after.drop_capacity_bytes, 0);
         assert_eq!(after.peak_drop_capacity_bytes, mid.peak_drop_capacity_bytes);
         assert_eq!(after.peak_live_bytes, 40);
+        assert_eq!((after.dynamic_small, after.dynamic_paged), (2, 0));
+    });
+
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        bork_arena_alloc(a, 3000, 8);
+        let s = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        assert_eq!((s.dynamic_small, s.dynamic_paged), (0, 1));
+        bork_arena_release_strong(a);
     });
 
     in_fresh_thread(|| unsafe {
@@ -928,6 +938,7 @@ fn stats_snapshot_matches_definitions_and_tracks_domain_root() {
             assert_eq!(s.class_reserved_bytes, 0);
             assert_eq!(s.class_live_bytes, 0);
             assert_eq!(s.arenas, 1);
+            assert_eq!((s.dynamic_small, s.dynamic_paged), (0, 1));
             bork_arena_release_strong(a);
         });
     });

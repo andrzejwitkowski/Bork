@@ -277,8 +277,10 @@ impl Payload {
 
     fn new_dynamic(pool: &mut ArenaPool) -> Self {
         if pool.force_paged {
+            pool.dynamic_paged += 1;
             Self::with_paged(pool.acquire())
         } else {
+            pool.dynamic_small += 1;
             Self::empty()
         }
     }
@@ -289,6 +291,9 @@ impl Payload {
 
     fn promote(&mut self, pool: &mut ArenaPool) {
         debug_assert!(self.paged.is_none(), "arena is already Paged");
+        debug_assert!(pool.dynamic_small > 0, "promoted arena was not counted as dynamic_small");
+        pool.dynamic_small -= 1;
+        pool.dynamic_paged += 1;
         self.paged = Some(pool.acquire());
     }
 
@@ -842,6 +847,9 @@ struct ArenaPool {
     small_live: usize,
     small_peak_live: usize,
     small_allocated: usize,
+    /// Dynamic arenas created that stayed Small vs started or promoted to Paged (excludes lexical/DomainRoot).
+    dynamic_small: usize,
+    dynamic_paged: usize,
     force_paged: bool,
 }
 
@@ -853,6 +861,8 @@ impl ArenaPool {
             small_live: 0,
             small_peak_live: 0,
             small_allocated: 0,
+            dynamic_small: 0,
+            dynamic_paged: 0,
             force_paged,
         }
     }
@@ -897,6 +907,8 @@ struct ArenaStats {
     drop_capacity_bytes: usize,
     peak_drop_capacity_bytes: usize,
     meta_bytes: usize,
+    dynamic_small: usize,
+    dynamic_paged: usize,
 }
 
 fn arena_dynamic_meta(a: &Arena) -> usize {
@@ -1001,6 +1013,8 @@ impl RuntimeState {
             drop_capacity_bytes: self.drop_capacity_bytes,
             peak_drop_capacity_bytes: self.peak_drop_capacity_bytes,
             meta_bytes,
+            dynamic_small: self.pool.dynamic_small,
+            dynamic_paged: self.pool.dynamic_paged,
         }
     }
 
@@ -1015,7 +1029,7 @@ impl RuntimeState {
             s.arenas, s.allocated_bytes, s.peak_live_bytes, s.peak_footprint_bytes
         );
         eprintln!(
-            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={}",
+            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={}",
             s.peak_controls,
             s.controls_capacity,
             s.peak_controls_capacity,
@@ -1025,7 +1039,9 @@ impl RuntimeState {
             s.class_live_bytes,
             s.drop_capacity_bytes,
             s.peak_drop_capacity_bytes,
-            s.meta_bytes
+            s.meta_bytes,
+            s.dynamic_small,
+            s.dynamic_paged
         );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();

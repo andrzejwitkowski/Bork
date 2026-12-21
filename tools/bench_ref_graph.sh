@@ -102,8 +102,7 @@ stats_report() {
         echo "missing stats lines for $mode: $out" >&2
         exit 1
     fi
-    local arenas alloc peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payloads peak_drop meta
-    arenas=$(extract_kv "$stats_line" arenas)
+    local dyn_small dyn_paged alloc peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payloads peak_drop meta
     alloc=$(extract_kv "$stats_line" allocated_bytes)
     peak_live=$(extract_kv "$stats_line" peak_live_bytes)
     reserved=$(extract_kv "$stats_line" peak_footprint_bytes)
@@ -114,27 +113,24 @@ stats_report() {
     peak_payloads=$(extract_kv "$meta_line" peak_payloads)
     peak_drop=$(extract_kv "$meta_line" peak_drop_capacity_bytes)
     meta=$(extract_kv "$meta_line" meta_bytes)
-    for v in "$arenas" "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta"; do
+    dyn_small=$(extract_kv "$meta_line" dynamic_small)
+    dyn_paged=$(extract_kv "$meta_line" dynamic_paged)
+    for v in "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta" "$dyn_small" "$dyn_paged"; do
         if [[ -z "$v" ]]; then
             echo "incomplete stats output for $mode: $out" >&2
             exit 1
         fi
     done
-    if [[ "$mode" == "paged" && "$class_res" -ne 0 ]]; then
-        echo "expected class_reserved_bytes=0 for paged, got $class_res" >&2
-        exit 1
-    fi
-    if [[ "$mode" == "paged" && "$arenas" -lt "$nodes" ]]; then
-        echo "expected arenas >= $nodes for paged, got $arenas" >&2
-        exit 1
-    fi
-    if [[ "$mode" == "small" && "$class_res" -eq 0 ]]; then
-        echo "expected class_reserved_bytes>0 for small, got 0" >&2
-        exit 1
-    fi
-    if [[ "$mode" == "small" && "$arenas" -ge "$nodes" ]]; then
-        echo "expected arenas < $nodes for small (too many Paged arenas), got $arenas" >&2
-        exit 1
+    if [[ "$mode" == "paged" ]]; then
+        if [[ "$class_res" -ne 0 || "$dyn_small" -ne 0 || "$dyn_paged" -lt "$nodes" ]]; then
+            echo "invalid paged counters: class_res=$class_res dynamic_small=$dyn_small dynamic_paged=$dyn_paged (expected 0, 0, >= $nodes)" >&2
+            exit 1
+        fi
+    else
+        if [[ "$class_res" -eq 0 || "$dyn_small" -lt "$nodes" || "$dyn_paged" -ne 0 ]]; then
+            echo "invalid small counters: class_res=$class_res dynamic_small=$dyn_small dynamic_paged=$dyn_paged (expected >0, >= $nodes, 0)" >&2
+            exit 1
+        fi
     fi
     if [[ "$peak_ctrl" -lt "$nodes" ]]; then
         echo "heuristic check failed: expected peak_controls >= $nodes for $mode, got $peak_ctrl" >&2
