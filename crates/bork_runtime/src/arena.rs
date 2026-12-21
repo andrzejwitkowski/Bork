@@ -197,6 +197,61 @@ impl ArenaId {
     }
 }
 
+const SMALL_BLOCKS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct BlockRef {
+    ptr: *mut u8,
+    class: u8,
+}
+
+impl BlockRef {
+    const EMPTY: Self = Self {
+        ptr: std::ptr::null_mut(),
+        class: 0,
+    };
+}
+
+struct SmallPayload {
+    blocks: [BlockRef; SMALL_BLOCKS],
+    live: usize,
+    len: u8,
+}
+
+impl SmallPayload {
+    const fn empty() -> Self {
+        Self {
+            blocks: [BlockRef::EMPTY; SMALL_BLOCKS],
+            live: 0,
+            len: 0,
+        }
+    }
+}
+
+struct Payload {
+    small: SmallPayload,
+    paged: Option<Box<Arena>>,
+    drops: Vec<DropEntry>,
+}
+
+impl Payload {
+    fn empty() -> Self {
+        Self {
+            small: SmallPayload::empty(),
+            paged: None,
+            drops: Vec::new(),
+        }
+    }
+
+    fn with_paged(arena: Box<Arena>) -> Self {
+        Self {
+            small: SmallPayload::empty(),
+            paged: Some(arena),
+            drops: Vec::new(),
+        }
+    }
+}
+
 struct ArenaControl {
     arena_id: ArenaId,
     parent: Option<ArenaId>,
@@ -204,12 +259,21 @@ struct ArenaControl {
     strong_count: usize,
     weak_count: usize,
     live_scoped_children: usize,
+    payload: Option<Box<Payload>>,
     state: ArenaState,
     mode: ArenaMode,
-    payload: Option<Box<Arena>>,
-    drops: Vec<DropEntry>,
     /// Drops ran but scoped children are still live; the last one re-queues Finalize.
     awaiting_children: bool,
+}
+
+impl ArenaControl {
+    fn drops(&self) -> &[DropEntry] {
+        self.payload.as_deref().map_or(&[], |p| &p.drops)
+    }
+
+    fn drops_mut(&mut self) -> &mut Vec<DropEntry> {
+        &mut self.payload.as_mut().expect("arena has no payload").drops
+    }
 }
 
 /// Page blocks are at least `MIN_CLASS` bytes, so every freed block can join a free list.
@@ -580,7 +644,11 @@ impl RuntimeState {
         if std::env::var_os("BORK_ARENA_STATS").is_none() {
             return;
         }
-        let arenas = self.pool.free.iter().map(|a| &**a).chain(self.controls.values().filter_map(|c| c.payload.as_deref()));
+        let arenas = self.pool.free.iter().map(|a| &**a).chain(
+            self.controls
+                .values()
+                .filter_map(|c| c.payload.as_deref().and_then(|p| p.paged.as_deref())),
+        );
         let (mut n, mut allocated, mut peak_live, mut peak_footprint) = (0usize, 0usize, 0usize, 0usize);
         for a in arenas {
             n += 1;
@@ -604,7 +672,7 @@ impl Drop for RuntimeState {
             // Teardown: every arena still Alive (cycles that never reached destruction included) must trace what the
             // ledger holds. Not fatal: a panic in a TLS destructor would abort the process; the counter is kept.
             for (id, c) in self.controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
-                check_trace(id.as_usize(), &c.drops, false);
+                check_trace(id.as_usize(), c.drops(), false);
             }
             debug::ledger::verify_live(&self.live_strong_counts(), false);
         }
@@ -630,10 +698,9 @@ impl RuntimeState {
                 strong_count: 0,
                 weak_count: 0,
                 live_scoped_children: 0,
+                payload: Some(Box::new(Payload::empty())),
                 state: ArenaState::Alive,
                 mode: ArenaMode::DomainRoot,
-                payload: None,
-                drops: Vec::new(),
                 awaiting_children: false,
             },
         );
@@ -831,7 +898,7 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
             parent.as_usize() < id.as_usize(),
             "parent arena_id must be smaller than child arena_id"
         );
-        let payload = runtime.pool.acquire();
+        let payload = Box::new(Payload::with_paged(runtime.pool.acquire()));
         #[cfg(feature = "debug-runtime")]
         debug::diag::arena_created(id.as_usize(), parent.as_usize());
         policy::CyclePolicy::on_create(&mut runtime.policy, id, mode);
@@ -844,10 +911,9 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 strong_count,
                 weak_count: 0,
                 live_scoped_children: 0,
+                payload: Some(payload),
                 state: ArenaState::Alive,
                 mode,
-                payload: Some(payload),
-                drops: Vec::new(),
                 awaiting_children: false,
             },
         );
@@ -950,7 +1016,7 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
 pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> {
     with_control_mut(arena, |c| {
         let (mut out, mut scratch) = (Vec::new(), Vec::new());
-        for e in &c.drops {
+        for e in c.drops() {
             // SAFETY: registered values are initialized and live while the entry exists.
             unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| out.push(l)) };
         }
@@ -961,7 +1027,7 @@ pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> 
 /// The trace function stored in each registry entry of `arena` (tests).
 #[cfg(test)]
 pub(crate) fn registered_trace_fns(arena: *mut c_void) -> Vec<Option<TraceFn>> {
-    with_control_mut(arena, |c| c.drops.iter().map(|e| e.trace).collect())
+    with_control_mut(arena, |c| c.drops().iter().map(|e| e.trace).collect())
 }
 
 /// TE+ checkpoint over every live dynamic arena, without destroying anything (RFC 0008 §11.1). A test and teardown
@@ -971,7 +1037,7 @@ pub(crate) fn verify_trace_all() {
     // `check_trace` only reads the entries and reports through the ledger, so one borrow is enough.
     RUNTIME.with(|runtime| {
         for (id, c) in runtime.borrow().controls.iter().filter(|(_, c)| c.state == ArenaState::Alive) {
-            check_trace(id.as_usize(), &c.drops, true);
+            check_trace(id.as_usize(), c.drops(), true);
         }
     });
 }
@@ -999,7 +1065,7 @@ fn drain() {
 /// Runs `id`'s registered drops in reverse registration order, with no `RUNTIME` borrow held. Shared by the RC worklist
 /// (`drain`) and `destroy_set`. Does not retire the arena's diagnostics and does not reclaim its payload.
 fn run_drops(id: ArenaId) {
-    let mut drops = with_control_mut(id.token(), |c| std::mem::take(&mut c.drops));
+    let mut drops = with_control_mut(id.token(), |c| std::mem::take(c.drops_mut()));
     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
     #[cfg(feature = "debug-runtime")]
     check_trace(id.as_usize(), &drops, true);
@@ -1021,7 +1087,9 @@ fn run_drops(id: ArenaId) {
 fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
     let payload = control.payload.take().expect("Alive arena has no payload");
     control.state = ArenaState::Dead;
-    pool.release(payload);
+    if let Some(arena) = payload.paged {
+        pool.release(arena);
+    }
 }
 
 /// Drains the worklist to quiescence. The caller has already set `IN_DESTRUCTION`; the guard clears it on the way out.
@@ -1091,7 +1159,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
     with_control_mut(arena, |control| {
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
-        control.drops.push(DropEntry {
+        control.drops_mut().push(DropEntry {
             value,
             drop_fn,
             kind,
@@ -1607,7 +1675,18 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
 fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Arena) -> R) -> R {
     with_control_mut(arena, |control| {
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
-        f(control.payload.as_mut().expect("arena has no payload"))
+        assert_ne!(
+            control.mode,
+            ArenaMode::DomainRoot,
+            "domain root has no allocatable payload"
+        );
+        f(control
+            .payload
+            .as_mut()
+            .expect("arena has no payload")
+            .paged
+            .as_mut()
+            .expect("arena has no paged payload"))
     })
 }
 
@@ -2089,6 +2168,78 @@ mod tests {
         arena.free(gbig, PAGE_SIZE * 3);
         assert_eq!(arena.large_bytes, 0);
         assert!(arena.large.is_empty());
+    }
+
+    #[test]
+    fn hot_metadata_sizes() {
+        use std::mem::size_of;
+        assert_eq!(size_of::<BlockRef>(), 2 * size_of::<usize>());
+        assert_eq!(
+            size_of::<SmallPayload>(),
+            (2 * SMALL_BLOCKS + 2) * size_of::<usize>()
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(
+                size_of::<ArenaControl>() <= 64,
+                "ArenaControl is {} bytes",
+                size_of::<ArenaControl>()
+            );
+            assert!(
+                size_of::<Payload>() <= 112,
+                "Payload is {} bytes",
+                size_of::<Payload>()
+            );
+        }
+    }
+
+    #[test]
+    fn control_table_growth_is_bounded() {
+        std::thread::spawn(|| {
+            let mut round_caps = Vec::new();
+            for _ in 0..5 {
+                let mut arenas = Vec::with_capacity(1000);
+                let mut max_cap = 0;
+                for _ in 0..1000 {
+                    let a = unsafe { bork_arena_create_dynamic(std::ptr::null_mut(), 0) };
+                    arenas.push(a);
+                    let cap = RUNTIME.with(|r| r.borrow().controls.capacity());
+                    max_cap = max_cap.max(cap);
+                }
+                for a in arenas {
+                    unsafe { bork_arena_release_strong(a) };
+                }
+                assert_eq!(control_count(), 1, "only DomainRoot must remain");
+                round_caps.push(max_cap);
+            }
+            assert!(
+                round_caps[4] <= round_caps[0] * 2 + 16,
+                "control table grew across steady rounds: {round_caps:?}"
+            );
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn dead_control_with_weak_drops_payload() {
+        std::thread::spawn(|| unsafe {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let id = ArenaId::from_token(a);
+            bork_arena_retain_weak(a);
+            bork_arena_release_strong(a);
+            RUNTIME.with(|r| {
+                let r = r.borrow();
+                let c = r.controls.get(&id).expect("weak keeps control alive");
+                assert_eq!(c.state, ArenaState::Dead);
+                assert!(c.payload.is_none(), "dead control must not hold payload");
+                assert_eq!(c.weak_count, 1);
+            });
+            bork_arena_release_weak(a);
+            assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&id)));
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -122,7 +122,7 @@ type Fingerprint = (Vec<(usize, usize, usize, ArenaState, ArenaMode, usize)>, bo
 fn fingerprint_ext() -> Fingerprint {
     RUNTIME.with(|r| {
         let r = r.borrow();
-        let mut controls: Vec<_> = r.controls.iter().map(|(id, c)| (id.as_usize(), c.strong_count, c.weak_count, c.state, c.mode, c.drops.len())).collect();
+        let mut controls: Vec<_> = r.controls.iter().map(|(id, c)| (id.as_usize(), c.strong_count, c.weak_count, c.state, c.mode, c.drops().len())).collect();
         controls.sort_by_key(|x| x.0);
         let mut members: Vec<usize> = r.policy.membership().map(|m| m.ids().iter().map(|i| i.as_usize()).collect()).unwrap_or_default();
         members.sort_unstable();
@@ -351,10 +351,9 @@ fn validate_has_scoped_children_on_forged_control() {
                     strong_count: 1,
                     weak_count: 0,
                     live_scoped_children: 1,
+                    payload: None,
                     state: ArenaState::Alive,
                     mode: ArenaMode::DynamicFree,
-                    payload: None,
-                    drops: Vec::new(),
                     awaiting_children: false,
                 },
             );

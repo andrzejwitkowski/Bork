@@ -118,6 +118,7 @@ impl Drop for Mutation {
                         for (base, used, capacity) in c
                             .payload
                             .as_ref()
+                            .and_then(|p| p.paged.as_deref())
                             .map_or_else(Vec::new, |a| a.debug_pages())
                         {
                             pages.push(DebugPage {

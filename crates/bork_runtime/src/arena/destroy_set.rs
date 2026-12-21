@@ -144,7 +144,7 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
         for &id in g {
             let c = &runtime.controls[&id];
             assert_eq!(c.strong_count, 0, "destroy_set: arena {} still has strong references", id.as_usize());
-            assert!(c.drops.is_empty(), "destroy_set: arena {} still has registered drops", id.as_usize());
+            assert!(c.drops().is_empty(), "destroy_set: arena {} still has registered drops", id.as_usize());
         }
     });
     #[cfg(feature = "debug-runtime")]

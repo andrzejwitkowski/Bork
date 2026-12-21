@@ -146,7 +146,7 @@ type Fingerprint = (Vec<(usize, usize, usize, ArenaState, usize)>, bool);
 fn fingerprint() -> Fingerprint {
     RUNTIME.with(|r| {
         let r = r.borrow();
-        let mut v: Vec<_> = r.controls.iter().map(|(id, c)| (id.as_usize(), c.strong_count, c.weak_count, c.state, c.drops.len())).collect();
+        let mut v: Vec<_> = r.controls.iter().map(|(id, c)| (id.as_usize(), c.strong_count, c.weak_count, c.state, c.drops().len())).collect();
         v.sort_by_key(|x| x.0);
         (v, r.backward_seen)
     })
@@ -355,7 +355,7 @@ fn scoped_garbage_is_an_error_and_excluding_it_would_hide_it() {
 }
 
 pub(super) fn with_drops<R>(owner: *mut c_void, f: impl FnOnce(&mut Vec<DropEntry>) -> R) -> R {
-    RUNTIME.with(|r| f(&mut r.borrow_mut().controls.get_mut(&ArenaId::from_token(owner)).unwrap().drops))
+    RUNTIME.with(|r| f(r.borrow_mut().controls.get_mut(&ArenaId::from_token(owner)).unwrap().drops_mut()))
 }
 
 /// Adds a copy of `owner`'s first entry: an extra trace edge. Undo with `drops.pop()`.
@@ -469,13 +469,13 @@ fn a_missing_strong_root_entry_changes_the_verdict() {
         let b = build(&m);
         assert_eq!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage());
         let id = ArenaId::from_token(b.nodes[0]);
-        let pos = RUNTIME.with(|r| r.borrow().controls[&id].drops.iter().position(|e| e.kind == GlueKind::StrongRoot).unwrap());
-        let e = RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops.remove(pos));
+        let pos = RUNTIME.with(|r| r.borrow().controls[&id].drops().iter().position(|e| e.kind == GlueKind::StrongRoot).unwrap());
+        let e = RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops_mut().remove(pos));
         #[cfg(not(feature = "debug-runtime"))]
         assert_ne!(garbage_nodes(&b, &analyze_now().unwrap()), m.expected_garbage(), "omitted StrongRoot");
         #[cfg(feature = "debug-runtime")]
         assert_eq!(analyze_now().unwrap_err(), PolicyError::LedgerMismatch { owner: b.nodes[0].addr() });
-        RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops.insert(pos, e));
+        RUNTIME.with(|r| r.borrow_mut().controls.get_mut(&id).unwrap().drops_mut().insert(pos, e));
         assert!(analyze_now().is_ok());
         cleanup(&m, &b);
     });
