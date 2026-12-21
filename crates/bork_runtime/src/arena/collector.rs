@@ -1,6 +1,6 @@
 //! Collector activation (RFC 0008 §8.4, §9.1, §9.3, §10.2; issue #438).
 //!
-//! Collection is off unless `BORK_ADAPTIVE_GC=tracing` (see `gc_config`). At most one runtime domain per process owns
+//! Collection is off unless `BORK_ADAPTIVE_GC` is `tracing`, `rc` or `rc-hybrid` (see `gc_config`). At most one runtime domain per process owns
 //! it: the global `bork_gc_pending` flag is shared by every thread, the runtime state is thread-local, and a flag that
 //! several domains wrote could lose one domain's work. The owner is the only writer of the flag; every other domain
 //! (collection disabled, or another thread) never touches it.
@@ -133,7 +133,7 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
         return;
     }
     // EAGER: once the gate is open every safepoint polls (before it the graph is acyclic and there is nothing to find).
-    let pending = state.config.mode == GcMode::Tracing
+    let pending = state.config.mode != GcMode::Off
         && state.backward_seen
         && (state.config.eager || CyclePolicy::has_pending(&state.policy));
     super::bork_gc_pending.store(u8::from(pending), Ordering::Relaxed);

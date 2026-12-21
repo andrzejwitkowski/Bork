@@ -1,7 +1,7 @@
 //! Collector configuration (RFC 0008 §9.1, issue #438): read once per process.
 //!
-//! `BORK_ADAPTIVE_GC`: unset or `off` leaves collection disabled (the default); `tracing` selects Policy T. Anything else
-//! (`rc` and `rc-hybrid` are reserved for #392) is rejected, never silently mapped to a policy.
+//! `BORK_ADAPTIVE_GC`: unset or `off` leaves collection disabled (the default); `tracing` selects Policy T, `rc`
+//! selects R-pure and `rc-hybrid` selects R-hybrid (#392). Anything else is rejected, never silently mapped to a policy.
 //! `BORK_ADAPTIVE_GC_EAGER`: `1` makes every generated safepoint poll once the backward gate is open; `0` or unset does not.
 
 use std::sync::OnceLock;
@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 pub(super) enum GcMode {
     Off,
     Tracing,
+    Rc,
+    RcHybrid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +33,9 @@ pub(super) fn parse(gc: Option<&str>, eager: Option<&str>) -> Result<GcConfig, S
     let mode = match gc {
         None | Some("off") => GcMode::Off,
         Some("tracing") => GcMode::Tracing,
-        Some(other) => return Err(format!("BORK_ADAPTIVE_GC={other:?}: unsupported (accepted: off, tracing)")),
+        Some("rc") => GcMode::Rc,
+        Some("rc-hybrid") => GcMode::RcHybrid,
+        Some(other) => return Err(format!("BORK_ADAPTIVE_GC={other:?}: unsupported (accepted: off, tracing, rc, rc-hybrid)")),
     };
     let eager = match eager {
         None | Some("0") => false,
@@ -104,15 +108,21 @@ mod tests {
     }
 
     #[test]
-    fn tracing_and_eager_are_the_only_other_accepted_values() {
+    fn tracing_rc_and_eager_are_the_only_other_accepted_values() {
         assert_eq!(parse(Some("tracing"), Some("1")), Ok(GcConfig { mode: GcMode::Tracing, eager: true }));
         assert_eq!(parse(Some("tracing"), Some("0")), Ok(GcConfig { mode: GcMode::Tracing, eager: false }));
+        assert_eq!(parse(Some("rc"), Some("1")), Ok(GcConfig { mode: GcMode::Rc, eager: true }));
+        assert_eq!(parse(Some("rc"), Some("0")), Ok(GcConfig { mode: GcMode::Rc, eager: false }));
+        assert_eq!(parse(Some("rc"), None), Ok(GcConfig { mode: GcMode::Rc, eager: false }));
+        assert_eq!(parse(Some("rc-hybrid"), Some("1")), Ok(GcConfig { mode: GcMode::RcHybrid, eager: true }));
+        assert_eq!(parse(Some("rc-hybrid"), Some("0")), Ok(GcConfig { mode: GcMode::RcHybrid, eager: false }));
+        assert_eq!(parse(Some("rc-hybrid"), None), Ok(GcConfig { mode: GcMode::RcHybrid, eager: false }));
         assert_eq!(parse(None, Some("1")), Ok(GcConfig { mode: GcMode::Off, eager: true }));
     }
 
     #[test]
     fn every_other_value_is_rejected_not_mapped() {
-        for bad in ["rc", "rc-hybrid", "Tracing", "TRACING", "", " tracing", "tracing ", "1", "true"] {
+        for bad in ["RC", "rc ", "rc_hybrid", "rc-pure", "Tracing", "TRACING", "", " tracing", "tracing ", "1", "true"] {
             assert!(parse(Some(bad), None).is_err(), "BORK_ADAPTIVE_GC={bad:?} must be rejected");
         }
         for bad in ["2", "", "true", "yes", " 1", "01"] {

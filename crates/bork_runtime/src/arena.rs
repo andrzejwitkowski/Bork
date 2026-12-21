@@ -522,7 +522,7 @@ struct RuntimeState {
     controls: HashMap<ArenaId, ArenaControl>,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
-    /// Membership of the live dynamic arenas (RFC 0008 §9.1); lazily initialised when the backward gate opens.
+    /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
     /// Effective collector configuration of this domain, fixed at construction (#438).
     config: gc_config::GcConfig,
@@ -611,7 +611,7 @@ impl RuntimeState {
             next_arena_id: 2,
             controls,
             backward_seen: false,
-            policy: policy::ActivePolicy::default(),
+            policy: policy::ActivePolicy::new(config.mode),
             config,
             domain,
         }

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
 use super::collector;
+use super::gc_config::GcMode;
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, IN_DESTRUCTION};
 use crate::trace::{for_each_lease, Lease};
 
@@ -171,6 +172,15 @@ pub(super) struct TracingT {
 }
 
 impl TracingT {
+    pub(super) fn new(mode: GcMode) -> Self {
+        let rc = match mode {
+            GcMode::Off | GcMode::Tracing => None,
+            GcMode::Rc => Some(Trial { hybrid: false, ..Trial::default() }),
+            GcMode::RcHybrid => Some(Trial { hybrid: true, ..Trial::default() }),
+        };
+        Self { rc, ..Self::default() }
+    }
+
     fn note_event(&mut self) {
         if self.members.is_some() {
             // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.

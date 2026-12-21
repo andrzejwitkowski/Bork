@@ -1402,7 +1402,7 @@ fn assert_aborts(case: &str, envs: &[(&str, &str)], audit: bool, markers: &[&str
 
 #[test]
 fn unsupported_configuration_values_abort_at_the_first_runtime_use() {
-    for (gc, eager) in [("rc", None), ("rc-hybrid", None), ("Tracing", None), ("", None), ("tracing", Some("2"))] {
+    for (gc, eager) in [("RC", None), ("rc_hybrid", None), ("Tracing", None), ("", None), ("tracing", Some("2"))] {
         let mut envs = vec![("BORK_ADAPTIVE_GC", gc)];
         if let Some(e) = eager {
             envs.push(("BORK_ADAPTIVE_GC_EAGER", e));
