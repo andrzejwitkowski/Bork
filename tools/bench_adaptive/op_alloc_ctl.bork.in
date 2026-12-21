@@ -1,10 +1,10 @@
-// ops: L
-// scalable: L
+// ops: @L@
+// scalable: @L@
 // mem-gib: 0.1
 // steady: 0
 // rlat: 0
-// expect-off-stdout: L
-// expect-gc-stdout: L
+// expect-off-stdout: @L@
+// expect-gc-stdout: @L@
 // expect-exit: 0
 // check: helper
 class Node {
@@ -15,7 +15,7 @@ class Node {
 fun main(): i32 {
     var i = 0
     var sum = 0
-    while (i < L) {
+    while (i < @L@) {
         val r: Ref<Node> = None
         if val x = r {
             sum = sum + 0

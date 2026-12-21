@@ -824,7 +824,7 @@ Independent axes: **allocator** {Paged, SmallArena} × **policy** {gate inactive
 - reclamation latency (in safepoints and in time);
 - number of backward leases.
 
-Implementation report, calibration grid, paired microbenchmarks, and verified 256-cell matrix notes: [docs/mir/adaptive-benchmark.md](../mir/adaptive-benchmark.md) (#394).
+Implementation report, calibration grid, paired microbenchmarks, and matrix notes (full 5-run `accept` pending in #498): [docs/mir/adaptive-benchmark.md](../mir/adaptive-benchmark.md) (#394).
 
 ---
 

@@ -1,10 +1,10 @@
-// ops: REP
-// scalable: REP
+// ops: @REP@
+// scalable: @REP@
 // mem-gib: 0.2
 // steady: 0
 // rlat: 0
-// expect-off-stdout: REP
-// expect-gc-stdout: REP
+// expect-off-stdout: @REP@
+// expect-gc-stdout: @REP@
 // expect-exit: 0
 // check: weak
 class Node {
@@ -17,7 +17,7 @@ fun main(): i32 {
     val watcher = Node(2, target)
     var r = 0
     var hits = 0
-    while (r < REP) {
+    while (r < @REP@) {
         if val x = watcher.child {
             hits = hits + x.id
         }

@@ -4,7 +4,7 @@
 //! selects R-pure and `rc-hybrid` selects R-hybrid (#392). Anything else is rejected, never silently mapped to a policy.
 //! `BORK_ADAPTIVE_GC_EAGER`: `1` makes every generated safepoint poll once the backward gate is open; `0` or unset does not.
 //! `BORK_ADAPTIVE_GC_K`: progress bound in counted safepoints (strict decimal `u64`, `>= 1`, default `DEFAULT_K`).
-//! `BORK_ADAPTIVE_GC_WORK`: pressure work threshold (strict decimal `u64`, `>= 0`, default `DEFAULT_WORK`; `0` disables empty-domain pressure).
+//! `BORK_ADAPTIVE_GC_WORK`: pressure work threshold (strict decimal `u64`, `>= 0`, default `DEFAULT_WORK`; `0` disables empty-domain pressure, while pending collections fire on the first counted safepoint regardless of `K` and record `cause_pressure` if no higher trigger fired).
 //! `BORK_ADAPTIVE_GC_TIMING`: `1` enables isolated collector timing telemetry; `0` or unset disables it.
 
 use std::sync::OnceLock;

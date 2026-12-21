@@ -5,10 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use bork::codegen::llvm::{build_bodies, emit_module_from, write_object};
-use bork::frontend::check;
-use inkwell::context::Context;
-
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&dir);
@@ -16,19 +12,15 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn compile_bork(source: &str, dir: &Path, name: &str) -> PathBuf {
-    let checked = check(source);
-    assert!(checked.is_ok(), "{name} frontend failed: {:?}", checked.diagnostics);
-    let (hir, report) = (checked.hir.as_ref().unwrap(), checked.report.as_ref().unwrap());
-    let mut tcx = checked.tcx.clone();
-    let mono = bork::mono::monomorphize(hir, &mut tcx, report).expect("monomorphizes");
-    let bodies = build_bodies(&mono, &tcx).expect("builds MIR");
-    let context = Context::create();
-    let module = emit_module_from(&context, &mono, &tcx, None, bodies).expect("emits LLVM IR");
-    let obj = dir.join(format!("{name}.o"));
-    write_object(&module, &obj).expect("writes object");
+fn compile_fixture(src_path: &Path, dir: &Path, name: &str) -> PathBuf {
     let bin = dir.join(name);
-    bork::codegen::link_executable(&obj, &bin).expect("links executable");
+    let out = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .args(["build", "-o"])
+        .arg(&bin)
+        .arg(src_path)
+        .output()
+        .expect("runs bork build");
+    assert_eq!(out.status.code(), Some(0), "bork build failed:\n{}", String::from_utf8_lossy(&out.stderr));
     bin
 }
 
@@ -71,8 +63,7 @@ fn gc_field(stderr: &str, name: &str) -> u64 {
 fn weak_behind_loop_backedge_respects_k_across_all_policies() {
     let dir = scratch("trigger_weak_backedge");
     let src_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs/weak_behind_loop_backedge.bork");
-    let source = fs::read_to_string(&src_path).expect("reads fixture");
-    let bin = compile_bork(&source, &dir, "weak_backedge");
+    let bin = compile_fixture(&src_path, &dir, "weak_backedge");
     let max_work = u64::MAX.to_string();
 
     for mode in ["tracing", "rc", "rc-hybrid"] {
@@ -92,15 +83,10 @@ fn weak_behind_loop_backedge_respects_k_across_all_policies() {
             "{mode} K=1 cause sum:\n{stderr}"
         );
 
-        // K=3: reclaimed by the 3rd latch (not before latch 3 unless an earlier generation finished first).
+        // K=3: fixture collects on latch 3 across all three policies.
         let (code, stdout, stderr) = run_bin(&bin, mode, "3", &max_work);
-        let lines: Vec<&str> = stdout.lines().collect();
-        assert_eq!(lines.len(), 4, "{mode} K=3 stdout={stdout:?}\n{stderr}");
-        let trace = lines[0];
-        assert!(trace.starts_with('1') && trace.len() == 5, "{mode} K=3 trace={trace:?}");
-        assert!(trace.ends_with('1'), "{mode} K=3 must collect by latch 3: trace={trace:?}\n{stderr}");
-        assert_eq!(&lines[1..], ["1", "0", "7"], "{mode} K=3 post-loop:\n{stderr}");
-        assert_eq!(code, Some(trace.parse::<i32>().unwrap() & 0xff), "{mode} K=3 exit");
+        assert_eq!(stdout, "10001\n1\n0\n7\n", "{mode} K=3:\n{stderr}");
+        assert_eq!(code, Some(10001 & 0xff), "{mode} K=3 exit");
         assert_eq!(gc_field(&stderr, "blocked"), 0, "{mode} K=3:\n{stderr}");
 
         // K=1000000: deferred across the whole loop; cycle stays alive.
@@ -117,8 +103,7 @@ fn pressure_before_progress_collects_at_generated_safepoints() {
     // Same cycle dropped before a loop, with K=1000000 and WORK=1: E1 decrement hits pressure before progress.
     let dir = scratch("trigger_pressure_before_progress");
     let src_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs/weak_behind_loop_backedge.bork");
-    let source = fs::read_to_string(&src_path).expect("reads fixture");
-    let bin = compile_bork(&source, &dir, "pressure_backedge");
+    let bin = compile_fixture(&src_path, &dir, "pressure_backedge");
 
     for mode in ["tracing", "rc", "rc-hybrid"] {
         let (code, stdout, stderr) = run_bin(&bin, mode, "1000000", "1");

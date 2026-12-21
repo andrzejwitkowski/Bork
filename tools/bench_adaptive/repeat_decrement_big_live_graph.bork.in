@@ -1,10 +1,10 @@
-// ops: REP
-// scalable: REP
+// ops: @REP@
+// scalable: @REP@
 // mem-gib: 0.7
 // steady: 0
 // rlat: 0
-// expect-off-stdout: 1002\nREP\n
-// expect-gc-stdout: 1002\nREP\n
+// expect-off-stdout: 1002\n@REP@\n
+// expect-gc-stdout: 1002\n@REP@\n
 // expect-exit: 0
 // check: live_at_1002==100001
 class Node {
@@ -39,7 +39,7 @@ fun main(): i32 {
         t.back = move head0
     }
     var r = 0
-    while (r < REP) {
+    while (r < @REP@) {
         var tmp: Ref<Node> = nodes.get(0)
         tmp = None
         r = r + 1

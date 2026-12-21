@@ -1,5 +1,5 @@
 // ops: 100000
-// scalable: REP
+// scalable: @REP@
 // mem-gib: 0.3
 // steady: 1
 // rlat: 0
@@ -32,9 +32,9 @@ fun main(): i32 {
     val n = 100000
     var keep: Ref<Small> = makeShared(n)
     println(1001)
-    var s = 0
-    var acc = 0
-    while (s < REP) {
+    var s: i64 = 0
+    var acc: i64 = 0
+    while (s < @REP@) {
         acc = acc + s
         s = s + 1
     }

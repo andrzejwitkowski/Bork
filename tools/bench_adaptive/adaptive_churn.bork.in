@@ -1,10 +1,10 @@
-// ops: REP
-// scalable: REP
+// ops: @REP@
+// scalable: @REP@
 // mem-gib: 0.5
 // steady: 0
 // rlat: 0
-// expect-off-stdout: REP
-// expect-gc-stdout: REP
+// expect-off-stdout: @REP@
+// expect-gc-stdout: @REP@
 // expect-exit: 0
 // check: churn
 class Node {
@@ -14,7 +14,7 @@ class Node {
 
 fun main(): i32 {
     var i = 0
-    while (i < REP) {
+    while (i < @REP@) {
         val a = Node(i, None)
         val b: ArenaRef<Node> = Node(i + 1, a)
         a.peer = b

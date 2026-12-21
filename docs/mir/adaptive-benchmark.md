@@ -24,7 +24,7 @@
   - **P3 (progress)**: unless `eager`, `force`, or `pressure` collects earlier, the `K`-th counted safepoint activates `active` drain and collects.
   - **P4 (completeness)**: T executes Full (§9.3) and R takes the entire candidate buffer (Theorem R, §9.2); R-hybrid only upgrades to Full.
   - **P5 (pressure before progress)**: if pressure collects `G1` at `SP < K`, all of `G1` (and every arena dead at that moment under CI + TE+) is consumed and destroyed immediately. Events emitted by `destroy_set` enter a new generation `G2` stamped at the current `safepoints` (and if `progress` held simultaneously, `active` was turned on before collection and drains `G2` on the next safepoint). Thus resetting the generation age cannot defer reclaiming the original `ResidualGarbage`.
-- **Telemetry & snapshots**: isolated behind `BORK_ADAPTIVE_GC_TIMING=1` (`bork gc timing:`, `MAX_TIMING_SAMPLES = 1_000_000`, reports `INCOMPLETE(timing_samples)` on overflow instead of dropping samples; `TIMING` TLS initialized before `RUNTIME` drop via `touch_timing()`) and `BORK_ARENA_SNAPSHOT_ON` (hook in `bork_println_i64`, flushes stdout/stderr, never enters collector).
+- **Telemetry & snapshots**: isolated behind `BORK_ADAPTIVE_GC_TIMING=1` (`bork gc timing:`, `MAX_TIMING_SAMPLES = 1_000_000`, reports `INCOMPLETE(timing_samples)` on overflow instead of dropping samples; `TIMING` TLS initialized before `RUNTIME` drop via `touch_timing()`) and `BORK_ARENA_SNAPSHOT_ON` (comma-separated `i64` markers with no spaces; hook in `bork_println_i64`, flushes stdout/stderr, never enters collector; an invalid value aborts the process on the first `bork_println_i64` call).
 - **Backward lease counters**: `adaptive_backward` and `hidden_backward` tracked in both `Off` and GC-enabled modes on `bork arena meta:`, verified equal to `debug::ledger::counters()`.
 
 ## E1 Calibration grid (`tools/bench_adaptive_helper.py`, 5 workloads × 2 allocators × 3 GC policies)
@@ -44,11 +44,11 @@ Reference: `K=1, WORK=0`. Grid: `K ∈ {16, 256, 4096} × WORK ∈ {64, 1024, 16
 | 4096 | 1024 | 1.008 | yes (`sp=4096`, 66.0 µs) | 22.0 ms | 4.6 MB | 0.52 ms | 152.8 ms | timeout | 3,390 | 6 |
 | 4096 | 16384 | 1.090 | yes (`sp=4096`, 70.1 µs) | 41.3 ms | 27.8 MB | 7.25 ms | 120.8 ms | 2,875.7 ms | 1,158 | 0 |
 
-Note: At `K=1, WORK=0`, `adaptive_churn_noalloc` exceeded `MAX_TIMING_SAMPLES = 1,000,000` (`collections = 1,006,001`) and cleanly reported `INCOMPLETE(timing_samples)`. `K=256, WORK=64` achieves the best geometric mean throughput (`0.793`, 20.7% faster than `(1,0)`), zero churn RSS overhead (`3.0 MB`), `0.01 ms` p99, and `7.3 µs` reclamation latency. Defaults in `gc_config.rs` were kept at `K=1, WORK=0` pending full 5-run `--mode accept` sign-off on an isolated host (so historical pending-driven tests remain unaffected without pinning).
+Note: At `K=1, WORK=0`, `adaptive_churn_noalloc` exceeded `MAX_TIMING_SAMPLES = 1,000,000` (`collections = 1,006,001`) and cleanly reported `INCOMPLETE(timing_samples)`. The geometric mean compares only the cells that completed in both `(K, WORK)` and `(1, 0)` (`adaptive_churn`, `adaptive_churn_noalloc`, `last_root_then_idle_loop`, and `survivors_1000` across 2 allocators × 3 GC policies = 24 cells); **`repeat_decrement_big_live_graph` is excluded** from the geometric mean because it was skipped at `(1, 0)` and hit the 15 s guard in 6/6 cells for several candidates. On those 4 covered workloads, `K=256, WORK=64` achieves the lowest relative time (`0.793`, i.e. 20.7% shorter median time than `(1, 0)`), zero churn RSS overhead (`3.0 MB`), `0.01 ms` p99, and `7.3 µs` reclamation latency. Full recalibration including `repeat_decrement_big_live_graph` is tracked in #503. Defaults in `gc_config.rs` were kept at `K=1, WORK=0` pending full 5-run `--mode accept` sign-off on an isolated host (so historical pending-driven tests remain unaffected without pinning).
 
-## Workload matrix verification (32 workloads × 2 allocators × 4 policies = 256 cells)
+## Workload matrix verification (historical `8cea053` pass)
 
-All 32 workloads (25 primary + 7 helper) passed frontend, placement (`tests/adaptive_publication.rs::bench_workload_placement`), and runtime verification across both allocators (`paged`, `small`) and all 4 policies (`off`, `rc`, `rc-hybrid`, `tracing`) at `K=4096, WORK=16384` (and the 80 fast smoke cells also passed at `K=1, WORK=0`):
+At `8cea053`, all 32 workloads (25 primary + 7 helper) passed frontend, placement (`tests/adaptive_publication.rs::bench_workload_placement`), and runtime checks across both allocators (`paged`, `small`) and all 4 policies (`off`, `rc`, `rc-hybrid`, `tracing`) in ad-hoc `--runs 1` invocations with reduced/override scales (no raw JSONL was committed, and the runner at `8cea053` did not yet enforce `expect-*-stdout` or cross-cell `validate-survivors` checks). Subsequent PR #497 review found and fixed two real workload bugs masked by that older runner: `i32` overflow of the steady loop sum at default `REP = 1000000000` in the 8 steady workloads (fixed with `i64`), and off-by-one `expect-*-stdout` headers in `adaptive_mixed_{1,5,10,50}`.
 
 Key verified numbers (single-run calibration pass, `--runs 1`, same pinned artifact):
 
@@ -94,6 +94,26 @@ Key verified numbers (single-run calibration pass, `--runs 1`, same pinned artif
 | `ref_update_ns_diff` | small | rc | 53.9 | [9.4, 96.3] | [-31.6, 125.3] | resolved |
 | `ref_update_ns_diff` | small | rc-hybrid | 65.6 | [37.1, 99.2] | [-14.1, 163.7] | resolved |
 | `ref_update_ns_diff` | small | tracing | 28.5 | [1.4, 86.8] | [-43.3, 120.3] | resolved |
+
+Reproduction commands (`L = 100000`, `K = 4096`, `WORK = 16384`; `bench_adaptive.sh` does not invoke `paired-diff` directly):
+
+```sh
+L=100000
+for name in op_alloc op_alloc_ctl op_ref_update op_ref_ctl; do
+  sed -e "s/@L@/$L/g" "tools/bench_adaptive/${name}.bork.in" > "/tmp/${name}.bork"
+  BORK_RUNTIME_LIB=target/release/libbork_runtime.a target/release/bork build -o "/tmp/${name}" "/tmp/${name}.bork"
+done
+for alloc in paged small; do
+  for policy in off rc rc-hybrid tracing; do
+    python3 tools/bench_adaptive_helper.py paired-diff \
+      --name alloc_ref_lifecycle_ns_diff --op-bin /tmp/op_alloc --ctl-bin /tmp/op_alloc_ctl \
+      --alloc "$alloc" --policy "$policy" --denom "$L" --expect-stdout "$L" --k 4096 --work 16384
+    python3 tools/bench_adaptive_helper.py paired-diff \
+      --name ref_update_ns_diff --op-bin /tmp/op_ref_update --ctl-bin /tmp/op_ref_ctl \
+      --alloc "$alloc" --policy "$policy" --denom "$((2 * L))" --expect-stdout "$L" --k 4096 --work 16384
+  done
+done
+```
 
 ## Limitations & remaining acceptance steps
 

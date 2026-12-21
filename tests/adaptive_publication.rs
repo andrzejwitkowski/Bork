@@ -1559,9 +1559,8 @@ fn bench_workload_placement() {
         let name = path.file_name().unwrap().to_string_lossy().trim_end_matches(".bork.in").to_string();
         let src = std::fs::read_to_string(&path)
             .unwrap()
-            .replace("REP", "10")
-            .replace(" L", " 10")
-            .replace("(L)", "(10)");
+            .replace("@REP@", "10")
+            .replace("@L@", "10");
         let mut result = check(&src);
         if !result.is_ok() {
             failures.push(format!("{name}: {:?}", result.diagnostics));
@@ -1588,6 +1587,7 @@ fn bench_workload_placement() {
                 check_dyn(&mut failures, class_of(&plan, "Big"), domain_of(&plan, "Big"), "Big");
             }
             "survivors_1" | "survivors_1000" | "survivors_10000" => {
+                let _ = domain_of(&plan, "Tiny");
                 for (c, cls, dom) in &plan {
                     if c == "Tiny" {
                         check_dyn(&mut failures, *cls, *dom, "Tiny");
@@ -1599,13 +1599,7 @@ fn bench_workload_placement() {
                     failures.push(format!("{name}: no Dynamic Node in {plan:?}"));
                 }
             }
-            _ => {
-                for (c, cls, dom) in &plan {
-                    if c == "Node" {
-                        check_dyn(&mut failures, *cls, *dom, c);
-                    }
-                }
-            }
+            _ => assert_published(&plan),
         }
     }
     assert!(failures.is_empty(), "workload frontend failures:\n{}", failures.join("\n"));

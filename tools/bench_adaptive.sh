@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Reproducible benchmark harness for RFC 0008 §12.1 / §13 (issue #394).
+# Workload headers `scalable` and `mem-gib` are informational only and ignored by this runner.
 #
 #   tools/bench_adaptive.sh \
 #       --mode smoke|calib|accept \
@@ -65,6 +66,10 @@ if [[ "$mode" == "accept" ]]; then
     fi
     if (( runs < 5 )); then
         echo "accept mode requires --runs >= 5" >&2
+        exit 2
+    fi
+    if [[ ! -x /usr/bin/time ]]; then
+        echo "accept mode requires /usr/bin/time for peak RSS" >&2
         exit 2
     fi
 fi
@@ -142,7 +147,9 @@ cells=0
 
 subst_scales() {
     local expr=${1//\\n/$'\n'} rep=$2 l=$3
-    sed -e "s/\bREP\b/$rep/g" -e "s/\bL\b/$l/g" <<< "$expr"
+    expr=${expr//@REP@/$rep}
+    expr=${expr//@L@/$l}
+    printf '%s\n' "$expr"
 }
 
 for f in "${all_files[@]}"; do
@@ -171,7 +178,7 @@ for f in "${all_files[@]}"; do
 
     src="$work/${name}.bork"
     bin="$work/${name}"
-    sed -e "s/\bREP\b/$rep/g" -e "s/\bL\b/$l_default/g" "$f" > "$src"
+    sed -e "s/@REP@/$rep/g" -e "s/@L@/$l_default/g" "$f" > "$src"
     BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff")
@@ -208,4 +215,8 @@ if [[ "$bork_hash_pre" != "$bork_hash_post" || "$lib_hash_pre" != "$lib_hash_pos
     exit 1
 fi
 echo "# done cells=$cells failures=$failures hash_ok=1"
+if (( cells == 0 )); then
+    echo "ERROR: no benchmark cells matched" >&2
+    exit 1
+fi
 (( failures == 0 ))

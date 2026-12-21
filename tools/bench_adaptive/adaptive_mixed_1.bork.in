@@ -3,8 +3,8 @@
 // mem-gib: 0.6
 // steady: 0
 // rlat: 0
-// expect-off-stdout: 1000
-// expect-gc-stdout: 1000
+// expect-off-stdout: 999
+// expect-gc-stdout: 999
 // expect-exit: 0
 // check: mixed
 class Node {

@@ -228,8 +228,8 @@ pub(super) struct Trigger {
     pub safepoints: u64,
     pub gen_events: u64,
     pub active: bool,
-    pub pending_since: Cell<Option<u64>>,
-    pub gen_t0: Cell<Option<Instant>>,
+    pub pending_since: Option<u64>,
+    pub gen_t0: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,8 +237,6 @@ pub(super) struct TakenGeneration {
     pub pending_since: Option<u64>,
     pub gen_t0: Option<Instant>,
     pub gen_events: u64,
-    pub decrements: u64,
-    pub alloc_bytes: u64,
 }
 
 impl Trigger {
@@ -249,8 +247,8 @@ impl Trigger {
             safepoints: 0,
             gen_events: 0,
             active: false,
-            pending_since: Cell::new(None),
-            gen_t0: Cell::new(None),
+            pending_since: None,
+            gen_t0: None,
         }
     }
 
@@ -273,11 +271,11 @@ impl Trigger {
         self.alloc_bytes = self.alloc_bytes.checked_add(bytes).expect("collector alloc_bytes overflow");
     }
 
-    fn stamp_if_missing(&self, timing: bool) {
-        if self.pending_since.get().is_none() {
-            self.pending_since.set(Some(self.safepoints));
+    fn stamp_if_missing(&mut self, timing: bool) {
+        if self.pending_since.is_none() {
+            self.pending_since = Some(self.safepoints);
             if timing {
-                self.gen_t0.set(Some(Instant::now()));
+                self.gen_t0 = Some(Instant::now());
             }
         }
     }
@@ -292,12 +290,12 @@ impl Trigger {
 
     /// Consumes the current generation and pressure counters without clearing `safepoints` or `active`.
     pub(super) fn take_generation(&mut self) -> TakenGeneration {
+        self.decrements = 0;
+        self.alloc_bytes = 0;
         TakenGeneration {
             pending_since: self.pending_since.take(),
             gen_t0: self.gen_t0.take(),
             gen_events: std::mem::take(&mut self.gen_events),
-            decrements: std::mem::take(&mut self.decrements),
-            alloc_bytes: std::mem::take(&mut self.alloc_bytes),
         }
     }
 
@@ -544,7 +542,6 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
                 && runtime
                     .trigger
                     .pending_since
-                    .get()
                     .is_some_and(|since| runtime.trigger.safepoints.saturating_sub(since) >= runtime.config.k);
             if progress && !runtime.trigger.active {
                 runtime.trigger.active = true;

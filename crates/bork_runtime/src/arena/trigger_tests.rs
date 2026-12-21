@@ -16,7 +16,7 @@ fn cfg(mode: GcMode, eager: bool, k: u64, work_threshold: u64, timing: bool) -> 
 fn trigger_snap() -> (u64, u64, u64, u64, bool, Option<u64>, bool) {
     RUNTIME.with(|r| {
         let t = &r.borrow().trigger;
-        (t.decrements, t.alloc_bytes, t.safepoints, t.gen_events, t.active, t.pending_since.get(), t.gen_t0.get().is_some())
+        (t.decrements, t.alloc_bytes, t.safepoints, t.gen_events, t.active, t.pending_since, t.gen_t0.is_some())
     })
 }
 
@@ -160,7 +160,11 @@ fn work_zero_never_triggers_empty_pressure_and_skips_when_polled() {
         bork_arena_release_strong(b);
         // WORK=0 with pending still collects immediately (historical pending-driven behavior).
         assert_eq!(flag(), 1);
+        let s2 = collector::stats();
         assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
+        let s3 = collector::stats();
+        assert_eq!(s3.cause_pressure - s2.cause_pressure, 1);
+        assert_eq!(s3.activations - s2.activations, 0);
         assert!(!alive(a) && !alive(b));
     });
 }
@@ -226,6 +230,24 @@ fn force_collect_pre_gate_blocked_and_does_not_activate_drain() {
         });
         assert_eq!(trigger_snap(), snap, "blocked entries must not mutate trigger state");
         bork_arena_release_strong(b);
+    });
+    // Forced collection while active drain is armed clears active once pending drains and counts cause_forced.
+    collector_test(cfg(GcMode::Tracing, false, 1, u64::MAX, false), || unsafe {
+        let (a, b) = drained_live_cycle();
+        let survivor = dynamic();
+        handle(a, survivor);
+        assert_ne!(collector::force_collect(), -2);
+        bork_arena_release_strong(b);
+        assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
+        assert!(RUNTIME.with(|r| r.borrow().trigger.active), "active stays armed for G2");
+        assert!(pending());
+        let s0 = collector::stats();
+        assert_eq!(collector::force_collect(), 0);
+        let s1 = collector::stats();
+        assert_eq!(s1.cause_forced - s0.cause_forced, 1);
+        assert!(!pending());
+        assert!(!RUNTIME.with(|r| r.borrow().trigger.active), "active clears once drained");
+        bork_arena_release_strong(survivor);
     });
 }
 
@@ -580,6 +602,9 @@ fn snapshot_prints_without_timing_and_does_not_enter_collector() {
         .env("BORK_ARENA_SNAPSHOT_ON", "1001,1002")
         .env("BORK_ADAPTIVE_GC", "tracing")
         .env("BORK_ADAPTIVE_GC_TIMING", "0")
+        .env_remove("BORK_ADAPTIVE_GC_EAGER")
+        .env_remove("BORK_ADAPTIVE_GC_K")
+        .env_remove("BORK_ADAPTIVE_GC_WORK")
         .env("BORK_ARENA_STATS", "1")
         .output()
         .unwrap();
@@ -589,6 +614,8 @@ fn snapshot_prints_without_timing_and_does_not_enter_collector() {
     assert!(stderr.contains("bork arena snapshot: marker=1002 "), "{stderr}");
     assert!(!stderr.contains("bork gc timing:"), "snapshot must not enable timing:\n{stderr}");
     assert!(stderr.contains("timing=0"), "{stderr}");
+    assert!(stderr.contains("polls=0 "), "{stderr}");
+    assert!(stderr.contains("collections=0 "), "{stderr}");
 }
 
 #[test]
@@ -621,15 +648,17 @@ fn invalid_k_and_work_abort_in_child_process() {
             .args(["arena::trigger_tests::config_child_body", "--exact", "--nocapture"])
             .env("BORK_TRIGGER_CONFIG_CHILD", "1")
             .env("BORK_ADAPTIVE_GC", "tracing")
+            .env_remove("BORK_ADAPTIVE_GC_EAGER")
             .env_remove("BORK_ADAPTIVE_GC_K")
             .env_remove("BORK_ADAPTIVE_GC_WORK")
             .env_remove("BORK_ADAPTIVE_GC_TIMING")
+            .env_remove("BORK_ARENA_SNAPSHOT_ON")
             .env(var, bad)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{var}={bad} must abort");
-        assert!(stderr.contains("bork: gc config:"), "{var}={bad}: {stderr}");
+        assert!(stderr.contains(&format!("bork: gc config: {var}=")), "{var}={bad}: {stderr}");
     }
 }
 
@@ -653,6 +682,10 @@ fn timing_enabled_reaches_teardown_and_prints_summary() {
         .env("BORK_TRIGGER_TIMING_CHILD", "1")
         .env("BORK_ADAPTIVE_GC", "tracing")
         .env("BORK_ADAPTIVE_GC_TIMING", "1")
+        .env_remove("BORK_ADAPTIVE_GC_EAGER")
+        .env_remove("BORK_ADAPTIVE_GC_K")
+        .env_remove("BORK_ADAPTIVE_GC_WORK")
+        .env_remove("BORK_ARENA_SNAPSHOT_ON")
         .env("BORK_ARENA_STATS", "1")
         .output()
         .unwrap();

@@ -1176,6 +1176,8 @@ impl RuntimeState {
     }
 }
 
+/// Parses comma-separated `i64` markers (no spaces) from `BORK_ARENA_SNAPSHOT_ON` on first `bork_println_i64`;
+/// an invalid value aborts the process on that call.
 pub(crate) fn maybe_snapshot(marker: i64) {
     use std::sync::OnceLock;
     static MARKERS: OnceLock<Vec<i64>> = OnceLock::new();
@@ -2295,6 +2297,20 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
     classify_internal(source, target)
 }
 
+fn alive_payload(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
+    let control = controls
+        .get_mut(&id)
+        .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+    assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+    assert_ne!(
+        control.mode,
+        ArenaMode::DomainRoot,
+        "domain root has no allocatable payload"
+    );
+    let mode = control.mode;
+    (control.payload.as_mut().expect("arena has no payload"), mode)
+}
+
 fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPool) -> R) -> R {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
@@ -2302,16 +2318,8 @@ fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPo
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let RuntimeState { controls, pool, .. } = &mut *runtime;
-        let control = controls
-            .get_mut(&id)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-        assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
-        assert_ne!(
-            control.mode,
-            ArenaMode::DomainRoot,
-            "domain root has no allocatable payload"
-        );
-        f(control.payload.as_mut().expect("arena has no payload"), pool)
+        let (payload, _) = alive_payload(controls, id);
+        f(payload, pool)
     })
 }
 
@@ -2328,17 +2336,8 @@ fn with_payload_charged<R>(
         let tracking = runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen;
         let (out, need_sync) = {
             let RuntimeState { controls, pool, trigger, config, .. } = &mut *runtime;
-            let control = controls
-                .get_mut(&id)
-                .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-            assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
-            assert_ne!(
-                control.mode,
-                ArenaMode::DomainRoot,
-                "domain root has no allocatable payload"
-            );
-            let is_dyn = matches!(control.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
-            let payload = control.payload.as_mut().expect("arena has no payload");
+            let (payload, mode) = alive_payload(controls, id);
+            let is_dyn = matches!(mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
             if !(tracking && is_dyn) {
                 (f(payload, pool), false)
             } else {

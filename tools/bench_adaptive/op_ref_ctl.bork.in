@@ -1,10 +1,10 @@
-// ops: 2*L
-// scalable: L
+// ops: 2*@L@
+// scalable: @L@
 // mem-gib: 0.1
 // steady: 0
 // rlat: 0
-// expect-off-stdout: L
-// expect-gc-stdout: L
+// expect-off-stdout: @L@
+// expect-gc-stdout: @L@
 // expect-exit: 0
 // check: helper
 class Node {
@@ -20,7 +20,7 @@ fun main(): i32 {
     }
     var i = 0
     var sum = 0
-    while (i < L) {
+    while (i < @L@) {
         if val ar = a {
             val x = ar.id
             if val br = b {

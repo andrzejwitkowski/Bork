@@ -1,12 +1,12 @@
-// ops: 20000*REP
-// scalable: REP
+// ops: 20000*@REP@
+// scalable: @REP@
 // mem-gib: 0.5
 // steady: 0
 // rlat: 0
-// expect-off-stdout: 10000*REP
-// expect-gc-stdout: 10000*REP
+// expect-off-stdout: 10000*@REP@
+// expect-gc-stdout: 10000*@REP@
 // expect-exit: 0
-// check: reclaim>=20000*REP
+// check: reclaim>=20000*@REP@
 class Node {
     id: i32
     peer: Ref<Node>
@@ -21,7 +21,7 @@ fun makePair(id: i32) {
 fun main(): i32 {
     var r = 0
     var total = 0
-    while (r < REP) {
+    while (r < @REP@) {
         var i = 0
         while (i < 10000) {
             makePair(i)

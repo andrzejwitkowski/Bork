@@ -1,10 +1,10 @@
-// ops: L
-// scalable: L
+// ops: @L@
+// scalable: @L@
 // mem-gib: 0.1
 // steady: 0
 // rlat: 0
-// expect-off-stdout: L
-// expect-gc-stdout: L
+// expect-off-stdout: @L@
+// expect-gc-stdout: @L@
 // expect-exit: 0
 // check: pair=op_alloc_ctl metric=alloc_ref_lifecycle_ns_diff
 class Node {
@@ -15,7 +15,7 @@ class Node {
 fun main(): i32 {
     var i = 0
     var sum = 0
-    while (i < L) {
+    while (i < @L@) {
         val n = Node(i, None)
         val r: Ref<Node> = n
         if val x = r {

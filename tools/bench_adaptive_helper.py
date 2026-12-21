@@ -231,7 +231,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     # 2. Memory run (stats + snapshots + peak RSS, NO timing)
     snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check in ("noalloc", "small_dead_cycle") or args.check.startswith("live_at_1002==")) else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
-    rc, _, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
+    rc, mem_out, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
         print(json.dumps({"status": f"FAIL(mem_exit:{rc})", "stderr": mem_err}))
         return 1
@@ -246,6 +246,10 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     astats = stats_lines[-1]
     gc_st = gc_lines[-1] if gc_lines else None
     errs = validate_runtime(meta, gc_st, args.alloc, args.policy, args.expect_k, args.expect_work)
+    if mem_out != first_stdout:
+        errs.append("memory stdout mismatch")
+    if args.mode == "accept" and rss_peak_kb is None:
+        errs.append("INCOMPLETE(rss_peak)")
 
     # Validate timing absent in memory run
     if "bork gc timing:" in mem_err:
@@ -261,6 +265,10 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             "steady_n": sres["steady_n"],
             "steady_duration_ns": sres["steady_duration_ns"],
         }
+        if sres["rc"] != args.expect_exit:
+            errs.append(f"steady exit {sres['rc']}")
+        if sres["stdout"] != first_stdout:
+            errs.append("steady stdout mismatch")
         if args.mode == "accept" and isinstance(sres["rss_steady_kb"], str) and sres["rss_steady_kb"].startswith("INCOMPLETE"):
             errs.append(sres["rss_steady_kb"])
 
@@ -268,9 +276,11 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     timing_st = None
     if args.policy != "off":
         env_t = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=True, snapshots=None)
-        rc_t, _, t_err, _, _ = run_once(args.binary, env_t, use_time=False)
+        rc_t, t_out, t_err, _, _ = run_once(args.binary, env_t, use_time=False)
         if rc_t != args.expect_exit:
             errs.append(f"timing exit {rc_t}")
+        if t_out != first_stdout:
+            errs.append("timing stdout mismatch")
         t_lines = parse_prefixed_kv(t_err, "bork gc timing:")
         if not t_lines:
             errs.append("missing bork gc timing")
@@ -278,6 +288,16 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             timing_st = t_lines[-1]
             if timing_st.get("status") != "ok":
                 errs.append(timing_st.get("status", "INCOMPLETE(timing)"))
+            elif args.mode == "accept":
+                t_gc_lines = parse_prefixed_kv(t_err, "bork gc stats:")
+                t_colls_raw = t_gc_lines[-1].get("collections", "") if t_gc_lines else ""
+                if not t_colls_raw.isdecimal():
+                    errs.append("INCOMPLETE(timing_collections)")
+                elif int(t_colls_raw) > 0:
+                    req = ("analysis_ns", "destroy_ns", "reclaim_ns", "pause_p50_ns", "pause_p95_ns", "pause_p99_ns", "pause_max_ns")
+                    missing = [f for f in req if not timing_st.get(f, "").isdecimal()]
+                    if missing:
+                        errs.append(f"INCOMPLETE(timing_fields:{','.join(missing)})")
 
     # Workload-specific checks
     if args.check.startswith("reclaim>=") and args.policy != "off" and gc_st is not None:
@@ -335,17 +355,19 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         if timing_st is None:
             errs.append("INCOMPLETE(rlat)")
         else:
-            rlat_sp = timing_st.get("rlat_sp", "none")
+            rlat_sp = timing_st.get("rlat_sp", "")
+            rlat_ns = timing_st.get("rlat_ns", "")
             k_eff = int(gc_st["k"]) if gc_st else 0
             if (
                 timing_st.get("prev_left_pending") != "0"
                 or timing_st.get("first_gen_events") != "1"
                 or timing_st.get("first_destroyed") != "2"
                 or int(timing_st.get("coll_before_first_destroy", "0")) < 1
-                or rlat_sp == "none"
+                or not rlat_sp.isdecimal()
+                or not rlat_ns.isdecimal()
             ):
                 errs.append(
-                    f"INCOMPLETE(rlat:prev={timing_st.get('prev_left_pending')},ev={timing_st.get('first_gen_events')},d={timing_st.get('first_destroyed')},before={timing_st.get('coll_before_first_destroy')},sp={rlat_sp})"
+                    f"INCOMPLETE(rlat:prev={timing_st.get('prev_left_pending')},ev={timing_st.get('first_gen_events')},d={timing_st.get('first_destroyed')},before={timing_st.get('coll_before_first_destroy')},sp={rlat_sp or 'none'},ns={rlat_ns or 'none'})"
                 )
             elif int(rlat_sp) > k_eff:
                 errs.append(f"rlat_sp={rlat_sp} > K={k_eff}")
@@ -383,31 +405,45 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     return 0 if not errs else 1
 
 
+PAIRED_DIFF_PAIRS = 21
+
+
 def cmd_paired_diff(args: argparse.Namespace) -> int:
+    if not 0 < args.denom < float("inf"):
+        print(f"ERROR: invalid --denom {args.denom!r} (must be finite and > 0)", file=sys.stderr)
+        return 2
+    want_out = args.expect_stdout.replace("\\n", "\n").strip()
     env = build_env(args.alloc, args.policy, args.k, args.work, stats=False, timing=False, snapshots=None)
     diffs = []
-    for i in range(args.pairs):
+    for i in range(PAIRED_DIFF_PAIRS):
         if i % 2 == 0:
-            _, _, _, t_op, _ = run_once(args.op_bin, env)
-            _, _, _, t_ctl, _ = run_once(args.ctl_bin, env)
+            rc_op, out_op, err_op, t_op, _ = run_once(args.op_bin, env)
+            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(args.ctl_bin, env)
         else:
-            _, _, _, t_ctl, _ = run_once(args.ctl_bin, env)
-            _, _, _, t_op, _ = run_once(args.op_bin, env)
+            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(args.ctl_bin, env)
+            rc_op, out_op, err_op, t_op, _ = run_once(args.op_bin, env)
+        if rc_op != 0 or rc_ctl != 0:
+            print(json.dumps({"pair": args.name, "alloc": args.alloc, "policy": args.policy, "status": f"FAIL(exit:op={rc_op},ctl={rc_ctl})", "stderr": err_op if rc_op != 0 else err_ctl}))
+            return 1
+        if out_op.strip() != want_out or out_ctl.strip() != want_out:
+            print(json.dumps({"pair": args.name, "alloc": args.alloc, "policy": args.policy, "status": f"FAIL(stdout:op={out_op.strip()!r},ctl={out_ctl.strip()!r},want={want_out!r})"}))
+            return 1
         diffs.append((t_op - t_ctl) / args.denom)
     sdiffs = sorted(diffs)
     med = statistics.median(sdiffs)
-    lo = sdiffs[5] if len(sdiffs) >= 21 else sdiffs[0]
-    hi = sdiffs[15] if len(sdiffs) >= 21 else sdiffs[-1]
+    # Conservative order-statistic interval (6th..16th of 21 alternating pairs, §15.3).
+    lo, hi = sdiffs[5], sdiffs[15]
     print(json.dumps({
         "pair": args.name,
         "alloc": args.alloc,
         "policy": args.policy,
-        "pairs": args.pairs,
+        "pairs": PAIRED_DIFF_PAIRS,
         "median_ns_diff": round(med, 3),
         "ci_lo_ns": round(lo, 3),
         "ci_hi_ns": round(hi, 3),
         "min_ns": round(sdiffs[0], 3),
         "max_ns": round(sdiffs[-1], 3),
+        "status": "ok",
     }))
     return 0
 
@@ -424,15 +460,35 @@ def cmd_validate_survivors(args: argparse.Namespace) -> int:
                 rows[(obj["workload"], obj["alloc"], obj["policy"])] = obj
 
     errs = []
-    for (wl, alloc, policy), s_row in sorted(rows.items()):
-        m = re.fullmatch(r"survivors_(\d+)", wl)
-        if not m:
-            continue
-        n = int(m.group(1))
+    if args.mode == "accept":
+        targets = [
+            (n, alloc, policy)
+            for n in (1, 1000, 10000)
+            for alloc in ("paged", "small")
+            for policy in ("off", "rc", "rc-hybrid", "tracing")
+        ]
+    else:
+        targets = []
+        for (wl, alloc, policy) in sorted(rows):
+            m = re.fullmatch(r"survivors_(\d+)", wl)
+            if m:
+                targets.append((int(m.group(1)), alloc, policy))
+
+    for n, alloc, policy in targets:
+        wl = f"survivors_{n}"
+        s_row = rows.get((wl, alloc, policy))
         c_row = rows.get((f"survivors_ctl_{n}", alloc, policy))
-        if c_row is None:
+        if s_row is None or c_row is None:
             if args.mode == "accept":
-                errs.append(f"{wl}/{alloc}/{policy}: missing survivors_ctl_{n}")
+                missing = []
+                if s_row is None:
+                    missing.append(wl)
+                if c_row is None:
+                    missing.append(f"survivors_ctl_{n}")
+                errs.append(f"{wl}/{alloc}/{policy}: missing {','.join(missing)}")
+            continue
+        if s_row.get("status") != "ok" or c_row.get("status") != "ok":
+            errs.append(f"{wl}/{alloc}/{policy}: row status not ok (s={s_row.get('status')}, c={c_row.get('status')})")
             continue
         s1 = next((s for s in s_row.get("snapshots", []) if s.get("marker") == "1001"), None)
         c1 = next((s for s in c_row.get("snapshots", []) if s.get("marker") == "1001"), None)
@@ -486,8 +542,8 @@ def main() -> int:
     d.add_argument("--ctl-bin", required=True)
     d.add_argument("--alloc", required=True, choices=["paged", "small"])
     d.add_argument("--policy", required=True, choices=["off", "rc", "rc-hybrid", "tracing"])
-    d.add_argument("--pairs", type=int, default=21)
     d.add_argument("--denom", type=float, required=True)
+    d.add_argument("--expect-stdout", required=True)
     d.add_argument("--k", default=None)
     d.add_argument("--work", default=None)
     d.set_defaults(func=cmd_paired_diff)
