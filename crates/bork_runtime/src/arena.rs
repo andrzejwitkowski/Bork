@@ -406,18 +406,16 @@ impl Payload {
     }
 
     #[cfg(feature = "debug-runtime")]
-    fn debug_pages(&self) -> Vec<(usize, usize, usize)> {
-        let mut out: Vec<(usize, usize, usize)> = (0..self.small.len as usize)
-            .map(|i| {
-                let blk = self.small.blocks[i];
-                let cap = MIN_CLASS << (blk.class as usize);
-                (blk.ptr as usize, cap, cap)
-            })
-            .collect();
-        if let Some(paged) = self.paged.as_deref() {
-            out.extend(paged.debug_pages());
+    fn debug_pages(&self, out: &mut Vec<(usize, usize, usize)>) {
+        for i in 0..self.small.len as usize {
+            let blk = self.small.blocks[i];
+            let cap = MIN_CLASS << (blk.class as usize);
+            let used = debug::diag::live_size(blk.ptr as usize).unwrap_or(0).min(cap);
+            out.push((blk.ptr as usize, used, cap));
         }
-        out
+        if let Some(paged) = self.paged.as_deref() {
+            paged.debug_pages(out);
+        }
     }
 }
 
@@ -499,22 +497,13 @@ impl Arena {
 
     /// Allocates a single block of `MIN_CLASS << class` bytes aligned to its full
     /// capacity. Never scans older pages or skips misaligned free-list entries.
+    // ponytail: Box<Page> is only 16-byte aligned, so class 1024/2048 can waste up to 1 block per page;
+    // switch to page-aligned ClassBuf only if memory budget requires it.
     fn alloc_class_block(&mut self, class: usize) -> *mut u8 {
         let cap = MIN_CLASS << class;
         self.live_bytes += cap;
-        self.allocated_total += cap;
-        self.peak_live = self.peak_live.max(self.live_bytes);
-
-        let head = self.free_lists[class];
-        let ptr = if !head.is_null() {
-            #[cfg(test)]
-            {
-                self.free_probes += 1;
-            }
-            // SAFETY: every block on a class allocator's free list is aligned to `cap`
-            // and stores its next pointer in its first bytes.
-            self.free_lists[class] = unsafe { head.cast::<*mut u8>().read_unaligned() };
-            head
+        let ptr = if let Some(p) = self.take_free_block(cap, cap) {
+            p
         } else {
             let last = self.pages.len() - 1;
             #[cfg(test)]
@@ -524,7 +513,7 @@ impl Arena {
             if let Some(p) = self.pages[last].bump(cap, cap) {
                 p
             } else {
-                let mut page = self.spare.pop().unwrap_or_else(Page::new);
+                let mut page = Page::new();
                 let p = page
                     .bump(cap, cap)
                     .expect("fresh page must fit any class block");
@@ -721,7 +710,8 @@ impl Arena {
         debug_assert!(self.owns(ptr), "grow of a block this arena does not own");
         if let Some(i) = self.large.iter().position(|(p, _)| *p == ptr) {
             let (_, layout) = self.large[i];
-            let grown = if align <= layout.align() {
+            let delta = block_size(new) - block_size(storage_size(old));
+            let (grown, allocated_add) = if align <= layout.align() {
                 let new_size = new.next_multiple_of(PAGE_SIZE);
                 // SAFETY: ptr/layout come from alloc_large and align fits the existing layout.
                 let grown = unsafe { std::alloc::realloc(ptr, layout, new_size) };
@@ -732,7 +722,8 @@ impl Arena {
                 self.large[i] = (grown, new_layout);
                 self.large_bytes = self.large_bytes - layout.size() + new_layout.size();
                 self.note_footprint();
-                grown
+                // realloc extends in place or moves internally; keep delta accounting here.
+                (grown, delta)
             } else {
                 // Increasing alignment cannot rely on realloc keeping the stricter alignment.
                 let moved = self.alloc_large(new, align);
@@ -742,11 +733,10 @@ impl Arena {
                 self.large_bytes -= old_layout.size();
                 // SAFETY: ptr/old_layout come from alloc_large.
                 unsafe { std::alloc::dealloc(ptr, old_layout) };
-                moved
+                (moved, block_size(new))
             };
-            let delta = block_size(new) - block_size(storage_size(old));
             self.live_bytes += delta;
-            self.allocated_total += delta;
+            self.allocated_total += allocated_add;
             self.peak_live = self.peak_live.max(self.live_bytes);
             return grown;
         }
@@ -770,7 +760,7 @@ impl Arena {
         let moved = self.alloc(new, align);
         // SAFETY: both blocks are live, distinct and at least `old` bytes.
         unsafe { std::ptr::copy_nonoverlapping(ptr, moved, old) };
-        self.free(ptr, old);
+        self.free(ptr, storage_size(old));
         moved
     }
 
@@ -813,13 +803,13 @@ impl Arena {
     }
 
     #[cfg(feature = "debug-runtime")]
-    fn debug_pages(&self) -> Vec<(usize, usize, usize)> {
-        let pages = self.pages.iter().map(|p| (p.base(), p.offset, PAGE_SIZE));
-        let large = self
-            .large
-            .iter()
-            .map(|(p, l)| (*p as usize, l.size(), l.size()));
-        pages.chain(large).collect()
+    fn debug_pages(&self, out: &mut Vec<(usize, usize, usize)>) {
+        out.extend(self.pages.iter().map(|p| (p.base(), p.offset, PAGE_SIZE)));
+        out.extend(
+            self.large
+                .iter()
+                .map(|(p, l)| (*p as usize, l.size(), l.size())),
+        );
     }
 }
 
@@ -844,6 +834,7 @@ fn force_paged_from_env() -> bool {
 
 struct ArenaPool {
     free: Vec<Box<Arena>>,
+    /// Backing class pages stay retained for the lifetime of the domain (reclaimed only on drop).
     classes: [Option<Arena>; CLASSES],
     small_live: usize,
     small_peak_live: usize,
@@ -1487,9 +1478,9 @@ fn run_drops(id: ArenaId) {
 }
 
 /// Takes the payload of a destroyed arena back into the pool and marks it `Dead`; the control block stays.
-/// Returns the drop-registry capacity (in entries) released along with the payload.
-fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) -> usize {
+fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) {
     let payload = control.payload.take().expect("Alive arena has no payload");
+    debug_assert_eq!(payload.drops.capacity(), 0, "drops must be drained before recycle");
     control.state = ArenaState::Dead;
     for i in 0..payload.small.len as usize {
         let blk = payload.small.blocks[i];
@@ -1500,7 +1491,6 @@ fn recycle_payload(control: &mut ArenaControl, pool: &mut ArenaPool) -> usize {
     if let Some(arena) = payload.paged {
         pool.release(arena);
     }
-    payload.drops.capacity()
 }
 
 /// Drains the worklist to quiescence. The caller has already set `IN_DESTRUCTION`; the guard clears it on the way out.
@@ -1520,7 +1510,7 @@ fn drain_to_quiescence() {
 fn finalize(id: ArenaId) {
     let should_free = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let (parent, mode, weak_count, freed_drops) = {
+        let (parent, mode, weak_count) = {
             let RuntimeState { controls, pool, .. } = &mut *runtime;
             let control = controls
                 .get_mut(&id)
@@ -1538,11 +1528,10 @@ fn finalize(id: ArenaId) {
                 AWAITING.set(AWAITING.get() - 1);
             }
             let (parent, mode, weak_count) = (control.parent, control.mode, control.weak_count);
-            let freed_drops = recycle_payload(control, pool);
-            (parent, mode, weak_count, freed_drops)
+            recycle_payload(control, pool);
+            (parent, mode, weak_count)
         };
         runtime.live_payloads -= 1;
-        runtime.note_drop_capacity_change(freed_drops, 0);
         if mode == ArenaMode::DynamicScoped {
             let parent = parent.expect("scoped arena has no parent");
             let parent_control = runtime
@@ -2584,19 +2573,24 @@ mod tests {
     #[test]
     fn grow_honors_increased_alignment_for_page_and_large() {
         let mut arena = Arena::new();
-        // Force a misaligned offset relative to 64 inside the page.
-        arena.alloc(1, 1);
+        // Force a misaligned offset relative to 64 inside the page regardless of base address.
+        arena.alloc(16, 64);
         let p = arena.alloc(32, 1);
+        assert_ne!(p as usize % 64, 0, "precondition: p must not already be 64-byte aligned");
         fill(p, 32, 0xAB);
         let g = arena.grow(p, 32, 64, 64);
+        assert_ne!(g, p);
         assert_eq!(g as usize % 64, 0);
         assert!(all(g, 32, 0xAB));
         arena.free(g, 64);
 
         let big = arena.alloc(PAGE_SIZE * 2, 16);
         fill(big, PAGE_SIZE * 2, 0xCD);
+        let before = arena.allocated_total;
         let gbig = arena.grow(big, PAGE_SIZE * 2, PAGE_SIZE * 3, 8192);
         assert_eq!(gbig as usize % 8192, 0);
+        assert_eq!(arena.large[0].1.align(), 8192);
+        assert_eq!(arena.allocated_total, before + PAGE_SIZE * 3);
         assert!(all(gbig, PAGE_SIZE * 2, 0xCD));
         assert_eq!(arena.large.len(), 1);
         assert_eq!(arena.large_bytes, PAGE_SIZE * 3);

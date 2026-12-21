@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Benchmark SmallArena vs Paged on a linked object graph (#393 / RFC 0008 A6).
 #
-#   tools/bench_ref_graph.sh BORK [runs=5] [nodes=1000000]
+#   tools/bench_ref_graph.sh BORK [runs=5] NODES
 set -euo pipefail
 export LC_ALL=C
 
-bork=${1:?usage: $0 BORK [runs=5] [nodes=1000000]}
+bork=${1:?usage: $0 BORK [runs=5] NODES}
 runs=${2:-5}
-nodes=${3:-1000000}
+nodes=${3:?usage: $0 BORK [runs=5] NODES}
 
 if ! [[ "$runs" =~ ^[1-9][0-9]*$ ]]; then
     echo "invalid runs: $runs" >&2
@@ -120,7 +120,7 @@ stats_report() {
         exit 1
     fi
     if [[ "$peak_ctrl" -lt "$nodes" ]]; then
-        echo "expected peak_controls >= $nodes for $mode, got $peak_ctrl (planner may have grouped objects)" >&2
+        echo "heuristic check failed: expected peak_controls >= $nodes for $mode, got $peak_ctrl" >&2
         exit 1
     fi
     printf '%s %s %s %s %s %s %s %s %s %s' \
@@ -129,8 +129,8 @@ stats_report() {
 }
 
 echo "nodes=$nodes runs=$runs"
-printf '%-6s %8s %10s %14s %12s %14s %12s %10s %12s %14s %12s %12s %12s\n' \
-    mode med_s max_rss_kb allocated peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payload peak_drop meta_bytes
+printf '%-6s %8s %10s %14s %12s %14s %12s %10s %12s %14s %12s %12s %16s\n' \
+    mode med_s max_rss_kb allocated peak_live reserved class_res class_live peak_ctrl peak_ctrl_cap peak_payload peak_drop meta_at_teardown
 
 for mode in paged small; do
     stats_out=$(stats_report "$mode")
@@ -142,7 +142,7 @@ for mode in paged small; do
         med=$(median "${secs_small[@]}")
         rss=$(max_val "${rss_small[@]}")
     fi
-    printf '%-6s %8s %10s %14s %12s %14s %12s %10s %12s %14s %12s %12s %12s\n' \
+    printf '%-6s %8s %10s %14s %12s %14s %12s %10s %12s %14s %12s %12s %16s\n' \
         "$mode" "$med" "$rss" "$alloc" "$peak_live" "$reserved" "$class_res" "$class_live" \
         "$peak_ctrl" "$peak_ctrl_cap" "$peak_payloads" "$peak_drop" "$meta"
 done

@@ -1,7 +1,7 @@
 use super::*;
 
 fn in_fresh_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
-    std::thread::spawn(f).join().unwrap()
+    std::thread::spawn(move || with_force_paged(false, f)).join().unwrap()
 }
 
 fn with_force_paged<R>(force: bool, f: impl FnOnce() -> R) -> R {
@@ -332,26 +332,37 @@ fn moving_small_grow_counts_full_new_block_in_allocated_bytes() {
 
 #[test]
 fn grow_past_small_alignment_promotes_even_when_pointer_is_already_aligned() {
+    #[repr(align(4096))]
+    struct AlignedPage([u8; 4096]);
+    // Declared before `pool` so it outlives the pool's free-list reference on drop.
+    let mut buf = AlignedPage([0; 4096]);
+    let buf_ptr = buf.0.as_mut_ptr();
+    let mut pool = ArenaPool::new(false);
+    pool.classes[7]
+        .get_or_insert_with(Arena::new)
+        .push_free(buf_ptr, 7);
+    let mut payload = Payload::empty();
+    let p = payload.alloc(&mut pool, 1, 2048);
+    assert_eq!((p, p as usize % 4096), (buf_ptr, 0));
+    let q = payload.grow(&mut pool, p, 1, 2, 4096);
+    assert!(payload.paged.is_some(), "align > 2048 must promote even if ptr % 4096 == 0");
+    assert_eq!(q as usize % 4096, 0);
+    assert_ne!(q, p);
+}
+
+#[test]
+fn paged_moving_grow_from_zero_sized_block_releases_old_bytes() {
     in_fresh_thread(|| unsafe {
-        let mut arenas = Vec::new();
-        let mut hit = None;
-        for _ in 0..64 {
+        with_force_paged(true, || {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
-            let p = bork_arena_alloc(a, 1, 2048);
-            arenas.push(a);
-            if p.addr() % 4096 == 0 {
-                hit = Some((a, p));
-                break;
-            }
-        }
-        let (a, p) = hit.expect("expected a 4096-aligned 2048-class block");
-        let q = bork_arena_grow(a, p, 1, 2, 4096);
-        assert_eq!(payload_shape(a).1, true, "align > 2048 must promote even if ptr % 4096 == 0");
-        assert_eq!(q.addr() % 4096, 0);
-        for arena in arenas {
-            bork_arena_release_strong(arena);
-        }
-        assert_eq!(class_live_bytes(), 0);
+            let p = bork_arena_alloc(a, 0, 1);
+            let _wall = bork_arena_alloc(a, 8, 8);
+            let wall_bytes = block_size(8);
+            let q = bork_arena_grow(a, p, 0, 64, 8);
+            assert_ne!(q, p);
+            assert_eq!(bork_arena_live_bytes(a), 64 + wall_bytes);
+            bork_arena_release_strong(a);
+        });
     });
 }
 
@@ -484,16 +495,22 @@ fn small_class_full_pages_are_not_rescanned() {
     in_fresh_thread(|| {
         for class in 0..CLASSES {
             let mut arena = Arena::new();
-            let n = 512;
+            let n = 512usize;
             arena.probes = 0;
             for _ in 0..n {
                 arena.alloc_class_block(class);
             }
             assert!(arena.pages.len() > 1 || class == 0);
+            let cap = MIN_CLASS << class;
+            let max_pages = n.div_ceil((PAGE_SIZE / cap - 1).max(1));
+            assert!(
+                arena.pages.len() <= max_pages,
+                "class {cap}: {} pages exceeds density bound {max_pages}",
+                arena.pages.len()
+            );
             assert!(
                 arena.probes <= n,
-                "class {}: {} probes for {n} allocs across {} pages",
-                MIN_CLASS << class,
+                "class {cap}: {} probes for {n} allocs across {} pages",
                 arena.probes,
                 arena.pages.len()
             );
@@ -536,6 +553,10 @@ fn run_mixed_scale(total_allocs: usize) {
             let pp: usize = r.pool.classes.iter().filter_map(|c| c.as_ref()).map(|a| a.probes).sum();
             (fp, pp)
         });
+        assert!(
+            max_free_probes + max_page_probes > 0,
+            "expected class allocator probes for {total_allocs}"
+        );
         assert!(
             max_free_probes + max_page_probes <= total_allocs * 2,
             "excessive probes for {total_allocs}: free={max_free_probes} page={max_page_probes}"
@@ -693,7 +714,7 @@ fn drop_hits() -> Vec<usize> {
 #[test]
 fn gc1_small_only_scc_is_collected_across_all_policies() {
     for cfg in GC_POLICIES {
-        collector_tests::collector_test(cfg, move || unsafe {
+        collector_tests::collector_test(cfg, move || with_force_paged(false, || unsafe {
             DROP_HITS.with(|v| v.borrow_mut().clear());
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
@@ -724,14 +745,14 @@ fn gc1_small_only_scc_is_collected_across_all_policies() {
             });
             bork_arena_release_weak(a);
             assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&id_a)));
-        });
+        }));
     }
 }
 
 #[test]
 fn gc2_mixed_small_and_promoted_scc_is_collected_across_all_policies() {
     for cfg in GC_POLICIES {
-        collector_tests::collector_test(cfg, move || unsafe {
+        collector_tests::collector_test(cfg, move || with_force_paged(false, || unsafe {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             // Small blocks on `a` before promoting `a` to Paged.
@@ -749,14 +770,14 @@ fn gc2_mixed_small_and_promoted_scc_is_collected_across_all_policies() {
             assert_eq!(collector::force_collect(), 2, "policy {:?}", cfg.mode);
             assert_eq!(class_live_bytes(), 0);
             assert_eq!(small_pool_counters().0, 0);
-        });
+        }));
     }
 }
 
 #[test]
 fn gc3_live_neighbor_on_same_page_survives_scc_collection_across_all_policies() {
     for cfg in GC_POLICIES {
-        collector_tests::collector_test(cfg, move || unsafe {
+        collector_tests::collector_test(cfg, move || with_force_paged(false, || unsafe {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let neighbor = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
@@ -794,14 +815,14 @@ fn gc3_live_neighbor_on_same_page_survives_scc_collection_across_all_policies() 
             bork_arena_release_weak(neighbor);
             bork_arena_release_strong(neighbor);
             assert_eq!(class_live_bytes(), 0);
-        });
+        }));
     }
 }
 
 #[test]
 fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
     for cfg in GC_POLICIES {
-        collector_tests::collector_test(cfg, move || unsafe {
+        collector_tests::collector_test(cfg, move || with_force_paged(false, || unsafe {
             let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
             let pa = make_ref_edge(a, b);
@@ -825,7 +846,7 @@ fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
             assert!(!bork_arena_weak_upgrade(a), "expired Weak must never reach new arena");
             bork_arena_release_strong(c);
             bork_arena_release_weak(a);
-        });
+        }));
     }
 }
 
@@ -958,12 +979,17 @@ fn small_blocks_keep_page_coverage_and_owner() {
         assert!(diag::is_invalid(p.addr(), 25, a.addr()), "tail beyond logical size must be rejected");
         let tail = p.add(32);
         assert!(diag::is_invalid(tail.addr(), 1, a.addr()), "unallocated class page tail must be rejected");
-        // Verify debug registry exposes the single small block (ptr, cap, cap), not the full 4096 B page.
+        // Verify debug registry exposes the single small block (ptr, logical_used, cap), not the full 4096 B page.
         let recs = debug::test_arenas();
         let rec = recs.iter().find(|r| r.id == a.addr()).unwrap();
         assert_eq!(rec.page_count, 1);
         let dp = *(rec.pages as *const debug::DebugPage);
-        assert_eq!((dp.base, dp.used, dp.capacity), (p.addr(), 32, 32));
+        assert_eq!((dp.base, dp.used, dp.capacity), (p.addr(), 24, 32));
+        let z = bork_arena_alloc(a, 0, 1).cast::<u8>();
+        let recs = debug::test_arenas();
+        let rec = recs.iter().find(|r| r.id == a.addr()).unwrap();
+        let pages = std::slice::from_raw_parts(rec.pages as *const debug::DebugPage, rec.page_count);
+        assert!(pages.iter().any(|d| d.base == z.addr() && d.used == 0 && d.capacity == MIN_CLASS));
         bork_arena_release_strong(a);
     });
 

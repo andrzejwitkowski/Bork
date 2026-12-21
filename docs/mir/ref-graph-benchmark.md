@@ -28,7 +28,10 @@ Printed on stderr when `BORK_ARENA_STATS` is set:
   - `peak_live_bytes`: sum of per-arena Paged `peak_live` + shared Small logical `small_peak_live` (not a global simultaneous peak across both).
   - `peak_footprint_bytes`: sum of per-arena Paged `peak_footprint` + per-class `peak_footprint`.
 - `bork arena meta: peak_controls= controls_capacity= peak_controls_capacity= live_payloads= peak_payloads= class_reserved_bytes= class_live_bytes= drop_capacity_bytes= peak_drop_capacity_bytes= meta_bytes=`
-  - `meta_bytes` is a lower-bound structural estimate: `controls.capacity() * (size_of::<ArenaId>() + size_of::<ArenaControl>() + 1) + live_payloads * size_of::<Payload>() + drop_capacity_bytes + paged_allocator_metadata + class_allocator_metadata + arena_pool_metadata`.
+  - `meta_bytes` (reported below as `meta_at_teardown`) is measured at `RuntimeState::drop`, so it reflects teardown state (peaks are reported separately). Structural lower-bound estimate: `controls.capacity() * (size_of::<ArenaId>() + size_of::<ArenaControl>() + 1) + live_payloads * size_of::<Payload>() + drop_capacity_bytes + paged_allocator_metadata + class_allocator_metadata + arena_pool_metadata`.
+  - Class backing pages remain retained inside the runtime domain until `RuntimeState::drop` even when `class_live_bytes = 0` (span reclamation is out of scope for #393).
+  - Because `Box<Page>` is only 16-byte aligned, classes 1024 B and 2048 B can waste up to 1 block per page (`ref_graph` nodes use classes ≤ 256 B and are unaffected).
+  - `tools/bench_ref_graph.sh` checks `peak_controls >= nodes` as a heuristic guard (not a formal proof against grouping).
   - It excludes physical `4096 B` page buffers, malloc headers, allocator fragmentation, and exact hashbrown bucket layout; inline class `Arena` structs are not double-counted.
   - In `debug-runtime`, `Arena::debug_page` performs a linear page scan (debug-only; excluded from release).
 
@@ -44,7 +47,7 @@ Printed on stderr when `BORK_ARENA_STATS` is set:
 
 ### 1,000 nodes (5 alternating rounds)
 
-| mode | med_s | max_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_bytes |
+| mode | med_s | max_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_at_teardown |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | paged | 0.00 | 7524 | 56064 | 56064 | 4136960 | 0 | 0 | 1005 | 1792 | 1005 | 128512 | 322642 |
 | small | 0.00 | 3380 | 56064 | 56064 | 73728 | 32768 | 0 | 1005 | 1792 | 1005 | 128512 | 128115 |
@@ -65,7 +68,7 @@ round 4  small  0.00s  peak_rss=3156KB  (small ran second)
 
 ### 100,000 nodes (5 alternating rounds)
 
-| mode | med_s | max_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_bytes |
+| mode | med_s | max_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_at_teardown |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | paged | 0.36 | 482924 | 5600064 | 5600064 | 412016640 | 0 | 0 | 100005 | 229376 | 100005 | 12800512 | 37690810 |
 | small | 0.24 | 62852 | 5600064 | 5600064 | 5644288 | 3227648 | 0 | 100005 | 229376 | 100005 | 12800512 | 16650849 |
@@ -88,7 +91,7 @@ round 4  small  0.24s  peak_rss=62464KB  (small ran second)
 
 Paged 1M was **not executed** because only ~3.9 GiB of RAM was available (below the 6 GiB safety minimum) and swap was full; extrapolating from 100k, Paged 1M requires ~4.8 GB RSS. Small 1M (single timed run + separate stats run):
 
-| mode | time_s | peak_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_bytes |
+| mode | time_s | peak_rss_kb | allocated | peak_live | reserved | class_res | class_live | peak_ctrl | peak_ctrl_cap | peak_payload | peak_drop | meta_at_teardown |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | small | 3.01 | 513852 | 56000064 | 56000064 | 56270848 | 32251904 | 0 | 1000005 | 1835008 | 1000005 | 128000512 | 126525199 |
 

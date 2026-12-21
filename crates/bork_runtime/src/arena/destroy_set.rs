@@ -157,12 +157,9 @@ pub(super) fn destroy_set(g: &[ArenaId]) -> Result<(), DestroySetError> {
     for &id in g {
         RUNTIME.with(|runtime| {
             let mut runtime = runtime.borrow_mut();
-            let freed_drops = {
-                let RuntimeState { controls, pool, .. } = &mut *runtime;
-                recycle_payload(controls.get_mut(&id).expect("destroy_set member vanished"), pool)
-            };
+            let RuntimeState { controls, pool, .. } = &mut *runtime;
+            recycle_payload(controls.get_mut(&id).expect("destroy_set member vanished"), pool);
             runtime.live_payloads -= 1;
-            runtime.note_drop_capacity_change(freed_drops, 0);
         });
     }
     #[cfg(feature = "debug-runtime")]
