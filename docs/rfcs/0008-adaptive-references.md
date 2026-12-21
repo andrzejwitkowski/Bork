@@ -791,6 +791,8 @@ forced:    force_collect()
 - The guarantee does not cover objects that legitimately became reachable again in the meantime (§3.5), nor programs that terminate earlier. The domain's memory returns when it ends.
 - A program executing infinitely many steps passes through infinitely many safepoints, because there is a safepoint on every backedge and at every return (§8.4).
 
+**Implementation note (#394, M9: triggers and progress).** `RuntimeState.trigger` separates pressure work (`alloc_bytes / 4096 + decrements`, dynamic allocations charged via `with_payload_charged` after the gate in non-`Off` modes), policy-accepted generations (`gen_events`, `pending_since`, `gen_t0`), and scheduling state (`safepoints`, `active`). Configuration uses `BORK_ADAPTIVE_GC_K` (`>= 1`, strict decimal `u64`, default `1`), `BORK_ADAPTIVE_GC_WORK` (`>= 0`, strict decimal `u64`, default `0` preserving pending-driven M6/M7 scheduling with empty-domain pressure disabled), and `BORK_ADAPTIVE_GC_TIMING` (`0`/`1`). `Policy::on_gate_open`, `on_decrement_nonzero`, and `on_internalize` return whether the event was accepted so rejected outside-`D` decrements in R can contribute to pressure without creating a generation. When pressure fires before `K`, `take_work` + `take_generation` consume the full generation `G1`, so `G1`'s dead cohort is reclaimed immediately (Theorem R / Lemma Precision, `c = 0`); events emitted by `destroy_set` form a new generation `G2` stamped at the current `safepoints` (and drained immediately if `active` was turned on). See [docs/mir/adaptive-benchmark.md](../mir/adaptive-benchmark.md).
+
 ---
 
 ## 13. Benchmark matrix
@@ -821,6 +823,8 @@ Independent axes: **allocator** {Paged, SmallArena} × **policy** {gate inactive
 - P50/P95/P99/max pauses;
 - reclamation latency (in safepoints and in time);
 - number of backward leases.
+
+Implementation report, calibration grid, paired microbenchmarks, and verified 256-cell matrix notes: [docs/mir/adaptive-benchmark.md](../mir/adaptive-benchmark.md) (#394).
 
 ---
 
