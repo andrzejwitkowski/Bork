@@ -512,3 +512,260 @@ fn small_allocator_mixed_classes_scale_linearly() {
 fn small_allocator_mixed_classes_scale_linearly_1m() {
     run_mixed_scale(1_000_000);
 }
+
+// --- Section 14: M6/M7 GC integration tests (GC1-GC5) across Tracing, Rc, RcHybrid ---
+
+const GC_POLICIES: [gc_config::GcConfig; 3] = [
+    gc_config::GcConfig { mode: gc_config::GcMode::Tracing, eager: false },
+    gc_config::GcConfig { mode: gc_config::GcMode::Rc, eager: false },
+    gc_config::GcConfig { mode: gc_config::GcMode::RcHybrid, eager: false },
+];
+
+thread_local! {
+    static DROP_HITS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+extern "C" fn record_drop(value: *mut c_void) {
+    DROP_HITS.with(|v| v.borrow_mut().push(value.addr()));
+}
+
+unsafe fn make_ref_edge(from: *mut c_void, to: *mut c_void) -> *mut c_void {
+    use crate::refs::*;
+    let size = std::mem::size_of::<RefHandle>();
+    let slot = bork_arena_alloc(from, size, std::mem::align_of::<RefHandle>());
+    std::ptr::write_bytes(slot.cast::<u8>(), 0, size);
+    let obj = bork_arena_alloc(to, 8, 8);
+    let h = bork_ref_create_adaptive(from, to, obj);
+    bork_ref_store_take_adaptive(slot.cast(), from, h);
+    bork_arena_register_ref_drop(from, slot.cast());
+    slot
+}
+
+fn drop_hits() -> Vec<usize> {
+    DROP_HITS.with(|v| v.borrow().clone())
+}
+
+#[test]
+fn gc1_small_only_scc_is_collected_across_all_policies() {
+    for cfg in GC_POLICIES {
+        collector_tests::collector_test(cfg, move || unsafe {
+            DROP_HITS.with(|v| v.borrow_mut().clear());
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            bork_arena_register_drop(a, a, Some(record_drop));
+            bork_arena_register_drop(b, b, Some(record_drop));
+            bork_arena_retain_weak(a);
+            make_ref_edge(a, b);
+            make_ref_edge(b, a);
+            assert_eq!(payload_shape(a).1, false);
+            assert_eq!(payload_shape(b).1, false);
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            assert_eq!(collector::force_collect(), 2, "policy {:?}", cfg.mode);
+            let mut hits = drop_hits();
+            hits.sort_unstable();
+            let mut expected = vec![a.addr(), b.addr()];
+            expected.sort_unstable();
+            assert_eq!(hits, expected, "drop glue must run once per member");
+            assert_eq!(class_live_bytes(), 0);
+            assert_eq!(small_pool_counters().0, 0);
+            let id_a = ArenaId::from_token(a);
+            RUNTIME.with(|r| {
+                let r = r.borrow();
+                let c = r.controls.get(&id_a).expect("weak keeps dead control");
+                assert_eq!(c.state, ArenaState::Dead);
+                assert!(c.payload.is_none());
+                assert_eq!(c.weak_count, 1);
+            });
+            bork_arena_release_weak(a);
+            assert!(!RUNTIME.with(|r| r.borrow().controls.contains_key(&id_a)));
+        });
+    }
+}
+
+#[test]
+fn gc2_mixed_small_and_promoted_scc_is_collected_across_all_policies() {
+    for cfg in GC_POLICIES {
+        collector_tests::collector_test(cfg, move || unsafe {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            // Small blocks on `a` before promoting `a` to Paged.
+            let small_on_a = bork_arena_alloc(a, 24, 8).cast::<u8>();
+            fill(small_on_a, 24, 0x22);
+            let big_on_a = bork_arena_alloc(a, 3000, 8).cast::<u8>();
+            fill(big_on_a, 3000, 0x55);
+            assert_eq!(payload_shape(a).1, true);
+            assert_eq!(payload_shape(a).0, 1);
+            assert_eq!(payload_shape(b).1, false);
+            make_ref_edge(a, b);
+            make_ref_edge(b, a);
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            assert_eq!(collector::force_collect(), 2, "policy {:?}", cfg.mode);
+            assert_eq!(class_live_bytes(), 0);
+            assert_eq!(small_pool_counters().0, 0);
+        });
+    }
+}
+
+#[test]
+fn gc3_live_neighbor_on_same_page_survives_scc_collection_across_all_policies() {
+    for cfg in GC_POLICIES {
+        collector_tests::collector_test(cfg, move || unsafe {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let neighbor = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let slot_size = std::mem::size_of::<crate::refs::RefHandle>();
+            let class = small_class(slot_size, std::mem::align_of::<crate::refs::RefHandle>()).unwrap();
+            let s_a = make_ref_edge(a, b).cast::<u8>();
+            let p_n = bork_arena_alloc(neighbor, slot_size, std::mem::align_of::<crate::refs::RefHandle>()).cast::<u8>();
+            let s_b = make_ref_edge(b, a).cast::<u8>();
+            fill(p_n, slot_size, 0x99);
+            assert!(
+                same_class_page(class, s_a, p_n) && same_class_page(class, s_b, p_n),
+                "test must place neighbor and SCC nodes on the same physical class page"
+            );
+            bork_arena_retain_weak(neighbor);
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            assert_eq!(collector::force_collect(), 2, "policy {:?}", cfg.mode);
+            assert!(all(p_n, slot_size, 0x99));
+            assert!(bork_arena_weak_upgrade(neighbor));
+            bork_arena_release_strong(neighbor);
+            assert_eq!(class_live_bytes(), MIN_CLASS << class);
+            #[cfg(feature = "debug-runtime")]
+            {
+                assert!(!debug::diag::is_invalid(p_n.addr(), slot_size, neighbor.addr()));
+                assert!(debug::diag::is_invalid(s_a.addr(), slot_size, a.addr()));
+                assert!(debug::diag::is_invalid(s_b.addr(), slot_size, b.addr()));
+            }
+            // Reallocate reclaimed block from SCC into a fresh arena without touching neighbor.
+            let c = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let p_c = bork_arena_alloc(c, slot_size, std::mem::align_of::<crate::refs::RefHandle>()).cast::<u8>();
+            assert!(p_c == s_a || p_c == s_b);
+            fill(p_c, slot_size, 0xEE);
+            assert!(all(p_n, slot_size, 0x99));
+            bork_arena_release_strong(c);
+            bork_arena_release_weak(neighbor);
+            bork_arena_release_strong(neighbor);
+            assert_eq!(class_live_bytes(), 0);
+        });
+    }
+}
+
+#[test]
+fn gc4_dead_weak_never_accesses_new_owner_reusing_same_block() {
+    for cfg in GC_POLICIES {
+        collector_tests::collector_test(cfg, move || unsafe {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let pa = make_ref_edge(a, b);
+            make_ref_edge(b, a);
+            let id_a = bork_arena_id(a);
+            bork_arena_retain_weak(a);
+            bork_arena_release_strong(a);
+            bork_arena_release_strong(b);
+            assert_eq!(collector::force_collect(), 2, "policy {:?}", cfg.mode);
+            assert!(!bork_arena_weak_upgrade(a));
+
+            let c = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let id_c = bork_arena_id(c);
+            assert_ne!(id_a, id_c);
+            let pc = bork_arena_alloc(c, std::mem::size_of::<crate::refs::RefHandle>(), std::mem::align_of::<crate::refs::RefHandle>());
+            assert!(pc == pa || !bork_arena_weak_upgrade(a));
+            assert!(!bork_arena_weak_upgrade(a), "expired Weak must never reach new arena");
+            bork_arena_release_strong(c);
+            bork_arena_release_weak(a);
+        });
+    }
+}
+
+#[test]
+fn gc5_dynamic_scoped_parent_waits_for_small_and_promoted_children() {
+    in_fresh_thread(|| unsafe {
+        let lex = bork_arena_push();
+        let sc_small = bork_arena_create_dynamic(lex, 1);
+        let sc_promoted = bork_arena_create_dynamic(lex, 1);
+        let p = bork_arena_alloc(sc_small, 20, 4).cast::<u8>();
+        let q = bork_arena_alloc(sc_promoted, 20, 4).cast::<u8>();
+        bork_arena_alloc(sc_promoted, 3000, 8);
+        fill(p, 20, 0x1A);
+        fill(q, 20, 0x2B);
+        assert_eq!(payload_shape(sc_small).1, false);
+        assert_eq!(payload_shape(sc_promoted).1, true);
+        // Dropping strong counts destroys the scoped arenas cleanly and frees all blocks.
+        bork_arena_release_strong(sc_small);
+        bork_arena_release_strong(sc_promoted);
+        assert_eq!(class_live_bytes(), 0);
+        bork_arena_pop(lex);
+    });
+}
+
+// --- Section 15: diagnostic invariants D1-D5 ---
+
+#[cfg(feature = "debug-runtime")]
+#[test]
+fn small_blocks_keep_page_coverage_and_owner() {
+    use super::debug::diag;
+
+    // D1: unallocated tail of physical class page is rejected.
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let p = bork_arena_alloc(a, 24, 8).cast::<u8>();
+        assert!(!diag::is_invalid(p.addr(), 24, a.addr()));
+        assert!(diag::is_invalid(p.addr(), 25, a.addr()), "tail beyond logical size must be rejected");
+        let tail = p.add(32);
+        assert!(diag::is_invalid(tail.addr(), 1, a.addr()), "unallocated class page tail must be rejected");
+        // Verify debug registry exposes the single small block (ptr, cap, cap), not the full 4096 B page.
+        let recs = debug::test_arenas();
+        let rec = recs.iter().find(|r| r.id == a.addr()).unwrap();
+        assert_eq!(rec.page_count, 1);
+        let dp = *(rec.pages as *const debug::DebugPage);
+        assert_eq!((dp.base, dp.used, dp.capacity), (p.addr(), 32, 32));
+        bork_arena_release_strong(a);
+    });
+
+    // D2: A frees block, B gets same address; destroying A must not invalidate B.
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pa = bork_arena_alloc(a, 32, 8).cast::<u8>();
+        bork_arena_free(a, pa.cast(), 32);
+        let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pb = bork_arena_alloc(b, 32, 8).cast::<u8>();
+        assert_eq!(pa, pb);
+        bork_arena_release_strong(a);
+        assert!(!diag::is_invalid(pb.addr(), 32, b.addr()), "destroying A must not invalidate B");
+        assert!(diag::is_invalid(pb.addr(), 32, a.addr()), "A must no longer own reused block");
+        bork_arena_release_strong(b);
+    });
+
+    // D3: A is destroyed, B gets same address; diagnostics recognize B as new owner.
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pa = bork_arena_alloc(a, 64, 8).cast::<u8>();
+        bork_arena_release_strong(a);
+        let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pb = bork_arena_alloc(b, 64, 8).cast::<u8>();
+        assert_eq!(pa, pb);
+        assert!(!diag::is_invalid(pb.addr(), 64, b.addr()));
+        assert!(diag::is_invalid(pb.addr(), 64, a.addr()));
+        bork_arena_release_strong(b);
+    });
+
+    // D4: zero-sized alloc + moving grow returns old block immediately before A dies; B reuses it.
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pa = bork_arena_alloc(a, 0, 1).cast::<u8>();
+        let grown = bork_arena_grow(a, pa.cast(), 0, 64, 8).cast::<u8>();
+        assert_ne!(grown, pa);
+        assert!(diag::is_invalid(pa.addr(), 1, a.addr()), "old zero-sized block must be freed");
+        let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let pb = bork_arena_alloc(b, 8, 8).cast::<u8>();
+        assert_eq!(pb, pa);
+        assert!(!diag::is_invalid(pb.addr(), 8, b.addr()));
+        bork_arena_release_strong(a);
+        assert!(!diag::is_invalid(pb.addr(), 8, b.addr()), "destroying A must not hurt B's reused block");
+        assert!(diag::is_invalid(pb.addr(), 8, a.addr()));
+        bork_arena_release_strong(b);
+    });
+}

@@ -1,5 +1,5 @@
 //! Thread-local snapshots, nested mutation publication and teardown invalidation.
-use super::super::{ArenaId, RUNTIME};
+use super::super::{ArenaId, Payload, RUNTIME};
 #[cfg(not(test))]
 use super::abi::bork_debug_registry;
 use super::abi::{DebugArena, DebugPage, DebugRegistry, DebugSlot, EMPTY};
@@ -117,9 +117,8 @@ impl Drop for Mutation {
                         let first = pages.len();
                         for (base, used, capacity) in c
                             .payload
-                            .as_ref()
-                            .and_then(|p| p.paged.as_deref())
-                            .map_or_else(Vec::new, |a| a.debug_pages())
+                            .as_deref()
+                            .map_or_else(Vec::new, Payload::debug_pages)
                         {
                             pages.push(DebugPage {
                                 base,

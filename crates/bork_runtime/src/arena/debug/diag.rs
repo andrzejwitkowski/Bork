@@ -442,6 +442,11 @@ pub(super) struct Failure {
     pub previous: Option<DebugDiag>,
 }
 
+#[cfg(test)]
+pub(in crate::arena) fn is_invalid(start: usize, size: usize, owner: usize) -> bool {
+    failure(start, size, owner).is_some()
+}
+
 pub(super) fn failure(start: usize, size: usize, owner: usize) -> Option<Failure> {
     // shortcut: raw pointers cannot identify reused live bytes; that requires a pointer ABI change.
     if size == 0 {

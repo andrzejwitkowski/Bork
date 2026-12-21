@@ -400,6 +400,21 @@ impl Payload {
             .expect("allocation must belong to an arena page or large block")
             .debug_page(ptr)
     }
+
+    #[cfg(feature = "debug-runtime")]
+    fn debug_pages(&self) -> Vec<(usize, usize, usize)> {
+        let mut out: Vec<(usize, usize, usize)> = (0..self.small.len as usize)
+            .map(|i| {
+                let blk = self.small.blocks[i];
+                let cap = MIN_CLASS << (blk.class as usize);
+                (blk.ptr as usize, cap, cap)
+            })
+            .collect();
+        if let Some(paged) = self.paged.as_deref() {
+            out.extend(paged.debug_pages());
+        }
+        out
+    }
 }
 
 struct ArenaControl {
