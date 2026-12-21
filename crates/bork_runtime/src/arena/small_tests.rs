@@ -302,13 +302,56 @@ fn zero_sized_alloc_free_and_moving_grow_match_contract() {
         let q = bork_arena_grow(a, p.cast(), 0, 64, 8).cast::<u8>();
         assert_ne!(q, p);
         assert_eq!(class_live_bytes(), 64);
+        assert_eq!(bork_arena_live_bytes(a), 64);
         let b = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
         let reused = bork_arena_alloc(b, 8, 8).cast::<u8>();
         assert_eq!(reused, p, "old zero-sized block must be returned immediately");
+        bork_arena_free(a, q.cast(), 64);
+        assert_eq!(bork_arena_live_bytes(a), 0);
         bork_arena_release_strong(b);
         bork_arena_release_strong(a);
         assert_eq!(class_live_bytes(), 0);
         assert_eq!(small_pool_counters().0, 0);
+    });
+}
+
+#[test]
+fn moving_small_grow_counts_full_new_block_in_allocated_bytes() {
+    in_fresh_thread(|| unsafe {
+        let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+        let p = bork_arena_alloc(a, 16, 8);
+        let q = bork_arena_grow(a, p, 16, 64, 8);
+        assert_ne!(q, p);
+        assert_eq!(bork_arena_live_bytes(a), 64);
+        let snap = RUNTIME.with(|r| r.borrow().stats_snapshot());
+        assert_eq!(snap.allocated_bytes, 80, "16 B original + 64 B copied block");
+        assert_eq!(snap.peak_live_bytes, 64);
+        bork_arena_release_strong(a);
+    });
+}
+
+#[test]
+fn grow_past_small_alignment_promotes_even_when_pointer_is_already_aligned() {
+    in_fresh_thread(|| unsafe {
+        let mut arenas = Vec::new();
+        let mut hit = None;
+        for _ in 0..64 {
+            let a = bork_arena_create_dynamic(std::ptr::null_mut(), 0);
+            let p = bork_arena_alloc(a, 1, 2048);
+            arenas.push(a);
+            if p.addr() % 4096 == 0 {
+                hit = Some((a, p));
+                break;
+            }
+        }
+        let (a, p) = hit.expect("expected a 4096-aligned 2048-class block");
+        let q = bork_arena_grow(a, p, 1, 2, 4096);
+        assert_eq!(payload_shape(a).1, true, "align > 2048 must promote even if ptr % 4096 == 0");
+        assert_eq!(q.addr() % 4096, 0);
+        for arena in arenas {
+            bork_arena_release_strong(arena);
+        }
+        assert_eq!(class_live_bytes(), 0);
     });
 }
 
@@ -387,7 +430,7 @@ fn logical_and_physical_accounting_stay_separate_and_match_paged() {
                 log.push(bork_arena_live_bytes(a));
                 let (s_live, s_peak, s_alloc) = small_pool_counters();
                 if !force_paged {
-                    assert_eq!((s_live, s_peak, s_alloc), (0, 100, 100));
+                    assert_eq!((s_live, s_peak, s_alloc), (0, 100, 130));
                     assert_eq!(class_live_bytes(), 0);
                 } else {
                     assert_eq!((s_live, s_peak, s_alloc), (0, 0, 0));

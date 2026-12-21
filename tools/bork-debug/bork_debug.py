@@ -96,7 +96,7 @@ class Decoder:
         status='none' if kind == 0 else 'stale' if arena is None else 'alive' if arena.state == 0 else 'expired' if kind == 4 else 'non-Alive'
         available=0
         if status == 'alive':
-            extent=next((e for e in arena.extents if e[0] <= obj <= e[0]+e[1]),None)
+            extent=next((e for e in arena.extents if e[0] <= obj < e[0]+e[1]),None) or next((e for e in arena.extents if e[0] <= obj <= e[0]+e[1]),None)
             if extent:
                 available=extent[0]+extent[1]-obj
             else:

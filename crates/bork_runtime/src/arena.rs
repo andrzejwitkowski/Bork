@@ -292,10 +292,15 @@ impl Payload {
         self.paged = Some(pool.acquire());
     }
 
-    fn note_small_alloc(small: &mut SmallPayload, pool: &mut ArenaPool, logical: usize) {
-        small.live += logical;
-        pool.small_live += logical;
-        pool.small_allocated += logical;
+    fn note_small_alloc(
+        small: &mut SmallPayload,
+        pool: &mut ArenaPool,
+        live_delta: usize,
+        allocated_add: usize,
+    ) {
+        small.live += live_delta;
+        pool.small_live += live_delta;
+        pool.small_allocated += allocated_add;
         pool.small_peak_live = pool.small_peak_live.max(pool.small_live);
     }
 
@@ -317,7 +322,8 @@ impl Payload {
         };
         let ptr = pool.alloc_class_block(class);
         self.small.push(ptr, class as u8);
-        Self::note_small_alloc(&mut self.small, pool, block_size(size));
+        let logical = block_size(size);
+        Self::note_small_alloc(&mut self.small, pool, logical, logical);
         ptr
     }
 
@@ -346,10 +352,11 @@ impl Payload {
             let old_blk = self.small.blocks[idx];
             let old_class = old_blk.class as usize;
             let cap = MIN_CLASS << old_class;
-            let old_logical = block_size(old);
+            let old_logical = block_size(storage_size(old));
             let new_logical = block_size(new);
-            if new_logical <= cap && (ptr as usize) % align == 0 {
-                Self::note_small_alloc(&mut self.small, pool, new_logical - old_logical);
+            if new_logical <= cap && (ptr as usize) % align == 0 && small_class(new, align).is_some() {
+                let delta = new_logical - old_logical;
+                Self::note_small_alloc(&mut self.small, pool, delta, delta);
                 return ptr;
             }
             // Replacing one live slot does not increase the slot count, so do not promote for that alone.
@@ -362,7 +369,8 @@ impl Payload {
                         ptr: moved,
                         class: new_class as u8,
                     };
-                    Self::note_small_alloc(&mut self.small, pool, new_logical - old_logical);
+                    // Count the full new block in `allocated_bytes` to match Paged's moving grow.
+                    Self::note_small_alloc(&mut self.small, pool, new_logical - old_logical, new_logical);
                     pool.release_class_block(old_blk.ptr, old_class);
                     return moved;
                 }
@@ -435,6 +443,11 @@ impl ArenaControl {
     fn drops_mut(&mut self) -> &mut Vec<DropEntry> {
         &mut self.payload.as_mut().expect("arena has no payload").drops
     }
+}
+
+/// Bytes allocated for `size`: `debug-runtime` reserves at least 1 byte so zero-sized objects stay distinct.
+fn storage_size(size: usize) -> usize {
+    if cfg!(feature = "debug-runtime") { size.max(1) } else { size }
 }
 
 /// Page blocks are at least `MIN_CLASS` bytes, so every freed block can join a free list.
@@ -731,7 +744,7 @@ impl Arena {
                 unsafe { std::alloc::dealloc(ptr, old_layout) };
                 moved
             };
-            let delta = block_size(new) - block_size(old);
+            let delta = block_size(new) - block_size(storage_size(old));
             self.live_bytes += delta;
             self.allocated_total += delta;
             self.peak_live = self.peak_live.max(self.live_bytes);
@@ -740,7 +753,10 @@ impl Arena {
         if ptr as usize % align == 0 {
             if let Some(page) = self.pages.iter_mut().find(|p| p.contains(ptr)) {
                 let start = ptr as usize - page.base();
-                let (old_end, new_end) = (start + block_size(old), start + block_size(new));
+                let (old_end, new_end) = (
+                    start + block_size(storage_size(old)),
+                    start + block_size(new),
+                );
                 if old_end == page.offset && new_end <= PAGE_SIZE {
                     page.offset = new_end;
                     self.older_max_tail = PAGE_SIZE;
@@ -2105,8 +2121,7 @@ fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPo
 pub(crate) fn alloc_internal(arena: *mut c_void, size: usize, align: usize) -> *mut c_void {
     with_payload(arena, |payload, pool| {
         // Give zero-sized debug objects distinct identities without making bytes readable.
-        let storage_size = if cfg!(feature = "debug-runtime") { size.max(1) } else { size };
-        let ptr: *mut c_void = payload.alloc(pool, storage_size, align).cast();
+        let ptr: *mut c_void = payload.alloc(pool, storage_size(size), align).cast();
         #[cfg(feature = "debug-runtime")]
         debug::diag::allocated(
             arena as usize,

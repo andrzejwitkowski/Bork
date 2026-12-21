@@ -6,7 +6,7 @@
 - Lexical arenas remain **Paged**. `DomainRoot` holds a `Payload` for its drop registry with no Small blocks and no Paged `Arena`.
 - Small arenas draw fixed-capacity blocks (`16, 32, 64, 128, 256, 512, 1024, 2048 B`) from 8 lazily initialized per-domain `Arena` instances inside `ArenaPool.classes`. Every block in class `c` is aligned to `cap = 16 << c`, so free-list pops and newest-page bumps never scan older pages or skip misaligned entries.
 - Promotion Small → Paged happens on the 5th live block (`SMALL_BLOCKS = 4`), `size > 2048`, or `align > 2048`. Existing Small blocks stay at their addresses and are released to their size classes on `free` or arena destruction.
-- `ArenaControl` keeps hot fields inline in `HashMap<ArenaId, ArenaControl>` (64 B on 64-bit) and moves cold fields (`small`, `paged`, `drops`) into `Option<Box<Payload>>` (112 B on 64-bit). Dead controls retained by `weak_count > 0` release their `Payload` and Small blocks immediately.
+- `ArenaControl` keeps hot fields inline in `HashMap<ArenaId, ArenaControl>` (64 B on 64-bit) and moves cold fields (`small`, `paged`, `drops`) into `Option<Box<Payload>>` (112 B on 64-bit). Dead controls retained by `weak_count > 0` release their `Payload` and Small blocks immediately. Per Plan v6 §3, this intentionally keeps `HashMap<ArenaId, ArenaControl>` instead of introducing a separate indexed slab.
 
 ## Metadata sizes (64-bit, verified by `hot_metadata_sizes` and `trace::tests`)
 

@@ -84,7 +84,10 @@ done
 stats_report() {
     local mode=$1 out stats_line meta_line
     mode_env "$mode" 1
-    out=$(env "${MODE_ENV[@]}" "$work/ref_graph" 2>&1 >/dev/null)
+    out=$(env "${MODE_ENV[@]}" "$work/ref_graph" 2>&1 >/dev/null) || {
+        echo "FAILED ($mode stats run): $out" >&2
+        exit 1
+    }
     stats_line=$(printf '%s\n' "$out" | grep '^bork arena stats:' || true)
     meta_line=$(printf '%s\n' "$out" | grep '^bork arena meta:' || true)
     if [[ -z "$stats_line" || -z "$meta_line" ]]; then
