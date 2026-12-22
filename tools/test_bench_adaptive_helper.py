@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-check for tools/bench_adaptive_helper.py validation edge cases (#394)."""
+"""Self-check and negative/regression tests for tools/bench_adaptive_helper.py and bench_adaptive.sh (#394)."""
 from __future__ import annotations
 
 import argparse
@@ -12,17 +12,149 @@ import tempfile
 from contextlib import redirect_stdout
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS_DIR)
 import bench_adaptive_helper as helper  # noqa: E402
 
+HELPER_PATH = os.path.join(TOOLS_DIR, "bench_adaptive_helper.py")
+BENCH_SH = os.path.join(TOOLS_DIR, "bench_adaptive.sh")
+MANIFEST_PATH = os.path.join(TOOLS_DIR, "bench_adaptive", "manifest.txt")
+HASH_A = "a" * 64
+HASH_B = "b" * 64
+HASH_C = "c" * 64
 
-META_LINE = "bork arena meta: allocator=small"
-STATS_LINE = "bork arena stats: arenas=1 allocated_bytes=0 peak_live_bytes=0 peak_footprint_bytes=0"
-GC_ZERO = "bork gc stats: mode=tracing k=1 work=0 collections=0 cause_forced=0 cause_eager=0 cause_active=0 cause_pressure=0 cause_pressure_empty=0"
-GC_FIVE = "bork gc stats: mode=tracing k=1 work=0 collections=5 cause_forced=0 cause_eager=0 cause_active=5 cause_pressure=0 cause_pressure_empty=0"
-TIMING_ZERO = "bork gc timing: status=ok analysis_ns=0 destroy_ns=0 reclaim_ns=0 pause_p50_ns=none pause_p95_ns=none pause_p99_ns=none pause_max_ns=none"
-TIMING_FULL = "bork gc timing: status=ok analysis_ns=1 destroy_ns=2 reclaim_ns=1 pause_p50_ns=3 pause_p95_ns=4 pause_p99_ns=5 pause_max_ns=6"
-RLAT_BASE = "bork gc timing: status=ok analysis_ns=1 destroy_ns=2 reclaim_ns=1 pause_p50_ns=3 pause_p95_ns=4 pause_p99_ns=5 pause_max_ns=6 prev_left_pending=0 first_gen_events=1 first_destroyed=2 coll_before_first_destroy=1"
+
+def make_meta(alloc: str = "small", ab: int = 0, hb: int = 0) -> dict[str, str]:
+    return {
+        "peak_controls": "1",
+        "controls_capacity": "1",
+        "peak_controls_capacity": "1",
+        "live_payloads": "0",
+        "peak_payloads": "1",
+        "class_reserved_bytes": "0",
+        "class_live_bytes": "0",
+        "drop_capacity_bytes": "0",
+        "peak_drop_capacity_bytes": "0",
+        "meta_bytes": "0",
+        "dynamic_small": "0",
+        "dynamic_paged": "0",
+        "adaptive_backward": str(ab),
+        "hidden_backward": str(hb),
+        "allocator": alloc,
+    }
+
+
+def make_astats() -> dict[str, str]:
+    return {
+        "arenas": "1",
+        "allocated_bytes": "0",
+        "peak_live_bytes": "0",
+        "peak_footprint_bytes": "0",
+    }
+
+
+def make_gc(
+    mode: str = "tracing",
+    k: str = "1",
+    work: str = "0",
+    timing: str = "0",
+    collections: int = 5,
+    blocked: int = 0,
+    deferred: int = 0,
+    activations: int | None = None,
+    cause_active: int | None = None,
+    cause_pressure: int = 0,
+    cause_pressure_empty: int = 0,
+    arenas_destroyed: int = 0,
+) -> dict[str, str]:
+    if activations is None:
+        activations = 1 if (collections > 0 and (work != "0" or k == "1")) else 0
+    if cause_active is None:
+        cause_active = collections - cause_pressure - cause_pressure_empty
+    return {
+        "polls": str(collections + deferred + blocked),
+        "counted_polls": str(collections + deferred),
+        "blocked": str(blocked),
+        "skipped": "0",
+        "deferred": str(deferred),
+        "activations": str(activations),
+        "collections": str(collections),
+        "arenas_destroyed": str(arenas_destroyed),
+        "backward_seen": "1",
+        "cause_forced": "0",
+        "cause_eager": "0",
+        "cause_active": str(cause_active),
+        "cause_pressure": str(cause_pressure),
+        "cause_pressure_empty": str(cause_pressure_empty),
+        "mode": mode,
+        "k": k,
+        "work": work,
+        "timing": timing,
+    }
+
+
+def make_timing(
+    collections: int = 5,
+    status: str = "ok",
+    reclaim_ns: int = 1,
+    destroy_ns: int = 2,
+    gen_n: int | None = None,
+    rlat_sp: str = "none",
+    rlat_ns: str = "none",
+    first_destroyed: int = 0,
+    first_gen_events: int = 0,
+    prev_left_pending: int = 0,
+    coll_before: int = 0,
+) -> dict[str, str]:
+    if gen_n is None:
+        gen_n = collections
+    p = ("3", "4", "5", "6") if collections > 0 else ("none", "none", "none", "none")
+    g = ("1", "1.000", "5") if gen_n > 0 else ("none", "none", "none")
+    return {
+        "status": status,
+        "analysis_ns": "1",
+        "destroy_ns": str(destroy_ns),
+        "reclaim_ns": str(reclaim_ns),
+        "pause_p50_ns": p[0],
+        "pause_p95_ns": p[1],
+        "pause_p99_ns": p[2],
+        "pause_max_ns": p[3],
+        "pause_n": str(collections),
+        "pause_samples_bytes": "0",
+        "gen_age_sp_max": g[0],
+        "gen_age_sp_mean": g[1],
+        "gen_age_ns_max": g[2],
+        "gen_n": str(gen_n),
+        "rlat_sp": rlat_sp,
+        "rlat_ns": rlat_ns,
+        "prev_left_pending": str(prev_left_pending),
+        "first_gen_events": str(first_gen_events),
+        "first_destroyed": str(first_destroyed),
+        "coll_before_first_destroy": str(coll_before),
+    }
+
+
+def make_snapshot(marker: str = "1001", **over: str) -> dict[str, str]:
+    d = {
+        "marker": marker,
+        "class_pages": "1",
+        "paged_active_pages": "0",
+        "paged_spare_pages": "0",
+        "paged_pool_arenas": "0",
+        "large_bytes": "0",
+        "live_dynamic_arenas": "0",
+        "live_dynamic_bytes": "0",
+        "class_live_bytes": "0",
+        "allocated_bytes": "0",
+        "dynamic_small": "0",
+        "dynamic_paged": "0",
+    }
+    d.update(over)
+    return d
+
+
+def fmt_kv(prefix: str, d: dict[str, str]) -> str:
+    return f"{prefix}: " + " ".join(f"{k}={v}" for k, v in d.items())
 
 
 def base_args(**kw: object) -> argparse.Namespace:
@@ -42,8 +174,10 @@ def base_args(**kw: object) -> argparse.Namespace:
         check="none",
         k=None,
         work=None,
-        expect_k=None,
-        expect_work=None,
+        expect_k="1",
+        expect_work="0",
+        bork_sha256=HASH_A,
+        lib_sha256=HASH_B,
     )
     d.update(kw)
     return argparse.Namespace(**d)
@@ -58,83 +192,514 @@ def run_cell_mocked(args: argparse.Namespace, runs: list[tuple], steady: dict | 
     return rc, json.loads(buf.getvalue())
 
 
-def ok_mem(out: str = "ok\n", rss: int | None = 1000, gc: str = GC_FIVE) -> tuple:
-    return (0, out, f"{META_LINE}\n{STATS_LINE}\n{gc}\n", 60_000_000, rss)
+def ok_mem(
+    out: str = "ok\n",
+    rss: int | None = 1000,
+    meta: dict[str, str] | None = None,
+    astats: dict[str, str] | None = None,
+    gc: dict[str, str] | None = None,
+    snaps: list[dict[str, str]] | None = None,
+    extra: str = "",
+) -> tuple:
+    lines = [
+        fmt_kv("bork arena meta", meta if meta is not None else make_meta()),
+        fmt_kv("bork arena stats", astats if astats is not None else make_astats()),
+    ]
+    if gc is not None:
+        lines.append(fmt_kv("bork gc stats", gc))
+    else:
+        lines.append(fmt_kv("bork gc stats", make_gc(timing="0")))
+    for s in snaps or []:
+        lines.append(fmt_kv("bork arena snapshot", s))
+    if extra:
+        lines.append(extra)
+    return (0, out, "\n".join(lines) + "\n", 60_000_000, rss)
 
 
-def ok_timing(out: str = "ok\n", gc: str = GC_FIVE, timing: str = TIMING_FULL) -> tuple:
-    return (0, out, f"{gc}\n{timing}\n", 60_000_000, None)
+def ok_timing(
+    out: str = "ok\n",
+    meta: dict[str, str] | None = None,
+    astats: dict[str, str] | None = None,
+    gc: dict[str, str] | None = None,
+    timing: dict[str, str] | None = None,
+    extra: str = "",
+) -> tuple:
+    lines = [
+        fmt_kv("bork arena meta", meta if meta is not None else make_meta()),
+        fmt_kv("bork arena stats", astats if astats is not None else make_astats()),
+        fmt_kv("bork gc stats", gc if gc is not None else make_gc(timing="1")),
+        fmt_kv("bork gc timing", timing if timing is not None else make_timing()),
+    ]
+    if extra:
+        lines.append(extra)
+    return (0, out, "\n".join(lines) + "\n", 60_000_000, None)
 
 
-def main() -> int:
+def make_accept_row(
+    wl: str,
+    alloc: str,
+    policy: str,
+    k: str = "1",
+    work: str = "0",
+    bork_hash: str = HASH_A,
+    lib_hash: str = HASH_B,
+) -> dict:
+    is_steady = wl in helper.STEADY_WORKLOADS
+    meta = make_meta(alloc=alloc)
+    gc = None if policy == "off" else make_gc(mode=policy, k=k, work=work, timing="0")
+    t_meta = None if policy == "off" else make_meta(alloc=alloc)
+    t_gc = None if policy == "off" else make_gc(mode=policy, k=k, work=work, timing="1")
+    timing = None if policy == "off" else make_timing()
+    return {
+        "workload": wl,
+        "alloc": alloc,
+        "policy": policy,
+        "steady": is_steady,
+        "runs": 5,
+        "median_ns": 60_000_000,
+        "min_ns": 55_000_000,
+        "max_ns": 65_000_000,
+        "mad_ns": 1_000_000,
+        "ops_per_s": 1000.0,
+        "rss_peak_kb": 4096,
+        "rss_steady_kb": 2048 if is_steady else "na",
+        "steady_n": 25 if is_steady else 0,
+        "steady_duration_ns": 200_000_000 if is_steady else 0,
+        "meta": meta,
+        "arena_stats": make_astats(),
+        "gc_stats": gc,
+        "timing_meta": t_meta,
+        "timing_gc_stats": t_gc,
+        "timing": timing,
+        "snapshots": [],
+        "bork_sha256": bork_hash,
+        "lib_sha256": lib_hash,
+        "status": "ok",
+    }
+
+
+def make_full_rows(k: str = "1", work: str = "0") -> list[dict]:
+    manifest = helper.load_manifest(MANIFEST_PATH)
+    return [
+        make_accept_row(wl, alloc, policy, k=k, work=work)
+        for wl in manifest
+        for alloc in helper.EXPECTED_ALLOCS
+        for policy in helper.EXPECTED_POLICIES
+    ]
+
+
+def make_paired_rows(resolution: str = "resolved") -> list[dict]:
+    out = []
+    for pair in helper.EXPECTED_PAIRED_DIFFS:
+        for alloc in helper.EXPECTED_ALLOCS:
+            for policy in helper.EXPECTED_POLICIES:
+                out.append({
+                    "pair": pair,
+                    "alloc": alloc,
+                    "policy": policy,
+                    "pairs": helper.PAIRED_DIFF_PAIRS,
+                    "raw_diffs_ns": [10.0] * helper.PAIRED_DIFF_PAIRS if resolution == "resolved" else [-1.0] * 10 + [1.0] * 11,
+                    "execution_status": "ok",
+                    "resolution": resolution,
+                    "status": "ok" if resolution == "resolved" else "INCOMPLETE(unresolved)",
+                })
+    return out
+
+
+def write_jsonl(path: str, rows: list[dict], header: str | None = None) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        if header:
+            fh.write(header + "\n")
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+
+
+def run_validate_accept(
+    rows_path: str,
+    expect_k: str = "1",
+    expect_work: str = "0",
+    bork_hash: str = HASH_A,
+    lib_hash: str = HASH_B,
+    bork_hash_post: str | None = HASH_A,
+    lib_hash_post: str | None = HASH_B,
+    paired_path: str | None = None,
+    require_paired: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [
+        sys.executable, HELPER_PATH, "validate-accept",
+        "--manifest", MANIFEST_PATH,
+        "--jsonl", rows_path,
+        "--expect-k", expect_k,
+        "--expect-work", expect_work,
+        "--bork-sha256", bork_hash,
+        "--lib-sha256", lib_hash,
+    ]
+    if bork_hash_post is not None:
+        cmd += ["--bork-sha256-post", bork_hash_post]
+    if lib_hash_post is not None:
+        cmd += ["--lib-sha256-post", lib_hash_post]
+    if paired_path is not None:
+        cmd += ["--paired-diff-jsonl", paired_path]
+    if require_paired:
+        cmd.append("--require-paired-diff")
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def test_run_cell_invariants() -> None:
     tp = (0, "ok\n", "", 60_000_000, None)
 
     # 1. Steady RSS failure after markers with >=20 samples must fail.
     rc, obj = run_cell_mocked(
         base_args(steady=True),
-        [tp, ok_mem(), ok_timing()],
+        [tp, ok_mem(snaps=[make_snapshot("1001"), make_snapshot("1002")]), ok_timing()],
         steady={"rc": -6, "stdout": "bad\n", "stderr": "", "rss_steady_kb": 100, "steady_n": 20, "steady_duration_ns": 100_000_000},
     )
     assert rc == 1 and "steady exit -6" in obj["status"] and "steady stdout mismatch" in obj["status"], obj
 
-    # 2. Memory run stdout mismatch with exit 0 must fail.
+    # 2. Memory and timing stdout mismatch with exit 0 must fail.
     rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(out="bad\n"), ok_timing()])
     assert rc == 1 and "memory stdout mismatch" in obj["status"], obj
-
-    # 3. Timing run stdout mismatch with exit 0 must fail.
     rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(), ok_timing(out="bad\n")])
     assert rc == 1 and "timing stdout mismatch" in obj["status"], obj
 
-    # 4. Missing peak RSS in accept must fail.
+    # 3. Missing peak RSS in accept must fail.
     rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(rss=None), ok_timing()])
     assert rc == 1 and "INCOMPLETE(rss_peak)" in obj["status"], obj
 
-    # 5. Missing timing fields when collections > 0 must fail; `none` with collections == 0 passes.
-    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(), ok_timing(timing="bork gc timing: status=ok")])
-    assert rc == 1 and "INCOMPLETE(timing_fields:" in obj["status"], obj
-    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(gc=GC_ZERO), ok_timing(gc=GC_ZERO, timing=TIMING_ZERO)])
+    # 4. Missing timing fields when collections > 0 must fail; `none` with collections == 0 passes.
+    rc, obj = run_cell_mocked(
+        base_args(),
+        [tp, ok_mem(), ok_timing(timing={"status": "ok"})],
+    )
+    assert rc == 1 and "INCOMPLETE(timing_missing:" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(),
+        [tp, ok_mem(gc=make_gc(collections=0, timing="0")), ok_timing(gc=make_gc(collections=0, timing="1"), timing=make_timing(collections=0))],
+    )
     assert rc == 0 and obj["status"] == "ok", obj
 
-    # 6. rlat validates both rlat_sp and rlat_ns strictly.
-    for bad in [
-        "rlat_sp=-1 rlat_ns=5",
-        "rlat_sp=abc rlat_ns=5",
-        "rlat_sp=none rlat_ns=5",
-        "rlat_ns=5",
-        "rlat_sp=1 rlat_ns=-1",
-        "rlat_sp=1 rlat_ns=abc",
-        "rlat_sp=1 rlat_ns=none",
-        "rlat_sp=1",
+    # 5. Missing timing field when collections == 0 must fail (never treated as na/0).
+    t_missing_p50 = make_timing(collections=0)
+    del t_missing_p50["pause_p50_ns"]
+    rc, obj = run_cell_mocked(
+        base_args(),
+        [tp, ok_mem(gc=make_gc(collections=0, timing="0")), ok_timing(gc=make_gc(collections=0, timing="1"), timing=t_missing_p50)],
+    )
+    assert rc == 1 and "INCOMPLETE(timing_missing:pause_p50_ns)" in obj["status"], obj
+
+    # 6. reclaim_ns > destroy_ns must fail.
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(), ok_timing(timing=make_timing(reclaim_ns=10, destroy_ns=5))])
+    assert rc == 1 and "reclaim_ns=10 > destroy_ns=5" in obj["status"], obj
+
+    # 7. blocked != 0 must fail in both memory and timing runs.
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(gc=make_gc(blocked=1, timing="0")), ok_timing()])
+    assert rc == 1 and "blocked=1 != 0" in obj["status"], obj
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(), ok_timing(gc=make_gc(blocked=2, timing="1"))])
+    assert rc == 1 and "blocked=2 != 0" in obj["status"], obj
+
+    # 8. Cause sum mismatch and missing cause field must fail.
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(gc=make_gc(collections=5, cause_active=4, timing="0")), ok_timing()])
+    assert rc == 1 and "cause_sum=4" in obj["status"], obj
+    bad_gc = make_gc(timing="0")
+    del bad_gc["cause_active"]
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(gc=bad_gc), ok_timing()])
+    assert rc == 1 and "missing gc_stats.cause_active" in obj["status"], obj
+
+    # 9. Missing backward lease counters in meta must fail (both off and GC).
+    bad_meta = make_meta()
+    del bad_meta["hidden_backward"]
+    rc, obj = run_cell_mocked(base_args(), [tp, ok_mem(meta=bad_meta), ok_timing()])
+    assert rc == 1 and "missing meta.hidden_backward" in obj["status"], obj
+    bad_meta2 = make_meta()
+    del bad_meta2["adaptive_backward"]
+    rc, obj = run_cell_mocked(base_args(policy="off"), [tp, (0, "ok\n", f"{fmt_kv('bork arena meta', bad_meta2)}\n{fmt_kv('bork arena stats', make_astats())}\n", 60_000_000, 1000)])
+    assert rc == 1 and "missing meta.adaptive_backward" in obj["status"], obj
+
+    # 10. Memory / timing config mismatch must fail.
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="256", expect_work="64"),
+        [tp, ok_mem(gc=make_gc(k="256", work="64", timing="0")), ok_timing(gc=make_gc(k="1", work="64", timing="1"))],
+    )
+    assert rc == 1 and "memory/timing config mismatch on k" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(),
+        [tp, ok_mem(meta=make_meta(ab=2, hb=1)), ok_timing(meta=make_meta(ab=2, hb=0))],
+    )
+    assert rc == 1 and "memory/timing hidden_backward mismatch" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(),
+        [tp, ok_mem(gc=make_gc(timing="1")), ok_timing()],
+    )
+    assert rc == 1 and "timing flag mismatch" in obj["status"], obj
+
+    # 11. WORK=0 rollback invariants (K=1 vs K>1).
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="1", expect_work="0"),
+        [tp, ok_mem(gc=make_gc(k="1", work="0", cause_pressure_empty=1, cause_active=4, timing="0")), ok_timing()],
+    )
+    assert rc == 1 and "WORK=0 rollback violation" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="1", expect_work="0"),
+        [tp, ok_mem(gc=make_gc(k="1", work="0", cause_pressure=1, cause_active=4, timing="0")), ok_timing()],
+    )
+    assert rc == 1 and "WORK=0 rollback violation (K=1)" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="10", expect_work="0"),
+        [tp, ok_mem(gc=make_gc(k="10", work="0", activations=1, cause_active=1, cause_pressure=4, timing="0")), ok_timing(gc=make_gc(k="10", work="0", activations=0, cause_active=0, cause_pressure=5, timing="1"))],
+    )
+    assert rc == 1 and "WORK=0 rollback violation (K=10)" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="10", expect_work="0"),
+        [tp, ok_mem(gc=make_gc(k="10", work="0", deferred=1, activations=0, cause_active=0, cause_pressure=5, timing="0")), ok_timing(gc=make_gc(k="10", work="0", activations=0, cause_active=0, cause_pressure=5, timing="1"))],
+    )
+    assert rc == 1 and "deferred=1" in obj["status"], obj
+    rc, obj = run_cell_mocked(
+        base_args(expect_k="10", expect_work="0"),
+        [tp, ok_mem(gc=make_gc(k="10", work="0", activations=0, cause_active=0, cause_pressure=5, timing="0")), ok_timing(gc=make_gc(k="10", work="0", activations=0, cause_active=0, cause_pressure=5, timing="1"))],
+    )
+    assert rc == 0 and obj["status"] == "ok", obj
+
+    # 12. Missing arenas_destroyed must fail reclaim check explicitly (not default to 0).
+    gc_no_dest = make_gc(timing="0")
+    del gc_no_dest["arenas_destroyed"]
+    rc, obj = run_cell_mocked(base_args(check="reclaim>=0"), [tp, ok_mem(gc=gc_no_dest), ok_timing()])
+    assert rc == 1 and "missing gc_stats.arenas_destroyed" in obj["status"], obj
+
+    # 13. Steady marker order / duplicate / missing validation.
+    assert helper.validate_steady_markers([(1000, 1), (1001, 2), (1002, 5)])[2] is None
+    assert "missing" in (helper.validate_steady_markers([(1001, 2)])[2] or "")
+    assert "duplicate_1001" in (helper.validate_steady_markers([(1001, 2), (1001, 3), (1002, 5)])[2] or "")
+    assert "order" in (helper.validate_steady_markers([(1002, 2), (1001, 5)])[2] or "")
+    assert "order_1000" in (helper.validate_steady_markers([(1001, 2), (1000, 3), (1002, 5)])[2] or "")
+
+    # 14. rlat validates both rlat_sp and rlat_ns strictly.
+    for sp, ns in [
+        ("-1", "5"), ("abc", "5"), ("none", "5"),
+        ("1", "-1"), ("1", "abc"), ("1", "none"),
     ]:
-        rc, obj = run_cell_mocked(base_args(check="rlat", rlat=True), [tp, ok_mem(), ok_timing(timing=f"{RLAT_BASE} {bad}")])
-        assert rc == 1 and "INCOMPLETE(rlat:" in obj["status"], (bad, obj)
-    rc, obj = run_cell_mocked(base_args(check="rlat", rlat=True), [tp, ok_mem(), ok_timing(timing=f"{RLAT_BASE} rlat_sp=1 rlat_ns=5")])
+        t = make_timing(rlat_sp=sp, rlat_ns=ns, first_destroyed=2, first_gen_events=1, coll_before=1)
+        rc, obj = run_cell_mocked(base_args(check="rlat", rlat=True), [tp, ok_mem(), ok_timing(timing=t)])
+        assert rc == 1 and "INCOMPLETE(rlat:" in obj["status"], (sp, ns, obj)
+    t_ok = make_timing(rlat_sp="1", rlat_ns="5", first_destroyed=2, first_gen_events=1, coll_before=1)
+    rc, obj = run_cell_mocked(base_args(check="rlat", rlat=True), [tp, ok_mem(), ok_timing(timing=t_ok)])
     assert rc == 0 and obj["status"] == "ok", obj
 
-    # 7. paired-diff: exit failure, wrong stdout, bad --denom, and removed --pairs.
-    helper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_adaptive_helper.py")
-    base_pd = [sys.executable, helper_path, "paired-diff", "--name", "p", "--op-bin", "/bin/true", "--ctl-bin", "/bin/true", "--alloc", "small", "--policy", "off", "--expect-stdout", ""]
+
+def test_paired_diff_and_retry() -> None:
+    # CLI edge cases: bad denom, removed --pairs, exit error, stdout mismatch.
+    base_pd = [sys.executable, HELPER_PATH, "paired-diff", "--name", "p", "--op-bin", "/bin/true", "--ctl-bin", "/bin/true", "--alloc", "small", "--policy", "off", "--expect-stdout", ""]
     for bad_denom in ["0", "-1", "nan", "inf"]:
         r = subprocess.run([*base_pd, "--denom", bad_denom], capture_output=True, text=True)
         assert r.returncode == 2, (bad_denom, r.returncode, r.stderr)
     r = subprocess.run([*base_pd, "--denom", "1", "--pairs", "40"], capture_output=True, text=True)
     assert r.returncode == 2, (r.returncode, r.stderr)
-    r = subprocess.run([sys.executable, helper_path, "paired-diff", "--name", "p", "--op-bin", "/bin/false", "--ctl-bin", "/bin/true", "--alloc", "small", "--policy", "off", "--denom", "1", "--expect-stdout", ""], capture_output=True, text=True)
-    assert r.returncode == 1 and "FAIL(exit:" in r.stdout, (r.returncode, r.stdout)
+    r = subprocess.run([sys.executable, HELPER_PATH, "paired-diff", "--name", "p", "--op-bin", "/bin/false", "--ctl-bin", "/bin/true", "--alloc", "small", "--policy", "off", "--denom", "1", "--expect-stdout", ""], capture_output=True, text=True)
+    assert r.returncode == 1 and "FAIL(exit:" in r.stdout and json.loads(r.stdout)["resolution"] == "none", r.stdout
     r = subprocess.run([*base_pd[:-1], "expected", "--denom", "1"], capture_output=True, text=True)
     assert r.returncode == 1 and "FAIL(stdout:" in r.stdout, (r.returncode, r.stdout)
 
-    # 8. validate-survivors --mode accept rejects empty file and ctl-only file.
+    # Resolved positive interval (6th..16th strictly > 0).
+    seq_pos = []
+    for i in range(21):
+        if i % 2 == 0:
+            seq_pos.extend([(0, "10\n", "", 200, None), (0, "10\n", "", 100, None)])
+        else:
+            seq_pos.extend([(0, "10\n", "", 100, None), (0, "10\n", "", 200, None)])
+    with mock.patch.object(helper, "run_once", side_effect=seq_pos):
+        rc, res = helper.run_paired_diff("p", "op", "ctl", "small", "off", 10.0, "10")
+    assert rc == 0 and res["execution_status"] == "ok" and res["resolution"] == "resolved" and res["status"] == "ok", res
+    assert res["median_ns_diff"] == 10.0 and len(res["raw_diffs_ns"]) == 21 and res["ci_lo_ns"] == 10.0 and res["ci_hi_ns"] == 10.0, res
+
+    # Resolved negative interval MUST stay negative (never clamped to 0).
+    seq_neg = []
+    for i in range(21):
+        if i % 2 == 0:
+            seq_neg.extend([(0, "10\n", "", 100, None), (0, "10\n", "", 250, None)])
+        else:
+            seq_neg.extend([(0, "10\n", "", 250, None), (0, "10\n", "", 100, None)])
+    with mock.patch.object(helper, "run_once", side_effect=seq_neg):
+        rc, res = helper.run_paired_diff("p", "op", "ctl", "small", "off", 10.0, "10")
+    assert rc == 0 and res["execution_status"] == "ok" and res["resolution"] == "resolved", res
+    assert res["median_ns_diff"] == -15.0 and res["ci_lo_ns"] == -15.0 and res["ci_hi_ns"] == -15.0, res
+
+    # Unresolved interval spanning zero: execution_status=ok, resolution=unresolved, status=INCOMPLETE(unresolved), rc=1.
+    seq_unres = []
+    for i in range(21):
+        dt_op, dt_ctl = (200, 100) if i < 11 else (100, 200)
+        if i % 2 == 0:
+            seq_unres.extend([(0, "10\n", "", dt_op, None), (0, "10\n", "", dt_ctl, None)])
+        else:
+            seq_unres.extend([(0, "10\n", "", dt_ctl, None), (0, "10\n", "", dt_op, None)])
+    with mock.patch.object(helper, "run_once", side_effect=seq_unres):
+        rc, res = helper.run_paired_diff("p", "op", "ctl", "small", "off", 10.0, "10")
+    assert rc == 1 and res["execution_status"] == "ok" and res["resolution"] == "unresolved" and res["status"] == "INCOMPLETE(unresolved)", res
+    assert res["ci_lo_ns"] < 0.0 < res["ci_hi_ns"] and len(res["raw_diffs_ns"]) == 21, res
+
+    # Retry mechanism: escalates scale on unresolved and succeeds when resolved.
+    built_scales: list[int] = []
+
+    def fake_build(_bork: str, _lib: str, _op: str, _ctl: str, l: int, _td: str) -> tuple[str, str]:
+        built_scales.append(l)
+        return ("op", "ctl")
+
+    def fake_pd(_name, _op, _ctl, _alloc, _policy, _denom, _exp, k=None, work=None, scale_l=None):
+        if scale_l < 200:
+            return 1, {"pair": "p", "alloc": "small", "policy": "off", "scale_l": scale_l, "execution_status": "ok", "resolution": "unresolved", "status": "INCOMPLETE(unresolved)", "median_ns_diff": 0.5, "ci_lo_ns": -1.0, "ci_hi_ns": 2.0}
+        return 0, {"pair": "p", "alloc": "small", "policy": "off", "scale_l": scale_l, "execution_status": "ok", "resolution": "resolved", "status": "ok", "median_ns_diff": 5.0, "ci_lo_ns": 4.0, "ci_hi_ns": 6.0}
+
+    args_retry = argparse.Namespace(
+        name="p", op_src="a", ctl_src="b", bork="b", runtime_lib="l", alloc="small", policy="off",
+        denom_mult=1.0, expect_stdout_expr="@L@", initial_l=100, scale_factor=2, max_l=800, max_attempts=3, k=None, work=None,
+    )
+    buf = io.StringIO()
+    with mock.patch.object(helper, "build_pair_binaries", side_effect=fake_build):
+        with mock.patch.object(helper, "run_paired_diff", side_effect=fake_pd):
+            with redirect_stdout(buf):
+                rc = helper.cmd_paired_diff_retry(args_retry)
+    out = json.loads(buf.getvalue())
+    assert rc == 0 and built_scales == [100, 200] and out["resolution"] == "resolved" and len(out["attempts"]) == 2, (rc, built_scales, out)
+
+    # Retry mechanism: exhausts max_attempts and returns INCOMPLETE(unresolved).
+    built_scales.clear()
+    buf = io.StringIO()
+    args_exhaust = argparse.Namespace(**{**vars(args_retry), "initial_l": 10, "max_l": 100, "max_attempts": 2})
+    with mock.patch.object(helper, "build_pair_binaries", side_effect=fake_build):
+        with mock.patch.object(helper, "run_paired_diff", side_effect=fake_pd):
+            with redirect_stdout(buf):
+                rc = helper.cmd_paired_diff_retry(args_exhaust)
+    out = json.loads(buf.getvalue())
+    assert rc == 1 and built_scales == [10, 20] and out["status"] == "INCOMPLETE(unresolved)" and len(out["attempts"]) == 2, (rc, built_scales, out)
+
+
+def test_accept_mode_negative_cases() -> None:
     with tempfile.TemporaryDirectory() as td:
+        # Valid full 256-cell matrix + valid 16 paired-diff results passes.
+        full = make_full_rows()
+        ok_path = os.path.join(td, "ok.jsonl")
+        pd_ok_path = os.path.join(td, "pd_ok.jsonl")
+        pd_unres_path = os.path.join(td, "pd_unres.jsonl")
+        header = f"# bench_adaptive mode=accept runs=5 bork_sha256={HASH_A} lib_sha256={HASH_B}"
+        write_jsonl(ok_path, full, header=header)
+        write_jsonl(pd_ok_path, make_paired_rows("resolved"))
+        write_jsonl(pd_unres_path, make_paired_rows("unresolved"))
+
+        r = run_validate_accept(ok_path, paired_path=pd_ok_path, require_paired=True)
+        assert r.returncode == 0, r.stderr
+
+        # 1. Missing workload.
+        p = os.path.join(td, "missing_wl.jsonl")
+        write_jsonl(p, [row for row in full if row["workload"] != "adaptive_chain"])
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "missing workloads" in r.stderr, r.stderr
+
+        # 2. Missing single configuration cell.
+        p = os.path.join(td, "missing_cell.jsonl")
+        write_jsonl(p, full[:-1])
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "missing configurations/cells" in r.stderr, r.stderr
+
+        # 3. Duplicate cell (even with total count == 256 by dropping another).
+        p = os.path.join(td, "dup.jsonl")
+        write_jsonl(p, full[:-1] + [full[0]])
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "duplicate cell" in r.stderr, r.stderr
+
+        # 4. Unknown cell.
+        p = os.path.join(td, "unknown.jsonl")
+        write_jsonl(p, full[:-1] + [make_accept_row("rogue_workload", "small", "off")])
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "unknown cell" in r.stderr, r.stderr
+
+        # 5. Missing status.
+        p = os.path.join(td, "missing_status.jsonl")
+        rows = [dict(x) for x in full]
+        del rows[0]["status"]
+        write_jsonl(p, rows)
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "invalid or missing status" in r.stderr, r.stderr
+
+        # 6. Invalid status.
+        p = os.path.join(td, "bad_status.jsonl")
+        rows = [dict(x) for x in full]
+        rows[0]["status"] = "FAIL(exit:1)"
+        write_jsonl(p, rows)
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "invalid or missing status" in r.stderr, r.stderr
+
+        # 7. INCOMPLETE marker anywhere.
+        p = os.path.join(td, "incomplete.jsonl")
+        rows = [dict(x) for x in full]
+        rows[0]["rss_steady_kb"] = "INCOMPLETE(steady_samples:5)"
+        write_jsonl(p, rows)
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "INCOMPLETE" in r.stderr, r.stderr
+
+        # 8. Runtime config mismatch (wrong K/WORK).
+        p = os.path.join(td, "bad_k.jsonl")
+        write_jsonl(p, make_full_rows(k="256", work="64"))
+        r = run_validate_accept(p, expect_k="1", expect_work="0")
+        assert r.returncode == 1 and "k mismatch" in r.stderr and "work mismatch" in r.stderr, r.stderr
+
+        # 9. Artifact hash mismatch (post hash, header hash, row hash).
+        r = run_validate_accept(ok_path, bork_hash_post=HASH_C)
+        assert r.returncode == 1 and "bork_sha256 mismatch" in r.stderr, r.stderr
+        p = os.path.join(td, "bad_hdr_hash.jsonl")
+        write_jsonl(p, full, header=f"# bench_adaptive mode=accept runs=5 bork_sha256={HASH_C} lib_sha256={HASH_B}")
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "header bork_sha256 mismatch" in r.stderr, r.stderr
+        p = os.path.join(td, "bad_row_hash.jsonl")
+        rows = [dict(x) for x in full]
+        rows[0]["lib_sha256"] = HASH_C
+        write_jsonl(p, rows)
+        r = run_validate_accept(p)
+        assert r.returncode == 1 and "row lib_sha256 mismatch" in r.stderr, r.stderr
+
+        # 10. Unresolved paired-diff or missing paired-diff fails accept.
+        r = run_validate_accept(ok_path, paired_path=pd_unres_path, require_paired=True)
+        assert r.returncode == 1 and "INCOMPLETE(unresolved)" in r.stderr, r.stderr
+        r = run_validate_accept(ok_path, require_paired=True)
+        assert r.returncode == 1 and "missing required --paired-diff-jsonl" in r.stderr, r.stderr
+
+        # 11. validate-expect rejects missing/malformed K and WORK.
+        for bad_k, bad_w in [("0", "0"), ("01", "0"), ("-1", "0"), ("18446744073709551616", "0"), ("1", "-1"), ("1", "01"), ("1", "+0")]:
+            r = subprocess.run([sys.executable, HELPER_PATH, "validate-expect", "--expect-k", bad_k, "--expect-work", bad_w], capture_output=True, text=True)
+            assert r.returncode == 2, (bad_k, bad_w, r.returncode, r.stderr)
+
+        # 12. bench_adaptive.sh --mode accept requires --expect-k and --expect-work.
+        fake_bork = os.path.join(td, "bork")
+        fake_lib = os.path.join(td, "libbork_runtime.a")
+        open(fake_bork, "w").close()
+        os.chmod(fake_bork, 0o755)
+        open(fake_lib, "w").close()
+        r = subprocess.run(["bash", BENCH_SH, "--mode", "accept", "--bork", fake_bork, "--runtime-lib", fake_lib, "--runs", "5"], capture_output=True, text=True)
+        assert r.returncode == 2 and "requires --expect-k and --expect-work" in r.stderr, (r.returncode, r.stderr)
+        r = subprocess.run(["bash", BENCH_SH, "--mode", "accept", "--bork", fake_bork, "--runtime-lib", fake_lib, "--runs", "5", "--expect-k", "0", "--expect-work", "0"], capture_output=True, text=True)
+        assert r.returncode == 2, (r.returncode, r.stderr)
+
+        # 13. validate-manifest-dir rejects missing/extra workload files.
+        r = subprocess.run([sys.executable, HELPER_PATH, "validate-manifest-dir", "--manifest", MANIFEST_PATH, "--dir", os.path.dirname(MANIFEST_PATH)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        fake_dir = os.path.join(td, "wdir")
+        os.makedirs(fake_dir)
+        open(os.path.join(fake_dir, "extra.bork.in"), "w").close()
+        r = subprocess.run([sys.executable, HELPER_PATH, "validate-manifest-dir", "--manifest", MANIFEST_PATH, "--dir", fake_dir], capture_output=True, text=True)
+        assert r.returncode == 1 and "missing workload files" in r.stderr and "unknown workload files" in r.stderr, r.stderr
+
+        # 14. validate-survivors --mode accept rejects empty file and ctl-only file.
         empty = os.path.join(td, "empty.jsonl")
         ctl_only = os.path.join(td, "ctl.jsonl")
         open(empty, "w").close()
         with open(ctl_only, "w") as fh:
             fh.write(json.dumps({"workload": "survivors_ctl_1", "alloc": "small", "policy": "off", "status": "ok", "snapshots": [{"marker": "1001", "live_dynamic_arenas": "1", "dynamic_small": "1", "dynamic_paged": "0", "class_live_bytes": "24"}]}) + "\n")
         for p in (empty, ctl_only):
-            r = subprocess.run([sys.executable, helper_path, "validate-survivors", "--mode", "accept", "--jsonl", p], capture_output=True, text=True)
+            r = subprocess.run([sys.executable, HELPER_PATH, "validate-survivors", "--mode", "accept", "--jsonl", p], capture_output=True, text=True)
             assert r.returncode == 1, (p, r.returncode, r.stderr)
 
+
+def main() -> int:
+    test_run_cell_invariants()
+    test_paired_diff_and_retry()
+    test_accept_mode_negative_cases()
     print("test_bench_adaptive_helper: ok")
     return 0
 

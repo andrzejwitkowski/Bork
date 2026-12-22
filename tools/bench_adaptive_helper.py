@@ -4,16 +4,41 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 
 KV_RE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)=([^\s]+)")
+STRICT_U64_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
+STRICT_I64_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+U64_MAX = (1 << 64) - 1
+I64_MIN = -(1 << 63)
+I64_MAX = (1 << 63) - 1
+
+EXPECTED_ALLOCS = ("paged", "small")
+EXPECTED_POLICIES = ("off", "rc", "rc-hybrid", "tracing")
+EXPECTED_WORKLOAD_COUNT = 32
+EXPECTED_CELL_COUNT = EXPECTED_WORKLOAD_COUNT * len(EXPECTED_ALLOCS) * len(EXPECTED_POLICIES)
+EXPECTED_PAIRED_DIFFS = ("alloc_ref_lifecycle_ns_diff", "ref_update_ns_diff")
+STEADY_WORKLOADS = frozenset({
+    "adaptive_large_group_retention",
+    "last_root_then_idle_loop",
+    "survivors_1",
+    "survivors_1000",
+    "survivors_10000",
+    "survivors_ctl_1",
+    "survivors_ctl_1000",
+    "survivors_ctl_10000",
+})
+
 SCRUB_ENV = (
     "BORK_ARENA_PAGED",
     "BORK_ADAPTIVE_GC",
@@ -25,6 +50,102 @@ SCRUB_ENV = (
     "BORK_ARENA_SNAPSHOT_ON",
     "BORK_LEASE_AUDIT",
 )
+
+ARENA_STATS_U64_FIELDS = ("arenas", "allocated_bytes", "peak_live_bytes", "peak_footprint_bytes")
+ARENA_META_U64_FIELDS = (
+    "peak_controls",
+    "controls_capacity",
+    "peak_controls_capacity",
+    "live_payloads",
+    "peak_payloads",
+    "class_reserved_bytes",
+    "class_live_bytes",
+    "drop_capacity_bytes",
+    "peak_drop_capacity_bytes",
+    "meta_bytes",
+    "dynamic_small",
+    "dynamic_paged",
+    "adaptive_backward",
+    "hidden_backward",
+)
+GC_CAUSE_FIELDS = (
+    "cause_forced",
+    "cause_eager",
+    "cause_active",
+    "cause_pressure",
+    "cause_pressure_empty",
+)
+GC_STATS_U64_FIELDS = (
+    "polls",
+    "counted_polls",
+    "blocked",
+    "skipped",
+    "deferred",
+    "activations",
+    "collections",
+    "arenas_destroyed",
+    *GC_CAUSE_FIELDS,
+    "k",
+    "work",
+)
+TIMING_ALWAYS_U64_FIELDS = (
+    "analysis_ns",
+    "destroy_ns",
+    "reclaim_ns",
+    "pause_n",
+    "pause_samples_bytes",
+    "gen_n",
+    "prev_left_pending",
+    "first_gen_events",
+    "first_destroyed",
+    "coll_before_first_destroy",
+)
+TIMING_PAUSE_OPT_FIELDS = ("pause_p50_ns", "pause_p95_ns", "pause_p99_ns", "pause_max_ns")
+TIMING_GEN_OPT_FIELDS = ("gen_age_sp_max", "gen_age_sp_mean", "gen_age_ns_max")
+TIMING_RLAT_OPT_FIELDS = ("rlat_sp", "rlat_ns")
+SNAPSHOT_U64_FIELDS = (
+    "class_pages",
+    "paged_active_pages",
+    "paged_spare_pages",
+    "paged_pool_arenas",
+    "large_bytes",
+    "live_dynamic_arenas",
+    "live_dynamic_bytes",
+    "class_live_bytes",
+    "allocated_bytes",
+    "dynamic_small",
+    "dynamic_paged",
+)
+
+
+def parse_strict_u64(name: str, raw: object, min_val: int = 0) -> int:
+    if not isinstance(raw, str) or not STRICT_U64_RE.fullmatch(raw):
+        raise ValueError(f"{name}={raw!r}: expected strict decimal u64")
+    val = int(raw)
+    if val < min_val or val > U64_MAX:
+        raise ValueError(f"{name}={val}: out of range [{min_val}, {U64_MAX}]")
+    return val
+
+
+def parse_strict_i64(name: str, raw: object) -> int:
+    if not isinstance(raw, str) or not STRICT_I64_RE.fullmatch(raw):
+        raise ValueError(f"{name}={raw!r}: expected strict decimal i64")
+    val = int(raw)
+    if val < I64_MIN or val > I64_MAX:
+        raise ValueError(f"{name}={val}: out of range [{I64_MIN}, {I64_MAX}]")
+    return val
+
+
+def parse_nonneg_float(name: str, raw: object) -> float:
+    if not isinstance(raw, str):
+        raise ValueError(f"{name}={raw!r}: expected decimal float")
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name}={raw!r}: invalid float") from exc
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"{name}={raw!r}: must be finite and >= 0")
+    return val
 
 
 def parse_prefixed_kv(text: str, prefix: str) -> list[dict[str, str]]:
@@ -51,6 +172,25 @@ def median_mad(values: list[int | float]) -> tuple[float, float]:
     med = statistics.median(values)
     mad = statistics.median([abs(v - med) for v in values])
     return med, mad
+
+
+def load_manifest(path: str) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not re.fullmatch(r"[a-zA-Z0-9_]+", line):
+                raise ValueError(f"{path}:{lineno}: invalid workload name {line!r}")
+            if line in seen:
+                raise ValueError(f"{path}:{lineno}: duplicate workload {line!r}")
+            seen.add(line)
+            names.append(line)
+    if not names:
+        raise ValueError(f"{path}: empty manifest")
+    return names
 
 
 def build_env(alloc: str, policy: str, k: str | None, work: str | None, stats: bool, timing: bool, snapshots: str | None) -> dict[str, str]:
@@ -93,6 +233,27 @@ def run_once(binary: str, env: dict[str, str], use_time: bool = False) -> tuple[
     return proc.returncode, proc.stdout, "\n".join(stderr_lines), dt, rss
 
 
+def validate_steady_markers(marker_seq: list[tuple[int, int]]) -> tuple[int | None, int | None, str | None]:
+    """Validates unique, strictly ordered markers 1001 < 1002 (and optional 1000 < 1001)."""
+    counts: dict[int, int] = {}
+    events: dict[int, int] = {}
+    positions: dict[int, int] = {}
+    for idx, (m, ts) in enumerate(marker_seq):
+        counts[m] = counts.get(m, 0) + 1
+        events[m] = ts
+        positions[m] = idx
+    for m in (1000, 1001, 1002):
+        if counts.get(m, 0) > 1:
+            return None, None, f"INCOMPLETE(steady_markers:duplicate_{m})"
+    if 1001 not in events or 1002 not in events:
+        return None, None, "INCOMPLETE(steady_markers:missing)"
+    if 1000 in positions and positions[1000] >= positions[1001]:
+        return None, None, "INCOMPLETE(steady_markers:order_1000)"
+    if positions[1001] >= positions[1002] or events[1002] <= events[1001]:
+        return None, None, "INCOMPLETE(steady_markers:order)"
+    return events[1001], events[1002], None
+
+
 def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
     """Samples /proc/<pid>/status:VmRSS strictly between markers 1001 and 1002."""
     t_start = time.perf_counter_ns()
@@ -104,7 +265,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
         text=True,
         bufsize=1,
     )
-    events: dict[int, int] = {}
+    marker_seq: list[tuple[int, int]] = []
     samples: list[tuple[int, int]] = []
     stderr_buf: list[str] = []
     stdout_buf: list[str] = []
@@ -116,8 +277,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
             stdout_buf.append(line)
             s = line.strip()
             if s in ("1000", "1001", "1002"):
-                ts = time.perf_counter_ns()
-                events[int(s)] = ts
+                marker_seq.append((int(s), time.perf_counter_ns()))
 
     def read_stderr() -> None:
         assert proc.stderr is not None
@@ -147,17 +307,17 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
 
     stderr_text = "".join(stderr_buf)
     stdout_text = "".join(stdout_buf)
-    if 1001 not in events or 1002 not in events or events[1002] <= events[1001]:
+    t1, t2, merr = validate_steady_markers(marker_seq)
+    if merr is not None or t1 is None or t2 is None:
         return {
             "rc": rc,
             "stdout": stdout_text,
             "stderr": stderr_text,
-            "rss_steady_kb": "INCOMPLETE(steady_markers)",
+            "rss_steady_kb": merr or "INCOMPLETE(steady_markers)",
             "steady_n": 0,
             "steady_duration_ns": 0,
             "total_ns": total_ns,
         }
-    t1, t2 = events[1001], events[1002]
     margin = 1_000_000  # 1 ms margin inside marker boundaries
     inner = [rss for ts, rss in samples if (t1 + margin) <= ts <= (t2 - margin)]
     steady_dur = t2 - t1
@@ -182,30 +342,242 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
     }
 
 
-def validate_runtime(meta: dict[str, str], gc_stats: dict[str, str] | None, alloc: str, policy: str, expect_k: str | None, expect_work: str | None) -> list[str]:
+def validate_arena_stats(astats: dict[str, str] | None, label: str = "arena_stats") -> list[str]:
+    if not isinstance(astats, dict):
+        return [f"missing {label}"]
+    errs = []
+    for f in ARENA_STATS_U64_FIELDS:
+        if f not in astats:
+            errs.append(f"missing {label}.{f}")
+            continue
+        try:
+            parse_strict_u64(f"{label}.{f}", astats[f], 0)
+        except ValueError as exc:
+            errs.append(str(exc))
+    return errs
+
+
+def validate_arena_meta(meta: dict[str, str] | None, alloc: str, label: str = "meta") -> list[str]:
+    if not isinstance(meta, dict):
+        return [f"missing {label}"]
     errs = []
     if meta.get("allocator") != alloc:
-        errs.append(f"allocator mismatch: got {meta.get('allocator')!r}, want {alloc!r}")
+        errs.append(f"{label} allocator mismatch: got {meta.get('allocator')!r}, want {alloc!r}")
+    for f in ARENA_META_U64_FIELDS:
+        if f not in meta:
+            errs.append(f"missing {label}.{f}")
+            continue
+        try:
+            parse_strict_u64(f"{label}.{f}", meta[f], 0)
+        except ValueError as exc:
+            errs.append(str(exc))
+    return errs
+
+
+def validate_snapshots(
+    snap_lines: list[dict[str, str]],
+    required_markers: tuple[str, ...] = (),
+) -> list[str]:
+    errs = []
+    seen: set[str] = set()
+    for i, s in enumerate(snap_lines):
+        if not isinstance(s, dict):
+            errs.append(f"snapshot[{i}]: invalid object")
+            continue
+        if "marker" not in s:
+            errs.append(f"snapshot[{i}]: missing marker")
+            continue
+        try:
+            parse_strict_i64(f"snapshot[{i}].marker", s["marker"])
+        except ValueError as exc:
+            errs.append(str(exc))
+            continue
+        marker = s["marker"]
+        if marker in seen:
+            errs.append(f"duplicate snapshot marker={marker}")
+        seen.add(marker)
+        for f in SNAPSHOT_U64_FIELDS:
+            if f not in s:
+                errs.append(f"snapshot[{marker}]: missing {f}")
+                continue
+            try:
+                parse_strict_u64(f"snapshot[{marker}].{f}", s[f], 0)
+            except ValueError as exc:
+                errs.append(str(exc))
+    for req in required_markers:
+        if req not in seen:
+            errs.append(f"INCOMPLETE(snapshot_marker_{req})")
+    return errs
+
+
+def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | None) -> list[str]:
+    if not isinstance(timing_st, dict):
+        return ["missing bork gc timing"]
+    status = timing_st.get("status")
+    if status != "ok":
+        return [status if isinstance(status, str) and status else "INCOMPLETE(timing)"]
+    errs = []
+    vals: dict[str, int] = {}
+    for f in TIMING_ALWAYS_U64_FIELDS:
+        if f not in timing_st:
+            errs.append(f"INCOMPLETE(timing_missing:{f})")
+            continue
+        try:
+            vals[f] = parse_strict_u64(f"timing.{f}", timing_st[f], 0)
+        except ValueError as exc:
+            errs.append(str(exc))
+    if "reclaim_ns" in vals and "destroy_ns" in vals and vals["reclaim_ns"] > vals["destroy_ns"]:
+        errs.append(f"timing reclaim_ns={vals['reclaim_ns']} > destroy_ns={vals['destroy_ns']}")
+
+    colls: int | None = None
+    if isinstance(gc_st, dict) and "collections" in gc_st:
+        try:
+            colls = parse_strict_u64("timing_gc.collections", gc_st["collections"], 0)
+        except ValueError as exc:
+            errs.append(str(exc))
+    else:
+        errs.append("INCOMPLETE(timing_collections)")
+
+    if colls is not None:
+        for f in TIMING_PAUSE_OPT_FIELDS:
+            if f not in timing_st:
+                errs.append(f"INCOMPLETE(timing_missing:{f})")
+                continue
+            raw = timing_st[f]
+            if colls > 0:
+                try:
+                    parse_strict_u64(f"timing.{f}", raw, 0)
+                except ValueError:
+                    errs.append(f"INCOMPLETE(timing_fields:{f}={raw!r})")
+            elif raw != "none":
+                errs.append(f"timing.{f}={raw!r} expected 'none' when collections==0")
+        if "pause_n" in vals and colls == 0 and vals["pause_n"] != 0:
+            errs.append(f"timing.pause_n={vals['pause_n']} expected 0 when collections==0")
+
+    gen_n = vals.get("gen_n")
+    if gen_n is not None:
+        for f in TIMING_GEN_OPT_FIELDS:
+            if f not in timing_st:
+                errs.append(f"INCOMPLETE(timing_missing:{f})")
+                continue
+            raw = timing_st[f]
+            if gen_n > 0:
+                try:
+                    if f == "gen_age_sp_mean":
+                        parse_nonneg_float(f"timing.{f}", raw)
+                    else:
+                        parse_strict_u64(f"timing.{f}", raw, 0)
+                except ValueError as exc:
+                    errs.append(str(exc))
+            elif raw != "none":
+                errs.append(f"timing.{f}={raw!r} expected 'none' when gen_n==0")
+
+    first_destroyed = vals.get("first_destroyed")
+    for f in TIMING_RLAT_OPT_FIELDS:
+        if f not in timing_st:
+            errs.append(f"INCOMPLETE(timing_missing:{f})")
+            continue
+        raw = timing_st[f]
+        if first_destroyed == 0:
+            if raw != "none":
+                errs.append(f"timing.{f}={raw!r} expected 'none' when first_destroyed==0")
+        elif raw != "none":
+            try:
+                parse_strict_u64(f"timing.{f}", raw, 0)
+            except ValueError as exc:
+                errs.append(str(exc))
+    return errs
+
+
+def validate_runtime(
+    meta: dict[str, str] | None,
+    gc_stats: dict[str, str] | None,
+    alloc: str,
+    policy: str,
+    expect_k: str | None,
+    expect_work: str | None,
+    expect_timing: str | None = None,
+    check_blocked_zero: bool = True,
+    label: str = "",
+) -> list[str]:
+    pfx = f"{label}: " if label else ""
+    errs = [f"{pfx}{e}" for e in validate_arena_meta(meta, alloc)]
     if policy == "off":
         if gc_stats is not None:
-            errs.append("off mode printed bork gc stats")
-    else:
-        if gc_stats is None:
-            errs.append("missing bork gc stats")
-        else:
-            if gc_stats.get("mode") != policy:
-                errs.append(f"mode mismatch: got {gc_stats.get('mode')!r}, want {policy!r}")
-            if expect_k is not None and gc_stats.get("k") != str(expect_k):
-                errs.append(f"k mismatch: got {gc_stats.get('k')!r}, want {expect_k!r}")
-            if expect_work is not None and gc_stats.get("work") != str(expect_work):
-                errs.append(f"work mismatch: got {gc_stats.get('work')!r}, want {expect_work!r}")
-            try:
-                total = int(gc_stats["collections"])
-                csum = sum(int(gc_stats[c]) for c in ("cause_forced", "cause_eager", "cause_active", "cause_pressure", "cause_pressure_empty"))
-                if total != csum:
-                    errs.append(f"collections={total} != cause_sum={csum}")
-            except (KeyError, ValueError) as exc:
-                errs.append(f"bad cause counters: {exc}")
+            errs.append(f"{pfx}off mode printed bork gc stats")
+        return errs
+    if not isinstance(gc_stats, dict):
+        errs.append(f"{pfx}missing bork gc stats")
+        return errs
+    if gc_stats.get("mode") != policy:
+        errs.append(f"{pfx}mode mismatch: got {gc_stats.get('mode')!r}, want {policy!r}")
+    if gc_stats.get("backward_seen") not in ("0", "1"):
+        errs.append(f"{pfx}bad backward_seen: {gc_stats.get('backward_seen')!r}")
+    if gc_stats.get("timing") not in ("0", "1"):
+        errs.append(f"{pfx}bad timing flag: {gc_stats.get('timing')!r}")
+    elif expect_timing is not None and gc_stats.get("timing") != expect_timing:
+        errs.append(f"{pfx}timing flag mismatch: got {gc_stats.get('timing')!r}, want {expect_timing!r}")
+    if expect_k is not None and gc_stats.get("k") != str(expect_k):
+        errs.append(f"{pfx}k mismatch: got {gc_stats.get('k')!r}, want {expect_k!r}")
+    if expect_work is not None and gc_stats.get("work") != str(expect_work):
+        errs.append(f"{pfx}work mismatch: got {gc_stats.get('work')!r}, want {expect_work!r}")
+
+    parsed: dict[str, int] = {}
+    for f in GC_STATS_U64_FIELDS:
+        if f not in gc_stats:
+            errs.append(f"{pfx}missing gc_stats.{f}")
+            continue
+        min_v = 1 if f == "k" else 0
+        try:
+            parsed[f] = parse_strict_u64(f"gc_stats.{f}", gc_stats[f], min_v)
+        except ValueError as exc:
+            errs.append(f"{pfx}{exc}")
+
+    if "collections" in parsed and all(c in parsed for c in GC_CAUSE_FIELDS):
+        csum = sum(parsed[c] for c in GC_CAUSE_FIELDS)
+        if parsed["collections"] != csum:
+            errs.append(f"{pfx}collections={parsed['collections']} != cause_sum={csum}")
+
+    if check_blocked_zero and "blocked" in parsed and parsed["blocked"] != 0:
+        errs.append(f"{pfx}blocked={parsed['blocked']} != 0")
+
+    # Rollback invariant when WORK=0: empty-domain pressure and deferrals never happen;
+    # for K > 1, pressure fires before progress so active drain never activates.
+    if parsed.get("work") == 0:
+        if "cause_pressure_empty" in parsed and parsed["cause_pressure_empty"] != 0:
+            errs.append(f"{pfx}WORK=0 rollback violation: cause_pressure_empty={parsed['cause_pressure_empty']} != 0")
+        if "deferred" in parsed and parsed["deferred"] != 0:
+            errs.append(f"{pfx}WORK=0 rollback violation: deferred={parsed['deferred']} != 0")
+        k_val = parsed.get("k")
+        if k_val is not None and k_val > 1:
+            if parsed.get("activations", 0) != 0 or parsed.get("cause_active", 0) != 0:
+                errs.append(
+                    f"{pfx}WORK=0 rollback violation (K={k_val}): activations={parsed.get('activations')} cause_active={parsed.get('cause_active')}"
+                )
+        elif k_val == 1 and parsed.get("cause_pressure", 0) != 0:
+            errs.append(
+                f"{pfx}WORK=0 rollback violation (K=1): cause_pressure={parsed.get('cause_pressure')} != 0"
+            )
+    return errs
+
+
+def validate_config_match(
+    mem_meta: dict[str, str],
+    mem_gc: dict[str, str] | None,
+    timing_meta: dict[str, str] | None,
+    timing_gc: dict[str, str] | None,
+) -> list[str]:
+    errs = []
+    if timing_meta is not None:
+        if mem_meta.get("allocator") != timing_meta.get("allocator"):
+            errs.append(f"memory/timing allocator mismatch: mem={mem_meta.get('allocator')!r} timing={timing_meta.get('allocator')!r}")
+        for f in ("adaptive_backward", "hidden_backward"):
+            if mem_meta.get(f) != timing_meta.get(f):
+                errs.append(f"memory/timing {f} mismatch: mem={mem_meta.get(f)!r} timing={timing_meta.get(f)!r}")
+    if mem_gc is not None and timing_gc is not None:
+        for f in ("mode", "k", "work"):
+            if mem_gc.get(f) != timing_gc.get(f):
+                errs.append(f"memory/timing config mismatch on {f}: mem={mem_gc.get(f)!r} timing={timing_gc.get(f)!r}")
     return errs
 
 
@@ -229,7 +601,14 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     ops_per_s = (args.ops * 1e9 / med_ns) if med_ns > 0 else 0.0
 
     # 2. Memory run (stats + snapshots + peak RSS, NO timing)
-    snaps = "1000,1001,1002" if (args.steady or args.rlat or args.check in ("noalloc", "small_dead_cycle") or args.check.startswith("live_at_1002==")) else None
+    need_snaps = (
+        args.steady
+        or args.rlat
+        or args.check in ("noalloc", "small_dead_cycle")
+        or args.check.startswith("live_at_1002==")
+        or args.check.startswith("retention>=")
+    )
+    snaps = "1000,1001,1002" if need_snaps else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
     rc, mem_out, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
@@ -245,7 +624,17 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     meta = metas[-1]
     astats = stats_lines[-1]
     gc_st = gc_lines[-1] if gc_lines else None
-    errs = validate_runtime(meta, gc_st, args.alloc, args.policy, args.expect_k, args.expect_work)
+    errs = validate_arena_stats(astats)
+    errs.extend(validate_runtime(
+        meta,
+        gc_st,
+        args.alloc,
+        args.policy,
+        args.expect_k,
+        args.expect_work,
+        expect_timing="0" if args.policy != "off" else None,
+        label="memory",
+    ))
     if mem_out != first_stdout:
         errs.append("memory stdout mismatch")
     if args.mode == "accept" and rss_peak_kb is None:
@@ -254,6 +643,15 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     # Validate timing absent in memory run
     if "bork gc timing:" in mem_err:
         errs.append("memory run emitted timing line")
+
+    # Validate snapshots if emitted or required
+    req_markers: tuple[str, ...] = ()
+    if args.steady or args.check == "noalloc" or args.check.startswith("retention>="):
+        req_markers = ("1001", "1002")
+    elif args.check == "small_dead_cycle" or args.check.startswith("live_at_1002=="):
+        req_markers = ("1002",)
+    if snap_lines or req_markers:
+        errs.extend(validate_snapshots(snap_lines, req_markers))
 
     # Optional steady RSS run
     steady_info = {"rss_steady_kb": "na", "steady_n": 0, "steady_duration_ns": 0}
@@ -269,11 +667,14 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             errs.append(f"steady exit {sres['rc']}")
         if sres["stdout"] != first_stdout:
             errs.append("steady stdout mismatch")
-        if args.mode == "accept" and isinstance(sres["rss_steady_kb"], str) and sres["rss_steady_kb"].startswith("INCOMPLETE"):
-            errs.append(sres["rss_steady_kb"])
+        if isinstance(sres["rss_steady_kb"], str) and sres["rss_steady_kb"].startswith("INCOMPLETE"):
+            if args.mode == "accept":
+                errs.append(sres["rss_steady_kb"])
 
     # 3. Timing run (GC modes only)
     timing_st = None
+    timing_meta = None
+    timing_gc = None
     if args.policy != "off":
         env_t = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=True, snapshots=None)
         rc_t, t_out, t_err, _, _ = run_once(args.binary, env_t, use_time=False)
@@ -281,35 +682,58 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
             errs.append(f"timing exit {rc_t}")
         if t_out != first_stdout:
             errs.append("timing stdout mismatch")
+        if "bork arena snapshot:" in t_err:
+            errs.append("timing run emitted snapshot line")
+        t_metas = parse_prefixed_kv(t_err, "bork arena meta:")
+        t_stats_lines = parse_prefixed_kv(t_err, "bork arena stats:")
+        t_gc_lines = parse_prefixed_kv(t_err, "bork gc stats:")
         t_lines = parse_prefixed_kv(t_err, "bork gc timing:")
+        if not t_metas or not t_stats_lines:
+            errs.append("timing run missing arena stats/meta")
+        else:
+            timing_meta = t_metas[-1]
+            errs.extend(validate_arena_stats(t_stats_lines[-1], label="timing_arena_stats"))
+        if not t_gc_lines:
+            errs.append("timing run missing bork gc stats")
+        else:
+            timing_gc = t_gc_lines[-1]
+        if timing_meta is not None:
+            errs.extend(validate_runtime(
+                timing_meta,
+                timing_gc,
+                args.alloc,
+                args.policy,
+                args.expect_k,
+                args.expect_work,
+                expect_timing="1",
+                label="timing",
+            ))
+            errs.extend(validate_config_match(meta, gc_st, timing_meta, timing_gc))
         if not t_lines:
             errs.append("missing bork gc timing")
         else:
             timing_st = t_lines[-1]
-            if timing_st.get("status") != "ok":
-                errs.append(timing_st.get("status", "INCOMPLETE(timing)"))
-            elif args.mode == "accept":
-                t_gc_lines = parse_prefixed_kv(t_err, "bork gc stats:")
-                t_colls_raw = t_gc_lines[-1].get("collections", "") if t_gc_lines else ""
-                if not t_colls_raw.isdecimal():
-                    errs.append("INCOMPLETE(timing_collections)")
-                elif int(t_colls_raw) > 0:
-                    req = ("analysis_ns", "destroy_ns", "reclaim_ns", "pause_p50_ns", "pause_p95_ns", "pause_p99_ns", "pause_max_ns")
-                    missing = [f for f in req if not timing_st.get(f, "").isdecimal()]
-                    if missing:
-                        errs.append(f"INCOMPLETE(timing_fields:{','.join(missing)})")
+            errs.extend(validate_timing(timing_st, timing_gc))
 
-    # Workload-specific checks
-    if args.check.startswith("reclaim>=") and args.policy != "off" and gc_st is not None:
+    # Workload-specific checks (never default missing required metrics to 0 or na)
+    if args.check.startswith("reclaim>=") and args.policy != "off":
         want = int(args.check.split(">=", 1)[1])
-        got = int(gc_st.get("arenas_destroyed", "0"))
-        if got < want:
-            errs.append(f"reclaim {got} < {want}")
+        if gc_st is None or "arenas_destroyed" not in gc_st:
+            errs.append("missing gc_stats.arenas_destroyed for reclaim check")
+        else:
+            try:
+                got = parse_strict_u64("gc_stats.arenas_destroyed", gc_st["arenas_destroyed"], 0)
+                if got < want:
+                    errs.append(f"reclaim {got} < {want}")
+            except ValueError as exc:
+                errs.append(str(exc))
     elif args.check.startswith("live_at_1002==") and args.policy != "off":
         want = int(args.check.split("==", 1)[1])
         m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
         if m2 is None:
             errs.append("INCOMPLETE(live_at_1002_snapshot)")
+        elif "live_dynamic_arenas" not in m2:
+            errs.append("missing snapshot[1002].live_dynamic_arenas")
         else:
             got = int(m2["live_dynamic_arenas"])
             if got != want:
@@ -318,24 +742,32 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
         if m2 is None:
             errs.append("INCOMPLETE(live_at_1002_snapshot)")
+        elif "live_dynamic_arenas" not in m2:
+            errs.append("missing snapshot[1002].live_dynamic_arenas")
         elif int(m2["live_dynamic_arenas"]) != 100001:
             errs.append(f"live_at_1002 {m2['live_dynamic_arenas']} != 100001")
         if timing_st is None:
             errs.append("INCOMPLETE(small_dead_cycle_timing)")
         elif timing_st.get("first_destroyed") != "2":
             errs.append(f"first_destroyed {timing_st.get('first_destroyed')} != 2")
-    elif args.check == "destroyed==0" and args.policy != "off" and gc_st is not None:
-        got = int(gc_st.get("arenas_destroyed", "0"))
-        if got != 0:
-            errs.append(f"destroyed {got} != 0")
-    elif args.check == "destroyed==2" and args.policy != "off" and gc_st is not None:
-        got = int(gc_st.get("arenas_destroyed", "0"))
-        if got != 2:
-            errs.append(f"destroyed {got} != 2")
+    elif args.check == "destroyed==0" and args.policy != "off":
+        if gc_st is None or "arenas_destroyed" not in gc_st:
+            errs.append("missing gc_stats.arenas_destroyed")
+        else:
+            got = int(gc_st["arenas_destroyed"])
+            if got != 0:
+                errs.append(f"destroyed {got} != 0")
+    elif args.check == "destroyed==2" and args.policy != "off":
+        if gc_st is None or "arenas_destroyed" not in gc_st:
+            errs.append("missing gc_stats.arenas_destroyed")
+        else:
+            got = int(gc_st["arenas_destroyed"])
+            if got != 2:
+                errs.append(f"destroyed {got} != 2")
     elif args.check == "noalloc":
         m1 = next((s for s in snap_lines if s.get("marker") == "1001"), None)
         m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
-        if m1 and m2:
+        if m1 and m2 and "allocated_bytes" in m1 and "allocated_bytes" in m2:
             delta = int(m2["allocated_bytes"]) - int(m1["allocated_bytes"])
             if delta != 0:
                 errs.append(f"noalloc delta_allocated_bytes={delta}")
@@ -345,7 +777,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         want = int(args.check.split(">=", 1)[1])
         m1 = next((s for s in snap_lines if s.get("marker") == "1001"), None)
         m2 = next((s for s in snap_lines if s.get("marker") == "1002"), None)
-        if m1 and m2:
+        if m1 and m2 and "live_dynamic_bytes" in m1 and "live_dynamic_bytes" in m2:
             for s in (m1, m2):
                 if int(s["live_dynamic_bytes"]) < want:
                     errs.append(f"retention marker {s['marker']} live_dynamic_bytes={s['live_dynamic_bytes']} < {want}")
@@ -357,17 +789,25 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         else:
             rlat_sp = timing_st.get("rlat_sp", "")
             rlat_ns = timing_st.get("rlat_ns", "")
-            k_eff = int(gc_st["k"]) if gc_st else 0
+            before = timing_st.get("coll_before_first_destroy", "")
+            k_eff = None
+            if gc_st and "k" in gc_st:
+                try:
+                    k_eff = parse_strict_u64("gc_stats.k", gc_st["k"], 1)
+                except ValueError:
+                    k_eff = None
             if (
                 timing_st.get("prev_left_pending") != "0"
                 or timing_st.get("first_gen_events") != "1"
                 or timing_st.get("first_destroyed") != "2"
-                or int(timing_st.get("coll_before_first_destroy", "0")) < 1
-                or not rlat_sp.isdecimal()
-                or not rlat_ns.isdecimal()
+                or not STRICT_U64_RE.fullmatch(before)
+                or int(before) < 1
+                or not STRICT_U64_RE.fullmatch(rlat_sp)
+                or not STRICT_U64_RE.fullmatch(rlat_ns)
+                or k_eff is None
             ):
                 errs.append(
-                    f"INCOMPLETE(rlat:prev={timing_st.get('prev_left_pending')},ev={timing_st.get('first_gen_events')},d={timing_st.get('first_destroyed')},before={timing_st.get('coll_before_first_destroy')},sp={rlat_sp or 'none'},ns={rlat_ns or 'none'})"
+                    f"INCOMPLETE(rlat:prev={timing_st.get('prev_left_pending')},ev={timing_st.get('first_gen_events')},d={timing_st.get('first_destroyed')},before={before or 'none'},sp={rlat_sp or 'none'},ns={rlat_ns or 'none'})"
                 )
             elif int(rlat_sp) > k_eff:
                 errs.append(f"rlat_sp={rlat_sp} > K={k_eff}")
@@ -386,6 +826,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         "workload": args.workload,
         "alloc": args.alloc,
         "policy": args.policy,
+        "steady": bool(args.steady),
         "runs": args.runs,
         "median_ns": int(med_ns),
         "min_ns": min(times),
@@ -397,10 +838,16 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         "meta": meta,
         "arena_stats": astats,
         "gc_stats": gc_st,
+        "timing_meta": timing_meta,
+        "timing_gc_stats": timing_gc,
         "timing": timing_st,
         "snapshots": snap_lines,
         "status": "ok" if not errs else ";".join(errs),
     }
+    if getattr(args, "bork_sha256", None):
+        result["bork_sha256"] = args.bork_sha256
+    if getattr(args, "lib_sha256", None):
+        result["lib_sha256"] = args.lib_sha256
     print(json.dumps(result))
     return 0 if not errs else 1
 
@@ -408,64 +855,487 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
 PAIRED_DIFF_PAIRS = 21
 
 
-def cmd_paired_diff(args: argparse.Namespace) -> int:
-    if not 0 < args.denom < float("inf"):
-        print(f"ERROR: invalid --denom {args.denom!r} (must be finite and > 0)", file=sys.stderr)
-        return 2
-    want_out = args.expect_stdout.replace("\\n", "\n").strip()
-    env = build_env(args.alloc, args.policy, args.k, args.work, stats=False, timing=False, snapshots=None)
-    diffs = []
+def run_paired_diff(
+    name: str,
+    op_bin: str,
+    ctl_bin: str,
+    alloc: str,
+    policy: str,
+    denom: float,
+    expect_stdout: str,
+    k: str | None = None,
+    work: str | None = None,
+    scale_l: int | None = None,
+) -> tuple[int, dict]:
+    want_out = expect_stdout.replace("\\n", "\n").strip()
+    env = build_env(alloc, policy, k, work, stats=False, timing=False, snapshots=None)
+    raw_op_ns: list[int] = []
+    raw_ctl_ns: list[int] = []
+    raw_diffs_ns: list[float] = []
     for i in range(PAIRED_DIFF_PAIRS):
         if i % 2 == 0:
-            rc_op, out_op, err_op, t_op, _ = run_once(args.op_bin, env)
-            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(args.ctl_bin, env)
+            rc_op, out_op, err_op, t_op, _ = run_once(op_bin, env)
+            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(ctl_bin, env)
         else:
-            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(args.ctl_bin, env)
-            rc_op, out_op, err_op, t_op, _ = run_once(args.op_bin, env)
+            rc_ctl, out_ctl, err_ctl, t_ctl, _ = run_once(ctl_bin, env)
+            rc_op, out_op, err_op, t_op, _ = run_once(op_bin, env)
         if rc_op != 0 or rc_ctl != 0:
-            print(json.dumps({"pair": args.name, "alloc": args.alloc, "policy": args.policy, "status": f"FAIL(exit:op={rc_op},ctl={rc_ctl})", "stderr": err_op if rc_op != 0 else err_ctl}))
-            return 1
+            fail_status = f"FAIL(exit:op={rc_op},ctl={rc_ctl})"
+            return 1, {
+                "pair": name,
+                "alloc": alloc,
+                "policy": policy,
+                "scale_l": scale_l,
+                "denom": denom,
+                "pairs": PAIRED_DIFF_PAIRS,
+                "raw_op_ns": raw_op_ns,
+                "raw_ctl_ns": raw_ctl_ns,
+                "raw_diffs_ns": raw_diffs_ns,
+                "execution_status": fail_status,
+                "resolution": "none",
+                "status": fail_status,
+                "stderr": err_op if rc_op != 0 else err_ctl,
+            }
         if out_op.strip() != want_out or out_ctl.strip() != want_out:
-            print(json.dumps({"pair": args.name, "alloc": args.alloc, "policy": args.policy, "status": f"FAIL(stdout:op={out_op.strip()!r},ctl={out_ctl.strip()!r},want={want_out!r})"}))
-            return 1
-        diffs.append((t_op - t_ctl) / args.denom)
-    sdiffs = sorted(diffs)
-    med = statistics.median(sdiffs)
+            fail_status = f"FAIL(stdout:op={out_op.strip()!r},ctl={out_ctl.strip()!r},want={want_out!r})"
+            return 1, {
+                "pair": name,
+                "alloc": alloc,
+                "policy": policy,
+                "scale_l": scale_l,
+                "denom": denom,
+                "pairs": PAIRED_DIFF_PAIRS,
+                "raw_op_ns": raw_op_ns,
+                "raw_ctl_ns": raw_ctl_ns,
+                "raw_diffs_ns": raw_diffs_ns,
+                "execution_status": fail_status,
+                "resolution": "none",
+                "status": fail_status,
+            }
+        raw_op_ns.append(t_op)
+        raw_ctl_ns.append(t_ctl)
+        raw_diffs_ns.append((t_op - t_ctl) / denom)
+
+    sdiffs = sorted(raw_diffs_ns)
+    med, mad = median_mad(sdiffs)
     # Conservative order-statistic interval (6th..16th of 21 alternating pairs, §15.3).
     lo, hi = sdiffs[5], sdiffs[15]
-    print(json.dumps({
-        "pair": args.name,
-        "alloc": args.alloc,
-        "policy": args.policy,
+    # Interval containing or touching zero is unresolved; never clamp negative results to zero.
+    resolved = (lo > 0.0) or (hi < 0.0)
+    resolution = "resolved" if resolved else "unresolved"
+    status = "ok" if resolved else "INCOMPLETE(unresolved)"
+    res = {
+        "pair": name,
+        "alloc": alloc,
+        "policy": policy,
+        "scale_l": scale_l,
+        "denom": denom,
         "pairs": PAIRED_DIFF_PAIRS,
-        "median_ns_diff": round(med, 3),
-        "ci_lo_ns": round(lo, 3),
-        "ci_hi_ns": round(hi, 3),
-        "min_ns": round(sdiffs[0], 3),
-        "max_ns": round(sdiffs[-1], 3),
-        "status": "ok",
-    }))
+        "median_ns_diff": med,
+        "mad_ns_diff": mad,
+        "spread_ns_diff": sdiffs[-1] - sdiffs[0],
+        "ci_lo_ns": lo,
+        "ci_hi_ns": hi,
+        "ci_width_ns": hi - lo,
+        "min_ns": sdiffs[0],
+        "max_ns": sdiffs[-1],
+        "raw_op_ns": raw_op_ns,
+        "raw_ctl_ns": raw_ctl_ns,
+        "raw_diffs_ns": raw_diffs_ns,
+        "execution_status": "ok",
+        "resolution": resolution,
+        "status": status,
+    }
+    return (0 if resolved else 1), res
+
+
+def cmd_paired_diff(args: argparse.Namespace) -> int:
+    if not (math.isfinite(args.denom) and args.denom > 0):
+        print(f"ERROR: invalid --denom {args.denom!r} (must be finite and > 0)", file=sys.stderr)
+        return 2
+    rc, res = run_paired_diff(
+        args.name,
+        args.op_bin,
+        args.ctl_bin,
+        args.alloc,
+        args.policy,
+        args.denom,
+        args.expect_stdout,
+        k=args.k,
+        work=args.work,
+    )
+    print(json.dumps(res))
+    return rc
+
+
+def build_pair_binaries(
+    bork: str,
+    runtime_lib: str,
+    op_src: str,
+    ctl_src: str,
+    scale_l: int,
+    workdir: str,
+) -> tuple[str, str]:
+    env = dict(os.environ)
+    env["BORK_RUNTIME_LIB"] = runtime_lib
+    bins = []
+    for tag, src_path in (("op", op_src), ("ctl", ctl_src)):
+        with open(src_path, "r", encoding="utf-8") as fh:
+            content = fh.read().replace("@L@", str(scale_l))
+        out_src = os.path.join(workdir, f"{tag}_{scale_l}.bork")
+        out_bin = os.path.join(workdir, f"{tag}_{scale_l}")
+        with open(out_src, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        proc = subprocess.run([bork, "build", "-o", out_bin, out_src], env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"bork build failed for {src_path} at L={scale_l}: {proc.stderr.strip()}")
+        bins.append(out_bin)
+    return bins[0], bins[1]
+
+
+def cmd_paired_diff_retry(args: argparse.Namespace) -> int:
+    if args.initial_l < 1 or args.scale_factor < 2 or args.max_l < args.initial_l or args.max_attempts < 1:
+        print("ERROR: invalid scaling parameters (need initial_l>=1, scale_factor>=2, max_l>=initial_l, max_attempts>=1)", file=sys.stderr)
+        return 2
+    if not (math.isfinite(args.denom_mult) and args.denom_mult > 0):
+        print(f"ERROR: invalid --denom-mult {args.denom_mult!r}", file=sys.stderr)
+        return 2
+
+    attempts: list[dict] = []
+    scale_l = args.initial_l
+    last_res: dict | None = None
+    with tempfile.TemporaryDirectory() as td:
+        for attempt in range(1, args.max_attempts + 1):
+            try:
+                op_bin, ctl_bin = build_pair_binaries(args.bork, args.runtime_lib, args.op_src, args.ctl_src, scale_l, td)
+            except RuntimeError as exc:
+                res = {
+                    "pair": args.name,
+                    "alloc": args.alloc,
+                    "policy": args.policy,
+                    "scale_l": scale_l,
+                    "execution_status": f"FAIL(build:{exc})",
+                    "resolution": "none",
+                    "status": f"FAIL(build:{exc})",
+                    "attempts": attempts,
+                }
+                print(json.dumps(res))
+                return 1
+            expect_out = args.expect_stdout_expr.replace("@L@", str(scale_l))
+            denom = args.denom_mult * scale_l
+            rc, res = run_paired_diff(
+                args.name,
+                op_bin,
+                ctl_bin,
+                args.alloc,
+                args.policy,
+                denom,
+                expect_out,
+                k=args.k,
+                work=args.work,
+                scale_l=scale_l,
+            )
+            attempts.append({
+                "attempt": attempt,
+                "scale_l": scale_l,
+                "execution_status": res["execution_status"],
+                "resolution": res["resolution"],
+                "median_ns_diff": res.get("median_ns_diff"),
+                "ci_lo_ns": res.get("ci_lo_ns"),
+                "ci_hi_ns": res.get("ci_hi_ns"),
+            })
+            last_res = res
+            if res["execution_status"] != "ok":
+                res["attempts"] = attempts
+                print(json.dumps(res))
+                return 1
+            if res["resolution"] == "resolved":
+                res["attempts"] = attempts
+                print(json.dumps(res))
+                return 0
+            next_l = scale_l * args.scale_factor
+            if attempt == args.max_attempts or next_l > args.max_l:
+                break
+            scale_l = next_l
+
+    assert last_res is not None
+    last_res["attempts"] = attempts
+    last_res["status"] = "INCOMPLETE(unresolved)"
+    print(json.dumps(last_res))
+    return 1
+
+
+def _has_incomplete_marker(value: object) -> bool:
+    if isinstance(value, str):
+        return "INCOMPLETE" in value
+    if isinstance(value, dict):
+        return any(_has_incomplete_marker(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_incomplete_marker(v) for v in value)
+    return False
+
+
+def cmd_validate_expect(args: argparse.Namespace) -> int:
+    try:
+        parse_strict_u64("--expect-k", args.expect_k, 1)
+        parse_strict_u64("--expect-work", args.expect_work, 0)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     return 0
+
+
+def cmd_validate_manifest_dir(args: argparse.Namespace) -> int:
+    try:
+        manifest = load_manifest(args.manifest)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if len(manifest) != EXPECTED_WORKLOAD_COUNT:
+        print(f"ERROR: manifest has {len(manifest)} workloads, expected {EXPECTED_WORKLOAD_COUNT}", file=sys.stderr)
+        return 1
+    actual = sorted(
+        fn[:-len(".bork.in")]
+        for fn in os.listdir(args.dir)
+        if fn.endswith(".bork.in") and os.path.isfile(os.path.join(args.dir, fn))
+    )
+    mset = set(manifest)
+    aset = set(actual)
+    errs = []
+    if mset - aset:
+        errs.append(f"missing workload files: {sorted(mset - aset)}")
+    if aset - mset:
+        errs.append(f"unknown workload files not in manifest: {sorted(aset - mset)}")
+    for e in errs:
+        print(f"ERROR: {e}", file=sys.stderr)
+    return 1 if errs else 0
+
+
+def validate_paired_diff_jsonl(path: str) -> list[str]:
+    errs = []
+    expected = {
+        (pair, alloc, policy)
+        for pair in EXPECTED_PAIRED_DIFFS
+        for alloc in EXPECTED_ALLOCS
+        for policy in EXPECTED_POLICIES
+    }
+    seen: set[tuple[str, str, str]] = set()
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                errs.append(f"paired-diff line {lineno}: invalid JSON ({exc})")
+                continue
+            if not isinstance(obj, dict):
+                errs.append(f"paired-diff line {lineno}: expected JSON object")
+                continue
+            pair = obj.get("pair")
+            alloc = obj.get("alloc")
+            policy = obj.get("policy")
+            key = (pair, alloc, policy)
+            if not all(isinstance(x, str) and x for x in key):
+                errs.append(f"paired-diff line {lineno}: missing pair/alloc/policy")
+                continue
+            if key not in expected:
+                errs.append(f"paired-diff line {lineno}: unknown pair cell {key}")
+                continue
+            if key in seen:
+                errs.append(f"paired-diff line {lineno}: duplicate pair cell {key}")
+                continue
+            seen.add(key)
+            if obj.get("execution_status") != "ok":
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: execution_status={obj.get('execution_status')!r}")
+            if obj.get("resolution") != "resolved":
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: INCOMPLETE(unresolved) resolution={obj.get('resolution')!r}")
+            if obj.get("status") != "ok":
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: status={obj.get('status')!r}")
+            if obj.get("pairs") != PAIRED_DIFF_PAIRS:
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: pairs={obj.get('pairs')!r} != {PAIRED_DIFF_PAIRS}")
+            raw_diffs = obj.get("raw_diffs_ns")
+            if not isinstance(raw_diffs, list) or len(raw_diffs) != PAIRED_DIFF_PAIRS:
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: missing raw_diffs_ns of length {PAIRED_DIFF_PAIRS}")
+    missing = sorted(expected - seen)
+    if missing:
+        errs.append(f"paired-diff missing cells ({len(missing)}): {missing}")
+    return errs
+
+
+def cmd_validate_accept(args: argparse.Namespace) -> int:
+    errs: list[str] = []
+    try:
+        expect_k = str(parse_strict_u64("--expect-k", args.expect_k, 1))
+        expect_work = str(parse_strict_u64("--expect-work", args.expect_work, 0))
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        manifest = load_manifest(args.manifest)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if len(manifest) != EXPECTED_WORKLOAD_COUNT:
+        errs.append(f"manifest has {len(manifest)} workloads, expected {EXPECTED_WORKLOAD_COUNT}")
+
+    # Artifact hash checks.
+    for hname, hval in (
+        ("bork_sha256", args.bork_sha256),
+        ("lib_sha256", args.lib_sha256),
+        ("bork_sha256_post", args.bork_sha256_post),
+        ("lib_sha256_post", args.lib_sha256_post),
+    ):
+        if hval is not None and not HEX64_RE.fullmatch(hval):
+            errs.append(f"invalid {hname}: {hval!r}")
+    if args.bork_sha256_post is not None and args.bork_sha256 != args.bork_sha256_post:
+        errs.append(f"bork_sha256 mismatch: pre={args.bork_sha256!r} post={args.bork_sha256_post!r}")
+    if args.lib_sha256_post is not None and args.lib_sha256 != args.lib_sha256_post:
+        errs.append(f"lib_sha256 mismatch: pre={args.lib_sha256!r} post={args.lib_sha256_post!r}")
+
+    expected_keys = {
+        (wl, alloc, policy)
+        for wl in manifest
+        for alloc in EXPECTED_ALLOCS
+        for policy in EXPECTED_POLICIES
+    }
+    seen_keys: set[tuple[str, str, str]] = set()
+    seen_workloads: set[str] = set()
+    raw_cell_count = 0
+
+    with open(args.jsonl, "r", encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                kvs = dict(KV_RE.findall(line))
+                if "bork_sha256" in kvs and args.bork_sha256 and kvs["bork_sha256"] != args.bork_sha256:
+                    errs.append(f"line {lineno}: header bork_sha256 mismatch: got {kvs['bork_sha256']!r}, want {args.bork_sha256!r}")
+                if "lib_sha256" in kvs and args.lib_sha256 and kvs["lib_sha256"] != args.lib_sha256:
+                    errs.append(f"line {lineno}: header lib_sha256 mismatch: got {kvs['lib_sha256']!r}, want {args.lib_sha256!r}")
+                continue
+            raw_cell_count += 1
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                errs.append(f"line {lineno}: invalid JSON ({exc})")
+                continue
+            if not isinstance(obj, dict):
+                errs.append(f"line {lineno}: expected JSON object")
+                continue
+
+            wl = obj.get("workload")
+            alloc = obj.get("alloc")
+            policy = obj.get("policy")
+            if not (isinstance(wl, str) and wl and isinstance(alloc, str) and alloc and isinstance(policy, str) and policy):
+                errs.append(f"line {lineno}: missing or invalid workload/alloc/policy")
+                continue
+            key = (wl, alloc, policy)
+            if key not in expected_keys:
+                errs.append(f"line {lineno}: unknown cell {wl}/{alloc}/{policy}")
+                continue
+            if key in seen_keys:
+                errs.append(f"line {lineno}: duplicate cell {wl}/{alloc}/{policy}")
+                continue
+            seen_keys.add(key)
+            seen_workloads.add(wl)
+
+            cell = f"{wl}/{alloc}/{policy}"
+            if "status" not in obj or not isinstance(obj["status"], str) or obj["status"] != "ok":
+                errs.append(f"{cell}: invalid or missing status={obj.get('status')!r}")
+            if _has_incomplete_marker(obj):
+                errs.append(f"{cell}: contains INCOMPLETE marker")
+
+            # Row-level hash verification (missing or mismatched hash is rejected).
+            if obj.get("bork_sha256") != args.bork_sha256:
+                errs.append(f"{cell}: row bork_sha256 mismatch: got {obj.get('bork_sha256')!r}, want {args.bork_sha256!r}")
+            if obj.get("lib_sha256") != args.lib_sha256:
+                errs.append(f"{cell}: row lib_sha256 mismatch: got {obj.get('lib_sha256')!r}, want {args.lib_sha256!r}")
+
+            # Required top-level numeric metrics (no silent missing->0/na).
+            rss_peak = obj.get("rss_peak_kb")
+            if not isinstance(rss_peak, int) or isinstance(rss_peak, bool) or rss_peak < 0:
+                errs.append(f"{cell}: missing or invalid rss_peak_kb={rss_peak!r}")
+            if wl in STEADY_WORKLOADS:
+                rss_steady = obj.get("rss_steady_kb")
+                if not isinstance(rss_steady, int) or isinstance(rss_steady, bool) or rss_steady < 0:
+                    errs.append(f"{cell}: missing or invalid rss_steady_kb={rss_steady!r} for steady workload")
+                steady_n = obj.get("steady_n")
+                if not isinstance(steady_n, int) or isinstance(steady_n, bool) or steady_n < 20:
+                    errs.append(f"{cell}: steady_n={steady_n!r} < 20 for steady workload")
+
+            errs.extend(f"{cell}: {e}" for e in validate_arena_stats(obj.get("arena_stats")))
+            errs.extend(f"{cell}: {e}" for e in validate_runtime(
+                obj.get("meta"),
+                obj.get("gc_stats"),
+                alloc,
+                policy,
+                expect_k,
+                expect_work,
+                expect_timing="0" if policy != "off" else None,
+                label="memory",
+            ))
+            if policy != "off":
+                t_meta = obj.get("timing_meta")
+                t_gc = obj.get("timing_gc_stats")
+                errs.extend(f"{cell}: {e}" for e in validate_runtime(
+                    t_meta,
+                    t_gc,
+                    alloc,
+                    policy,
+                    expect_k,
+                    expect_work,
+                    expect_timing="1",
+                    label="timing",
+                ))
+                if isinstance(obj.get("meta"), dict) and isinstance(t_meta, dict):
+                    errs.extend(f"{cell}: {e}" for e in validate_config_match(obj["meta"], obj.get("gc_stats"), t_meta, t_gc))
+                errs.extend(f"{cell}: {e}" for e in validate_timing(obj.get("timing"), t_gc))
+
+    missing_workloads = sorted(set(manifest) - seen_workloads)
+    if missing_workloads:
+        errs.append(f"missing workloads ({len(missing_workloads)}): {missing_workloads}")
+    missing_cells = sorted(expected_keys - seen_keys)
+    if missing_cells:
+        sample = [f"{w}/{a}/{p}" for w, a, p in missing_cells[:10]]
+        errs.append(f"missing configurations/cells ({len(missing_cells)}): {sample}")
+    if len(seen_keys) != EXPECTED_CELL_COUNT or raw_cell_count != EXPECTED_CELL_COUNT:
+        errs.append(f"cell count mismatch: unique={len(seen_keys)} raw={raw_cell_count} expected={EXPECTED_CELL_COUNT}")
+
+    if args.paired_diff_jsonl:
+        errs.extend(validate_paired_diff_jsonl(args.paired_diff_jsonl))
+    elif args.require_paired_diff:
+        errs.append("missing required --paired-diff-jsonl")
+
+    for e in errs:
+        print(f"ERROR: {e}", file=sys.stderr)
+    return 1 if errs else 0
 
 
 def cmd_validate_survivors(args: argparse.Namespace) -> int:
     rows: dict[tuple[str, str, str], dict] = {}
+    errs = []
     with open(args.jsonl, "r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+        for lineno, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
                 continue
             obj = json.loads(line)
             if "workload" in obj and "alloc" in obj and "policy" in obj:
-                rows[(obj["workload"], obj["alloc"], obj["policy"])] = obj
+                key = (obj["workload"], obj["alloc"], obj["policy"])
+                if key in rows:
+                    errs.append(f"line {lineno}: duplicate row {key[0]}/{key[1]}/{key[2]}")
+                rows[key] = obj
 
-    errs = []
     if args.mode == "accept":
         targets = [
             (n, alloc, policy)
             for n in (1, 1000, 10000)
-            for alloc in ("paged", "small")
-            for policy in ("off", "rc", "rc-hybrid", "tracing")
+            for alloc in EXPECTED_ALLOCS
+            for policy in EXPECTED_POLICIES
         ]
     else:
         targets = []
@@ -490,10 +1360,16 @@ def cmd_validate_survivors(args: argparse.Namespace) -> int:
         if s_row.get("status") != "ok" or c_row.get("status") != "ok":
             errs.append(f"{wl}/{alloc}/{policy}: row status not ok (s={s_row.get('status')}, c={c_row.get('status')})")
             continue
-        s1 = next((s for s in s_row.get("snapshots", []) if s.get("marker") == "1001"), None)
-        c1 = next((s for s in c_row.get("snapshots", []) if s.get("marker") == "1001"), None)
-        if not s1 or not c1:
+        s1_list = [s for s in s_row.get("snapshots", []) if s.get("marker") == "1001"]
+        c1_list = [s for s in c_row.get("snapshots", []) if s.get("marker") == "1001"]
+        if len(s1_list) != 1 or len(c1_list) != 1:
             errs.append(f"{wl}/{alloc}/{policy}: INCOMPLETE(survivors_snapshot_1001)")
+            continue
+        s1, c1 = s1_list[0], c1_list[0]
+        req = ("live_dynamic_arenas", "dynamic_small", "dynamic_paged", "class_live_bytes")
+        miss = [f"s.{f}" for f in req if f not in s1] + [f"c.{f}" for f in req if f not in c1]
+        if miss:
+            errs.append(f"{wl}/{alloc}/{policy}: missing snapshot fields {','.join(miss)}")
             continue
         d_live = int(s1["live_dynamic_arenas"]) - int(c1["live_dynamic_arenas"])
         if d_live != n:
@@ -520,8 +1396,8 @@ def main() -> int:
     c.add_argument("--mode", required=True, choices=["smoke", "calib", "accept"])
     c.add_argument("--workload", required=True)
     c.add_argument("--binary", required=True)
-    c.add_argument("--alloc", required=True, choices=["paged", "small"])
-    c.add_argument("--policy", required=True, choices=["off", "rc", "rc-hybrid", "tracing"])
+    c.add_argument("--alloc", required=True, choices=list(EXPECTED_ALLOCS))
+    c.add_argument("--policy", required=True, choices=list(EXPECTED_POLICIES))
     c.add_argument("--runs", type=int, required=True)
     c.add_argument("--ops", type=float, required=True)
     c.add_argument("--expect-exit", type=int, default=0)
@@ -534,19 +1410,62 @@ def main() -> int:
     c.add_argument("--work", default=None)
     c.add_argument("--expect-k", default=None)
     c.add_argument("--expect-work", default=None)
+    c.add_argument("--bork-sha256", default=None)
+    c.add_argument("--lib-sha256", default=None)
     c.set_defaults(func=cmd_run_cell)
 
     d = sub.add_parser("paired-diff")
     d.add_argument("--name", required=True)
     d.add_argument("--op-bin", required=True)
     d.add_argument("--ctl-bin", required=True)
-    d.add_argument("--alloc", required=True, choices=["paged", "small"])
-    d.add_argument("--policy", required=True, choices=["off", "rc", "rc-hybrid", "tracing"])
+    d.add_argument("--alloc", required=True, choices=list(EXPECTED_ALLOCS))
+    d.add_argument("--policy", required=True, choices=list(EXPECTED_POLICIES))
     d.add_argument("--denom", type=float, required=True)
     d.add_argument("--expect-stdout", required=True)
     d.add_argument("--k", default=None)
     d.add_argument("--work", default=None)
     d.set_defaults(func=cmd_paired_diff)
+
+    dr = sub.add_parser("paired-diff-retry")
+    dr.add_argument("--name", required=True)
+    dr.add_argument("--op-src", required=True)
+    dr.add_argument("--ctl-src", required=True)
+    dr.add_argument("--bork", required=True)
+    dr.add_argument("--runtime-lib", required=True)
+    dr.add_argument("--alloc", required=True, choices=list(EXPECTED_ALLOCS))
+    dr.add_argument("--policy", required=True, choices=list(EXPECTED_POLICIES))
+    dr.add_argument("--denom-mult", type=float, required=True)
+    dr.add_argument("--expect-stdout-expr", required=True)
+    dr.add_argument("--initial-l", type=int, default=50_000)
+    dr.add_argument("--scale-factor", type=int, default=2)
+    dr.add_argument("--max-l", type=int, default=400_000)
+    dr.add_argument("--max-attempts", type=int, default=4)
+    dr.add_argument("--k", default=None)
+    dr.add_argument("--work", default=None)
+    dr.set_defaults(func=cmd_paired_diff_retry)
+
+    ve = sub.add_parser("validate-expect")
+    ve.add_argument("--expect-k", required=True)
+    ve.add_argument("--expect-work", required=True)
+    ve.set_defaults(func=cmd_validate_expect)
+
+    vm = sub.add_parser("validate-manifest-dir")
+    vm.add_argument("--manifest", required=True)
+    vm.add_argument("--dir", required=True)
+    vm.set_defaults(func=cmd_validate_manifest_dir)
+
+    va = sub.add_parser("validate-accept")
+    va.add_argument("--manifest", required=True)
+    va.add_argument("--jsonl", required=True)
+    va.add_argument("--expect-k", required=True)
+    va.add_argument("--expect-work", required=True)
+    va.add_argument("--bork-sha256", required=True)
+    va.add_argument("--lib-sha256", required=True)
+    va.add_argument("--bork-sha256-post", default=None)
+    va.add_argument("--lib-sha256-post", default=None)
+    va.add_argument("--paired-diff-jsonl", default=None)
+    va.add_argument("--require-paired-diff", action="store_true")
+    va.set_defaults(func=cmd_validate_accept)
 
     v = sub.add_parser("validate-survivors")
     v.add_argument("--mode", required=True, choices=["smoke", "calib", "accept"])

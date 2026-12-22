@@ -1,16 +1,22 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
-## Artifact & host provenance
+## Status separation (current PR vs historical artifact vs acceptance)
 
-- Base commit: `8db36a9` (`origin/main`, #393 / PR #496)
-- Branch / worktree: `feat/394-adp-m9` (`.worktrees/394-triggers`)
+- **Current PR commit**: branch `feat/394-adp-m9` (`.worktrees/394-triggers`), base `8db36a9` (`origin/main`, #393 / PR #496). Review baseline is `ffb1d64`; final review fixes on top of `ffb1d64` seal `accept` mode, move `pause_t0` before `take_work()`, separate `paired-diff` execution status from `resolution`, and enforce benchmark invariants. Issue **#394 remains open**.
+- **Historical benchmark artifact**: all measured tables and sha256 hashes below come from commit **`8cea053`** (`8cea05388accd376b2e25ff5df07ed27e83784dc`), **not** from `ffb1d64` or the current PR HEAD. Those historical hashes are kept untouched and must not be read as measurements of current HEAD.
+- **Smoke verification**: targeted reduced-scale checks verify frontend, placement, CLI plumbing, negative validation, and modified benchmark paths only. Smoke is **not** acceptance.
+- **Calibration results**: E1 grid runs below identify `K=256, WORK=64` as a **calibration candidate**, **not** approved defaults. `gc_config.rs` keeps `DEFAULT_K = 1, DEFAULT_WORK = 0`.
+- **Final acceptance matrix**: the full 256-cell `--mode accept --runs 5` matrix (no filters, no `--k`/`--work` overrides, explicit `--expect-k`/`--expect-work`, plus 16 resolved paired-diff checks) has **not** been executed on the current PR HEAD. The historical 256 cells observed on `8cea053` are **not** full acceptance of the current HEAD. Final acceptance and follow-up work are tracked in **#498–#503**.
+
+## Historical benchmark artifact provenance (`8cea053` only)
+
 - Benchmark commit / tree: `8cea05388accd376b2e25ff5df07ed27e83784dc` / `3b57ef8784904ca1c738c3b15c148e3c17ed028a`
-- `target/release/bork` sha256: `550d99c1bc502a2f47822fb2aed107452906e33aa239bbc2c903d77bfaa02f72`
-- `target/release/libbork_runtime.a` sha256: `8b00fea1375f34231c36df2ea30f3c6546a5bb87e9975a6963e7eeb7c64354f5`
+- `target/release/bork` sha256 (`8cea053`): `550d99c1bc502a2f47822fb2aed107452906e33aa239bbc2c903d77bfaa02f72`
+- `target/release/libbork_runtime.a` sha256 (`8cea053`): `8b00fea1375f34231c36df2ea30f3c6546a5bb87e9975a6963e7eeb7c64354f5`
 - Toolchain: `rustc 1.97.1 (8bab26f4f 2026-07-14)`, `Ubuntu clang version 21.1.8 (6ubuntu1)`, LLVM 23 (`llvm-sys 231.0.0`)
 - Host: Linux `7.0.0-44-generic` x86_64, AMD Ryzen AI 9 HX 470 w/ Radeon 890M (24 threads), 30 GiB RAM (8.7–10 GiB available during benchmark runs; swap 511 MiB)
 - Runtime constants: `BYTES_PER_WORK = 4096`, `CANDIDATE_CAP = 1024`, `HYBRID_BETA = 1`
-- Implementation defaults kept in `gc_config.rs`: `K = 1`, `WORK = 0` (pending-driven M6/M7 compatibility; calibrated recommendation below)
+- Implementation defaults kept in `gc_config.rs`: `K = 1`, `WORK = 0` (pending-driven M6/M7 compatibility; `K=256, WORK=64` is a calibration candidate only)
 
 ## Implemented triggers & progress guarantee P (`K >= 1, c = 0`)
 
@@ -24,7 +30,7 @@
   - **P3 (progress)**: unless `eager`, `force`, or `pressure` collects earlier, the `K`-th counted safepoint activates `active` drain and collects.
   - **P4 (completeness)**: T executes Full (§9.3) and R takes the entire candidate buffer (Theorem R, §9.2); R-hybrid only upgrades to Full.
   - **P5 (pressure before progress)**: if pressure collects `G1` at `SP < K`, all of `G1` (and every arena dead at that moment under CI + TE+) is consumed and destroyed immediately. Events emitted by `destroy_set` enter a new generation `G2` stamped at the current `safepoints` (and if `progress` held simultaneously, `active` was turned on before collection and drains `G2` on the next safepoint). Thus resetting the generation age cannot defer reclaiming the original `ResidualGarbage`.
-- **Telemetry & snapshots**: isolated behind `BORK_ADAPTIVE_GC_TIMING=1` (`bork gc timing:`, `MAX_TIMING_SAMPLES = 1_000_000`, reports `INCOMPLETE(timing_samples)` on overflow instead of dropping samples; `TIMING` TLS initialized before `RUNTIME` drop via `touch_timing()`) and `BORK_ARENA_SNAPSHOT_ON` (comma-separated `i64` markers with no spaces; hook in `bork_println_i64`, flushes stdout/stderr, never enters collector; an invalid value aborts the process on the first `bork_println_i64` call).
+- **Telemetry & snapshots**: isolated behind `BORK_ADAPTIVE_GC_TIMING=1` (`bork gc timing:`, `MAX_TIMING_SAMPLES = 1_000_000`, reports `INCOMPLETE(timing_samples)` on overflow instead of dropping samples — this cap remains an open issue in **#498**; `TIMING` TLS initialized before `RUNTIME` drop via `touch_timing()`) and `BORK_ARENA_SNAPSHOT_ON` (comma-separated `i64` markers with no spaces; hook in `bork_println_i64`, flushes stdout/stderr, never enters collector; an invalid value aborts the process on the first `bork_println_i64` call). When `timing=true`, `pause_t0` is taken immediately **before** `take_work()` and `take_generation()` (after all locks and preconditions pass): `analysis_ns` covers `take_work`, `take_generation`, `analyze_with`, and `charge`; `destroy_ns` covers all of `destroy_set_timed`; `reclaim_ns` is the Phase 4 payload-reclamation subset of `destroy_ns`; `pause_ns` spans from the start of `take_work` to the end of `destroy_set_timed`. When `timing=false`, zero clock calls are added.
 - **Backward lease counters**: `adaptive_backward` and `hidden_backward` tracked in both `Off` and GC-enabled modes on `bork arena meta:`, verified equal to `debug::ledger::counters()`.
 
 ## E1 Calibration grid (`tools/bench_adaptive_helper.py`, 5 workloads × 2 allocators × 3 GC policies)
@@ -115,9 +121,22 @@ for alloc in paged small; do
 done
 ```
 
-## Limitations & remaining acceptance steps
+## Sealed acceptance harness (`tools/bench_adaptive.sh` & `tools/bench_adaptive_helper.py`)
 
-- Full 5-run `--mode accept --runs 5` matrix (no filters, no `--k`/`--work` overrides) was **not** executed on this machine after the session restarts; all 256 cells were verified individually with `--runs 1` (at `K=4096, WORK=16384`, plus 80 cells at `K=1, WORK=0`).
-- `adaptive_large_group_retention` currently uses `Small -> Ref<Big>` (2 dynamic arenas sharing lifetime and retaining `400,072 >= 400,000` live dynamic bytes); single-arena colocation of `Small` and `Big` awaits planner group sharing.
-- `ref_update_ns_diff` intervals spanning zero at `L = 100,000` are reported honestly as unresolved rather than zero; increase `L` on an isolated host during final acceptance.
-- Fast-path M8 vs M9 A/B regression comparison (<= 3% throughput gate) and pinning `DEFAULT_K = 256, DEFAULT_WORK = 64` (with `K=1, WORK=0` compatibility pins in the 5 historical tests) remain pending owner sign-off on the full 5-run acceptance run.
+- `accept` mode requires explicit `--expect-k` (strict decimal `u64 >= 1`) and `--expect-work` (strict decimal `u64 >= 0`), forbids filters and `--k`/`--work` overrides, verifies `tools/bench_adaptive/manifest.txt` matches the 32 `.bork.in` files on disk, runs all 256 cells (`32 × 2 × 4`), validates `survivors` domain deltas (`validate-survivors`), runs the 16 paired differential checks with bounded scale retry (`paired-diff-retry`, reporting `INCOMPLETE(unresolved)` if still spanning zero), and runs `validate-accept` checking exact Cartesian coverage, uniqueness, absence of unknown cells, valid statuses, absence of `INCOMPLETE`, runtime defaults, `memory`/`timing` config consistency, `blocked == 0`, collection cause sum, `WORK=0` rollback invariants, metric completeness, steady markers, backward lease counters, and pre/post/header/row artifact sha256 hashes.
+- `paired-diff` separates `execution_status` (`ok` or `FAIL(...)`) from `resolution` (`resolved` or `unresolved`), keeps raw 21-pair timings and diffs, never clamps negative values to zero, and treats any 6th–16th order-statistic interval spanning or touching zero as `INCOMPLETE(unresolved)` (non-zero exit).
+
+## Smoke verification
+
+- Current PR smoke verification covers `bash -n tools/bench_adaptive.sh`, `python3 tools/test_bench_adaptive_helper.py` (negative and regression tests for `accept`, `paired-diff`, `paired-diff-retry`, `validate-survivors`, and harness invariants), targeted `bench_adaptive.sh --mode smoke` runs on modified paths, and the runtime/workspace test suites. Smoke uses reduced scales (`REP=20`, `L=1000`, etc.) and is not acceptance.
+
+## Limitations & remaining work (`#498–#503`)
+
+- The historical 256 cells executed on `8cea053` are **not** full acceptance of the current PR HEAD. A full 5-run `--mode accept --runs 5 --expect-k K --expect-work W` run (with no filters or overrides, plus resolved `paired-diff-retry` results) has **not** been executed on current HEAD.
+- `K=256, WORK=64` is a **calibration candidate**, not approved defaults (`gc_config.rs` remains `DEFAULT_K = 1, DEFAULT_WORK = 0`).
+- `repeat_decrement_big_live_graph` did **not** participate in the full geometric mean comparison; 6 of its cells hit the 15 s timeout limit for several `(K, WORK)` candidates.
+- The `MAX_TIMING_SAMPLES = 1_000_000` cap (`INCOMPLETE(timing_samples)` at `K=1, WORK=0` on `adaptive_churn_noalloc`) remains open in **#498**.
+- `adaptive_large_group_retention` currently uses `Small -> Ref<Big>` (two linked dynamic arenas retaining `400,072 >= 400,000` live dynamic bytes); that test does **not** prove single shared-arena colocation behavior, which awaits planner group sharing.
+- `ref_update_ns_diff` intervals spanning zero at `L = 100,000` are reported honestly as `unresolved` (`INCOMPLETE(unresolved)` in sealed `accept` mode); `paired-diff-retry` scales both workload and control up to an explicit cap on an isolated host during final acceptance.
+- Fast-path M8 vs M9 A/B regression comparison (<= 3% throughput gate) remains required before sign-off.
+- Graph Epoch (**#499**), R-Memo (**#500**), root reachability pruning (**#501**), local liveness certificates (**#502**), and final calibration (**#503**) are explicitly out of scope for PR #497.

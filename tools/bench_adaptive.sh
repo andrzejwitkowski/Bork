@@ -11,7 +11,7 @@
 #       [--allocs paged,small] \
 #       [--policies off,rc,rc-hybrid,tracing] \
 #       [--k K --work W] \
-#       [--expect-k K --expect-work W] \
+#       [--expect-k K --expect-work W] \   (required in --mode accept)
 #       [--out FILE]
 set -euo pipefail
 export LC_ALL=C
@@ -55,6 +55,11 @@ esac
 [[ -f "$runtime_lib" ]] || { echo "runtime lib not found: $runtime_lib" >&2; exit 2; }
 [[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "invalid --runs: $runs" >&2; exit 2; }
 
+root=$(cd "$(dirname "$0")/.." && pwd)
+wdir="$root/tools/bench_adaptive"
+manifest="$wdir/manifest.txt"
+helper="$root/tools/bench_adaptive_helper.py"
+
 if [[ "$mode" == "accept" ]]; then
     if [[ -n "$workloads_re" || "$allocs" != "paged,small" || "$policies" != "off,rc,rc-hybrid,tracing" ]]; then
         echo "accept mode forbids filters" >&2
@@ -64,6 +69,12 @@ if [[ "$mode" == "accept" ]]; then
         echo "accept mode forbids --k/--work overrides" >&2
         exit 2
     fi
+    if [[ -z "$expect_k" || -z "$expect_work" ]]; then
+        echo "accept mode requires --expect-k and --expect-work" >&2
+        exit 2
+    fi
+    python3 "$helper" validate-expect --expect-k "$expect_k" --expect-work "$expect_work"
+    python3 "$helper" validate-manifest-dir --manifest "$manifest" --dir "$wdir"
     if (( runs < 5 )); then
         echo "accept mode requires --runs >= 5" >&2
         exit 2
@@ -72,11 +83,14 @@ if [[ "$mode" == "accept" ]]; then
         echo "accept mode requires /usr/bin/time for peak RSS" >&2
         exit 2
     fi
+elif [[ -n "$expect_k" || -n "$expect_work" ]]; then
+    if [[ -z "$expect_k" || -z "$expect_work" ]]; then
+        echo "--expect-k and --expect-work must be supplied together" >&2
+        exit 2
+    fi
+    python3 "$helper" validate-expect --expect-k "$expect_k" --expect-work "$expect_work"
 fi
 
-root=$(cd "$(dirname "$0")/.." && pwd)
-wdir="$root/tools/bench_adaptive"
-helper="$root/tools/bench_adaptive_helper.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -121,14 +135,16 @@ fi
 
 bork_hash_pre=$(sha256sum "$bork" | awk '{print $1}')
 lib_hash_pre=$(sha256sum "$runtime_lib" | awk '{print $1}')
-echo "# bench_adaptive mode=$mode runs=$runs bork_sha256=$bork_hash_pre lib_sha256=$lib_hash_pre"
-
-if [[ -n "$out_file" ]]; then
-    : > "$out_file"
-fi
+header_line="# bench_adaptive mode=$mode runs=$runs bork_sha256=$bork_hash_pre lib_sha256=$lib_hash_pre"
+echo "$header_line"
 
 results_tmp="$work/results.jsonl"
+paired_tmp="$work/paired_diff.jsonl"
 : > "$results_tmp"
+: > "$paired_tmp"
+if [[ -n "$out_file" ]]; then
+    printf '%s\n' "$header_line" > "$out_file"
+fi
 emit() {
     echo "$1"
     echo "$1" >> "$results_tmp"
@@ -181,7 +197,7 @@ for f in "${all_files[@]}"; do
     sed -e "s/@REP@/$rep/g" -e "s/@L@/$l_default/g" "$f" > "$src"
     BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
 
-    args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff")
+    args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff" --bork-sha256 "$bork_hash_pre" --lib-sha256 "$lib_hash_pre")
     [[ -n "$expect_off" ]] && args_base+=(--expect-off-stdout "$expect_off")
     [[ -n "$expect_gc" ]] && args_base+=(--expect-gc-stdout "$expect_gc")
     [[ "$steady" == "1" ]] && args_base+=(--steady)
@@ -214,6 +230,58 @@ if [[ "$bork_hash_pre" != "$bork_hash_post" || "$lib_hash_pre" != "$lib_hash_pos
     echo "ERROR: artifact hash changed during benchmark run!" >&2
     exit 1
 fi
+
+if [[ "$mode" == "accept" ]]; then
+    for alloc in "${alloc_list[@]}"; do
+        for policy in "${policy_list[@]}"; do
+            for spec in \
+                "alloc_ref_lifecycle_ns_diff:op_alloc:op_alloc_ctl:1" \
+                "ref_update_ns_diff:op_ref_update:op_ref_ctl:2"
+            do
+                IFS=':' read -r pname op_name ctl_name dmult <<< "$spec"
+                if pd=$(python3 "$helper" paired-diff-retry \
+                    --name "$pname" \
+                    --op-src "$wdir/${op_name}.bork.in" \
+                    --ctl-src "$wdir/${ctl_name}.bork.in" \
+                    --bork "$bork" \
+                    --runtime-lib "$runtime_lib" \
+                    --alloc "$alloc" \
+                    --policy "$policy" \
+                    --denom-mult "$dmult" \
+                    --expect-stdout-expr "@L@" \
+                    --initial-l "$l_default" \
+                    --scale-factor 2 \
+                    --max-l 400000 \
+                    --max-attempts 4)
+                then
+                    echo "$pd"
+                    echo "$pd" >> "$paired_tmp"
+                    [[ -n "$out_file" ]] && echo "$pd" >> "$out_file"
+                else
+                    echo "$pd"
+                    echo "$pd" >> "$paired_tmp"
+                    [[ -n "$out_file" ]] && echo "$pd" >> "$out_file"
+                    failures=$((failures + 1))
+                fi
+            done
+        done
+    done
+    if ! python3 "$helper" validate-accept \
+        --manifest "$manifest" \
+        --jsonl "$results_tmp" \
+        --expect-k "$expect_k" \
+        --expect-work "$expect_work" \
+        --bork-sha256 "$bork_hash_pre" \
+        --lib-sha256 "$lib_hash_pre" \
+        --bork-sha256-post "$bork_hash_post" \
+        --lib-sha256-post "$lib_hash_post" \
+        --paired-diff-jsonl "$paired_tmp" \
+        --require-paired-diff
+    then
+        failures=$((failures + 1))
+    fi
+fi
+
 echo "# done cells=$cells failures=$failures hash_ok=1"
 if (( cells == 0 )); then
     echo "ERROR: no benchmark cells matched" >&2

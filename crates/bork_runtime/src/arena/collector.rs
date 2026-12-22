@@ -193,6 +193,11 @@ pub(super) fn timing_summary() -> TimingSummary {
     TIMING.with(|t| TimingSummary::from_state(&t.borrow()))
 }
 
+#[cfg(test)]
+pub(super) fn reset_timing() {
+    TIMING.with(|t| *t.borrow_mut() = TimingState::new());
+}
+
 pub(super) fn fmt_opt_u64(v: Option<u64>) -> String {
     v.map_or_else(|| "none".to_string(), |x| x.to_string())
 }
@@ -201,9 +206,68 @@ pub(super) fn fmt_opt_f64(v: Option<f64>) -> String {
     v.map_or_else(|| "none".to_string(), |x| format!("{x:.3}"))
 }
 
+#[cfg(not(test))]
+#[inline]
+pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
+    enabled.then(Instant::now)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn probe_event(_name: &'static str) {}
+
+#[cfg(test)]
+pub(super) struct TimingProbe {
+    base: Instant,
+    tick_ns: u64,
+    step_ns: Box<dyn Fn(&'static str) -> u64>,
+    pub calls: usize,
+    pub events: Vec<(&'static str, u64)>,
+}
+
+#[cfg(test)]
+impl TimingProbe {
+    pub(super) fn new(step_ns: impl Fn(&'static str) -> u64 + 'static) -> Self {
+        Self {
+            base: Instant::now(),
+            tick_ns: 0,
+            step_ns: Box::new(step_ns),
+            calls: 0,
+            events: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
+    pub(super) static TIMING_PROBE: RefCell<Option<TimingProbe>> = const { RefCell::new(None) };
     pub(super) static TIMING_SAMPLE_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
+    if !enabled {
+        return None;
+    }
+    TIMING_PROBE.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.calls += 1;
+            p.events.push(("clock", p.tick_ns));
+            Some(p.base + std::time::Duration::from_nanos(p.tick_ns))
+        } else {
+            Some(Instant::now())
+        }
+    })
+}
+
+#[cfg(test)]
+pub(super) fn probe_event(name: &'static str) {
+    TIMING_PROBE.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.events.push((name, p.tick_ns));
+            p.tick_ns += (p.step_ns)(name);
+        }
+    });
 }
 
 fn timing_sample_cap() -> usize {
@@ -275,7 +339,7 @@ impl Trigger {
         if self.pending_since.is_none() {
             self.pending_since = Some(self.safepoints);
             if timing {
-                self.gen_t0 = Some(Instant::now());
+                self.gen_t0 = timing_now(true);
             }
         }
     }
@@ -584,29 +648,34 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    let (batch, taken, timing, sp_now) = RUNTIME.with(|runtime| {
+    let timing = RUNTIME.with(|runtime| runtime.borrow().config.timing);
+    let pause_t0 = timing_now(timing);
+    let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
+        probe_event("take_work");
         let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
+        probe_event("take_generation");
         let taken = runtime.trigger.take_generation();
-        (batch, taken, runtime.config.timing, runtime.trigger.safepoints)
+        (batch, taken, runtime.trigger.safepoints)
     });
-    let pause_t0 = timing.then(Instant::now);
     let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
         panic!("test: panic after the work batch was taken");
     }
+    probe_event("analyze_with");
     let analysis = match policy::analyze_with(batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
+    probe_event("charge");
     RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
-    let destroy_t0 = timing.then(Instant::now);
+    let destroy_t0 = timing_now(timing);
     let (reclaim_ns, reclaim_end) = match destroy_set::destroy_set_timed(&analysis.garbage, timing) {
         Ok(r) => r,
         Err(e) => collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}")),
     };
-    let destroy_end = timing.then(Instant::now);
+    let destroy_end = timing_now(timing);
     let left_pending = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let has_pending = CyclePolicy::has_pending(&runtime.policy);

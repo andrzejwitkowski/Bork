@@ -107,8 +107,10 @@ pub(super) fn destroy_set_timed(
         fatal_abort("not a stable, non-reentrant state");
     }
     if g.is_empty() {
+        super::collector::probe_event("destroy_set_empty");
         return Ok((0, None)); // a valid stable state, but nothing to destroy: no flag, no guard
     }
+    super::collector::probe_event("destroy_set_enter");
     validate(g)?;
 
     // Phase 0. One mutation guard for the whole transaction, like `destroy_control` holds it through the drain.
@@ -163,7 +165,8 @@ pub(super) fn destroy_set_timed(
     }
 
     // Phase 4: payloads back to the pool; control blocks stay alive on the pins.
-    let reclaim_t0 = timing.then(std::time::Instant::now);
+    let reclaim_t0 = super::collector::timing_now(timing);
+    super::collector::probe_event("reclaim_loop");
     for &id in g {
         RUNTIME.with(|runtime| {
             let mut runtime = runtime.borrow_mut();
@@ -172,7 +175,7 @@ pub(super) fn destroy_set_timed(
             runtime.live_payloads -= 1;
         });
     }
-    let reclaim_end = reclaim_t0.map(|_| std::time::Instant::now());
+    let reclaim_end = reclaim_t0.and_then(|_| super::collector::timing_now(true));
     let reclaim_ns = match (reclaim_t0, reclaim_end) {
         (Some(t0), Some(t1)) => super::collector::elapsed_ns(t0, t1),
         _ => 0,
@@ -195,5 +198,6 @@ pub(super) fn destroy_set_timed(
     #[cfg(feature = "debug-runtime")]
     verify_live_leases();
     guard.commit();
+    super::collector::probe_event("destroy_set_exit");
     Ok((reclaim_ns, reclaim_end))
 }

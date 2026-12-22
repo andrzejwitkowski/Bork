@@ -702,3 +702,196 @@ fn config_child_body() {
     }
     let _ = unsafe { dynamic() };
 }
+
+// ---- Deterministic timing boundary contract tests (#394) -----------------------------------------------------------
+
+struct ProbeGuard;
+
+impl ProbeGuard {
+    fn install(step_ns: impl Fn(&'static str) -> u64 + 'static) -> Self {
+        collector::TIMING_PROBE.with(|slot| {
+            *slot.borrow_mut() = Some(collector::TimingProbe::new(step_ns));
+        });
+        Self
+    }
+
+    fn take(&self) -> (usize, Vec<(&'static str, u64)>) {
+        collector::TIMING_PROBE.with(|slot| {
+            let p = slot.borrow_mut().take().expect("probe installed");
+            (p.calls, p.events)
+        })
+    }
+
+    fn reset(&self) {
+        collector::TIMING_PROBE.with(|slot| {
+            if let Some(p) = slot.borrow_mut().as_mut() {
+                p.calls = 0;
+                p.events.clear();
+            }
+        });
+    }
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        collector::TIMING_PROBE.with(|slot| {
+            let _ = slot.borrow_mut().take();
+        });
+    }
+}
+
+fn phase_step(name: &'static str) -> u64 {
+    match name {
+        "take_work" => 11,
+        "take_generation" => 13,
+        "analyze_with" => 17,
+        "charge" => 19,
+        "destroy_set_enter" => 23,
+        "reclaim_loop" => 29,
+        "destroy_set_exit" => 31,
+        "destroy_set_empty" => 37,
+        _ => 0,
+    }
+}
+
+#[test]
+fn timing_boundaries_cover_take_work_through_destroy_set_deterministically() {
+    // Non-empty garbage collection: clock placement and exact summed durations.
+    collector_test(cfg(GcMode::Tracing, false, 1, u64::MAX, true), || unsafe {
+        let (_a, b) = drained_live_cycle();
+        collector::reset_timing();
+        let probe = ProbeGuard::install(phase_step);
+        bork_arena_release_strong(b); // records gen_t0 via clock
+        let (gen_calls, gen_events) = collector::TIMING_PROBE.with(|s| {
+            let p = s.borrow();
+            let p = p.as_ref().unwrap();
+            (p.calls, p.events.clone())
+        });
+        assert_eq!(gen_calls, 1, "gen_t0 must be stamped once");
+        let gen_t0 = gen_events[0].1;
+        probe.reset();
+
+        assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
+        let (calls, events) = probe.take();
+        let names: Vec<&'static str> = events.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            vec![
+                "clock",             // pause_t0 BEFORE take_work
+                "take_work",
+                "take_generation",
+                "analyze_with",
+                "charge",
+                "clock",             // destroy_t0 BEFORE destroy_set_timed
+                "destroy_set_enter",
+                "clock",             // reclaim_t0 BEFORE Phase 4 loop
+                "reclaim_loop",
+                "clock",             // reclaim_end AFTER Phase 4 loop
+                "destroy_set_exit",
+                "clock",             // destroy_end AFTER destroy_set_timed
+            ],
+            "clock ordering contract violated: {events:?}"
+        );
+        assert_eq!(calls, 5, "exactly 5 clock calls for a non-empty timed collection");
+        let t = collector::timing_summary();
+        let expected_analysis = 11 + 13 + 17 + 19;
+        let expected_reclaim = 29;
+        let expected_destroy = 23 + 29 + 31;
+        let expected_pause = expected_analysis + expected_destroy;
+        assert_eq!(t.analysis_ns, expected_analysis);
+        assert_eq!(t.reclaim_ns, expected_reclaim);
+        assert_eq!(t.destroy_ns, expected_destroy);
+        assert!(t.reclaim_ns <= t.destroy_ns);
+        assert_eq!(t.pause_max_ns, Some(expected_pause));
+        assert_eq!(t.pause_p50_ns, Some(expected_pause));
+        let pause_t0 = events[0].1;
+        assert_eq!(t.gen_age_ns_max, Some(pause_t0 - gen_t0));
+        assert_eq!(t.rlat_ns, Some((pause_t0 - gen_t0) + expected_analysis + 23 + expected_reclaim));
+    });
+}
+
+#[test]
+fn timing_boundaries_empty_garbage_set_records_zero_reclaim_and_covers_analysis_and_destroy() {
+    collector_test(cfg(GcMode::Tracing, false, 100, 1, true), || unsafe {
+        let (a, b) = drained_live_cycle();
+        collector::reset_timing();
+        let probe = ProbeGuard::install(phase_step);
+        let _ = bork_arena_alloc(a, BYTES_PER_WORK as usize, 8);
+        assert_eq!(collect_once(Entry::Poll), Outcome::Collected(0));
+        let (calls, events) = probe.take();
+        let names: Vec<&'static str> = events.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            vec![
+                "clock",
+                "take_work",
+                "take_generation",
+                "analyze_with",
+                "charge",
+                "clock",
+                "destroy_set_empty",
+                "clock",
+            ],
+            "empty garbage clock ordering violated: {events:?}"
+        );
+        assert_eq!(calls, 3, "empty destroy_set must not read clock for reclaim");
+        let t = collector::timing_summary();
+        assert_eq!(t.analysis_ns, 11 + 13 + 17 + 19);
+        assert_eq!(t.reclaim_ns, 0);
+        assert_eq!(t.destroy_ns, 37);
+        assert_eq!(t.pause_max_ns, Some(11 + 13 + 17 + 19 + 37));
+        bork_arena_release_strong(b);
+    });
+}
+
+#[test]
+fn timing_false_and_non_collecting_polls_make_zero_clock_calls() {
+    // timing=false: zero clock calls across note_event + full collection + destroy_set.
+    collector_test(cfg(GcMode::Tracing, false, 1, u64::MAX, false), || unsafe {
+        let (_a, b) = drained_live_cycle();
+        let probe = ProbeGuard::install(phase_step);
+        bork_arena_release_strong(b);
+        assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
+        let (calls, events) = probe.take();
+        assert_eq!(calls, 0, "timing=false must never read clock: {events:?}");
+        assert!(events.iter().all(|(n, _)| *n != "clock"));
+    });
+    // timing=true: pre-gate, skipped, deferred, and blocked polls must not read clock.
+    collector_test(cfg(GcMode::Tracing, false, 3, u64::MAX, true), || unsafe {
+        let a = dynamic();
+        let probe = ProbeGuard::install(phase_step);
+        assert_eq!(collect_once(Entry::Poll), Outcome::PreGate);
+        let (calls, _) = collector::TIMING_PROBE.with(|s| {
+            let p = s.borrow();
+            let p = p.as_ref().unwrap();
+            (p.calls, p.events.len())
+        });
+        assert_eq!(calls, 0, "pre-gate poll must not read clock");
+        drop(probe);
+
+        let b = dynamic();
+        handle(a, b);
+        handle(b, a);
+        bork_arena_release_strong(a);
+        for _ in 0..8 {
+            if !pending() {
+                break;
+            }
+            assert_ne!(collector::force_collect(), -2);
+        }
+        let probe = ProbeGuard::install(phase_step);
+        assert_eq!(collect_once(Entry::Poll), Outcome::Skipped);
+        bork_arena_release_strong(b); // 1 clock call for gen_t0
+        let gen_calls = collector::TIMING_PROBE.with(|s| s.borrow().as_ref().unwrap().calls);
+        assert_eq!(gen_calls, 1);
+        probe.reset();
+
+        assert_eq!(collect_once(Entry::Poll), Outcome::Deferred);
+        RUNTIME.with(|r| {
+            let _shared = r.borrow();
+            assert_eq!(collect_once(Entry::Poll), Outcome::Blocked);
+        });
+        let (calls, events) = probe.take();
+        assert_eq!(calls, 0, "skipped/deferred/blocked polls must not read clock: {events:?}");
+    });
+}
