@@ -6,13 +6,62 @@
 //! and a regression test.
 
 use std::cell::Cell;
+use std::time::Instant;
 
-use super::gc_config;
+use super::collector::{elapsed_ns, epoch_now};
+use super::{gc_config, in_transaction, RUNTIME};
 
 thread_local! {
     /// 0 = no epoch (collection off, or the backward gate is closed). One runtime per thread, so this is per domain.
     /// Const-initialised and without destructor: hooks read it without borrowing `RUNTIME`, teardown included.
     static EPOCH: Cell<u64> = const { Cell::new(0) };
+    /// Telemetry, set by `activate` and never read by any decision. No destructor: hooks may run during teardown.
+    static DIAGNOSE: Cell<bool> = const { Cell::new(false) };
+    static DIAG: Cell<Diag> = const { Cell::new(Diag::ZERO) };
+}
+
+/// Per-domain telemetry (#499 PR 2): O(1), meaningful only while `DIAGNOSE` is set.
+#[derive(Clone, Copy)]
+pub(super) struct Diag {
+    gate_activations: u64,
+    /// Indexed by `Hook`. Every entry is at most the epoch value, whose overflow is fatal, so none can overflow first.
+    causes: [u64; 7],
+    unchanged_analyses: u64,
+    comparable_analyses: u64,
+    /// Analyses of an active domain that got no stable token: a diagnostic failure, never a hit.
+    missing_tokens: u64,
+    /// Token of the previous real analysis, `None` included.
+    previous: Option<GraphEpochToken>,
+    /// Timing only: start of the observation window and of the open stable interval.
+    observed_from: Option<Instant>,
+    stable_from: Option<Instant>,
+    stable_ns: u64,
+}
+
+impl Diag {
+    const ZERO: Diag = Diag {
+        gate_activations: 0,
+        causes: [0; 7],
+        unchanged_analyses: 0,
+        comparable_analyses: 0,
+        missing_tokens: 0,
+        previous: None,
+        observed_from: None,
+        stable_from: None,
+        stable_ns: 0,
+    };
+
+    fn close(&mut self, at: Instant) {
+        if let Some(from) = self.stable_from.take() {
+            self.stable_ns = self.stable_ns.saturating_add(elapsed_ns(from, at));
+        }
+    }
+}
+
+fn update(f: impl FnOnce(&mut Diag)) {
+    let mut diag = DIAG.get();
+    f(&mut diag);
+    DIAG.set(diag);
 }
 
 /// Which mutation path reported the change (H1-H7 of the plan).
@@ -37,12 +86,17 @@ pub(super) fn set_value(value: u64) {
 }
 
 /// The backward gate opened in the collecting domain.
-pub(super) fn activate() {
+pub(super) fn activate(diagnose: bool, timing: bool) {
     EPOCH.set(1);
+    DIAGNOSE.set(diagnose);
+    let observed_from = timing.then(epoch_now);
+    DIAG.set(Diag { gate_activations: 1, observed_from, ..Diag::ZERO });
 }
 
 pub(super) fn deactivate() {
     EPOCH.set(0);
+    DIAGNOSE.set(false);
+    DIAG.set(Diag::ZERO);
 }
 
 pub(crate) fn changed(hook: Hook) {
@@ -54,9 +108,110 @@ pub(crate) fn changed(hook: Hook) {
     if DISABLED.get() == Some(hook) {
         return;
     }
-    let _ = hook;
     // A reused value would be a false negative.
     EPOCH.set(value.checked_add(1).unwrap_or_else(|| gc_config::fatal("graph epoch overflow")));
+    if DIAGNOSE.get() {
+        record(hook);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn record(hook: Hook) {
+    update(|d| {
+        d.causes[hook as usize] += 1;
+        // The clock is read only for the change that ends an open interval.
+        if d.stable_from.is_some() {
+            d.close(epoch_now());
+        }
+    });
+}
+
+/// The collector is about to run an analysis that started from `token`. `previous` is always overwritten, so a missing
+/// token never leaves an older one to be compared as the preceding analysis.
+pub(super) fn note_analysis(token: Option<GraphEpochToken>) {
+    if !DIAGNOSE.get() {
+        return;
+    }
+    update(|d| {
+        if token.is_none() {
+            d.missing_tokens = d.missing_tokens.saturating_add(1);
+        }
+        if d.previous.zip(token).is_some_and(|(a, b)| a.domain == b.domain) {
+            d.comparable_analyses = d.comparable_analyses.saturating_add(1);
+            if epoch_matches(d.previous, token) {
+                d.unchanged_analyses = d.unchanged_analyses.saturating_add(1);
+            }
+        }
+        d.previous = token;
+    });
+}
+
+/// The collection is about to destroy arenas (timing only, `at` = the existing destroy start stamp).
+pub(super) fn close_stable(at: Instant) {
+    update(|d| d.close(at));
+}
+
+/// A collection finished at a stable point (timing only). An interval that survived it keeps its start.
+pub(super) fn open_stable(at: Instant) {
+    if EPOCH.get() != 0 && DIAGNOSE.get() {
+        update(|d| {
+            d.stable_from.get_or_insert(at);
+        });
+    }
+}
+
+/// The `bork gc epoch:` record. Reads the open interval without closing it.
+pub(super) fn report_line(at: &str) -> String {
+    let value = EPOCH.get();
+    let d = DIAG.get();
+    let (stable, observed) = match d.observed_from {
+        Some(from) => {
+            let now = epoch_now();
+            let open = d.stable_from.map_or(0, |s| elapsed_ns(s, now));
+            (Some(d.stable_ns.saturating_add(open)), Some(elapsed_ns(from, now)))
+        }
+        None => (None, None),
+    };
+    let opt = super::collector::fmt_opt_u64;
+    let [create, destroy, attribute, register, store, move_drop, callback] = d.causes;
+    format!(
+        "bork gc epoch: at={at} epoch={} invalidations={} gate_activations={} invalidations_create={create} invalidations_destroy={destroy} invalidations_attribute={attribute} invalidations_register={register} invalidations_store={store} invalidations_move_drop={move_drop} invalidations_callback={callback} unchanged_analyses={} comparable_analyses={} missing_tokens={} stable_ns={} observed_ns={}",
+        opt((value != 0).then_some(value)),
+        value.saturating_sub(1),
+        d.gate_activations,
+        d.unchanged_analyses,
+        d.comparable_analyses,
+        d.missing_tokens,
+        opt(stable),
+        opt(observed),
+    )
+}
+
+/// Size of the telemetry state, for the memory audit.
+#[cfg(test)]
+pub(super) const DIAG_BYTES: usize = std::mem::size_of::<Diag>() + std::mem::size_of::<bool>();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GraphEpochToken {
+    pub(crate) domain: u64,
+    pub(crate) value: u64,
+}
+
+/// `None` is never a hit, not even against `None`.
+pub(crate) fn epoch_matches(a: Option<GraphEpochToken>, b: Option<GraphEpochToken>) -> bool {
+    a.is_some() && a == b
+}
+
+/// The token, only in a stable runtime state. The caller must also be at a MIR operation boundary (the collector's
+/// entry, or a test between operations): no runtime flag can show that.
+pub(crate) fn stable_token() -> Option<GraphEpochToken> {
+    let value = EPOCH.get();
+    if value == 0 || in_transaction() {
+        return None;
+    }
+    let domain = RUNTIME.with(|r| r.try_borrow_mut().ok().and_then(|r| r.domain))?;
+    Some(GraphEpochToken { domain, value })
 }
 
 // Test-only mutation switch: proves the oracle notices a missing hook.
@@ -65,7 +220,7 @@ thread_local! {
     pub(super) static DISABLED: Cell<Option<Hook>> = const { Cell::new(None) };
 }
 
-// shortcut: the token and its comparison exist only for the oracle; #500 (M9c) lifts the `cfg`.
+// The snapshot oracle: debug and test builds only. It never reads the telemetry above.
 #[cfg(any(test, feature = "debug-runtime"))]
 pub(crate) use oracle::*;
 
@@ -73,34 +228,12 @@ pub(crate) use oracle::*;
 mod oracle {
     use std::cell::RefCell;
 
-    use super::super::{in_transaction, policy, ArenaState, RUNTIME};
-    use super::EPOCH;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) struct GraphEpochToken {
-        pub(crate) domain: u64,
-        pub(crate) value: u64,
-    }
-
-    /// `None` is never a hit, not even against `None`.
-    pub(crate) fn epoch_matches(a: Option<GraphEpochToken>, b: Option<GraphEpochToken>) -> bool {
-        a.is_some() && a == b
-    }
+    use super::super::{policy, ArenaState, RUNTIME};
+    use super::{epoch_matches, stable_token, GraphEpochToken};
 
     #[cfg(test)]
     pub(crate) fn current_value() -> u64 {
-        EPOCH.get()
-    }
-
-    /// The token, only in a stable runtime state. The caller must also be at a MIR operation boundary (the collector's
-    /// entry, or a test between operations): no runtime flag can show that.
-    pub(crate) fn stable_token() -> Option<GraphEpochToken> {
-        let value = EPOCH.get();
-        if value == 0 || in_transaction() {
-            return None;
-        }
-        let domain = RUNTIME.with(|r| r.try_borrow_mut().ok().and_then(|r| r.domain))?;
-        Some(GraphEpochToken { domain, value })
+        super::EPOCH.get()
     }
 
     /// D and E re-traced from the drop registries, both sorted; E keeps multiplicity.

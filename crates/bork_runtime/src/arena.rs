@@ -965,7 +965,7 @@ impl RuntimeState {
         if !self.backward_seen {
             self.backward_seen = true;
             if self.domain.is_some() {
-                epoch::activate();
+                epoch::activate(self.count_work, self.config.timing);
             }
             let accepted = policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
             if accepted && self.config.mode != gc_config::GcMode::Off {
@@ -1145,6 +1145,7 @@ impl RuntimeState {
         if self.config.mode == gc_config::GcMode::Off {
             return;
         }
+        let _ = writeln!(out, "{}", epoch::report_line(at));
         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
             let status = if w.overflowed() { "INCOMPLETE(work_counter_overflow)" } else { "ok" };

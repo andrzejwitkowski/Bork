@@ -686,6 +686,24 @@ only through `bork_ref_move_out` (`SlotTake` included).
 **Maintenance rule.** Every new path that can change `D` or `E` needs a hook and a regression test; `debug-runtime`
 re-traces the graph before each collection and aborts if it differs under an unchanged token.
 
+**Telemetry (#499 PR 2).** With `BORK_ARENA_STATS`, a snapshot marker or timing on, an active domain also counts, in
+O(1) state, the invalidations per hook and, for every real analysis, whether it started from the same token as the
+previous one (`Skipped`/`Deferred` polls are not analyses; the token is taken before `destroy_set`). With timing on it
+adds `stable_ns`/`observed_ns`: an interval opens when a collection ends and closes at the next reported change, so it
+is a lower bound of recognised stability, neither the true share of unchanged topology nor the availability of any
+certificate. One line per marker and at exit, never in Off:
+`bork gc epoch: at= epoch=N|none invalidations= gate_activations= invalidations_{create,destroy,attribute,register,store,move_drop,callback}= unchanged_analyses= comparable_analyses= missing_tokens= stable_ns=N|none observed_ns=N|none`.
+`epoch == invalidations + gate_activations` and the seven causes sum to `invalidations`. None of this is read by any
+collection decision, and an unchanged analysis was **not** shown to be skippable.
+
+**Contract for #500.** Skipping an analysis needs at least `same epoch AND valid liveness certificate AND sufficient RC
+condition`. #500 owns: a certificate over all of `D`; proven absence of residual garbage; a valid token; RC tracking
+against a baseline, root-only acquire/release included; invalidation on graph change; overflow and missing-metadata
+handling; no lost pending work; P1-P5 preserved; fallback to the existing analysis. Before a token steers the collector
+it must come only from confirmed stable points (no arbitrary construction), an unexpectedly unstable checkpoint must
+fail loudly rather than pass, and compiler and runtime versions must match (an older compiler omits the `SlotTake`
+hook).
+
 ---
 
 ## 10. Destruction engine
