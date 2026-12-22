@@ -1481,17 +1481,13 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             (IntrinsicOp::SlotTake, [b, i]) => {
                 let (b, elem, seg) = buf(b)?;
                 let index = int(i)?;
-                let taken = cx.buf_load(b, index, elem, seg)?;
-                if cx.tcx.is_managed_ref(elem) {
-                    // The handle moved out: the slot reads `None` now, so the buffer's drop releases nothing for it.
+                Some(if cx.tcx.is_managed_ref(elem) {
+                    // The handle moves out through the runtime: the slot reads `None` and the graph epoch sees the edge leave (#499).
                     let (slot, _) = cx.buf_slot(b, index, elem, seg)?;
-                    cx.builder.build_store(slot, cx.ref_handle_type().const_zero())?;
-                    if cx.debug.is_some() {
-                        // Debug runtime: the handle's lease is in flight again until the result is stored.
-                        cx.debug_lease_unbind(slot)?;
-                    }
-                }
-                Some(taken)
+                    cx.ref_move_out(self.llvm_fn, slot)?
+                } else {
+                    cx.buf_load(b, index, elem, seg)?
+                })
             }
             (IntrinsicOp::SlotLoad, [b, i]) => {
                 let (b, elem, seg) = buf(b)?;

@@ -398,6 +398,23 @@ mod tests {
         }
     }
 
+    /// `pop` moves a managed handle out through the runtime, so the graph epoch sees the edge leave (#499). No count
+    /// changes, and other element types keep their plain load.
+    #[test]
+    fn epoch_ir_pop_moves_managed_handles_through_the_runtime() {
+        for (vec, elem) in [("Vec", "Ref<C>"), ("Vec", "ArenaRef<C>"), ("SegVec", "Ref<C>"), ("SegVec", "ArenaRef<C>"), ("Vec", "i32")] {
+            let init = if elem == "i32" { "1" } else { "C(1)" };
+            let ir = ir_of(&format!("class C {{ id: i32 }}\nfun main() {{ var v = {vec}::<{elem}>()\n v.push({init})\n val p = v.pop() }}\n"));
+            let name = format!("@\"bork.{vec}.{}<{elem}>\"(", if elem == "i32" { "pop" } else { "popRef" });
+            let start = ir.match_indices(&name).map(|(at, _)| at).find(|&at| ir[..at].rsplit('\n').next().is_some_and(|l| l.starts_with("define "))).unwrap_or_else(|| panic!("no `{name}`: {ir}"));
+            let body = &ir[start..];
+            let body = &body[..body.find("\n}\n").expect("end of function")];
+            assert_eq!(body.matches("call void @bork_ref_move_out(").count(), usize::from(elem != "i32"), "{vec}<{elem}>: {body}");
+            // The transfer itself takes no new reference.
+            assert!(!body.contains("bork_ref_clone"), "{vec}<{elem}>: {body}");
+        }
+    }
+
     /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<ArenaRef<T>>`, whose
     /// registered drop still reads them.
     #[test]
