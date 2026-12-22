@@ -12,6 +12,8 @@
 //! Pending-work events (`CyclePolicy`): E1 a nonzero decrement (`release_strong_internal`), E2 an external lease that
 //! became an internal edge without a count change (`register_glue`), E3 (Policy T) the gate flip (`open_gate`).
 
+use std::collections::btree_map::Entry as Entry_;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -29,7 +31,7 @@ pub(super) const BYTES_PER_WORK: u64 = 4096;
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
-/// Explicit cap on per-pause samples kept in memory during timing runs (1M × 8 B ≈ 8 MiB).
+/// Cap on *distinct* pause values kept during timing runs (the histogram stays exact below it).
 pub(super) const MAX_TIMING_SAMPLES: usize = 1_000_000;
 
 thread_local! {
@@ -40,6 +42,101 @@ thread_local! {
     static DOMAIN_MIRROR: Cell<u64> = const { Cell::new(0) };
     static STATS: Cell<CollectorStats> = const { Cell::new(CollectorStats::ZERO) };
     static TIMING: RefCell<TimingState> = const { RefCell::new(TimingState::new()) };
+    /// Cumulative analysis work, indexed by `WORK_FULL` / `WORK_INCREMENTAL`. No destructor: reports read it at teardown.
+    static WORK: Cell<[WorkTotals; 2]> = const { Cell::new([WorkTotals::ZERO; 2]) };
+}
+
+pub(super) const WORK_FULL: usize = 0;
+pub(super) const WORK_INCREMENTAL: usize = 1;
+pub(super) const WORK_KINDS: [&str; 2] = ["full", "incremental"];
+
+/// Work of the analyses that actually ran (#498). Never read by any collection decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WorkTotals {
+    pub analyses: u64,
+    /// The analysis visited no member.
+    pub empty_analyzed_sets: u64,
+    /// The analysis found nothing to destroy (includes the empty ones).
+    pub no_garbage_analyses: u64,
+    pub seeds: u64,
+    pub members: u64,
+    pub edges: u64,
+    pub registry_entries: u64,
+    pub visited_slots: u64,
+    pub enum_entries: u64,
+    /// Sticky: a counter saturated, so the totals are lower bounds.
+    pub overflow: bool,
+}
+
+impl WorkTotals {
+    const ZERO: WorkTotals = WorkTotals {
+        analyses: 0,
+        empty_analyzed_sets: 0,
+        no_garbage_analyses: 0,
+        seeds: 0,
+        members: 0,
+        edges: 0,
+        registry_entries: 0,
+        visited_slots: 0,
+        enum_entries: 0,
+        overflow: false,
+    };
+
+    pub(super) fn record(&mut self, stats: policy::Stats, garbage: usize) {
+        let overflow = &mut self.overflow;
+        let mut add = |total: &mut u64, v: usize| {
+            let (sum, carried) = total.overflowing_add(v as u64);
+            *total = if carried { u64::MAX } else { sum };
+            *overflow |= carried;
+        };
+        add(&mut self.analyses, 1);
+        add(&mut self.empty_analyzed_sets, usize::from(stats.members == 0));
+        add(&mut self.no_garbage_analyses, usize::from(garbage == 0));
+        add(&mut self.seeds, stats.seeds);
+        add(&mut self.members, stats.members);
+        add(&mut self.edges, stats.edges);
+        add(&mut self.registry_entries, stats.registry_entries);
+        add(&mut self.visited_slots, stats.visited_slots);
+        add(&mut self.enum_entries, stats.enum_entries);
+    }
+}
+
+pub(super) fn work_totals() -> [WorkTotals; 2] {
+    WORK.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn reset_work() {
+    WORK.with(|w| w.set([WorkTotals::ZERO; 2]));
+}
+
+/// Cap on distinct set identities remembered during a timing run.
+pub(super) const MAX_GROUP_IDENTITIES: usize = 1_000_000;
+
+/// Per-kind timing and revisit classification; only maintained with timing on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TimingWork {
+    pub analysis_ns: u64,
+    pub destroy_ns: u64,
+    pub empty_sets: u64,
+    pub new_set_observations: u64,
+    pub revisited_sets: u64,
+    pub revisited_members: u64,
+    pub revisited_edges: u64,
+    pub unidentified_sets: u64,
+}
+
+impl TimingWork {
+    const ZERO: TimingWork = TimingWork {
+        analysis_ns: 0,
+        destroy_ns: 0,
+        empty_sets: 0,
+        new_set_observations: 0,
+        revisited_sets: 0,
+        revisited_members: 0,
+        revisited_edges: 0,
+        unidentified_sets: 0,
+    };
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,9 +144,15 @@ pub(super) struct TimingState {
     pub analysis_ns: u64,
     pub destroy_ns: u64,
     pub reclaim_ns: u64,
-    pub pause_samples: Vec<u64>,
+    /// `pause_ns -> occurrences`.
+    pub pauses: BTreeMap<u64, u64>,
     pub pause_max_ns: u64,
+    pub samples_total: u64,
+    pub samples_dropped: u64,
     pub samples_overflow: bool,
+    pub work: [TimingWork; 2],
+    /// Sets already analysed (never reset at phase markers).
+    pub seen: BTreeSet<policy::SetIdentity>,
     pub gen_n: u64,
     pub gen_age_sp_sum: u128,
     pub gen_age_sp_max: u64,
@@ -70,9 +173,13 @@ impl TimingState {
             analysis_ns: 0,
             destroy_ns: 0,
             reclaim_ns: 0,
-            pause_samples: Vec::new(),
+            pauses: BTreeMap::new(),
             pause_max_ns: 0,
+            samples_total: 0,
+            samples_dropped: 0,
             samples_overflow: false,
+            work: [TimingWork::ZERO; 2],
+            seen: BTreeSet::new(),
             gen_n: 0,
             gen_age_sp_sum: 0,
             gen_age_sp_max: 0,
@@ -90,10 +197,42 @@ impl TimingState {
 
     pub(super) fn push_pause(&mut self, ns: u64, cap: usize) {
         self.pause_max_ns = self.pause_max_ns.max(ns);
-        if self.pause_samples.len() < cap {
-            self.pause_samples.push(ns);
-        } else {
-            self.samples_overflow = true;
+        self.samples_total = self.samples_total.saturating_add(1);
+        let distinct = self.pauses.len();
+        match self.pauses.entry(ns) {
+            Entry_::Occupied(mut e) => *e.get_mut() = e.get().saturating_add(1),
+            Entry_::Vacant(e) if distinct < cap => {
+                e.insert(1);
+            }
+            Entry_::Vacant(_) => {
+                self.samples_dropped = self.samples_dropped.saturating_add(1);
+                self.samples_overflow = true;
+            }
+        }
+    }
+
+    /// Classifies one analysis of kind `kind` against the sets seen so far.
+    pub(super) fn record_analysis(&mut self, kind: usize, stats: policy::Stats, garbage: usize, analysis_ns: u64, destroy_ns: u64, cap: usize) {
+        let w = &mut self.work[kind];
+        w.analysis_ns = w.analysis_ns.saturating_add(analysis_ns);
+        w.destroy_ns = w.destroy_ns.saturating_add(destroy_ns);
+        if stats.members == 0 {
+            w.empty_sets += 1;
+            return;
+        }
+        match stats.identity {
+            Some(id) if self.seen.contains(&id) => {
+                w.revisited_sets += 1;
+                w.revisited_members = w.revisited_members.saturating_add(stats.members as u64);
+                w.revisited_edges = w.revisited_edges.saturating_add(stats.edges as u64);
+            }
+            // A set that loses a member can never recur (ArenaIds are monotonic), so it needs no slot.
+            Some(_) if garbage > 0 => w.new_set_observations += 1,
+            Some(id) if self.seen.len() < cap => {
+                self.seen.insert(id);
+                w.new_set_observations += 1;
+            }
+            _ => w.unidentified_sets += 1,
         }
     }
 
@@ -107,7 +246,18 @@ impl TimingState {
     }
 }
 
-/// Nearest-rank percentile (`p` in `1..=100`) on a sorted slice.
+/// Nearest-rank percentile (`p` in `1..=100`) over a value histogram holding `n` samples.
+fn histogram_percentile(pauses: &BTreeMap<u64, u64>, n: u64, p: u64) -> Option<u64> {
+    let rank = (u128::from(n) * u128::from(p)).div_ceil(100);
+    let mut seen = 0u128;
+    pauses.iter().find_map(|(&ns, &count)| {
+        seen += u128::from(count);
+        (seen >= rank).then_some(ns)
+    })
+}
+
+/// Nearest-rank percentile on a sorted slice: the oracle `histogram_percentile` must agree with.
+#[cfg(test)]
 pub(super) fn nearest_rank_percentile(sorted: &[u64], p: usize) -> Option<u64> {
     if sorted.is_empty() {
         return None;
@@ -126,7 +276,11 @@ pub(super) struct TimingSummary {
     pub pause_p99_ns: Option<u64>,
     pub pause_max_ns: Option<u64>,
     pub pause_n: usize,
+    /// Estimated key/value payload, not the BTreeMap's real footprint.
     pub pause_samples_bytes: usize,
+    pub samples_total: u64,
+    pub samples_dropped: u64,
+    pub distinct_samples: usize,
     pub samples_overflow: bool,
     pub gen_n: u64,
     pub gen_age_sp_max: Option<u64>,
@@ -142,9 +296,8 @@ pub(super) struct TimingSummary {
 
 impl TimingSummary {
     pub(super) fn from_state(t: &TimingState) -> Self {
-        let mut sorted = t.pause_samples.clone();
-        sorted.sort_unstable();
-        let pause_n = sorted.len();
+        let recorded = t.samples_total - t.samples_dropped;
+        let pause_n = usize::try_from(recorded).unwrap_or(usize::MAX);
         let pause_max_ns = if pause_n > 0 || t.samples_overflow {
             Some(t.pause_max_ns)
         } else {
@@ -163,12 +316,15 @@ impl TimingSummary {
             analysis_ns: t.analysis_ns,
             destroy_ns: t.destroy_ns,
             reclaim_ns: t.reclaim_ns,
-            pause_p50_ns: nearest_rank_percentile(&sorted, 50),
-            pause_p95_ns: nearest_rank_percentile(&sorted, 95),
-            pause_p99_ns: nearest_rank_percentile(&sorted, 99),
+            pause_p50_ns: histogram_percentile(&t.pauses, recorded, 50),
+            pause_p95_ns: histogram_percentile(&t.pauses, recorded, 95),
+            pause_p99_ns: histogram_percentile(&t.pauses, recorded, 99),
             pause_max_ns,
             pause_n,
-            pause_samples_bytes: t.pause_samples.capacity() * std::mem::size_of::<u64>(),
+            pause_samples_bytes: t.pauses.len() * std::mem::size_of::<(u64, u64)>(),
+            samples_total: t.samples_total,
+            samples_dropped: t.samples_dropped,
+            distinct_samples: t.pauses.len(),
             samples_overflow: t.samples_overflow,
             gen_n: t.gen_n,
             gen_age_sp_max,
@@ -187,6 +343,14 @@ impl TimingSummary {
 /// Registers `TIMING`'s TLS destructor before `RUNTIME`'s so `report_stats` can read it during teardown.
 pub(super) fn touch_timing() {
     TIMING.with(|_| {});
+}
+
+/// Per-kind timing work, and whether the identity cap was hit.
+pub(super) fn timing_work() -> ([TimingWork; 2], bool) {
+    TIMING.with(|t| {
+        let t = t.borrow();
+        (t.work, t.work.iter().any(|w| w.unidentified_sets > 0))
+    })
 }
 
 pub(super) fn timing_summary() -> TimingSummary {
@@ -242,6 +406,7 @@ impl TimingProbe {
 thread_local! {
     pub(super) static TIMING_PROBE: RefCell<Option<TimingProbe>> = const { RefCell::new(None) };
     pub(super) static TIMING_SAMPLE_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+    pub(super) static GROUP_IDENTITY_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -276,6 +441,14 @@ fn timing_sample_cap() -> usize {
         return c;
     }
     MAX_TIMING_SAMPLES
+}
+
+fn group_identity_cap() -> usize {
+    #[cfg(test)]
+    if let Some(c) = GROUP_IDENTITY_CAP_OVERRIDE.get() {
+        return c;
+    }
+    MAX_GROUP_IDENTITIES
 }
 
 pub(super) fn elapsed_ns(t0: Instant, t1: Instant) -> u64 {
@@ -685,6 +858,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         has_pending
     });
     let destroyed = analysis.garbage.len();
+    let kind = if full { WORK_FULL } else { WORK_INCREMENTAL };
     if let (Some(p0), Some(d0), Some(d1)) = (pause_t0, destroy_t0, destroy_end) {
         let analysis_ns = elapsed_ns(p0, d0);
         let destroy_ns = elapsed_ns(d0, d1);
@@ -696,6 +870,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             t.destroy_ns = t.destroy_ns.saturating_add(destroy_ns);
             t.reclaim_ns = t.reclaim_ns.saturating_add(reclaim_ns);
             t.push_pause(pause_ns, cap);
+            t.record_analysis(kind, analysis.stats, destroyed, analysis_ns, destroy_ns, group_identity_cap());
             if let Some(since) = taken.pending_since {
                 let age_sp = sp_now.saturating_sub(since);
                 let age_ns = taken.gen_t0.map(|g0| elapsed_ns(g0, p0));
@@ -719,6 +894,11 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             t.last_left_pending = u64::from(left_pending);
         });
     }
+    WORK.with(|w| {
+        let mut totals = w.get();
+        totals[kind].record(analysis.stats, destroyed);
+        w.set(totals);
+    });
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;
