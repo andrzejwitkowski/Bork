@@ -2,14 +2,73 @@
 
 ## M9a (#498): analysis-work telemetry and baseline
 
-**Decision: REWORK. M9a is not done; formal accept is blocked.** `adaptive_churn_noalloc` (`small`, `rc`) is still
-4.5-5.5% slower than M9 in two series, above the 3% gate, with intervals that do not resolve it (`UNRESOLVED`, not PASS).
-The mandatory `off` fast-path gate is also open: 7 of the 8 `off` cells are `UNRESOLVED` (only `adaptive_churn small off`
-passed). The §23.2 minimum base is incomplete: `adaptive_fanout` and an SCC graph have no complete measurement in any
-configuration, and there is no M8 data.
+**Decision: REWORK. M9a is not done; formal accept is blocked.** With runs pinned to one core,
+`adaptive_churn_noalloc small rc-hybrid` is 1.046x of M9 (interval 1.042-1.053), above the 3% gate. The minimum base
+(§23.2) is still incomplete at K=1/WORK=0: `adaptive_fanout` and SCC only have diagnostic K/WORK measurements.
 
 Provenance and raw rows: [`data/498-m9a/`](data/498-m9a/) (`MANIFEST.txt` has commits and sha256; the host name and home
 paths are scrubbed). One compiler binary links all runtime libraries. The host is a shared desktop, not isolated.
+
+### Pinned reruns (these supersede the unpinned A/B table below)
+
+The CPU mixes 5.3 GHz (0-3) and 3.5 GHz (4-11) cores. Pinned to CPU 2 (`taskset -c 2`), the M9a/M9a control is 0.994
+and intervals shrink to about 1-2%. `adaptive_churn` uses REP=80000 here.
+
+| ratio | workload | alloc | policy | median | interval | series | verdict |
+|---|---|---|---|---|---|---|---|
+| M9a/M9a (noise) | `adaptive_churn_noalloc` | small | rc | 0.994 | 0.985-1.009 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | off | 1.007 | 0.999-1.015 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | rc | 1.012 | 1.000-1.018 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.046 | 1.042-1.053 | 1 | REGRESSION |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | off | 0.998 | 0.991-1.011 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | rc | 1.028 | 1.018-1.033 | 3 | UNRESOLVED |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | rc-hybrid | 1.000 | 0.994-1.010 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | off | 1.002 | 1.000-1.010 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | rc | 1.024 | 1.015-1.026 | 2 | PASS |
+| M9a/M9 | `adaptive_churn` | small | rc-hybrid | 1.019 | 1.017-1.022 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | tracing | 1.025 | 1.021-1.033 | 3 | UNRESOLVED |
+| M9a/M9 | `adaptive_churn` | paged | off | 0.998 | 0.993-1.002 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | rc | 1.026 | 1.020-1.030 | 2 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | rc-hybrid | 1.022 | 1.017-1.029 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | tracing | 1.024 | 1.021-1.026 | 2 | PASS |
+| M9a/M8 | `adaptive_churn_noalloc` | small | off | 0.995 | 0.983-1.002 | 1 | PASS |
+| M9a/M8 | `adaptive_churn` | small | off | 1.000 | 0.992-1.005 | 1 | PASS |
+| M9a/M8 | `adaptive_churn_noalloc` | small | rc | 1.065 | 1.053-1.083 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn` | small | rc | 1.034 | 1.032-1.039 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.055 | 1.050-1.063 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn` | small | rc-hybrid | 1.042 | 1.039-1.044 | 1 | REGRESSION |
+| M9/M8 | `adaptive_churn_noalloc` | small | off | 0.989 | 0.978-0.996 | 1 | PASS |
+| M9/M8 | `adaptive_churn` | small | off | 0.981 | 0.977-0.987 | 1 | PASS |
+| M9/M8 | `adaptive_churn_noalloc` | small | rc | 1.035 | 1.024-1.044 | 3 | UNRESOLVED |
+| M9/M8 | `adaptive_churn` | small | rc | 1.047 | 1.040-1.051 | 1 | REGRESSION |
+| M9/M8 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.015 | 1.007-1.022 | 1 | PASS |
+| M9/M8 | `adaptive_churn` | small | rc-hybrid | 1.032 | 1.029-1.040 | 3 | UNRESOLVED |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_fanout` | small | rc | 1.002 | 0.981-1.020 | 1 | PASS |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_fanout` | paged | rc | 1.037 | 1.014-1.049 | 3 | UNRESOLVED |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | small | rc | 1.005 | 0.995-1.019 | 2 | PASS |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | paged | rc | 1.107 | 1.082-1.125 | 1 | REGRESSION |
+
+- **1/0 gate, M9a vs M9:** all `off` cells pass. `noalloc small rc-hybrid` is a confirmed regression (1.046), and two
+  cells sit just under 3% unresolved. GC cells that pass are typically 1-3% slower than M9.
+- **Against M8:** part of the cumulative cost is already in M9 (`churn small rc` 1.047).
+- **Diagnostic K=4096/WORK=16384:** `adaptive_scc paged rc` is 1.107x of M9 while `small rc` is 1.005. Not investigated.
+
+One-run probes of the large graphs (`rc`, M9 / M9a): `adaptive_fanout` 103 / 106 s at 256/64 and 0.45 / 0.44 s at
+4096/16384; `adaptive_scc` both over 120 s at 256/64 and 1.53 / 1.57 s at 4096/16384.
+
+Stable-loop variant at other settings (`small`; N=10000 is a single run; K=1/WORK=0 where shown):
+
+| policy | N | REP | K | WORK | build ms | loop ms | loop analyses |
+|---|---|---|---|---|---|---|---|
+| rc | 3000 | 5000 | 256 | 64 | 65 | 37 | 156 |
+| rc | 3000 | 5000 | 4096 | 16384 | 7 | 2 | 2 |
+| rc | 10000 | 1000 | 1 | 0 | 20283 | 1817 | 2000 |
+| rc-hybrid | 3000 | 5000 | 256 | 64 | 52 | 32 | 156 |
+| rc-hybrid | 3000 | 5000 | 4096 | 16384 | 6 | 2 | 2 |
+| rc-hybrid | 10000 | 1000 | 1 | 0 | 16883 | 1537 | 2000 |
+| tracing | 3000 | 5000 | 256 | 64 | 38 | 21 | 156 |
+| tracing | 3000 | 5000 | 4096 | 16384 | 5 | 2 | 2 |
+| tracing | 10000 | 1000 | 1 | 0 | 11667 | 989 | 2000 |
 
 ### Telemetry added
 
@@ -139,8 +198,8 @@ doubling of N on both M9 and M9a, so for those two the cost is the existing coll
 
 ### Not done
 
-- Accept matrix (`--runs 5`, isolated host): not attempted. M8 comparisons: library frozen and smoke-linked, not measured.
-- Timing-on overhead (M9 vs M9a), N x REP grid at 10k-100k, E1 recalibration, 50 ms tuning, M9a vs M9a noise control,
+- Accept matrix (`--runs 5`, isolated host): not attempted. M8 comparisons beyond the six `small` cells above.
+- Timing-on overhead (only single captures in the raw A/B rows), the full N x REP grid (30k and 100k not run), E1 recalibration, 50 ms tuning, 
   RSS-sampling overhead, charts.
 - Whether M9 also exceeds 20 s on the timed-out smoke cells (checked only scaled-down for `chain` and `fanout`).
 

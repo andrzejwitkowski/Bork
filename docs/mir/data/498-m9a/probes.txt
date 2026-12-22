@@ -1,0 +1,8 @@
+adaptive_fanout m9 rc k=256 work=64 exit=0 ms=103058
+adaptive_fanout m9a rc k=256 work=64 exit=0 ms=106091
+adaptive_fanout m9 rc k=4096 work=16384 exit=0 ms=448
+adaptive_fanout m9a rc k=4096 work=16384 exit=0 ms=441
+adaptive_scc m9 rc k=256 work=64 exit=124 ms=120009
+adaptive_scc m9a rc k=256 work=64 exit=124 ms=120011
+adaptive_scc m9 rc k=4096 work=16384 exit=0 ms=1534
+adaptive_scc m9a rc k=4096 work=16384 exit=0 ms=1567
