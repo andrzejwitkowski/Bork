@@ -699,9 +699,10 @@ mod tests {
 
     fn ret_blocks_contain_arena_pop(ir: &str) {
         // Enum drop glue (`bork.drop.*`) runs inside an arena's teardown and opens none.
+        // Neither does the weak fallback of the safepoint entry.
         let ir: String = ir
             .split("\ndefine ")
-            .filter(|function| !function.starts_with("internal void @bork.drop."))
+            .filter(|function| !function.starts_with("internal void @bork.drop.") && !function.starts_with("weak void @bork_gc_poll_tracked("))
             .collect::<Vec<_>>()
             .join("\ndefine ");
         // A safepoint poll (RFC 0008 8.4) splits a block into `gc.poll` and `gc.done`; the continuation is the same
