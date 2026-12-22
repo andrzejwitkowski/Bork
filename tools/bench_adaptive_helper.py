@@ -1874,11 +1874,12 @@ def pre_gate(captured: dict, policy: str) -> bool:
     """Proof from a good memory capture that no counted backward lease existed. No data is no proof."""
     if captured.get("memory_status") != "ok":
         return False
+    lines = captured.get("arena_meta" if policy == "off" else "gc_stats")
+    if not isinstance(lines, list) or not lines:  # absent, or `not_instrumented`
+        return False
     if policy == "off":
-        meta = captured.get("arena_meta") or [{}]
-        return meta[-1].get("adaptive_backward") == "0" and meta[-1].get("hidden_backward") == "0"
-    stats = captured.get("gc_stats") or [{}]
-    return stats[-1].get("backward_seen") == "0"
+        return lines[-1].get("adaptive_backward") == "0" and lines[-1].get("hidden_backward") == "0"
+    return lines[-1].get("backward_seen") == "0"
 
 
 def cmd_ab(args: argparse.Namespace) -> int:

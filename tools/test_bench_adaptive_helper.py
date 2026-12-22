@@ -1034,6 +1034,8 @@ def test_pause_flag_and_pre_gate() -> None:
     assert not helper.pre_gate({**ok, "gc_stats": [make_gc()]}, "rc")
     assert not helper.pre_gate({"memory_status": "FAIL(exit=1)"}, "rc") and not helper.pre_gate({}, "off")
     assert helper.pre_gate({"memory_status": "ok", "arena_meta": [make_meta()]}, "off")
+    assert not helper.pre_gate({"memory_status": "ok", "arena_meta": "not_instrumented"}, "off")
+    assert not helper.pre_gate({"memory_status": "ok", "gc_stats": "not_instrumented"}, "rc")
     assert not helper.pre_gate({"memory_status": "ok", "arena_meta": [make_meta(ab=1)]}, "off")
 
 

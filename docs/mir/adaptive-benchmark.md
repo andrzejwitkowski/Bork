@@ -7,6 +7,9 @@
     FORMAL ACCEPTANCE: ACCEPT BLOCKED
     #394: OPEN
 
+After the campaign, `pre_gate` in the harness was fixed to reject a `not_instrumented` capture instead of crashing; no
+measured row takes that path, so the recorded `harness_sha256` stays that of `bc7fd6a`.
+
 Raw rows, per-cell table and reproduction script: `docs/mir/data/499-m9b/` (`MANIFEST.txt` has commits, hashes,
 toolchain and host). Candidate `bc7fd6a`; bases: before M9b `6bb6f84`, PR 1 core `6374bfb`, M8 `8db36a9`. Shared desktop,
 not isolated, `powersave` governor; A/B and phases pinned to CPU 2. The session was interrupted once during smoke; it was
@@ -45,7 +48,8 @@ gain.
 This PR alone (PR 1 runtime against the candidate, same compiler): `noalloc small rc-hybrid` 1.017 (1.008-1.021, PASS),
 `noalloc small off` 1.001 (PASS), `op_ref_pop small rc` 0.996 (PASS).
 
-Cumulative against M8 (compiler from before M9b): `noalloc small off` 0.993 (PASS), `noalloc small rc-hybrid` **1.077
+Cumulative against M8 (M8 runtime built with the pre-M9b compiler, candidate with the candidate compiler, so codegen
+differences are included): `noalloc small off` 0.993 (PASS), `noalloc small rc-hybrid` **1.077
 (1.071-1.083, REGRESSION)**. M9a already measured 1.055 for this cell against M8 in an earlier session, so most of it is
 inherited; the two numbers come from different sessions and are not subtracted.
 

@@ -50,7 +50,7 @@ ab)
     ab e6 ab.jsonl bork-base lib-base.a lib-cand.a $S --rep 100    small rc-hybrid
     echo "ab block: ${SECONDS}s"
     ;;
-m8) # P4: cumulative M9, baseline compiler on both M8 sides' runtime
+m8) # P4: cumulative M9. Each side has its own compiler: M8 runtime with the pre-M9b one, candidate with the candidate one
     AB_BUDGET_S=300
     N=$W/adaptive_churn_noalloc.bork.in
     ab m1 m8.jsonl bork-base lib-m8.a lib-cand.a $N --rep 200000 small off
