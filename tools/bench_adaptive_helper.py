@@ -383,7 +383,7 @@ def lines_at(text: str, prefix: str, at: str) -> list[dict[str, str]]:
 
 def validate_work(lines: object, collections: int | None, label: str = "gc_work") -> list[str]:
     # `analyses == collections` is true of today's collector only (contract for #500 in the benchmark doc).
-    if not isinstance(lines, list) or sorted(str(d.get("kind")) for d in lines) != sorted(WORK_KINDS):
+    if not isinstance(lines, list) or not all(isinstance(d, dict) for d in lines) or sorted(str(d.get("kind")) for d in lines) != sorted(WORK_KINDS):
         return [f"INCOMPLETE({label}_missing)"]
     errs, total = [], 0
     for d in lines:
@@ -429,29 +429,41 @@ def validate_timing_work(timing_lines: object, work_lines: object, collections: 
 
 def validate_epoch(
     lines: object,
-    work_lines: list,
+    work_lines: object,
     gc_st: dict | None,
     policy: str,
     timing: bool,
     label: str = "gc_epoch",
+    markers: tuple[str, ...] | list[str] = ("exit",),
 ) -> list[str]:
-    """The `bork gc epoch:` records of ONE process, in output order, ending at `exit`. Missing data is never zero.
+    """The `bork gc epoch:` records of ONE process, in output order. Missing data is never zero.
 
-    The runtime prints one epoch record with every batch of work lines, so both must name the same markers. A caller
-    that stores only the `exit` work lines passes only the `exit` record."""
+    `markers` are the ones this kind of measurement must report, in output order: requested snapshots then `exit` for a
+    memory run, `exit` for a timing run, and `exit` alone for a stored row that only keeps the `exit` work lines. Each
+    needs one epoch record and one work line per kind."""
     if policy == "off":
         return [f"{label}: epoch line in Off mode"] if lines else []
-    if not isinstance(lines, list) or not lines:
+    if not isinstance(lines, list) or not lines or not all(isinstance(d, dict) for d in lines):
         return [f"INCOMPLETE({label}_missing)"]
+    if not isinstance(work_lines, list) or not all(isinstance(w, dict) for w in work_lines):
+        return [f"INCOMPLETE({label}_without_work)"]
     ats = [str(d.get("at")) for d in lines]
     if len(set(ats)) != len(ats):
         return [f"{label}: duplicate marker in {ats}"]
-    work_ats = dict.fromkeys(str(w.get("at")) for w in work_lines)  # one per kind; ordered, deduplicated
-    absent = [a for a in work_ats if a not in ats]
-    extra = [a for a in ats if a not in work_ats]
-    if absent or extra or ats[-1] != "exit":
-        found = [f"INCOMPLETE({label}_missing:{','.join(absent or ['exit'])})"] if absent or ats[-1] != "exit" else []
-        return found + ([f"INCOMPLETE({label}_without_work:{','.join(extra)})"] if extra else [])
+    absent = [a for a in markers if a not in ats]
+    extra = [a for a in ats if a not in markers]
+    if absent or extra:
+        found = [f"INCOMPLETE({label}_missing:{','.join(absent)})"] if absent else []
+        return found + ([f"{label}: unexpected marker {','.join(extra)}"] if extra else [])
+    if ats != list(markers):
+        return [f"{label}: markers out of order {ats}, want {list(markers)}"]
+    foreign = sorted({str(w.get("at")) for w in work_lines} - set(markers))
+    if foreign:
+        return [f"{label}: work lines at unexpected marker {','.join(foreign)}"]
+    for a in markers:
+        kinds = sorted(str(w.get("kind")) for w in work_lines if str(w.get("at")) == a)
+        if kinds != sorted(WORK_KINDS):
+            return [f"INCOMPLETE({label}_work_kinds:{a}:{kinds})"]
     errs: list[str] = []
     previous: dict | None = None
     for d in lines:
@@ -469,9 +481,14 @@ def validate_epoch(
         if sum(v[f] for f in EPOCH_CAUSES) != v["invalidations"]:
             errs.append(f"{where}: causes do not sum to invalidations")
         if epoch is None:
+            if analyses:
+                errs.append(f"{where}: {analyses} analyses before the gate")
             if any(v[f] for f in EPOCH_COUNTERS) or v["stable_ns"] is not None or v["observed_ns"] is not None:
                 errs.append(f"{where}: counters or times with epoch=none")
         else:
+            # One domain and a whole process: only the first analysis has no predecessor.
+            if not v["missing_tokens"] and v["comparable_analyses"] != max(analyses - 1, 0):
+                errs.append(f"{where}: comparable={v['comparable_analyses']} != analyses-1 (analyses={analyses})")
             if v["gate_activations"] != 1 or epoch != v["invalidations"] + 1:
                 errs.append(f"{where}: epoch={epoch} invalidations={v['invalidations']} gate_activations={v['gate_activations']}")
             if (v["observed_ns"] is not None) != timing or (v["stable_ns"] is not None) != timing:
@@ -480,12 +497,24 @@ def validate_epoch(
             errs.append(f"{where}: stable_ns > observed_ns")
         if not v["unchanged_analyses"] <= v["comparable_analyses"] <= analyses:
             errs.append(f"{where}: unchanged={v['unchanged_analyses']} comparable={v['comparable_analyses']} analyses={analyses}")
+        # Two analyses with different tokens need a change in between. Cumulative only: a pair may straddle a marker.
+        if v["comparable_analyses"] - v["unchanged_analyses"] > v["invalidations"]:
+            errs.append(f"{where}: {v['comparable_analyses'] - v['unchanged_analyses']} changed analyses, {v['invalidations']} invalidations")
+        if v["observed_ns"] == U64_MAX:
+            errs.append(f"INCOMPLETE({label}_observed_ns_saturated:{at})")
         if v["missing_tokens"]:
             errs.append(f"{where}: missing_tokens={v['missing_tokens']}")
         if previous is not None:
             back = [f for f in (*EPOCH_COUNTERS, *EPOCH_OPTIONAL) if previous[f] is not None and (v[f] is None or v[f] < previous[f])]
             if back:
                 errs.append(f"{where}: not monotonic: {back}")
+            else:
+                delta = lambda f: v[f] - previous[f]
+                if delta("unchanged_analyses") > delta("comparable_analyses"):
+                    errs.append(f"{where}: delta unchanged > delta comparable")
+                if None not in (v["stable_ns"], v["observed_ns"], previous["stable_ns"], previous["observed_ns"]):
+                    if delta("stable_ns") > delta("observed_ns"):
+                        errs.append(f"{where}: delta stable_ns > delta observed_ns")
         previous = v
     if previous is not None and gc_st is not None and not errs:
         if str(gc_st.get("backward_seen")) != ("0" if previous["epoch"] is None else "1"):
@@ -996,7 +1025,6 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
     if args.policy != "off":
         errs.extend(validate_work(gc_work, safe_int((gc_st or {}).get("collections"))))
     gc_epoch = parse_prefixed_kv(mem_err, "bork gc epoch:")
-    errs.extend(validate_epoch(gc_epoch, parse_prefixed_kv(mem_err, "bork gc work:"), gc_st, args.policy, False))
     # Validate timing absent in memory run
     if "bork gc timing:" in mem_err:
         errs.append("memory run emitted timing line")
@@ -1009,6 +1037,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         req_markers = ("1002",)
     if snap_lines or req_markers:
         errs.extend(validate_snapshots(snap_lines, req_markers))
+    memory_markers = [*dict.fromkeys([*(str(s.get("marker")) for s in snap_lines), *req_markers]), "exit"]
+    errs.extend(validate_epoch(gc_epoch, parse_prefixed_kv(mem_err, "bork gc work:"), gc_st, args.policy, False, markers=memory_markers))
 
     # Optional steady RSS run
     steady_info = {"rss_steady_kb": "na", "steady_n": 0, "steady_duration_ns": 0}
@@ -1852,6 +1882,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
         gc = (parse_prefixed_kv(err, "bork gc stats:") or [None])[-1]
         collections = safe_int((gc or {}).get("collections"))
         errs = []
+        if policy == "off" and parse_prefixed_kv(err, "bork gc epoch:"):
+            errs.append("gc_epoch: epoch line in Off mode")
         for prefix in prefixes:
             if policy == "off" and prefix.startswith("bork gc"):
                 continue
@@ -1956,6 +1988,10 @@ def split_phases(at: dict[str, dict[str, int]]) -> dict:
     }
 
 
+def bad_statuses(lines: list[dict]) -> list[str]:
+    return [str(d.get("status") or "INCOMPLETE(work_status_missing)") for d in lines if d.get("status") != "ok"]
+
+
 def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
     """build = at 1001, stable_loop = 1002 - 1001, teardown = exit - 1002, per kind, from cumulative counters."""
     out: dict = {}
@@ -1964,9 +2000,10 @@ def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
         for d in lines:
             if d.get("kind") != kind:
                 continue
-            if d.get("at") in at:
-                raise ValueError(f"duplicate marker {d.get('at')} for {kind}")
-            at[d["at"]] = {f: parse_strict_u64(f"{kind}.{f}", d.get(f), 0) for f in fields}
+            marker = str(d.get("at"))
+            if marker in at:
+                raise ValueError(f"duplicate marker {marker} for {kind}")
+            at[marker] = {f: parse_strict_u64(f"{kind}.{f}", d.get(f), 0) for f in fields}
         if set(at) != {"1001", "1002", "exit"}:
             raise ValueError(f"missing marker for {kind}: have {sorted(at)}")
         out[kind] = split_phases(at)
@@ -1978,6 +2015,13 @@ def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
 
 
 def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: list[dict[str, str]], work: dict) -> list[str]:
+    try:
+        return stable_errors(n, policy, snaps, work_lines, work)
+    except (KeyError, ValueError) as exc:
+        return [f"INCOMPLETE(phase_snapshots:{exc})"]
+
+
+def stable_errors(n: int, policy: str, snaps: list[dict[str, str]], work_lines: list[dict[str, str]], work: dict) -> list[str]:
     """Contract of the stable loop: nothing pending at 1001, no arena created or destroyed, fixed V and E.
 
     `members == analyses * V` holds for today's collector and this fixture only; see the #500/#501 contract in
@@ -2081,7 +2125,7 @@ def cmd_phases(args: argparse.Namespace) -> int:
                 errs.append(f"INCOMPLETE(phase_work:{exc})")
             else:
                 for suffix in ([d for d in row[key] if d.get("at") == "exit"] for key in ("gc_work", "timing_work")):
-                    errs.extend(str(d["status"]) for d in suffix if d.get("status") != "ok")
+                    errs.extend(bad_statuses(suffix))
                 errs.extend(validate_timing(row["timing"], row["gc_stats"]))
         row["work_phases"] = work
         row["gc_epoch"] = parse_prefixed_kv(err, "bork gc epoch:")
@@ -2091,14 +2135,11 @@ def cmd_phases(args: argparse.Namespace) -> int:
         if not instrumented:
             row["epoch_phases"] = "not_instrumented"
         else:
-            found = validate_epoch(row["gc_epoch"], row["gc_work"], row["gc_stats"], args.policy, args.policy != "off")
+            found = validate_epoch(row["gc_epoch"], row["gc_work"], row["gc_stats"], args.policy, args.policy != "off", markers=("1001", "1002", "exit"))
             errs.extend(found)
             if args.policy != "off" and work and not found:
-                if {d.get("at") for d in row["gc_epoch"]} != {"1001", "1002", "exit"}:
-                    errs.append("INCOMPLETE(phase_epoch_markers)")
-                else:
-                    row["epoch_phases"] = epoch_phases(row["gc_epoch"])
-                    errs.extend(check_stable_epoch(row["epoch_phases"], work))
+                row["epoch_phases"] = epoch_phases(row["gc_epoch"])
+                errs.extend(check_stable_epoch(row["epoch_phases"], work))
         if args.policy == "off" or work:
             errs.extend(check_stable(args.n, args.policy, row["snapshots"], row["gc_work"], work))
         print(json.dumps({**row, "status": ";".join(errs) or "ok"}))

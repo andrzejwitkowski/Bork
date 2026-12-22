@@ -13,6 +13,9 @@ record for every marker that has work lines; past its budget the runner still re
 no longer lets a failed or skipped retry of the same configuration hide an `ok` result. The new marker rule finds no
 mismatch in the stored data (smoke rows keep only the `exit` work lines, so their markers were compared with the
 snapshot markers), and `cells.md` regenerates unchanged.
+`validate_epoch` was then tightened again: `comparable = analyses - 1`, changed comparisons need invalidations, no
+analysis before the gate, consistent deltas, the markers of the measurement kind and both work kinds, and an Off capture
+with an epoch line is no pre-gate proof. The stored rows satisfy the new rules.
 
 The budgets are checked between cells (A/B) and between matrix cells (smoke), so a running series can pass them. A
 strict wall-clock limit is required before the formal campaign (#503).
