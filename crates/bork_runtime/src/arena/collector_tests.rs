@@ -271,7 +271,7 @@ fn a_nonzero_decrement_counts_and_a_release_to_zero_does_not() {
     });
 }
 
-unsafe extern "C" fn no_trace(_: *mut c_void, _: *mut c_void) {}
+pub(super) unsafe extern "C" fn no_trace(_: *mut c_void, _: *mut c_void) {}
 unsafe extern "C" fn no_drop(_: *mut c_void) {}
 
 #[test]

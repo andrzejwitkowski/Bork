@@ -25,6 +25,11 @@ programs/build/adaptive_refs/enum_payload_ref_cycle.bork: 781..785 Node Dynamic 
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork: 877..881 Node Dynamic Program
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork: 1243..1253 Slot Dynamic Program
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork: 1365..1374 Slot Dynamic Program
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: 782..786 Node Dynamic Program
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: 814..818 Node Dynamic Program
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: 989..992 Box Dynamic Program
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: 3136..3142 SegVec<Ref<Node>> Dynamic Program
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: 3685..3688 Vec<Ref<Node>> Dynamic Program
 programs/build/adaptive_refs/forward_strong_ref.bork: 416..420 Node Dynamic Program
 programs/build/adaptive_refs/forward_strong_ref.bork: 463..467 Node Dynamic Program
 programs/build/adaptive_refs/generic_ref_field.bork: 599..603 Node Dynamic Program

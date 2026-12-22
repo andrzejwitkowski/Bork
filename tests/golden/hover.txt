@@ -6,6 +6,7 @@ programs/build/adaptive_refs/conversion_matrix.bork: hits=69 hash=ea9997b47f52d0
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: hits=14 hash=7a549cdde489e59c
 programs/build/adaptive_refs/elvis_ref.bork: hits=116 hash=66f9f72606fa2740
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork: hits=99 hash=964ba0b99e39a75f
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: hits=158 hash=86a82c219faa9058
 programs/build/adaptive_refs/forward_strong_ref.bork: hits=27 hash=34ea2ef668fabd48
 programs/build/adaptive_refs/generic_ref_field.bork: hits=121 hash=25f8c029af2ef820
 programs/build/adaptive_refs/none_ref.bork: hits=22 hash=1741d4ab821545e8

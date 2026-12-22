@@ -31,6 +31,11 @@ pub(super) const BYTES_PER_WORK: u64 = 4096;
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+pub(super) fn exhaust_domain_ids() {
+    NEXT_DOMAIN.store(u64::MAX, Ordering::Relaxed);
+}
+
 /// Cap on *distinct* pause values kept during timing runs (the histogram stays exact below it).
 pub(super) const MAX_TIMING_SAMPLES: usize = 1_000_000;
 
@@ -633,7 +638,10 @@ pub(super) fn claim_domain(config: GcConfig) -> Option<u64> {
     if config.mode == GcMode::Off {
         return None;
     }
-    let id = NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed);
+    // Never 0 and never reused: an epoch token names its domain.
+    let Ok(id) = NEXT_DOMAIN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1)) else {
+        gc_config::fatal("runtime domain ids are exhausted")
+    };
     // Acquire pairs with the Release store in `release_domain`: the previous owner's flag clear happens-before ours.
     if OWNER.compare_exchange(0, id, Ordering::Acquire, Ordering::Relaxed).is_err() {
         gc_config::fatal("collection is enabled for a single runtime domain per process; another domain already owns it");
@@ -766,7 +774,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     }
     // Destruction, an undrained queue and drop glue (which runs inside `bork_arena_pop`/`bork_arena_reset` through
     // `destroy_control`) all set one of these.
-    if IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
+    if in_transaction() {
         return blocked();
     }
 
@@ -839,6 +847,9 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let _hard = debug::ledger::HardScope::enter();
         verify_trace_all();
         verify_live_leases();
+        if let Err(message) = super::epoch::checkpoint() {
+            collector_abort(&message);
+        }
     }
     let (timing, count_work) = RUNTIME.with(|runtime| {
         let runtime = runtime.borrow();

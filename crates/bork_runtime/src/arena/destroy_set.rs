@@ -103,7 +103,7 @@ pub(super) fn destroy_set_timed(
     if RUNTIME.with(|runtime| runtime.try_borrow_mut().is_err()) {
         fatal_abort("RUNTIME is borrowed");
     }
-    if IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
+    if in_transaction() {
         fatal_abort("not a stable, non-reentrant state");
     }
     if g.is_empty() {
@@ -112,6 +112,8 @@ pub(super) fn destroy_set_timed(
     }
     super::collector::probe_event("destroy_set_enter");
     validate(g)?;
+    // Once is enough: no stable state exists until the whole transaction ends.
+    super::epoch::changed(super::epoch::Hook::Destroy);
 
     // Phase 0. One mutation guard for the whole transaction, like `destroy_control` holds it through the drain.
     #[cfg(feature = "debug-runtime")]

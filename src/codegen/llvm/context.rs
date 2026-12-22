@@ -450,12 +450,6 @@ impl<'ctx> Codegen<'ctx> {
         Ok(())
     }
 
-    /// Debug runtime only: tells the ledger a counted handle left `slot` (`SlotTake`).
-    pub(super) fn debug_lease_unbind(&self, slot: PointerValue<'ctx>) -> Result<(), inkwell::builder::BuilderError> {
-        self.builder.build_call(self.arena_handle_fn("bork_debug_lease_unbind"), &[slot.into()], "")?;
-        Ok(())
-    }
-
     /// `void bork_buf_drop_refs(ptr header)`: drop for a `Buf<ArenaRef<T>>`, header `{ptr, cap}`.
     pub fn buf_drop_refs_fn(&self) -> FunctionValue<'ctx> {
         self.arena_handle_fn("bork_buf_drop_refs")

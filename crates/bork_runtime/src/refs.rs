@@ -1,7 +1,9 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use super::arena::epoch;
 use super::arena::{
+    is_dynamic_arena,
     attribute_lease, classify_with, register_glue, release_strong_internal, release_weak_internal, validate_adaptive_target,
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
     weak_upgrade_internal, ArenaState, GlueKind, LeaseOrigin, RefKind,
@@ -116,8 +118,42 @@ fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
     }
 }
 
+fn counted(kind: RefKind) -> bool {
+    matches!(kind, RefKind::Strong | RefKind::Back)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
+    // The slot's owner is unknown here, so any counted release is reported (conservative).
+    // SAFETY: Guaranteed by the caller.
+    if unsafe { release_slot(reference) } {
+        epoch::changed(epoch::Hook::MoveDrop);
+    }
+}
+
+/// Runs the runtime's own slot glue for an owner outside D, whose leases are not edges of E: no epoch event.
+/// `false` for every other kind, which the caller runs as registered.
+///
+/// # Safety
+/// `value` is the registered, initialized value of an entry of `kind`.
+pub(crate) unsafe fn drop_outside_d(kind: GlueKind, value: *mut c_void) -> bool {
+    // SAFETY: Guaranteed by the caller.
+    unsafe {
+        match kind {
+            GlueKind::RefSlot => {
+                release_slot(value.cast());
+            }
+            GlueKind::BufRefs => for_each_buf_slot(value, |slot| {
+                release_slot(slot);
+            }),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Releases the handle in `reference` and leaves `None`; `true` if it was a counted one.
+unsafe fn release_slot(reference: *mut RefHandle) -> bool {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(reference as usize, std::mem::size_of::<RefHandle>(), true);
     #[cfg(feature = "debug-runtime")]
@@ -126,6 +162,7 @@ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
     let old = std::mem::replace(unsafe { &mut *reference }, RefHandle::none());
     drop_ref_value(old, Some(reference.addr()));
+    counted(old.kind)
 }
 
 fn clone_same_owner(reference: RefHandle) -> RefHandle {
@@ -168,10 +205,11 @@ pub unsafe extern "C" fn bork_ref_clone_same_owner_out(
 }
 
 fn move_ref(reference: &mut RefHandle) -> RefHandle {
-    // The handle leaves its slot: its lease is in flight again.
-    #[cfg(feature = "debug-runtime")]
-    if matches!(reference.kind, RefKind::Strong | RefKind::Back) {
+    if counted(reference.kind) {
+        // The handle leaves its slot: its lease is in flight again.
+        #[cfg(feature = "debug-runtime")]
         super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
+        epoch::changed(epoch::Hook::MoveDrop);
     }
     std::mem::replace(reference, RefHandle::none())
 }
@@ -254,6 +292,10 @@ fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: 
     let new_value = rehome(destination_owner, incoming, adaptive);
     let slot = (destination as *mut RefHandle).addr();
     let old = std::mem::replace(destination, new_value);
+    // A counted edge replaced by nothing counted. Counted by counted is reported by `attribute_lease`.
+    if epoch::active() && counted(old.kind) && !counted(new_value.kind) && is_dynamic_arena(destination_owner) {
+        epoch::changed(epoch::Hook::Store);
+    }
     drop_ref_value(old, Some(slot));
     // The new handle's in-flight lease is stored in `destination`, owned by `destination_owner`.
     #[cfg(feature = "debug-runtime")]
@@ -542,6 +584,11 @@ pub(crate) struct BufHeader {
 /// which release nothing, so no length is needed.
 #[no_mangle]
 pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
+    // SAFETY: Guaranteed by the caller.
+    unsafe { for_each_buf_slot(header, |slot| bork_ref_drop(slot)) };
+}
+
+unsafe fn for_each_buf_slot(header: *mut c_void, release: impl Fn(*mut RefHandle)) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(header as usize, std::mem::size_of::<BufHeader>(), false);
     // SAFETY: The registry holds a pointer to an initialized header whose `cap` slots are all initialized handles.
@@ -550,7 +597,7 @@ pub unsafe extern "C" fn bork_buf_drop_refs(header: *mut c_void) {
     super::arena::debug::diag::check(header.ptr as usize, header.cap.checked_mul(std::mem::size_of::<RefHandle>()).unwrap_or(usize::MAX), true);
     for index in 0..header.cap {
         // SAFETY: Every slot of the live buffer is an initialized (possibly `None`) RefHandle.
-        unsafe { bork_ref_drop(header.ptr.add(index)) };
+        release(unsafe { header.ptr.add(index) });
     }
 }
 
@@ -703,10 +750,7 @@ mod buf_tests {
             assert_eq!(counts(t2), (t2_base.0 + 4, t2_base.1));
 
             // Taking a handle out leaves `None`: the buffer's drop must not release it again.
-            let taken = std::ptr::read(buf.add(1));
-            buf.add(1).write(RefHandle::none());
-            #[cfg(feature = "debug-runtime")] // what debug codegen emits after a `SlotTake`
-            crate::arena::debug::ledger::bork_debug_lease_unbind(buf.add(1).cast());
+            let taken = bork_ref_move(buf.add(1)); // as `SlotTake` does
             bork_ref_drop_value(taken);
             assert_eq!(counts(t2), (t2_base.0 + 3, t2_base.1));
 

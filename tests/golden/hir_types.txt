@@ -51,6 +51,35 @@ programs/build/adaptive_refs/enum_payload_ref_cycle.bork::watch(w: ArenaRef<Node
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork::spin() -> unit
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork::read(w: ArenaRef<Node>) -> i32
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::make() -> ArenaRef<Node>
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::spin() -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::main() -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::vecNew() -> Vec<T0>
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::segVecNew() -> SegVec<T0>
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::segVecWithCapacity(n: i32) -> SegVec<T0>
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.grow(this: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.reserveAtLeast(this: &SegVec<T0>, cap: i32) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.push(this: &SegVec<T0>, v: T0) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.pop(this: &SegVec<T0>) -> T0?
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.popRef(this: &SegVec<T0>) -> T0
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.get(this: &SegVec<T0>, i: i32) -> T0
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.set(this: &SegVec<T0>, i: i32, v: T0) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.assignFrom(this: &SegVec<T0>, src: &SegVec<T0>) -> unit
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.len(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.capacity(this: &SegVec<T0>) -> i32
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork::SegVec.clear(this: &SegVec<T0>) -> unit
 programs/build/adaptive_refs/forward_strong_ref.bork::make(id: i32) -> Node
 programs/build/adaptive_refs/forward_strong_ref.bork::main() -> i32
 programs/build/adaptive_refs/generic_ref_field.bork::make() -> ArenaRef<Node>

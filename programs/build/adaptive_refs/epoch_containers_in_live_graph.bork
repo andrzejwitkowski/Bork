@@ -1,0 +1,65 @@
+// WHAT THIS TESTS (#499, graph mutation epoch)
+// A live dynamic object holds a Vec and a SegVec of counted Refs while the backward gate is open. Both grow, both pop while the target
+// stays alive (no count reaches zero: only the edge leaves), then a root-only loop runs. On the debug runtime every collection re-traces
+// the graph and aborts if it changed under an unchanged epoch, so a `pop` that bypasses the runtime fails here. `spin` puts collecting
+// safepoints between the mutations, so that a later bump cannot hide a missing one.
+// EXPECTED: every configuration "36\n6\n6\n" exit 66.
+class Node {
+    id: i32
+    parent: Ref<Node>
+    child: ArenaRef<Node>
+}
+class Box {
+    items: Vec<Ref<Node>>
+    segs: SegVec<Ref<Node>>
+}
+fun make(): ArenaRef<Node> {
+    val p = Node(1, None, None)
+    val c = Node(2, p, None)
+    p.child = c
+    return c
+}
+fun spin() {
+    var i = 0
+    while (i < 3) {
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    val target = make()
+    var b = Box(Vec::<Ref<Node>>(), SegVec::<Ref<Node>>())
+    val held: ArenaRef<Box> = b
+    var k = 0
+    while (k < 9) {
+        b.items.push(target)
+        spin()
+        b.segs.push(target)
+        spin()
+        k = k + 1
+    }
+    var sum = 0
+    var n = 0
+    while (n < 3) {
+        val x = b.items.pop()
+        if val v = x {
+            sum = sum + v.id * 3
+        }
+        spin()
+        val y = b.segs.pop()
+        if val v = y {
+            sum = sum + v.id * 3
+        }
+        spin()
+        n = n + 1
+    }
+    var r = 0
+    while (r < 5) {
+        var tmp: Ref<Node> = b.items.get(0)
+        spin()
+        r = r + 1
+    }
+    println(sum)
+    println(b.items.len())
+    println(b.segs.len())
+    return b.items.len() * 10 + b.segs.len()
+}

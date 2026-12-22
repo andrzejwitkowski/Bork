@@ -17,6 +17,10 @@ mod policy_r_tests;
 mod destroy_set;
 #[cfg(test)]
 mod destroy_tests;
+// Graph Mutation Epoch (#499): tells whether the dynamic arena graph may have changed.
+pub(crate) mod epoch;
+#[cfg(test)]
+mod epoch_tests;
 #[cfg(test)]
 mod small_tests;
 #[cfg(test)]
@@ -151,6 +155,11 @@ pub enum GlueKind {
 }
 
 impl GlueKind {
+    /// Registering it can make an existing lease an internal edge of the owner without changing any count (E2, H4).
+    fn internalizes(self) -> bool {
+        matches!(self, Self::StrongRoot | Self::RefSlot | Self::BufRefs | Self::Enum)
+    }
+
     fn from_raw(raw: u32) -> Self {
         match raw {
             0 => Self::Opaque,
@@ -955,6 +964,9 @@ impl RuntimeState {
     fn open_gate(&mut self) {
         if !self.backward_seen {
             self.backward_seen = true;
+            if self.domain.is_some() {
+                epoch::activate();
+            }
             let accepted = policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
             if accepted && self.config.mode != gc_config::GcMode::Off {
                 let has_pending = policy::CyclePolicy::has_pending(&self.policy);
@@ -1274,6 +1286,7 @@ impl Drop for RuntimeState {
         }
         #[cfg(feature = "debug-runtime")]
         debug::invalidate();
+        epoch::deactivate();
         // Last: after this store another domain may own collection and publish its own pending work.
         if let Some(id) = self.domain {
             collector::release_domain(id);
@@ -1382,6 +1395,10 @@ fn with_control_mut<R>(token: *mut c_void, f: impl FnOnce(&mut ArenaControl) -> 
 
 fn root_token() -> *mut c_void {
     ArenaId::new(1).token()
+}
+
+pub(crate) fn is_dynamic_arena(arena: *mut c_void) -> bool {
+    with_control(arena, |control| policy::is_dynamic(control.mode))
 }
 
 pub(crate) fn state_of(arena: *mut c_void) -> ArenaState {
@@ -1520,6 +1537,9 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
         #[cfg(feature = "debug-runtime")]
         debug::diag::arena_created(id.as_usize(), parent.as_usize());
         policy::CyclePolicy::on_create(&mut runtime.policy, id, mode);
+        if policy::is_dynamic(mode) {
+            epoch::changed(epoch::Hook::Create);
+        }
         runtime.controls.insert(
             id,
             ArenaControl {
@@ -1573,6 +1593,11 @@ thread_local! {
     static AWAITING: Cell<usize> = const { Cell::new(0) };
 }
 
+/// A destruction or drain is in progress: not a stable state.
+fn in_transaction() -> bool {
+    IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0
+}
+
 /// Clears the drain state even if a drop panics, so later destroys still drain.
 struct DrainGuard;
 
@@ -1593,10 +1618,14 @@ fn destroy_control(id: ArenaId) {
     let _mutation = debug::Mutation::begin();
     #[cfg(feature = "debug-runtime")]
     debug::remove_owner(id.as_usize());
-    with_control_mut(id.token(), |control| {
+    let mode = with_control_mut(id.token(), |control| {
         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
         control.state = ArenaState::Destroying;
+        control.mode
     });
+    if policy::is_dynamic(mode) {
+        epoch::changed(epoch::Hook::Destroy);
+    }
     // Leaves D at Alive -> Destroying. Its drops have not run yet, so its leases still count on other members; that is
     // why `collect` refuses to run while `IN_DESTRUCTION`.
     RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
@@ -1687,7 +1716,7 @@ fn drain() {
 /// Runs `id`'s registered drops in reverse registration order, with no `RUNTIME` borrow held. Shared by the RC worklist
 /// (`drain`) and `destroy_set`. Does not retire the arena's diagnostics and does not reclaim its payload.
 fn run_drops(id: ArenaId) {
-    let mut drops = RUNTIME.with(|runtime| {
+    let (mut drops, in_d) = RUNTIME.with(|runtime| {
         #[cfg(feature = "debug-runtime")]
         let _mutation = debug::Mutation::begin();
         let mut runtime = runtime.borrow_mut();
@@ -1695,11 +1724,17 @@ fn run_drops(id: ArenaId) {
             .controls
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+        let in_d = policy::is_dynamic(control.mode);
         let taken = std::mem::take(control.drops_mut());
         let cap = taken.capacity();
         runtime.note_drop_capacity_change(cap, 0);
-        taken
+        (taken, in_d)
     });
+    // Generated and opaque callbacks may rewrite slots of other live arenas.
+    // An owner in D was already reported by its destruction.
+    if !in_d && epoch::active() && drops.iter().any(|e| matches!(e.kind, GlueKind::Enum | GlueKind::Opaque)) {
+        epoch::changed(epoch::Hook::Callback);
+    }
     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
     #[cfg(feature = "debug-runtime")]
     check_trace(id.as_usize(), &drops, true);
@@ -1709,7 +1744,13 @@ fn run_drops(id: ArenaId) {
             debug::ledger::release(&[debug::ledger::Kind::Root], Some(id.as_usize()), entry.value.addr());
         }
         // SAFETY: Entries are compiler-registered initialized values inside live payload bytes.
-        unsafe { (entry.drop_fn)(entry.value) };
+        unsafe {
+            // The runtime's own slot glue of an owner outside D releases no edge of E, so it is no epoch event.
+            // Destroying a dynamic target is still reported by `destroy_control`.
+            if in_d || !crate::refs::drop_outside_d(entry.kind, entry.value) {
+                (entry.drop_fn)(entry.value);
+            }
+        }
     }
     // Before the payload is reclaimed: drop glue that leaves a counted lease behind (a trace and a drop that
     // disagree) would otherwise leave a lease attributed to a destroyed owner.
@@ -1810,6 +1851,11 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
+        // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
+        // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
+        if policy::is_dynamic(control.mode) && kind.internalizes() {
+            epoch::changed(epoch::Hook::Register);
+        }
         let drops = control.drops_mut();
         let cap_before = drops.capacity();
         drops.push(DropEntry {
@@ -1824,7 +1870,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
     // `Observation` is a residual root and `Opaque` traces nothing: registering them cannot make anything unreachable.
-    if matches!(kind, GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum) {
+    if kind.internalizes() {
         #[cfg(test)]
         if tests_hooks::E2_DISABLED.get() {
             return;
@@ -1952,6 +1998,8 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
         let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
         let (mode, parent) = (control.mode, control.parent);
         if let LeaseOwner::Dynamic(o) = owner {
+            // Before the gate below can activate the epoch: the first epoch is 1.
+            epoch::changed(epoch::Hook::Attribute);
             #[cfg(feature = "debug-runtime")]
             {
                 class = debug::ledger::LeaseClass::Ordered;

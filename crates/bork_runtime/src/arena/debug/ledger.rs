@@ -546,12 +546,6 @@ pub(crate) unsafe fn bork_debug_lease_adopt(owner: *mut std::ffi::c_void, slot: 
     }
 }
 
-/// Emitted by debug codegen where a counted handle is bitwise-moved out of a slot (`SlotTake`).
-#[no_mangle]
-pub unsafe extern "C" fn bork_debug_lease_unbind(slot: *mut std::ffi::c_void) {
-    unbind_slot(slot.addr());
-}
-
 /// Emitted by debug codegen next to the bitwise buffer relocation in `bufGrow`.
 #[no_mangle]
 pub unsafe extern "C" fn bork_debug_lease_relocate(dst: *mut std::ffi::c_void, src: *mut std::ffi::c_void, bytes: usize) {
