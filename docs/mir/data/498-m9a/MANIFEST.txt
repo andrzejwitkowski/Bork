@@ -1,0 +1,13 @@
+# 498-m9a artifact manifest
+commit 8db36a987b8f3a5ee669d4b3560ad129887473a6 tree ba6cb2d37430438ddcee5046cd15f48009b46615
+commit 2c49186fd5b2a86c8ce61fc363505bd41bed4ed3 tree c45cc8c5fb62c0f329bf0df0511b68ea77b20406
+commit 8a7d23299bf469a46d9b14225444aac40475b291 tree 4526d455ba3c687fb2b62e7f8f37aae09c103cd6
+runtime build: cargo build --release -p bork_runtime (release profile, default features)
+compiler build: cargo build --release --features codegen (at HEAD)
+rustc 1.97.1 (8bab26f4f 2026-07-14)
+Ubuntu clang version 21.1.8 (6ubuntu1)
+libLLVM-23.so
+ccd274ad58ddf8f0549c16a7e0ea8c58ac85ba8fca1baae311dffcaa1ccbd91c  bork
+1471b942b5902b7e0c6e30229e248830657221b5fe576c3ba8bc217a2633caef  libbork_runtime-m8.a
+39fe593662d6f86e4f58b6120eb50ee772e0f5d3a7bfb75ce42f234f25f39b67  libbork_runtime-m9.a
+01734a839d81ac6cf6d358c4b03348398e69fd665bf83b367739152f713d3fee  libbork_runtime-m9a.a

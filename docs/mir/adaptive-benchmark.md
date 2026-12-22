@@ -1,5 +1,144 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## M9a (#498): analysis-work telemetry and baseline
+
+**Decision: REWORK. M9a is not done; formal accept is blocked.** `adaptive_churn_noalloc` (`small`, `rc`) is still
+4.5-5.5% slower than M9 in two series, above the 3% gate, with intervals that do not resolve it (`UNRESOLVED`, not PASS).
+
+Provenance and raw rows: [`data/498-m9a/`](data/498-m9a/) (`MANIFEST.txt` has commits and sha256; the host name and home
+paths are scrubbed). One compiler binary links all runtime libraries. The host is a shared desktop, not isolated.
+
+### Telemetry added
+
+- `bork gc work:` per analysis kind (cumulative, on exit and at snapshot markers): analyses, empty and no-garbage
+  analyses, seeds, members, edges, registry entries, visited slots, enum entries. Counters saturate and report
+  `INCOMPLETE(work_counter_overflow)`.
+- `bork gc timing-work:` (timing on): analysis and destroy time, and whether the analysed *set of arenas* was seen before.
+  The identity is a 128-bit order-independent fingerprint plus size. A revisit says nothing about edges or roots and is
+  **not** evidence that the analysis could be skipped.
+- Pauses are an exact `value -> count` histogram, so more than 1M samples stay exact. The 1M cap now limits distinct
+  values. `BTreeMap` was kept after a throwaway 1M-sample comparison with `Vec` and `HashMap` (5-45 ns per sample on
+  clustered inputs, 183 ns when almost all values are distinct).
+
+### Instrumentation overhead found and reduced
+
+The first implementation was 1.065-1.077x of M9 on `adaptive_churn_noalloc` (`rc`). The fingerprint had doubled `Stats`,
+which `poll` copies through the stack, and the counters were copied in and out of a `Cell` per collection. After the fix,
+`perf stat` cycles on that workload went from +5.7% to +1.4% of M9. Wall-clock ratios below are still above that.
+
+### A/B M9 vs M9a, timing off (21 alternating pairs; ratio = M9a / M9; interval = 6th..16th order statistic, ~97.3%)
+
+| workload | alloc | policy | median ratio | interval | verdict |
+|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | small | tracing | - | - | NOT_RUN(campaign_budget) |
+| `adaptive_churn_noalloc` | paged | tracing | - | - | NOT_RUN(campaign_budget) |
+| `adaptive_churn` | small | off | 0.997 | 0.947-1.022 | PASS |
+| `adaptive_churn` | small | rc | 1.010 | 0.988-1.028 | PASS |
+| `adaptive_churn` | small | rc-hybrid | 0.989 | 0.974-0.999 | PASS |
+| `adaptive_churn` | small | tracing | 0.975 | 0.946-1.021 | PASS |
+| `adaptive_churn` | paged | off | 0.957 | 0.849-1.185 | UNRESOLVED |
+| `adaptive_churn` | paged | rc | 1.030 | 0.896-1.096 | UNRESOLVED |
+| `adaptive_churn` | paged | rc-hybrid | 0.928 | 0.743-1.027 | PASS |
+| `adaptive_churn` | paged | tracing | 1.006 | 0.846-1.125 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | off | 0.999 | 0.959-1.049 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | rc | 1.045 | 1.005-1.058 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | rc-hybrid | 1.030 | 1.005-1.079 | UNRESOLVED |
+| `adaptive_churn_noalloc` | paged | off | 1.016 | 0.994-1.041 | UNRESOLVED |
+| `adaptive_churn_noalloc` | paged | rc | 1.004 | 0.992-1.027 | PASS |
+| `adaptive_churn_noalloc` | paged | rc-hybrid | 1.011 | 0.984-1.022 | PASS |
+| `last_root_then_idle_loop` | small | off | 0.976 | 0.923-1.049 | UNRESOLVED |
+| `last_root_then_idle_loop` | small | rc | 0.985 | 0.942-1.071 | UNRESOLVED |
+| `last_root_then_idle_loop` | small | rc-hybrid | 1.009 | 0.988-1.028 | PASS |
+| `last_root_then_idle_loop` | small | tracing | 1.001 | 0.942-1.013 | PASS |
+| `last_root_then_idle_loop` | paged | off | 0.984 | 0.910-1.035 | UNRESOLVED |
+| `last_root_then_idle_loop` | paged | rc | 0.993 | 0.936-1.084 | UNRESOLVED |
+| `last_root_then_idle_loop` | paged | rc-hybrid | 0.977 | 0.932-1.017 | PASS |
+| `last_root_then_idle_loop` | paged | tracing | 1.025 | 0.975-1.076 | UNRESOLVED |
+| `survivors_1000` | small | off | 1.010 | 0.986-1.037 | UNRESOLVED |
+| `survivors_1000` | small | rc | 1.022 | 0.993-1.110 | UNRESOLVED |
+| `survivors_1000` | small | rc-hybrid | 0.982 | 0.902-1.037 | UNRESOLVED |
+| `survivors_1000` | small | tracing | 0.990 | 0.965-1.006 | PASS |
+| `survivors_1000` | paged | off | 0.993 | 0.965-1.066 | UNRESOLVED |
+| `survivors_1000` | paged | rc | 0.979 | 0.911-1.037 | UNRESOLVED |
+| `survivors_1000` | paged | rc-hybrid | 0.990 | 0.960-1.057 | UNRESOLVED |
+| `survivors_1000` | paged | tracing | 0.991 | 0.970-1.051 | UNRESOLVED |
+| `adaptive_churn_noalloc (repeat)` | small | rc | 1.055 | 1.017-1.067 | UNRESOLVED |
+
+The two `NOT_RUN` cells (`noalloc`, `tracing`) were skipped by the user's decision: one run takes over 28 s.
+
+### Smoke, 256 cells, 1 run, 20 s per process
+
+212 ok, 44 timeouts, no other failure. A timeout means only "longer than 20 s". All are GC policies.
+
+| workload | policies | cells |
+|---|---|---|
+| `adaptive_chain` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_fanout` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_mixed_1` | tracing | 2 |
+| `adaptive_mixed_10` | tracing | 2 |
+| `adaptive_mixed_100` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_mixed_5` | tracing | 2 |
+| `adaptive_mixed_50` | tracing | 2 |
+| `adaptive_scc` | rc, rc-hybrid, tracing | 6 |
+| `repeat_decrement_big_live_graph` | rc, rc-hybrid, tracing | 6 |
+| `small_dead_cycle_in_big_graph` | rc, rc-hybrid, tracing | 6 |
+
+The cause was not measured for every row. Scaled-down `adaptive_chain` and `adaptive_fanout` (`rc`) grow about 4x per
+doubling of N on both M9 and M9a, so for those two the cost is the existing collector's.
+
+### Stable-loop variant (`bench_adaptive/extra/repeat_decrement_phased.bork.in`, K=1, WORK=0, median of 5)
+
+| alloc | policy | N | REP | build ms | loop ms | build members+edges (M) | loop analyses | loop Full | loop members+edges (M) | revisited share |
+|---|---|---|---|---|---|---|---|---|---|---|
+| small | off | 1000 | 1000 | 3.7 | 0.69 | - | - | - | - | - |
+| small | off | 1000 | 5000 | 4.1 | 3.46 | - | - | - | - | - |
+| small | off | 3000 | 1000 | 9.9 | 0.73 | - | - | - | - | - |
+| small | off | 3000 | 5000 | 9.7 | 3.74 | - | - | - | - | - |
+| small | rc | 1000 | 1000 | 167.8 | 131.21 | 7.5 | 2000 | 0 | 6.0 | 100% |
+| small | rc | 1000 | 5000 | 179.7 | 659.58 | 7.5 | 10000 | 0 | 30.0 | 100% |
+| small | rc | 3000 | 1000 | 1574.7 | 447.36 | 67.5 | 2000 | 0 | 18.0 | 100% |
+| small | rc | 3000 | 5000 | 1574.5 | 2244.80 | 67.5 | 10000 | 0 | 90.0 | 100% |
+| small | rc-hybrid | 1000 | 1000 | 150.7 | 113.48 | 7.5 | 2000 | 667 | 6.0 | 100% |
+| small | rc-hybrid | 1000 | 5000 | 141.3 | 569.54 | 7.5 | 10000 | 3334 | 30.0 | 100% |
+| small | rc-hybrid | 3000 | 1000 | 1326.1 | 383.78 | 67.5 | 2000 | 667 | 18.0 | 100% |
+| small | rc-hybrid | 3000 | 5000 | 1322.2 | 1926.79 | 67.5 | 10000 | 3334 | 90.0 | 100% |
+| small | tracing | 1000 | 1000 | 112.9 | 77.52 | 7.5 | 2000 | 2000 | 6.0 | 100% |
+| small | tracing | 1000 | 5000 | 120.7 | 386.87 | 7.5 | 10000 | 10000 | 30.0 | 100% |
+| small | tracing | 3000 | 1000 | 927.2 | 245.21 | 67.6 | 2000 | 2000 | 18.0 | 100% |
+| small | tracing | 3000 | 5000 | 918.9 | 1226.62 | 67.6 | 10000 | 10000 | 90.0 | 100% |
+| paged | off | 1000 | 1000 | 5.7 | 0.67 | - | - | - | - | - |
+| paged | off | 1000 | 5000 | 5.5 | 3.43 | - | - | - | - | - |
+| paged | off | 3000 | 1000 | 14.7 | 0.74 | - | - | - | - | - |
+| paged | off | 3000 | 5000 | 14.8 | 2.19 | - | - | - | - | - |
+| paged | rc | 1000 | 1000 | 189.4 | 140.05 | 7.5 | 2000 | 0 | 6.0 | 100% |
+| paged | rc | 1000 | 5000 | 194.5 | 704.08 | 7.5 | 10000 | 0 | 30.0 | 100% |
+| paged | rc | 3000 | 1000 | 1821.7 | 572.08 | 67.5 | 2000 | 0 | 18.0 | 100% |
+| paged | rc | 3000 | 5000 | 1792.9 | 2849.34 | 67.5 | 10000 | 0 | 90.0 | 100% |
+| paged | rc-hybrid | 1000 | 1000 | 165.6 | 122.72 | 7.5 | 2000 | 667 | 6.0 | 100% |
+| paged | rc-hybrid | 1000 | 5000 | 161.2 | 613.95 | 7.5 | 10000 | 3334 | 30.0 | 100% |
+| paged | rc-hybrid | 3000 | 1000 | 1527.1 | 480.73 | 67.5 | 2000 | 667 | 18.0 | 100% |
+| paged | rc-hybrid | 3000 | 5000 | 1508.3 | 2367.46 | 67.5 | 10000 | 3334 | 90.0 | 100% |
+| paged | tracing | 1000 | 1000 | 130.6 | 89.06 | 7.5 | 2000 | 2000 | 6.0 | 100% |
+| paged | tracing | 1000 | 5000 | 123.0 | 443.26 | 7.5 | 10000 | 10000 | 30.0 | 100% |
+| paged | tracing | 3000 | 1000 | 1145.1 | 310.02 | 67.6 | 2000 | 2000 | 18.0 | 100% |
+| paged | tracing | 3000 | 5000 | 1130.3 | 1546.49 | 67.6 | 10000 | 10000 | 90.0 | 100% |
+
+`build ms` includes process start. What the rows show, for these N and REP only:
+
+- Build work grows about 9x when N grows 3x: quadratic, as hypothesised for K=1.
+- The stable loop runs 2 analyses per iteration, each over the whole graph, so work is proportional to REP * N.
+- All stable-loop work is on a set already analysed.
+- Full visits V = N+1 arenas and E = 2N edges (the plan expected 3N); Incremental visits V = N, E = 2N. The extra arena
+  is the one the original workload already counts (`live_at_1002==100001`). Why it contributes no counted edge has not
+  been established.
+
+### Not done
+
+- Accept matrix (`--runs 5`, isolated host): not attempted. M8 comparisons: library frozen and smoke-linked, not measured.
+- Timing-on overhead (M9 vs M9a), N x REP grid at 10k-100k, E1 recalibration, 50 ms tuning, M9a vs M9a noise control,
+  RSS-sampling overhead, charts.
+- Whether M9 also exceeds 20 s on the timed-out smoke cells (checked only scaled-down for `chain` and `fanout`).
+
 ## Status separation (current PR vs historical artifact vs acceptance)
 
 - **Current PR commit**: branch `feat/394-adp-m9` (`.worktrees/394-triggers`), base `8db36a9` (`origin/main`, #393 / PR #496). Review baseline is `ffb1d64`; final review fixes on top of `ffb1d64` seal `accept` mode, move `pause_t0` before `take_work()`, separate `paired-diff` execution status from `resolution`, and enforce benchmark invariants. Issue **#394 remains open**.
