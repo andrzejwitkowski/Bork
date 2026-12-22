@@ -1,0 +1,27 @@
+// Diagnostic microbenchmark (#499): push/pop of a managed `Ref` through `Vec`, no backward edge (the gate stays
+// closed). Run by `bench_adaptive_helper.py ab`; not part of the 32-workload matrix.
+// expect-off-stdout: @L@
+class Node {
+    id: i32
+}
+
+fun main(): i32 {
+    var v: Vec<Ref<Node>> = vecWithCapacity(8)
+    val a: ArenaRef<Node> = Node(1)
+    var i = 0
+    var sum = 0
+    while (i < @L@) {
+        v.push(a)
+        v.push(a)
+        var x: Ref<Node> = v.pop()
+        var y: Ref<Node> = v.pop()
+        if val n = x {
+            sum = sum + n.id
+        }
+        x = None
+        y = None
+        i = i + 1
+    }
+    println(sum)
+    return 0
+}

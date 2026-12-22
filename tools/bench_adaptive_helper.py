@@ -195,7 +195,12 @@ def load_manifest(path: str) -> list[str]:
     return names
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+EPOCH_CAUSES = tuple(f"invalidations_{c}" for c in ("create", "destroy", "attribute", "register", "store", "move_drop", "callback"))
+# Cumulative within one process; `epoch`, `stable_ns` and `observed_ns` may be `none`.
+EPOCH_COUNTERS = ("invalidations", "gate_activations", *EPOCH_CAUSES, "unchanged_analyses", "comparable_analyses", "missing_tokens")
+EPOCH_OPTIONAL = ("epoch", "stable_ns", "observed_ns")
+PAUSE_FLAG_NS = 50_000_000
 WORK_KINDS = ("full", "incremental")
 WORK_U64_FIELDS = (
     "analyses", "empty_analyzed_sets", "no_garbage_analyses", "seeds", "members", "edges",
@@ -419,6 +424,66 @@ def validate_timing_work(timing_lines: object, work_lines: object, collections: 
             errs.append(f"timing_work.{d['kind']}: classified={classified} != analyses={w['analyses']}")
         if v["revisited_members"] > int(w["members"]) or v["revisited_edges"] > int(w["edges"]):
             errs.append(f"timing_work.{d['kind']}: revisited work exceeds total work")
+    return errs
+
+
+def validate_epoch(
+    lines: object,
+    work_lines: list,
+    gc_st: dict | None,
+    policy: str,
+    timing: bool,
+    label: str = "gc_epoch",
+) -> list[str]:
+    """The `bork gc epoch:` records of ONE process, in output order, ending at `exit`. Missing data is never zero."""
+    if policy == "off":
+        return [f"{label}: epoch line in Off mode"] if lines else []
+    if not isinstance(lines, list) or not lines or lines[-1].get("at") != "exit":
+        return [f"INCOMPLETE({label}_missing)"]
+    ats = [str(d.get("at")) for d in lines]
+    if len(set(ats)) != len(ats):
+        return [f"{label}: duplicate marker in {ats}"]
+    missing = [a for a in ats if not any(w.get("at") == a for w in work_lines)]
+    if missing:
+        return [f"INCOMPLETE({label}_without_work:{','.join(missing)})"]
+    errs: list[str] = []
+    previous: dict | None = None
+    for d in lines:
+        at = str(d.get("at"))
+        where = f"{label}[{at}]"
+        try:
+            v: dict[str, int | None] = {f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in EPOCH_COUNTERS}
+            for f in EPOCH_OPTIONAL:
+                v[f] = None if d.get(f) == "none" else parse_strict_u64(f"{where}.{f}", d.get(f), 0)
+            analyses = sum(parse_strict_u64(f"{where}.analyses", w.get("analyses"), 0) for w in work_lines if w.get("at") == at)
+        except ValueError as exc:
+            errs.append(str(exc))
+            continue
+        epoch = v["epoch"]
+        if sum(v[f] for f in EPOCH_CAUSES) != v["invalidations"]:
+            errs.append(f"{where}: causes do not sum to invalidations")
+        if epoch is None:
+            if any(v[f] for f in EPOCH_COUNTERS) or v["stable_ns"] is not None or v["observed_ns"] is not None:
+                errs.append(f"{where}: counters or times with epoch=none")
+        else:
+            if v["gate_activations"] != 1 or epoch != v["invalidations"] + 1:
+                errs.append(f"{where}: epoch={epoch} invalidations={v['invalidations']} gate_activations={v['gate_activations']}")
+            if (v["observed_ns"] is not None) != timing or (v["stable_ns"] is not None) != timing:
+                errs.append(f"{where}: stable/observed presence does not match timing={int(timing)}")
+        if v["stable_ns"] is not None and v["observed_ns"] is not None and v["stable_ns"] > v["observed_ns"]:
+            errs.append(f"{where}: stable_ns > observed_ns")
+        if not v["unchanged_analyses"] <= v["comparable_analyses"] <= analyses:
+            errs.append(f"{where}: unchanged={v['unchanged_analyses']} comparable={v['comparable_analyses']} analyses={analyses}")
+        if v["missing_tokens"]:
+            errs.append(f"{where}: missing_tokens={v['missing_tokens']}")
+        if previous is not None:
+            back = [f for f in (*EPOCH_COUNTERS, *EPOCH_OPTIONAL) if previous[f] is not None and (v[f] is None or v[f] < previous[f])]
+            if back:
+                errs.append(f"{where}: not monotonic: {back}")
+        previous = v
+    if previous is not None and gc_st is not None and not errs:
+        if str(gc_st.get("backward_seen")) != ("0" if previous["epoch"] is None else "1"):
+            errs.append(f"{label}: epoch={previous['epoch']} disagrees with backward_seen={gc_st.get('backward_seen')}")
     return errs
 
 
@@ -731,6 +796,11 @@ def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | No
     return errs
 
 
+def pause_flag(timing_st: dict | None) -> bool | None:
+    pause = safe_int((timing_st or {}).get("pause_max_ns"))
+    return None if pause is None else pause >= PAUSE_FLAG_NS
+
+
 def safe_int(raw: object) -> int | None:
     return int(raw) if isinstance(raw, str) and STRICT_U64_RE.fullmatch(raw) else None
 
@@ -915,6 +985,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
     gc_work = lines_at(mem_err, "bork gc work:", "exit")
     if args.policy != "off":
         errs.extend(validate_work(gc_work, safe_int((gc_st or {}).get("collections"))))
+    gc_epoch = parse_prefixed_kv(mem_err, "bork gc epoch:")
+    errs.extend(validate_epoch(gc_epoch, parse_prefixed_kv(mem_err, "bork gc work:"), gc_st, args.policy, False))
     # Validate timing absent in memory run
     if "bork gc timing:" in mem_err:
         errs.append("memory run emitted timing line")
@@ -954,6 +1026,7 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
     timing_work: list[dict[str, str]] = []
     timing_run_work: list[dict[str, str]] = []
     timing_rss_kb = None
+    timing_epoch: list[dict[str, str]] = []
     if args.policy != "off":
         env_t = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=True, snapshots=None)
         STAGE = "timing"
@@ -997,6 +1070,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         timing_work = lines_at(t_err, "bork gc timing-work:", "exit")
         timing_run_work = lines_at(t_err, "bork gc work:", "exit")
         errs.extend(validate_timing_work(timing_work, timing_run_work, safe_int((timing_gc or {}).get("collections"))))
+        timing_epoch = parse_prefixed_kv(t_err, "bork gc epoch:")
+        errs.extend(validate_epoch(timing_epoch, parse_prefixed_kv(t_err, "bork gc work:"), timing_gc, args.policy, True, "timing_epoch"))
 
     # Workload-specific checks (never default missing required metrics to 0 or na)
     if args.check.startswith("reclaim>=") and args.policy != "off":
@@ -1112,6 +1187,10 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         "gc_work": gc_work,
         "timing_work": timing_work,
         "timing_run_work": timing_run_work,
+        "gc_epoch": gc_epoch,
+        "timing_epoch": timing_epoch,
+        # Latency information only: it never changes a status or a verdict.
+        "pause_max_ge_50ms": pause_flag(timing_st),
         "timing_rss_kb": timing_rss_kb,
         "runs": args.runs,
         "median_ns": int(med_ns),
@@ -1594,6 +1673,10 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                 errs.extend(f"{cell}: {e}" for e in validate_timing(obj.get("timing"), t_gc))
                 gc_colls = safe_int((obj.get("gc_stats") or {}).get("collections"))
                 errs.extend(f"{cell}: {e}" for e in validate_work(obj.get("gc_work"), gc_colls))
+                # A single-process row stores only the exit work lines, so only the exit epoch record is checked against them.
+                for key, work_key, st, timed in (("gc_epoch", "gc_work", obj.get("gc_stats"), False), ("timing_epoch", "timing_run_work", obj.get("timing_gc_stats"), True)):
+                    exit_only = [d for d in obj.get(key) or [] if d.get("at") == "exit"]
+                    errs.extend(f"{cell}: {e}" for e in validate_epoch(exit_only, obj.get(work_key) or [], st, policy, timed, key))
                 errs.extend(f"{cell}: {e}" for e in validate_timing_work(
                     obj.get("timing_work"), obj.get("timing_run_work"), safe_int((t_gc or {}).get("collections"))
                 ))
@@ -1738,8 +1821,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
         library = fh.read()
     out: dict[str, object] = {}
     for tag, timing, prefixes in (
-        ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:")),
-        ("timing", True, ("bork gc timing:", "bork gc timing-work:")),
+        ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:", "bork gc epoch:")),
+        ("timing", True, ("bork gc timing:", "bork gc timing-work:", "bork gc epoch:")),
     ):
         if timing and policy == "off":
             continue
@@ -1760,6 +1843,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
             if policy == "off" and prefix.startswith("bork gc"):
                 continue
             key = prefix.rstrip(":").replace("bork ", "").replace(" ", "_").replace("-", "_")
+            if timing and key == "gc_epoch":
+                key = "timing_epoch"
             if prefix.encode() not in library:
                 out[key] = "not_instrumented"
                 continue
@@ -1769,6 +1854,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
                 errs.append(f"{key}_missing")
             elif prefix == "bork gc work:":
                 errs.extend(validate_work(lines_at(err, prefix, "exit"), collections))
+            elif prefix == "bork gc epoch:":
+                errs.extend(validate_epoch(lines, parse_prefixed_kv(err, "bork gc work:"), gc, policy, timing, key))
             elif prefix == "bork gc timing:":
                 errs.extend(validate_timing(lines[-1], gc))
             elif prefix == "bork gc timing-work:":
@@ -1780,16 +1867,34 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
     return out
 
 
+def pre_gate(captured: dict, policy: str) -> bool:
+    """Proof from a good memory capture that no counted backward lease existed. No data is no proof."""
+    if captured.get("memory_status") != "ok":
+        return False
+    if policy == "off":
+        meta = captured.get("arena_meta") or [{}]
+        return meta[-1].get("adaptive_backward") == "0" and meta[-1].get("hidden_backward") == "0"
+    stats = captured.get("gc_stats") or [{}]
+    return stats[-1].get("backward_seen") == "0"
+
+
 def cmd_ab(args: argparse.Namespace) -> int:
     global TIMEOUT_S, STAGE
     TIMEOUT_S = args.timeout_s
     with tempfile.TemporaryDirectory() as td:
         subs = {"REP": args.rep, "L": args.l, "N": args.n}
-        args.src, base = build_template(args.bork, args.baseline_lib, args.template, subs, td, "base")
+        baseline_bork = args.baseline_bork or args.bork
+        args.src, base = build_template(baseline_bork, args.baseline_lib, args.template, subs, td, "base")
         args.binary = build_template(args.bork, args.candidate_lib, args.template, subs, td, "cand")[1]
         args.mode, args.runs, args.workload = "ab", AB_PAIRS, os.path.basename(args.template)
         args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.candidate_lib)
-        prov = provenance(args, baseline_runtime_sha256=file_sha256(args.baseline_lib), baseline_binary_sha256=file_sha256(base))
+        prov = provenance(
+            args,
+            baseline_compiler_sha256=file_sha256(baseline_bork),
+            baseline_runtime_sha256=file_sha256(args.baseline_lib),
+            baseline_binary_sha256=file_sha256(base),
+            require_pre_gate=args.require_pre_gate,
+        )
         row = {**prov, "series": []}
         env = build_env(args.alloc, args.policy, args.k, args.work, False, False, None)
         try:
@@ -1821,6 +1926,9 @@ def cmd_ab(args: argparse.Namespace) -> int:
             return 1
         # The latest series decides; all of them stay in the row.
         verdict = row["series"][-1]["verdict"]
+        if args.require_pre_gate and not all(pre_gate(row[f"{side}_capture"], args.policy) for side in ("baseline", "candidate")):
+            print(json.dumps({**row, "verdict": verdict, "status": "DISQUALIFIED(pre_gate)"}))
+            return 1
         print(json.dumps({**row, "verdict": verdict, "status": "ok" if verdict == "PASS" else verdict}))
         return 0 if verdict == "PASS" else 1
 
@@ -1881,6 +1989,32 @@ def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: l
     return errs
 
 
+def epoch_phases(lines: list[dict[str, str]]) -> dict:
+    """build / stable_loop / teardown differences of the cumulative epoch records; `epoch` itself included."""
+    at = {d.get("at"): d for d in lines}
+    fields = ("epoch", "invalidations", "unchanged_analyses", "comparable_analyses", "stable_ns", "observed_ns")
+    value = lambda m, f: 0 if at[m][f] == "none" else int(at[m][f])
+    return {
+        "build": {f: value("1001", f) for f in fields},
+        "stable_loop": {f: value("1002", f) - value("1001", f) for f in fields},
+        "teardown": {f: value("exit", f) - value("1002", f) for f in fields},
+    }
+
+
+def check_stable_epoch(phases: dict, work: dict) -> list[str]:
+    """No invalidation in the stable loop, and analyses did run there (otherwise the zero proves nothing)."""
+    loop = phases["stable_loop"]
+    errs = []
+    if loop["epoch"] or loop["invalidations"]:
+        errs.append(f"FAIL(phase_epoch_moved:epoch={loop['epoch']},invalidations={loop['invalidations']})")
+    analyses = sum(work[k]["stable_loop"]["analyses"] for k in WORK_KINDS)
+    if analyses == 0:
+        errs.append("FAIL(phase_vacuous:no_analysis_in_stable_loop)")
+    elif (loop["comparable_analyses"], loop["unchanged_analyses"]) != (analyses, analyses):
+        errs.append(f"FAIL(phase_epoch:analyses={analyses},comparable={loop['comparable_analyses']},unchanged={loop['unchanged_analyses']})")
+    return errs
+
+
 def cmd_phases(args: argparse.Namespace) -> int:
     global TIMEOUT_S, STAGE
     TIMEOUT_S = args.timeout_s
@@ -1936,6 +2070,21 @@ def cmd_phases(args: argparse.Namespace) -> int:
                     errs.extend(str(d["status"]) for d in suffix if d.get("status") != "ok")
                 errs.extend(validate_timing(row["timing"], row["gc_stats"]))
         row["work_phases"] = work
+        row["gc_epoch"] = parse_prefixed_kv(err, "bork gc epoch:")
+        row["pause_max_ge_50ms"] = pause_flag(row["timing"])
+        with open(args.runtime_lib, "rb") as fh:
+            instrumented = b"bork gc epoch:" in fh.read()
+        if not instrumented:
+            row["epoch_phases"] = "not_instrumented"
+        else:
+            found = validate_epoch(row["gc_epoch"], row["gc_work"], row["gc_stats"], args.policy, args.policy != "off")
+            errs.extend(found)
+            if args.policy != "off" and work and not found:
+                if {d.get("at") for d in row["gc_epoch"]} != {"1001", "1002", "exit"}:
+                    errs.append("INCOMPLETE(phase_epoch_markers)")
+                else:
+                    row["epoch_phases"] = epoch_phases(row["gc_epoch"])
+                    errs.extend(check_stable_epoch(row["epoch_phases"], work))
         if args.policy == "off" or work:
             errs.extend(check_stable(args.n, args.policy, row["snapshots"], row["gc_work"], work))
         print(json.dumps({**row, "status": ";".join(errs) or "ok"}))
@@ -2050,6 +2199,8 @@ def main() -> int:
     ab.add_argument("--l", type=int, default=None)
     ab.add_argument("--n", type=int, default=None)
     ab.add_argument("--max-series", type=int, default=3)
+    ab.add_argument("--baseline-bork", default=None, help="compiler of the baseline side (default: --bork)")
+    ab.add_argument("--require-pre-gate", action="store_true", help="DISQUALIFIED(pre_gate) unless both sides show backward_seen=0")
     ab.set_defaults(func=cmd_ab)
     for x in (ph, ab):
         x.add_argument("--bork", required=True)
