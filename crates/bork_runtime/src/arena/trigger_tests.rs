@@ -861,19 +861,19 @@ fn timing_false_and_non_collecting_polls_make_zero_clock_calls() {
         assert_eq!(collect_once(Entry::Poll), Outcome::Collected(2));
         let (calls, events) = probe.take();
         assert_eq!(calls, 0, "timing=false must never read clock: {events:?}");
-        assert!(events.iter().all(|(n, _)| *n != "clock"));
+        assert!(events.iter().all(|(n, _)| !n.ends_with("clock")));
     });
     // timing=true: pre-gate, skipped, deferred, and blocked polls must not read clock.
     collector_test(cfg(GcMode::Tracing, false, 3, u64::MAX, true), || unsafe {
         let a = dynamic();
         let probe = ProbeGuard::install(phase_step);
         assert_eq!(collect_once(Entry::Poll), Outcome::PreGate);
-        let (calls, _) = collector::TIMING_PROBE.with(|s| {
+        let (calls, events) = collector::TIMING_PROBE.with(|s| {
             let p = s.borrow();
             let p = p.as_ref().unwrap();
             (p.calls, p.events.len())
         });
-        assert_eq!(calls, 0, "pre-gate poll must not read clock");
+        assert_eq!((calls, events), (0, 0), "pre-gate poll must not read clock");
         drop(probe);
 
         let b = dynamic();
@@ -900,6 +900,7 @@ fn timing_false_and_non_collecting_polls_make_zero_clock_calls() {
         });
         let (calls, events) = probe.take();
         assert_eq!(calls, 0, "skipped/deferred/blocked polls must not read clock: {events:?}");
+        assert!(events.iter().all(|(n, _)| !n.ends_with("clock")), "{events:?}");
     });
 }
 

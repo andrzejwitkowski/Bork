@@ -876,9 +876,9 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let runtime = runtime.borrow();
         (runtime.config.timing, runtime.count_work)
     });
-    let pause_t0 = timing_now(timing);
-    // Telemetry only: the topology this analysis starts from, read before anything can change it.
+    // Telemetry only: the topology this analysis starts from, read before anything can change it (and before the pause).
     let epoch_token = if count_work { super::epoch::stable_token() } else { None };
+    let pause_t0 = timing_now(timing);
     let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         probe_event("take_work");

@@ -125,8 +125,8 @@ fn record(hook: Hook) {
     });
 }
 
-/// The collector is about to run an analysis that started from `token`. `previous` is always overwritten, so a missing
-/// token never leaves an older one to be compared as the preceding analysis.
+/// An analysis has run; `token` is the topology it started from, taken before it and its destruction. `previous` is
+/// always overwritten, so a missing token never leaves an older one to be compared as the preceding analysis.
 pub(super) fn note_analysis(token: Option<GraphEpochToken>) {
     if !DIAGNOSE.get() {
         return;
