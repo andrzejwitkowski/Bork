@@ -10,6 +10,7 @@ use super::collector_tests::{collector_test, gated_pair, handle, no_trace, RC};
 use super::epoch::{self, checkpoint, current_value, epoch_matches, stable_token, Hook};
 use super::gc_config::{GcConfig, GcMode};
 use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
+use super::trigger_tests::ProbeGuard;
 use super::*;
 use crate::refs::*;
 
@@ -395,7 +396,7 @@ fn epoch_t19_random_mutations_never_keep_the_epoch() {
     });
 }
 
-// ---- PR 2: telemetry -----------------------------------------------------------------------------------------------
+// ---- Telemetry (#499) -----------------------------------------------------------------------------------------------
 
 const RC_TIMED: GcConfig = GcConfig { timing: true, ..RC };
 
@@ -442,19 +443,17 @@ fn epoch_telemetry_counts_each_cause_once_and_the_sum_matches() {
         assert_eq!((num("invalidations"), num("gate_activations")), (0, 0));
         open();
         assert_eq!(num("gate_activations"), 1);
-        for (i, hook) in [Hook::Create, Hook::Destroy, Hook::Attribute, Hook::Register, Hook::Store, Hook::MoveDrop, Hook::Callback]
-            .into_iter()
-            .enumerate()
-        {
-            let before = num(CAUSES[i]);
+        let hooks = [Hook::Create, Hook::Destroy, Hook::Attribute, Hook::Register, Hook::Store, Hook::MoveDrop, Hook::Callback];
+        for (hook, cause) in hooks.into_iter().zip(CAUSES) {
+            let before = num(cause);
             epoch::changed(hook);
             epoch::changed(hook);
-            assert_eq!(num(CAUSES[i]), before + 2, "{hook:?}");
+            assert_eq!(num(cause), before + 2, "{hook:?}");
         }
         assert_eq!(CAUSES.iter().map(|c| num(c)).sum::<u64>(), num("invalidations"));
         assert_eq!(num("epoch"), num("invalidations") + 1);
-        // Telemetry off (no stats, no timing): the epoch still moves, nothing is recorded.
     });
+    // Telemetry off (no stats, no timing): the epoch still moves, nothing is recorded.
     collector_test(RC, || unsafe {
         open();
         dynamic();
@@ -546,15 +545,18 @@ fn at(t: u64) {
     collector::TIMING_PROBE.with(|slot| slot.borrow_mut().as_mut().expect("probe").tick_ns = t);
 }
 
-fn clock_reads() -> usize {
+/// Probe events with one of `names` since the previous call.
+fn reads(names: &[&str]) -> usize {
     collector::TIMING_PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let p = slot.as_mut().expect("probe");
-        let n = p.events.iter().filter(|(name, _)| *name == "clock" || *name == "epoch_clock").count();
+        let n = p.events.iter().filter(|(name, _)| names.contains(name)).count();
         p.events.clear();
         n
     })
 }
+
+const ANY_CLOCK: &[&str] = &["clock", "epoch_clock"];
 
 fn times() -> (u64, u64) {
     (num("stable_ns"), num("observed_ns"))
@@ -563,7 +565,7 @@ fn times() -> (u64, u64) {
 #[test]
 fn epoch_telemetry_stable_time_is_counted_once_between_collection_and_change() {
     collector_test(RC_TIMED, || unsafe {
-        collector::TIMING_PROBE.with(|s| *s.borrow_mut() = Some(collector::TimingProbe::new(|_| 0)));
+        let _probe = ProbeGuard::install(|_| 0);
         let (a, b) = (dynamic(), dynamic());
         handle(b, a); // the gate opens at t=0
         assert_eq!(times(), (0, 0));
@@ -572,12 +574,12 @@ fn epoch_telemetry_stable_time_is_counted_once_between_collection_and_change() {
         at(25);
         analyse(); // no change: the interval keeps its start
         at(60);
-        clock_reads();
+        reads(ANY_CLOCK);
         dynamic(); // closes it
-        assert_eq!(clock_reads(), 1);
+        assert_eq!(reads(ANY_CLOCK), 1);
         at(65);
         dynamic();
-        assert_eq!(clock_reads(), 0, "a change with no open interval reads no clock");
+        assert_eq!(reads(ANY_CLOCK), 0, "a change with no open interval reads no clock");
         at(80);
         analyse();
         at(100);
@@ -591,14 +593,12 @@ fn epoch_telemetry_stable_time_is_counted_once_between_collection_and_change() {
         bork_arena_release_strong(a);
         bork_arena_release_strong(b); // garbage cycle a <-> b, topology unchanged
         at(120);
-        clock_reads();
+        reads(ANY_CLOCK);
         analyse();
         assert!(!alive(a) && !alive(b));
-        let epoch_reads = collector::TIMING_PROBE.with(|s| s.borrow().as_ref().unwrap().events.iter().filter(|e| e.0 == "epoch_clock").count());
-        assert_eq!(epoch_reads, 0);
+        assert_eq!(reads(&["epoch_clock"]), 0);
         at(130);
         assert_eq!(times(), (75 + 10 + 10, 130));
-        collector::TIMING_PROBE.with(|s| s.borrow_mut().take());
     });
     // Domain reset: the next runtime starts from nothing.
     collector_test(RC, || {

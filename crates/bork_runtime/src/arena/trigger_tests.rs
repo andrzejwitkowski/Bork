@@ -712,10 +712,10 @@ fn config_child_body() {
 
 // ---- Deterministic timing boundary contract tests (#394) -----------------------------------------------------------
 
-struct ProbeGuard;
+pub(super) struct ProbeGuard;
 
 impl ProbeGuard {
-    fn install(step_ns: impl Fn(&'static str) -> u64 + 'static) -> Self {
+    pub(super) fn install(step_ns: impl Fn(&'static str) -> u64 + 'static) -> Self {
         collector::TIMING_PROBE.with(|slot| {
             *slot.borrow_mut() = Some(collector::TimingProbe::new(step_ns));
         });

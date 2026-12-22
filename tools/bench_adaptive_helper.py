@@ -1674,7 +1674,10 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                 gc_colls = safe_int((obj.get("gc_stats") or {}).get("collections"))
                 errs.extend(f"{cell}: {e}" for e in validate_work(obj.get("gc_work"), gc_colls))
                 # A single-process row stores only the exit work lines, so only the exit epoch record is checked against them.
-                for key, work_key, st, timed in (("gc_epoch", "gc_work", obj.get("gc_stats"), False), ("timing_epoch", "timing_run_work", obj.get("timing_gc_stats"), True)):
+                for key, work_key, st, timed in (
+                    ("gc_epoch", "gc_work", obj.get("gc_stats"), False),
+                    ("timing_epoch", "timing_run_work", obj.get("timing_gc_stats"), True),
+                ):
                     exit_only = [d for d in obj.get(key) or [] if d.get("at") == "exit"]
                     errs.extend(f"{cell}: {e}" for e in validate_epoch(exit_only, obj.get(work_key) or [], st, policy, timed, key))
                 errs.extend(f"{cell}: {e}" for e in validate_timing_work(
@@ -1933,6 +1936,15 @@ def cmd_ab(args: argparse.Namespace) -> int:
         return 0 if verdict == "PASS" else 1
 
 
+def split_phases(at: dict[str, dict[str, int]]) -> dict:
+    """build = at 1001, stable_loop = 1002 - 1001, teardown = exit - 1002, from cumulative values."""
+    return {
+        "build": at["1001"],
+        "stable_loop": {f: at["1002"][f] - v for f, v in at["1001"].items()},
+        "teardown": {f: at["exit"][f] - v for f, v in at["1002"].items()},
+    }
+
+
 def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
     """build = at 1001, stable_loop = 1002 - 1001, teardown = exit - 1002, per kind, from cumulative counters."""
     out: dict = {}
@@ -1946,11 +1958,7 @@ def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
             at[d["at"]] = {f: parse_strict_u64(f"{kind}.{f}", d.get(f), 0) for f in fields}
         if set(at) != {"1001", "1002", "exit"}:
             raise ValueError(f"missing marker for {kind}: have {sorted(at)}")
-        out[kind] = {
-            "build": at["1001"],
-            "stable_loop": {f: at["1002"][f] - at["1001"][f] for f in fields},
-            "teardown": {f: at["exit"][f] - at["1002"][f] for f in fields},
-        }
+        out[kind] = split_phases(at)
         for phase, vals in out[kind].items():
             negative = [f for f, v in vals.items() if v < 0]
             if negative:
@@ -1990,15 +1998,10 @@ def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: l
 
 
 def epoch_phases(lines: list[dict[str, str]]) -> dict:
-    """build / stable_loop / teardown differences of the cumulative epoch records; `epoch` itself included."""
-    at = {d.get("at"): d for d in lines}
+    """Phase differences of validated epoch records, `epoch` itself included. A `none` (no epoch yet, or no timing)
+    counts as 0 here: the raw records stay in the row."""
     fields = ("epoch", "invalidations", "unchanged_analyses", "comparable_analyses", "stable_ns", "observed_ns")
-    value = lambda m, f: 0 if at[m][f] == "none" else int(at[m][f])
-    return {
-        "build": {f: value("1001", f) for f in fields},
-        "stable_loop": {f: value("1002", f) - value("1001", f) for f in fields},
-        "teardown": {f: value("exit", f) - value("1002", f) for f in fields},
-    }
+    return split_phases({d["at"]: {f: 0 if d[f] == "none" else int(d[f]) for f in fields} for d in lines})
 
 
 def check_stable_epoch(phases: dict, work: dict) -> list[str]:

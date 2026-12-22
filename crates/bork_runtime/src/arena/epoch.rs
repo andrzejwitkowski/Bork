@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::time::Instant;
 
-use super::collector::{elapsed_ns, epoch_now};
+use super::collector::{elapsed_ns, epoch_now, fmt_opt_u64};
 use super::{gc_config, in_transaction, RUNTIME};
 
 thread_local! {
@@ -20,10 +20,9 @@ thread_local! {
     static DIAG: Cell<Diag> = const { Cell::new(Diag::ZERO) };
 }
 
-/// Per-domain telemetry (#499 PR 2): O(1), meaningful only while `DIAGNOSE` is set.
+/// Per-domain telemetry (#499): O(1), meaningful only while `DIAGNOSE` is set.
 #[derive(Clone, Copy)]
 pub(super) struct Diag {
-    gate_activations: u64,
     /// Indexed by `Hook`. Every entry is at most the epoch value, whose overflow is fatal, so none can overflow first.
     causes: [u64; 7],
     unchanged_analyses: u64,
@@ -40,7 +39,6 @@ pub(super) struct Diag {
 
 impl Diag {
     const ZERO: Diag = Diag {
-        gate_activations: 0,
         causes: [0; 7],
         unchanged_analyses: 0,
         comparable_analyses: 0,
@@ -90,7 +88,7 @@ pub(super) fn activate(diagnose: bool, timing: bool) {
     EPOCH.set(1);
     DIAGNOSE.set(diagnose);
     let observed_from = timing.then(epoch_now);
-    DIAG.set(Diag { gate_activations: 1, observed_from, ..Diag::ZERO });
+    DIAG.set(Diag { observed_from, ..Diag::ZERO });
 }
 
 pub(super) fn deactivate() {
@@ -173,18 +171,18 @@ pub(super) fn report_line(at: &str) -> String {
         }
         None => (None, None),
     };
-    let opt = super::collector::fmt_opt_u64;
     let [create, destroy, attribute, register, store, move_drop, callback] = d.causes;
     format!(
         "bork gc epoch: at={at} epoch={} invalidations={} gate_activations={} invalidations_create={create} invalidations_destroy={destroy} invalidations_attribute={attribute} invalidations_register={register} invalidations_store={store} invalidations_move_drop={move_drop} invalidations_callback={callback} unchanged_analyses={} comparable_analyses={} missing_tokens={} stable_ns={} observed_ns={}",
-        opt((value != 0).then_some(value)),
+        fmt_opt_u64((value != 0).then_some(value)),
         value.saturating_sub(1),
-        d.gate_activations,
+        // The gate opens once per domain, and the epoch is nonzero from then on.
+        u8::from(value != 0),
         d.unchanged_analyses,
         d.comparable_analyses,
         d.missing_tokens,
-        opt(stable),
-        opt(observed),
+        fmt_opt_u64(stable),
+        fmt_opt_u64(observed),
     )
 }
 

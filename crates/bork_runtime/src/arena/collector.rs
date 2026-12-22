@@ -424,6 +424,11 @@ impl TimingProbe {
             events: Vec::new(),
         }
     }
+
+    fn stamp(&mut self, event: &'static str) -> Instant {
+        self.events.push((event, self.tick_ns));
+        self.base + std::time::Duration::from_nanos(self.tick_ns)
+    }
 }
 
 #[cfg(test)]
@@ -444,12 +449,7 @@ pub(super) fn epoch_now() -> Instant {
 pub(super) fn epoch_now() -> Instant {
     // `try_with`: the exit report runs in a TLS destructor, where the probe may already be gone.
     TIMING_PROBE
-        .try_with(|slot| {
-            slot.borrow_mut().as_mut().map(|p| {
-                p.events.push(("epoch_clock", p.tick_ns));
-                p.base + std::time::Duration::from_nanos(p.tick_ns)
-            })
-        })
+        .try_with(|slot| slot.borrow_mut().as_mut().map(|p| p.stamp("epoch_clock")))
         .ok()
         .flatten()
         .unwrap_or_else(Instant::now)
@@ -463,8 +463,7 @@ pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
     TIMING_PROBE.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.calls += 1;
-            p.events.push(("clock", p.tick_ns));
-            Some(p.base + std::time::Duration::from_nanos(p.tick_ns))
+            Some(p.stamp("clock"))
         } else {
             Some(Instant::now())
         }
