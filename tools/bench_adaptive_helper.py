@@ -195,11 +195,17 @@ def load_manifest(path: str) -> list[str]:
     return names
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 EPOCH_CAUSES = tuple(f"invalidations_{c}" for c in ("create", "destroy", "attribute", "register", "store", "move_drop", "callback"))
 # Cumulative within one process; `epoch`, `stable_ns` and `observed_ns` may be `none`.
 EPOCH_COUNTERS = ("invalidations", "gate_activations", *EPOCH_CAUSES, "unchanged_analyses", "comparable_analyses", "missing_tokens")
 EPOCH_OPTIONAL = ("epoch", "stable_ns", "observed_ns")
+# `bork gc memo:` (#500), R policies only: cumulative; the two times are `none` with timing off.
+MEMO_POLICIES = ("rc", "rc-hybrid")
+MEMO_NOOPS = ("noop_active", "noop_pressure", "noop_pressure_empty")
+MEMO_MISSES = ("miss_none", "miss_epoch", "miss_below", "miss_overflow", "miss_legacy")
+MEMO_COUNTERS = ("certified_noop", *MEMO_NOOPS, *MEMO_MISSES)
+MEMO_TIMES = ("certified_ns", "certified_max_ns")
 PAUSE_FLAG_NS = 50_000_000
 WORK_KINDS = ("full", "incremental")
 WORK_U64_FIELDS = (
@@ -382,7 +388,7 @@ def lines_at(text: str, prefix: str, at: str) -> list[dict[str, str]]:
 
 
 def validate_work(lines: object, collections: int | None, label: str = "gc_work") -> list[str]:
-    # `analyses == collections` is true of today's collector only (contract for #500 in the benchmark doc).
+    # A certified no-op (#500) is neither an analysis nor a collection, so this holds with certificates too.
     if not isinstance(lines, list) or not all(isinstance(d, dict) for d in lines) or sorted(str(d.get("kind")) for d in lines) != sorted(WORK_KINDS):
         return [f"INCOMPLETE({label}_missing)"]
     errs, total = [], 0
@@ -519,6 +525,68 @@ def validate_epoch(
     if previous is not None and gc_st is not None and not errs:
         if str(gc_st.get("backward_seen")) != ("0" if previous["epoch"] is None else "1"):
             errs.append(f"{label}: epoch={previous['epoch']} disagrees with backward_seen={gc_st.get('backward_seen')}")
+    return errs
+
+
+def validate_memo(
+    lines: object,
+    gc_st: dict | None,
+    policy: str,
+    timing: bool,
+    label: str = "gc_memo",
+    markers: tuple[str, ...] | list[str] = ("exit",),
+    matched: bool = True,
+) -> list[str]:
+    """The `bork gc memo:` records of ONE process, in output order (RFC 0008 §9.6), against its own `gc_st`.
+
+    `matched`: compiler and runtime are both the candidate's, so every poll must be a tracked one. Otherwise the whole
+    program polls the ordinary way and nothing may be certified."""
+    if policy not in MEMO_POLICIES:
+        return [f"{label}: memo line in {policy} mode"] if lines else []
+    if not isinstance(lines, list) or not lines or not all(isinstance(d, dict) for d in lines):
+        return [f"INCOMPLETE({label}_missing)"]
+    ats = [str(d.get("at")) for d in lines]
+    if ats != list(markers):
+        absent = [a for a in markers if a not in ats]
+        return [f"INCOMPLETE({label}_missing:{','.join(absent)})" if absent else f"{label}: markers {ats}, want {list(markers)}"]
+    errs: list[str] = []
+    previous: dict[str, int] | None = None
+    for d in lines:
+        where = f"{label}[{d['at']}]"
+        try:
+            v = {f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in MEMO_COUNTERS}
+            if timing:
+                v.update({f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in MEMO_TIMES})
+            elif any(d.get(f) != "none" for f in MEMO_TIMES):
+                errs.append(f"{where}: certified time with timing off")
+        except ValueError as exc:
+            return errs + [str(exc)]
+        if v["certified_noop"] != sum(v[f] for f in MEMO_NOOPS):
+            errs.append(f"{where}: R3: certified_noop={v['certified_noop']} != sum of noop_*")
+        if timing and (v["certified_max_ns"] > v["certified_ns"] or (v["certified_ns"] and not v["certified_noop"])):
+            errs.append(f"{where}: certified_ns={v['certified_ns']} max={v['certified_max_ns']} for {v['certified_noop']} no-ops")
+        if v["miss_legacy"] and (matched or v["certified_noop"]):
+            errs.append(f"{where}: miss_legacy={v['miss_legacy']} certified_noop={v['certified_noop']} (matched pair: {matched})")
+        if previous is not None and (back := [f for f in v if v[f] < previous[f]]):
+            errs.append(f"{where}: not monotonic: {back}")
+        previous = v
+    if not isinstance(gc_st, dict):
+        return errs + [f"INCOMPLETE({label}_without_gc_stats)"]
+    try:
+        gc = {f: parse_strict_u64(f"gc_stats.{f}", gc_st.get(f), 0) for f in ("counted_polls", "collections", "deferred", "k", "work", *GC_CAUSE_FIELDS)}
+    except ValueError as exc:
+        return errs + [str(exc)]
+    want = gc["collections"] - gc["cause_forced"] + v["certified_noop"] + gc["deferred"]
+    if gc["counted_polls"] != want:
+        errs.append(f"{label}: R4: counted_polls={gc['counted_polls']} != {want}")
+    want = gc["collections"] - gc["cause_forced"] - gc["cause_eager"]
+    if sum(v[f] for f in MEMO_MISSES) != want:
+        errs.append(f"{label}: R5: misses={sum(v[f] for f in MEMO_MISSES)} != {want} unforced collections")
+    # The causes that WORK=0 rules out for a collection (`validate_runtime`) are ruled out for a no-op too.
+    if gc["work"] == 0:
+        for f, ruled_out in (("noop_pressure_empty", True), ("noop_active", gc["k"] > 1), ("noop_pressure", gc["k"] == 1)):
+            if ruled_out and v[f]:
+                errs.append(f"{label}: WORK=0 rollback violation (K={gc['k']}): {f}={v[f]}")
     return errs
 
 
@@ -792,7 +860,7 @@ def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | No
                     errs.append(f"INCOMPLETE(timing_fields:{f}={raw!r})")
             elif raw != "none":
                 errs.append(f"timing.{f}={raw!r} expected 'none' when collections==0")
-        # One sample per collection today; #500 adds events that are not analyses (see the benchmark doc).
+        # One sample per collection; certified no-ops have their own clock (`bork gc memo:`).
         if "pause_n" in vals and vals["pause_n"] != colls:
             errs.append(f"INCOMPLETE(timing_coverage:pause_n={vals['pause_n']},collections={colls})")
 
@@ -1039,6 +1107,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         errs.extend(validate_snapshots(snap_lines, req_markers))
     memory_markers = [*dict.fromkeys([*(str(s.get("marker")) for s in snap_lines), *req_markers]), "exit"]
     errs.extend(validate_epoch(gc_epoch, parse_prefixed_kv(mem_err, "bork gc work:"), gc_st, args.policy, False, markers=memory_markers))
+    gc_memo = parse_prefixed_kv(mem_err, "bork gc memo:")
+    errs.extend(validate_memo(gc_memo, gc_st, args.policy, False, markers=memory_markers))
 
     # Optional steady RSS run
     steady_info = {"rss_steady_kb": "na", "steady_n": 0, "steady_duration_ns": 0}
@@ -1067,6 +1137,7 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
     timing_run_work: list[dict[str, str]] = []
     timing_rss_kb = None
     timing_epoch: list[dict[str, str]] = []
+    timing_memo: list[dict[str, str]] = []
     if args.policy != "off":
         env_t = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=True, snapshots=None)
         STAGE = "timing"
@@ -1112,6 +1183,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         errs.extend(validate_timing_work(timing_work, timing_run_work, safe_int((timing_gc or {}).get("collections"))))
         timing_epoch = parse_prefixed_kv(t_err, "bork gc epoch:")
         errs.extend(validate_epoch(timing_epoch, parse_prefixed_kv(t_err, "bork gc work:"), timing_gc, args.policy, True, "timing_epoch"))
+        timing_memo = parse_prefixed_kv(t_err, "bork gc memo:")
+        errs.extend(validate_memo(timing_memo, timing_gc, args.policy, True, "timing_memo"))
 
     # Workload-specific checks (never default missing required metrics to 0 or na)
     if args.check.startswith("reclaim>=") and args.policy != "off":
@@ -1229,6 +1302,8 @@ def run_cell(args: argparse.Namespace, prov: dict) -> int:
         "timing_run_work": timing_run_work,
         "gc_epoch": gc_epoch,
         "timing_epoch": timing_epoch,
+        "gc_memo": gc_memo,
+        "timing_memo": timing_memo,
         # Latency information only: it never changes a status or a verdict.
         "pause_max_ge_50ms": pause_flag(timing_st),
         "timing_rss_kb": timing_rss_kb,
@@ -1718,6 +1793,9 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                     ("gc_epoch", "gc_work", obj.get("gc_stats"), False),
                     ("timing_epoch", "timing_run_work", obj.get("timing_gc_stats"), True),
                 ):
+                    memo_key = key.replace("epoch", "memo")
+                    memo = [d for d in obj.get(memo_key) or [] if d.get("at") == "exit"]
+                    errs.extend(f"{cell}: {e}" for e in validate_memo(memo, st, policy, timed, memo_key))
                     exit_only = [d for d in obj.get(key) or [] if d.get("at") == "exit"]
                     errs.extend(f"{cell}: {e}" for e in validate_epoch(exit_only, obj.get(work_key) or [], st, policy, timed, key))
                 errs.extend(f"{cell}: {e}" for e in validate_timing_work(
@@ -1854,7 +1932,7 @@ def ab_verdict(ratios: list[float]) -> dict:
     return {"median_ratio": statistics.median(s), "ratio_ci_lo": lo, "ratio_ci_hi": hi, "verdict": verdict}
 
 
-def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | None, work: str | None, want_stdout: str) -> dict:
+def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | None, work: str | None, want_stdout: str, matched: bool = True) -> dict:
     """Separate stats and timing runs; never part of the timed pairs and never part of the A/B verdict.
 
     Each run gets a `*_status`: ok, FAIL, TIMEOUT or INCOMPLETE. A line the runtime library cannot print at all is
@@ -1864,8 +1942,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
         library = fh.read()
     out: dict[str, object] = {}
     for tag, timing, prefixes in (
-        ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:", "bork gc epoch:")),
-        ("timing", True, ("bork gc timing:", "bork gc timing-work:", "bork gc epoch:")),
+        ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:", "bork gc epoch:", "bork gc memo:")),
+        ("timing", True, ("bork gc timing:", "bork gc timing-work:", "bork gc epoch:", "bork gc memo:")),
     ):
         if timing and policy == "off":
             continue
@@ -1884,12 +1962,14 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
         errs = []
         if policy == "off" and parse_prefixed_kv(err, "bork gc epoch:"):
             errs.append("gc_epoch: epoch line in Off mode")
+        if policy not in MEMO_POLICIES:
+            errs.extend(validate_memo(parse_prefixed_kv(err, "bork gc memo:"), gc, policy, timing))
         for prefix in prefixes:
-            if policy == "off" and prefix.startswith("bork gc"):
+            if policy == "off" and prefix.startswith("bork gc") or prefix == "bork gc memo:" and policy not in MEMO_POLICIES:
                 continue
             key = prefix.rstrip(":").replace("bork ", "").replace(" ", "_").replace("-", "_")
-            if timing and key == "gc_epoch":
-                key = "timing_epoch"
+            if timing and key in ("gc_epoch", "gc_memo"):
+                key = key.replace("gc_", "timing_")
             if prefix.encode() not in library:
                 out[key] = "not_instrumented"
                 continue
@@ -1901,6 +1981,8 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
                 errs.extend(validate_work(lines_at(err, prefix, "exit"), collections))
             elif prefix == "bork gc epoch:":
                 errs.extend(validate_epoch(lines, parse_prefixed_kv(err, "bork gc work:"), gc, policy, timing, key))
+            elif prefix == "bork gc memo:":
+                errs.extend(validate_memo(lines, gc, policy, timing, key, matched=matched))
             elif prefix == "bork gc timing:":
                 errs.extend(validate_timing(lines[-1], gc))
             elif prefix == "bork gc timing-work:":
@@ -1966,7 +2048,9 @@ def cmd_ab(args: argparse.Namespace) -> int:
                     break
             STAGE = "capture"
             for side, binary, lib in (("baseline", base, args.baseline_lib), ("candidate", args.binary, args.candidate_lib)):
-                row[f"{side}_capture"] = capture(binary, lib, args.alloc, args.policy, args.k, args.work, stdout)
+                # The baseline may be an older compiler on a newer runtime.
+                matched = side == "candidate" or baseline_bork == args.bork
+                row[f"{side}_capture"] = capture(binary, lib, args.alloc, args.policy, args.k, args.work, stdout, matched)
         except CellTimeout:
             print(json.dumps({**row, "status": f"TIMEOUT({STAGE}:{TIMEOUT_S:g})"}))
             return 1
@@ -2059,15 +2143,22 @@ def epoch_phases(lines: list[dict[str, str]]) -> dict:
     return split_phases({d["at"]: {f: 0 if d[f] == "none" else int(d[f]) for f in fields} for d in lines})
 
 
-def check_stable_epoch(phases: dict, work: dict) -> list[str]:
-    """No invalidation in the stable loop, and analyses did run there (otherwise the zero proves nothing)."""
+def memo_phases(lines: list[dict[str, str]]) -> dict:
+    """Phase differences of validated memo records; `certified_max_ns` is no counter and stays in the raw ones."""
+    fields = (*MEMO_COUNTERS, "certified_ns")
+    return split_phases({d["at"]: {f: 0 if d[f] == "none" else int(d[f]) for f in fields} for d in lines})
+
+
+def check_stable_epoch(phases: dict, work: dict, certified_noop: int = 0) -> list[str]:
+    """No invalidation in the stable loop, and generations were settled there (otherwise the zero proves nothing): by an
+    analysis, or by a certificate."""
     loop = phases["stable_loop"]
     errs = []
     if loop["epoch"] or loop["invalidations"]:
         errs.append(f"FAIL(phase_epoch_moved:epoch={loop['epoch']},invalidations={loop['invalidations']})")
     analyses = sum(work[k]["stable_loop"]["analyses"] for k in WORK_KINDS)
-    if analyses == 0:
-        errs.append("FAIL(phase_vacuous:no_analysis_in_stable_loop)")
+    if analyses + certified_noop == 0:
+        errs.append("FAIL(phase_vacuous:no_generation_in_stable_loop)")
     elif (loop["comparable_analyses"], loop["unchanged_analyses"]) != (analyses, analyses):
         errs.append(f"FAIL(phase_epoch:analyses={analyses},comparable={loop['comparable_analyses']},unchanged={loop['unchanged_analyses']})")
     return errs
@@ -2130,8 +2221,19 @@ def cmd_phases(args: argparse.Namespace) -> int:
         row["work_phases"] = work
         row["gc_epoch"] = parse_prefixed_kv(err, "bork gc epoch:")
         row["pause_max_ge_50ms"] = pause_flag(row["timing"])
+        row["gc_memo"] = parse_prefixed_kv(err, "bork gc memo:")
         with open(args.runtime_lib, "rb") as fh:
-            instrumented = b"bork gc epoch:" in fh.read()
+            library = fh.read()
+        instrumented = b"bork gc epoch:" in library
+        noops = 0
+        if b"bork gc memo:" not in library:
+            row["memo_phases"] = "not_instrumented"
+        else:
+            found = validate_memo(row["gc_memo"], row["gc_stats"], args.policy, True, markers=("1001", "1002", "exit"), matched=not args.mixed_pair)
+            errs.extend(found)
+            if row["gc_memo"] and not found:
+                row["memo_phases"] = memo_phases(row["gc_memo"])
+                noops = row["memo_phases"]["stable_loop"]["certified_noop"]
         if not instrumented:
             row["epoch_phases"] = "not_instrumented"
         else:
@@ -2139,7 +2241,7 @@ def cmd_phases(args: argparse.Namespace) -> int:
             errs.extend(found)
             if args.policy != "off" and work and not found:
                 row["epoch_phases"] = epoch_phases(row["gc_epoch"])
-                errs.extend(check_stable_epoch(row["epoch_phases"], work))
+                errs.extend(check_stable_epoch(row["epoch_phases"], work, noops))
         if args.policy == "off" or work:
             errs.extend(check_stable(args.n, args.policy, row["snapshots"], row["gc_work"], work))
         print(json.dumps({**row, "status": ";".join(errs) or "ok"}))
@@ -2246,6 +2348,7 @@ def main() -> int:
     ph.add_argument("--runs", type=int, default=5)
     ph.add_argument("--resume", default=None)
     ph.add_argument("--rss-overhead", action="store_true", help="also time the phases under the RSS sampler")
+    ph.add_argument("--mixed-pair", action="store_true", help="compiler and runtime of different versions: only ordinary polls, nothing certified (#500)")
     ph.set_defaults(func=cmd_phases)
     ab = sub.add_parser("ab", help="paired runtime A/B: ratio = candidate / baseline")
     ab.add_argument("--template", required=True)
