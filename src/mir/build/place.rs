@@ -3,7 +3,7 @@
 use super::expr::span_of;
 use super::{BuildError, FnBuilder, Res, SinkKey};
 use crate::ast::BinOp;
-use crate::hir::{HirExpr, HirExprKind};
+use crate::hir::{HirExpr, HirExprKind, UseKind};
 use crate::mir::body::*;
 use crate::mir::capability::Capability;
 use crate::span::Span;
@@ -155,20 +155,51 @@ impl<'a> FnBuilder<'a> {
         Ok(Operand::Copy(Place::local(dst)))
     }
 
+    /// Records that `local` was given an array it may not own: only a literal, a call result and a `move`/`promote` are
+    /// built in the binding's own arena; a field read or a slice still points into the array's owner.
+    pub(super) fn note_array_view(&mut self, local: Local, value: &HirExpr, span: Span) -> Res<()> {
+        if !self.tcx.is_array(self.locals[local.0 as usize].ty) {
+            return Ok(());
+        }
+        let mut tails = Vec::new();
+        super::sinks::value_tails(value, &mut tails);
+        let owned = |t: &&HirExpr| {
+            matches!(
+                t.kind,
+                HirExprKind::ArrayLit { .. }
+                    | HirExprKind::Call { .. }
+                    | HirExprKind::Ident { use_kind: UseKind::Move | UseKind::Promote, .. }
+            )
+        };
+        if !tails.iter().all(owned) {
+            self.viewed_arrays.insert(local);
+            if self.stored_arrays.contains(&local) {
+                return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// An element of type `elem` is stored through `local`. A text/array descriptor names no owner arena, so unless `local`
+    /// owns the array the store would land in this function's (dying) region.
+    pub(super) fn note_array_store(&mut self, local: Local, elem: TyId, span: Span) -> Res<()> {
+        let t = self.tcx;
+        if t.is_managed_ref(elem) || t.is_string(elem) || t.is_array(elem) {
+            self.stored_arrays.insert(local);
+            // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
+            if t.is_rw_ref(self.locals[local.0 as usize].ty) || self.viewed_arrays.contains(&local) {
+                return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
+            }
+        }
+        Ok(())
+    }
+
     /// Stores into `place[idx]` / `vec[idx]`.
     pub(super) fn assign_index(&mut self, name: &str, index: &HirExpr, value: &HirExpr, span: Span) -> Res<()> {
         let local = self.lookup(name, span)?;
         let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
         let idx = self.bare_operand(index)?;
-        let ty = self.locals[local.0 as usize].ty;
-        // A text/array descriptor names no owner arena, so the store would land in this callee's (dying) region.
-        let t = self.tcx;
-        // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
-        if t.is_rw_ref(ty)
-            && (t.is_managed_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
-        {
-            return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
-        }
+        self.note_array_store(local, value.ty, span)?;
         let base = Place::local(local);
         self.bounds_guard(&base, &idx, span, value);
         let slot = Place { local, proj: vec![Proj::Index(Box::new(idx.clone()))] };

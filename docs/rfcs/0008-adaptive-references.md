@@ -559,7 +559,9 @@ The MIR verifier is the source of truth for SP. **[AUDIT A5]**
 **Entry points (#500).** Generated code calls `bork_gc_poll_tracked`. Calling it is a promise that this compiler reports
 every graph mutation (§9.5, H1-H7). The compiler also emits a *weak* definition whose body only calls `bork_gc_poll`: a
 runtime archive that has the strong symbol overrides it, an older archive falls back to the ordinary poll. A program
-of an older compiler calls `bork_gc_poll` and keeps the ordinary collection. If a later runtime needs a hook this symbol
+of an older compiler calls `bork_gc_poll` and keeps the ordinary collection on the release runtime. Under `debug-runtime`
+that holds only for compilers from 6374bfb on: an earlier one lacks the `SlotTake` hook, and the re-trace checkpoint (§9.5)
+may rightly abort its programs. Both polls MUST sit in one archive member: a weak definition never extracts one by itself. If a later runtime needs a hook this symbol
 does not promise, it MUST introduce a new symbol and stop treating this one as tracked.
 
 Hoisting a poll out of a loop is allowed only if there is no pending work before entering the loop, the pending work has been fully handled, or a periodic poll is kept inside the loop.
@@ -721,7 +723,7 @@ missing entry means `rc(v) = base(v)`.
 
 **Theorem C.** Let all of D be live at `t0`, let a stable `t1` have the token `τ0`, and let `rc_1(v) >= base(v)` for every
 `v ∈ D`. Then `Garbage(D, t1) = ∅`.
-*Proof.* Equal tokens mean equal D and equal E with multiplicity (§9.5), so `internal_1 = internal_0` and
+*Proof.* Live arenas are never garbage of S = D (Safety Lemma, §8.2), so D live at `t0` means `Reachable_0(D) = D`. Equal tokens mean equal D and equal E with multiplicity (§9.5), so `internal_1 = internal_0` and
 `external_1(v) = rc_1(v) - internal_1(v) >= rc_0(v) - internal_0(v) = external_0(v)`. Hence
 `BoundaryRoots_0 ⊆ BoundaryRoots_1`. Reachability over the same edges is monotone in its roots, so
 `D = Reachable_0(D) ⊆ Reachable_1(D)`. ∎
@@ -735,15 +737,19 @@ PressureEmpty.
 
 - *After `Full`.* `S = D`, so `Garbage(D) = ∅` directly (Precision Lemma, §8.3).
 - *After `Incremental`.* `take_work` detaches the whole buffer, and only ids that left D are dropped from it. By CI and
-  Theorem R (§9.2) `Garbage(S) = ResidualGarbage`, so `Garbage(S) = ∅` means no dead arena is left in all of D although
-  only S was visited. An empty batch is the case `S = ∅`: CI alone gives `ResidualGarbage = ∅`.
+  Theorem R (§9.2) `Garbage(S) = ResidualGarbage`, so `Garbage(S) = ∅` means `ResidualGarbage = ∅`: no
+  dead arena is left in all of D although only S was visited, and `Garbage(D) = D − Live = ∅` (Precision Lemma). An empty batch is the case `S = ∅`: CI alone gives `ResidualGarbage = ∅`.
 - A batch that is cut short or pruned (#501) does not satisfy Theorem R and MUST NOT certify without a proof of its own.
 
 **Invariants.**
 
 - *RC-COVERAGE.* Every change of `strong_count` of a member of D while a certificate is valid is either noted with its
   value before and after, or changes the token.
-- *GRAPH-COVERAGE.* Every change of D or E changes the token (§9.5).
+- *GRAPH-COVERAGE.* Every change of D or E changes the token (§9.5). H3 and H5 judge the *owner argument* of a store while E
+  is traced from the *registry* owner, so generated code MUST pass the arena the slot is registered in; `debug-runtime`
+  checks it (TE+: `bind_handle` against `check_handles`). Compilers before #500 broke this for a `var` that views an
+  object's array (`var a = h.items` then `a[0] = r`, directly or from a closure): the edge changed under the binding's
+  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`).
 - *DOMAIN-COMPAT.* Both hold for all code that ran in the domain since `t0`, not only for the caller of the poll.
 - `below` is exactly the number of arenas with `rc < base`. A hit needs a current token, no overflow and `below = 0`.
 - A certified no-op never moves `base`. Rebasing at 3 → 4 would turn the return to 3 into a false deficit, and taking the

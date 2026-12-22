@@ -346,7 +346,12 @@ impl<'a> FnBuilder<'a> {
                 let HirExprKind::Ident { name, .. } = &c.kind else {
                     return Err(BuildError::Internal("a closure capture is a name".into()));
                 };
-                places.push(Operand::Copy(Place::local(self.lookup(name, span_of(c))?)));
+                let local = self.lookup(name, span_of(c))?;
+                // The body may store through the captured variable. shortcut: any `FnMut` capture counts as a store.
+                if let Some(elem) = self.tcx.array_elem(c.ty).filter(|_| self.viewed_arrays.contains(&local) || !self.tcx.is_rw_ref(c.ty)) {
+                    self.note_array_store(local, elem, span_of(c))?;
+                }
+                places.push(Operand::Copy(Place::local(local)));
             }
             places
         } else {
