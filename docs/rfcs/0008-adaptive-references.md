@@ -795,6 +795,11 @@ forced:    force_collect()
 
 ---
 
+**M9a telemetry (#498).** The runtime reports cumulative analysis work per kind (`bork gc work:`) and, with timing on,
+revisited arena sets and exact pause percentiles (`bork gc timing-work:`). None of it feeds a collection decision, and
+work is counted only under `BORK_ARENA_STATS`, snapshot markers or timing.
+Baseline and open items: `docs/mir/adaptive-benchmark.md`.
+
 ## 13. Benchmark matrix
 
 Independent axes: **allocator** {Paged, SmallArena} × **policy** {gate inactive / no Ref, R-pure, R-hybrid, T}.

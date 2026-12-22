@@ -1,5 +1,258 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## M9a (#498): analysis-work telemetry and baseline
+
+    M9a: ACCEPTED AS DIAGNOSTIC BASELINE
+    FULL BENCHMARK ACCEPTANCE: BLOCKED / DEFERRED TO M9f
+    #394: OPEN
+
+This is **not** an accept pass. The baseline is good enough to start #499; the limits are listed below.
+
+### Final runtime after the bounded fix (commit `447b4ce`)
+
+`libbork_runtime-m9a-final.a`, sha256 `fce69d0f196bf044ddbc7092d3d42959a3d2da12338aa2f817856cfc2f81e3c7`. `WORK` is now
+counted only under diagnostics. Targeted A/B against the frozen M9 library: one series of 21 pairs each, pinned to CPU 2,
+about 3 minutes in total, raw rows in `final-ab.jsonl.gz`.
+
+| workload | alloc | policy | K / WORK | median | interval | verdict |
+|---|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | small | rc-hybrid | 1 / 0 | 0.993 | 0.980-1.000 | PASS |
+| `adaptive_churn_noalloc` | small | rc | 1 / 0 | 0.974 | 0.962-0.984 | PASS |
+| `adaptive_churn_noalloc` | small | off | 1 / 0 | 1.009 | 0.998-1.016 | PASS |
+| `adaptive_scc` | paged | rc | 4096 / 16384 (diagnostic) | 1.036 | 1.023-1.065 | UNRESOLVED |
+
+Limits of these numbers:
+
+- **Only these four cells were measured on the final runtime.** Everything below, including the 256-cell smoke, the other
+  A/B cells and the stable-loop variant, was measured on **`8a7d232`** (lib sha256 `01734a83...`) and is historical.
+  Those performance numbers must not be quoted for the final runtime.
+- `adaptive_scc paged rc` is not a pass: the whole interval is above 1.0. It was 1.107 on `8a7d232`.
+- M9's own capture reports `INCOMPLETE(timing_samples)` on the `noalloc` GC cells (more than 1M pauses); M9a's is complete.
+- **The Bork compiler is not byte-reproducible** (register allocation differs between builds of one source; `src/` is
+  unchanged by M9a). Each A/B invocation measures one build per side. Campaigns now keep their binaries so that resume,
+  whose `cell_id` covers the executed binary, measures the same executable.
+
+### Historical baseline (`8a7d232`)
+
+At that commit `adaptive_churn_noalloc small rc-hybrid` was a confirmed 1.046 regression (the reason for the fix above).
+The §23.2 minimum base remains incomplete at K=1/WORK=0: `adaptive_fanout` and SCC have only diagnostic K/WORK data.
+
+Provenance and raw rows: [`data/498-m9a/`](data/498-m9a/) (`MANIFEST.txt` has commits and sha256; the host name and home
+paths are scrubbed). One compiler binary links all runtime libraries. The host is a shared desktop, not isolated.
+
+### Pinned reruns on `8a7d232` (they supersede the unpinned A/B table below)
+
+The CPU mixes 5.3 GHz (0-3) and 3.5 GHz (4-11) cores. Pinned to CPU 2 (`taskset -c 2`), the M9a/M9a control is 0.994
+and intervals shrink to about 1-2%. `adaptive_churn` uses REP=80000 here.
+
+| ratio | workload | alloc | policy | median | interval | series | verdict |
+|---|---|---|---|---|---|---|---|
+| M9a/M9a (noise) | `adaptive_churn_noalloc` | small | rc | 0.994 | 0.985-1.009 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | off | 1.007 | 0.999-1.015 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | rc | 1.012 | 1.000-1.018 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.046 | 1.042-1.053 | 1 | REGRESSION |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | off | 0.998 | 0.991-1.011 | 1 | PASS |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | rc | 1.028 | 1.018-1.033 | 3 | UNRESOLVED |
+| M9a/M9 | `adaptive_churn_noalloc` | paged | rc-hybrid | 1.000 | 0.994-1.010 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | off | 1.002 | 1.000-1.010 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | rc | 1.024 | 1.015-1.026 | 2 | PASS |
+| M9a/M9 | `adaptive_churn` | small | rc-hybrid | 1.019 | 1.017-1.022 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | small | tracing | 1.025 | 1.021-1.033 | 3 | UNRESOLVED |
+| M9a/M9 | `adaptive_churn` | paged | off | 0.998 | 0.993-1.002 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | rc | 1.026 | 1.020-1.030 | 2 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | rc-hybrid | 1.022 | 1.017-1.029 | 1 | PASS |
+| M9a/M9 | `adaptive_churn` | paged | tracing | 1.024 | 1.021-1.026 | 2 | PASS |
+| M9a/M8 | `adaptive_churn_noalloc` | small | off | 0.995 | 0.983-1.002 | 1 | PASS |
+| M9a/M8 | `adaptive_churn` | small | off | 1.000 | 0.992-1.005 | 1 | PASS |
+| M9a/M8 | `adaptive_churn_noalloc` | small | rc | 1.065 | 1.053-1.083 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn` | small | rc | 1.034 | 1.032-1.039 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.055 | 1.050-1.063 | 1 | REGRESSION |
+| M9a/M8 | `adaptive_churn` | small | rc-hybrid | 1.042 | 1.039-1.044 | 1 | REGRESSION |
+| M9/M8 | `adaptive_churn_noalloc` | small | off | 0.989 | 0.978-0.996 | 1 | PASS |
+| M9/M8 | `adaptive_churn` | small | off | 0.981 | 0.977-0.987 | 1 | PASS |
+| M9/M8 | `adaptive_churn_noalloc` | small | rc | 1.035 | 1.024-1.044 | 3 | UNRESOLVED |
+| M9/M8 | `adaptive_churn` | small | rc | 1.047 | 1.040-1.051 | 1 | REGRESSION |
+| M9/M8 | `adaptive_churn_noalloc` | small | rc-hybrid | 1.015 | 1.007-1.022 | 1 | PASS |
+| M9/M8 | `adaptive_churn` | small | rc-hybrid | 1.032 | 1.029-1.040 | 3 | UNRESOLVED |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_fanout` | small | rc | 1.002 | 0.981-1.020 | 1 | PASS |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_fanout` | paged | rc | 1.037 | 1.014-1.049 | 3 | UNRESOLVED |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | small | rc | 1.005 | 0.995-1.019 | 2 | PASS |
+| M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | paged | rc | 1.107 | 1.082-1.125 | 1 | REGRESSION |
+
+- **1/0 gate, M9a vs M9, at `8a7d232`:** all `off` cells passed. `noalloc small rc-hybrid` was a confirmed regression
+  (1.046), and two cells sat just under 3% unresolved. GC cells that passed were typically 1-3% slower than M9.
+- **Against M8:** part of the cumulative cost is already in M9 (`churn small rc` 1.047).
+- **Diagnostic K=4096/WORK=16384:** `adaptive_scc paged rc` is 1.107x of M9 while `small rc` is 1.005. Not investigated.
+
+One-run probes of the large graphs (`rc`, M9 / M9a): `adaptive_fanout` 103 / 106 s at 256/64 and 0.45 / 0.44 s at
+4096/16384; `adaptive_scc` both over 120 s at 256/64 and 1.53 / 1.57 s at 4096/16384.
+
+Stable-loop variant at other settings (`small`; N=10000 is a single run; K=1/WORK=0 where shown):
+
+| policy | N | REP | K | WORK | build ms | loop ms | loop analyses |
+|---|---|---|---|---|---|---|---|
+| rc | 3000 | 5000 | 256 | 64 | 65 | 37 | 156 |
+| rc | 3000 | 5000 | 4096 | 16384 | 7 | 2 | 2 |
+| rc | 10000 | 1000 | 1 | 0 | 20283 | 1817 | 2000 |
+| rc-hybrid | 3000 | 5000 | 256 | 64 | 52 | 32 | 156 |
+| rc-hybrid | 3000 | 5000 | 4096 | 16384 | 6 | 2 | 2 |
+| rc-hybrid | 10000 | 1000 | 1 | 0 | 16883 | 1537 | 2000 |
+| tracing | 3000 | 5000 | 256 | 64 | 38 | 21 | 156 |
+| tracing | 3000 | 5000 | 4096 | 16384 | 5 | 2 | 2 |
+| tracing | 10000 | 1000 | 1 | 0 | 11667 | 989 | 2000 |
+
+### Contract for later stages (#500, #501)
+
+The harness asserts three equalities that describe **today's collector and the M9a fixture**, not the telemetry itself:
+
+    analyses == collections            (`validate_work`; `pause_n == collections` in `validate_timing`)
+    members  == analyses * V           (`check_stable`)
+    edges    == analyses * E           (`check_stable`)
+
+Keep them until the optimisation that breaks them lands, then change them in the same PR:
+
+- **#500 (R-Memo)** must report `collections`, `actual_analyses`, `certified_noop` and `skipped_polls` separately. A
+  certified no-op is not an analysis of the graph and must not be booked as one. Timing coverage must be defined over
+  the new set of events.
+- **#501 (candidate pruning)** must report `original_seeds`, `pruned_seeds`, `actual_visited_members` and
+  `actual_visited_edges` separately. Fixture validation must distinguish a stable graph structure (live arenas, no
+  creation or destruction) from the amount of work actually done on it.
+
+### Telemetry added
+
+- Work is counted only when something reports it: `BORK_ARENA_STATS`, `BORK_ARENA_SNAPSHOT_ON` or
+  `BORK_ADAPTIVE_GC_TIMING`. A plain run skips the update.
+- `bork gc work:` per analysis kind (cumulative, on exit and at snapshot markers): analyses, empty and no-garbage
+  analyses, seeds, members, edges, registry entries, visited slots, enum entries. Counters saturate and report
+  `INCOMPLETE(work_counter_overflow)`.
+- `bork gc timing-work:` (timing on): analysis and destroy time, and whether the analysed *set of arenas* was seen before.
+  The identity is a 128-bit order-independent fingerprint plus size. A revisit says nothing about edges or roots and is
+  **not** evidence that the analysis could be skipped.
+- Pauses are an exact `value -> count` histogram, so more than 1M samples stay exact. The 1M cap now limits distinct
+  values. `BTreeMap` was kept after a throwaway 1M-sample comparison with `Vec` and `HashMap` (5-45 ns per sample on
+  clustered inputs, 183 ns when almost all values are distinct).
+
+### Instrumentation overhead found and reduced
+
+The first implementation was 1.065-1.077x of M9 on `adaptive_churn_noalloc` (`rc`). The fingerprint had doubled `Stats`,
+which `poll` copies through the stack, and the counters were copied in and out of a `Cell` per collection. After the fix,
+`perf stat` cycles on that workload went from +5.7% to +1.4% of M9. Wall-clock ratios below are still above that.
+
+### A/B M9 vs M9a, timing off (21 alternating pairs; ratio = M9a / M9; interval = 6th..16th order statistic, ~97.3%)
+
+| workload | alloc | policy | median ratio | interval | verdict |
+|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | small | tracing | - | - | NOT_RUN(campaign_budget) |
+| `adaptive_churn_noalloc` | paged | tracing | - | - | NOT_RUN(campaign_budget) |
+| `adaptive_churn` | small | off | 0.997 | 0.947-1.022 | PASS |
+| `adaptive_churn` | small | rc | 1.010 | 0.988-1.028 | PASS |
+| `adaptive_churn` | small | rc-hybrid | 0.989 | 0.974-0.999 | PASS |
+| `adaptive_churn` | small | tracing | 0.975 | 0.946-1.021 | PASS |
+| `adaptive_churn` | paged | off | 0.957 | 0.849-1.185 | UNRESOLVED |
+| `adaptive_churn` | paged | rc | 1.030 | 0.896-1.096 | UNRESOLVED |
+| `adaptive_churn` | paged | rc-hybrid | 0.928 | 0.743-1.027 | PASS |
+| `adaptive_churn` | paged | tracing | 1.006 | 0.846-1.125 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | off | 0.999 | 0.959-1.049 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | rc | 1.045 | 1.005-1.058 | UNRESOLVED |
+| `adaptive_churn_noalloc` | small | rc-hybrid | 1.030 | 1.005-1.079 | UNRESOLVED |
+| `adaptive_churn_noalloc` | paged | off | 1.016 | 0.994-1.041 | UNRESOLVED |
+| `adaptive_churn_noalloc` | paged | rc | 1.004 | 0.992-1.027 | PASS |
+| `adaptive_churn_noalloc` | paged | rc-hybrid | 1.011 | 0.984-1.022 | PASS |
+| `last_root_then_idle_loop` | small | off | 0.976 | 0.923-1.049 | UNRESOLVED |
+| `last_root_then_idle_loop` | small | rc | 0.985 | 0.942-1.071 | UNRESOLVED |
+| `last_root_then_idle_loop` | small | rc-hybrid | 1.009 | 0.988-1.028 | PASS |
+| `last_root_then_idle_loop` | small | tracing | 1.001 | 0.942-1.013 | PASS |
+| `last_root_then_idle_loop` | paged | off | 0.984 | 0.910-1.035 | UNRESOLVED |
+| `last_root_then_idle_loop` | paged | rc | 0.993 | 0.936-1.084 | UNRESOLVED |
+| `last_root_then_idle_loop` | paged | rc-hybrid | 0.977 | 0.932-1.017 | PASS |
+| `last_root_then_idle_loop` | paged | tracing | 1.025 | 0.975-1.076 | UNRESOLVED |
+| `survivors_1000` | small | off | 1.010 | 0.986-1.037 | UNRESOLVED |
+| `survivors_1000` | small | rc | 1.022 | 0.993-1.110 | UNRESOLVED |
+| `survivors_1000` | small | rc-hybrid | 0.982 | 0.902-1.037 | UNRESOLVED |
+| `survivors_1000` | small | tracing | 0.990 | 0.965-1.006 | PASS |
+| `survivors_1000` | paged | off | 0.993 | 0.965-1.066 | UNRESOLVED |
+| `survivors_1000` | paged | rc | 0.979 | 0.911-1.037 | UNRESOLVED |
+| `survivors_1000` | paged | rc-hybrid | 0.990 | 0.960-1.057 | UNRESOLVED |
+| `survivors_1000` | paged | tracing | 0.991 | 0.970-1.051 | UNRESOLVED |
+| `adaptive_churn_noalloc (repeat)` | small | rc | 1.055 | 1.017-1.067 | UNRESOLVED |
+
+Each row shows the deciding (last) series; earlier unresolved series are kept in the raw rows.
+
+The two `NOT_RUN` cells (`noalloc`, `tracing`) were skipped by the user's decision: one run takes over 28 s.
+
+### Smoke, 256 cells, 1 run, 20 s per process
+
+212 ok, 44 timeouts, no other failure. A timeout means only "longer than 20 s". All are GC policies.
+
+| workload | policies | cells |
+|---|---|---|
+| `adaptive_chain` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_fanout` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_mixed_1` | tracing | 2 |
+| `adaptive_mixed_10` | tracing | 2 |
+| `adaptive_mixed_100` | rc, rc-hybrid, tracing | 6 |
+| `adaptive_mixed_5` | tracing | 2 |
+| `adaptive_mixed_50` | tracing | 2 |
+| `adaptive_scc` | rc, rc-hybrid, tracing | 6 |
+| `repeat_decrement_big_live_graph` | rc, rc-hybrid, tracing | 6 |
+| `small_dead_cycle_in_big_graph` | rc, rc-hybrid, tracing | 6 |
+
+The cause was not measured for every row. Scaled-down `adaptive_chain` and `adaptive_fanout` (`rc`) grow about 4x per
+doubling of N on both M9 and M9a, so for those two the cost is the existing collector's.
+
+### Stable-loop variant (`bench_adaptive/extra/repeat_decrement_phased.bork.in`, K=1, WORK=0, median of 5)
+
+| alloc | policy | N | REP | build ms | loop ms | build members+edges (M) | loop analyses | loop Full | loop members+edges (M) | revisited share |
+|---|---|---|---|---|---|---|---|---|---|---|
+| small | off | 1000 | 1000 | 3.7 | 0.69 | - | - | - | - | - |
+| small | off | 1000 | 5000 | 4.1 | 3.46 | - | - | - | - | - |
+| small | off | 3000 | 1000 | 9.9 | 0.73 | - | - | - | - | - |
+| small | off | 3000 | 5000 | 9.7 | 3.74 | - | - | - | - | - |
+| small | rc | 1000 | 1000 | 167.8 | 131.21 | 7.5 | 2000 | 0 | 6.0 | 100% |
+| small | rc | 1000 | 5000 | 179.7 | 659.58 | 7.5 | 10000 | 0 | 30.0 | 100% |
+| small | rc | 3000 | 1000 | 1574.7 | 447.36 | 67.5 | 2000 | 0 | 18.0 | 100% |
+| small | rc | 3000 | 5000 | 1574.5 | 2244.80 | 67.5 | 10000 | 0 | 90.0 | 100% |
+| small | rc-hybrid | 1000 | 1000 | 150.7 | 113.48 | 7.5 | 2000 | 667 | 6.0 | 100% |
+| small | rc-hybrid | 1000 | 5000 | 141.3 | 569.54 | 7.5 | 10000 | 3334 | 30.0 | 100% |
+| small | rc-hybrid | 3000 | 1000 | 1326.1 | 383.78 | 67.5 | 2000 | 667 | 18.0 | 100% |
+| small | rc-hybrid | 3000 | 5000 | 1322.2 | 1926.79 | 67.5 | 10000 | 3334 | 90.0 | 100% |
+| small | tracing | 1000 | 1000 | 112.9 | 77.52 | 7.5 | 2000 | 2000 | 6.0 | 100% |
+| small | tracing | 1000 | 5000 | 120.7 | 386.87 | 7.5 | 10000 | 10000 | 30.0 | 100% |
+| small | tracing | 3000 | 1000 | 927.2 | 245.21 | 67.6 | 2000 | 2000 | 18.0 | 100% |
+| small | tracing | 3000 | 5000 | 918.9 | 1226.62 | 67.6 | 10000 | 10000 | 90.0 | 100% |
+| paged | off | 1000 | 1000 | 5.7 | 0.67 | - | - | - | - | - |
+| paged | off | 1000 | 5000 | 5.5 | 3.43 | - | - | - | - | - |
+| paged | off | 3000 | 1000 | 14.7 | 0.74 | - | - | - | - | - |
+| paged | off | 3000 | 5000 | 14.8 | 2.19 | - | - | - | - | - |
+| paged | rc | 1000 | 1000 | 189.4 | 140.05 | 7.5 | 2000 | 0 | 6.0 | 100% |
+| paged | rc | 1000 | 5000 | 194.5 | 704.08 | 7.5 | 10000 | 0 | 30.0 | 100% |
+| paged | rc | 3000 | 1000 | 1821.7 | 572.08 | 67.5 | 2000 | 0 | 18.0 | 100% |
+| paged | rc | 3000 | 5000 | 1792.9 | 2849.34 | 67.5 | 10000 | 0 | 90.0 | 100% |
+| paged | rc-hybrid | 1000 | 1000 | 165.6 | 122.72 | 7.5 | 2000 | 667 | 6.0 | 100% |
+| paged | rc-hybrid | 1000 | 5000 | 161.2 | 613.95 | 7.5 | 10000 | 3334 | 30.0 | 100% |
+| paged | rc-hybrid | 3000 | 1000 | 1527.1 | 480.73 | 67.5 | 2000 | 667 | 18.0 | 100% |
+| paged | rc-hybrid | 3000 | 5000 | 1508.3 | 2367.46 | 67.5 | 10000 | 3334 | 90.0 | 100% |
+| paged | tracing | 1000 | 1000 | 130.6 | 89.06 | 7.5 | 2000 | 2000 | 6.0 | 100% |
+| paged | tracing | 1000 | 5000 | 123.0 | 443.26 | 7.5 | 10000 | 10000 | 30.0 | 100% |
+| paged | tracing | 3000 | 1000 | 1145.1 | 310.02 | 67.6 | 2000 | 2000 | 18.0 | 100% |
+| paged | tracing | 3000 | 5000 | 1130.3 | 1546.49 | 67.6 | 10000 | 10000 | 90.0 | 100% |
+
+`build ms` includes process start. What the rows show, for these N and REP only:
+
+- Build work grows about 9x when N grows 3x: quadratic, as hypothesised for K=1.
+- The stable loop runs 2 analyses per iteration, each over the whole graph, so work is proportional to REP * N.
+- All stable-loop work is on a set already analysed.
+- Full visits V = N+1 arenas and E = 2N edges (the plan expected 3N); Incremental visits V = N, E = 2N. The extra arena
+  is the one the original workload already counts (`live_at_1002==100001`). Why it contributes no counted edge has not
+  been established.
+
+### Not done
+
+- Accept matrix (`--runs 5`, isolated host): not attempted. M8 comparisons beyond the six `small` cells above.
+- Timing-on overhead (only single captures in the raw A/B rows), the full N x REP grid (30k and 100k not run), E1 recalibration, 50 ms tuning, 
+  RSS-sampling overhead, charts.
+- Whether M9 also exceeds 20 s on the timed-out smoke cells (checked only scaled-down for `chain` and `fanout`).
+
 ## Status separation (current PR vs historical artifact vs acceptance)
 
 - **Current PR commit**: branch `feat/394-adp-m9` (`.worktrees/394-triggers`), base `8db36a9` (`origin/main`, #393 / PR #496). Review baseline is `ffb1d64`; final review fixes on top of `ffb1d64` seal `accept` mode, move `pause_t0` before `take_work()`, separate `paired-diff` execution status from `resolution`, and enforce benchmark invariants. Issue **#394 remains open**.

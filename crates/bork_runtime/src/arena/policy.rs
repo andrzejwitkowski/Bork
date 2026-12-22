@@ -68,11 +68,40 @@ pub(super) struct Stats {
     pub enum_scratch_peak: usize,
 }
 
+/// Order-independent, probabilistic identity of the *set of arenas* S. Equal identities say nothing about edges,
+/// counts or reachability, so it cannot justify skipping an analysis (#498).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SetIdentity {
+    pub members: usize,
+    pub hash_lo: u64,
+    pub hash_hi: u64,
+}
+
+impl SetIdentity {
+    fn add(&mut self, id: ArenaId) {
+        // splitmix64 finalizer with two unrelated offsets.
+        fn mix(mut x: u64) -> u64 {
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^ (x >> 31)
+        }
+        self.members += 1;
+        self.hash_lo = self.hash_lo.wrapping_add(mix(id.as_u64().wrapping_add(0x9e37_79b9_7f4a_7c15)));
+        self.hash_hi = self.hash_hi.wrapping_add(mix(id.as_u64().wrapping_add(0x6a09_e667_f3bc_c909)));
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Analysis {
     /// `S - marked`, in unspecified order (membership order); callers that need an order sort it themselves.
     pub garbage: Vec<ArenaId>,
     pub stats: Stats,
+    /// Incremental: live ids in the input batch, before the closure grows it. Full: 0. Outside `Stats` so that the
+    /// struct `charge` takes by value stays as it was.
+    pub seeds: usize,
+    /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
+    /// growing that struct cost cycles in the collection hot path (#498).
+    pub identity: Option<SetIdentity>,
 }
 
 /// Local work batch taken from the policy for one collection run.
@@ -103,7 +132,7 @@ pub(super) trait CyclePolicy {
     /// passed; work generated while the batch is destroyed accumulates into the next one.
     fn take_work(&mut self, force_full: bool) -> Batch;
     /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map).
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch) -> Result<Analysis, PolicyError>;
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, identify: bool) -> Result<Analysis, PolicyError>;
     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
     fn charge(&mut self, full: bool, stats: Stats);
 }
@@ -333,13 +362,13 @@ impl CyclePolicy for TracingT {
         }
     }
 
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch) -> Result<Analysis, PolicyError> {
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, identify: bool) -> Result<Analysis, PolicyError> {
         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
         }
         match batch {
-            Batch::Full => analyze(Cow::Borrowed(members), None, controls),
+            Batch::Full => analyze(Cow::Borrowed(members), None, controls, identify),
             Batch::Incremental(mut seed) => {
                 // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
                 for i in (0..seed.ids.len()).rev() {
@@ -348,7 +377,7 @@ impl CyclePolicy for TracingT {
                         seed.remove(id);
                     }
                 }
-                analyze(Cow::Owned(seed), Some(members), controls)
+                analyze(Cow::Owned(seed), Some(members), controls, identify)
             }
         }
     }
@@ -378,10 +407,17 @@ impl CyclePolicy for TracingT {
     }
 }
 
-fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMap<ArenaId, ArenaControl>) -> Result<Analysis, PolicyError> {
+fn analyze(
+    mut s: Cow<'_, Membership>,
+    d: Option<&Membership>,
+    controls: &HashMap<ArenaId, ArenaControl>,
+    identify: bool,
+) -> Result<Analysis, PolicyError> {
     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
     u32::try_from(d.map_or(s.ids.len(), |d| d.ids.len())).map_err(|_| PolicyError::IndexOverflow)?;
+    let seeds = d.map_or(0, |_| s.ids.len());
     let mut stats = Stats::default();
+    let mut identity = identify.then(SetIdentity::default);
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
     let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
@@ -395,6 +431,9 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
             .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
             .ok_or(PolicyError::StaleMember(id.as_usize()))?;
         ctls.push(c);
+        if let Some(identity) = identity.as_mut() {
+            identity.add(id);
+        }
         #[cfg(feature = "debug-runtime")]
         let mut traced = Vec::new();
         for e in c.drops() {
@@ -530,14 +569,14 @@ fn analyze(mut s: Cow<'_, Membership>, d: Option<&Membership>, controls: &HashMa
             garbage.push(s.ids[i]);
         }
     }
-    Ok(Analysis { garbage, stats })
+    Ok(Analysis { garbage, stats, seeds, identity })
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
 pub(super) fn analyze_with(batch: Batch) -> Result<Analysis, PolicyError> {
     super::RUNTIME.with(|r| {
         let r = r.borrow();
-        CyclePolicy::collect(&r.policy, &r.controls, batch)
+        CyclePolicy::collect(&r.policy, &r.controls, batch, r.config.timing)
     })
 }
 

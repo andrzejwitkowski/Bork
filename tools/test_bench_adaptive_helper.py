@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -134,6 +135,26 @@ def make_timing(
     }
 
 
+def make_work(analyses: int = 5, kind: str = "full", at: str = "exit", members: int = 2, **over: str) -> dict[str, str]:
+    d = {"at": at, "kind": kind, "pending": "0", "status": "ok", **{f: "0" for f in helper.WORK_U64_FIELDS}}
+    d.update(analyses=str(analyses), members=str(analyses * members), **over)
+    return d
+
+
+def make_timing_work(analyses: int = 5, kind: str = "full", at: str = "exit", **over: str) -> dict[str, str]:
+    d = {"at": at, "kind": kind, "status": "ok", **{f: "0" for f in helper.TIMING_WORK_U64_FIELDS}}
+    d.update(new_set_observations=str(analyses), **over)
+    return d
+
+
+def work_lines(gc: dict[str, str]) -> list[dict[str, str]]:
+    return [make_work(int(gc.get("collections", "0"))), make_work(0, "incremental")]
+
+
+def timing_work_lines(gc: dict[str, str]) -> list[dict[str, str]]:
+    return [make_timing_work(int(gc.get("collections", "0"))), make_timing_work(0, "incremental")]
+
+
 def make_snapshot(marker: str = "1001", **over: str) -> dict[str, str]:
     d = {
         "marker": marker,
@@ -205,10 +226,9 @@ def ok_mem(
         fmt_kv("bork arena meta", meta if meta is not None else make_meta()),
         fmt_kv("bork arena stats", astats if astats is not None else make_astats()),
     ]
-    if gc is not None:
-        lines.append(fmt_kv("bork gc stats", gc))
-    else:
-        lines.append(fmt_kv("bork gc stats", make_gc(timing="0")))
+    gc = gc if gc is not None else make_gc(timing="0")
+    lines.append(fmt_kv("bork gc stats", gc))
+    lines.extend(fmt_kv("bork gc work", d) for d in work_lines(gc))
     for s in snaps or []:
         lines.append(fmt_kv("bork arena snapshot", s))
     if extra:
@@ -224,10 +244,13 @@ def ok_timing(
     timing: dict[str, str] | None = None,
     extra: str = "",
 ) -> tuple:
+    gc = gc if gc is not None else make_gc(timing="1")
     lines = [
+        *(fmt_kv("bork gc work", d) for d in work_lines(gc)),
+        *(fmt_kv("bork gc timing-work", d) for d in timing_work_lines(gc)),
         fmt_kv("bork arena meta", meta if meta is not None else make_meta()),
         fmt_kv("bork arena stats", astats if astats is not None else make_astats()),
-        fmt_kv("bork gc stats", gc if gc is not None else make_gc(timing="1")),
+        fmt_kv("bork gc stats", gc),
         fmt_kv("bork gc timing", timing if timing is not None else make_timing()),
     ]
     if extra:
@@ -256,6 +279,11 @@ def make_accept_row(
         "policy": policy,
         "steady": is_steady,
         "runs": 5,
+        "raw_ns": [60_000_000] * 5,
+        **{f: "x" for f in helper.PROVENANCE_FIELDS},
+        "gc_work": [] if policy == "off" else work_lines(gc),
+        "timing_work": [] if policy == "off" else timing_work_lines(t_gc),
+        "timing_run_work": [] if policy == "off" else work_lines(t_gc),
         "median_ns": 60_000_000,
         "min_ns": 55_000_000,
         "max_ns": 65_000_000,
@@ -696,7 +724,252 @@ def test_accept_mode_negative_cases() -> None:
             assert r.returncode == 1, (p, r.returncode, r.stderr)
 
 
+def test_work_validation() -> None:
+    gc = make_gc()
+    assert helper.validate_work(work_lines(gc), 5) == []
+    assert helper.validate_work([], 5) == ["INCOMPLETE(gc_work_missing)"]
+    assert "analyses=5 != collections=6" in helper.validate_work(work_lines(gc), 6)[0]
+    over = [make_work(status="INCOMPLETE(work_counter_overflow)"), make_work(0, "incremental")]
+    assert "INCOMPLETE(work_counter_overflow)" in helper.validate_work(over, 5)
+    assert helper.validate_timing_work(timing_work_lines(gc), work_lines(gc), 5) == []
+    broken = [make_timing_work(4), make_timing_work(0, "incremental")]
+    assert "classified=4 != analyses=5" in helper.validate_timing_work(broken, work_lines(gc), 5)[0]
+    capped = [make_timing_work(status="INCOMPLETE(group_identities)"), make_timing_work(0, "incremental")]
+    assert "INCOMPLETE(group_identities)" in helper.validate_timing_work(capped, work_lines(gc), 5)
+    assert "timing_coverage" in helper.validate_timing(make_timing(4), gc)[0]
+
+
+def test_accept_rejects_incomplete_rows() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "rows.jsonl")
+        for mutate, want in (
+            (lambda r: r.update(status="TIMEOUT(build:1800)"), "TIMEOUT"),
+            (lambda r: r.update(status="NOT_RUN(campaign_budget)"), "NOT_RUN"),
+            (lambda r: r.update(raw_ns=[1, 2]), "incomplete raw_ns"),
+            (lambda r: r.pop("cell_id"), "missing provenance"),
+            (lambda r: r.update(src_sha256=None), "missing provenance"),
+        ):
+            rows = make_full_rows()
+            mutate(rows[0])
+            write_jsonl(path, rows)
+            r = run_validate_accept(path)
+            assert r.returncode == 1 and want in r.stderr, (want, r.stderr)
+
+
+def test_timeout_kills_the_process_group() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        script = os.path.join(td, "hang.sh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\nsleep 60 &\necho $!\necho partial >&2\nwait\n")
+        os.chmod(script, 0o755)
+        for use_time in (False, True):
+            with mock.patch.object(helper, "TIMEOUT_S", 0.5):
+                try:
+                    helper.run_once(script, dict(os.environ), use_time=use_time)
+                    raise AssertionError("no timeout")
+                except helper.CellTimeout as exc:
+                    child, err = int(exc.stdout.split()[0]), exc.stderr
+            assert "partial" in err, err
+            # SIGKILL delivery and reaping are asynchronous: allow a moment.
+            for _ in range(200):
+                try:
+                    with open(f"/proc/{child}/stat") as fh:
+                        if fh.read().split()[2] == "Z":
+                            break
+                except (FileNotFoundError, ProcessLookupError):
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("benchmark child survived the timeout")
+        args = base_args(binary=script, mode="calib", timeout_s=0.5)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            assert helper.cmd_run_cell(args) == 1
+        row = json.loads(buf.getvalue())
+        assert row["status"] == "TIMEOUT(throughput:0.5)" and row["cell_id"] and "partial" in row["stderr"], row
+        helper.TIMEOUT_S = None
+
+
+def test_resume_and_cell_identity() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "w.bork")
+        with open(src, "w") as fh:
+            fh.write("a")
+        args = base_args(src=src)
+        ident = helper.provenance(args)["cell_id"]
+        assert helper.provenance(args)["cell_id"] == ident
+        assert helper.provenance(base_args(src=src, lib_sha256=HASH_C))["cell_id"] != ident
+        assert helper.provenance(base_args(src=src, k="256"))["cell_id"] != ident
+        with open(src, "w") as fh:
+            fh.write("b")
+        assert helper.provenance(args)["cell_id"] != ident
+
+        path = os.path.join(td, "campaign.jsonl")
+        ok = {"cell_id": "x", "status": "ok", "raw_ns": [1]}
+        write_jsonl(path, [ok, {"cell_id": "t", "status": "TIMEOUT(build:1)", "raw_ns": [1]}])
+        with open(path, "a") as fh:
+            fh.write('{"cell_id": "cut", "status": "ok", "raw_ns": [1')
+        assert helper.find_completed(path, "x", 1) == ok
+        assert helper.find_completed(path, "x", 5) is None
+        assert helper.find_completed(path, "t", 1) is None
+        assert helper.find_completed(path, "cut", 1) is None
+
+
+def test_ab_verdict_and_phase_contract() -> None:
+    assert helper.ab_verdict([1.03] * 21)["verdict"] == "PASS"
+    assert helper.ab_verdict([1.031] * 21)["verdict"] == "REGRESSION"
+    assert helper.ab_verdict([1.0] * 11 + [1.1] * 10)["verdict"] == "UNRESOLVED"
+
+    n = 10
+    at = lambda marker, a: make_work(a, "full", marker, members=n + 1, edges=str(a * 2 * n))
+    inc = [make_work(0, "incremental", m) for m in ("1001", "1002", "exit")]
+    lines = [at("1001", 3), at("1002", 7), at("exit", 7), *inc]
+    work = helper.phase_deltas(lines, helper.WORK_U64_FIELDS)
+    assert work["full"]["stable_loop"]["analyses"] == 4
+    held = str(n + 1)
+    snaps = [make_snapshot(m, live_dynamic_arenas=held) for m in ("1001", "1002")]
+    assert helper.check_stable(n, "tracing", snaps, lines, work) == []
+    assert "pending_at_1001" in helper.check_stable(n, "tracing", snaps, [{**lines[0], "pending": "1"}], work)[0]
+    grown = [snaps[0], make_snapshot("1002", live_dynamic_arenas=held, dynamic_small="1")]
+    assert "created" in helper.check_stable(n, "tracing", grown, lines, work)[0]
+    assert any(":full:" in e for e in helper.check_stable(n + 1, "tracing", snaps, lines, work))
+    for bad, want in (([at("1001", 3), at("exit", 7), *inc], "missing marker"), ([at("1001", 9), *lines[1:]], "non-monotonic"), ([lines[0], *lines], "duplicate")):
+        try:
+            helper.phase_deltas(bad, helper.WORK_U64_FIELDS)
+            raise AssertionError(want)
+        except ValueError as exc:
+            assert want in str(exc), exc
+
+
+def test_throughput_env_and_history() -> None:
+    envs: list[dict] = []
+    tp = (0, "ok\n", "", 60_000_000, None)
+    with mock.patch.object(helper, "run_once", side_effect=lambda b, env, use_time=False: envs.append(env) or tp):
+        with redirect_stdout(io.StringIO()):
+            helper.cmd_run_cell(base_args(runs=2))
+    for env in envs[:2]:
+        assert not {"BORK_ARENA_STATS", "BORK_ADAPTIVE_GC_TIMING", "BORK_ARENA_SNAPSHOT_ON"} & env.keys(), env
+
+    # A historical runtime prints neither the new lines nor (M8) the gc ones: absent, never zero.
+    with tempfile.TemporaryDirectory() as td:
+        old, new = os.path.join(td, "m8.a"), os.path.join(td, "new.a")
+        with open(old, "wb") as fh:
+            fh.write(b"bork arena meta: bork gc stats: ")
+        with open(new, "wb") as fh:
+            fh.write(b"bork arena meta: bork gc stats: bork gc work: bork gc timing: bork gc timing-work: ")
+        gc = make_gc(timing="0")
+        m8 = f"{fmt_kv('bork arena meta', make_meta())}\n{fmt_kv('bork gc stats', gc)}\n"
+        cap = lambda lib, run, policy="tracing": _capture(lib, run, policy)
+
+        got = cap(old, (0, "ok\n", m8, 1, 10))
+        assert got["memory_status"] == "ok" and got["gc_work"] == got["gc_timing"] == got["gc_timing_work"] == "not_instrumented", got
+        # The same output from a library that can print the lines is missing telemetry, not history.
+        got = cap(new, (0, "ok\n", m8, 1, 10))
+        assert got["memory_status"].startswith("INCOMPLETE(gc_work_missing"), got
+        assert got["timing_status"].startswith("INCOMPLETE(gc_timing_missing"), got
+        got = cap(new, ok_mem())
+        assert got["memory_status"] == "ok", got
+        got = cap(new, ok_timing())
+        assert got["timing_status"] == "ok", got
+        got = cap(new, ok_timing(timing=make_timing(status="INCOMPLETE(timing_samples)")))
+        assert got["timing_status"].startswith("INCOMPLETE(timing_samples"), got
+        for bad in ((3, "ok\n", m8, 1, 10), (0, "other\n", m8, 1, 10)):
+            got = cap(old, bad)
+            assert got["memory_status"].startswith("FAIL(") and "gc_stats" not in got, got
+        got = cap(old, helper.CellTimeout("", ""))
+        assert got["memory_status"].startswith("TIMEOUT(") and got["timing_status"].startswith("TIMEOUT("), got
+        got = cap(new, (0, "ok\n", fmt_kv("bork arena meta", make_meta()), 1, 10), "off")
+        assert got == {"memory_exit": 0, "memory_rss_peak_kb": 10, "memory_status": "ok", "arena_meta": got["arena_meta"]}, got
+
+
+def _capture(lib: str, run: object, policy: str) -> dict:
+    kw = {"side_effect": run} if isinstance(run, BaseException) else {"return_value": run}
+    with mock.patch.object(helper, "run_once", **kw), mock.patch.object(helper, "TIMEOUT_S", 1.0):
+        return helper.capture("bin", lib, "small", policy, None, None, "ok\n")
+
+
+def test_resume_identity_covers_the_measurement_setup() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        binary = os.path.join(td, "bin")
+        with open(binary, "w") as fh:
+            fh.write("a")
+        args = base_args(binary=binary, rss_overhead=False)
+        row = helper.provenance(args)
+        path = os.path.join(td, "campaign.jsonl")
+        write_jsonl(path, [{**row, "status": "ok", "raw_ns": [1]}])
+        assert helper.find_completed(path, row["cell_id"], 1)
+
+        def reused(changed: argparse.Namespace) -> bool:
+            return helper.find_completed(path, helper.provenance(changed)["cell_id"], 1) is not None
+
+        assert reused(args)
+        for change in (dict(rss_overhead=True), dict(steady=True), dict(rlat=True), dict(check="noalloc"), dict(expect_exit=1),
+                       dict(lib_sha256=HASH_C), dict(bork_sha256=HASH_C), dict(rep="9"), dict(l="9"), dict(k="256"), dict(runs=2)):
+            assert not reused(argparse.Namespace(**{**vars(args), **change})), change
+        with mock.patch.object(helper.os, "sched_getaffinity", return_value={63}):
+            assert not reused(args), "cpu affinity"
+        with mock.patch.object(helper, "harness_sha256", return_value=HASH_C):
+            assert not reused(args), "harness"
+        with open(binary, "w") as fh:
+            fh.write("b")
+        assert not reused(args), "executed binary"
+
+
+def test_stable_loop_wants_n_plus_one_arenas() -> None:
+    n = 10
+    for live, ok in ((n + 1, True), (n, False), (n + 2, False)):
+        snaps = [make_snapshot(m, live_dynamic_arenas=str(live)) for m in ("1001", "1002")]
+        errs = helper.check_stable(n, "off", snaps, [], {})
+        assert (errs == []) is ok, (live, errs)
+        if not ok:
+            assert f"live_at_1001={live},want={n + 1}" in errs[0], errs
+
+
+def test_runner_guards() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        bork, lib, out = (os.path.join(td, n) for n in ("bork", "lib.a", "out.jsonl"))
+        with open(bork, "w") as fh:
+            fh.write('#!/bin/sh\ncp /bin/true "$3"\n')
+        os.chmod(bork, 0o755)
+        open(lib, "w").close()
+        base = ["bash", BENCH_SH, "--bork", bork, "--runtime-lib", lib, "--runs", "5"]
+        for flag in ("--rep", "--l"):
+            r = subprocess.run([*base, "--mode", "accept", "--expect-k", "1", "--expect-work", "0", flag, "3"], capture_output=True, text=True)
+            assert r.returncode == 2 and "forbids --rep/--l" in r.stderr, r.stderr
+        one = [*base, "--mode", "smoke", "--workloads", "^long_cascade$", "--allocs", "small", "--policies", "off", "--out", out]
+        r = subprocess.run([*one, "--budget-s", "0"], capture_output=True, text=True)
+        assert r.returncode == 1 and "NOT_RUN(campaign_budget)" in r.stdout, (r.stdout, r.stderr)
+        with open(out) as fh:
+            before = fh.read()
+        r = subprocess.run(one, capture_output=True, text=True)
+        assert r.returncode == 2 and "refusing to overwrite" in r.stderr, r.stderr
+        subprocess.run([*one, "--resume", "--budget-s", "0"], capture_output=True, text=True)
+        with open(out) as fh:
+            after = fh.read()
+        assert after.startswith(before) and len(after) > len(before)
+
+
+def test_result_equal_to_a_marker_is_not_a_marker() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        script = os.path.join(td, "p.sh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\necho 1001\necho 1002\necho 1000\n")
+        os.chmod(script, 0o755)
+        r = helper.run_steady_rss(script, dict(os.environ), sample=False)
+        assert "loop_ns" in r and r["stdout"] == "1001\n1002\n1000\n", r
+
+
 def main() -> int:
+    test_resume_identity_covers_the_measurement_setup()
+    test_stable_loop_wants_n_plus_one_arenas()
+    test_result_equal_to_a_marker_is_not_a_marker()
+    test_throughput_env_and_history()
+    test_runner_guards()
+    test_work_validation()
+    test_accept_rejects_incomplete_rows()
+    test_timeout_kills_the_process_group()
+    test_resume_and_cell_identity()
+    test_ab_verdict_and_phase_contract()
     test_run_cell_invariants()
     test_paired_diff_and_retry()
     test_accept_mode_negative_cases()

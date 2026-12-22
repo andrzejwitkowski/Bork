@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -193,6 +195,233 @@ def load_manifest(path: str) -> list[str]:
     return names
 
 
+SCHEMA_VERSION = 3
+WORK_KINDS = ("full", "incremental")
+WORK_U64_FIELDS = (
+    "analyses", "empty_analyzed_sets", "no_garbage_analyses", "seeds", "members", "edges",
+    "registry_entries", "visited_slots", "enum_entries",
+)
+TIMING_WORK_U64_FIELDS = (
+    "analysis_ns", "destroy_ns", "empty_sets", "new_set_observations", "revisited_sets",
+    "revisited_members", "revisited_edges", "unidentified_sets",
+)
+PROVENANCE_FIELDS = (
+    "schema_version", "campaign_id", "cell_id", "runtime_sha256", "compiler_sha256", "binary_sha256",
+    "src_sha256", "harness_sha256", "host", "ops", "rep", "l", "k", "work",
+)
+
+# Per-process limit of one benchmark process, and the stage it is in (for TIMEOUT rows).
+TIMEOUT_S: float | None = None
+STAGE = "unknown"
+
+
+class CellTimeout(Exception):
+    def __init__(self, stdout: str, stderr: str) -> None:
+        super().__init__("timeout")
+        self.stdout, self.stderr = stdout, stderr
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """Kills the whole process group, so a child of `/usr/bin/time` cannot survive as an orphan."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def watched(proc: subprocess.Popen, wait):
+    """Runs the blocking `wait()` under a watchdog and returns `(result, timed_out)`.
+
+    Not `wait(timeout=...)`: CPython polls there with sleeps doubling up to 50 ms, which quantises every timing.
+    """
+    fired = threading.Event()
+
+    def expire() -> None:
+        fired.set()
+        kill_group(proc)
+
+    timer = threading.Timer(TIMEOUT_S, expire) if TIMEOUT_S is not None else None
+    if timer:
+        timer.start()
+    try:
+        return wait(), fired.is_set()
+    except BaseException:
+        kill_group(proc)
+        raise
+    finally:
+        if timer:
+            timer.cancel()
+
+
+def file_sha256(path: str | None) -> str | None:
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def harness_sha256() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    parts = [file_sha256(os.path.join(here, n)) or "" for n in ("bench_adaptive_helper.py", "bench_adaptive.sh")]
+    return hashlib.sha256("".join(parts).encode()).hexdigest()
+
+
+def tool_version(cmd: str) -> str:
+    try:
+        out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    return out.splitlines()[0] if out else "unavailable"
+
+
+def proc_field(path: str, key: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith(key):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def host_info() -> dict[str, str]:
+    u = os.uname()
+    return {
+        "hostname": u.nodename,
+        "kernel": u.release,
+        "cpu": proc_field("/proc/cpuinfo", "model name"),
+        "ram": proc_field("/proc/meminfo", "MemTotal"),
+        "allocator_libc": " ".join(os.confstr("CS_GNU_LIBC_VERSION").split()),
+        "rustc": tool_version("rustc"),
+        "clang": tool_version("clang"),
+    }
+
+
+def provenance(args: argparse.Namespace, **extra: object) -> dict:
+    """Row provenance. `cell_id` covers everything that makes two measurements comparable."""
+    compiler = getattr(args, "bork_sha256", None)
+    runtime = getattr(args, "lib_sha256", None)
+    identity = {
+        "schema_version": SCHEMA_VERSION,
+        "mode": getattr(args, "mode", None),
+        "workload": getattr(args, "workload", None),
+        "src_sha256": file_sha256(getattr(args, "src", None)),
+        "runtime_sha256": runtime,
+        "compiler_sha256": compiler,
+        "harness_sha256": harness_sha256(),
+        "alloc": getattr(args, "alloc", None),
+        "policy": getattr(args, "policy", None),
+        # The effective setting: accept forbids overrides, so it is the expected default there.
+        "k": getattr(args, "k", None) or getattr(args, "expect_k", None),
+        "work": getattr(args, "work", None) or getattr(args, "expect_work", None),
+        "rep": getattr(args, "rep", None),
+        "l": getattr(args, "l", None),
+        "n": getattr(args, "n", None),
+        "runs": getattr(args, "runs", None),
+        "ops": getattr(args, "ops", None),
+        "binary_sha256": file_sha256(getattr(args, "binary", None)),
+        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "rss_overhead": bool(getattr(args, "rss_overhead", False)),
+        "steady": bool(getattr(args, "steady", False)),
+        "rlat": bool(getattr(args, "rlat", False)),
+        "check": getattr(args, "check", None),
+        "expect_exit": getattr(args, "expect_exit", None),
+        # `timeout_s` is deliberately not identity: the times of a completed run do not depend on the limit.
+        "host": host_info(),
+        **extra,
+    }
+    cell_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    row = {
+        **identity,
+        "cell_id": cell_id,
+        "campaign_id": getattr(args, "campaign_id", None) or "adhoc",
+        "timeout_s": getattr(args, "timeout_s", None),
+        "started_unix": int(time.time()),
+        "allocator": identity["alloc"],
+    }
+    for key, val in (("bork_sha256", compiler), ("lib_sha256", runtime)):
+        if val:
+            row[key] = val
+    return row
+
+
+def read_jsonl_rows(path: str) -> list[dict]:
+    """Rows of a campaign file. A truncated or foreign line is never a result."""
+    rows = []
+    if not os.path.isfile(path):
+        return rows
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                rows.append(obj)
+    return rows
+
+
+def find_completed(path: str, cell_id: str, runs: int) -> dict | None:
+    for row in reversed(read_jsonl_rows(path)):
+        if row.get("cell_id") == cell_id and row.get("status") == "ok" and len(row.get("raw_ns") or []) == runs:
+            return row
+    return None
+
+
+def lines_at(text: str, prefix: str, at: str) -> list[dict[str, str]]:
+    return [d for d in parse_prefixed_kv(text, prefix) if d.get("at") == at]
+
+
+def validate_work(lines: object, collections: int | None, label: str = "gc_work") -> list[str]:
+    # `analyses == collections` is true of today's collector only (contract for #500 in the benchmark doc).
+    if not isinstance(lines, list) or sorted(str(d.get("kind")) for d in lines) != sorted(WORK_KINDS):
+        return [f"INCOMPLETE({label}_missing)"]
+    errs, total = [], 0
+    for d in lines:
+        if d.get("status") != "ok":
+            errs.append(str(d.get("status") or f"INCOMPLETE({label})"))
+        try:
+            vals = {f: parse_strict_u64(f"{label}.{f}", d.get(f), 0) for f in WORK_U64_FIELDS}
+        except ValueError as exc:
+            errs.append(str(exc))
+            continue
+        total += vals["analyses"]
+        if max(vals["empty_analyzed_sets"], vals["no_garbage_analyses"]) > vals["analyses"]:
+            errs.append(f"{label}.{d['kind']}: empty/no_garbage exceed analyses")
+    if not errs and collections is not None and total != collections:
+        errs.append(f"{label}: analyses={total} != collections={collections}")
+    return errs
+
+
+def validate_timing_work(timing_lines: object, work_lines: object, collections: int | None) -> list[str]:
+    """`work_lines` must come from the same (timing) run as `timing_lines`."""
+    errs = validate_work(work_lines, collections, "timing_run_work")
+    if not isinstance(timing_lines, list) or sorted(str(d.get("kind")) for d in timing_lines) != sorted(WORK_KINDS):
+        return errs + ["INCOMPLETE(timing_work_missing)"]
+    if errs:
+        return errs
+    work = {d["kind"]: d for d in work_lines}
+    for d in timing_lines:
+        if d.get("status") != "ok":
+            errs.append(str(d.get("status") or "INCOMPLETE(timing_work)"))
+        try:
+            v = {f: parse_strict_u64(f"timing_work.{f}", d.get(f), 0) for f in TIMING_WORK_U64_FIELDS}
+        except ValueError as exc:
+            errs.append(str(exc))
+            continue
+        w = work[d["kind"]]
+        classified = v["empty_sets"] + v["new_set_observations"] + v["revisited_sets"] + v["unidentified_sets"]
+        if classified != int(w["analyses"]):
+            errs.append(f"timing_work.{d['kind']}: classified={classified} != analyses={w['analyses']}")
+        if v["revisited_members"] > int(w["members"]) or v["revisited_edges"] > int(w["edges"]):
+            errs.append(f"timing_work.{d['kind']}: revisited work exceeds total work")
+    return errs
+
+
 def build_env(alloc: str, policy: str, k: str | None, work: str | None, stats: bool, timing: bool, snapshots: str | None) -> dict[str, str]:
     env = {key: val for key, val in os.environ.items() if key not in SCRUB_ENV}
     if alloc == "paged":
@@ -218,11 +447,14 @@ def run_once(binary: str, env: dict[str, str], use_time: bool = False) -> tuple[
         cmd = ["/usr/bin/time", "-f", "TIME_RSS_KB=%M", binary]
     else:
         cmd = [binary]
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    (out, err), timed_out = watched(proc, proc.communicate)
+    if timed_out:
+        raise CellTimeout(out, err)
     dt = time.perf_counter_ns() - t0
     rss = None
     stderr_lines = []
-    for line in proc.stderr.splitlines():
+    for line in err.splitlines():
         if line.startswith("TIME_RSS_KB="):
             try:
                 rss = int(line.split("=", 1)[1])
@@ -230,7 +462,7 @@ def run_once(binary: str, env: dict[str, str], use_time: bool = False) -> tuple[
                 pass
         else:
             stderr_lines.append(line)
-    return proc.returncode, proc.stdout, "\n".join(stderr_lines), dt, rss
+    return proc.returncode, out, "\n".join(stderr_lines), dt, rss
 
 
 def validate_steady_markers(marker_seq: list[tuple[int, int]]) -> tuple[int | None, int | None, str | None]:
@@ -254,7 +486,7 @@ def validate_steady_markers(marker_seq: list[tuple[int, int]]) -> tuple[int | No
     return events[1001], events[1002], None
 
 
-def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
+def run_steady_rss(binary: str, env: dict[str, str], sample: bool = True) -> dict:
     """Samples /proc/<pid>/status:VmRSS strictly between markers 1001 and 1002."""
     t_start = time.perf_counter_ns()
     proc = subprocess.Popen(
@@ -264,6 +496,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
+        start_new_session=True,
     )
     marker_seq: list[tuple[int, int]] = []
     samples: list[tuple[int, int]] = []
@@ -276,7 +509,8 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
         for line in proc.stdout:
             stdout_buf.append(line)
             s = line.strip()
-            if s in ("1000", "1001", "1002"):
+            # Nothing after 1002 is a marker: a program's result (e.g. r=1000) may equal a marker value.
+            if s in ("1000", "1001", "1002") and not any(m == 1002 for m, _ in marker_seq):
                 marker_seq.append((int(s), time.perf_counter_ns()))
 
     def read_stderr() -> None:
@@ -297,16 +531,20 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
     t_smp = threading.Thread(target=sampler, daemon=True)
     t_out.start()
     t_err.start()
-    t_smp.start()
-    rc = proc.wait()
+    if sample:
+        t_smp.start()
+    rc, timed_out = watched(proc, proc.wait)
     done.set()
     t_out.join(timeout=2)
     t_err.join(timeout=2)
-    t_smp.join(timeout=2)
+    if sample:
+        t_smp.join(timeout=2)
     total_ns = time.perf_counter_ns() - t_start
 
     stderr_text = "".join(stderr_buf)
     stdout_text = "".join(stdout_buf)
+    if timed_out:
+        raise CellTimeout(stdout_text, stderr_text)
     t1, t2, merr = validate_steady_markers(marker_seq)
     if merr is not None or t1 is None or t2 is None:
         return {
@@ -321,6 +559,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
     margin = 1_000_000  # 1 ms margin inside marker boundaries
     inner = [rss for ts, rss in samples if (t1 + margin) <= ts <= (t2 - margin)]
     steady_dur = t2 - t1
+    phase_ns = {"build_ns": t1 - t_start, "loop_ns": steady_dur, "teardown_ns": t_start + total_ns - t2}
     if len(inner) < 20:
         return {
             "rc": rc,
@@ -330,6 +569,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
             "steady_n": len(inner),
             "steady_duration_ns": steady_dur,
             "total_ns": total_ns,
+            **phase_ns,
         }
     return {
         "rc": rc,
@@ -339,6 +579,7 @@ def run_steady_rss(binary: str, env: dict[str, str]) -> dict:
         "steady_n": len(inner),
         "steady_duration_ns": steady_dur,
         "total_ns": total_ns,
+        **phase_ns,
     }
 
 
@@ -451,8 +692,9 @@ def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | No
                     errs.append(f"INCOMPLETE(timing_fields:{f}={raw!r})")
             elif raw != "none":
                 errs.append(f"timing.{f}={raw!r} expected 'none' when collections==0")
-        if "pause_n" in vals and colls == 0 and vals["pause_n"] != 0:
-            errs.append(f"timing.pause_n={vals['pause_n']} expected 0 when collections==0")
+        # One sample per collection today; #500 adds events that are not analyses (see the benchmark doc).
+        if "pause_n" in vals and vals["pause_n"] != colls:
+            errs.append(f"INCOMPLETE(timing_coverage:pause_n={vals['pause_n']},collections={colls})")
 
     gen_n = vals.get("gen_n")
     if gen_n is not None:
@@ -487,6 +729,10 @@ def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | No
             except ValueError as exc:
                 errs.append(str(exc))
     return errs
+
+
+def safe_int(raw: object) -> int | None:
+    return int(raw) if isinstance(raw, str) and STRICT_U64_RE.fullmatch(raw) else None
 
 
 def validate_runtime(
@@ -582,20 +828,47 @@ def validate_config_match(
 
 
 def cmd_run_cell(args: argparse.Namespace) -> int:
+    global TIMEOUT_S, STAGE
+    TIMEOUT_S = getattr(args, "timeout_s", None)
+    STAGE = "unknown"
+    prov = provenance(args)
+    resume = getattr(args, "resume", None)
+    if resume and (done := find_completed(resume, prov["cell_id"], args.runs)):
+        print(json.dumps({**done, "resumed": True}))
+        return 0
+    try:
+        return run_cell(args, prov)
+    except CellTimeout as exc:
+        print(json.dumps({
+            **prov,
+            "status": f"TIMEOUT({STAGE}:{TIMEOUT_S:g})",
+            "failure_stage": STAGE,
+            "stdout": exc.stdout[-4000:],
+            "stderr": exc.stderr[-4000:],
+        }))
+        return 1
+
+
+def run_cell(args: argparse.Namespace, prov: dict) -> int:
+    global STAGE
+
+    def fail(status: str, stderr: str = "") -> int:
+        print(json.dumps({**prov, "status": status, "failure_stage": STAGE, "stderr": stderr}))
+        return 1
+
     # 1. Throughput runs (no timing, no snapshots)
     env_norm = build_env(args.alloc, args.policy, args.k, args.work, stats=False, timing=False, snapshots=None)
     times = []
     first_stdout = None
+    STAGE = "throughput"
     for _ in range(args.runs):
         rc, out, err, dt, _ = run_once(args.binary, env_norm, use_time=False)
         if rc != args.expect_exit:
-            print(json.dumps({"status": f"FAIL(exit:{rc})", "stderr": err}))
-            return 1
+            return fail(f"FAIL(exit:{rc})", err)
         if first_stdout is None:
             first_stdout = out
         elif out != first_stdout:
-            print(json.dumps({"status": "FAIL(stdout_variance)"}))
-            return 1
+            return fail("FAIL(stdout_variance)")
         times.append(dt)
     med_ns, mad_ns = median_mad(times)
     ops_per_s = (args.ops * 1e9 / med_ns) if med_ns > 0 else 0.0
@@ -610,17 +883,16 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     )
     snaps = "1000,1001,1002" if need_snaps else None
     env_mem = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots=snaps)
+    STAGE = "memory"
     rc, mem_out, mem_err, _, rss_peak_kb = run_once(args.binary, env_mem, use_time=True)
     if rc != args.expect_exit:
-        print(json.dumps({"status": f"FAIL(mem_exit:{rc})", "stderr": mem_err}))
-        return 1
+        return fail(f"FAIL(mem_exit:{rc})", mem_err)
     metas = parse_prefixed_kv(mem_err, "bork arena meta:")
     stats_lines = parse_prefixed_kv(mem_err, "bork arena stats:")
     gc_lines = parse_prefixed_kv(mem_err, "bork gc stats:")
     snap_lines = parse_prefixed_kv(mem_err, "bork arena snapshot:")
     if not metas or not stats_lines:
-        print(json.dumps({"status": "FAIL(missing_arena_stats)"}))
-        return 1
+        return fail("FAIL(missing_arena_stats)", mem_err)
     meta = metas[-1]
     astats = stats_lines[-1]
     gc_st = gc_lines[-1] if gc_lines else None
@@ -640,6 +912,9 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     if args.mode == "accept" and rss_peak_kb is None:
         errs.append("INCOMPLETE(rss_peak)")
 
+    gc_work = lines_at(mem_err, "bork gc work:", "exit")
+    if args.policy != "off":
+        errs.extend(validate_work(gc_work, safe_int((gc_st or {}).get("collections"))))
     # Validate timing absent in memory run
     if "bork gc timing:" in mem_err:
         errs.append("memory run emitted timing line")
@@ -657,6 +932,7 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     steady_info = {"rss_steady_kb": "na", "steady_n": 0, "steady_duration_ns": 0}
     if args.steady:
         env_st = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=False, snapshots="1000,1001,1002")
+        STAGE = "steady"
         sres = run_steady_rss(args.binary, env_st)
         steady_info = {
             "rss_steady_kb": sres["rss_steady_kb"],
@@ -675,9 +951,13 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     timing_st = None
     timing_meta = None
     timing_gc = None
+    timing_work: list[dict[str, str]] = []
+    timing_run_work: list[dict[str, str]] = []
+    timing_rss_kb = None
     if args.policy != "off":
         env_t = build_env(args.alloc, args.policy, args.k, args.work, stats=True, timing=True, snapshots=None)
-        rc_t, t_out, t_err, _, _ = run_once(args.binary, env_t, use_time=False)
+        STAGE = "timing"
+        rc_t, t_out, t_err, _, timing_rss_kb = run_once(args.binary, env_t, use_time=True)
         if rc_t != args.expect_exit:
             errs.append(f"timing exit {rc_t}")
         if t_out != first_stdout:
@@ -714,6 +994,9 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         else:
             timing_st = t_lines[-1]
             errs.extend(validate_timing(timing_st, timing_gc))
+        timing_work = lines_at(t_err, "bork gc timing-work:", "exit")
+        timing_run_work = lines_at(t_err, "bork gc work:", "exit")
+        errs.extend(validate_timing_work(timing_work, timing_run_work, safe_int((timing_gc or {}).get("collections"))))
 
     # Workload-specific checks (never default missing required metrics to 0 or na)
     if args.check.startswith("reclaim>=") and args.policy != "off":
@@ -823,10 +1106,13 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         errs.append(f"INCOMPLETE(median_lt_50ms:{int(med_ns)})")
 
     result = {
-        "workload": args.workload,
-        "alloc": args.alloc,
-        "policy": args.policy,
+        **prov,
         "steady": bool(args.steady),
+        "raw_ns": times,
+        "gc_work": gc_work,
+        "timing_work": timing_work,
+        "timing_run_work": timing_run_work,
+        "timing_rss_kb": timing_rss_kb,
         "runs": args.runs,
         "median_ns": int(med_ns),
         "min_ns": min(times),
@@ -844,10 +1130,6 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
         "snapshots": snap_lines,
         "status": "ok" if not errs else ";".join(errs),
     }
-    if getattr(args, "bork_sha256", None):
-        result["bork_sha256"] = args.bork_sha256
-    if getattr(args, "lib_sha256", None):
-        result["lib_sha256"] = args.lib_sha256
     print(json.dumps(result))
     return 0 if not errs else 1
 
@@ -947,6 +1229,15 @@ def run_paired_diff(
         "status": status,
     }
     return (0 if resolved else 1), res
+
+
+def paired_timeout_row(args: argparse.Namespace, exc: CellTimeout) -> int:
+    status = f"TIMEOUT(paired_diff:{TIMEOUT_S:g})"
+    print(json.dumps({
+        "pair": args.name, "alloc": args.alloc, "policy": args.policy,
+        "execution_status": status, "status": status, "stderr": exc.stderr[-4000:],
+    }))
+    return 1
 
 
 def cmd_paired_diff(args: argparse.Namespace) -> int:
@@ -1249,6 +1540,13 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
             if _has_incomplete_marker(obj):
                 errs.append(f"{cell}: contains INCOMPLETE marker")
 
+            missing_prov = [f for f in PROVENANCE_FIELDS if obj.get(f) is None]
+            if missing_prov:
+                errs.append(f"{cell}: missing provenance {missing_prov}")
+            runs, raw_ns = obj.get("runs"), obj.get("raw_ns")
+            if not isinstance(runs, int) or runs < 5 or not isinstance(raw_ns, list) or len(raw_ns) != runs:
+                errs.append(f"{cell}: incomplete raw_ns (runs={runs!r}, have={len(raw_ns) if isinstance(raw_ns, list) else None})")
+
             # Row-level hash verification (missing or mismatched hash is rejected).
             if obj.get("bork_sha256") != args.bork_sha256:
                 errs.append(f"{cell}: row bork_sha256 mismatch: got {obj.get('bork_sha256')!r}, want {args.bork_sha256!r}")
@@ -1294,6 +1592,11 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                 if isinstance(obj.get("meta"), dict) and isinstance(t_meta, dict):
                     errs.extend(f"{cell}: {e}" for e in validate_config_match(obj["meta"], obj.get("gc_stats"), t_meta, t_gc))
                 errs.extend(f"{cell}: {e}" for e in validate_timing(obj.get("timing"), t_gc))
+                gc_colls = safe_int((obj.get("gc_stats") or {}).get("collections"))
+                errs.extend(f"{cell}: {e}" for e in validate_work(obj.get("gc_work"), gc_colls))
+                errs.extend(f"{cell}: {e}" for e in validate_timing_work(
+                    obj.get("timing_work"), obj.get("timing_run_work"), safe_int((t_gc or {}).get("collections"))
+                ))
 
     missing_workloads = sorted(set(manifest) - seen_workloads)
     if missing_workloads:
@@ -1389,6 +1692,256 @@ def cmd_validate_survivors(args: argparse.Namespace) -> int:
     return 1 if errs else 0
 
 
+AB_PAIRS = 21
+AB_LIMIT = 1.03
+
+
+def build_template(bork: str, runtime_lib: str, template: str, subs: dict[str, object], workdir: str, tag: str, keep: bool = False) -> tuple[str, str]:
+    with open(template, "r", encoding="utf-8") as fh:
+        content = fh.read()
+    for key, val in subs.items():
+        if val is not None:
+            content = content.replace(f"@{key}@", str(val))
+    if keep:
+        # The compiler is not byte-reproducible: a resumed campaign must measure the executable it built before.
+        key = hashlib.sha256(f"{content}\0{file_sha256(bork)}\0{file_sha256(runtime_lib)}".encode()).hexdigest()[:16]
+        os.makedirs(workdir, exist_ok=True)
+        tag = f"{tag}-{key}"
+    src, binary = os.path.join(workdir, f"{tag}.bork"), os.path.join(workdir, tag)
+    with open(src, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    if keep and os.path.isfile(binary):
+        return src, binary
+    env = {**os.environ, "BORK_RUNTIME_LIB": runtime_lib}
+    proc = subprocess.run([bork, "build", "-o", binary + ".tmp", src], env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"bork build failed for {template}: {proc.stderr.strip()}")
+    os.replace(binary + ".tmp", binary)
+    return src, binary
+
+
+def ab_verdict(ratios: list[float]) -> dict:
+    """Distribution-free interval for the median of 21 ratios: order statistics 6 and 16 (1-based), ~97.34% coverage."""
+    s = sorted(ratios)
+    lo, hi = s[5], s[15]
+    verdict = "PASS" if hi <= AB_LIMIT else "REGRESSION" if lo > AB_LIMIT else "UNRESOLVED"
+    return {"median_ratio": statistics.median(s), "ratio_ci_lo": lo, "ratio_ci_hi": hi, "verdict": verdict}
+
+
+def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | None, work: str | None, want_stdout: str) -> dict:
+    """Separate stats and timing runs; never part of the timed pairs and never part of the A/B verdict.
+
+    Each run gets a `*_status`: ok, FAIL, TIMEOUT or INCOMPLETE. A line the runtime library cannot print at all is
+    `not_instrumented`; one it can print but did not is INCOMPLETE.
+    """
+    with open(runtime_lib, "rb") as fh:
+        library = fh.read()
+    out: dict[str, object] = {}
+    for tag, timing, prefixes in (
+        ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:")),
+        ("timing", True, ("bork gc timing:", "bork gc timing-work:")),
+    ):
+        if timing and policy == "off":
+            continue
+        try:
+            rc, stdout, err, _, rss = run_once(binary, build_env(alloc, policy, k, work, True, timing, None), use_time=True)
+        except CellTimeout:
+            out[f"{tag}_status"] = f"TIMEOUT({TIMEOUT_S:g})"
+            continue
+        out[f"{tag}_exit"] = rc
+        out[f"{tag}_rss_peak_kb"] = rss
+        if rc != 0 or stdout != want_stdout:
+            out[f"{tag}_status"] = f"FAIL(exit={rc},stdout_match={stdout == want_stdout})"
+            continue
+        gc = (parse_prefixed_kv(err, "bork gc stats:") or [None])[-1]
+        collections = safe_int((gc or {}).get("collections"))
+        errs = []
+        for prefix in prefixes:
+            if policy == "off" and prefix.startswith("bork gc"):
+                continue
+            key = prefix.rstrip(":").replace("bork ", "").replace(" ", "_").replace("-", "_")
+            if prefix.encode() not in library:
+                out[key] = "not_instrumented"
+                continue
+            lines = parse_prefixed_kv(err, prefix)
+            out[key] = lines
+            if not lines:
+                errs.append(f"{key}_missing")
+            elif prefix == "bork gc work:":
+                errs.extend(validate_work(lines_at(err, prefix, "exit"), collections))
+            elif prefix == "bork gc timing:":
+                errs.extend(validate_timing(lines[-1], gc))
+            elif prefix == "bork gc timing-work:":
+                errs.extend(validate_timing_work(lines_at(err, prefix, "exit"), lines_at(err, "bork gc work:", "exit"), collections))
+        status = ";".join(errs)
+        if status and not status.startswith("INCOMPLETE"):
+            status = f"INCOMPLETE({status})"
+        out[f"{tag}_status"] = status or "ok"
+    return out
+
+
+def cmd_ab(args: argparse.Namespace) -> int:
+    global TIMEOUT_S, STAGE
+    TIMEOUT_S = args.timeout_s
+    with tempfile.TemporaryDirectory() as td:
+        subs = {"REP": args.rep, "L": args.l, "N": args.n}
+        args.src, base = build_template(args.bork, args.baseline_lib, args.template, subs, td, "base")
+        args.binary = build_template(args.bork, args.candidate_lib, args.template, subs, td, "cand")[1]
+        args.mode, args.runs, args.workload = "ab", AB_PAIRS, os.path.basename(args.template)
+        args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.candidate_lib)
+        prov = provenance(args, baseline_runtime_sha256=file_sha256(args.baseline_lib), baseline_binary_sha256=file_sha256(base))
+        row = {**prov, "series": []}
+        env = build_env(args.alloc, args.policy, args.k, args.work, False, False, None)
+        try:
+            for _ in range(args.max_series):
+                series: dict = {"baseline_ns": [], "candidate_ns": [], "order": []}
+                row["series"].append(series)
+                stdout = None
+                for i in range(AB_PAIRS):
+                    pair = [("baseline", base), ("candidate", args.binary)]
+                    if i % 2:
+                        pair.reverse()
+                    for side, binary in pair:
+                        STAGE = side
+                        rc, out, err, dt, _ = run_once(binary, env)
+                        stdout = out if stdout is None else stdout
+                        if rc != 0 or out != stdout:
+                            print(json.dumps({**row, "status": f"FAIL({side}:exit={rc},stdout_match={out == stdout})", "stderr": err[-4000:]}))
+                            return 1
+                        series[f"{side}_ns"].append(dt)
+                    series["order"].append(pair[0][0])
+                series.update(ab_verdict([c / b for b, c in zip(series["baseline_ns"], series["candidate_ns"])]))
+                if series["verdict"] != "UNRESOLVED":
+                    break
+            STAGE = "capture"
+            for side, binary, lib in (("baseline", base, args.baseline_lib), ("candidate", args.binary, args.candidate_lib)):
+                row[f"{side}_capture"] = capture(binary, lib, args.alloc, args.policy, args.k, args.work, stdout)
+        except CellTimeout:
+            print(json.dumps({**row, "status": f"TIMEOUT({STAGE}:{TIMEOUT_S:g})"}))
+            return 1
+        # The latest series decides; all of them stay in the row.
+        verdict = row["series"][-1]["verdict"]
+        print(json.dumps({**row, "verdict": verdict, "status": "ok" if verdict == "PASS" else verdict}))
+        return 0 if verdict == "PASS" else 1
+
+
+def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
+    """build = at 1001, stable_loop = 1002 - 1001, teardown = exit - 1002, per kind, from cumulative counters."""
+    out: dict = {}
+    for kind in WORK_KINDS:
+        at: dict[str, dict[str, int]] = {}
+        for d in lines:
+            if d.get("kind") != kind:
+                continue
+            if d.get("at") in at:
+                raise ValueError(f"duplicate marker {d.get('at')} for {kind}")
+            at[d["at"]] = {f: parse_strict_u64(f"{kind}.{f}", d.get(f), 0) for f in fields}
+        if set(at) != {"1001", "1002", "exit"}:
+            raise ValueError(f"missing marker for {kind}: have {sorted(at)}")
+        out[kind] = {
+            "build": at["1001"],
+            "stable_loop": {f: at["1002"][f] - at["1001"][f] for f in fields},
+            "teardown": {f: at["exit"][f] - at["1002"][f] for f in fields},
+        }
+        for phase, vals in out[kind].items():
+            negative = [f for f, v in vals.items() if v < 0]
+            if negative:
+                raise ValueError(f"non-monotonic counters in {phase}/{kind}: {negative}")
+    return out
+
+
+def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: list[dict[str, str]], work: dict) -> list[str]:
+    """Contract of the stable loop: nothing pending at 1001, no arena created or destroyed, fixed V and E.
+
+    `members == analyses * V` holds for today's collector and this fixture only; see the #500/#501 contract in
+    docs/mir/adaptive-benchmark.md before changing it.
+    """
+    m = {s.get("marker"): s for s in snaps}
+    if "1001" not in m or "1002" not in m:
+        return ["INCOMPLETE(phase_snapshots)"]
+    errs = []
+    for label, f in (("created", ("dynamic_small", "dynamic_paged")), ("live", ("live_dynamic_arenas",)), ("allocated", ("allocated_bytes",))):
+        a, b = (sum(int(m[x][k]) for k in f) for x in ("1001", "1002"))
+        if a != b:
+            errs.append(f"FAIL(phase_not_stable:{label}:{a}->{b})")
+    # N nodes plus one more arena the fixture always holds; a stable but different count is a different graph.
+    for marker in ("1001", "1002"):
+        live = int(m[marker]["live_dynamic_arenas"])
+        if live != n + 1:
+            errs.append(f"FAIL(phase_not_stable:live_at_{marker}={live},want={n + 1})")
+    if policy == "off":
+        return errs
+    if any(d.get("at") == "1001" and d.get("pending") != "0" for d in work_lines):
+        errs.append("FAIL(phase_not_stable:pending_at_1001)")
+    # Measured (#498): the Full snapshot adds one arena (V=N+1) but no edge; the plan assumed E=3N.
+    for kind, vertices, edges in (("full", n + 1, 2 * n), ("incremental", n, 2 * n)):
+        d = work[kind]["stable_loop"]
+        if (d["members"], d["edges"]) != (d["analyses"] * vertices, d["analyses"] * edges):
+            errs.append(f"FAIL(phase_not_stable:{kind}:analyses={d['analyses']},members={d['members']},edges={d['edges']})")
+    return errs
+
+
+def cmd_phases(args: argparse.Namespace) -> int:
+    global TIMEOUT_S, STAGE
+    TIMEOUT_S = args.timeout_s
+    with tempfile.TemporaryDirectory() as td:
+        workdir = args.resume + ".bin" if args.resume else td
+        args.src, args.binary = build_template(args.bork, args.runtime_lib, args.template, {"N": args.n, "REP": args.rep}, workdir, "phased", keep=bool(args.resume))
+        args.mode, args.workload = "phases", "repeat_decrement_phased"
+        args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.runtime_lib)
+        prov = provenance(args)
+        if args.resume and (done := find_completed(args.resume, prov["cell_id"], args.runs)):
+            print(json.dumps({**done, "resumed": True}))
+            return 0
+        row: dict = {**prov, "raw_ns": [], "phase_ns": [], "phase_ns_rss_sampled": []}
+        want = f"1001\n1002\n{args.rep}\n"
+        try:
+            # A: phase times, nothing but the program's own stdout. Sampled runs measure the monitor's overhead.
+            arms = [("phase_ns", False)] + ([("phase_ns_rss_sampled", True)] if args.rss_overhead else [])
+            for key, sample in arms:
+                env = build_env(args.alloc, args.policy, args.k, args.work, False, False, None)
+                for _ in range(args.runs):
+                    STAGE = "timing_phases"
+                    r = run_steady_rss(args.binary, env, sample=sample)
+                    if r["rc"] != 0 or r["stdout"] != want or "loop_ns" not in r:
+                        print(json.dumps({**row, "status": f"FAIL(exit={r['rc']},stdout={r['stdout'][-200:]!r})"}))
+                        return 1
+                    fields = ("build_ns", "loop_ns", "teardown_ns", "total_ns") + (("rss_steady_kb",) if sample else ())
+                    row[key].append({f: r[f] for f in fields})
+            row["raw_ns"] = [p["total_ns"] for p in row["phase_ns"]]
+            # B: phase work. Its times are not comparable with A.
+            STAGE = "telemetry"
+            env = build_env(args.alloc, args.policy, args.k, args.work, True, args.policy != "off", "1001,1002")
+            rc, out, err, _, rss = run_once(args.binary, env, use_time=True)
+        except CellTimeout as exc:
+            stage = "stable_loop" if "1001" in exc.stdout.split() else "build"
+            print(json.dumps({**row, "status": f"TIMEOUT({stage}:{TIMEOUT_S:g})", "stderr": exc.stderr[-4000:]}))
+            return 1
+        row["rss_peak_kb"] = rss
+        row["snapshots"] = parse_prefixed_kv(err, "bork arena snapshot:")
+        row["gc_work"] = parse_prefixed_kv(err, "bork gc work:")
+        row["timing_work"] = parse_prefixed_kv(err, "bork gc timing-work:")
+        row["gc_stats"] = (parse_prefixed_kv(err, "bork gc stats:") or [None])[-1]
+        row["timing"] = (parse_prefixed_kv(err, "bork gc timing:") or [None])[-1]
+        errs = [] if rc == 0 and out == want else [f"FAIL(telemetry:exit={rc})"]
+        work: dict = {}
+        if args.policy != "off":
+            try:
+                work = phase_deltas(row["gc_work"], WORK_U64_FIELDS)
+                row["timing_work_phases"] = phase_deltas(row["timing_work"], TIMING_WORK_U64_FIELDS)
+            except ValueError as exc:
+                errs.append(f"INCOMPLETE(phase_work:{exc})")
+            else:
+                for suffix in ([d for d in row[key] if d.get("at") == "exit"] for key in ("gc_work", "timing_work")):
+                    errs.extend(str(d["status"]) for d in suffix if d.get("status") != "ok")
+                errs.extend(validate_timing(row["timing"], row["gc_stats"]))
+        row["work_phases"] = work
+        if args.policy == "off" or work:
+            errs.extend(check_stable(args.n, args.policy, row["snapshots"], row["gc_work"], work))
+        print(json.dumps({**row, "status": ";".join(errs) or "ok"}))
+        return 1 if errs else 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1412,6 +1965,12 @@ def main() -> int:
     c.add_argument("--expect-work", default=None)
     c.add_argument("--bork-sha256", default=None)
     c.add_argument("--lib-sha256", default=None)
+    c.add_argument("--src", default=None)
+    c.add_argument("--rep", default=None)
+    c.add_argument("--l", default=None)
+    c.add_argument("--timeout-s", type=float, default=None)
+    c.add_argument("--resume", default=None, help="campaign JSONL whose completed cells are reused")
+    c.add_argument("--campaign-id", default=None)
     c.set_defaults(func=cmd_run_cell)
 
     d = sub.add_parser("paired-diff")
@@ -1424,6 +1983,7 @@ def main() -> int:
     d.add_argument("--expect-stdout", required=True)
     d.add_argument("--k", default=None)
     d.add_argument("--work", default=None)
+    d.add_argument("--timeout-s", type=float, default=None)
     d.set_defaults(func=cmd_paired_diff)
 
     dr = sub.add_parser("paired-diff-retry")
@@ -1442,6 +2002,7 @@ def main() -> int:
     dr.add_argument("--max-attempts", type=int, default=4)
     dr.add_argument("--k", default=None)
     dr.add_argument("--work", default=None)
+    dr.add_argument("--timeout-s", type=float, default=None)
     dr.set_defaults(func=cmd_paired_diff_retry)
 
     ve = sub.add_parser("validate-expect")
@@ -1472,7 +2033,41 @@ def main() -> int:
     v.add_argument("--jsonl", required=True)
     v.set_defaults(func=cmd_validate_survivors)
 
+    ph = sub.add_parser("phases", help="stable-loop variant: independent N and REP, per-phase time and work")
+    ph.add_argument("--template", required=True)
+    ph.add_argument("--runtime-lib", required=True)
+    ph.add_argument("--n", type=int, required=True)
+    ph.add_argument("--rep", type=int, required=True)
+    ph.add_argument("--runs", type=int, default=5)
+    ph.add_argument("--resume", default=None)
+    ph.add_argument("--rss-overhead", action="store_true", help="also time the phases under the RSS sampler")
+    ph.set_defaults(func=cmd_phases)
+    ab = sub.add_parser("ab", help="paired runtime A/B: ratio = candidate / baseline")
+    ab.add_argument("--template", required=True)
+    ab.add_argument("--baseline-lib", required=True)
+    ab.add_argument("--candidate-lib", required=True)
+    ab.add_argument("--rep", type=int, default=None)
+    ab.add_argument("--l", type=int, default=None)
+    ab.add_argument("--n", type=int, default=None)
+    ab.add_argument("--max-series", type=int, default=3)
+    ab.set_defaults(func=cmd_ab)
+    for x in (ph, ab):
+        x.add_argument("--bork", required=True)
+        x.add_argument("--alloc", required=True, choices=list(EXPECTED_ALLOCS))
+        x.add_argument("--policy", required=True, choices=list(EXPECTED_POLICIES))
+        x.add_argument("--k", default=None)
+        x.add_argument("--work", default=None)
+        x.add_argument("--timeout-s", type=float, default=1800)
+        x.add_argument("--campaign-id", default=None)
+
     args = p.parse_args()
+    global TIMEOUT_S
+    TIMEOUT_S = getattr(args, "timeout_s", None)
+    if args.cmd.startswith("paired-diff"):
+        try:
+            return args.func(args)
+        except CellTimeout as exc:
+            return paired_timeout_row(args, exc)
     return args.func(args)
 
 

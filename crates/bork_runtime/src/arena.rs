@@ -946,6 +946,8 @@ struct RuntimeState {
     trigger: collector::Trigger,
     /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
     domain: Option<u64>,
+    /// Analysis-work counters are a diagnostic (#498): counted only when something will report them.
+    count_work: bool,
 }
 
 impl RuntimeState {
@@ -1094,7 +1096,7 @@ impl RuntimeState {
                     "ok"
                 };
                 eprintln!(
-                    "bork gc timing: status={} analysis_ns={} destroy_ns={} reclaim_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} pause_n={} pause_samples_bytes={} gen_age_sp_max={} gen_age_sp_mean={} gen_age_ns_max={} gen_n={} rlat_sp={} rlat_ns={} prev_left_pending={} first_gen_events={} first_destroyed={} coll_before_first_destroy={}",
+                    "bork gc timing: status={} analysis_ns={} destroy_ns={} reclaim_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} pause_n={} pause_samples_bytes={} gen_age_sp_max={} gen_age_sp_mean={} gen_age_ns_max={} gen_n={} rlat_sp={} rlat_ns={} prev_left_pending={} first_gen_events={} first_destroyed={} coll_before_first_destroy={} samples_total={} samples_recorded={} samples_dropped={} distinct_samples={} samples_overflow={}",
                     status,
                     t.analysis_ns,
                     t.destroy_ns,
@@ -1114,7 +1116,55 @@ impl RuntimeState {
                     t.prev_left_pending,
                     t.first_gen_events,
                     t.first_destroyed,
-                    t.coll_before_first_destroy
+                    t.coll_before_first_destroy,
+                    t.samples_total,
+                    t.pause_n,
+                    t.samples_dropped,
+                    t.distinct_samples,
+                    u8::from(t.samples_overflow)
+                );
+            }
+            self.report_work(&mut std::io::stderr().lock(), "exit");
+        }
+    }
+
+    /// Cumulative `bork gc work:` (and, with timing, `bork gc timing-work:`) lines, one per analysis kind.
+    fn report_work(&self, out: &mut impl std::io::Write, at: &str) {
+        if self.config.mode == gc_config::GcMode::Off {
+            return;
+        }
+        let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
+        for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
+            let status = if w.overflowed() { "INCOMPLETE(work_counter_overflow)" } else { "ok" };
+            let _ = writeln!(
+                out,
+                "bork gc work: at={at} kind={kind} pending={pending} status={status} analyses={} empty_analyzed_sets={} no_garbage_analyses={} seeds={} members={} edges={} registry_entries={} visited_slots={} enum_entries={}",
+                w.analyses,
+                w.empty_analyzed_sets,
+                w.no_garbage_analyses,
+                w.seeds,
+                w.members,
+                w.edges,
+                w.registry_entries,
+                w.visited_slots,
+                w.enum_entries
+            );
+        }
+        if self.config.timing {
+            let (work, capped) = collector::timing_work();
+            let status = if capped { "INCOMPLETE(group_identities)" } else { "ok" };
+            for (kind, w) in collector::WORK_KINDS.iter().zip(work) {
+                let _ = writeln!(
+                    out,
+                    "bork gc timing-work: at={at} kind={kind} status={status} analysis_ns={} destroy_ns={} empty_sets={} new_set_observations={} revisited_sets={} revisited_members={} revisited_edges={} unidentified_sets={}",
+                    w.analysis_ns,
+                    w.destroy_ns,
+                    w.empty_sets,
+                    w.new_set_observations,
+                    w.revisited_sets,
+                    w.revisited_members,
+                    w.revisited_edges,
+                    w.unidentified_sets
                 );
             }
         }
@@ -1172,6 +1222,7 @@ impl RuntimeState {
             self.pool.dynamic_small,
             self.pool.dynamic_paged
         );
+        self.report_work(&mut stderr, &marker.to_string());
         let _ = stderr.flush();
     }
 }
@@ -1257,6 +1308,10 @@ impl RuntimeState {
             collector::touch_timing();
         }
         let domain = collector::claim_domain(config);
+        // The same switches that make `report_stats` / `memory_snapshot` print, plus timing.
+        let count_work = config.timing
+            || std::env::var_os("BORK_ARENA_STATS").is_some()
+            || std::env::var_os("BORK_ARENA_SNAPSHOT_ON").is_some();
         Self {
             pool: ArenaPool::new(force_paged_from_env()),
             next_arena_id: 2,
@@ -1274,6 +1329,7 @@ impl RuntimeState {
             config,
             trigger: collector::Trigger::new(),
             domain,
+            count_work,
         }
     }
 

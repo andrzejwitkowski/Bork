@@ -19,6 +19,12 @@ export LC_ALL=C
 mode=""
 bork=""
 runtime_lib=""
+timeout_s=""
+budget_s=""
+resume=""
+override_rep=""
+override_l=""
+campaign_id=""
 runs=1
 workloads_re=""
 allocs="paged,small"
@@ -34,6 +40,12 @@ while [[ $# -gt 0 ]]; do
         --mode) mode=$2; shift 2 ;;
         --bork) bork=$2; shift 2 ;;
         --runtime-lib) runtime_lib=$2; shift 2 ;;
+        --timeout-s) timeout_s=$2; shift 2 ;;
+        --budget-s) budget_s=$2; shift 2 ;;
+        --resume) resume=1; shift ;;
+        --rep) override_rep=$2; shift 2 ;;
+        --campaign-id) campaign_id=$2; shift 2 ;;
+        --l) override_l=$2; shift 2 ;;
         --runs) runs=$2; shift 2 ;;
         --workloads) workloads_re=$2; shift 2 ;;
         --allocs) allocs=$2; shift 2 ;;
@@ -67,6 +79,10 @@ if [[ "$mode" == "accept" ]]; then
     fi
     if [[ -n "$override_k" || -n "$override_work" ]]; then
         echo "accept mode forbids --k/--work overrides" >&2
+        exit 2
+    fi
+    if [[ -n "$override_rep" || -n "$override_l" ]]; then
+        echo "accept mode forbids --rep/--l overrides" >&2
         exit 2
     fi
     if [[ -z "$expect_k" || -z "$expect_work" ]]; then
@@ -142,8 +158,17 @@ results_tmp="$work/results.jsonl"
 paired_tmp="$work/paired_diff.jsonl"
 : > "$results_tmp"
 : > "$paired_tmp"
+if [[ -n "$resume" && -z "$out_file" ]]; then
+    echo "--resume requires --out" >&2
+    exit 2
+fi
 if [[ -n "$out_file" ]]; then
-    printf '%s\n' "$header_line" > "$out_file"
+    if [[ -s "$out_file" ]]; then
+        # Raw data is never overwritten; a truncated last record must not swallow the next one.
+        [[ -n "$resume" ]] || { echo "refusing to overwrite $out_file (use --resume)" >&2; exit 2; }
+        [[ -z "$(tail -c1 "$out_file")" ]] || echo >> "$out_file"
+    fi
+    printf '%s\n' "$header_line" >> "$out_file"
 fi
 emit() {
     echo "$1"
@@ -180,6 +205,8 @@ for f in "${all_files[@]}"; do
     expect_exit=${expect_exit:-0}
     ops_raw=$(header_val "$f" ops)
     rep=$(workload_rep "$name" "$mode")
+    rep=${override_rep:-$rep}
+    l_default=${override_l:-$l_default}
     ops_expr=$(subst_scales "$ops_raw" "$rep" "$l_default")
     [[ "$ops_expr" =~ ^[0-9]+([*+][0-9]+)*$ ]] || { echo "invalid ops expr for $name: $ops_expr" >&2; exit 2; }
     ops=$(( ops_expr ))
@@ -195,13 +222,27 @@ for f in "${all_files[@]}"; do
     src="$work/${name}.bork"
     bin="$work/${name}"
     sed -e "s/@REP@/$rep/g" -e "s/@L@/$l_default/g" "$f" > "$src"
-    BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
+    # The compiler is not byte-reproducible and `cell_id` covers the binary, so a campaign keeps what it built:
+    # resume measures the same executable. Built aside and renamed, so an interrupted build is never reused.
+    if [[ -n "$out_file" ]]; then
+        key=$(printf '%s' "$(sha256sum < "$src") $bork_hash_pre $lib_hash_pre" | sha256sum | cut -c1-16)
+        mkdir -p "$out_file.bin"
+        bin="$out_file.bin/$name-$key"
+    fi
+    if [[ ! -x "$bin" ]]; then
+        BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin.tmp" "$src"
+        mv "$bin.tmp" "$bin"
+    fi
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff" --bork-sha256 "$bork_hash_pre" --lib-sha256 "$lib_hash_pre")
     [[ -n "$expect_off" ]] && args_base+=(--expect-off-stdout "$expect_off")
     [[ -n "$expect_gc" ]] && args_base+=(--expect-gc-stdout "$expect_gc")
     [[ "$steady" == "1" ]] && args_base+=(--steady)
     [[ "$rlat" == "1" ]] && args_base+=(--rlat)
+    args_base+=(--src "$src" --rep "$rep" --l "$l_default")
+    [[ -n "$campaign_id" ]] && args_base+=(--campaign-id "$campaign_id")
+    [[ -n "$timeout_s" ]] && args_base+=(--timeout-s "$timeout_s")
+    [[ -n "$resume" ]] && args_base+=(--resume "$out_file")
     [[ -n "$override_k" ]] && args_base+=(--k "$override_k")
     [[ -n "$override_work" ]] && args_base+=(--work "$override_work")
     [[ -n "$expect_k" ]] && args_base+=(--expect-k "$expect_k")
@@ -210,6 +251,11 @@ for f in "${all_files[@]}"; do
     for alloc in "${alloc_list[@]}"; do
         for policy in "${policy_list[@]}"; do
             cells=$((cells + 1))
+            if [[ -n "$budget_s" ]] && (( SECONDS >= budget_s )); then
+                emit "{\"workload\":\"$name\",\"alloc\":\"$alloc\",\"policy\":\"$policy\",\"rep\":\"$rep\",\"l\":\"$l_default\",\"status\":\"NOT_RUN(campaign_budget)\"}"
+                failures=$((failures + 1))
+                continue
+            fi
             if res=$(python3 "$helper" run-cell "${args_base[@]}" --alloc "$alloc" --policy "$policy"); then
                 emit "$res"
             else
@@ -239,7 +285,15 @@ if [[ "$mode" == "accept" ]]; then
                 "ref_update_ns_diff:op_ref_update:op_ref_ctl:2"
             do
                 IFS=':' read -r pname op_name ctl_name dmult <<< "$spec"
-                if pd=$(python3 "$helper" paired-diff-retry \
+                if [[ -n "$budget_s" ]] && (( SECONDS >= budget_s )); then
+                    pd="{\"pair\":\"$pname\",\"alloc\":\"$alloc\",\"policy\":\"$policy\",\"status\":\"NOT_RUN(campaign_budget)\"}"
+                    echo "$pd"
+                    echo "$pd" >> "$paired_tmp"
+                    [[ -n "$out_file" ]] && echo "$pd" >> "$out_file"
+                    failures=$((failures + 1))
+                    continue
+                fi
+                if pd=$(python3 "$helper" paired-diff-retry ${timeout_s:+--timeout-s "$timeout_s"} \
                     --name "$pname" \
                     --op-src "$wdir/${op_name}.bork.in" \
                     --ctl-src "$wdir/${ctl_name}.bork.in" \
