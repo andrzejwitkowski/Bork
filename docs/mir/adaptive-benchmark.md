@@ -1,0 +1,142 @@
+# Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
+
+## Status separation (current PR vs historical artifact vs acceptance)
+
+- **Current PR commit**: branch `feat/394-adp-m9` (`.worktrees/394-triggers`), base `8db36a9` (`origin/main`, #393 / PR #496). Review baseline is `ffb1d64`; final review fixes on top of `ffb1d64` seal `accept` mode, move `pause_t0` before `take_work()`, separate `paired-diff` execution status from `resolution`, and enforce benchmark invariants. Issue **#394 remains open**.
+- **Historical benchmark artifact**: all measured tables and sha256 hashes below come from commit **`8cea053`** (`8cea05388accd376b2e25ff5df07ed27e83784dc`), **not** from `ffb1d64` or the current PR HEAD. Those historical hashes are kept untouched and must not be read as measurements of current HEAD.
+- **Smoke verification**: targeted reduced-scale checks verify frontend, placement, CLI plumbing, negative validation, and modified benchmark paths only. Smoke is **not** acceptance.
+- **Calibration results**: E1 grid runs below identify `K=256, WORK=64` as a **calibration candidate**, **not** approved defaults. `gc_config.rs` keeps `DEFAULT_K = 1, DEFAULT_WORK = 0`.
+- **Final acceptance matrix**: the full 256-cell `--mode accept --runs 5` matrix (no filters, no `--k`/`--work` overrides, explicit `--expect-k`/`--expect-work`, plus 16 resolved paired-diff checks) has **not** been executed on the current PR HEAD. The historical 256 cells observed on `8cea053` are **not** full acceptance of the current HEAD. Final acceptance and follow-up work are tracked in **#498–#503**.
+
+## Historical benchmark artifact provenance (`8cea053` only)
+
+- Benchmark commit / tree: `8cea05388accd376b2e25ff5df07ed27e83784dc` / `3b57ef8784904ca1c738c3b15c148e3c17ed028a`
+- `target/release/bork` sha256 (`8cea053`): `550d99c1bc502a2f47822fb2aed107452906e33aa239bbc2c903d77bfaa02f72`
+- `target/release/libbork_runtime.a` sha256 (`8cea053`): `8b00fea1375f34231c36df2ea30f3c6546a5bb87e9975a6963e7eeb7c64354f5`
+- Toolchain: `rustc 1.97.1 (8bab26f4f 2026-07-14)`, `Ubuntu clang version 21.1.8 (6ubuntu1)`, LLVM 23 (`llvm-sys 231.0.0`)
+- Host: Linux `7.0.0-44-generic` x86_64, AMD Ryzen AI 9 HX 470 w/ Radeon 890M (24 threads), 30 GiB RAM (8.7–10 GiB available during benchmark runs; swap 511 MiB)
+- Runtime constants: `BYTES_PER_WORK = 4096`, `CANDIDATE_CAP = 1024`, `HYBRID_BETA = 1`
+- Implementation defaults kept in `gc_config.rs`: `K = 1`, `WORK = 0` (pending-driven M6/M7 compatibility; `K=256, WORK=64` is a calibration candidate only)
+
+## Implemented triggers & progress guarantee P (`K >= 1, c = 0`)
+
+- **State (`RuntimeState.trigger`)**: separates pressure work (`alloc_bytes`, `decrements`), policy-accepted generation (`gen_events`, `pending_since`, `gen_t0`), and scheduling state (`safepoints`, `active`).
+- **Four triggers** (priority order): `Forced` > `Eager` > `Active` > `Pressure` (`cause_pressure` / `cause_pressure_empty`).
+- **Flag publication**: `bork_gc_pending = mode != Off && backward_seen && (eager || has_pending || (work_threshold > 0 && work >= work_threshold))`.
+- **Accounting**: `work = alloc_bytes / 4096 + decrements` (bytes summed before division). Dynamic allocations charged only via `with_payload_charged(arena, promo_bytes, f)` in `alloc_internal` and `grow_internal` when `mode != Off && backward_seen && dynamic`; promotions (`Small -> Paged`) charge `block_size(storage_size(size))` (alloc) or `block_size(new)` (grow) without adding historical `allocated_total` from recycled `pool.free` arenas.
+- **Progress guarantee P (`K >= 1, c = 0`)**:
+  - **P1 (publication)**: with `has_pending` after gate flip, `bork_gc_pending` stays `1` until consumed.
+  - **P2 (monotonicity)**: `safepoints - pending_since` is non-decreasing until `take_generation()` consumes the whole generation.
+  - **P3 (progress)**: unless `eager`, `force`, or `pressure` collects earlier, the `K`-th counted safepoint activates `active` drain and collects.
+  - **P4 (completeness)**: T executes Full (§9.3) and R takes the entire candidate buffer (Theorem R, §9.2); R-hybrid only upgrades to Full.
+  - **P5 (pressure before progress)**: if pressure collects `G1` at `SP < K`, all of `G1` (and every arena dead at that moment under CI + TE+) is consumed and destroyed immediately. Events emitted by `destroy_set` enter a new generation `G2` stamped at the current `safepoints` (and if `progress` held simultaneously, `active` was turned on before collection and drains `G2` on the next safepoint). Thus resetting the generation age cannot defer reclaiming the original `ResidualGarbage`.
+- **Telemetry & snapshots**: isolated behind `BORK_ADAPTIVE_GC_TIMING=1` (`bork gc timing:`, `MAX_TIMING_SAMPLES = 1_000_000`, reports `INCOMPLETE(timing_samples)` on overflow instead of dropping samples — this cap remains an open issue in **#498**; `TIMING` TLS initialized before `RUNTIME` drop via `touch_timing()`) and `BORK_ARENA_SNAPSHOT_ON` (comma-separated `i64` markers with no spaces; hook in `bork_println_i64`, flushes stdout/stderr, never enters collector; an invalid value aborts the process on the first `bork_println_i64` call). When `timing=true`, `pause_t0` is taken immediately **before** `take_work()` and `take_generation()` (after all locks and preconditions pass): `analysis_ns` covers `take_work`, `take_generation`, `analyze_with`, and `charge`; `destroy_ns` covers all of `destroy_set_timed`; `reclaim_ns` is the Phase 4 payload-reclamation subset of `destroy_ns`; `pause_ns` spans from the start of `take_work` to the end of `destroy_set_timed`. When `timing=false`, zero clock calls are added.
+- **Backward lease counters**: `adaptive_backward` and `hidden_backward` tracked in both `Off` and GC-enabled modes on `bork arena meta:`, verified equal to `debug::ledger::counters()`.
+
+## E1 Calibration grid (`tools/bench_adaptive_helper.py`, 5 workloads × 2 allocators × 3 GC policies)
+
+Reference: `K=1, WORK=0`. Grid: `K ∈ {16, 256, 4096} × WORK ∈ {64, 1024, 16384}`. Workloads: `adaptive_churn` (REP=10k), `adaptive_churn_noalloc` (REP=50k), `last_root_then_idle_loop`, `survivors_1000`, `repeat_decrement_big_live_graph` (REP=5k, 15s per-cell timeout guard).
+
+| K | WORK | geo mean vs (1,0) | rlat ok (`rlat_sp <= K`) | churn med | churn RSS | churn p99 | noalloc med | rep_dec med | total colls | timeouts |
+|---:|---:|---:|:---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 1.000 | yes (`sp=1`, 3.8 µs) | 25.6 ms | 3.0 MB | 0.00 ms | 158.3 ms | skipped (`O(N²)`) | 1,084,028 | 0 |
+| 16 | 64 | 0.846 | yes (`sp=16`, 5.4 µs) | 24.5 ms | 3.1 MB | 0.01 ms | 104.3 ms | skipped | 101,478 | 0 |
+| 16 | 1024 | 0.854 | yes (`sp=16`, 5.9 µs) | 18.4 ms | 3.1 MB | 0.02 ms | 110.6 ms | skipped | 99,768 | 0 |
+| 16 | 16384 | 0.840 | yes (`sp=16`, 4.8 µs) | 18.8 ms | 2.9 MB | 0.02 ms | 102.8 ms | skipped | 99,762 | 0 |
+| **256** | **64** | **0.793** | **yes (`sp=256`, 7.3 µs)** | **15.2 ms** | **3.0 MB** | **0.01 ms** | **99.4 ms** | timeout | 53,130 | 6 |
+| 256 | 1024 | 0.877 | yes (`sp=256`, 5.4 µs) | 20.3 ms | 4.4 MB | 0.12 ms | 127.2 ms | timeout | 6,372 | 6 |
+| 256 | 16384 | 0.950 | yes (`sp=256`, 5.6 µs) | 23.6 ms | 5.5 MB | 0.27 ms | 148.1 ms | timeout | 6,252 | 6 |
+| 4096 | 64 | 0.896 | yes (`sp=4096`, 62.9 µs) | 20.6 ms | 3.1 MB | 0.01 ms | 142.9 ms | timeout | 53,130 | 6 |
+| 4096 | 1024 | 1.008 | yes (`sp=4096`, 66.0 µs) | 22.0 ms | 4.6 MB | 0.52 ms | 152.8 ms | timeout | 3,390 | 6 |
+| 4096 | 16384 | 1.090 | yes (`sp=4096`, 70.1 µs) | 41.3 ms | 27.8 MB | 7.25 ms | 120.8 ms | 2,875.7 ms | 1,158 | 0 |
+
+Note: At `K=1, WORK=0`, `adaptive_churn_noalloc` exceeded `MAX_TIMING_SAMPLES = 1,000,000` (`collections = 1,006,001`) and cleanly reported `INCOMPLETE(timing_samples)`. The geometric mean compares only the cells that completed in both `(K, WORK)` and `(1, 0)` (`adaptive_churn`, `adaptive_churn_noalloc`, `last_root_then_idle_loop`, and `survivors_1000` across 2 allocators × 3 GC policies = 24 cells); **`repeat_decrement_big_live_graph` is excluded** from the geometric mean because it was skipped at `(1, 0)` and hit the 15 s guard in 6/6 cells for several candidates. On those 4 covered workloads, `K=256, WORK=64` achieves the lowest relative time (`0.793`, i.e. 20.7% shorter median time than `(1, 0)`), zero churn RSS overhead (`3.0 MB`), `0.01 ms` p99, and `7.3 µs` reclamation latency. Full recalibration including `repeat_decrement_big_live_graph` is tracked in #503. Defaults in `gc_config.rs` were kept at `K=1, WORK=0` pending full 5-run `--mode accept` sign-off on an isolated host (so historical pending-driven tests remain unaffected without pinning).
+
+## Workload matrix verification (historical `8cea053` pass)
+
+At `8cea053`, all 32 workloads (25 primary + 7 helper) passed frontend, placement (`tests/adaptive_publication.rs::bench_workload_placement`), and runtime checks across both allocators (`paged`, `small`) and all 4 policies (`off`, `rc`, `rc-hybrid`, `tracing`) in ad-hoc `--runs 1` invocations with reduced/override scales (no raw JSONL was committed, and the runner at `8cea053` did not yet enforce `expect-*-stdout` or cross-cell `validate-survivors` checks). Subsequent PR #497 review found and fixed two real workload bugs masked by that older runner: `i32` overflow of the steady loop sum at default `REP = 1000000000` in the 8 steady workloads (fixed with `i64`), and off-by-one `expect-*-stdout` headers in `adaptive_mixed_{1,5,10,50}`.
+
+Key verified numbers (single-run calibration pass, `--runs 1`, same pinned artifact):
+
+- **`ref_graph_1m`** (closes RFC 0008 A6 paired 1M run):
+  - Paged: `3,859–4,045 ms`, **4,580–4,581 MiB** peak RSS
+  - Small: `2,859–2,938 ms`, **501–502 MiB** peak RSS (**1.35× faster, 9.1× less RSS**)
+- **`long_cascade`** (1,000,000-arena forward `Strong` chain, iterative worklist):
+  - Paged: `2,263–2,329 ms`, **4,659 MiB** peak RSS, `peak_controls = 1,000,004`
+  - Small: `1,212–1,226 ms`, **492 MiB** peak RSS (**1.9× faster, 9.5× less RSS**)
+- **`many_small_cycles`** (100,000 pairs = 200,000 arenas):
+  - Paged Off: `410.5 ms`, `905.3 MiB` RSS; Paged GC: `138.7–157.5 ms`, `22.4–22.8 MiB` RSS (`arenas_destroyed = 200,000`)
+  - Small Off: `170.1 ms`, `84.3 MiB` RSS; Small GC: `120.3–142.0 ms`, **5.8 MiB** RSS (`arenas_destroyed = 200,000`)
+- **`adaptive_chain`** (N=100,000 cycle): Paged Off `357.5 ms / 456 MiB`, Paged GC `1,011 ms / 459 MiB` (`tracing`), Small GC `587.8 ms / 50.2 MiB` (`tracing`), `arenas_destroyed = 100,000`, `blocked = 0`
+- **`adaptive_fanout`** (100,001-arena fanout cycle): Paged GC `601–714 ms`, `arenas_destroyed = 100,001`, `blocked = 0`
+- **`adaptive_scc`** (N=100,000 SCC): Paged GC `1,296–2,583 ms`, Small GC `1,036–1,500 ms`, `arenas_destroyed = 100,000`, `blocked = 0`
+- **`adaptive_cycles`** (5 × 10,000 pairs): Paged Off `250.1 ms / 453 MiB`, Small GC `60.1–80.8 ms / 5.6–5.9 MiB`, `arenas_destroyed = 100,000`, `blocked = 0`
+- **`adaptive_churn_noalloc`**: `allocated_bytes` unchanged between markers `1001` and `1002` (`112,128 -> 112,128`, `delta = 0`) across both allocators and all policies
+- **`adaptive_large_group_retention`**: `live_dynamic_bytes = 400,072 >= 400,000` on both markers `1001` and `1002`
+- **`last_root_then_idle_loop`** (all 6 GC cells, `K=1, WORK=0`): `prev_left_pending = 0`, `first_gen_events = 1`, `first_destroyed = 2`, `coll_before_first_destroy = 3`, `rlat_sp = 1 <= K`, `rlat_ns = 2.91–3.57 µs`
+- **`repeat_decrement_big_live_graph`** & **`small_dead_cycle_in_big_graph`**: `live_at_1002 == 100,001` (100,000 live SCC nodes + 1 `Vec` holder); `small_dead_cycle_in_big_graph` reports `first_destroyed = 2`
+- **`survivors` deltas** (workload minus control at marker `1001`, `N ∈ {1, 1000, 10000}`):
+  - `live_dynamic_arenas = N`
+  - Small: `dynamic_small = 10N`, `dynamic_paged = 0`, `class_live_bytes = 16N`
+  - Paged: `dynamic_paged = 10N`
+
+## Paired differential microbenchmarks (21 alternating pairs, `L = 100,000`, `K = 4096, WORK = 16384`)
+
+| Pair | Allocator | Policy | Median (ns) | 6th–16th CI (ns) | Min–Max (ns) | Note |
+|---|---|---|---:|---:|---:|---|
+| `alloc_ref_lifecycle_ns_diff` | paged | off | 407.4 | [384.7, 525.6] | [298.9, 779.3] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | paged | rc | 407.7 | [387.1, 435.8] | [302.7, 457.1] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | paged | rc-hybrid | 408.2 | [348.3, 579.6] | [320.0, 641.4] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | paged | tracing | 466.4 | [401.1, 611.8] | [347.8, 638.1] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | small | off | 399.0 | [364.9, 419.3] | [323.4, 546.1] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | small | rc | 404.4 | [382.2, 423.8] | [306.6, 542.3] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | small | rc-hybrid | 413.4 | [401.0, 429.0] | [339.9, 533.3] | full lifecycle |
+| `alloc_ref_lifecycle_ns_diff` | small | tracing | 421.5 | [337.6, 435.2] | [303.2, 582.9] | full lifecycle |
+| `ref_update_ns_diff` | paged | off | 12.1 | [-12.4, 87.2] | [-42.7, 101.9] | unresolved (spans 0) |
+| `ref_update_ns_diff` | paged | rc | 42.3 | [1.7, 83.0] | [-21.1, 157.5] | resolved |
+| `ref_update_ns_diff` | paged | rc-hybrid | 13.3 | [-0.3, 84.2] | [-19.8, 113.8] | unresolved (spans 0) |
+| `ref_update_ns_diff` | paged | tracing | -1.1 | [-11.5, 90.8] | [-30.4, 96.5] | unresolved (spans 0) |
+| `ref_update_ns_diff` | small | off | 10.6 | [-15.1, 77.1] | [-54.2, 119.2] | unresolved (spans 0) |
+| `ref_update_ns_diff` | small | rc | 53.9 | [9.4, 96.3] | [-31.6, 125.3] | resolved |
+| `ref_update_ns_diff` | small | rc-hybrid | 65.6 | [37.1, 99.2] | [-14.1, 163.7] | resolved |
+| `ref_update_ns_diff` | small | tracing | 28.5 | [1.4, 86.8] | [-43.3, 120.3] | resolved |
+
+Reproduction commands (`L = 100000`, `K = 4096`, `WORK = 16384`; `bench_adaptive.sh` does not invoke `paired-diff` directly):
+
+```sh
+L=100000
+for name in op_alloc op_alloc_ctl op_ref_update op_ref_ctl; do
+  sed -e "s/@L@/$L/g" "tools/bench_adaptive/${name}.bork.in" > "/tmp/${name}.bork"
+  BORK_RUNTIME_LIB=target/release/libbork_runtime.a target/release/bork build -o "/tmp/${name}" "/tmp/${name}.bork"
+done
+for alloc in paged small; do
+  for policy in off rc rc-hybrid tracing; do
+    python3 tools/bench_adaptive_helper.py paired-diff \
+      --name alloc_ref_lifecycle_ns_diff --op-bin /tmp/op_alloc --ctl-bin /tmp/op_alloc_ctl \
+      --alloc "$alloc" --policy "$policy" --denom "$L" --expect-stdout "$L" --k 4096 --work 16384
+    python3 tools/bench_adaptive_helper.py paired-diff \
+      --name ref_update_ns_diff --op-bin /tmp/op_ref_update --ctl-bin /tmp/op_ref_ctl \
+      --alloc "$alloc" --policy "$policy" --denom "$((2 * L))" --expect-stdout "$L" --k 4096 --work 16384
+  done
+done
+```
+
+## Sealed acceptance harness (`tools/bench_adaptive.sh` & `tools/bench_adaptive_helper.py`)
+
+- `accept` mode requires explicit `--expect-k` (strict decimal `u64 >= 1`) and `--expect-work` (strict decimal `u64 >= 0`), forbids filters and `--k`/`--work` overrides, verifies `tools/bench_adaptive/manifest.txt` matches the 32 `.bork.in` files on disk, runs all 256 cells (`32 × 2 × 4`), validates `survivors` domain deltas (`validate-survivors`), runs the 16 paired differential checks with bounded scale retry (`paired-diff-retry`, reporting `INCOMPLETE(unresolved)` if still spanning zero), and runs `validate-accept` checking exact Cartesian coverage, uniqueness, absence of unknown cells, valid statuses, absence of `INCOMPLETE`, runtime defaults, `memory`/`timing` config consistency, `blocked == 0`, collection cause sum, `WORK=0` rollback invariants, metric completeness, steady markers, backward lease counters, and pre/post/header/row artifact sha256 hashes.
+- `paired-diff` separates `execution_status` (`ok` or `FAIL(...)`) from `resolution` (`resolved` or `unresolved`), keeps raw 21-pair timings and diffs, never clamps negative values to zero, and treats any 6th–16th order-statistic interval spanning or touching zero as `INCOMPLETE(unresolved)` (non-zero exit).
+
+## Smoke verification
+
+- Current PR smoke verification covers `bash -n tools/bench_adaptive.sh`, `python3 tools/test_bench_adaptive_helper.py` (negative and regression tests for `accept`, `paired-diff`, `paired-diff-retry`, `validate-survivors`, and harness invariants), targeted `bench_adaptive.sh --mode smoke` runs on modified paths, and the runtime/workspace test suites. Smoke uses reduced scales (`REP=20`, `L=1000`, etc.) and is not acceptance.
+
+## Limitations & remaining work (`#498–#503`)
+
+- The historical 256 cells executed on `8cea053` are **not** full acceptance of the current PR HEAD. A full 5-run `--mode accept --runs 5 --expect-k K --expect-work W` run (with no filters or overrides, plus resolved `paired-diff-retry` results) has **not** been executed on current HEAD.
+- `K=256, WORK=64` is a **calibration candidate**, not approved defaults (`gc_config.rs` remains `DEFAULT_K = 1, DEFAULT_WORK = 0`).
+- `repeat_decrement_big_live_graph` did **not** participate in the full geometric mean comparison; 6 of its cells hit the 15 s timeout limit for several `(K, WORK)` candidates.
+- The `MAX_TIMING_SAMPLES = 1_000_000` cap (`INCOMPLETE(timing_samples)` at `K=1, WORK=0` on `adaptive_churn_noalloc`) remains open in **#498**.
+- `adaptive_large_group_retention` currently uses `Small -> Ref<Big>` (two linked dynamic arenas retaining `400,072 >= 400,000` live dynamic bytes); that test does **not** prove single shared-arena colocation behavior, which awaits planner group sharing.
+- `ref_update_ns_diff` intervals spanning zero at `L = 100,000` are reported honestly as `unresolved` (`INCOMPLETE(unresolved)` in sealed `accept` mode); `paired-diff-retry` scales both workload and control up to an explicit cap on an isolated host during final acceptance.
+- Fast-path M8 vs M9 A/B regression comparison (<= 3% throughput gate) remains required before sign-off.
+- Graph Epoch (**#499**), R-Memo (**#500**), root reachability pruning (**#501**), local liveness certificates (**#502**), and final calibration (**#503**) are explicitly out of scope for PR #497.

@@ -500,7 +500,7 @@ fn rc_overflow_ci_token_cap_plus_one_is_sole_coverage() {
 
 #[test]
 fn rc_hybrid_eager_runs_full_on_next_safepoint_without_new_candidates() {
-    collector_test(GcConfig { mode: GcMode::RcHybrid, eager: true }, || unsafe {
+    collector_test(GcConfig::with_mode(GcMode::RcHybrid, true), || unsafe {
         let a = dynamic();
         let b = dynamic();
         handle(b, a); // gate opens; E2 buffers b

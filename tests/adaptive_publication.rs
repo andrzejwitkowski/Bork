@@ -1542,3 +1542,65 @@ fn c482_d2_exact_closure_and_separate_arena_ref_arg() {
     assert!(is_scoped(domain_at(&src, "Node(9)")));
     assert_verifies(&src);
 }
+
+#[test]
+fn bench_workload_placement() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/bench_adaptive");
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("tools/bench_adaptive must exist")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".bork.in")))
+        .collect();
+    entries.sort();
+    assert_eq!(entries.len(), 32, "expected 25 primary + 7 helper workloads");
+
+    let mut failures = Vec::new();
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy().trim_end_matches(".bork.in").to_string();
+        let src = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("@REP@", "10")
+            .replace("@L@", "10");
+        let mut result = check(&src);
+        if !result.is_ok() {
+            failures.push(format!("{name}: {:?}", result.diagnostics));
+            continue;
+        }
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = match bork::mono::monomorphize_unchecked(&hir, &mut result.tcx, &report) {
+            Ok(m) => m,
+            Err(e) => {
+                failures.push(format!("{name}: mono err: {e:?}"));
+                continue;
+            }
+        };
+        let plan = summarize(&mono.memory_plan);
+        let check_dyn = |failures: &mut Vec<String>, cls: ArenaClass, dom: LifetimeDomain, label: &str| {
+            if (cls, dom) != (ArenaClass::Dynamic, LifetimeDomain::Program) {
+                failures.push(format!("{name}: {label} got ({cls:?}, {dom:?}) in {plan:?}"));
+            }
+        };
+        match name.as_str() {
+            "arena_baseline" | "survivors_ctl_1" | "survivors_ctl_1000" | "survivors_ctl_10000" | "op_alloc_ctl" => {}
+            "adaptive_large_group_retention" => {
+                check_dyn(&mut failures, class_of(&plan, "Small"), domain_of(&plan, "Small"), "Small");
+                check_dyn(&mut failures, class_of(&plan, "Big"), domain_of(&plan, "Big"), "Big");
+            }
+            "survivors_1" | "survivors_1000" | "survivors_10000" => {
+                let _ = domain_of(&plan, "Tiny");
+                for (c, cls, dom) in &plan {
+                    if c == "Tiny" {
+                        check_dyn(&mut failures, *cls, *dom, "Tiny");
+                    }
+                }
+            }
+            "ref_baseline" | "ref_graph_1m" | "long_cascade" | "weak_observation_heavy" => {
+                if !plan.iter().any(|(c, cls, _)| c == "Node" && *cls == ArenaClass::Dynamic) {
+                    failures.push(format!("{name}: no Dynamic Node in {plan:?}"));
+                }
+            }
+            _ => assert_published(&plan),
+        }
+    }
+    assert!(failures.is_empty(), "workload frontend failures:\n{}", failures.join("\n"));
+}

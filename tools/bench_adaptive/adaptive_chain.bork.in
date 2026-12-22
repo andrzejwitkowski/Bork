@@ -1,0 +1,43 @@
+// ops: 100000
+// scalable: 0
+// mem-gib: 0.7
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 100000
+// expect-gc-stdout: 100000
+// expect-exit: 0
+// check: reclaim>=100000
+class Node {
+    id: i32
+    next: Ref<Node>
+}
+
+fun makeChain(n: i32) {
+    var nodes: Vec<Ref<Node>> = vecWithCapacity(n)
+    val first = Node(0, None)
+    val firstRef: Ref<Node> = first
+    nodes.push(firstRef)
+    var i = 1
+    while (i < n) {
+        val prev = nodes.get(i - 1)
+        val cur: Ref<Node> = Node(i, prev)
+        nodes.push(cur)
+        i = i + 1
+    }
+    val tail = nodes.get(n - 1)
+    val first0 = nodes.get(0)
+    if val h = first0 {
+        h.next = move tail
+    }
+}
+
+fun main(): i32 {
+    val n = 100000
+    makeChain(n)
+    var sp = 0
+    while (sp < 8192) {
+        sp = sp + 1
+    }
+    println(n)
+    return 0
+}

@@ -1,0 +1,34 @@
+# Explicit manifest of the 32 workloads required for accept mode (25 primary + 7 helper).
+# Accept verifies the full Cartesian product: 32 workloads x 2 allocators x 4 policies = 256 unique cells.
+adaptive_chain
+adaptive_churn
+adaptive_churn_noalloc
+adaptive_cycles
+adaptive_fanout
+adaptive_large_group_retention
+adaptive_mixed_0
+adaptive_mixed_1
+adaptive_mixed_10
+adaptive_mixed_100
+adaptive_mixed_5
+adaptive_mixed_50
+adaptive_scc
+arena_baseline
+last_root_then_idle_loop
+long_cascade
+many_small_cycles
+op_alloc
+op_alloc_ctl
+op_ref_ctl
+op_ref_update
+ref_baseline
+ref_graph_1m
+repeat_decrement_big_live_graph
+small_dead_cycle_in_big_graph
+survivors_1
+survivors_1000
+survivors_10000
+survivors_ctl_1
+survivors_ctl_1000
+survivors_ctl_10000
+weak_observation_heavy

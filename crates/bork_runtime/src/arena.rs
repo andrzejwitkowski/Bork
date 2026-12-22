@@ -19,6 +19,8 @@ mod destroy_set;
 mod destroy_tests;
 #[cfg(test)]
 mod small_tests;
+#[cfg(test)]
+mod trigger_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -909,6 +911,9 @@ struct ArenaStats {
     meta_bytes: usize,
     dynamic_small: usize,
     dynamic_paged: usize,
+    adaptive_backward: u64,
+    hidden_backward: u64,
+    force_paged: bool,
 }
 
 fn arena_dynamic_meta(a: &Arena) -> usize {
@@ -930,10 +935,15 @@ struct RuntimeState {
     peak_drop_capacity_bytes: usize,
     /// RFC 0008 §7.2: set once a counted backward lease exists; never cleared.
     backward_seen: bool,
+    /// RFC 0008 §7.3, §13: backward lease counters reported in both Off and GC-enabled modes.
+    adaptive_backward: u64,
+    hidden_backward: u64,
     /// Active collection policy (RFC 0008 §9.1-§9.4); lazily initialised when the backward gate opens.
     policy: policy::ActivePolicy,
     /// Effective collector configuration of this domain, fixed at construction (#438).
     config: gc_config::GcConfig,
+    /// Trigger state for pressure, progress and active drain scheduling (#394).
+    trigger: collector::Trigger,
     /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
     domain: Option<u64>,
 }
@@ -943,7 +953,11 @@ impl RuntimeState {
     fn open_gate(&mut self) {
         if !self.backward_seen {
             self.backward_seen = true;
-            policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+            let accepted = policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+            if accepted && self.config.mode != gc_config::GcMode::Off {
+                let has_pending = policy::CyclePolicy::has_pending(&self.policy);
+                self.trigger.note_event(has_pending, self.config.timing);
+            }
         }
     }
 
@@ -1015,6 +1029,9 @@ impl RuntimeState {
             meta_bytes,
             dynamic_small: self.pool.dynamic_small,
             dynamic_paged: self.pool.dynamic_paged,
+            adaptive_backward: self.adaptive_backward,
+            hidden_backward: self.hidden_backward,
+            force_paged: self.pool.force_paged,
         }
     }
 
@@ -1029,7 +1046,7 @@ impl RuntimeState {
             s.arenas, s.allocated_bytes, s.peak_live_bytes, s.peak_footprint_bytes
         );
         eprintln!(
-            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={}",
+            "bork arena meta: peak_controls={} controls_capacity={} peak_controls_capacity={} live_payloads={} peak_payloads={} class_reserved_bytes={} class_live_bytes={} drop_capacity_bytes={} peak_drop_capacity_bytes={} meta_bytes={} dynamic_small={} dynamic_paged={} adaptive_backward={} hidden_backward={} allocator={}",
             s.peak_controls,
             s.controls_capacity,
             s.peak_controls_capacity,
@@ -1041,13 +1058,155 @@ impl RuntimeState {
             s.peak_drop_capacity_bytes,
             s.meta_bytes,
             s.dynamic_small,
-            s.dynamic_paged
+            s.dynamic_paged,
+            s.adaptive_backward,
+            s.hidden_backward,
+            if s.force_paged { "paged" } else { "small" }
         );
         if self.config.mode != gc_config::GcMode::Off {
             let c = collector::stats();
-            eprintln!("bork gc stats: polls={} blocked={} collections={} arenas_destroyed={} backward_seen={}", c.polls, c.blocked, c.collections, c.arenas_destroyed, u8::from(self.backward_seen));
+            eprintln!(
+                "bork gc stats: polls={} counted_polls={} blocked={} skipped={} deferred={} activations={} collections={} arenas_destroyed={} backward_seen={} cause_forced={} cause_eager={} cause_active={} cause_pressure={} cause_pressure_empty={} mode={} k={} work={} timing={}",
+                c.polls,
+                c.counted_polls,
+                c.blocked,
+                c.skipped,
+                c.deferred,
+                c.activations,
+                c.collections,
+                c.arenas_destroyed,
+                u8::from(self.backward_seen),
+                c.cause_forced,
+                c.cause_eager,
+                c.cause_active,
+                c.cause_pressure,
+                c.cause_pressure_empty,
+                self.config.mode.as_str(),
+                self.config.k,
+                self.config.work_threshold,
+                u8::from(self.config.timing)
+            );
+            if self.config.timing {
+                let t = collector::timing_summary();
+                let status = if t.samples_overflow {
+                    "INCOMPLETE(timing_samples)"
+                } else {
+                    "ok"
+                };
+                eprintln!(
+                    "bork gc timing: status={} analysis_ns={} destroy_ns={} reclaim_ns={} pause_p50_ns={} pause_p95_ns={} pause_p99_ns={} pause_max_ns={} pause_n={} pause_samples_bytes={} gen_age_sp_max={} gen_age_sp_mean={} gen_age_ns_max={} gen_n={} rlat_sp={} rlat_ns={} prev_left_pending={} first_gen_events={} first_destroyed={} coll_before_first_destroy={}",
+                    status,
+                    t.analysis_ns,
+                    t.destroy_ns,
+                    t.reclaim_ns,
+                    collector::fmt_opt_u64(t.pause_p50_ns),
+                    collector::fmt_opt_u64(t.pause_p95_ns),
+                    collector::fmt_opt_u64(t.pause_p99_ns),
+                    collector::fmt_opt_u64(t.pause_max_ns),
+                    t.pause_n,
+                    t.pause_samples_bytes,
+                    collector::fmt_opt_u64(t.gen_age_sp_max),
+                    collector::fmt_opt_f64(t.gen_age_sp_mean),
+                    collector::fmt_opt_u64(t.gen_age_ns_max),
+                    t.gen_n,
+                    collector::fmt_opt_u64(t.rlat_sp),
+                    collector::fmt_opt_u64(t.rlat_ns),
+                    t.prev_left_pending,
+                    t.first_gen_events,
+                    t.first_destroyed,
+                    t.coll_before_first_destroy
+                );
+            }
         }
     }
+
+    fn memory_snapshot(&self, marker: i64) {
+        let mut class_pages = 0usize;
+        let mut class_live_bytes = 0usize;
+        let mut allocated_bytes = self.pool.small_allocated;
+        for a in self.pool.classes.iter().filter_map(|c| c.as_ref()) {
+            class_pages += a.pages.len() + a.spare.len();
+            class_live_bytes += a.live_bytes;
+        }
+        let mut paged_active_pages = 0usize;
+        let mut paged_spare_pages = 0usize;
+        let mut large_bytes = 0usize;
+        let mut live_dynamic_arenas = 0usize;
+        let mut live_dynamic_bytes = 0usize;
+        for a in &self.pool.free {
+            paged_spare_pages += a.pages.len() + a.spare.len();
+            large_bytes += a.large_bytes;
+            allocated_bytes += a.allocated_total;
+        }
+        for c in self.controls.values() {
+            if let Some(p) = c.payload.as_deref() {
+                let is_dyn_alive = c.state == ArenaState::Alive
+                    && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
+                if is_dyn_alive {
+                    live_dynamic_arenas += 1;
+                    live_dynamic_bytes += p.live_bytes();
+                }
+                if let Some(a) = p.paged.as_deref() {
+                    paged_active_pages += a.pages.len();
+                    paged_spare_pages += a.spare.len();
+                    large_bytes += a.large_bytes;
+                    allocated_bytes += a.allocated_total;
+                }
+            }
+        }
+        use std::io::Write;
+        let mut stderr = std::io::stderr().lock();
+        let _ = writeln!(
+            stderr,
+            "bork arena snapshot: marker={} class_pages={} paged_active_pages={} paged_spare_pages={} paged_pool_arenas={} large_bytes={} live_dynamic_arenas={} live_dynamic_bytes={} class_live_bytes={} allocated_bytes={} dynamic_small={} dynamic_paged={}",
+            marker,
+            class_pages,
+            paged_active_pages,
+            paged_spare_pages,
+            self.pool.free.len(),
+            large_bytes,
+            live_dynamic_arenas,
+            live_dynamic_bytes,
+            class_live_bytes,
+            allocated_bytes,
+            self.pool.dynamic_small,
+            self.pool.dynamic_paged
+        );
+        let _ = stderr.flush();
+    }
+}
+
+/// Parses comma-separated `i64` markers (no spaces) from `BORK_ARENA_SNAPSHOT_ON` on first `bork_println_i64`;
+/// an invalid value aborts the process on that call.
+pub(crate) fn maybe_snapshot(marker: i64) {
+    use std::sync::OnceLock;
+    static MARKERS: OnceLock<Vec<i64>> = OnceLock::new();
+    let markers = MARKERS.get_or_init(|| match std::env::var("BORK_ARENA_SNAPSHOT_ON") {
+        Err(std::env::VarError::NotPresent) => Vec::new(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            gc_config::fatal("BORK_ARENA_SNAPSHOT_ON: value is not valid unicode")
+        }
+        Ok(raw) => {
+            if raw.is_empty() {
+                gc_config::fatal("BORK_ARENA_SNAPSHOT_ON=\"\": expected comma-separated i64 markers");
+            }
+            raw.split(',')
+                .map(|tok| {
+                    tok.parse::<i64>().unwrap_or_else(|_| {
+                        gc_config::fatal(&format!("BORK_ARENA_SNAPSHOT_ON={raw:?}: invalid marker {tok:?}"))
+                    })
+                })
+                .collect()
+        }
+    });
+    if markers.is_empty() || !markers.contains(&marker) {
+        return;
+    }
+    RUNTIME.with(|r| {
+        if let Ok(state) = r.try_borrow() {
+            state.memory_snapshot(marker);
+        }
+    });
 }
 
 impl Drop for RuntimeState {
@@ -1094,6 +1253,9 @@ impl RuntimeState {
         #[cfg(feature = "debug-runtime")]
         debug::ledger::touch(); // registered before RUNTIME's destructor, so it is destroyed after it
         let config = gc_config::config();
+        if config.timing {
+            collector::touch_timing();
+        }
         let domain = collector::claim_domain(config);
         Self {
             pool: ArenaPool::new(force_paged_from_env()),
@@ -1106,8 +1268,11 @@ impl RuntimeState {
             drop_capacity_bytes: 0,
             peak_drop_capacity_bytes: 0,
             backward_seen: false,
+            adaptive_backward: 0,
+            hidden_backward: 0,
             policy: policy::ActivePolicy::new(config.mode),
             config,
+            trigger: collector::Trigger::new(),
             domain,
         }
     }
@@ -1609,9 +1774,18 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             return;
         }
         RUNTIME.with(|runtime| {
-            policy::CyclePolicy::on_internalize(&mut runtime.borrow_mut().policy, id_from_token(arena));
+            let mut runtime = runtime.borrow_mut();
+            if runtime.config.mode == gc_config::GcMode::Off || !runtime.backward_seen {
+                return;
+            }
+            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id);
+            if accepted {
+                let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                let timing = runtime.config.timing;
+                runtime.trigger.note_event(has_pending, timing);
+            }
+            collector::sync_pending_of(&runtime);
         });
-        collector::sync_pending();
     }
 }
 
@@ -1751,6 +1925,17 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                 );
                 assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
                 runtime.open_gate();
+                if origin == LeaseOrigin::Back {
+                    runtime.adaptive_backward = runtime
+                        .adaptive_backward
+                        .checked_add(1)
+                        .expect("adaptive_backward overflow");
+                } else {
+                    runtime.hidden_backward = runtime
+                        .hidden_backward
+                        .checked_add(1)
+                        .expect("hidden_backward overflow");
+                }
                 #[cfg(feature = "debug-runtime")]
                 {
                     class = if origin == LeaseOrigin::Back {
@@ -1985,13 +2170,19 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
         control.strong_count -= 1;
         let alive = control.state == ArenaState::Alive;
         let destroy = control.strong_count == 0 && alive;
-        if control.strong_count > 0 && alive {
+        if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
             // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
-            policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+            runtime.trigger.note_decrement();
+            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+            if accepted {
+                let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                let timing = runtime.config.timing;
+                runtime.trigger.note_event(has_pending, timing);
+            }
+            collector::sync_pending_of(runtime);
         }
         destroy
     });
-    collector::sync_pending();
     if destroy {
         destroy_control(id);
     }
@@ -2106,6 +2297,20 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
     classify_internal(source, target)
 }
 
+fn alive_payload(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
+    let control = controls
+        .get_mut(&id)
+        .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+    assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+    assert_ne!(
+        control.mode,
+        ArenaMode::DomainRoot,
+        "domain root has no allocatable payload"
+    );
+    let mode = control.mode;
+    (control.payload.as_mut().expect("arena has no payload"), mode)
+}
+
 fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPool) -> R) -> R {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
@@ -2113,23 +2318,65 @@ fn with_payload<R>(arena: *mut c_void, f: impl FnOnce(&mut Payload, &mut ArenaPo
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let RuntimeState { controls, pool, .. } = &mut *runtime;
-        let control = controls
-            .get_mut(&id)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-        assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
-        assert_ne!(
-            control.mode,
-            ArenaMode::DomainRoot,
-            "domain root has no allocatable payload"
-        );
-        f(control.payload.as_mut().expect("arena has no payload"), pool)
+        let (payload, _) = alive_payload(controls, id);
+        f(payload, pool)
+    })
+}
+
+fn with_payload_charged<R>(
+    arena: *mut c_void,
+    promo_bytes: u64,
+    f: impl FnOnce(&mut Payload, &mut ArenaPool) -> R,
+) -> R {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = debug::Mutation::begin();
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let tracking = runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen;
+        let (out, need_sync) = {
+            let RuntimeState { controls, pool, trigger, config, .. } = &mut *runtime;
+            let (payload, mode) = alive_payload(controls, id);
+            let is_dyn = matches!(mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped);
+            if !(tracking && is_dyn) {
+                (f(payload, pool), false)
+            } else {
+                let small_before = pool.small_allocated;
+                let paged_before = payload.paged.as_deref().map(|a| a.allocated_total);
+                let out = f(payload, pool);
+                let small_delta = pool
+                    .small_allocated
+                    .checked_sub(small_before)
+                    .expect("small_allocated underflow") as u64;
+                let paged_delta = match (paged_before, payload.paged.as_deref().map(|a| a.allocated_total)) {
+                    (Some(b), Some(a)) => a.checked_sub(b).expect("paged allocated_total underflow") as u64,
+                    (None, Some(_)) => promo_bytes,
+                    (_, None) => 0,
+                };
+                let delta = small_delta.checked_add(paged_delta).expect("alloc delta overflow");
+                let need_sync = if delta > 0 {
+                    let was_due = trigger.pressure_due(config.work_threshold);
+                    trigger.note_alloc(delta);
+                    !was_due && trigger.pressure_due(config.work_threshold)
+                } else {
+                    false
+                };
+                (out, need_sync)
+            }
+        };
+        if need_sync {
+            collector::sync_pending_of(&runtime);
+        }
+        out
     })
 }
 
 pub(crate) fn alloc_internal(arena: *mut c_void, size: usize, align: usize) -> *mut c_void {
-    with_payload(arena, |payload, pool| {
+    let stored = storage_size(size);
+    let promo_bytes = block_size(stored) as u64;
+    with_payload_charged(arena, promo_bytes, |payload, pool| {
         // Give zero-sized debug objects distinct identities without making bytes readable.
-        let ptr: *mut c_void = payload.alloc(pool, storage_size(size), align).cast();
+        let ptr: *mut c_void = payload.alloc(pool, stored, align).cast();
         #[cfg(feature = "debug-runtime")]
         debug::diag::allocated(
             arena as usize,
@@ -2159,7 +2406,8 @@ pub(crate) fn grow_internal(
 ) -> *mut c_void {
     #[cfg(feature = "debug-runtime")]
     debug::diag::check(ptr as usize, old, false);
-    with_payload(arena, |payload, pool| {
+    let promo_bytes = if new > old { block_size(new) as u64 } else { 0 };
+    with_payload_charged(arena, promo_bytes, |payload, pool| {
         let grown: *mut c_void = payload.grow(pool, ptr.cast(), old, new, align).cast();
         #[cfg(feature = "debug-runtime")]
         if new > old {

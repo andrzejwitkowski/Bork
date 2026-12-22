@@ -694,9 +694,9 @@ fn small_arena_churn() {
 // --- Section 14: M6/M7 GC integration tests (GC1-GC5) across Tracing, Rc, RcHybrid ---
 
 const GC_POLICIES: [gc_config::GcConfig; 3] = [
-    gc_config::GcConfig { mode: gc_config::GcMode::Tracing, eager: false },
-    gc_config::GcConfig { mode: gc_config::GcMode::Rc, eager: false },
-    gc_config::GcConfig { mode: gc_config::GcMode::RcHybrid, eager: false },
+    gc_config::GcConfig::with_mode(gc_config::GcMode::Tracing, false),
+    gc_config::GcConfig::with_mode(gc_config::GcMode::Rc, false),
+    gc_config::GcConfig::with_mode(gc_config::GcMode::RcHybrid, false),
 ];
 
 thread_local! {

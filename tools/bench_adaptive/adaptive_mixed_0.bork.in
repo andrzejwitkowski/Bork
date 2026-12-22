@@ -1,0 +1,37 @@
+// ops: 100000
+// scalable: 0
+// mem-gib: 0.6
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 0
+// expect-gc-stdout: 0
+// expect-exit: 0
+// check: mixed
+class Node {
+    id: i32
+    next: ArenaRef<Node>
+    back: Ref<Node>
+}
+
+fun main(): i32 {
+    val n = 100000
+    var nodes: Vec<ArenaRef<Node>> = vecWithCapacity(n)
+    var i = 0
+    var backCount = 0
+    while (i < n) {
+        val cur = Node(i, None, None)
+        if (i > 0) {
+            val prev = nodes.get(i - 1)
+            cur.next = prev
+            val r = i - (i / 100) * 100
+            if (r < 0) {
+                cur.back = prev
+                backCount = backCount + 1
+            }
+        }
+        nodes.push(cur)
+        i = i + 1
+    }
+    println(backCount)
+    return 0
+}

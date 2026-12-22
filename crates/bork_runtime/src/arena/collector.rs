@@ -1,4 +1,4 @@
-//! Collector activation (RFC 0008 §8.4, §9.1, §9.3, §10.2; issue #438).
+//! Collector activation and triggers (RFC 0008 §8.4, §9.1, §9.3, §10.2, §12.1; issues #438, #394).
 //!
 //! Collection is off unless `BORK_ADAPTIVE_GC` is `tracing`, `rc` or `rc-hybrid` (see `gc_config`). At most one runtime domain per process owns
 //! it: the global `bork_gc_pending` flag is shared by every thread, the runtime state is thread-local, and a flag that
@@ -13,6 +13,7 @@
 //! became an internal edge without a count change (`register_glue`), E3 (Policy T) the gate flip (`open_gate`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use super::gc_config::{self, GcConfig, GcMode};
 use super::policy::{self, CyclePolicy};
@@ -21,9 +22,15 @@ use super::*;
 /// Printed before every collector abort.
 pub(super) const COLLECTOR_MARKER: &str = "bork: collector aborted:";
 
+/// Bytes allocated in D per unit of pressure work (RFC 0008 §12.1).
+pub(super) const BYTES_PER_WORK: u64 = 4096;
+
 /// Identity of the one domain that may collect (0 = none).
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
+
+/// Explicit cap on per-pause samples kept in memory during timing runs (1M × 8 B ≈ 8 MiB).
+pub(super) const MAX_TIMING_SAMPLES: usize = 1_000_000;
 
 thread_local! {
     /// This thread's domain identity (0 = not an owner), a const-initialised mirror of `RuntimeState::domain`.
@@ -32,20 +39,388 @@ thread_local! {
     /// `release_domain` only, both called from `RuntimeState`'s constructor and destructor.
     static DOMAIN_MIRROR: Cell<u64> = const { Cell::new(0) };
     static STATS: Cell<CollectorStats> = const { Cell::new(CollectorStats::ZERO) };
+    static TIMING: RefCell<TimingState> = const { RefCell::new(TimingState::new()) };
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct TimingState {
+    pub analysis_ns: u64,
+    pub destroy_ns: u64,
+    pub reclaim_ns: u64,
+    pub pause_samples: Vec<u64>,
+    pub pause_max_ns: u64,
+    pub samples_overflow: bool,
+    pub gen_n: u64,
+    pub gen_age_sp_sum: u128,
+    pub gen_age_sp_max: u64,
+    pub gen_age_ns_max: u64,
+    pub last_left_pending: u64,
+    pub coll_before_first_destroy: u64,
+    pub first_destroy_seen: bool,
+    pub first_prev_left_pending: u64,
+    pub first_gen_events: u64,
+    pub first_destroyed: usize,
+    pub rlat_sp: Option<u64>,
+    pub rlat_ns: Option<u64>,
+}
+
+impl TimingState {
+    const fn new() -> Self {
+        Self {
+            analysis_ns: 0,
+            destroy_ns: 0,
+            reclaim_ns: 0,
+            pause_samples: Vec::new(),
+            pause_max_ns: 0,
+            samples_overflow: false,
+            gen_n: 0,
+            gen_age_sp_sum: 0,
+            gen_age_sp_max: 0,
+            gen_age_ns_max: 0,
+            last_left_pending: 0,
+            coll_before_first_destroy: 0,
+            first_destroy_seen: false,
+            first_prev_left_pending: 0,
+            first_gen_events: 0,
+            first_destroyed: 0,
+            rlat_sp: None,
+            rlat_ns: None,
+        }
+    }
+
+    pub(super) fn push_pause(&mut self, ns: u64, cap: usize) {
+        self.pause_max_ns = self.pause_max_ns.max(ns);
+        if self.pause_samples.len() < cap {
+            self.pause_samples.push(ns);
+        } else {
+            self.samples_overflow = true;
+        }
+    }
+
+    pub(super) fn record_generation(&mut self, age_sp: u64, age_ns: Option<u64>) {
+        self.gen_n = self.gen_n.saturating_add(1);
+        self.gen_age_sp_sum = self.gen_age_sp_sum.saturating_add(age_sp as u128);
+        self.gen_age_sp_max = self.gen_age_sp_max.max(age_sp);
+        if let Some(ns) = age_ns {
+            self.gen_age_ns_max = self.gen_age_ns_max.max(ns);
+        }
+    }
+}
+
+/// Nearest-rank percentile (`p` in `1..=100`) on a sorted slice.
+pub(super) fn nearest_rank_percentile(sorted: &[u64], p: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (p * sorted.len()).div_ceil(100).saturating_sub(1).min(sorted.len() - 1);
+    Some(sorted[idx])
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TimingSummary {
+    pub analysis_ns: u64,
+    pub destroy_ns: u64,
+    pub reclaim_ns: u64,
+    pub pause_p50_ns: Option<u64>,
+    pub pause_p95_ns: Option<u64>,
+    pub pause_p99_ns: Option<u64>,
+    pub pause_max_ns: Option<u64>,
+    pub pause_n: usize,
+    pub pause_samples_bytes: usize,
+    pub samples_overflow: bool,
+    pub gen_n: u64,
+    pub gen_age_sp_max: Option<u64>,
+    pub gen_age_sp_mean: Option<f64>,
+    pub gen_age_ns_max: Option<u64>,
+    pub rlat_sp: Option<u64>,
+    pub rlat_ns: Option<u64>,
+    pub prev_left_pending: u64,
+    pub first_gen_events: u64,
+    pub first_destroyed: usize,
+    pub coll_before_first_destroy: u64,
+}
+
+impl TimingSummary {
+    pub(super) fn from_state(t: &TimingState) -> Self {
+        let mut sorted = t.pause_samples.clone();
+        sorted.sort_unstable();
+        let pause_n = sorted.len();
+        let pause_max_ns = if pause_n > 0 || t.samples_overflow {
+            Some(t.pause_max_ns)
+        } else {
+            None
+        };
+        let (gen_age_sp_max, gen_age_sp_mean, gen_age_ns_max) = if t.gen_n > 0 {
+            (
+                Some(t.gen_age_sp_max),
+                Some(t.gen_age_sp_sum as f64 / t.gen_n as f64),
+                Some(t.gen_age_ns_max),
+            )
+        } else {
+            (None, None, None)
+        };
+        Self {
+            analysis_ns: t.analysis_ns,
+            destroy_ns: t.destroy_ns,
+            reclaim_ns: t.reclaim_ns,
+            pause_p50_ns: nearest_rank_percentile(&sorted, 50),
+            pause_p95_ns: nearest_rank_percentile(&sorted, 95),
+            pause_p99_ns: nearest_rank_percentile(&sorted, 99),
+            pause_max_ns,
+            pause_n,
+            pause_samples_bytes: t.pause_samples.capacity() * std::mem::size_of::<u64>(),
+            samples_overflow: t.samples_overflow,
+            gen_n: t.gen_n,
+            gen_age_sp_max,
+            gen_age_sp_mean,
+            gen_age_ns_max,
+            rlat_sp: t.rlat_sp,
+            rlat_ns: t.rlat_ns,
+            prev_left_pending: t.first_prev_left_pending,
+            first_gen_events: t.first_gen_events,
+            first_destroyed: t.first_destroyed,
+            coll_before_first_destroy: t.coll_before_first_destroy,
+        }
+    }
+}
+
+/// Registers `TIMING`'s TLS destructor before `RUNTIME`'s so `report_stats` can read it during teardown.
+pub(super) fn touch_timing() {
+    TIMING.with(|_| {});
+}
+
+pub(super) fn timing_summary() -> TimingSummary {
+    TIMING.with(|t| TimingSummary::from_state(&t.borrow()))
+}
+
+#[cfg(test)]
+pub(super) fn reset_timing() {
+    TIMING.with(|t| *t.borrow_mut() = TimingState::new());
+}
+
+pub(super) fn fmt_opt_u64(v: Option<u64>) -> String {
+    v.map_or_else(|| "none".to_string(), |x| x.to_string())
+}
+
+pub(super) fn fmt_opt_f64(v: Option<f64>) -> String {
+    v.map_or_else(|| "none".to_string(), |x| format!("{x:.3}"))
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
+    enabled.then(Instant::now)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+pub(super) fn probe_event(_name: &'static str) {}
+
+#[cfg(test)]
+pub(super) struct TimingProbe {
+    base: Instant,
+    tick_ns: u64,
+    step_ns: Box<dyn Fn(&'static str) -> u64>,
+    pub calls: usize,
+    pub events: Vec<(&'static str, u64)>,
+}
+
+#[cfg(test)]
+impl TimingProbe {
+    pub(super) fn new(step_ns: impl Fn(&'static str) -> u64 + 'static) -> Self {
+        Self {
+            base: Instant::now(),
+            tick_ns: 0,
+            step_ns: Box::new(step_ns),
+            calls: 0,
+            events: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TIMING_PROBE: RefCell<Option<TimingProbe>> = const { RefCell::new(None) };
+    pub(super) static TIMING_SAMPLE_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
+    if !enabled {
+        return None;
+    }
+    TIMING_PROBE.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.calls += 1;
+            p.events.push(("clock", p.tick_ns));
+            Some(p.base + std::time::Duration::from_nanos(p.tick_ns))
+        } else {
+            Some(Instant::now())
+        }
+    })
+}
+
+#[cfg(test)]
+pub(super) fn probe_event(name: &'static str) {
+    TIMING_PROBE.with(|slot| {
+        if let Some(p) = slot.borrow_mut().as_mut() {
+            p.events.push((name, p.tick_ns));
+            p.tick_ns += (p.step_ns)(name);
+        }
+    });
+}
+
+fn timing_sample_cap() -> usize {
+    #[cfg(test)]
+    if let Some(c) = TIMING_SAMPLE_CAP_OVERRIDE.get() {
+        return c;
+    }
+    MAX_TIMING_SAMPLES
+}
+
+pub(super) fn elapsed_ns(t0: Instant, t1: Instant) -> u64 {
+    u64::try_from(t1.saturating_duration_since(t0).as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Trigger and generation state held inside `RuntimeState` (#394, RFC 0008 §12.1).
+///
+/// Separates: (1) pressure work (`alloc_bytes`, `decrements`), (2) policy-accepted generation
+/// (`gen_events`, `pending_since`, `gen_t0`), and (3) scheduling state (`safepoints`, `active`).
+pub(super) struct Trigger {
+    pub decrements: u64,
+    pub alloc_bytes: u64,
+    pub safepoints: u64,
+    pub gen_events: u64,
+    pub active: bool,
+    pub pending_since: Option<u64>,
+    pub gen_t0: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TakenGeneration {
+    pub pending_since: Option<u64>,
+    pub gen_t0: Option<Instant>,
+    pub gen_events: u64,
+}
+
+impl Trigger {
+    pub(super) const fn new() -> Self {
+        Self {
+            decrements: 0,
+            alloc_bytes: 0,
+            safepoints: 0,
+            gen_events: 0,
+            active: false,
+            pending_since: None,
+            gen_t0: None,
+        }
+    }
+
+    pub(super) fn work(&self) -> u64 {
+        // Sum bytes before dividing so many small allocations accumulate accurately.
+        (self.alloc_bytes / BYTES_PER_WORK)
+            .checked_add(self.decrements)
+            .expect("collector pressure work overflow")
+    }
+
+    pub(super) fn pressure_due(&self, work_threshold: u64) -> bool {
+        work_threshold > 0 && self.work() >= work_threshold
+    }
+
+    pub(super) fn note_decrement(&mut self) {
+        self.decrements = self.decrements.checked_add(1).expect("collector decrements overflow");
+    }
+
+    pub(super) fn note_alloc(&mut self, bytes: u64) {
+        self.alloc_bytes = self.alloc_bytes.checked_add(bytes).expect("collector alloc_bytes overflow");
+    }
+
+    fn stamp_if_missing(&mut self, timing: bool) {
+        if self.pending_since.is_none() {
+            self.pending_since = Some(self.safepoints);
+            if timing {
+                self.gen_t0 = timing_now(true);
+            }
+        }
+    }
+
+    /// Records a policy-accepted event in the current generation; never resets an existing stamp.
+    pub(super) fn note_event(&mut self, has_pending: bool, timing: bool) {
+        self.gen_events = self.gen_events.checked_add(1).expect("collector gen_events overflow");
+        if has_pending {
+            self.stamp_if_missing(timing);
+        }
+    }
+
+    /// Consumes the current generation and pressure counters without clearing `safepoints` or `active`.
+    pub(super) fn take_generation(&mut self) -> TakenGeneration {
+        self.decrements = 0;
+        self.alloc_bytes = 0;
+        TakenGeneration {
+            pending_since: self.pending_since.take(),
+            gen_t0: self.gen_t0.take(),
+            gen_events: std::mem::take(&mut self.gen_events),
+        }
+    }
+
+    /// Updates active drain and preserves any new generation created during destruction.
+    pub(super) fn after_collection(&mut self, has_pending: bool, timing: bool) {
+        if !has_pending {
+            self.active = false;
+        } else {
+            self.stamp_if_missing(timing);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CollectorStats {
     /// Polls of the owner domain that reached the collector (EAGER: one per safepoint once the gate is open).
     pub polls: u64,
-    /// Polls or forced collections turned away by a borrow, the gate or a destruction in progress.
+    /// Polls that qualified as counted safepoints (`eager || has_pending || pressure_due`).
+    pub counted_polls: u64,
+    /// Polls or forced collections turned away by a borrow or a destruction in progress.
     pub blocked: u64,
+    /// Polls that did not qualify as counted safepoints.
+    pub skipped: u64,
+    /// Counted polls that neither activated active drain nor hit pressure/eager.
+    pub deferred: u64,
+    /// Transitions from `!active` to `active` (progress trigger).
+    pub activations: u64,
     pub collections: u64,
     pub arenas_destroyed: u64,
+    pub cause_forced: u64,
+    pub cause_eager: u64,
+    pub cause_active: u64,
+    pub cause_pressure: u64,
+    pub cause_pressure_empty: u64,
 }
 
 impl CollectorStats {
-    const ZERO: CollectorStats = CollectorStats { polls: 0, blocked: 0, collections: 0, arenas_destroyed: 0 };
+    const ZERO: CollectorStats = CollectorStats {
+        polls: 0,
+        counted_polls: 0,
+        blocked: 0,
+        skipped: 0,
+        deferred: 0,
+        activations: 0,
+        collections: 0,
+        arenas_destroyed: 0,
+        cause_forced: 0,
+        cause_eager: 0,
+        cause_active: 0,
+        cause_pressure: 0,
+        cause_pressure_empty: 0,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cause {
+    Forced,
+    Eager,
+    Active,
+    Pressure,
+    PressureEmpty,
 }
 
 pub(super) fn stats() -> CollectorStats {
@@ -120,7 +495,7 @@ pub(super) fn current_owner() -> u64 {
 
 /// Publishes whether the owner domain has work: the ONLY writer of `bork_gc_pending` besides `release_domain`.
 /// A domain that is not the owner does nothing, so it can never clear another domain's flag.
-/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()`.
+/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()` or `pressure_due`.
 pub(super) fn sync_pending() {
     if DOMAIN_MIRROR.get() == 0 {
         return;
@@ -132,10 +507,11 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
     if state.domain.is_none() {
         return;
     }
-    // EAGER: once the gate is open every safepoint polls (before it the graph is acyclic and there is nothing to find).
     let pending = state.config.mode != GcMode::Off
         && state.backward_seen
-        && (state.config.eager || CyclePolicy::has_pending(&state.policy));
+        && (state.config.eager
+            || CyclePolicy::has_pending(&state.policy)
+            || state.trigger.pressure_due(state.config.work_threshold));
     super::bork_gc_pending.store(u8::from(pending), Ordering::Relaxed);
 }
 
@@ -156,6 +532,10 @@ pub(super) enum Outcome {
     Blocked,
     /// The backward gate has not opened; there is nothing to collect.
     PreGate,
+    /// Poll did not qualify as a counted safepoint (`!(eager || has_pending || pressure_due)`).
+    Skipped,
+    /// Counted safepoint, but neither eager, active drain nor pressure fired.
+    Deferred,
     /// Arenas destroyed by this collection.
     Collected(usize),
 }
@@ -198,6 +578,66 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         return blocked();
     }
 
+    let cause = if entry == Entry::Force {
+        Cause::Forced
+    } else {
+        enum Decision {
+            Skipped,
+            Deferred,
+            Collect(Cause),
+        }
+        let decision = RUNTIME.with(|runtime| {
+            let mut runtime = runtime.borrow_mut();
+            let has_pending = CyclePolicy::has_pending(&runtime.policy);
+            let work = runtime.trigger.work();
+            let pressure_due = runtime.config.work_threshold > 0 && work >= runtime.config.work_threshold;
+            let counted = runtime.config.eager || has_pending || pressure_due;
+            if !counted {
+                return Decision::Skipped;
+            }
+            bump(|s| s.counted_polls += 1);
+            runtime.trigger.safepoints = runtime
+                .trigger
+                .safepoints
+                .checked_add(1)
+                .expect("collector safepoints overflow");
+            let pressure = work >= runtime.config.work_threshold;
+            let progress = has_pending
+                && runtime
+                    .trigger
+                    .pending_since
+                    .is_some_and(|since| runtime.trigger.safepoints.saturating_sub(since) >= runtime.config.k);
+            if progress && !runtime.trigger.active {
+                runtime.trigger.active = true;
+                bump(|s| s.activations += 1);
+            }
+            if !(runtime.config.eager || runtime.trigger.active || pressure) {
+                return Decision::Deferred;
+            }
+            let cause = if runtime.config.eager {
+                Cause::Eager
+            } else if runtime.trigger.active {
+                Cause::Active
+            } else if has_pending {
+                Cause::Pressure
+            } else {
+                Cause::PressureEmpty
+            };
+            Decision::Collect(cause)
+        });
+        match decision {
+            Decision::Skipped => {
+                bump(|s| s.skipped += 1);
+                return Outcome::Skipped;
+            }
+            Decision::Deferred => {
+                bump(|s| s.deferred += 1);
+                return Outcome::Deferred;
+            }
+            Decision::Collect(cause) => cause,
+        }
+    };
+
     let guard = CollectorGuard;
     #[cfg(feature = "debug-runtime")]
     {
@@ -208,25 +648,87 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    let batch = RUNTIME.with(|runtime| CyclePolicy::take_work(&mut runtime.borrow_mut().policy, entry == Entry::Force));
+    let timing = RUNTIME.with(|runtime| runtime.borrow().config.timing);
+    let pause_t0 = timing_now(timing);
+    let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        probe_event("take_work");
+        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
+        probe_event("take_generation");
+        let taken = runtime.trigger.take_generation();
+        (batch, taken, runtime.trigger.safepoints)
+    });
     let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
         panic!("test: panic after the work batch was taken");
     }
+    probe_event("analyze_with");
     let analysis = match policy::analyze_with(batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
+    probe_event("charge");
     RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
-    if let Err(e) = destroy_set::destroy_set(&analysis.garbage) {
-        collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}"));
-    }
-    sync_pending();
+    let destroy_t0 = timing_now(timing);
+    let (reclaim_ns, reclaim_end) = match destroy_set::destroy_set_timed(&analysis.garbage, timing) {
+        Ok(r) => r,
+        Err(e) => collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}")),
+    };
+    let destroy_end = timing_now(timing);
+    let left_pending = RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let has_pending = CyclePolicy::has_pending(&runtime.policy);
+        let timing = runtime.config.timing;
+        runtime.trigger.after_collection(has_pending, timing);
+        sync_pending_of(&runtime);
+        has_pending
+    });
     let destroyed = analysis.garbage.len();
+    if let (Some(p0), Some(d0), Some(d1)) = (pause_t0, destroy_t0, destroy_end) {
+        let analysis_ns = elapsed_ns(p0, d0);
+        let destroy_ns = elapsed_ns(d0, d1);
+        let pause_ns = elapsed_ns(p0, d1);
+        let cap = timing_sample_cap();
+        TIMING.with(|t| {
+            let mut t = t.borrow_mut();
+            t.analysis_ns = t.analysis_ns.saturating_add(analysis_ns);
+            t.destroy_ns = t.destroy_ns.saturating_add(destroy_ns);
+            t.reclaim_ns = t.reclaim_ns.saturating_add(reclaim_ns);
+            t.push_pause(pause_ns, cap);
+            if let Some(since) = taken.pending_since {
+                let age_sp = sp_now.saturating_sub(since);
+                let age_ns = taken.gen_t0.map(|g0| elapsed_ns(g0, p0));
+                t.record_generation(age_sp, age_ns);
+            }
+            if !t.first_destroy_seen {
+                if destroyed > 0 {
+                    t.first_destroy_seen = true;
+                    t.first_prev_left_pending = t.last_left_pending;
+                    t.first_gen_events = taken.gen_events;
+                    t.first_destroyed = destroyed;
+                    t.rlat_sp = taken.pending_since.map(|since| sp_now.saturating_sub(since));
+                    t.rlat_ns = match (taken.gen_t0, reclaim_end) {
+                        (Some(g0), Some(rend)) => Some(elapsed_ns(g0, rend)),
+                        _ => None,
+                    };
+                } else {
+                    t.coll_before_first_destroy = t.coll_before_first_destroy.saturating_add(1);
+                }
+            }
+            t.last_left_pending = u64::from(left_pending);
+        });
+    }
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;
+        match cause {
+            Cause::Forced => s.cause_forced += 1,
+            Cause::Eager => s.cause_eager += 1,
+            Cause::Active => s.cause_active += 1,
+            Cause::Pressure => s.cause_pressure += 1,
+            Cause::PressureEmpty => s.cause_pressure_empty += 1,
+        }
     });
     std::mem::forget(guard);
     Outcome::Collected(destroyed)
@@ -252,5 +754,6 @@ pub(super) fn force_collect() -> i64 {
         Outcome::PreGate => -1,
         Outcome::Blocked => -2,
         Outcome::NotOwner => unreachable!("a forced collection does not need ownership"),
+        Outcome::Skipped | Outcome::Deferred => unreachable!("a forced collection is never skipped or deferred"),
     }
 }

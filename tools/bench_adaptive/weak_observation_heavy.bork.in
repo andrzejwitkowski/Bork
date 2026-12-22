@@ -1,0 +1,28 @@
+// ops: @REP@
+// scalable: @REP@
+// mem-gib: 0.2
+// steady: 0
+// rlat: 0
+// expect-off-stdout: @REP@
+// expect-gc-stdout: @REP@
+// expect-exit: 0
+// check: weak
+class Node {
+    id: i32
+    child: ArenaRef<Node>
+}
+
+fun main(): i32 {
+    val target = Node(1, None)
+    val watcher = Node(2, target)
+    var r = 0
+    var hits = 0
+    while (r < @REP@) {
+        if val x = watcher.child {
+            hits = hits + x.id
+        }
+        r = r + 1
+    }
+    println(hits)
+    return 0
+}

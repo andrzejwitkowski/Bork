@@ -1,0 +1,32 @@
+// ops: 1000000
+// scalable: 0
+// mem-gib: 6.0
+// steady: 0
+// rlat: 0
+// expect-off-stdout: 1000000
+// expect-gc-stdout: 1000000
+// expect-exit: 0
+// check: cascade
+class Node {
+    id: i32
+    next: ArenaRef<Node>
+}
+
+fun main(): i32 {
+    val n = 1000000
+    val head: ArenaRef<Node> = Node(0, None)
+    var tail: ArenaRef<Node> = head
+    var i = 1
+    while (i < n) {
+        val cur: ArenaRef<Node> = Node(i, None)
+        if val t = tail {
+            t.next = cur
+        }
+        tail = cur
+        i = i + 1
+    }
+    tail = None
+    // Dropping `head` cascades through 1,000,000 Strong edges on the iterative worklist.
+    println(n)
+    return 0
+}

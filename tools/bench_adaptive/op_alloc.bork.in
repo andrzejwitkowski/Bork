@@ -1,0 +1,28 @@
+// ops: @L@
+// scalable: @L@
+// mem-gib: 0.1
+// steady: 0
+// rlat: 0
+// expect-off-stdout: @L@
+// expect-gc-stdout: @L@
+// expect-exit: 0
+// check: pair=op_alloc_ctl metric=alloc_ref_lifecycle_ns_diff
+class Node {
+    id: i32
+    next: Ref<Node>
+}
+
+fun main(): i32 {
+    var i = 0
+    var sum = 0
+    while (i < @L@) {
+        val n = Node(i, None)
+        val r: Ref<Node> = n
+        if val x = r {
+            sum = sum + 1
+        }
+        i = i + 1
+    }
+    println(sum)
+    return 0
+}
