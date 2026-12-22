@@ -2,7 +2,7 @@
 # Bounded M9b campaign (#499 PR 2). Written before the first measurement; order = priority.
 # Usage, from the repo root: F=<dir with frozen artifacts> OUT=<out dir> docs/mir/data/499-m9b/campaign.sh ab|phases|smoke|m8
 set -u
-export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu}
+export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-$HOME/llvm23-prefix/usr/lib/x86_64-linux-gnu}
 H=tools/bench_adaptive_helper.py
 W=tools/bench_adaptive
 mkdir -p "$OUT"

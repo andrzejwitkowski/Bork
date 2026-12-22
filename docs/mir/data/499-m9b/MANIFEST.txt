@@ -7,7 +7,7 @@ runtime build: cargo build --release -p bork_runtime (default features)
 compiler build: cargo build --release --features codegen (src/ identical in M9B_CORE and M9B_CANDIDATE)
 rustc 1.97.1 (8bab26f4f 2026-07-14)
 Ubuntu clang version 21.1.8 (6ubuntu1)
-libLLVM-23 from /home/enrju/llvm23-prefix
+libLLVM-23 from $HOME/llvm23-prefix
 schema_version=4 harness_sha256=bc7d78b06e21a400e32792a1183fa115fbaa4388aef6fe4e8fe217b3457a9919
 workloads manifest sha256=9d4687be76cc05a181ff3a00e476002da6f362a32719c35acf04d6851762d70b (32 workloads, unchanged)
 14259ee18690551e007970807e177805e4c6fce05d5e547035e21a055af0485c  bork-cand
@@ -19,3 +19,4 @@ b66d55fb3e4ac12358e22b47b258b28c885f4b42f047248f5614a702a7304d9d  lib-core.a
 host: AMD Ryzen AI 9 HX 470 w/ Radeon 890M, 24 CPUs, 7.0.0-44-generic, governor=powersave, shared desktop (not isolated); A/B and phases pinned: taskset -c 2; smoke unpinned
 environment: BORK_* scrubbed by the harness; K/WORK unset except phases (K=1 WORK=0)
 budget: A/A + A/B <= 20 min; phases + smoke <= 30 min; A/B timeout 30 s, phases 60 s, smoke 20 s per process
+raw rows: hostname replaced with "bench-host"
