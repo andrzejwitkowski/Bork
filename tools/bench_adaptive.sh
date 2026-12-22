@@ -24,6 +24,7 @@ budget_s=""
 resume=""
 override_rep=""
 override_l=""
+campaign_id=""
 runs=1
 workloads_re=""
 allocs="paged,small"
@@ -43,6 +44,7 @@ while [[ $# -gt 0 ]]; do
         --budget-s) budget_s=$2; shift 2 ;;
         --resume) resume=1; shift ;;
         --rep) override_rep=$2; shift 2 ;;
+        --campaign-id) campaign_id=$2; shift 2 ;;
         --l) override_l=$2; shift 2 ;;
         --runs) runs=$2; shift 2 ;;
         --workloads) workloads_re=$2; shift 2 ;;
@@ -228,6 +230,7 @@ for f in "${all_files[@]}"; do
     [[ "$steady" == "1" ]] && args_base+=(--steady)
     [[ "$rlat" == "1" ]] && args_base+=(--rlat)
     args_base+=(--src "$src" --rep "$rep" --l "$l_default")
+    [[ -n "$campaign_id" ]] && args_base+=(--campaign-id "$campaign_id")
     [[ -n "$timeout_s" ]] && args_base+=(--timeout-s "$timeout_s")
     [[ -n "$resume" ]] && args_base+=(--resume "$out_file")
     [[ -n "$override_k" ]] && args_base+=(--k "$override_k")
