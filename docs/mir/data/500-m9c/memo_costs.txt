@@ -1,0 +1,14 @@
+batch=1: settle 50 ns
+batch=32: settle 100 ns
+batch=256: settle 100 ns
+batch=1025: settle 100 ns
+map=0: check 2.1 ns
+map=0: net-zero note pair 12.3 ns
+map=0: fill and rebaseline 20.0 ns
+map=32: check 1.3 ns
+map=32: net-zero note pair 25.5 ns
+map=32: fill and rebaseline 411.0 ns
+map=1023: check 1.3 ns
+map=1023: net-zero note pair 26.8 ns
+map=1023: fill and rebaseline 12864.0 ns
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 310 filtered out; finished in 0.18s

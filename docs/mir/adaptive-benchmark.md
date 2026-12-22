@@ -1,5 +1,110 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## M9c (#500): R-Memo, the liveness certificate
+
+    TECHNICAL FOUNDATION: READY PENDING CI AND THE OWNER'S REVIEW OF THE PROOF
+    PERFORMANCE: UNRESOLVED (one worst-case cell); recommendation: keep the mechanism
+    FORMAL ACCEPTANCE: ACCEPT BLOCKED
+    #394: OPEN
+
+Contract and proof: RFC 0008 §9.6. Raw rows, `cells.md`, `MANIFEST.txt` and the script: `docs/mir/data/500-m9c/`. Baseline
+49ee751 (M9b), each side with its own compiler. Shared desktop, not isolated; A/B and phases pinned to CPU 2.
+
+### Stable loop (`repeat_decrement_phased`, K=1, WORK=0, small, median of 3; N=10000 one run)
+
+| policy | N | REP | build ms, M9b -> M9c | loop ms, M9b -> M9c | loop analyses | loop certified no-ops |
+|---|---|---|---|---|---|---|
+| rc | 3000 | 5000 | 1578.7 -> 639.5 | 2260.9 -> 2.53 | 10,000 -> 0 | 10,000 |
+| rc-hybrid | 3000 | 5000 | 1314.8 -> 514.7 | 1928.4 -> 2.58 | 10,000 -> 0 | 10,000 |
+| rc | 10000 | 5000 | 8234.7 (M9c) | 2.69 (M9c) | 0 | 10,000 |
+| rc-hybrid | 10000 | 5000 | 6411.4 (M9c) | 2.63 (M9c) | 0 | 10,000 |
+
+No analysis in the loop for any N (1000, 3000, 10000), REP (1000, 5000) or allocator; `tracing` is unchanged. The build
+gains because a node takes 2 analyses instead of 5, but it is still quadratic: every added arena voids the certificate
+(#507). At K=256/WORK=64, **N=100000 is a TIMEOUT (60 s, in the build) under all three policies**; as a diagnostic, N=30000
+builds in 8.0 s (rc) and 6.4 s (rc-hybrid) with one analysis in the loop.
+
+`tests/trigger_safepoint.rs` runs the loop on a cycle whose construction opens the gate only with its last edge, at
+N = 10000 and 100000 on the production archive: no analysis after the warm-up, and the cycle is collected when its root goes.
+
+### Throughput A/B (21 pairs, candidate / M9b, gate 1.03)
+
+| workload | alloc | policy | median | interval | verdict |
+|---|---|---|---|---|---|
+| A/A `adaptive_churn_noalloc` | small | rc-hybrid | 0.970 | 0.963-0.975 | (noise) |
+| `adaptive_churn_noalloc` | small | off | 1.005 | 0.993-1.020 | PASS |
+| `op_ref_pop` (pre-gate) | small | off | 1.005 | 1.000-1.011 | PASS |
+| `op_ref_pop` (pre-gate) | small | rc | 1.002 | 0.994-1.004 | PASS |
+| `op_ref_pop` (pre-gate) | small | rc-hybrid | 1.020 | 1.016-1.028 | PASS |
+| `arena_baseline` (pre-gate) | small | rc | 1.001 | 0.995-1.008 | PASS |
+| `op_ref_update` | small | off | 1.009 | 1.004-1.020 | PASS |
+| `adaptive_churn_noalloc` | paged | off | 1.004 | 0.998-1.014 | PASS |
+| `adaptive_churn_noalloc` | small | rc | 0.784 | 0.778-0.792 | PASS |
+| `adaptive_churn_noalloc` | small | rc-hybrid | 0.729 | 0.725-0.733 | PASS |
+| `adaptive_churn_noalloc` | paged | rc | 0.732 | 0.721-0.737 | PASS |
+| `adaptive_churn_noalloc` | paged | rc-hybrid | 0.723 | 0.719-0.729 | PASS |
+| `adaptive_churn` | small | rc | 0.986 | 0.980-0.991 | PASS |
+| `adaptive_churn` | small | rc-hybrid | 1.006 | 1.000-1.017 | PASS |
+| `ref_baseline` | small | rc | 0.996 | 0.991-1.008 | PASS |
+| `ref_baseline` | small | rc-hybrid | 1.013 | 1.004-1.027 | PASS |
+| `op_ref_update`, 3 builds | small | rc | 1.036 / 1.021 / 1.067 | 1.032-1.039 / 1.016-1.023 / 1.062-1.069 | REGRESSION / PASS / REGRESSION |
+| `op_ref_update`, 3 builds | small | rc-hybrid | 1.018 / 1.009 / 1.019 | 1.012-1.027 / 1.003-1.014 / 1.015-1.021 | PASS x 3 |
+| `adaptive_churn` | small | tracing | 1.026 | 1.018-1.034 | UNRESOLVED |
+
+**Off and pre-gate meet the 3% gate in every cell.** `op_ref_update` retargets edges in every iteration, so no certificate
+is ever used. It is the worst case, and the reason this stage is not `KEEP`: `rc` passed in one of three builds. The
+compiler is not byte-reproducible, so each build has another layout; the same runtime moves by 5 points between builds and the
+A/A cell is itself 3% off, so this host cannot settle a 3% question here. Before the backoff of RFC §9.6 the cell measured
+1.046-1.072 in five of six runs, and user-mode instructions were +2.8% against +1.1% now. An isolated host (#503) has to
+decide it.
+
+Cumulative against M8: `noalloc small rc-hybrid` **0.794** (0.790-0.804), where M9b had measured 1.077; `rc` 0.852; `off`
+1.018 (1.008-1.027, PASS).
+
+### Cost and memory
+
+| item | value |
+|---|---|
+| check of a certificate | 1-2 ns |
+| net-zero retain/release pair under one | 12 ns (nothing else changed), 26 ns (32 or 1023 changed arenas) |
+| whole certified no-op, batch 1 / 32 / 256 / 1025 | 50 / 100 / 100 / 100 ns (runtime only) |
+| 1023 changes plus the next certificate | 12.9 us |
+| `certified_ns` / no-op in the loop, clock reads included | about 30 ns |
+| map | at most 1024 entries, 1792 slots (about 30 KB) once more than 8 arenas differ; nothing in Off and tracing |
+| `ArenaControl` | unchanged |
+
+Peak RSS, candidate minus M9b in single A/B captures: -224 to +284 KB, both signs.
+
+Pauses of real collections, `phased` N=3000 (ns): rc p50/p95/p99/max 100,817 / 223,283 / 233,793 / 666,053 (M9b 205,100 /
+257,416 / 280,720 / 661,164). The distributions are not like for like: the certified no-ops are not in it.
+
+### Compatibility
+
+| compiler | runtime | result |
+|---|---|---|
+| this PR | this PR | certificates used, `miss_legacy = 0` |
+| 49ee751 | this PR | ordinary polls: `certified_noop = 0`, all collections `miss_legacy` |
+| this PR | 49ee751 | weak fallback, `not_instrumented` |
+
+Real archives (`mixed.jsonl.gz`) and, in the tests, simulated ones on release and debug. Compilers before 6374bfb lack the
+`SlotTake` hook and are covered on the release runtime only.
+
+### Compiler defects found by the coverage audit
+
+Both existed in 49ee751 and gave a counted lease the wrong owner, which `debug-runtime` rejects and a certificate must not
+rest on: a store through a `var` that views an object's array (`var a = h.items; a[0] = r`) is now an error
+(`borrowed-store-escapes`), and a store of a `move` closure into its own captures now belongs to its environment's arena.
+**The first one rejects programs that used to compile.**
+
+### Smoke, calibration, accept
+
+- **Smoke**, 256 cells beside M9b (`cells.md`): 212 ok on both sides, 44 inherited TIMEOUT (20 s), **no new failure** and none
+  resolved.
+- **Calibration** (3 runs, 15 s): ok 22/30 at 1/0, 24/30 at 256/64, 30/30 at 4096/16384. `repeat_decrement_big_live_graph`
+  still exceeds the limit in its build in all six cells of the first two. Defaults are unchanged.
+- **Accept** (5 runs, K=1, WORK=0, 1800 s, exit code 1): 108 ok, 46 `INCOMPLETE(median_lt_50ms)`, 44 TIMEOUT (30 s), 58 cells and
+  all 16 paired-diff checks NOT_RUN. **BLOCKED**; the host is not isolated either. Left to #503.
+
 ## M9b (#499): graph epoch telemetry
 
     ARCHITECTURE: KEEP (recommendation)
