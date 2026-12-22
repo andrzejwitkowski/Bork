@@ -1553,6 +1553,8 @@ fn bench_workload_placement() {
         .collect();
     entries.sort();
     assert_eq!(entries.len(), 32, "expected 25 primary + 7 helper workloads");
+    // The stable-loop variant (#498) lives outside the matrix but must be placed like the workload it derives from.
+    entries.push(dir.join("extra/repeat_decrement_phased.bork.in"));
 
     let mut failures = Vec::new();
     for path in entries {
@@ -1560,7 +1562,8 @@ fn bench_workload_placement() {
         let src = std::fs::read_to_string(&path)
             .unwrap()
             .replace("@REP@", "10")
-            .replace("@L@", "10");
+            .replace("@L@", "10")
+            .replace("@N@", "10");
         let mut result = check(&src);
         if !result.is_ok() {
             failures.push(format!("{name}: {:?}", result.diagnostics));
