@@ -872,7 +872,7 @@ def test_throughput_env_and_history() -> None:
         got = cap(new, ok_timing())
         assert got["timing_status"] == "ok", got
         got = cap(new, ok_timing(timing=make_timing(status="INCOMPLETE(timing_samples)")))
-        assert "timing_samples" in got["timing_status"], got
+        assert got["timing_status"].startswith("INCOMPLETE(timing_samples"), got
         for bad in ((3, "ok\n", m8, 1, 10), (0, "other\n", m8, 1, 10)):
             got = cap(old, bad)
             assert got["memory_status"].startswith("FAIL(") and "gc_stats" not in got, got

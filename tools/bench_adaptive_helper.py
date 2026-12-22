@@ -1773,7 +1773,10 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
                 errs.extend(validate_timing(lines[-1], gc))
             elif prefix == "bork gc timing-work:":
                 errs.extend(validate_timing_work(lines_at(err, prefix, "exit"), lines_at(err, "bork gc work:", "exit"), collections))
-        out[f"{tag}_status"] = f"INCOMPLETE({';'.join(errs)})" if errs else "ok"
+        status = ";".join(errs)
+        if status and not status.startswith("INCOMPLETE"):
+            status = f"INCOMPLETE({status})"
+        out[f"{tag}_status"] = status or "ok"
     return out
 
 

@@ -2,14 +2,45 @@
 
 ## M9a (#498): analysis-work telemetry and baseline
 
-**Decision: REWORK. M9a is not done; formal accept is blocked.** With runs pinned to one core,
-`adaptive_churn_noalloc small rc-hybrid` is 1.046x of M9 (interval 1.042-1.053), above the 3% gate. The minimum base
-(§23.2) is still incomplete at K=1/WORK=0: `adaptive_fanout` and SCC only have diagnostic K/WORK measurements.
+    M9a: ACCEPTED AS DIAGNOSTIC BASELINE
+    FULL BENCHMARK ACCEPTANCE: BLOCKED / DEFERRED TO M9f
+    #394: OPEN
+
+This is **not** an accept pass. The baseline is good enough to start #499; the limits are listed below.
+
+### Final runtime after the bounded fix (commit `447b4ce`)
+
+`libbork_runtime-m9a-final.a`, sha256 `fce69d0f196bf044ddbc7092d3d42959a3d2da12338aa2f817856cfc2f81e3c7`. `WORK` is now
+counted only under diagnostics. Targeted A/B against the frozen M9 library: one series of 21 pairs each, pinned to CPU 2,
+about 3 minutes in total, raw rows in `final-ab.jsonl.gz`.
+
+| workload | alloc | policy | K / WORK | median | interval | verdict |
+|---|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | small | rc-hybrid | 1 / 0 | 0.993 | 0.980-1.000 | PASS |
+| `adaptive_churn_noalloc` | small | rc | 1 / 0 | 0.974 | 0.962-0.984 | PASS |
+| `adaptive_churn_noalloc` | small | off | 1 / 0 | 1.009 | 0.998-1.016 | PASS |
+| `adaptive_scc` | paged | rc | 4096 / 16384 (diagnostic) | 1.036 | 1.023-1.065 | UNRESOLVED |
+
+Limits of these numbers:
+
+- **Only these four cells were measured on the final runtime.** Everything below, including the 256-cell smoke, the other
+  A/B cells and the stable-loop variant, was measured on **`8a7d232`** (lib sha256 `01734a83...`) and is historical.
+  Those performance numbers must not be quoted for the final runtime.
+- `adaptive_scc paged rc` is not a pass: the whole interval is above 1.0. It was 1.107 on `8a7d232`.
+- M9's own capture reports `INCOMPLETE(timing_samples)` on the `noalloc` GC cells (more than 1M pauses); M9a's is complete.
+- **The Bork compiler is not byte-reproducible** (register allocation differs between builds of one source; `src/` is
+  unchanged by M9a). Each A/B invocation measures one build per side. Campaigns now keep their binaries so that resume,
+  whose `cell_id` covers the executed binary, measures the same executable.
+
+### Historical baseline (`8a7d232`)
+
+At that commit `adaptive_churn_noalloc small rc-hybrid` was a confirmed 1.046 regression (the reason for the fix above).
+The §23.2 minimum base remains incomplete at K=1/WORK=0: `adaptive_fanout` and SCC have only diagnostic K/WORK data.
 
 Provenance and raw rows: [`data/498-m9a/`](data/498-m9a/) (`MANIFEST.txt` has commits and sha256; the host name and home
 paths are scrubbed). One compiler binary links all runtime libraries. The host is a shared desktop, not isolated.
 
-### Pinned reruns (these supersede the unpinned A/B table below)
+### Pinned reruns on `8a7d232` (they supersede the unpinned A/B table below)
 
 The CPU mixes 5.3 GHz (0-3) and 3.5 GHz (4-11) cores. Pinned to CPU 2 (`taskset -c 2`), the M9a/M9a control is 0.994
 and intervals shrink to about 1-2%. `adaptive_churn` uses REP=80000 here.
@@ -48,8 +79,8 @@ and intervals shrink to about 1-2%. `adaptive_churn` uses REP=80000 here.
 | M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | small | rc | 1.005 | 0.995-1.019 | 2 | PASS |
 | M9a/M9, K=4096 WORK=16384 | `adaptive_scc` | paged | rc | 1.107 | 1.082-1.125 | 1 | REGRESSION |
 
-- **1/0 gate, M9a vs M9:** all `off` cells pass. `noalloc small rc-hybrid` is a confirmed regression (1.046), and two
-  cells sit just under 3% unresolved. GC cells that pass are typically 1-3% slower than M9.
+- **1/0 gate, M9a vs M9, at `8a7d232`:** all `off` cells passed. `noalloc small rc-hybrid` was a confirmed regression
+  (1.046), and two cells sat just under 3% unresolved. GC cells that passed were typically 1-3% slower than M9.
 - **Against M8:** part of the cumulative cost is already in M9 (`churn small rc` 1.047).
 - **Diagnostic K=4096/WORK=16384:** `adaptive_scc paged rc` is 1.107x of M9 while `small rc` is 1.005. Not investigated.
 
