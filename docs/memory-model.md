@@ -411,7 +411,7 @@ Examples:
 
 ### Storing through a borrowed array
 
-`buf[i] = value` where `buf` is a `&rw` array parameter (or an alias of one) and `value` is a `String`, an array or a `Ref` is rejected (`borrowed-store-escapes`, #255): a text or array descriptor does not name the arena that holds its bytes, so the value would be allocated in the callee's arena and dangle after the call. Scalars are fine. Build the value in the caller and pass it in. The same holds for a `var` that only views an array it does not own, `var a = h.items` or a slice of it, also when a closure does the store (#500): use `val v = h.items` and `var a = move v` to get a copy.
+`buf[i] = value` where `buf` is a `&rw` array parameter (or an alias of one) and `value` is a `String`, an array or a `Ref` is rejected (`borrowed-store-escapes`, #255): a text or array descriptor does not name the arena that holds its bytes, so the value would be allocated in the callee's arena and dangle after the call. Scalars are fine. Build the value in the caller and pass it in. The same holds for a `var` that only views an array it does not own, `var a = h.items` or a slice of it (#500): use `val v = h.items` and `var a = move v` to get a copy. A variable captured by an `FnMut` closure is the same variable on both sides, so the view and the store may be in different functions (the function and a closure, two closures, a nested one) and in any order: the pair is rejected. Reading a view, from a closure too, is fine, and so is a view nobody stores through. The check does not follow control flow: a store that only ever runs before the view is taken is rejected as well.
 
 ### `promote`
 

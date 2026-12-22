@@ -2,10 +2,24 @@
 
 ## M9c (#500): R-Memo, the liveness certificate
 
-    TECHNICAL FOUNDATION: READY PENDING CI AND THE OWNER'S REVIEW OF THE PROOF
-    PERFORMANCE: UNRESOLVED (one worst-case cell); recommendation: keep the mechanism
-    FORMAL ACCEPTANCE: ACCEPT BLOCKED
+    TECHNICAL FOUNDATION: READY PENDING CI (Theorem C accepted by the owner)
+    PERFORMANCE: UNRESOLVED (op_ref_update / rc and adaptive_churn / tracing)
+    MERGE AUTHORIZED WITH PERFORMANCE EXCEPTION
+    FORMAL ACCEPTANCE: ACCEPT BLOCKED (#503)
     #394: OPEN
+
+**The exception.** The plan of #500 asks for `PERFORMANCE KEEP` before the merge. That gate is **not** met. The owner
+authorized the merge without it, given correct behaviour, green CI, the results below and no new confirmed regression. Both
+unresolved cells are to be measured again on an isolated host in #503 and keep their status until then:
+
+| cell | measured | status |
+|---|---|---|
+| `op_ref_update` small rc | 1.036 / 1.021 / 1.067 in three builds | UNRESOLVED (REGRESSION / PASS / REGRESSION) |
+| `adaptive_churn` small tracing | 1.026 (1.018-1.034) | UNRESOLVED |
+
+**What was measured.** All numbers are of the artifacts in `MANIFEST.txt`, built from `f4333da`. Later commits change the
+array checks of the compiler, the accept validator and documents, not the runtime; nothing was measured on them, and the
+full campaign is not repeated for this PR.
 
 Contract and proof: RFC 0008 §9.6. Raw rows, `cells.md`, `MANIFEST.txt` and the script: `docs/mir/data/500-m9c/`. Baseline
 49ee751 (M9b), each side with its own compiler. Shared desktop, not isolated; A/B and phases pinned to CPU 2.
@@ -52,7 +66,7 @@ N = 10000 and 100000 on the production archive: no analysis after the warm-up, a
 | `adaptive_churn` | small | tracing | 1.026 | 1.018-1.034 | UNRESOLVED |
 
 **Off and pre-gate meet the 3% gate in every cell.** `op_ref_update` retargets edges in every iteration, so no certificate
-is ever used. It is the worst case, and the reason this stage is not `KEEP`: `rc` passed in one of three builds. The
+is ever used. It is the worst case, and one of the two reasons this stage is not `KEEP`: `rc` passed in one of three builds. The
 compiler is not byte-reproducible, so each build has another layout; the same runtime moves by 5 points between builds and the
 A/A cell is itself 3% off, so this host cannot settle a 3% question here. Before the backoff of RFC §9.6 the cell measured
 1.046-1.072 in five of six runs, and user-mode instructions were +2.8% against +1.1% now. An isolated host (#503) has to
@@ -93,7 +107,7 @@ Real archives (`mixed.jsonl.gz`) and, in the tests, simulated ones on release an
 
 Both existed in 49ee751 and gave a counted lease the wrong owner, which `debug-runtime` rejects and a certificate must not
 rest on: a store through a `var` that views an object's array (`var a = h.items; a[0] = r`) is now an error
-(`borrowed-store-escapes`), and a store of a `move` closure into its own captures now belongs to its environment's arena.
+(`borrowed-store-escapes`), also when the view and the store are on different sides of a closure; and a store of a `move` closure into its own captures now belongs to its environment's arena.
 **The first one rejects programs that used to compile.**
 
 ### Smoke, calibration, accept

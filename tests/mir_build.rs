@@ -265,13 +265,28 @@ fn a_managed_store_through_a_view_of_a_field_array_is_rejected() {
         "    var a = if (c) { h.items } else { h.items }\n    a[0] = move n",
         "    var a = [move n, move m]\n    a = h.items\n    a[0] = None",
         "    var a = h.items\n    val g = { -> a[0] = None }\n    g()",
+        // The view and the store in different functions: a closure and its owner, two closures, a nested closure.
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    g()\n    a[0] = None",
+        "    var a = [move n, move m]\n    a[0] = None\n    val g = { -> a = h.items }\n    g()",
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    val k = { -> a[0] = None }\n    g()\n    k()",
+        "    var a = [move n, move m]\n    val g = { ->\n        val k = { -> a = h.items }\n        k()\n    }\n    g()\n    a[0] = None",
+        "    var a = h.items\n    val g = { ->\n        val k = { -> a[0] = None }\n        k()\n    }\n    g()",
+        "    val g = { ->\n        var a = h.items\n        a[0] = None\n    }\n    g()",
         // The view is taken after the store in source order, but before it in the next iteration.
         "    var a = [move n, move m]\n    while (c) {\n        a[0] = None\n        a = h.items\n    }",
     ] {
         let err = build(body).expect_err(body);
         assert!(matches!(&err, BuildError::Unsupported(u) if u.capability.to_string() == "borrowed-store-escapes"), "{body}: {err:?}");
     }
-    for body in ["    var a = [move n, move m]\n    a[0] = None", "    var a = [move n, move m]\n    val g = { -> a[0] = None }\n    g()", "    val v = h.items\n    var a = move v\n    a[0] = move n", "    var a = h.items\n    println(a.length)"] {
+    for body in ["    var a = [move n, move m]\n    a[0] = None", "    var a = [move n, move m]\n    val g = { -> a[0] = None }\n    g()", "    val v = h.items\n    var a = move v\n    a[0] = move n", "    var a = h.items\n    println(a.length)",
+        // A closure that only reads the view, whatever else it writes; and a view nobody stores through.
+        "    val a = h.items\n    var i = 0\n    val g = { -> i = i + a.length }\n    g()",
+        "    val a = h.items\n    var i = 0\n    val g = { -> i = i + strongCount(a[0]) }\n    g()",
+        "    val a = h.items\n    var i = 0\n    val g = { ->\n        val k = { -> i = i + a.length }\n        k()\n    }\n    g()",
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    g()\n    println(a.length)",
+        // Stores into an owned array from both sides.
+        "    var a = [move n, move m]\n    val g = { ->\n        val k = { -> a[0] = None }\n        k()\n    }\n    g()\n    a[1] = None",
+    ] {
         build(body).unwrap_or_else(|e| panic!("{body}: {e:?}"));
     }
 }

@@ -749,7 +749,10 @@ PressureEmpty.
   is traced from the *registry* owner, so generated code MUST pass the arena the slot is registered in; `debug-runtime`
   checks it (TE+: `bind_handle` against `check_handles`). Compilers before #500 broke this for a `var` that views an
   object's array (`var a = h.items` then `a[0] = r`, directly or from a closure): the edge changed under the binding's
-  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`). They also gave a store of a
+  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`),
+  also when the view is taken in one function and stored through in another: what a closure does with an array it captures
+  by address is applied to the captured variable, nested closures included. No other way carries a view across a function:
+  parameters are immutable, a store through `&rw` is rejected, a returned array and a `move` capture are copies. They also gave a store of a
   `move` closure into its own captures the arena of the call; the environment now records its arena and is the owner.
 - *DOMAIN-COMPAT.* Both hold for all code that ran in the domain since `t0`, not only for the caller of the poll.
 - `below` is exactly the number of arenas with `rc < base`. A hit needs a current token, no overflow and `below = 0`.

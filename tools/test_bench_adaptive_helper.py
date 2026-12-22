@@ -1141,6 +1141,51 @@ def test_memo_validation() -> None:
             assert f"INCOMPLETE({label}_missing)" in run_validate_accept(path).stderr
 
 
+def test_accept_checks_every_stored_memo_record() -> None:
+    def errors(policy: str, change: object, snapshots: list | None = None) -> str:
+        rows = make_full_rows()
+        row = next(r for r in rows if r["policy"] == policy and r["workload"] not in helper.STEADY_WORKLOADS)
+        if snapshots is not None:
+            row["snapshots"] = snapshots
+        change(row)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "rows.jsonl")
+            write_jsonl(path, rows)
+            return "\n".join(l for l in run_validate_accept(path).stderr.splitlines() if "_memo" in l)
+
+    timed = {"gc_memo": "0", "timing_memo": "1"}
+    for key, timing in timed.items():
+        gc = make_gc(mode="rc", timing=timing)
+        for policy in ("off", "tracing"):
+            assert errors(policy, lambda r: None) == ""
+            for at in ("exit", "1001"):
+                got = errors(policy, lambda r: r.update({key: [make_memo(gc, at)]}))
+                assert f"{key}: memo line in {policy} mode" in got, (key, policy, at, got)
+        for policy in helper.MEMO_POLICIES:
+            gc = make_gc(mode=policy, timing=timing)
+            assert errors(policy, lambda r: None) == ""
+            broken = make_memo(gc) | {"certified_noop": "1"}
+            assert "R3" in errors(policy, lambda r: r.update({key: [broken]}))
+            assert "R4" in errors(policy, lambda r: r.update({key: [make_memo(gc, noops=1)]}))
+            assert "R5" in errors(policy, lambda r: r.update({key: [make_memo(gc, miss_none="4")]}))
+            other = make_memo(make_gc(mode=policy, timing="1" if timing == "0" else "0"))
+            assert "certified" in errors(policy, lambda r: r.update({key: [other]})), "a record of the other process"
+            assert "INCOMPLETE" in errors(policy, lambda r: r.update({key: "not_instrumented"})), "a candidate is instrumented"
+    # Intermediate markers: as many as the row has snapshots, in order, and never decreasing.
+    gc = make_gc(mode="rc", timing="0")
+    snaps = [make_snapshot("1001"), make_snapshot("1002")]
+    at = lambda marker, miss: make_memo(gc, marker, miss_none=str(miss))
+    good = [at("1001", 2), at("1002", 4), at("exit", 5)]
+    assert errors("rc", lambda r: r.update(gc_memo=good), snaps) == ""
+    assert "missing:1001" in errors("rc", lambda r: r.update(gc_memo=good[1:]), snaps)
+    assert "not monotonic" in errors("rc", lambda r: r.update(gc_memo=[at("1001", 5), at("1002", 4), at("exit", 5)]), snaps)
+    assert "R3" in errors("rc", lambda r: r.update(gc_memo=[good[0] | {"certified_noop": "1"}, *good[1:]]), snaps), "a broken middle record"
+    assert "markers" in errors("rc", lambda r: r.update(gc_memo=good)), "a record nobody asked for"
+    # Rows of before #500 have no memo fields: fine where none may exist.
+    assert errors("tracing", lambda r: (r.pop("gc_memo"), r.pop("timing_memo"))) == ""
+    assert errors("off", lambda r: r.update(gc_memo="not_instrumented", timing_memo="not_instrumented")) == ""
+
+
 def test_pause_flag_and_pre_gate() -> None:
     assert helper.pause_flag({"pause_max_ns": "50000000"}) is True
     assert helper.pause_flag({"pause_max_ns": "1"}) is False and helper.pause_flag(None) is None
@@ -1258,6 +1303,7 @@ def main() -> int:
     test_accept_mode_negative_cases()
     test_epoch_validation()
     test_memo_validation()
+    test_accept_checks_every_stored_memo_record()
     test_pause_flag_and_pre_gate()
     test_ab_separate_compilers()
     test_ab_pre_gate_needs_both_sides()

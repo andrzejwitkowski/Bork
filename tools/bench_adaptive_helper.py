@@ -542,7 +542,7 @@ def validate_memo(
     `matched`: compiler and runtime are both the candidate's, so every poll must be a tracked one. Otherwise the whole
     program polls the ordinary way and nothing may be certified."""
     if policy not in MEMO_POLICIES:
-        return [f"{label}: memo line in {policy} mode"] if lines else []
+        return [f"{label}: memo line in {policy} mode"] if lines and lines != "not_instrumented" else []
     if not isinstance(lines, list) or not lines or not all(isinstance(d, dict) for d in lines):
         return [f"INCOMPLETE({label}_missing)"]
     ats = [str(d.get("at")) for d in lines]
@@ -1770,6 +1770,14 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                 expect_timing="0" if policy != "off" else None,
                 label="memory",
             ))
+            # Every stored record, of both processes and for every policy: Off and Tracing must have none, and a memory run has
+            # one per snapshot marker and one at exit.
+            snapped = [str(s.get("marker")) for s in obj.get("snapshots") or [] if isinstance(s, dict)]
+            for key, st, timed, markers in (
+                ("gc_memo", obj.get("gc_stats"), False, [*dict.fromkeys(snapped), "exit"]),
+                ("timing_memo", obj.get("timing_gc_stats"), True, ["exit"]),
+            ):
+                errs.extend(f"{cell}: {e}" for e in validate_memo(obj.get(key), st, policy, timed, key, markers=markers))
             if policy != "off":
                 t_meta = obj.get("timing_meta")
                 t_gc = obj.get("timing_gc_stats")
@@ -1793,9 +1801,6 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                     ("gc_epoch", "gc_work", obj.get("gc_stats"), False),
                     ("timing_epoch", "timing_run_work", obj.get("timing_gc_stats"), True),
                 ):
-                    memo_key = key.replace("epoch", "memo")
-                    memo = [d for d in obj.get(memo_key) or [] if d.get("at") == "exit"]
-                    errs.extend(f"{cell}: {e}" for e in validate_memo(memo, st, policy, timed, memo_key))
                     exit_only = [d for d in obj.get(key) or [] if d.get("at") == "exit"]
                     errs.extend(f"{cell}: {e}" for e in validate_epoch(exit_only, obj.get(work_key) or [], st, policy, timed, key))
                 errs.extend(f"{cell}: {e}" for e in validate_timing_work(
