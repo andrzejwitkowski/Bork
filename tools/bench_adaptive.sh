@@ -272,7 +272,15 @@ if [[ "$mode" == "accept" ]]; then
                 "ref_update_ns_diff:op_ref_update:op_ref_ctl:2"
             do
                 IFS=':' read -r pname op_name ctl_name dmult <<< "$spec"
-                if pd=$(python3 "$helper" paired-diff-retry \
+                if [[ -n "$budget_s" ]] && (( SECONDS >= budget_s )); then
+                    pd="{\"pair\":\"$pname\",\"alloc\":\"$alloc\",\"policy\":\"$policy\",\"status\":\"NOT_RUN(campaign_budget)\"}"
+                    echo "$pd"
+                    echo "$pd" >> "$paired_tmp"
+                    [[ -n "$out_file" ]] && echo "$pd" >> "$out_file"
+                    failures=$((failures + 1))
+                    continue
+                fi
+                if pd=$(python3 "$helper" paired-diff-retry ${timeout_s:+--timeout-s "$timeout_s"} \
                     --name "$pname" \
                     --op-src "$wdir/${op_name}.bork.in" \
                     --ctl-src "$wdir/${ctl_name}.bork.in" \

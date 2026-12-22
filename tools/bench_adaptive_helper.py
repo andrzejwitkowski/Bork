@@ -223,15 +223,34 @@ class CellTimeout(Exception):
 
 def kill_group(proc: subprocess.Popen) -> None:
     """Kills the whole process group, so a child of `/usr/bin/time` cannot survive as an orphan."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def watched(proc: subprocess.Popen, wait):
+    """Runs the blocking `wait()` under a watchdog and returns `(result, timed_out)`.
+
+    Not `wait(timeout=...)`: CPython polls there with sleeps doubling up to 50 ms, which quantises every timing.
+    """
+    fired = threading.Event()
+
+    def expire() -> None:
+        fired.set()
+        kill_group(proc)
+
+    timer = threading.Timer(TIMEOUT_S, expire) if TIMEOUT_S is not None else None
+    if timer:
+        timer.start()
+    try:
+        return wait(), fired.is_set()
+    except BaseException:
+        kill_group(proc)
+        raise
+    finally:
+        if timer:
+            timer.cancel()
 
 
 def file_sha256(path: str | None) -> str | None:
@@ -296,8 +315,9 @@ def provenance(args: argparse.Namespace, **extra: object) -> dict:
         "harness_sha256": harness_sha256(),
         "alloc": getattr(args, "alloc", None),
         "policy": getattr(args, "policy", None),
-        "k": getattr(args, "k", None),
-        "work": getattr(args, "work", None),
+        # The effective setting: accept forbids overrides, so it is the expected default there.
+        "k": getattr(args, "k", None) or getattr(args, "expect_k", None),
+        "work": getattr(args, "work", None) or getattr(args, "expect_work", None),
         "rep": getattr(args, "rep", None),
         "l": getattr(args, "l", None),
         "n": getattr(args, "n", None),
@@ -420,15 +440,9 @@ def run_once(binary: str, env: dict[str, str], use_time: bool = False) -> tuple[
     else:
         cmd = [binary]
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        out, err = proc.communicate(timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        kill_group(proc)
-        out, err = proc.communicate()
-        raise CellTimeout(out, err) from None
-    except BaseException:
-        kill_group(proc)
-        raise
+    (out, err), timed_out = watched(proc, proc.communicate)
+    if timed_out:
+        raise CellTimeout(out, err)
     dt = time.perf_counter_ns() - t0
     rss = None
     stderr_lines = []
@@ -510,16 +524,7 @@ def run_steady_rss(binary: str, env: dict[str, str], sample: bool = True) -> dic
     t_err.start()
     if sample:
         t_smp.start()
-    timed_out = False
-    try:
-        rc = proc.wait(timeout=TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_group(proc)
-        rc = proc.wait()
-    except BaseException:
-        kill_group(proc)
-        raise
+    rc, timed_out = watched(proc, proc.wait)
     done.set()
     t_out.join(timeout=2)
     t_err.join(timeout=2)
@@ -1216,6 +1221,15 @@ def run_paired_diff(
     return (0 if resolved else 1), res
 
 
+def paired_timeout_row(args: argparse.Namespace, exc: CellTimeout) -> int:
+    status = f"TIMEOUT(paired_diff:{TIMEOUT_S:g})"
+    print(json.dumps({
+        "pair": args.name, "alloc": args.alloc, "policy": args.policy,
+        "execution_status": status, "status": status, "stderr": exc.stderr[-4000:],
+    }))
+    return 1
+
+
 def cmd_paired_diff(args: argparse.Namespace) -> int:
     if not (math.isfinite(args.denom) and args.denom > 0):
         print(f"ERROR: invalid --denom {args.denom!r} (must be finite and > 0)", file=sys.stderr)
@@ -1516,7 +1530,7 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
             if _has_incomplete_marker(obj):
                 errs.append(f"{cell}: contains INCOMPLETE marker")
 
-            missing_prov = [f for f in PROVENANCE_FIELDS if f not in obj]
+            missing_prov = [f for f in PROVENANCE_FIELDS if obj.get(f) is None]
             if missing_prov:
                 errs.append(f"{cell}: missing provenance {missing_prov}")
             runs, raw_ns = obj.get("runs"), obj.get("raw_ns")
@@ -1820,7 +1834,8 @@ def cmd_phases(args: argparse.Namespace) -> int:
         want = f"1001\n1002\n{args.rep}\n"
         try:
             # A: phase times, nothing but the program's own stdout. Sampled runs measure the monitor's overhead.
-            for key, sample in (("phase_ns", False), ("phase_ns_rss_sampled", True)):
+            arms = [("phase_ns", False)] + ([("phase_ns_rss_sampled", True)] if args.rss_overhead else [])
+            for key, sample in arms:
                 env = build_env(args.alloc, args.policy, args.k, args.work, False, False, None)
                 for _ in range(args.runs):
                     STAGE = "timing_phases"
@@ -1828,7 +1843,8 @@ def cmd_phases(args: argparse.Namespace) -> int:
                     if r["rc"] != 0 or r["stdout"] != want or "loop_ns" not in r:
                         print(json.dumps({**row, "status": f"FAIL(exit={r['rc']},stdout={r['stdout'][-200:]!r})"}))
                         return 1
-                    row[key].append({f: r[f] for f in ("build_ns", "loop_ns", "teardown_ns", "total_ns", "rss_steady_kb")})
+                    fields = ("build_ns", "loop_ns", "teardown_ns", "total_ns") + (("rss_steady_kb",) if sample else ())
+                    row[key].append({f: r[f] for f in fields})
             row["raw_ns"] = [p["total_ns"] for p in row["phase_ns"]]
             # B: phase work. Its times are not comparable with A.
             STAGE = "telemetry"
@@ -1961,6 +1977,7 @@ def main() -> int:
     ph.add_argument("--rep", type=int, required=True)
     ph.add_argument("--runs", type=int, default=5)
     ph.add_argument("--resume", default=None)
+    ph.add_argument("--rss-overhead", action="store_true", help="also time the phases under the RSS sampler")
     ph.set_defaults(func=cmd_phases)
     ab = sub.add_parser("ab", help="paired runtime A/B: ratio = candidate / baseline")
     ab.add_argument("--template", required=True)
@@ -1983,6 +2000,11 @@ def main() -> int:
     args = p.parse_args()
     global TIMEOUT_S
     TIMEOUT_S = getattr(args, "timeout_s", None)
+    if args.cmd.startswith("paired-diff"):
+        try:
+            return args.func(args)
+        except CellTimeout as exc:
+            return paired_timeout_row(args, exc)
     return args.func(args)
 
 

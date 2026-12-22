@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -279,7 +280,7 @@ def make_accept_row(
         "steady": is_steady,
         "runs": 5,
         "raw_ns": [60_000_000] * 5,
-        **{f: None for f in helper.PROVENANCE_FIELDS},
+        **{f: "x" for f in helper.PROVENANCE_FIELDS},
         "gc_work": [] if policy == "off" else work_lines(gc),
         "timing_work": [] if policy == "off" else timing_work_lines(t_gc),
         "timing_run_work": [] if policy == "off" else work_lines(t_gc),
@@ -746,6 +747,7 @@ def test_accept_rejects_incomplete_rows() -> None:
             (lambda r: r.update(status="NOT_RUN(campaign_budget)"), "NOT_RUN"),
             (lambda r: r.update(raw_ns=[1, 2]), "incomplete raw_ns"),
             (lambda r: r.pop("cell_id"), "missing provenance"),
+            (lambda r: r.update(src_sha256=None), "missing provenance"),
         ):
             rows = make_full_rows()
             mutate(rows[0])
@@ -768,11 +770,17 @@ def test_timeout_kills_the_process_group() -> None:
                 except helper.CellTimeout as exc:
                     child, err = int(exc.stdout.split()[0]), exc.stderr
             assert "partial" in err, err
-            try:
-                with open(f"/proc/{child}/stat") as fh:
-                    assert fh.read().split()[2] == "Z", "benchmark child survived the timeout"
-            except FileNotFoundError:
-                pass
+            # SIGKILL delivery and reaping are asynchronous: allow a moment.
+            for _ in range(200):
+                try:
+                    with open(f"/proc/{child}/stat") as fh:
+                        if fh.read().split()[2] == "Z":
+                            break
+                except (FileNotFoundError, ProcessLookupError):
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("benchmark child survived the timeout")
         args = base_args(binary=script, mode="calib", timeout_s=0.5)
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -832,7 +840,49 @@ def test_ab_verdict_and_phase_contract() -> None:
             assert want in str(exc), exc
 
 
+def test_throughput_env_and_history() -> None:
+    envs: list[dict] = []
+    tp = (0, "ok\n", "", 60_000_000, None)
+    with mock.patch.object(helper, "run_once", side_effect=lambda b, env, use_time=False: envs.append(env) or tp):
+        with redirect_stdout(io.StringIO()):
+            helper.cmd_run_cell(base_args(runs=2))
+    for env in envs[:2]:
+        assert not {"BORK_ARENA_STATS", "BORK_ADAPTIVE_GC_TIMING", "BORK_ARENA_SNAPSHOT_ON"} & env.keys(), env
+
+    # A historical runtime prints neither the new lines nor (M8) the gc ones: absent, never zero.
+    m8 = f"{fmt_kv('bork arena meta', make_meta())}\n"
+    with mock.patch.object(helper, "run_once", return_value=(0, "", m8, 1, 10)):
+        got = helper.capture("bin", "small", "tracing", None, None)
+    assert got["arena_meta"] and got["gc_work"] == got["gc_timing_work"] == got["gc_stats"] == "not_instrumented", got
+
+
+def test_runner_guards() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        bork, lib, out = (os.path.join(td, n) for n in ("bork", "lib.a", "out.jsonl"))
+        with open(bork, "w") as fh:
+            fh.write('#!/bin/sh\ncp /bin/true "$3"\n')
+        os.chmod(bork, 0o755)
+        open(lib, "w").close()
+        base = ["bash", BENCH_SH, "--bork", bork, "--runtime-lib", lib, "--runs", "5"]
+        for flag in ("--rep", "--l"):
+            r = subprocess.run([*base, "--mode", "accept", "--expect-k", "1", "--expect-work", "0", flag, "3"], capture_output=True, text=True)
+            assert r.returncode == 2 and "forbids --rep/--l" in r.stderr, r.stderr
+        one = [*base, "--mode", "smoke", "--workloads", "^long_cascade$", "--allocs", "small", "--policies", "off", "--out", out]
+        r = subprocess.run([*one, "--budget-s", "0"], capture_output=True, text=True)
+        assert r.returncode == 1 and "NOT_RUN(campaign_budget)" in r.stdout, (r.stdout, r.stderr)
+        with open(out) as fh:
+            before = fh.read()
+        r = subprocess.run(one, capture_output=True, text=True)
+        assert r.returncode == 2 and "refusing to overwrite" in r.stderr, r.stderr
+        subprocess.run([*one, "--resume", "--budget-s", "0"], capture_output=True, text=True)
+        with open(out) as fh:
+            after = fh.read()
+        assert after.startswith(before) and len(after) > len(before)
+
+
 def main() -> int:
+    test_throughput_env_and_history()
+    test_runner_guards()
     test_work_validation()
     test_accept_rejects_incomplete_rows()
     test_timeout_kills_the_process_group()
