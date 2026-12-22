@@ -28,6 +28,10 @@ pub(super) const CANDIDATE_CAP: usize = 1024;
 pub(super) const CERT_DELTA_CAP: usize = 1024;
 /// Changed arenas a certificate tracks without hashing.
 const FEW: usize = 8;
+/// After this many certificates in a row without a hit, one is taken only where it is likely to pay (`Memo::certify`).
+const UNUSED_LIMIT: u32 = 8;
+/// ... and at every such analysis regardless, so that a changed program is noticed.
+const PROBE_EVERY: u32 = 16;
 /// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
@@ -202,19 +206,31 @@ pub(super) struct Memo {
     /// those showed up in `op_ref_update`. Beyond that all are in `many`; one of the two is always empty.
     few: Vec<(ArenaId, usize)>,
     many: HashMap<ArenaId, usize>,
+    /// Analyses that could certify since the last hit.
+    unused: u32,
+    /// The graph of the last such analysis.
+    analysed: Option<GraphEpochToken>,
     /// Arenas in the baseline that have fewer leases than it says.
     below: usize,
 }
 
 impl Default for Memo {
     fn default() -> Self {
-        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), below: 0 }
+        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), unused: 0, analysed: None, below: 0 }
     }
 }
 
 impl Memo {
-    /// A complete real analysis that started at `token` found no garbage.
+    /// A complete real analysis that started at `token` found no garbage. Taking a certificate is optional, and tracking
+    /// one that the next change of the graph voids is pure cost: a program that keeps voiding them gets the next one once
+    /// two analyses in a row see the same graph.
     pub(super) fn certify(&mut self, token: GraphEpochToken) {
+        let unchanged = self.analysed.replace(token) == Some(token);
+        self.unused = self.unused.saturating_add(1);
+        if self.unused > UNUSED_LIMIT && !unchanged && self.unused % PROBE_EVERY != 0 {
+            self.cert = Err(Miss::None);
+            return;
+        }
         self.few.clear();
         self.many.clear();
         self.below = 0;
@@ -282,6 +298,7 @@ impl Memo {
         if self.below > 0 {
             return Err(Miss::Below);
         }
+        self.unused = 0;
         Ok(())
     }
 

@@ -443,6 +443,34 @@ fn an_empty_batch_may_certify_and_be_settled() {
     }
 }
 
+/// Certificates that every change voids stop being taken; a graph that rests costs one more analysis, and a hit restores
+/// the ordinary behaviour.
+#[test]
+fn certificates_nobody_uses_are_not_taken_until_the_graph_rests() {
+    both(|| unsafe {
+        let (a, b) = certified_cycle();
+        let mutate = || {
+            bork_ref_drop(handle(a, b)); // the graph changes, nothing dies
+            assert_eq!(poll(), Outcome::Collected(0));
+            certified()
+        };
+        let taken: Vec<bool> = (0..60).map(|_| mutate()).collect();
+        assert!(taken[..7].iter().all(|&c| c), "{taken:?}");
+        assert_eq!(taken[7..].iter().filter(|&&c| c).count(), 3, "only the probes (analyses 16, 32 and 48): {taken:?}");
+        if !certified() {
+            churn(b);
+            assert_eq!(poll(), Outcome::Collected(0), "the graph is seen unchanged");
+        }
+        for _ in 0..3 {
+            churn(b);
+            assert_eq!(poll(), Outcome::CertifiedNoop);
+        }
+        assert!(mutate(), "back to normal after a hit");
+        bork_arena_release_strong(b);
+        assert_eq!(poll(), Outcome::Collected(2));
+    });
+}
+
 // ---- entry points -------------------------------------------------------------------------------------------------
 
 #[test]

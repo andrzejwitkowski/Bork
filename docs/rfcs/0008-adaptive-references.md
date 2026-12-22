@@ -786,6 +786,11 @@ token, so a generation created by `destroy_set` is never settled by an older cer
 next real analysis (*overflow*), and a later decrease does not restore it. The check is O(1); consuming a generation costs
 the release of its buffer.
 
+**When it is worth taking.** Taking a certificate is optional, so skipping one is always sound. After 8 in a row without a
+hit, one is taken only if the graph is the one the previous analysis saw, or at every 16th analysis; a hit resets this. A
+program that changes the graph between all polls then does not pay for tracking, and one that comes to rest pays one more
+analysis. Such an analysis counts as `miss_none` for the next generation.
+
 **Limits.** `rc >= base` is sufficient, not necessary: a graph that stays live with a lower count is analysed again and
 gets a new base. Full `ArenaId`s must stay unique for the life of a domain.
 
