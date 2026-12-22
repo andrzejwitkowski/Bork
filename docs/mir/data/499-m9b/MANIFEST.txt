@@ -1,0 +1,21 @@
+# 499-m9b artifact manifest (frozen before the campaign)
+M8_BASELINE commit 8db36a987b8f3a5ee669d4b3560ad129887473a6 tree ba6cb2d37430438ddcee5046cd15f48009b46615
+M9B_BEFORE commit 6bb6f84ffca528e1afb3c08b5cd7f3d16a98c9fd tree ea51d3a7b04c4e222e6fc3ca353aef50f29a6c91
+M9B_CORE commit 6374bfb2c60357885be595fe0bc22884013d7c89 tree 816ee77f47a3b41a9edb8b76e8ab205a412bd9a0
+M9B_CANDIDATE commit bc7fd6a0523c60c0b2a07866924c9cd2addec033 tree 1e70a3cef3088e39dcafb5bce098c23cb220b4f8
+runtime build: cargo build --release -p bork_runtime (default features)
+compiler build: cargo build --release --features codegen (src/ identical in M9B_CORE and M9B_CANDIDATE)
+rustc 1.97.1 (8bab26f4f 2026-07-14)
+Ubuntu clang version 21.1.8 (6ubuntu1)
+libLLVM-23 from /home/enrju/llvm23-prefix
+schema_version=4 harness_sha256=bc7d78b06e21a400e32792a1183fa115fbaa4388aef6fe4e8fe217b3457a9919
+workloads manifest sha256=9d4687be76cc05a181ff3a00e476002da6f362a32719c35acf04d6851762d70b (32 workloads, unchanged)
+14259ee18690551e007970807e177805e4c6fce05d5e547035e21a055af0485c  bork-cand
+639eadc87e28eec84fb2b94675870cf9c9c348eec6642e7da10b98561f58199b  bork-base
+55a8142c1f8d2dc0f50304e34c0ef9f249c065cb266c6f03c276f7211ba7ab13  lib-cand.a
+fce69d0f196bf044ddbc7092d3d42959a3d2da12338aa2f817856cfc2f81e3c7  lib-base.a
+b66d55fb3e4ac12358e22b47b258b28c885f4b42f047248f5614a702a7304d9d  lib-core.a
+1471b942b5902b7e0c6e30229e248830657221b5fe576c3ba8bc217a2633caef  lib-m8.a
+host: AMD Ryzen AI 9 HX 470 w/ Radeon 890M, 24 CPUs, 7.0.0-44-generic, governor=powersave, shared desktop (not isolated); A/B and phases pinned: taskset -c 2; smoke unpinned
+environment: BORK_* scrubbed by the harness; K/WORK unset except phases (K=1 WORK=0)
+budget: A/A + A/B <= 20 min; phases + smoke <= 30 min; A/B timeout 30 s, phases 60 s, smoke 20 s per process

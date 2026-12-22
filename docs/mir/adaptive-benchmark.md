@@ -1,5 +1,116 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## M9b (#499): graph epoch telemetry
+
+    ARCHITECTURE: KEEP (recommendation)
+    TECHNICAL FOUNDATION: READY PENDING CI
+    FORMAL ACCEPTANCE: ACCEPT BLOCKED
+    #394: OPEN
+
+Raw rows, per-cell table and reproduction script: `docs/mir/data/499-m9b/` (`MANIFEST.txt` has commits, hashes,
+toolchain and host). Candidate `bc7fd6a`; bases: before M9b `6bb6f84`, PR 1 core `6374bfb`, M8 `8db36a9`. Shared desktop,
+not isolated, `powersave` governor; A/B and phases pinned to CPU 2. The session was interrupted once during smoke; it was
+resumed with the same binaries (completed cells reused).
+
+### Stable loop (mandatory)
+
+`repeat_decrement_phased`, K=1, WORK=0, N=3000/REP=5000 and N=1000/REP=1000, both allocators, `rc`, `rc-hybrid`,
+`tracing`: all 12 ok. In the loop `delta_epoch = 0` and `delta_invalidations = 0`; every analysis there (10,000, or
+2,000 at the small scale) was comparable and unchanged, and `stable_ns == observed_ns`. Analyses, members and edges are
+identical to the M9a rows at the same K/WORK in all 12.
+
+### Throughput A/B (21 pairs, one series, candidate / baseline, gate 1.03)
+
+Before M9b (compiler and runtime) against the candidate:
+
+| workload | alloc | policy | median | interval | verdict |
+|---|---|---|---|---|---|
+| A/A `adaptive_churn_noalloc` (candidate twice) | small | rc-hybrid | 0.995 | 0.987-1.006 | PASS |
+| `adaptive_churn_noalloc` | small | off | 1.010 | 0.990-1.019 | PASS |
+| `adaptive_churn_noalloc` | small | rc-hybrid | 1.037 | 1.027-1.042 | UNRESOLVED |
+| `adaptive_churn_noalloc` | paged | off | 1.005 | 0.997-1.014 | PASS |
+| `adaptive_churn_noalloc` | paged | rc-hybrid | 1.029 | 1.022-1.034 | UNRESOLVED |
+| `adaptive_churn` | small | rc-hybrid | 1.028 | 1.020-1.033 | UNRESOLVED |
+| `op_ref_pop` (pre-gate) | small | off | 1.005 | 0.999-1.018 | PASS |
+| `op_ref_pop` (pre-gate) | small | rc | 1.006 | 1.003-1.014 | PASS |
+| `op_ref_pop` (pre-gate) | paged | off | 1.007 | 1.001-1.014 | PASS |
+| `arena_baseline` (pre-gate) | small | rc | 0.842 | 0.837-0.849 | PASS |
+| `ref_baseline` | small | rc | 1.012 | 1.008-1.021 | PASS |
+| `adaptive_churn_noalloc` | small | tracing | - | - | TIMEOUT (baseline, 30 s) |
+| `adaptive_scc` | small | rc-hybrid | - | - | TIMEOUT (baseline, 30 s) |
+
+The `arena_baseline` speed-up has no identified cause (the fixture uses no adaptive reference); it is not claimed as a
+gain.
+
+This PR alone (PR 1 runtime against the candidate, same compiler): `noalloc small rc-hybrid` 1.017 (1.008-1.021, PASS),
+`noalloc small off` 1.001 (PASS), `op_ref_pop small rc` 0.996 (PASS).
+
+Cumulative against M8 (compiler from before M9b): `noalloc small off` 0.993 (PASS), `noalloc small rc-hybrid` **1.077
+(1.071-1.083, REGRESSION)**. M9a already measured 1.055 for this cell against M8 in an earlier session, so most of it is
+inherited; the two numbers come from different sessions and are not subtracted.
+
+### Telemetry
+
+| workload (`rc-hybrid`, small) | unchanged / comparable | stable / observed |
+|---|---|---|
+| stable loop of `repeat_decrement_phased` | 100% | 100% |
+| `adaptive_churn_noalloc` (A/B scale) | 805,000 / 1,006,000 = 80% | 81% |
+| `adaptive_mixed_1` / `_5` / `_10` / `_50` (smoke scale) | 75% / 74% / 72% / 62% | 67% / 64% / 66% / 52% |
+| `adaptive_churn` (A/B scale) | 0 / 9,999 = 0% | 9% |
+| `adaptive_cycles`, `many_small_cycles` (smoke scale) | 0% | 8% |
+
+Invalidations by hook (`rc-hybrid`, small):
+
+| workload | H1 create | H2 destroy | H3 attribute | H4 register | H5 store | H6 move/drop | H7 callback | sum |
+|---|---|---|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | 1,998 | 3 | 403,999 | 1,999 | 0 | 402,000 | 0 | 809,999 |
+| `adaptive_churn` | 19,998 | 10,000 | 39,999 | 19,999 | 0 | 20,000 | 0 | 109,996 |
+| `repeat_decrement_phased` N=3000 (all in build/teardown) | 2,998 | 2 | 8,998 | 5,998 | 0 | 6,002 | 0 | 23,998 |
+
+H3 and H6 dominate; H7 never fired. In `noalloc` they come from retargeting `peer` twice per iteration, which does
+change edges; nothing here shows they are false positives.
+
+### Metadata cost
+
+| item | bytes |
+|---|---|
+| production epoch (`Cell<u64>` in TLS) | 8 |
+| telemetry state per domain (TLS, `Diag` plus flag, before alignment) | 145 |
+| `GraphEpochToken` | 16 |
+| debug oracle snapshot (debug builds only, estimate) | 8 per arena in D + 16 per edge in E |
+
+Nothing grows with D or E in release. Peak RSS of the A/B captures differs by less than 200 KB between baseline and
+candidate, within run-to-run variation. Not isolated, so undetermined: production epoch cost alone, counter cost alone,
+timing cost, oracle cost. `SlotTake` shows at most 1.02 (upper bound) on `op_ref_pop`, which includes all of M9b.
+
+### Answers for the owner
+
+1. The epoch follows its contract in the tests and the debug oracle; no missing token in any measured run.
+2. Yes, the stable loop does not move the epoch.
+3. From 0% to 100% of analyses start from an unchanged graph, depending on the workload (table above).
+4. 100% of the stable loop, 81% of `noalloc`, 8-9% of create/destroy churn.
+5. H3 (attribute) and H6 (move/drop).
+6. Fast path: 0.5-1% on `op_ref_pop`; the hot collecting cell is 3.7% over the pre-M9b base (unresolved against 3%),
+   1.7% of it from this PR.
+7. See the table above.
+8. No significant `SlotTake` regression was measured.
+9. Yes for root-only traffic (R-Memo has something to skip there); no for workloads that build and destroy arenas. An
+   unchanged analysis is **not** a proven safe skip, and no speed-up was measured.
+10. Below.
+
+### Not measured or unresolved
+
+| workload | alloc / policy | baseline | limit | status | stage | retry when |
+|---|---|---|---|---|---|---|
+| `adaptive_churn_noalloc` | small / tracing | `6bb6f84` | 30 s | TIMEOUT | baseline throughput | M9c-M9f reduce analysis cost |
+| `adaptive_scc` | small / rc-hybrid | `6bb6f84` | 30 s | TIMEOUT | baseline throughput | same |
+| smoke: `adaptive_chain`, `_fanout`, `_scc`, `_mixed_100`, `repeat_decrement_big_live_graph`, `small_dead_cycle_in_big_graph` (6 cells each), `adaptive_mixed_1/5/10/50` (2 each) | see `cells.md` | none | 20 s | TIMEOUT (44 cells; 212 of 256 ok) | throughput | same |
+| M8 comparison beyond `noalloc` off / rc-hybrid | - | `8db36a9` | - | NOT_RUN | - | full accept (#503) |
+| isolated cost of epoch, counters, timing, oracle | - | - | - | NOT_RUN | - | a dedicated experiment |
+| full 256-cell `accept`, 5 runs, isolated host | all | - | - | NOT_RUN | - | by #503 at the latest |
+
+The entry contract for R-Memo (#500) is in RFC 0008 §9.5.
+
 ## M9a (#498): analysis-work telemetry and baseline
 
     M9a: ACCEPTED AS DIAGNOSTIC BASELINE
