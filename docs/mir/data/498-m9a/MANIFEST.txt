@@ -3,7 +3,7 @@ commit 8db36a987b8f3a5ee669d4b3560ad129887473a6 tree ba6cb2d37430438ddcee5046cd1
 commit 2c49186fd5b2a86c8ce61fc363505bd41bed4ed3 tree c45cc8c5fb62c0f329bf0df0511b68ea77b20406
 commit 8a7d23299bf469a46d9b14225444aac40475b291 tree 4526d455ba3c687fb2b62e7f8f37aae09c103cd6
 runtime build: cargo build --release -p bork_runtime (release profile, default features)
-compiler build: cargo build --release --features codegen (at HEAD)
+compiler build: cargo build --release --features codegen (src/ unchanged since 2c49186)
 rustc 1.97.1 (8bab26f4f 2026-07-14)
 Ubuntu clang version 21.1.8 (6ubuntu1)
 libLLVM-23.so

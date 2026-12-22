@@ -221,6 +221,7 @@ impl TimingState {
     }
 
     /// Classifies one analysis of kind `kind` against the sets seen so far.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_analysis(
         &mut self,
         kind: usize,

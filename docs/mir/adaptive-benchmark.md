@@ -4,6 +4,9 @@
 
 **Decision: REWORK. M9a is not done; formal accept is blocked.** `adaptive_churn_noalloc` (`small`, `rc`) is still
 4.5-5.5% slower than M9 in two series, above the 3% gate, with intervals that do not resolve it (`UNRESOLVED`, not PASS).
+The mandatory `off` fast-path gate is also open: 7 of the 8 `off` cells are `UNRESOLVED` (only `adaptive_churn small off`
+passed). The §23.2 minimum base is incomplete: `adaptive_fanout` and an SCC graph have no complete measurement in any
+configuration, and there is no M8 data.
 
 Provenance and raw rows: [`data/498-m9a/`](data/498-m9a/) (`MANIFEST.txt` has commits and sha256; the host name and home
 paths are scrubbed). One compiler binary links all runtime libraries. The host is a shared desktop, not isolated.
@@ -63,6 +66,8 @@ which `poll` copies through the stack, and the counters were copied in and out o
 | `survivors_1000` | paged | rc-hybrid | 0.990 | 0.960-1.057 | UNRESOLVED |
 | `survivors_1000` | paged | tracing | 0.991 | 0.970-1.051 | UNRESOLVED |
 | `adaptive_churn_noalloc (repeat)` | small | rc | 1.055 | 1.017-1.067 | UNRESOLVED |
+
+Each row shows the deciding (last) series; earlier unresolved series are kept in the raw rows.
 
 The two `NOT_RUN` cells (`noalloc`, `tracing`) were skipped by the user's decision: one run takes over 28 s.
 
