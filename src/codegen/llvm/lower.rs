@@ -1361,7 +1361,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
             }
             StmtKind::CollectionSafepoint => {
-                // RFC 0008 §8.4: `if pending { bork_gc_poll() }`. Atomic load: the flag is shared with the runtime.
+                // RFC 0008 §8.4: `if pending { bork_gc_poll_tracked() }`. Atomic load: the flag is shared with the runtime.
                 let i8t = cx.context.i8_type();
                 let flag = cx.module.get_global("bork_gc_pending").unwrap_or_else(|| {
                     let g = cx.module.add_global(i8t, None, "bork_gc_pending");
@@ -1376,8 +1376,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let done = cx.context.append_basic_block(self.llvm_fn, "gc.done");
                 cx.builder.build_conditional_branch(pending, call, done)?;
                 cx.position_at_end(call);
-                let f = cx.runtime_fn("bork_gc_poll", || cx.context.void_type().fn_type(&[], false));
-                cx.builder.build_call(f, &[], "")?;
+                cx.builder.build_call(cx.gc_poll_tracked_fn()?, &[], "")?;
                 cx.builder.build_unconditional_branch(done)?;
                 cx.position_at_end(done);
             }
