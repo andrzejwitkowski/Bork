@@ -26,7 +26,9 @@ ab() {
 
 case $1 in
 ab)
-    AB_BUDGET_S=1140 # 20 min including A/A, minus one cell of slack
+    # Checked before a cell starts, not during it: a running cell (42 runs plus captures, 30 s each at most) can pass
+    # the limit. 1140 leaves a normal cell inside 20 min; it is not a wall-clock guarantee.
+    AB_BUDGET_S=1140
     N=$W/adaptive_churn_noalloc.bork.in; P=$W/extra/op_ref_pop.bork.in; A=$W/arena_baseline.bork.in
     C=$W/adaptive_churn.bork.in; R=$W/ref_baseline.bork.in; S=$W/adaptive_scc.bork.in
     ab aa        aa.jsonl bork-cand lib-cand.a lib-cand.a $N --rep 200000 small rc-hybrid

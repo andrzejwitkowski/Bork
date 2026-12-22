@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import io
 import json
 import os
@@ -209,6 +210,7 @@ def base_args(**kw: object) -> argparse.Namespace:
         expect_work="0",
         bork_sha256=HASH_A,
         lib_sha256=HASH_B,
+        budget_exhausted=False,
     )
     d.update(kw)
     return argparse.Namespace(**d)
@@ -977,18 +979,26 @@ def test_epoch_validation() -> None:
     gc = make_gc()  # collections=5, backward_seen=1
     work = [w for at in ("1001", "1002", "exit") for w in (make_work(5, at=at), make_work(0, "incremental", at))]
 
-    def check(lines: list, policy: str = "tracing", timing: bool = False, gc_st: dict | None = gc) -> str:
-        return ";".join(helper.validate_epoch(lines, work, gc_st, policy, timing))
+    def check(lines: list, policy: str = "tracing", timing: bool = False, gc_st: dict | None = gc, against: list | None = None) -> str:
+        # By default the work of exactly the markers under test (both kinds each).
+        if against is None:
+            against = [w for w in work if w["at"] in {d["at"] for d in lines}]
+        return ";".join(helper.validate_epoch(lines, against, gc_st, policy, timing))
 
     good = [make_epoch(m, epoch=e) for m, e in (("1001", 3), ("1002", 3), ("exit", 5))]
     assert check(good) == ""
     assert check([make_epoch(timing=True)], timing=True) == ""
     assert check([make_epoch(epoch=None)], gc_st={**gc, "backward_seen": "0"}) == ""
     assert check([], "off") == ""
+    assert check(good, against=work) == "", "two work kinds per marker are one marker"
+    assert check([good[0], good[2]], against=work) == "INCOMPLETE(gc_epoch_missing:1002)"
+    assert check([good[0], good[1]], against=work) == "INCOMPLETE(gc_epoch_missing:exit)"
+    assert check([good[2]], against=work[-2:]) == "", "exit-only rows"
+    assert check(good, against=work[-2:]) == "INCOMPLETE(gc_epoch_without_work:1001,1002)"
     assert "in Off mode" in check([make_epoch()], "off")
     assert "missing" in check([]) and "missing" in check([make_epoch("1001")])
     assert "duplicate marker" in check([good[0], good[0], good[2]])
-    assert "without_work" in check([make_epoch("7"), make_epoch()])
+    assert "without_work:7" in check([make_epoch("7"), make_epoch()], against=work[-2:])
     for bad, want in (
         (dict(epoch="x"), "epoch"),
         (dict(epoch="0"), "epoch=0"),
@@ -1058,6 +1068,38 @@ def test_ab_separate_compilers() -> None:
         assert same["baseline_compiler_sha256"] == same["compiler_sha256"] and same["cell_id"] != row["cell_id"], same
 
 
+def test_report_keeps_completed_results() -> None:
+    path = os.path.join(TOOLS_DIR, "..", "docs", "mir", "data", "499-m9b", "tables.py")
+    spec = importlib.util.spec_from_file_location("m9b_tables", path)
+    tables = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tables)
+    row = lambda status, cell="a", schema=4, n=0: {"status": status, "cell_id": cell, "schema_version": schema, "n": n}
+    for retry in ("NOT_RUN(campaign_budget)", "TIMEOUT(throughput:20)", "INCOMPLETE(x)"):
+        assert tables.pick([row("ok"), row(retry)])["status"] == "ok", retry
+        for other in (row(retry, cell="b"), row(retry, schema=5), {"status": retry}):
+            assert tables.pick([row("ok"), other]) is other, other
+    assert tables.pick([row("INCOMPLETE(x)"), row("ok")])["status"] == "ok"
+    assert tables.pick([row("ok", n=1), row("ok", n=2)])["n"] == 2
+
+
+def test_spent_budget_reuses_a_completed_cell() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "out.jsonl")
+        args = base_args(resume=out, budget_exhausted=True)
+
+        def run() -> tuple[int, dict]:
+            buf = io.StringIO()
+            with mock.patch.object(helper, "run_once", side_effect=AssertionError("measured")), redirect_stdout(buf):
+                rc = helper.cmd_run_cell(args)
+            return rc, json.loads(buf.getvalue())
+
+        rc, obj = run()
+        assert rc == 1 and obj["status"] == "NOT_RUN(campaign_budget)" and obj["cell_id"] and obj["schema_version"], obj
+        write_jsonl(out, [{**obj, "status": "ok", "raw_ns": [1]}])
+        rc, obj = run()
+        assert rc == 0 and obj["status"] == "ok" and obj["resumed"], obj
+
+
 def main() -> int:
     test_resume_identity_covers_the_measurement_setup()
     test_stable_loop_wants_n_plus_one_arenas()
@@ -1075,6 +1117,8 @@ def main() -> int:
     test_epoch_validation()
     test_pause_flag_and_pre_gate()
     test_ab_separate_compilers()
+    test_report_keeps_completed_results()
+    test_spent_budget_reuses_a_completed_cell()
     print("test_bench_adaptive_helper: ok")
     return 0
 

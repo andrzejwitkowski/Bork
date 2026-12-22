@@ -7,8 +7,15 @@
     FORMAL ACCEPTANCE: ACCEPT BLOCKED
     #394: OPEN
 
-After the campaign, `pre_gate` in the harness was fixed to reject a `not_instrumented` capture instead of crashing; no
-measured row takes that path, so the recorded `harness_sha256` stays that of `bc7fd6a`.
+Harness changes made after the campaign (the rows and their `harness_sha256` remain those of `bc7fd6a`; nothing was
+measured again): `pre_gate` rejects a `not_instrumented` capture instead of crashing; `validate_epoch` requires an epoch
+record for every marker that has work lines; past its budget the runner still reuses a completed cell, and `tables.py`
+no longer lets a failed or skipped retry of the same configuration hide an `ok` result. The new marker rule finds no
+mismatch in the stored data (smoke rows keep only the `exit` work lines, so their markers were compared with the
+snapshot markers), and `cells.md` regenerates unchanged.
+
+The budgets are checked between cells (A/B) and between matrix cells (smoke), so a running series can pass them. A
+strict wall-clock limit is required before the formal campaign (#503).
 
 Raw rows, per-cell table and reproduction script: `docs/mir/data/499-m9b/` (`MANIFEST.txt` has commits, hashes,
 toolchain and host). Candidate `bc7fd6a`; bases: before M9b `6bb6f84`, PR 1 core `6374bfb`, M8 `8db36a9`. Shared desktop,
@@ -83,8 +90,10 @@ change edges; nothing here shows they are false positives.
 | `GraphEpochToken` | 16 |
 | debug oracle snapshot (debug builds only, estimate) | 8 per arena in D + 16 per edge in E |
 
-Nothing grows with D or E in release. Peak RSS of the A/B captures differs by less than 200 KB between baseline and
-candidate, within run-to-run variation. Not isolated, so undetermined: production epoch cost alone, counter cost alone,
+Nothing grows with D or E in release. Observed peak RSS, candidate minus baseline, in single A/B captures: up to
+380 KB against before M9b (`op_ref_pop small rc`: -220 KB in the memory capture, +380 KB in the timing capture) and
+364 KB against M8 (`noalloc small rc-hybrid`). The sign goes both ways and the run-to-run noise of RSS was not measured;
+none of it is attributed to the epoch metadata above. Not isolated, so undetermined: production epoch cost alone, counter cost alone,
 timing cost, oracle cost. `SlotTake` shows at most 1.02 (upper bound) on `op_ref_pop`, which includes all of M9b.
 
 ### Answers for the owner

@@ -435,17 +435,23 @@ def validate_epoch(
     timing: bool,
     label: str = "gc_epoch",
 ) -> list[str]:
-    """The `bork gc epoch:` records of ONE process, in output order, ending at `exit`. Missing data is never zero."""
+    """The `bork gc epoch:` records of ONE process, in output order, ending at `exit`. Missing data is never zero.
+
+    The runtime prints one epoch record with every batch of work lines, so both must name the same markers. A caller
+    that stores only the `exit` work lines passes only the `exit` record."""
     if policy == "off":
         return [f"{label}: epoch line in Off mode"] if lines else []
-    if not isinstance(lines, list) or not lines or lines[-1].get("at") != "exit":
+    if not isinstance(lines, list) or not lines:
         return [f"INCOMPLETE({label}_missing)"]
     ats = [str(d.get("at")) for d in lines]
     if len(set(ats)) != len(ats):
         return [f"{label}: duplicate marker in {ats}"]
-    missing = [a for a in ats if not any(w.get("at") == a for w in work_lines)]
-    if missing:
-        return [f"INCOMPLETE({label}_without_work:{','.join(missing)})"]
+    work_ats = dict.fromkeys(str(w.get("at")) for w in work_lines)  # one per kind; ordered, deduplicated
+    absent = [a for a in work_ats if a not in ats]
+    extra = [a for a in ats if a not in work_ats]
+    if absent or extra or ats[-1] != "exit":
+        found = [f"INCOMPLETE({label}_missing:{','.join(absent or ['exit'])})"] if absent or ats[-1] != "exit" else []
+        return found + ([f"INCOMPLETE({label}_without_work:{','.join(extra)})"] if extra else [])
     errs: list[str] = []
     previous: dict | None = None
     for d in lines:
@@ -906,6 +912,10 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     if resume and (done := find_completed(resume, prov["cell_id"], args.runs)):
         print(json.dumps({**done, "resumed": True}))
         return 0
+    if args.budget_exhausted:
+        # With its identity, so a report can tell which earlier result this attempt was a retry of.
+        print(json.dumps({**prov, "status": "NOT_RUN(campaign_budget)"}))
+        return 1
     try:
         return run_cell(args, prov)
     except CellTimeout as exc:
@@ -2124,6 +2134,7 @@ def main() -> int:
     c.add_argument("--timeout-s", type=float, default=None)
     c.add_argument("--resume", default=None, help="campaign JSONL whose completed cells are reused")
     c.add_argument("--campaign-id", default=None)
+    c.add_argument("--budget-exhausted", action="store_true", help="measure nothing: reuse a completed row or report NOT_RUN")
     c.set_defaults(func=cmd_run_cell)
 
     d = sub.add_parser("paired-diff")
