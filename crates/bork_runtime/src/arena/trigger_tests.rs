@@ -968,18 +968,23 @@ fn polls_without_an_analysis_add_no_work() {
 #[test]
 fn work_totals_separate_empty_from_no_garbage_and_never_wrap() {
     let mut w = collector::WorkTotals::default();
-    w.record(policy::Stats::default(), 0);
-    w.record(policy::Stats { members: 5, ..Default::default() }, 0);
+    w.record(&policy::Stats::default(), 0);
+    w.record(&policy::Stats { members: 5, ..Default::default() }, 0);
     assert_eq!((w.analyses, w.empty_analyzed_sets, w.no_garbage_analyses, w.members), (2, 1, 2, 5));
     w.members = u64::MAX - 1;
-    w.record(policy::Stats { members: 5, ..Default::default() }, 1);
+    w.record(&policy::Stats { members: 5, ..Default::default() }, 1);
     assert_eq!(w.members, u64::MAX);
-    assert!(w.overflow);
+    assert!(w.overflowed());
 }
 
-fn set(tag: u64, members: usize) -> policy::Stats {
+fn set(tag: u64, members: usize) -> (policy::Stats, Option<policy::SetIdentity>) {
     let identity = Some(policy::SetIdentity { members, hash_lo: tag, hash_hi: !tag });
-    policy::Stats { members, edges: 2 * members, identity, ..Default::default() }
+    (policy::Stats { members, edges: 2 * members, ..Default::default() }, identity)
+}
+
+/// `TimingState::record_analysis` for a synthetic `set`.
+fn rec(t: &mut TimingState, kind: usize, (stats, identity): (policy::Stats, Option<policy::SetIdentity>), garbage: usize, analysis_ns: u64, destroy_ns: u64, cap: usize) {
+    t.record_analysis(kind, stats, identity, garbage, analysis_ns, destroy_ns, cap);
 }
 
 #[test]
@@ -987,23 +992,23 @@ fn revisited_sets_are_classified_and_capped() {
     let (full, inc) = (collector::WORK_FULL, collector::WORK_INCREMENTAL);
     let mut t = TimingState::default();
     for tag in [1, 2, 1, 2] {
-        t.record_analysis(full, set(tag, 3), 0, 10, 1, 8);
+        rec(&mut t, full, set(tag, 3), 0, 10, 1, 8);
     }
     let w = t.work[full];
     assert_eq!((w.new_set_observations, w.revisited_sets, w.revisited_members, w.revisited_edges), (2, 2, 6, 12));
     assert_eq!((w.analysis_ns, w.destroy_ns), (40, 4));
     // A set first seen by Full and repeated by Incremental is an Incremental revisit.
-    t.record_analysis(inc, set(1, 3), 0, 0, 0, 8);
+    rec(&mut t, inc, set(1, 3), 0, 0, 0, 8);
     assert_eq!(t.work[inc].revisited_sets, 1);
-    t.record_analysis(inc, policy::Stats::default(), 0, 0, 0, 8);
+    rec(&mut t, inc, (policy::Stats::default(), None), 0, 0, 0, 8);
     assert_eq!(t.work[inc].empty_sets, 1);
 
     let mut t = TimingState::default();
     for tag in [1, 2, 1] {
-        t.record_analysis(full, set(tag, 3), 0, 0, 0, 1);
+        rec(&mut t, full, set(tag, 3), 0, 0, 0, 1);
     }
     // A set with garbage cannot recur, so it needs no slot even at the cap.
-    t.record_analysis(full, set(9, 3), 1, 0, 0, 1);
+    rec(&mut t, full, set(9, 3), 1, 0, 0, 1);
     let w = t.work[full];
     assert_eq!((w.new_set_observations, w.unidentified_sets, w.revisited_sets), (2, 1, 1));
     assert_eq!(w.empty_sets + w.new_set_observations + w.revisited_sets + w.unidentified_sets, 4);
@@ -1020,7 +1025,7 @@ fn set_identity_ignores_order_and_only_exists_with_timing() {
                 for &p in roots {
                     batch.insert(ArenaId::from_token(p));
                 }
-                policy::analyze_with(policy::Batch::Incremental(batch)).unwrap().stats.identity
+                policy::analyze_with(policy::Batch::Incremental(batch)).unwrap().identity
             };
             assert_eq!(identity(&[a, c]), identity(&[c, a]));
             assert_eq!(identity(&[a]).is_some(), timing);

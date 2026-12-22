@@ -43,7 +43,7 @@ thread_local! {
     static STATS: Cell<CollectorStats> = const { Cell::new(CollectorStats::ZERO) };
     static TIMING: RefCell<TimingState> = const { RefCell::new(TimingState::new()) };
     /// Cumulative analysis work, indexed by `WORK_FULL` / `WORK_INCREMENTAL`. No destructor: reports read it at teardown.
-    static WORK: Cell<[WorkTotals; 2]> = const { Cell::new([WorkTotals::ZERO; 2]) };
+    static WORK: RefCell<[WorkTotals; 2]> = const { RefCell::new([WorkTotals::ZERO; 2]) };
 }
 
 pub(super) const WORK_FULL: usize = 0;
@@ -64,8 +64,6 @@ pub(super) struct WorkTotals {
     pub registry_entries: u64,
     pub visited_slots: u64,
     pub enum_entries: u64,
-    /// Sticky: a counter saturated, so the totals are lower bounds.
-    pub overflow: bool,
 }
 
 impl WorkTotals {
@@ -79,16 +77,11 @@ impl WorkTotals {
         registry_entries: 0,
         visited_slots: 0,
         enum_entries: 0,
-        overflow: false,
     };
 
-    pub(super) fn record(&mut self, stats: policy::Stats, garbage: usize) {
-        let overflow = &mut self.overflow;
-        let mut add = |total: &mut u64, v: usize| {
-            let (sum, carried) = total.overflowing_add(v as u64);
-            *total = if carried { u64::MAX } else { sum };
-            *overflow |= carried;
-        };
+    #[inline]
+    pub(super) fn record(&mut self, stats: &policy::Stats, garbage: usize) {
+        let add = |total: &mut u64, v: usize| *total = total.saturating_add(v as u64);
         add(&mut self.analyses, 1);
         add(&mut self.empty_analyzed_sets, usize::from(stats.members == 0));
         add(&mut self.no_garbage_analyses, usize::from(garbage == 0));
@@ -99,15 +92,31 @@ impl WorkTotals {
         add(&mut self.visited_slots, stats.visited_slots);
         add(&mut self.enum_entries, stats.enum_entries);
     }
+
+    /// A counter reached the ceiling, so the totals are lower bounds (counters saturate, never wrap).
+    pub(super) fn overflowed(&self) -> bool {
+        [
+            self.analyses,
+            self.empty_analyzed_sets,
+            self.no_garbage_analyses,
+            self.seeds,
+            self.members,
+            self.edges,
+            self.registry_entries,
+            self.visited_slots,
+            self.enum_entries,
+        ]
+        .contains(&u64::MAX)
+    }
 }
 
 pub(super) fn work_totals() -> [WorkTotals; 2] {
-    WORK.with(Cell::get)
+    WORK.with_borrow(|w| *w)
 }
 
 #[cfg(test)]
 pub(super) fn reset_work() {
-    WORK.with(|w| w.set([WorkTotals::ZERO; 2]));
+    WORK.set([WorkTotals::ZERO; 2]);
 }
 
 /// Cap on distinct set identities remembered during a timing run.
@@ -212,7 +221,16 @@ impl TimingState {
     }
 
     /// Classifies one analysis of kind `kind` against the sets seen so far.
-    pub(super) fn record_analysis(&mut self, kind: usize, stats: policy::Stats, garbage: usize, analysis_ns: u64, destroy_ns: u64, cap: usize) {
+    pub(super) fn record_analysis(
+        &mut self,
+        kind: usize,
+        stats: policy::Stats,
+        identity: Option<policy::SetIdentity>,
+        garbage: usize,
+        analysis_ns: u64,
+        destroy_ns: u64,
+        cap: usize,
+    ) {
         let w = &mut self.work[kind];
         w.analysis_ns = w.analysis_ns.saturating_add(analysis_ns);
         w.destroy_ns = w.destroy_ns.saturating_add(destroy_ns);
@@ -220,7 +238,7 @@ impl TimingState {
             w.empty_sets += 1;
             return;
         }
-        match stats.identity {
+        match identity {
             Some(id) if self.seen.contains(&id) => {
                 w.revisited_sets += 1;
                 w.revisited_members = w.revisited_members.saturating_add(stats.members as u64);
@@ -870,7 +888,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             t.destroy_ns = t.destroy_ns.saturating_add(destroy_ns);
             t.reclaim_ns = t.reclaim_ns.saturating_add(reclaim_ns);
             t.push_pause(pause_ns, cap);
-            t.record_analysis(kind, analysis.stats, destroyed, analysis_ns, destroy_ns, group_identity_cap());
+            t.record_analysis(kind, analysis.stats, analysis.identity, destroyed, analysis_ns, destroy_ns, group_identity_cap());
             if let Some(since) = taken.pending_since {
                 let age_sp = sp_now.saturating_sub(since);
                 let age_ns = taken.gen_t0.map(|g0| elapsed_ns(g0, p0));
@@ -894,11 +912,8 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             t.last_left_pending = u64::from(left_pending);
         });
     }
-    WORK.with(|w| {
-        let mut totals = w.get();
-        totals[kind].record(analysis.stats, destroyed);
-        w.set(totals);
-    });
+    // Updated in place with branchless adds: this runs once per collection (#498).
+    WORK.with_borrow_mut(|w| w[kind].record(&analysis.stats, destroyed));
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;

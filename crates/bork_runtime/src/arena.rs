@@ -1133,7 +1133,7 @@ impl RuntimeState {
         }
         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
-            let status = if w.overflow { "INCOMPLETE(work_counter_overflow)" } else { "ok" };
+            let status = if w.overflowed() { "INCOMPLETE(work_counter_overflow)" } else { "ok" };
             let _ = writeln!(
                 out,
                 "bork gc work: at={at} kind={kind} pending={pending} status={status} analyses={} empty_analyzed_sets={} no_garbage_analyses={} seeds={} members={} edges={} registry_entries={} visited_slots={} enum_entries={}",

@@ -68,8 +68,6 @@ pub(super) struct Stats {
     pub enum_scratch_peak: usize,
     /// Incremental: live ids in the input batch, before the closure grows it. Full: 0.
     pub seeds: usize,
-    /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input).
-    pub identity: Option<SetIdentity>,
 }
 
 /// Order-independent, probabilistic identity of the *set of arenas* S. Equal identities say nothing about edges,
@@ -100,6 +98,9 @@ pub(super) struct Analysis {
     /// `S - marked`, in unspecified order (membership order); callers that need an order sort it themselves.
     pub garbage: Vec<ArenaId>,
     pub stats: Stats,
+    /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
+    /// growing that struct cost cycles in the collection hot path (#498).
+    pub identity: Option<SetIdentity>,
 }
 
 /// Local work batch taken from the policy for one collection run.
@@ -413,7 +414,8 @@ fn analyze(
 ) -> Result<Analysis, PolicyError> {
     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
     u32::try_from(d.map_or(s.ids.len(), |d| d.ids.len())).map_err(|_| PolicyError::IndexOverflow)?;
-    let mut stats = Stats { seeds: d.map_or(0, |_| s.ids.len()), identity: identify.then(SetIdentity::default), ..Stats::default() };
+    let mut stats = Stats { seeds: d.map_or(0, |_| s.ids.len()), ..Stats::default() };
+    let mut identity = identify.then(SetIdentity::default);
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
     let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
@@ -427,7 +429,7 @@ fn analyze(
             .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
             .ok_or(PolicyError::StaleMember(id.as_usize()))?;
         ctls.push(c);
-        if let Some(identity) = stats.identity.as_mut() {
+        if let Some(identity) = identity.as_mut() {
             identity.add(id);
         }
         #[cfg(feature = "debug-runtime")]
@@ -565,7 +567,7 @@ fn analyze(
             garbage.push(s.ids[i]);
         }
     }
-    Ok(Analysis { garbage, stats })
+    Ok(Analysis { garbage, stats, identity })
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
