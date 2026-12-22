@@ -658,23 +658,24 @@ fn a_dead_cycle_waits_exactly_k_safepoints() {
                     handle(a, b);
                     handle(b, a);
                     bork_arena_release_strong(a);
+                    // (safepoints, arenas destroyed, settled by the certificate)
                     let settle = |what: &str| {
                         for n in 1..=k {
                             match collect_once(entry) {
                                 Outcome::Deferred => {}
-                                Outcome::Collected(d) => return (n, d),
-                                Outcome::CertifiedNoop => return (n, 0),
+                                Outcome::Collected(d) => return (n, d, false),
+                                Outcome::CertifiedNoop => return (n, 0, true),
                                 other => panic!("{what}: {other:?}"),
                             }
                         }
                         panic!("{what}: not settled within K={k}");
                     };
                     let expected = if work == 0 { 1 } else { k };
-                    assert_eq!(settle("build"), (expected, 0));
+                    assert_eq!(settle("build"), (expected, 0, false));
                     churn(b);
-                    assert_eq!(settle("churn"), (expected, 0));
+                    assert_eq!(settle("churn"), (expected, 0, entry == Entry::PollTracked));
                     bork_arena_release_strong(b);
-                    assert_eq!(settle("root loss"), (expected, 2), "{mode:?} K={k} {entry:?}");
+                    assert_eq!(settle("root loss"), (expected, 2, false), "{mode:?} K={k} {entry:?}");
                     assert!(!alive(a));
                 });
             }
@@ -768,6 +769,24 @@ fn memo_costs() {
         runs.sort_by(f64::total_cmp);
         runs[5]
     };
+    // A whole no-op by batch size, without the oracle that `collect_once` adds in a test build.
+    for batch in [1usize, 32, 256, CANDIDATE_CAP + 1] {
+        collector_test(cfg(GcMode::Rc, 1, 0), move || unsafe {
+            let many: Vec<_> = (0..batch).map(|_| dynamic()).collect();
+            certified_cycle();
+            let mut runs: Vec<f64> = (0..201)
+                .map(|_| {
+                    many.iter().for_each(|&n| churn(n));
+                    let token = epoch::stable_token().unwrap();
+                    let t = std::time::Instant::now();
+                    collector::settle_certified(token).expect("a hit");
+                    t.elapsed().as_nanos() as f64
+                })
+                .collect();
+            runs.sort_by(f64::total_cmp);
+            println!("batch={batch}: settle {:.0} ns", runs[100]);
+        });
+    }
     for filled in [0usize, 32, CERT_DELTA_CAP - 1] {
         let (mut memo, token) = memo_at(3);
         (0..filled).for_each(|n| memo.note_rc(id(n + 10), 3, 4));

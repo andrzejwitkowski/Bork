@@ -749,7 +749,8 @@ PressureEmpty.
   is traced from the *registry* owner, so generated code MUST pass the arena the slot is registered in; `debug-runtime`
   checks it (TE+: `bind_handle` against `check_handles`). Compilers before #500 broke this for a `var` that views an
   object's array (`var a = h.items` then `a[0] = r`, directly or from a closure): the edge changed under the binding's
-  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`).
+  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`). They also gave a store of a
+  `move` closure into its own captures the arena of the call; the environment now records its arena and is the owner.
 - *DOMAIN-COMPAT.* Both hold for all code that ran in the domain since `t0`, not only for the caller of the poll.
 - `below` is exactly the number of arenas with `rc < base`. A hit needs a current token, no overflow and `below = 0`.
 - A certified no-op never moves `base`. Rebasing at 3 → 4 would turn the return to 3 into a false deficit, and taking the

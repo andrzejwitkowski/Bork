@@ -1069,7 +1069,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
 
 /// Settles the pending generation if the certificate proves that D has no garbage, consuming exactly what an empty
 /// collection would; otherwise changes nothing and returns the index of the reason in `MemoStats::misses`.
-fn settle_certified(token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), usize> {
+pub(super) fn settle_certified(token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), usize> {
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let memo = runtime.policy.memo().expect("only R policies settle by certificate");

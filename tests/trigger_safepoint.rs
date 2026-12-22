@@ -363,3 +363,63 @@ fn assert_ordinary(old: &str, new: &str, what: &str) {
     assert!(gc_field(old, "collections") > gc_field(new, "collections"), "{what}");
     assert_memo_relations(old);
 }
+
+/// What a `move` closure stores into its own captures belongs to its environment's arena. Before #500 the owner was the
+/// arena of the call, which the lease ledger of the debug runtime rejects.
+#[test]
+fn stores_into_a_move_closures_captures_belong_to_its_environment() {
+    let dir = scratch("closure_owner");
+    let source = "class Node {
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+}
+fun main(): i32 {
+    var nodes: Vec<Ref<Node>> = vecWithCapacity(4)
+    nodes.push(Node(1, None, None))
+    nodes.push(Node(2, None, None))
+    val a0 = nodes.get(0)
+    val a1 = nodes.get(1)
+    val b0 = nodes.get(0)
+    val b1 = nodes.get(1)
+    if val p = a0 {
+        p.next = move a1
+    }
+    if val q = b1 {
+        q.back = move b0
+    }
+    val c0 = nodes.get(0)
+    val t = nodes.get(1)
+    val u = nodes.get(1)
+    var a = [move c0]
+    var r: Ref<Node> = nodes.get(0)
+    val f = move (a, t) { ->
+        a[0] = t
+        strongCount(t)
+    }
+    val g = move (r, u) { ->
+        r = u
+        strongCount(u)
+    }
+    var i = 0
+    while (i < 3) {
+        f()
+        g()
+        i = i + 1
+    }
+    println(i)
+    return 0
+}
+";
+    for debug in [false, true] {
+        let bin = build_ring(&dir, if debug { "owner_debug" } else { "owner" }, source, debug, None);
+        let runs: Vec<_> = [("tracing", "0"), ("rc", "0"), ("rc", "1"), ("rc-hybrid", "0"), ("rc-hybrid", "1")]
+            .map(|(mode, eager)| {
+                let out = Command::new(&bin).env("BORK_ADAPTIVE_GC", mode).env("BORK_ADAPTIVE_GC_EAGER", eager).output().unwrap();
+                assert_eq!(out.status.code(), Some(0), "{mode} eager={eager}:\n{}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap()
+            })
+            .into();
+        assert!(runs.iter().all(|r| r == "3\n"), "{runs:?}");
+    }
+}
