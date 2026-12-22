@@ -49,6 +49,51 @@ thread_local! {
     static TIMING: RefCell<TimingState> = const { RefCell::new(TimingState::new()) };
     /// Cumulative analysis work, indexed by `WORK_FULL` / `WORK_INCREMENTAL`. No destructor: reports read it at teardown.
     static WORK: RefCell<[WorkTotals; 2]> = const { RefCell::new([WorkTotals::ZERO; 2]) };
+    /// Certificate telemetry. No destructor, like `WORK`.
+    static MEMO: RefCell<MemoStats> = const { RefCell::new(MemoStats::ZERO) };
+}
+
+/// Index of the reason "ordinary poll" in `MemoStats::misses`, after those of `policy::Miss`.
+const MISS_LEGACY: usize = 4;
+
+/// Generations settled by the liveness certificate, and why the others were not (RFC 0008 §9.6). Only R policies count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MemoStats {
+    pub noop_active: u64,
+    pub noop_pressure: u64,
+    pub noop_pressure_empty: u64,
+    /// Indexed by `policy::Miss`, then `MISS_LEGACY`.
+    pub misses: [u64; 5],
+    /// Timing only.
+    pub ns: u64,
+    pub max_ns: u64,
+}
+
+impl MemoStats {
+    const ZERO: MemoStats = MemoStats { noop_active: 0, noop_pressure: 0, noop_pressure_empty: 0, misses: [0; 5], ns: 0, max_ns: 0 };
+
+    pub(super) fn noops(&self) -> u64 {
+        self.noop_active + self.noop_pressure + self.noop_pressure_empty
+    }
+}
+
+pub(super) fn memo_stats() -> MemoStats {
+    MEMO.with_borrow(|m| *m)
+}
+
+/// The `bork gc memo:` record.
+pub(super) fn memo_line(at: &str, timing: bool) -> String {
+    let m = memo_stats();
+    let [none, epoch, below, overflow, legacy] = m.misses;
+    format!(
+        "bork gc memo: at={at} certified_noop={} noop_active={} noop_pressure={} noop_pressure_empty={} miss_none={none} miss_epoch={epoch} miss_below={below} miss_overflow={overflow} miss_legacy={legacy} certified_ns={} certified_max_ns={}",
+        m.noops(),
+        m.noop_active,
+        m.noop_pressure,
+        m.noop_pressure_empty,
+        fmt_opt_u64(timing.then_some(m.ns)),
+        fmt_opt_u64(timing.then_some(m.max_ns)),
+    )
 }
 
 pub(super) const WORK_FULL: usize = 0;
@@ -740,6 +785,8 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
 pub(super) enum Entry {
     /// `bork_gc_poll` from a generated safepoint: only the owner domain collects.
     Poll,
+    /// `bork_gc_poll_tracked`: a poll that may use and take a liveness certificate (RFC 0008 §9.6).
+    PollTracked,
     /// The test harness (`force_collect`).
     #[cfg_attr(not(test), allow(dead_code))]
     Force,
@@ -759,6 +806,8 @@ pub(super) enum Outcome {
     Deferred,
     /// Arenas destroyed by this collection.
     Collected(usize),
+    /// The liveness certificate settled the generation as empty; nothing was analysed.
+    CertifiedNoop,
 }
 
 pub(super) fn collector_abort(message: &str) -> ! {
@@ -778,7 +827,7 @@ impl Drop for CollectorGuard {
 
 /// The one collection pipeline, shared by the poll and the harness.
 pub(super) fn collect_once(entry: Entry) -> Outcome {
-    if entry == Entry::Poll {
+    if entry != Entry::Force {
         let me = DOMAIN_MIRROR.get();
         if me == 0 || OWNER.load(Ordering::Acquire) != me {
             return Outcome::NotOwner;
@@ -872,13 +921,37 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             collector_abort(&message);
         }
     }
-    let (timing, count_work) = RUNTIME.with(|runtime| {
+    let (timing, count_work, trial) = RUNTIME.with(|runtime| {
         let runtime = runtime.borrow();
-        (runtime.config.timing, runtime.count_work)
+        (runtime.config.timing, runtime.count_work, matches!(runtime.config.mode, GcMode::Rc | GcMode::RcHybrid))
     });
-    // Telemetry only: the topology this analysis starts from, read before anything can change it (and before the pause).
-    let epoch_token = if count_work { super::epoch::stable_token() } else { None };
+    // Generations a certificate could settle: forced and EAGER collections always run the real analysis.
+    let settleable = trial && matches!(cause, Cause::Active | Cause::Pressure | Cause::PressureEmpty);
+    let tracked = settleable && entry == Entry::PollTracked;
+    // The topology this collection starts from, read before anything can change it (and before the pause).
+    let epoch_token = if count_work || tracked { super::epoch::stable_token() } else { None };
+    if tracked && epoch_token.is_none() {
+        collector_abort("no stable graph epoch at a tracked safepoint");
+    }
+    #[cfg(any(test, feature = "debug-runtime"))]
+    let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
     let pause_t0 = timing_now(timing);
+    if settleable {
+        let verdict = match epoch_token.filter(|_| tracked) {
+            Some(token) => settle_certified(token),
+            None => Err(MISS_LEGACY),
+        };
+        match verdict {
+            Ok((taken, sp_now)) => {
+                #[cfg(any(test, feature = "debug-runtime"))]
+                oracle::check(expected.as_deref(), &[], entry, epoch_token, "certified no-op");
+                record_noop(cause, taken, sp_now, pause_t0);
+                std::mem::forget(guard);
+                return Outcome::CertifiedNoop;
+            }
+            Err(miss) => MEMO.with_borrow_mut(|m| m.misses[miss] += 1),
+        }
+    }
     let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         probe_event("take_work");
@@ -893,12 +966,30 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         panic!("test: panic after the work batch was taken");
     }
     probe_event("analyze_with");
-    let analysis = match policy::analyze_with(batch) {
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut analysis = match policy::analyze_with(batch) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
+    #[cfg(test)]
+    if tests_hooks::LOSE_ONE_GARBAGE.get() {
+        analysis.garbage.pop();
+    }
+    #[cfg(any(test, feature = "debug-runtime"))]
+    oracle::check(expected.as_deref(), &analysis.garbage, entry, epoch_token, "analysis");
     probe_event("charge");
-    RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
+    RUNTIME.with(|runtime| {
+        let policy = &mut runtime.borrow_mut().policy;
+        CyclePolicy::charge(policy, full, analysis.stats);
+        // The batch was the whole buffer, so no garbage in it means none in D (Theorem R, §9.6). Every other real
+        // analysis leaves no certificate behind.
+        if let Some(memo) = policy.memo() {
+            match epoch_token.filter(|_| tracked && analysis.garbage.is_empty()) {
+                Some(token) => memo.certify(token),
+                None => memo.invalidate(),
+            }
+        }
+    });
     let destroy_t0 = timing_now(timing);
     if let Some(at) = destroy_t0.filter(|_| !analysis.garbage.is_empty()) {
         // Before the transaction, so its own `changed` finds the interval closed and reads no clock.
@@ -976,6 +1067,90 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     Outcome::Collected(destroyed)
 }
 
+/// Settles the pending generation if the certificate proves that D has no garbage, consuming exactly what an empty
+/// collection would; otherwise changes nothing and returns the index of the reason in `MemoStats::misses`.
+fn settle_certified(token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), usize> {
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let memo = runtime.policy.memo().expect("only R policies settle by certificate");
+        memo.check(token).map_err(|miss| miss as usize)?;
+        runtime.policy.consume_certified();
+        let taken = runtime.trigger.take_generation();
+        let (has_pending, timing) = (CyclePolicy::has_pending(&runtime.policy), runtime.config.timing);
+        runtime.trigger.after_collection(has_pending, timing);
+        sync_pending_of(&runtime);
+        Ok((taken, runtime.trigger.safepoints))
+    })
+}
+
+/// Telemetry of a certified no-op, kept apart from the collections and their pauses.
+fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Instant>) {
+    let ns = t0.zip(timing_now(t0.is_some())).map(|(t0, t1)| elapsed_ns(t0, t1));
+    MEMO.with_borrow_mut(|m| {
+        match cause {
+            Cause::Active => m.noop_active += 1,
+            Cause::Pressure => m.noop_pressure += 1,
+            Cause::PressureEmpty => m.noop_pressure_empty += 1,
+            Cause::Forced | Cause::Eager => unreachable!("never settled by a certificate"),
+        }
+        if let Some(ns) = ns {
+            m.ns = m.ns.saturating_add(ns);
+            m.max_ns = m.max_ns.max(ns);
+        }
+    });
+    if let Some(p0) = t0 {
+        TIMING.with_borrow_mut(|t| {
+            if let Some(since) = taken.pending_since {
+                t.record_generation(sp_now.saturating_sub(since), taken.gen_t0.map(|g0| elapsed_ns(g0, p0)));
+            }
+            t.last_left_pending = 0;
+        });
+    }
+}
+
+/// Differential oracle (RFC 0008 §9.6), absent from the release archive: what a `Full` analysis would destroy, compared
+/// with what the collection is about to do. Its work is charged to nobody.
+#[cfg(any(test, feature = "debug-runtime"))]
+mod oracle {
+    use super::super::epoch::GraphEpochToken;
+    use super::super::{policy, ArenaId, RUNTIME};
+    use super::{collector_abort, Entry};
+
+    fn ids(garbage: &[ArenaId]) -> Vec<usize> {
+        let mut ids: Vec<usize> = garbage.iter().map(|id| id.as_usize()).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `None` when a test withheld an event on purpose, so R may legitimately miss garbage.
+    pub(super) fn full_garbage() -> Option<Vec<usize>> {
+        #[cfg(test)]
+        if super::tests_hooks::CI_BROKEN.get() {
+            super::tests_hooks::ORACLE_SKIPPED.set(super::tests_hooks::ORACLE_SKIPPED.get() + 1);
+            return None;
+        }
+        match policy::analyze_with(policy::Batch::Full) {
+            Ok(analysis) => Some(ids(&analysis.garbage)),
+            Err(e) => collector_abort(&format!("{e:?}")),
+        }
+    }
+
+    pub(super) fn check(expected: Option<&[usize]>, actual: &[ArenaId], entry: Entry, token: Option<GraphEpochToken>, what: &str) {
+        let Some(expected) = expected else { return };
+        let actual = ids(actual);
+        if actual != expected {
+            let (mode, memo) = RUNTIME.with(|r| {
+                let mut r = r.borrow_mut();
+                (r.config.mode, format!("{:?}", r.policy.memo()))
+            });
+            collector_abort(&format!(
+                "garbage oracle: {what} differs from Full: entry={entry:?} policy={} epoch={token:?} expected={expected:?} actual={actual:?} memo={memo}",
+                mode.as_str()
+            ));
+        }
+    }
+}
+
 /// Out of line: ordinary runs must not pay for the diagnostic counters (#498).
 #[cold]
 #[inline(never)]
@@ -988,9 +1163,9 @@ fn blocked() -> Outcome {
     Outcome::Blocked
 }
 
-/// Body of `bork_gc_poll`.
-pub(super) fn poll() {
-    let _ = collect_once(Entry::Poll);
+/// Body of `bork_gc_poll` and `bork_gc_poll_tracked`.
+pub(super) fn poll(entry: Entry) {
+    let _ = collect_once(entry);
 }
 
 /// Test harness: a Full collection at a stable operation boundary the caller establishes (no open observation under
@@ -1003,6 +1178,6 @@ pub(super) fn force_collect() -> i64 {
         Outcome::PreGate => -1,
         Outcome::Blocked => -2,
         Outcome::NotOwner => unreachable!("a forced collection does not need ownership"),
-        Outcome::Skipped | Outcome::Deferred => unreachable!("a forced collection is never skipped or deferred"),
+        Outcome::Skipped | Outcome::Deferred | Outcome::CertifiedNoop => unreachable!("a forced collection always analyses"),
     }
 }

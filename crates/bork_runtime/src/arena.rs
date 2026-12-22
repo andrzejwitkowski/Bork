@@ -22,6 +22,8 @@ pub(crate) mod epoch;
 #[cfg(test)]
 mod epoch_tests;
 #[cfg(test)]
+mod memo_tests;
+#[cfg(test)]
 mod small_tests;
 #[cfg(test)]
 mod trigger_tests;
@@ -1146,6 +1148,9 @@ impl RuntimeState {
             return;
         }
         let _ = writeln!(out, "{}", epoch::report_line(at));
+        if matches!(self.config.mode, gc_config::GcMode::Rc | gc_config::GcMode::RcHybrid) {
+            let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
+        }
         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
             let status = if w.overflowed() { "INCOMPLETE(work_counter_overflow)" } else { "ok" };
@@ -1583,7 +1588,15 @@ pub static bork_gc_pending: std::sync::atomic::AtomicU8 = std::sync::atomic::Ato
 /// open and the runtime is in a stable state; otherwise it returns without consuming pending work. See `collector`.
 #[no_mangle]
 pub extern "C" fn bork_gc_poll() {
-    collector::poll();
+    collector::poll(collector::Entry::Poll);
+}
+
+/// The same safepoint for code whose compiler reports every graph mutation (RFC 0008 §8.4), so a liveness certificate may
+/// settle the generation (§9.6). Generated code carries a weak definition that calls `bork_gc_poll`; this one overrides it
+/// only if it is in the same archive member, so keep the two together. A new compiler obligation needs a new symbol.
+#[no_mangle]
+pub extern "C" fn bork_gc_poll_tracked() {
+    collector::poll(collector::Entry::PollTracked);
 }
 
 thread_local! {
@@ -1874,6 +1887,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     if kind.internalizes() {
         #[cfg(test)]
         if tests_hooks::E2_DISABLED.get() {
+            tests_hooks::CI_BROKEN.set(true);
             return;
         }
         RUNTIME.with(|runtime| {
@@ -1897,6 +1911,15 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
 pub(crate) mod tests_hooks {
     thread_local! {
         pub(crate) static E2_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// An event was withheld, so the coverage invariant (CI) no longer holds in this runtime and `Incremental` may
+        /// rightly find less than `Full`. Lasts as long as the thread, like the runtime it describes.
+        pub(crate) static CI_BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Withholds the certificate's view of a decrement: the oracle must notice.
+        pub(crate) static RELEASE_NOTE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Drops one arena from the result of the real analysis: the oracle must notice.
+        pub(crate) static LOSE_ONE_GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Collections the oracle did not check because of `CI_BROKEN`.
+        pub(crate) static ORACLE_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
 }
 
@@ -2213,7 +2236,15 @@ pub unsafe extern "C" fn bork_arena_weak_count(arena: *mut c_void) -> usize {
 }
 
 pub(crate) fn retain_strong_internal(arena: *mut c_void) {
-    with_control_mut(arena, |control| {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = debug::Mutation::begin();
+    let id = id_from_token(arena);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let RuntimeState { controls, policy, .. } = &mut *runtime;
+        let control = controls
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert!(
             matches!(
                 control.mode,
@@ -2226,11 +2257,10 @@ pub(crate) fn retain_strong_internal(arena: *mut c_void) {
             ArenaState::Alive,
             "strong target is not Alive"
         );
-        assert!(control.strong_count > 0, "cannot resurrect an arena");
-        control.strong_count = control
-            .strong_count
-            .checked_add(1)
-            .expect("arena strong_count overflow");
+        let before = control.strong_count;
+        assert!(before > 0, "cannot resurrect an arena");
+        control.strong_count = before.checked_add(1).expect("arena strong_count overflow");
+        policy.note_rc(id, before, control.strong_count);
     });
 }
 
@@ -2276,6 +2306,15 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
         let alive = control.state == ArenaState::Alive;
         let destroy = control.strong_count == 0 && alive;
         if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
+            // A certificate exists only under these same conditions, so it sees every decrement of a member of D; a
+            // release to zero changes the graph epoch instead (`destroy_control`).
+            #[cfg(test)]
+            let noted = !tests_hooks::RELEASE_NOTE_DISABLED.get();
+            #[cfg(not(test))]
+            let noted = true;
+            if noted {
+                runtime.policy.note_rc(id, control.strong_count + 1, control.strong_count);
+            }
             // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
             runtime.trigger.note_decrement();
             let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
