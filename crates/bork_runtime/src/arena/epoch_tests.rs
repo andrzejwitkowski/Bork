@@ -33,7 +33,7 @@ fn oracle_catches(hook: Hook, op: impl FnOnce()) {
     assert!(message.contains("changed"), "{message}");
 }
 
-/// A live graph with the gate open: `a`, `b` held by their creator counts plus `b -> a`.
+/// A live graph with the gate open: `b` is held by its creator count, `a` only by `b -> a`.
 unsafe fn open() -> (*mut c_void, *mut c_void) {
     let (a, b) = gated_pair();
     checkpoint().unwrap();
@@ -199,7 +199,7 @@ fn epoch_t13_enum_and_opaque_callbacks_of_a_lexical_arena() {
 }
 
 #[test]
-fn epoch_t14_t15_buffer_growth_bumps_even_with_equal_edges() {
+fn epoch_t14_t15_registering_a_growth_buffer_bumps_without_edge_changes() {
     collector_test(RC, || unsafe {
         let (a, _) = open();
         let header = bork_arena_alloc(a, 16, 8).cast::<BufHeader>();

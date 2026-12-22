@@ -375,7 +375,8 @@ mod cli {
         Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
         Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
         // #499: containers of a live dynamic object grow and pop; the debug oracle re-traces the graph at every collection.
-        Row { retained_off: true, min_collections: (1, 1), ..row("epoch_containers_in_live_graph.bork", 66, "36\n6\n6\n", true) },
+        // The oracle compares consecutive collections, so this row needs many of them.
+        Row { retained_off: true, min_collections: (20, 50), ..row("epoch_containers_in_live_graph.bork", 66, "36\n6\n6\n", true) },
     ];
 
     #[test]
