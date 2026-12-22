@@ -398,6 +398,14 @@ mod tests {
         }
     }
 
+    /// The text of the function `name` (e.g. `@"bork.Vec.pop<i32>"`) from its `define` line to the closing brace.
+    fn fn_body<'a>(ir: &'a str, name: &str) -> &'a str {
+        let name = format!("{name}(");
+        let start = ir.match_indices("\ndefine ").map(|(at, _)| at + 1).find(|&at| ir[at..].lines().next().is_some_and(|l| l.contains(&name)));
+        let body = &ir[start.unwrap_or_else(|| panic!("no `{name}`: {ir}"))..];
+        &body[..body.find("\n}\n").expect("end of function")]
+    }
+
     /// `pop` moves a managed handle out through the runtime, so the graph epoch sees the edge leave (#499). No count
     /// changes, and other element types keep their plain load.
     #[test]
@@ -405,14 +413,23 @@ mod tests {
         for (vec, elem) in [("Vec", "Ref<C>"), ("Vec", "ArenaRef<C>"), ("SegVec", "Ref<C>"), ("SegVec", "ArenaRef<C>"), ("Vec", "i32")] {
             let init = if elem == "i32" { "1" } else { "C(1)" };
             let ir = ir_of(&format!("class C {{ id: i32 }}\nfun main() {{ var v = {vec}::<{elem}>()\n v.push({init})\n val p = v.pop() }}\n"));
-            let name = format!("@\"bork.{vec}.{}<{elem}>\"(", if elem == "i32" { "pop" } else { "popRef" });
-            let start = ir.match_indices(&name).map(|(at, _)| at).find(|&at| ir[..at].rsplit('\n').next().is_some_and(|l| l.starts_with("define "))).unwrap_or_else(|| panic!("no `{name}`: {ir}"));
-            let body = &ir[start..];
-            let body = &body[..body.find("\n}\n").expect("end of function")];
+            let pop = if elem == "i32" { "pop" } else { "popRef" };
+            let body = fn_body(&ir, &format!("@\"bork.{vec}.{pop}<{elem}>\""));
             assert_eq!(body.matches("call void @bork_ref_move_out(").count(), usize::from(elem != "i32"), "{vec}<{elem}>: {body}");
             // The transfer itself takes no new reference.
             assert!(!body.contains("bork_ref_clone"), "{vec}<{elem}>: {body}");
         }
+    }
+
+    /// The epoch sees growth through the registration of the new storage (H4), which must precede the handle move (#499).
+    #[test]
+    fn epoch_ir_growth_registers_before_handles_move() {
+        let ir = ir_of("class C { id: i32 }\nfun main() { var v = Vec::<Ref<C>>()\n v.push(C(1))\n var s = SegVec::<Ref<C>>()\n s.push(C(2)) }\n");
+        let vec = fn_body(&ir, "@\"bork.Vec.reserveExact<Ref<C>>\"");
+        let register = vec.find("call void @bork_arena_register_glue(").expect("the new buffer is registered");
+        assert!(register < vec.find("call void @llvm.memcpy").expect("the handle move"), "{vec}");
+        let seg = fn_body(&ir, "@\"bork.SegVec.grow<Ref<C>>\"");
+        assert!(seg.contains("call void @bork_arena_register_glue(") && !seg.contains("@llvm.memcpy"), "{seg}");
     }
 
     /// Growth frees the old slots (#363), with the size they were allocated with, except for `Buf<ArenaRef<T>>`, whose

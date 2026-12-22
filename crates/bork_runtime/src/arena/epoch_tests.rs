@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::process::Command;
 
 use super::collector;
-use super::collector_tests::{collector_test, gated_pair, handle, RC};
+use super::collector_tests::{collector_test, gated_pair, handle, no_trace, RC};
 use super::epoch::{self, checkpoint, current_value, epoch_matches, stable_token, Hook};
 use super::gc_config::{GcConfig, GcMode};
 use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
@@ -180,8 +180,6 @@ unsafe extern "C" fn drop_foreign_slot(value: *mut c_void) {
     epoch::DISABLED.set(None);
 }
 
-unsafe extern "C" fn trace_nothing(_: *mut c_void, _: *mut c_void) {}
-
 #[test]
 fn epoch_t13_enum_and_opaque_callbacks_of_a_lexical_arena() {
     collector_test(RC, || unsafe {
@@ -192,7 +190,7 @@ fn epoch_t13_enum_and_opaque_callbacks_of_a_lexical_arena() {
             if opaque {
                 register_drop_internal(lexical, slot.cast(), drop_foreign_slot);
             } else {
-                bork_arena_register_glue(lexical, slot.cast(), GlueKind::Enum as u32, Some(drop_foreign_slot), Some(trace_nothing));
+                bork_arena_register_glue(lexical, slot.cast(), GlueKind::Enum as u32, Some(drop_foreign_slot), Some(no_trace));
             }
             moves(1, || bork_arena_pop(lexical));
             assert!(alive(a) && alive(b));
@@ -204,9 +202,8 @@ fn epoch_t13_enum_and_opaque_callbacks_of_a_lexical_arena() {
 fn epoch_t14_t15_buffer_growth_bumps_even_with_equal_edges() {
     collector_test(RC, || unsafe {
         let (a, _) = open();
-        let header = bork_arena_alloc(a, 16, 8).cast::<usize>();
-        header.write(slot_in(a).addr());
-        header.add(1).write(1);
+        let header = bork_arena_alloc(a, 16, 8).cast::<BufHeader>();
+        header.write(BufHeader { ptr: slot_in(a), cap: 1 });
         moves(1, || bork_arena_register_glue(a, header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None));
     });
 }
@@ -260,14 +257,11 @@ fn epoch_t17_root_only_operations_leave_the_epoch_alone() {
         let mut scope = lexical;
         moves(0, || {
             for _ in 0..3 {
-                let slot = slot_in(scope);
-                put(slot, scope, create(scope, b));
-                bork_arena_register_ref_drop(scope, slot);
-                let header = bork_arena_alloc(scope, 16, 8).cast::<usize>();
+                handle(scope, b);
+                let header = bork_arena_alloc(scope, 16, 8).cast::<BufHeader>();
                 let element = slot_in(scope);
                 put(element, scope, create(scope, a));
-                header.write(element.addr());
-                header.add(1).write(1);
+                header.write(BufHeader { ptr: element, cap: 1 });
                 bork_arena_register_glue(scope, header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None);
                 scope = bork_arena_reset(scope);
             }
@@ -285,9 +279,7 @@ fn epoch_t17_a_lexical_last_root_and_the_cascade_are_reported() {
         let (outer, inner) = (dynamic(), dynamic());
         handle(outer, inner);
         bork_arena_release_strong(inner);
-        let slot = slot_in(lexical);
-        put(slot, lexical, create(lexical, outer));
-        bork_arena_register_ref_drop(lexical, slot);
+        handle(lexical, outer);
         bork_arena_release_strong(outer);
         checkpoint().unwrap();
         // Two destructions (H2) and the slot of `outer`, a member of D (H6); the lexical slot itself is not counted.

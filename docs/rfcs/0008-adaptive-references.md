@@ -677,7 +677,7 @@ before its physical mutation only because no such snapshot can fall in between.
 | H4 | `register_glue` | `StrongRoot`, `RefSlot`, `BufRefs`, `Enum` of a dynamic owner (covers `BufGrow`/`SegGrow`) |
 | H5 | `store` | a counted handle of a dynamic owner replaced by an uncounted one |
 | H6 | `bork_ref_drop`, `move_ref` | any counted release or move; the owner is unknown |
-| H7 | `run_drops` | `Enum` and `Opaque` callbacks, whoever owns them |
+| H7 | `run_drops` | `Enum` and `Opaque` callbacks of an owner outside `D` (an owner in `D` is covered by H2) |
 
 One exception to H6: the runtime's own `RefSlot`/`BufRefs` glue of an owner outside `D` reports nothing, because those
 leases are not in `E`. A destroyed target is still reported by H2. Generated code moves a managed handle out of a slot

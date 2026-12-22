@@ -155,6 +155,11 @@ pub enum GlueKind {
 }
 
 impl GlueKind {
+    /// Registering it can make an existing lease an internal edge of the owner without changing any count (E2, H4).
+    fn internalizes(self) -> bool {
+        matches!(self, Self::StrongRoot | Self::RefSlot | Self::BufRefs | Self::Enum)
+    }
+
     fn from_raw(raw: u32) -> Self {
         match raw {
             0 => Self::Opaque,
@@ -1588,6 +1593,11 @@ thread_local! {
     static AWAITING: Cell<usize> = const { Cell::new(0) };
 }
 
+/// A destruction or drain is in progress: not a stable state.
+fn in_transaction() -> bool {
+    IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0
+}
+
 /// Clears the drain state even if a drop panics, so later destroys still drain.
 struct DrainGuard;
 
@@ -1720,8 +1730,9 @@ fn run_drops(id: ArenaId) {
         runtime.note_drop_capacity_change(cap, 0);
         (taken, in_d)
     });
-    // Generated and opaque callbacks may rewrite slots of other live arenas, whoever owns the entry.
-    if drops.iter().any(|e| matches!(e.kind, GlueKind::Enum | GlueKind::Opaque)) {
+    // Generated and opaque callbacks may rewrite slots of other live arenas.
+    // An owner in D was already reported by its destruction.
+    if !in_d && epoch::active() && drops.iter().any(|e| matches!(e.kind, GlueKind::Enum | GlueKind::Opaque)) {
         epoch::changed(epoch::Hook::Callback);
     }
     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
@@ -1842,7 +1853,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
         // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
         // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
-        if policy::is_dynamic(control.mode) && matches!(kind, GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum) {
+        if policy::is_dynamic(control.mode) && kind.internalizes() {
             epoch::changed(epoch::Hook::Register);
         }
         let drops = control.drops_mut();
@@ -1859,7 +1870,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
     // `Observation` is a residual root and `Opaque` traces nothing: registering them cannot make anything unreachable.
-    if matches!(kind, GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::Enum) {
+    if kind.internalizes() {
         #[cfg(test)]
         if tests_hooks::E2_DISABLED.get() {
             return;

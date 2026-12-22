@@ -23,6 +23,11 @@ class Holder size=48 align=8 fields=[0, 24]
 == programs/build/adaptive_refs/enum_payload_ref_cycle.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 enum Slot size=32 align=8 variants=[[0], [0, 8]]
+== programs/build/adaptive_refs/epoch_containers_in_live_graph.bork
+class Node size=56 align=8 fields=[0, 8, 32]
+class Box size=32 align=8 fields=[0, 16]
+class SegVec<Ref<Node>> size=24 align=8 fields=[0, 16]
+class Vec<Ref<Node>> size=24 align=8 fields=[0, 16]
 == programs/build/adaptive_refs/forward_strong_ref.bork
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/generic_ref_field.bork

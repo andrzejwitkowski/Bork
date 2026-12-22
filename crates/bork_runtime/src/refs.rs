@@ -205,12 +205,10 @@ pub unsafe extern "C" fn bork_ref_clone_same_owner_out(
 }
 
 fn move_ref(reference: &mut RefHandle) -> RefHandle {
-    // The handle leaves its slot: its lease is in flight again.
-    #[cfg(feature = "debug-runtime")]
-    if matches!(reference.kind, RefKind::Strong | RefKind::Back) {
-        super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
-    }
     if counted(reference.kind) {
+        // The handle leaves its slot: its lease is in flight again.
+        #[cfg(feature = "debug-runtime")]
+        super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
         epoch::changed(epoch::Hook::MoveDrop);
     }
     std::mem::replace(reference, RefHandle::none())
@@ -752,10 +750,7 @@ mod buf_tests {
             assert_eq!(counts(t2), (t2_base.0 + 4, t2_base.1));
 
             // Taking a handle out leaves `None`: the buffer's drop must not release it again.
-            let taken = std::ptr::read(buf.add(1));
-            buf.add(1).write(RefHandle::none());
-            #[cfg(feature = "debug-runtime")] // what debug codegen emits after a `SlotTake`
-            crate::arena::debug::ledger::bork_debug_lease_unbind(buf.add(1).cast());
+            let taken = bork_ref_move(buf.add(1)); // as `SlotTake` does
             bork_ref_drop_value(taken);
             assert_eq!(counts(t2), (t2_base.0 + 3, t2_base.1));
 

@@ -73,7 +73,7 @@ pub(crate) use oracle::*;
 mod oracle {
     use std::cell::RefCell;
 
-    use super::super::{policy, ArenaState, AWAITING, IN_DESTRUCTION, PENDING, RUNTIME};
+    use super::super::{in_transaction, policy, ArenaState, RUNTIME};
     use super::EPOCH;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ mod oracle {
     /// entry, or a test between operations): no runtime flag can show that.
     pub(crate) fn stable_token() -> Option<GraphEpochToken> {
         let value = EPOCH.get();
-        if value == 0 || IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
+        if value == 0 || in_transaction() {
             return None;
         }
         let domain = RUNTIME.with(|r| r.try_borrow_mut().ok().and_then(|r| r.domain))?;
@@ -156,20 +156,23 @@ mod oracle {
     pub(crate) fn checkpoint() -> Result<(), String> {
         let Some(token) = stable_token() else { return Ok(()) };
         let now = snapshot();
-        // The new snapshot is kept either way, so one difference is reported once.
-        LAST.with_borrow_mut(|last| {
-            if let Some((before, old)) = last.replace((token, now)) {
-                let now = &last.as_ref().expect("just stored").1;
-                if epoch_matches(Some(before), Some(token)) {
-                    if let Some((arena, was, is)) = first_difference(&old.d, &now.d) {
-                        return Err(format!("graph epoch {before:?} -> {token:?}: D changed, arena {arena}: {was} -> {is}"));
-                    }
-                    if let Some(((owner, target), was, is)) = first_difference(&old.e, &now.e) {
-                        return Err(format!("graph epoch {before:?} -> {token:?}: E changed, edge {owner} -> {target}: {was} -> {is}"));
-                    }
-                }
-            }
-            Ok(())
-        })
+        // Taken out first and stored last, so one difference is reported once.
+        let previous = LAST.take();
+        let result = match &previous {
+            Some((before, old)) if epoch_matches(Some(*before), Some(token)) => compare(*before, token, old, &now),
+            _ => Ok(()),
+        };
+        LAST.set(Some((token, now)));
+        result
+    }
+
+    fn compare(before: GraphEpochToken, token: GraphEpochToken, old: &Snapshot, now: &Snapshot) -> Result<(), String> {
+        if let Some((arena, was, is)) = first_difference(&old.d, &now.d) {
+            return Err(format!("graph epoch {before:?} -> {token:?}: D changed, arena {arena}: {was} -> {is}"));
+        }
+        if let Some(((owner, target), was, is)) = first_difference(&old.e, &now.e) {
+            return Err(format!("graph epoch {before:?} -> {token:?}: E changed, edge {owner} -> {target}: {was} -> {is}"));
+        }
+        Ok(())
     }
 }

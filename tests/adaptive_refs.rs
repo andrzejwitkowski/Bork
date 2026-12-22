@@ -374,6 +374,8 @@ mod cli {
         Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_relocating_call.bork", 174, "2\n2\n2\n2\n", true) },
         Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_new_buffer_call.bork", 174, "2\n2\n2\n2\n", true) },
         Row { ordered: Some(true), retained_off: true, collected: Some((228, "2\n0\n2\n0\n")), min_collections: (1, 1), min_destroyed: (4, 4), ..row("segvec_grow_through_forwarding_call.bork", 174, "2\n2\n2\n2\n", true) },
+        // #499: containers of a live dynamic object grow and pop; the debug oracle re-traces the graph at every collection.
+        Row { retained_off: true, min_collections: (1, 1), ..row("epoch_containers_in_live_graph.bork", 66, "36\n6\n6\n", true) },
     ];
 
     #[test]
@@ -390,11 +392,11 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
-        assert_eq!(ROWS.len(), 39, "the public adaptive corpus has 39 fixtures");
+        assert_eq!(ROWS.len(), 40, "the public adaptive corpus has 40 fixtures");
     }
 
     /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
-    /// which rows detect it. 39 fixtures × 2 runtimes × 3 collector configurations = 234 unique configuration keys.
+    /// which rows detect it. 40 fixtures × 2 runtimes × 3 collector configurations = 240 unique configuration keys.
     #[test]
     fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
@@ -421,7 +423,7 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
-        assert_eq!(seen.len(), 234, "the complete adaptive matrix is exactly 234 unique configurations");
+        assert_eq!(seen.len(), 240, "the complete adaptive matrix is exactly 240 unique configurations");
         // Durable evidence of a fully successful matrix: only written when every configuration passed and
         // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
         if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {

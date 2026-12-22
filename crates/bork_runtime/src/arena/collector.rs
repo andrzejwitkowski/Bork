@@ -774,7 +774,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     }
     // Destruction, an undrained queue and drop glue (which runs inside `bork_arena_pop`/`bork_arena_reset` through
     // `destroy_control`) all set one of these.
-    if IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
+    if in_transaction() {
         return blocked();
     }
 

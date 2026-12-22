@@ -103,7 +103,7 @@ pub(super) fn destroy_set_timed(
     if RUNTIME.with(|runtime| runtime.try_borrow_mut().is_err()) {
         fatal_abort("RUNTIME is borrowed");
     }
-    if IN_DESTRUCTION.get() || PENDING.with(|q| !q.borrow().is_empty()) || AWAITING.get() != 0 {
+    if in_transaction() {
         fatal_abort("not a stable, non-reentrant state");
     }
     if g.is_empty() {
