@@ -52,6 +52,8 @@ phases_base) # the same loop before this PR, same session
     ;;
 phases100k)
     for policy in rc rc-hybrid tracing; do ph phases100k.jsonl bork-cand lib-cand.a 100000 5000 256 64 small $policy 1; done
+    # diagnostic beside the timeout, not instead of it
+    for policy in rc rc-hybrid tracing; do ph phases100k.jsonl bork-cand lib-cand.a 30000 5000 256 64 small $policy 1; done
     ;;
 mixed) # compatibility only, never a performance row
     for policy in rc rc-hybrid; do
@@ -80,6 +82,8 @@ ab)
     ab g6 ab.jsonl bork-base lib-base.a $U --l 400000 small rc-hybrid
     ab g7 ab.jsonl bork-base lib-base.a $R --rep 100 small rc
     ab g8 ab.jsonl bork-base lib-base.a $R --rep 100 small rc-hybrid
+    # every `ab` call builds both sides again and the compiler is not byte-reproducible: repeat the cell that moves with layout
+    for i in 2 3; do for policy in rc rc-hybrid; do ab "layout$i" ab.jsonl bork-base lib-base.a $U --l 400000 small $policy; done; done
     # extras
     ab e1 ab.jsonl bork-base lib-base.a $N --rep 200000 paged off
     ab e2 ab.jsonl bork-base lib-base.a $N --rep 200000 paged rc

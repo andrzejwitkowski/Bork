@@ -26,6 +26,8 @@ use crate::trace::{for_each_lease, Lease};
 pub(super) const CANDIDATE_CAP: usize = 1024;
 /// Most arenas whose count may differ from the certificate's baseline (RFC 0008 §9.6).
 pub(super) const CERT_DELTA_CAP: usize = 1024;
+/// Changed arenas a certificate tracks without hashing.
+const FEW: usize = 8;
 /// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
@@ -196,21 +198,25 @@ pub(super) enum Miss {
 pub(super) struct Memo {
     cert: Result<GraphEpochToken, Miss>,
     /// Counts at certification, only of the arenas whose count differs now. Meaningless without a certificate.
-    baseline: HashMap<ArenaId, usize>,
-    /// Arenas in `baseline` that have fewer leases than it says.
+    /// Up to `FEW` of them are in `few`, searched linearly: a certificate often dies within a few operations, and hashing
+    /// those showed up in `op_ref_update`. Beyond that all are in `many`; one of the two is always empty.
+    few: Vec<(ArenaId, usize)>,
+    many: HashMap<ArenaId, usize>,
+    /// Arenas in the baseline that have fewer leases than it says.
     below: usize,
 }
 
 impl Default for Memo {
     fn default() -> Self {
-        Self { cert: Err(Miss::None), baseline: HashMap::new(), below: 0 }
+        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), below: 0 }
     }
 }
 
 impl Memo {
     /// A complete real analysis that started at `token` found no garbage.
     pub(super) fn certify(&mut self, token: GraphEpochToken) {
-        self.baseline.clear();
+        self.few.clear();
+        self.many.clear();
         self.below = 0;
         self.cert = Ok(token);
     }
@@ -220,7 +226,9 @@ impl Memo {
         self.cert = Err(Miss::None);
     }
 
-    /// The count of `id` went from `before` to `after`.
+    /// The count of `id` went from `before` to `after`. Out of line: a retain or release without a certificate must not
+    /// pay for the map code (#500).
+    #[inline(never)]
     pub(super) fn note_rc(&mut self, id: ArenaId, before: usize, after: usize) {
         let Ok(token) = self.cert else { return };
         if !token.is_current() {
@@ -230,21 +238,33 @@ impl Memo {
         if before == after {
             return;
         }
-        let full = self.baseline.len() >= CERT_DELTA_CAP;
-        let base = match self.baseline.entry(id) {
-            Entry::Occupied(e) => {
-                let base = *e.get();
-                if after == base {
-                    e.remove();
-                }
-                base
+        let base = if let Some(i) = self.few.iter().position(|e| e.0 == id) {
+            let base = self.few[i].1;
+            if after == base {
+                self.few.swap_remove(i);
             }
-            Entry::Vacant(_) if full => {
-                self.cert = Err(Miss::Overflow);
-                return;
-            }
+            base
+        } else if self.many.is_empty() && self.few.len() < FEW {
             // The first change since certification: the count so far is the baseline.
-            Entry::Vacant(e) => *e.insert(before),
+            self.few.push((id, before));
+            before
+        } else {
+            self.many.extend(self.few.drain(..));
+            let full = self.many.len() >= CERT_DELTA_CAP;
+            match self.many.entry(id) {
+                Entry::Occupied(e) => {
+                    let base = *e.get();
+                    if after == base {
+                        e.remove();
+                    }
+                    base
+                }
+                Entry::Vacant(_) if full => {
+                    self.cert = Err(Miss::Overflow);
+                    return;
+                }
+                Entry::Vacant(e) => *e.insert(before),
+            }
         };
         match (before < base, after < base) {
             (false, true) => self.below += 1,
@@ -267,12 +287,12 @@ impl Memo {
 
     #[cfg(test)]
     pub(super) fn state(&self) -> (Result<GraphEpochToken, Miss>, usize, usize) {
-        (self.cert, self.baseline.len(), self.below)
+        (self.cert, self.few.len() + self.many.len(), self.below)
     }
 
     #[cfg(test)]
     pub(super) fn baseline_capacity(&self) -> usize {
-        self.baseline.capacity()
+        self.many.capacity()
     }
 }
 
@@ -334,8 +354,10 @@ impl TracingT {
     /// A strong count changed. Every write of a count must reach this or change the graph epoch (RC-COVERAGE, §9.6).
     #[inline]
     pub(super) fn note_rc(&mut self, id: ArenaId, before: usize, after: usize) {
-        if let Some(memo) = self.memo() {
-            memo.note_rc(id, before, after);
+        if let PolicyState::Trial(Trial { memo, .. }) = &mut self.state {
+            if memo.cert.is_ok() {
+                memo.note_rc(id, before, after);
+            }
         }
     }
 

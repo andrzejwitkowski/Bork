@@ -230,6 +230,13 @@ pub(crate) fn stable_token() -> Option<GraphEpochToken> {
     Some(GraphEpochToken { domain, value })
 }
 
+/// `stable_token` for the collector, which has already ruled out a borrow, a transaction and a closed gate, and polls only
+/// in the domain it owns.
+pub(super) fn collector_token(domain: u64) -> Option<GraphEpochToken> {
+    let value = EPOCH.get();
+    (value != 0 && domain != 0).then_some(GraphEpochToken { domain, value })
+}
+
 // Test-only mutation switch: proves the oracle notices a missing hook.
 #[cfg(test)]
 thread_local! {

@@ -51,6 +51,8 @@ thread_local! {
     static WORK: RefCell<[WorkTotals; 2]> = const { RefCell::new([WorkTotals::ZERO; 2]) };
     /// Certificate telemetry. No destructor, like `WORK`.
     static MEMO: RefCell<MemoStats> = const { RefCell::new(MemoStats::ZERO) };
+    /// `MemoStats::misses`, apart so that a miss touches one counter.
+    static MISSES: [Cell<u64>; 5] = const { [const { Cell::new(0) }; 5] };
 }
 
 /// Index of the reason "ordinary poll" in `MemoStats::misses`, after those of `policy::Miss`.
@@ -78,7 +80,7 @@ impl MemoStats {
 }
 
 pub(super) fn memo_stats() -> MemoStats {
-    MEMO.with_borrow(|m| *m)
+    MemoStats { misses: MISSES.with(|m| std::array::from_fn(|i| m[i].get())), ..MEMO.with_borrow(|m| *m) }
 }
 
 /// The `bork gc memo:` record.
@@ -921,45 +923,55 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             collector_abort(&message);
         }
     }
-    let (timing, count_work, trial) = RUNTIME.with(|runtime| {
+    let (config, count_work) = RUNTIME.with(|runtime| {
         let runtime = runtime.borrow();
-        (runtime.config.timing, runtime.count_work, matches!(runtime.config.mode, GcMode::Rc | GcMode::RcHybrid))
+        (runtime.config, runtime.count_work)
     });
+    let (timing, trial) = (config.timing, matches!(config.mode, GcMode::Rc | GcMode::RcHybrid));
     // Generations a certificate could settle: forced and EAGER collections always run the real analysis.
     let settleable = trial && matches!(cause, Cause::Active | Cause::Pressure | Cause::PressureEmpty);
     let tracked = settleable && entry == Entry::PollTracked;
     // The topology this collection starts from, read before anything can change it (and before the pause).
-    let epoch_token = if count_work || tracked { super::epoch::stable_token() } else { None };
+    let epoch_token = if tracked {
+        super::epoch::collector_token(DOMAIN_MIRROR.get())
+    } else if count_work {
+        super::epoch::stable_token()
+    } else {
+        None
+    };
     if tracked && epoch_token.is_none() {
-        collector_abort("no stable graph epoch at a tracked safepoint");
+        collector_abort("no graph epoch at a tracked safepoint");
     }
     #[cfg(any(test, feature = "debug-runtime"))]
     let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
     let pause_t0 = timing_now(timing);
-    if settleable {
-        let verdict = match epoch_token.filter(|_| tracked) {
-            Some(token) => settle_certified(token),
-            None => Err(MISS_LEGACY),
-        };
-        match verdict {
-            Ok((taken, sp_now)) => {
-                #[cfg(any(test, feature = "debug-runtime"))]
-                oracle::check(expected.as_deref(), &[], entry, epoch_token, "certified no-op");
-                record_noop(cause, taken, sp_now, pause_t0);
-                std::mem::forget(guard);
-                return Outcome::CertifiedNoop;
-            }
-            Err(miss) => MEMO.with_borrow_mut(|m| m.misses[miss] += 1),
-        }
-    }
-    let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
+    // One borrow for the certificate and, without it, the batch.
+    let taken = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
+        let miss = match epoch_token.filter(|_| tracked).map(|token| settle_certified(&mut runtime, token)) {
+            Some(Ok(settled)) => return Err(settled),
+            Some(Err(miss)) => Some(miss as usize),
+            None => settleable.then_some(MISS_LEGACY),
+        };
         probe_event("take_work");
         let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
         probe_event("take_generation");
         let taken = runtime.trigger.take_generation();
-        (batch, taken, runtime.trigger.safepoints)
+        Ok((batch, taken, runtime.trigger.safepoints, miss))
     });
+    let (batch, taken, sp_now, miss) = match taken {
+        Ok(work) => work,
+        Err((taken, sp_now)) => {
+            #[cfg(any(test, feature = "debug-runtime"))]
+            oracle::check(expected.as_deref(), &[], entry, epoch_token, "certified no-op");
+            record_noop(cause, taken, sp_now, pause_t0);
+            std::mem::forget(guard);
+            return Outcome::CertifiedNoop;
+        }
+    };
+    if let Some(miss) = miss {
+        MISSES.with(|m| m[miss].set(m[miss].get() + 1));
+    }
     let full = matches!(batch, policy::Batch::Full);
     #[cfg(test)]
     if PANIC_AFTER_TAKE.get() {
@@ -1068,19 +1080,16 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
 }
 
 /// Settles the pending generation if the certificate proves that D has no garbage, consuming exactly what an empty
-/// collection would; otherwise changes nothing and returns the index of the reason in `MemoStats::misses`.
-pub(super) fn settle_certified(token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), usize> {
-    RUNTIME.with(|runtime| {
-        let mut runtime = runtime.borrow_mut();
-        let memo = runtime.policy.memo().expect("only R policies settle by certificate");
-        memo.check(token).map_err(|miss| miss as usize)?;
-        runtime.policy.consume_certified();
-        let taken = runtime.trigger.take_generation();
-        let (has_pending, timing) = (CyclePolicy::has_pending(&runtime.policy), runtime.config.timing);
-        runtime.trigger.after_collection(has_pending, timing);
-        sync_pending_of(&runtime);
-        Ok((taken, runtime.trigger.safepoints))
-    })
+/// collection would; otherwise changes nothing a collection could see.
+#[inline]
+pub(super) fn settle_certified(runtime: &mut RuntimeState, token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), policy::Miss> {
+    runtime.policy.memo().expect("only R policies settle by certificate").check(token)?;
+    runtime.policy.consume_certified();
+    let taken = runtime.trigger.take_generation();
+    let (has_pending, timing) = (CyclePolicy::has_pending(&runtime.policy), runtime.config.timing);
+    runtime.trigger.after_collection(has_pending, timing);
+    sync_pending_of(runtime);
+    Ok((taken, runtime.trigger.safepoints))
 }
 
 /// Telemetry of a certified no-op, kept apart from the collections and their pauses.

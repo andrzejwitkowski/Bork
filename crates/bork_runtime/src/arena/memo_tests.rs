@@ -779,7 +779,7 @@ fn memo_costs() {
                     many.iter().for_each(|&n| churn(n));
                     let token = epoch::stable_token().unwrap();
                     let t = std::time::Instant::now();
-                    collector::settle_certified(token).expect("a hit");
+                    RUNTIME.with(|r| collector::settle_certified(&mut r.borrow_mut(), token)).expect("a hit");
                     t.elapsed().as_nanos() as f64
                 })
                 .collect();
