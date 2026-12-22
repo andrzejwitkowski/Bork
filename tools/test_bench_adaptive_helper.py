@@ -826,12 +826,13 @@ def test_ab_verdict_and_phase_contract() -> None:
     lines = [at("1001", 3), at("1002", 7), at("exit", 7), *inc]
     work = helper.phase_deltas(lines, helper.WORK_U64_FIELDS)
     assert work["full"]["stable_loop"]["analyses"] == 4
-    snaps = [make_snapshot("1001"), make_snapshot("1002")]
+    held = str(n + 1)
+    snaps = [make_snapshot(m, live_dynamic_arenas=held) for m in ("1001", "1002")]
     assert helper.check_stable(n, "tracing", snaps, lines, work) == []
     assert "pending_at_1001" in helper.check_stable(n, "tracing", snaps, [{**lines[0], "pending": "1"}], work)[0]
-    grown = [snaps[0], make_snapshot("1002", dynamic_small="1")]
+    grown = [snaps[0], make_snapshot("1002", live_dynamic_arenas=held, dynamic_small="1")]
     assert "created" in helper.check_stable(n, "tracing", grown, lines, work)[0]
-    assert "full" in helper.check_stable(n + 1, "tracing", snaps, lines, work)[0]
+    assert any(":full:" in e for e in helper.check_stable(n + 1, "tracing", snaps, lines, work))
     for bad, want in (([at("1001", 3), at("exit", 7), *inc], "missing marker"), ([at("1001", 9), *lines[1:]], "non-monotonic"), ([lines[0], *lines], "duplicate")):
         try:
             helper.phase_deltas(bad, helper.WORK_U64_FIELDS)
@@ -850,10 +851,78 @@ def test_throughput_env_and_history() -> None:
         assert not {"BORK_ARENA_STATS", "BORK_ADAPTIVE_GC_TIMING", "BORK_ARENA_SNAPSHOT_ON"} & env.keys(), env
 
     # A historical runtime prints neither the new lines nor (M8) the gc ones: absent, never zero.
-    m8 = f"{fmt_kv('bork arena meta', make_meta())}\n"
-    with mock.patch.object(helper, "run_once", return_value=(0, "", m8, 1, 10)):
-        got = helper.capture("bin", "small", "tracing", None, None)
-    assert got["arena_meta"] and got["gc_work"] == got["gc_timing_work"] == got["gc_stats"] == "not_instrumented", got
+    with tempfile.TemporaryDirectory() as td:
+        old, new = os.path.join(td, "m8.a"), os.path.join(td, "new.a")
+        with open(old, "wb") as fh:
+            fh.write(b"bork arena meta: bork gc stats: ")
+        with open(new, "wb") as fh:
+            fh.write(b"bork arena meta: bork gc stats: bork gc work: bork gc timing: bork gc timing-work: ")
+        gc = make_gc(timing="0")
+        m8 = f"{fmt_kv('bork arena meta', make_meta())}\n{fmt_kv('bork gc stats', gc)}\n"
+        cap = lambda lib, run, policy="tracing": _capture(lib, run, policy)
+
+        got = cap(old, (0, "ok\n", m8, 1, 10))
+        assert got["memory_status"] == "ok" and got["gc_work"] == got["gc_timing"] == got["gc_timing_work"] == "not_instrumented", got
+        # The same output from a library that can print the lines is missing telemetry, not history.
+        got = cap(new, (0, "ok\n", m8, 1, 10))
+        assert got["memory_status"].startswith("INCOMPLETE(gc_work_missing"), got
+        assert got["timing_status"].startswith("INCOMPLETE(gc_timing_missing"), got
+        got = cap(new, ok_mem())
+        assert got["memory_status"] == "ok", got
+        got = cap(new, ok_timing())
+        assert got["timing_status"] == "ok", got
+        got = cap(new, ok_timing(timing=make_timing(status="INCOMPLETE(timing_samples)")))
+        assert "timing_samples" in got["timing_status"], got
+        for bad in ((3, "ok\n", m8, 1, 10), (0, "other\n", m8, 1, 10)):
+            got = cap(old, bad)
+            assert got["memory_status"].startswith("FAIL(") and "gc_stats" not in got, got
+        got = cap(old, helper.CellTimeout("", ""))
+        assert got["memory_status"].startswith("TIMEOUT(") and got["timing_status"].startswith("TIMEOUT("), got
+        got = cap(new, (0, "ok\n", fmt_kv("bork arena meta", make_meta()), 1, 10), "off")
+        assert got == {"memory_exit": 0, "memory_rss_peak_kb": 10, "memory_status": "ok", "arena_meta": got["arena_meta"]}, got
+
+
+def _capture(lib: str, run: object, policy: str) -> dict:
+    kw = {"side_effect": run} if isinstance(run, BaseException) else {"return_value": run}
+    with mock.patch.object(helper, "run_once", **kw), mock.patch.object(helper, "TIMEOUT_S", 1.0):
+        return helper.capture("bin", lib, "small", policy, None, None, "ok\n")
+
+
+def test_resume_identity_covers_the_measurement_setup() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        binary = os.path.join(td, "bin")
+        with open(binary, "w") as fh:
+            fh.write("a")
+        args = base_args(binary=binary, rss_overhead=False)
+        row = helper.provenance(args)
+        path = os.path.join(td, "campaign.jsonl")
+        write_jsonl(path, [{**row, "status": "ok", "raw_ns": [1]}])
+        assert helper.find_completed(path, row["cell_id"], 1)
+
+        def reused(changed: argparse.Namespace) -> bool:
+            return helper.find_completed(path, helper.provenance(changed)["cell_id"], 1) is not None
+
+        assert reused(args)
+        for change in (dict(rss_overhead=True), dict(steady=True), dict(rlat=True), dict(check="noalloc"), dict(expect_exit=1),
+                       dict(lib_sha256=HASH_C), dict(bork_sha256=HASH_C), dict(rep="9"), dict(l="9"), dict(k="256"), dict(runs=2)):
+            assert not reused(argparse.Namespace(**{**vars(args), **change})), change
+        with mock.patch.object(helper.os, "sched_getaffinity", return_value={63}):
+            assert not reused(args), "cpu affinity"
+        with mock.patch.object(helper, "harness_sha256", return_value=HASH_C):
+            assert not reused(args), "harness"
+        with open(binary, "w") as fh:
+            fh.write("b")
+        assert not reused(args), "executed binary"
+
+
+def test_stable_loop_wants_n_plus_one_arenas() -> None:
+    n = 10
+    for live, ok in ((n + 1, True), (n, False), (n + 2, False)):
+        snaps = [make_snapshot(m, live_dynamic_arenas=str(live)) for m in ("1001", "1002")]
+        errs = helper.check_stable(n, "off", snaps, [], {})
+        assert (errs == []) is ok, (live, errs)
+        if not ok:
+            assert f"live_at_1001={live},want={n + 1}" in errs[0], errs
 
 
 def test_runner_guards() -> None:
@@ -891,6 +960,8 @@ def test_result_equal_to_a_marker_is_not_a_marker() -> None:
 
 
 def main() -> int:
+    test_resume_identity_covers_the_measurement_setup()
+    test_stable_loop_wants_n_plus_one_arenas()
     test_result_equal_to_a_marker_is_not_a_marker()
     test_throughput_env_and_history()
     test_runner_guards()

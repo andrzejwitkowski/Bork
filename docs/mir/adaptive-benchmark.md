@@ -70,8 +70,27 @@ Stable-loop variant at other settings (`small`; N=10000 is a single run; K=1/WOR
 | tracing | 3000 | 5000 | 4096 | 16384 | 5 | 2 | 2 |
 | tracing | 10000 | 1000 | 1 | 0 | 11667 | 989 | 2000 |
 
+### Contract for later stages (#500, #501)
+
+The harness asserts three equalities that describe **today's collector and the M9a fixture**, not the telemetry itself:
+
+    analyses == collections            (`validate_work`; `pause_n == collections` in `validate_timing`)
+    members  == analyses * V           (`check_stable`)
+    edges    == analyses * E           (`check_stable`)
+
+Keep them until the optimisation that breaks them lands, then change them in the same PR:
+
+- **#500 (R-Memo)** must report `collections`, `actual_analyses`, `certified_noop` and `skipped_polls` separately. A
+  certified no-op is not an analysis of the graph and must not be booked as one. Timing coverage must be defined over
+  the new set of events.
+- **#501 (candidate pruning)** must report `original_seeds`, `pruned_seeds`, `actual_visited_members` and
+  `actual_visited_edges` separately. Fixture validation must distinguish a stable graph structure (live arenas, no
+  creation or destruction) from the amount of work actually done on it.
+
 ### Telemetry added
 
+- Work is counted only when something reports it: `BORK_ARENA_STATS`, `BORK_ARENA_SNAPSHOT_ON` or
+  `BORK_ADAPTIVE_GC_TIMING`. A plain run skips the update.
 - `bork gc work:` per analysis kind (cumulative, on exit and at snapshot markers): analyses, empty and no-garbage
   analyses, seeds, members, edges, registry entries, visited slots, enum entries. Counters saturate and report
   `INCOMPLETE(work_counter_overflow)`.

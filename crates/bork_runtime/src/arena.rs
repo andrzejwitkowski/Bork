@@ -946,6 +946,8 @@ struct RuntimeState {
     trigger: collector::Trigger,
     /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
     domain: Option<u64>,
+    /// Analysis-work counters are a diagnostic (#498): counted only when something will report them.
+    count_work: bool,
 }
 
 impl RuntimeState {
@@ -1306,6 +1308,10 @@ impl RuntimeState {
             collector::touch_timing();
         }
         let domain = collector::claim_domain(config);
+        // The same switches that make `report_stats` / `memory_snapshot` print, plus timing.
+        let count_work = config.timing
+            || std::env::var_os("BORK_ARENA_STATS").is_some()
+            || std::env::var_os("BORK_ARENA_SNAPSHOT_ON").is_some();
         Self {
             pool: ArenaPool::new(force_paged_from_env()),
             next_arena_id: 2,
@@ -1323,6 +1329,7 @@ impl RuntimeState {
             config,
             trigger: collector::Trigger::new(),
             domain,
+            count_work,
         }
     }
 

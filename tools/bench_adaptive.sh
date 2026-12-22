@@ -222,7 +222,17 @@ for f in "${all_files[@]}"; do
     src="$work/${name}.bork"
     bin="$work/${name}"
     sed -e "s/@REP@/$rep/g" -e "s/@L@/$l_default/g" "$f" > "$src"
-    BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin" "$src"
+    # The compiler is not byte-reproducible and `cell_id` covers the binary, so a campaign keeps what it built:
+    # resume measures the same executable. Built aside and renamed, so an interrupted build is never reused.
+    if [[ -n "$out_file" ]]; then
+        key=$(printf '%s' "$(sha256sum < "$src") $bork_hash_pre $lib_hash_pre" | sha256sum | cut -c1-16)
+        mkdir -p "$out_file.bin"
+        bin="$out_file.bin/$name-$key"
+    fi
+    if [[ ! -x "$bin" ]]; then
+        BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin.tmp" "$src"
+        mv "$bin.tmp" "$bin"
+    fi
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff" --bork-sha256 "$bork_hash_pre" --lib-sha256 "$lib_hash_pre")
     [[ -n "$expect_off" ]] && args_base+=(--expect-off-stdout "$expect_off")

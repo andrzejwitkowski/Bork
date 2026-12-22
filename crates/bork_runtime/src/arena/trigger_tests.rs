@@ -905,6 +905,11 @@ fn timing_false_and_non_collecting_polls_make_zero_clock_calls() {
 
 // ---- M9a: analysis-work telemetry (#498) --------------------------------------------------------------------------
 
+/// What `BORK_ARENA_STATS` or a snapshot marker does at construction (timing does it too).
+fn count_work() {
+    RUNTIME.with(|r| r.borrow_mut().count_work = true);
+}
+
 /// Re-arms an incremental candidate on the live cycle held through `b`, then collects.
 unsafe fn one_live_analysis(b: *mut c_void) {
     bork_arena_retain_strong(b);
@@ -916,6 +921,7 @@ unsafe fn one_live_analysis(b: *mut c_void) {
 fn work_counts_each_real_analysis_of_a_live_cycle() {
     for (mode, kind) in [(GcMode::Rc, collector::WORK_INCREMENTAL), (GcMode::Tracing, collector::WORK_FULL)] {
         collector_test(cfg(mode, false, 1, u64::MAX, false), move || unsafe {
+            count_work();
             let (_a, b) = drained_live_cycle();
             collector::reset_work();
             for _ in 0..3 {
@@ -935,6 +941,7 @@ fn work_counts_each_real_analysis_of_a_live_cycle() {
 fn polls_without_an_analysis_add_no_work() {
     let none = [collector::WorkTotals::default(); 2];
     collector_test(cfg(GcMode::Off, false, 1, 0, false), move || unsafe {
+        count_work();
         let a = dynamic();
         let b = dynamic();
         handle(b, a);
@@ -945,12 +952,14 @@ fn polls_without_an_analysis_add_no_work() {
         bork_arena_release_strong(b);
     });
     collector_test(cfg(GcMode::Rc, false, 1, u64::MAX, false), move || unsafe {
+        count_work();
         let a = dynamic();
         assert_eq!(collect_once(Entry::Poll), Outcome::PreGate);
         assert_eq!(collector::work_totals(), none);
         bork_arena_release_strong(a);
     });
     collector_test(cfg(GcMode::Rc, false, 3, u64::MAX, false), move || unsafe {
+        count_work();
         let (_a, b) = drained_live_cycle();
         collector::reset_work();
         assert_eq!(collect_once(Entry::Poll), Outcome::Skipped);
@@ -968,11 +977,11 @@ fn polls_without_an_analysis_add_no_work() {
 #[test]
 fn work_totals_separate_empty_from_no_garbage_and_never_wrap() {
     let mut w = collector::WorkTotals::default();
-    w.record(&policy::Stats::default(), 0);
-    w.record(&policy::Stats { members: 5, ..Default::default() }, 0);
+    w.record(&policy::Stats::default(), 0, 0);
+    w.record(&policy::Stats { members: 5, ..Default::default() }, 0, 0);
     assert_eq!((w.analyses, w.empty_analyzed_sets, w.no_garbage_analyses, w.members), (2, 1, 2, 5));
     w.members = u64::MAX - 1;
-    w.record(&policy::Stats { members: 5, ..Default::default() }, 1);
+    w.record(&policy::Stats { members: 5, ..Default::default() }, 0, 1);
     assert_eq!(w.members, u64::MAX);
     assert!(w.overflowed());
 }
@@ -1038,13 +1047,17 @@ fn set_identity_ignores_order_and_only_exists_with_timing() {
 }
 
 #[test]
-fn timing_changes_no_collection_result() {
+fn diagnostics_change_no_collection_result() {
     type Seen = (Vec<Outcome>, collector::CollectorStats, [collector::WorkTotals; 2], u64, u64);
     for mode in [GcMode::Tracing, GcMode::Rc, GcMode::RcHybrid] {
         let runs: std::sync::Arc<std::sync::Mutex<Vec<Seen>>> = Default::default();
-        for timing in [false, true] {
+        // Plain run, counting only (stats/snapshot), timing.
+        for (timing, counting) in [(false, false), (false, true), (true, false)] {
             let runs = runs.clone();
             collector_test(cfg(mode, false, 2, u64::MAX, timing), move || unsafe {
+                if counting {
+                    count_work();
+                }
                 let (_a, b) = drained_live_cycle();
                 let mut outcomes = Vec::new();
                 for i in 0..12 {
@@ -1063,7 +1076,12 @@ fn timing_changes_no_collection_result() {
             });
         }
         let runs = runs.lock().unwrap();
-        assert_eq!(runs[0], runs[1], "{mode:?}");
+        for other in &runs[1..] {
+            assert_eq!((&runs[0].0, runs[0].1, runs[0].3, runs[0].4), (&other.0, other.1, other.3, other.4), "{mode:?}");
+        }
+        assert_eq!(runs[0].2, [collector::WorkTotals::default(); 2], "{mode:?}: a plain run counts nothing");
+        assert_eq!(runs[1].2, runs[2].2, "{mode:?}");
+        assert!(runs[1].2.iter().any(|w| w.analyses > 0), "{mode:?}");
     }
 }
 
@@ -1097,4 +1115,44 @@ fn full_pause_histogram_keeps_counting_known_values_and_reports_drops() {
     let s = collector::TimingSummary::from_state(&t);
     assert_eq!((s.samples_total, s.pause_n, s.samples_dropped, s.distinct_samples), (5, 4, 1, 2));
     assert!(s.samples_overflow);
+}
+
+/// The env switches, end to end: a child process per switch, with real collections.
+#[test]
+fn work_is_counted_only_under_a_diagnostic_env() {
+    for (var, counted) in [(None, false), (Some(("BORK_ARENA_STATS", "1")), true), (Some(("BORK_ARENA_SNAPSHOT_ON", "7")), true)] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["arena::trigger_tests::work_env_child_body", "--exact", "--nocapture"])
+            .env("BORK_WORK_ENV_CHILD", if counted { "1" } else { "0" })
+            .env("BORK_ADAPTIVE_GC", "rc")
+            .env_remove("BORK_ADAPTIVE_GC_EAGER")
+            .env_remove("BORK_ADAPTIVE_GC_K")
+            .env_remove("BORK_ADAPTIVE_GC_WORK")
+            .env_remove("BORK_ADAPTIVE_GC_TIMING")
+            .env_remove("BORK_ARENA_STATS")
+            .env_remove("BORK_ARENA_SNAPSHOT_ON");
+        if let Some((key, value)) = var {
+            child.env(key, value);
+        }
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{var:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn work_env_child_body() {
+    let Ok(expect) = std::env::var("BORK_WORK_ENV_CHILD") else { return };
+    unsafe {
+        let a = dynamic();
+        let b = dynamic();
+        handle(a, b);
+        handle(b, a);
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b);
+        safepoint();
+    }
+    assert!(collector::stats().collections > 0, "the child must really collect");
+    let analyses: u64 = collector::work_totals().iter().map(|w| w.analyses).sum();
+    assert_eq!(analyses, if expect == "1" { collector::stats().collections } else { 0 });
 }

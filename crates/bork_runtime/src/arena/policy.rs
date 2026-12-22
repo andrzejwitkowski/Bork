@@ -66,8 +66,6 @@ pub(super) struct Stats {
     pub edges: usize,
     /// Largest `Enum` scratch capacity (pairs) the enumeration needed.
     pub enum_scratch_peak: usize,
-    /// Incremental: live ids in the input batch, before the closure grows it. Full: 0.
-    pub seeds: usize,
 }
 
 /// Order-independent, probabilistic identity of the *set of arenas* S. Equal identities say nothing about edges,
@@ -98,6 +96,9 @@ pub(super) struct Analysis {
     /// `S - marked`, in unspecified order (membership order); callers that need an order sort it themselves.
     pub garbage: Vec<ArenaId>,
     pub stats: Stats,
+    /// Incremental: live ids in the input batch, before the closure grows it. Full: 0. Outside `Stats` so that the
+    /// struct `charge` takes by value stays as it was.
+    pub seeds: usize,
     /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
     /// growing that struct cost cycles in the collection hot path (#498).
     pub identity: Option<SetIdentity>,
@@ -414,7 +415,8 @@ fn analyze(
 ) -> Result<Analysis, PolicyError> {
     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
     u32::try_from(d.map_or(s.ids.len(), |d| d.ids.len())).map_err(|_| PolicyError::IndexOverflow)?;
-    let mut stats = Stats { seeds: d.map_or(0, |_| s.ids.len()), ..Stats::default() };
+    let seeds = d.map_or(0, |_| s.ids.len());
+    let mut stats = Stats::default();
     let mut identity = identify.then(SetIdentity::default);
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
@@ -567,7 +569,7 @@ fn analyze(
             garbage.push(s.ids[i]);
         }
     }
-    Ok(Analysis { garbage, stats, identity })
+    Ok(Analysis { garbage, stats, seeds, identity })
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.

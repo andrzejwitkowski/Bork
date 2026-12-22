@@ -35,3 +35,4 @@ tools/bork-lsp-extension/*.vsix
 
 # Python debugger adapter caches
 tools/bork-debug/__pycache__/
+tools/__pycache__/

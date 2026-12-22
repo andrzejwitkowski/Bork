@@ -80,12 +80,12 @@ impl WorkTotals {
     };
 
     #[inline]
-    pub(super) fn record(&mut self, stats: &policy::Stats, garbage: usize) {
+    pub(super) fn record(&mut self, stats: &policy::Stats, seeds: usize, garbage: usize) {
         let add = |total: &mut u64, v: usize| *total = total.saturating_add(v as u64);
         add(&mut self.analyses, 1);
         add(&mut self.empty_analyzed_sets, usize::from(stats.members == 0));
         add(&mut self.no_garbage_analyses, usize::from(garbage == 0));
-        add(&mut self.seeds, stats.seeds);
+        add(&mut self.seeds, seeds);
         add(&mut self.members, stats.members);
         add(&mut self.edges, stats.edges);
         add(&mut self.registry_entries, stats.registry_entries);
@@ -840,7 +840,10 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         verify_trace_all();
         verify_live_leases();
     }
-    let timing = RUNTIME.with(|runtime| runtime.borrow().config.timing);
+    let (timing, count_work) = RUNTIME.with(|runtime| {
+        let runtime = runtime.borrow();
+        (runtime.config.timing, runtime.count_work)
+    });
     let pause_t0 = timing_now(timing);
     let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
@@ -913,8 +916,9 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             t.last_left_pending = u64::from(left_pending);
         });
     }
-    // Updated in place with branchless adds: this runs once per collection (#498).
-    WORK.with_borrow_mut(|w| w[kind].record(&analysis.stats, destroyed));
+    if count_work {
+        record_work(kind, &analysis);
+    }
     bump(|s| {
         s.collections += 1;
         s.arenas_destroyed += destroyed as u64;
@@ -928,6 +932,13 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     });
     std::mem::forget(guard);
     Outcome::Collected(destroyed)
+}
+
+/// Out of line: ordinary runs must not pay for the diagnostic counters (#498).
+#[cold]
+#[inline(never)]
+fn record_work(kind: usize, analysis: &policy::Analysis) {
+    WORK.with_borrow_mut(|w| w[kind].record(&analysis.stats, analysis.seeds, analysis.garbage.len()));
 }
 
 fn blocked() -> Outcome {

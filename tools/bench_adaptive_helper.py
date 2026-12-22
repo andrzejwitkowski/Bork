@@ -195,7 +195,7 @@ def load_manifest(path: str) -> list[str]:
     return names
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 WORK_KINDS = ("full", "incremental")
 WORK_U64_FIELDS = (
     "analyses", "empty_analyzed_sets", "no_garbage_analyses", "seeds", "members", "edges",
@@ -323,6 +323,14 @@ def provenance(args: argparse.Namespace, **extra: object) -> dict:
         "n": getattr(args, "n", None),
         "runs": getattr(args, "runs", None),
         "ops": getattr(args, "ops", None),
+        "binary_sha256": file_sha256(getattr(args, "binary", None)),
+        "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "rss_overhead": bool(getattr(args, "rss_overhead", False)),
+        "steady": bool(getattr(args, "steady", False)),
+        "rlat": bool(getattr(args, "rlat", False)),
+        "check": getattr(args, "check", None),
+        "expect_exit": getattr(args, "expect_exit", None),
+        # `timeout_s` is deliberately not identity: the times of a completed run do not depend on the limit.
         "host": host_info(),
         **extra,
     }
@@ -331,7 +339,6 @@ def provenance(args: argparse.Namespace, **extra: object) -> dict:
         **identity,
         "cell_id": cell_id,
         "campaign_id": getattr(args, "campaign_id", None) or "adhoc",
-        "binary_sha256": file_sha256(getattr(args, "binary", None)),
         "timeout_s": getattr(args, "timeout_s", None),
         "started_unix": int(time.time()),
         "allocator": identity["alloc"],
@@ -370,6 +377,7 @@ def lines_at(text: str, prefix: str, at: str) -> list[dict[str, str]]:
 
 
 def validate_work(lines: object, collections: int | None, label: str = "gc_work") -> list[str]:
+    # `analyses == collections` is true of today's collector only (contract for #500 in the benchmark doc).
     if not isinstance(lines, list) or sorted(str(d.get("kind")) for d in lines) != sorted(WORK_KINDS):
         return [f"INCOMPLETE({label}_missing)"]
     errs, total = [], 0
@@ -684,6 +692,7 @@ def validate_timing(timing_st: dict[str, str] | None, gc_st: dict[str, str] | No
                     errs.append(f"INCOMPLETE(timing_fields:{f}={raw!r})")
             elif raw != "none":
                 errs.append(f"timing.{f}={raw!r} expected 'none' when collections==0")
+        # One sample per collection today; #500 adds events that are not analyses (see the benchmark doc).
         if "pause_n" in vals and vals["pause_n"] != colls:
             errs.append(f"INCOMPLETE(timing_coverage:pause_n={vals['pause_n']},collections={colls})")
 
@@ -1687,19 +1696,27 @@ AB_PAIRS = 21
 AB_LIMIT = 1.03
 
 
-def build_template(bork: str, runtime_lib: str, template: str, subs: dict[str, object], workdir: str, tag: str) -> tuple[str, str]:
+def build_template(bork: str, runtime_lib: str, template: str, subs: dict[str, object], workdir: str, tag: str, keep: bool = False) -> tuple[str, str]:
     with open(template, "r", encoding="utf-8") as fh:
         content = fh.read()
     for key, val in subs.items():
         if val is not None:
             content = content.replace(f"@{key}@", str(val))
+    if keep:
+        # The compiler is not byte-reproducible: a resumed campaign must measure the executable it built before.
+        key = hashlib.sha256(f"{content}\0{file_sha256(bork)}\0{file_sha256(runtime_lib)}".encode()).hexdigest()[:16]
+        os.makedirs(workdir, exist_ok=True)
+        tag = f"{tag}-{key}"
     src, binary = os.path.join(workdir, f"{tag}.bork"), os.path.join(workdir, tag)
     with open(src, "w", encoding="utf-8") as fh:
         fh.write(content)
+    if keep and os.path.isfile(binary):
+        return src, binary
     env = {**os.environ, "BORK_RUNTIME_LIB": runtime_lib}
-    proc = subprocess.run([bork, "build", "-o", binary, src], env=env, capture_output=True, text=True)
+    proc = subprocess.run([bork, "build", "-o", binary + ".tmp", src], env=env, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"bork build failed for {template}: {proc.stderr.strip()}")
+    os.replace(binary + ".tmp", binary)
     return src, binary
 
 
@@ -1711,8 +1728,14 @@ def ab_verdict(ratios: list[float]) -> dict:
     return {"median_ratio": statistics.median(s), "ratio_ci_lo": lo, "ratio_ci_hi": hi, "verdict": verdict}
 
 
-def capture(binary: str, alloc: str, policy: str, k: str | None, work: str | None) -> dict:
-    """Separate stats and timing runs; never part of the timed pairs. A field a runtime lacks is `not_instrumented`."""
+def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | None, work: str | None, want_stdout: str) -> dict:
+    """Separate stats and timing runs; never part of the timed pairs and never part of the A/B verdict.
+
+    Each run gets a `*_status`: ok, FAIL, TIMEOUT or INCOMPLETE. A line the runtime library cannot print at all is
+    `not_instrumented`; one it can print but did not is INCOMPLETE.
+    """
+    with open(runtime_lib, "rb") as fh:
+        library = fh.read()
     out: dict[str, object] = {}
     for tag, timing, prefixes in (
         ("memory", False, ("bork arena meta:", "bork gc stats:", "bork gc work:")),
@@ -1720,11 +1743,37 @@ def capture(binary: str, alloc: str, policy: str, k: str | None, work: str | Non
     ):
         if timing and policy == "off":
             continue
-        rc, _, err, _, rss = run_once(binary, build_env(alloc, policy, k, work, True, timing, None), use_time=True)
+        try:
+            rc, stdout, err, _, rss = run_once(binary, build_env(alloc, policy, k, work, True, timing, None), use_time=True)
+        except CellTimeout:
+            out[f"{tag}_status"] = f"TIMEOUT({TIMEOUT_S:g})"
+            continue
         out[f"{tag}_exit"] = rc
         out[f"{tag}_rss_peak_kb"] = rss
+        if rc != 0 or stdout != want_stdout:
+            out[f"{tag}_status"] = f"FAIL(exit={rc},stdout_match={stdout == want_stdout})"
+            continue
+        gc = (parse_prefixed_kv(err, "bork gc stats:") or [None])[-1]
+        collections = safe_int((gc or {}).get("collections"))
+        errs = []
         for prefix in prefixes:
-            out[prefix.rstrip(":").replace("bork ", "").replace(" ", "_").replace("-", "_")] = parse_prefixed_kv(err, prefix) or "not_instrumented"
+            if policy == "off" and prefix.startswith("bork gc"):
+                continue
+            key = prefix.rstrip(":").replace("bork ", "").replace(" ", "_").replace("-", "_")
+            if prefix.encode() not in library:
+                out[key] = "not_instrumented"
+                continue
+            lines = parse_prefixed_kv(err, prefix)
+            out[key] = lines
+            if not lines:
+                errs.append(f"{key}_missing")
+            elif prefix == "bork gc work:":
+                errs.extend(validate_work(lines_at(err, prefix, "exit"), collections))
+            elif prefix == "bork gc timing:":
+                errs.extend(validate_timing(lines[-1], gc))
+            elif prefix == "bork gc timing-work:":
+                errs.extend(validate_timing_work(lines_at(err, prefix, "exit"), lines_at(err, "bork gc work:", "exit"), collections))
+        out[f"{tag}_status"] = f"INCOMPLETE({';'.join(errs)})" if errs else "ok"
     return out
 
 
@@ -1737,8 +1786,8 @@ def cmd_ab(args: argparse.Namespace) -> int:
         args.binary = build_template(args.bork, args.candidate_lib, args.template, subs, td, "cand")[1]
         args.mode, args.runs, args.workload = "ab", AB_PAIRS, os.path.basename(args.template)
         args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.candidate_lib)
-        prov = provenance(args, baseline_runtime_sha256=file_sha256(args.baseline_lib))
-        row = {**prov, "baseline_binary_sha256": file_sha256(base), "series": []}
+        prov = provenance(args, baseline_runtime_sha256=file_sha256(args.baseline_lib), baseline_binary_sha256=file_sha256(base))
+        row = {**prov, "series": []}
         env = build_env(args.alloc, args.policy, args.k, args.work, False, False, None)
         try:
             for _ in range(args.max_series):
@@ -1762,8 +1811,8 @@ def cmd_ab(args: argparse.Namespace) -> int:
                 if series["verdict"] != "UNRESOLVED":
                     break
             STAGE = "capture"
-            row["baseline_capture"] = capture(base, args.alloc, args.policy, args.k, args.work)
-            row["candidate_capture"] = capture(args.binary, args.alloc, args.policy, args.k, args.work)
+            for side, binary, lib in (("baseline", base, args.baseline_lib), ("candidate", args.binary, args.candidate_lib)):
+                row[f"{side}_capture"] = capture(binary, lib, args.alloc, args.policy, args.k, args.work, stdout)
         except CellTimeout:
             print(json.dumps({**row, "status": f"TIMEOUT({STAGE}:{TIMEOUT_S:g})"}))
             return 1
@@ -1799,7 +1848,11 @@ def phase_deltas(lines: list[dict[str, str]], fields: tuple[str, ...]) -> dict:
 
 
 def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: list[dict[str, str]], work: dict) -> list[str]:
-    """Contract of the stable loop: nothing pending at 1001, no arena created or destroyed, fixed V and E."""
+    """Contract of the stable loop: nothing pending at 1001, no arena created or destroyed, fixed V and E.
+
+    `members == analyses * V` holds for today's collector and this fixture only; see the #500/#501 contract in
+    docs/mir/adaptive-benchmark.md before changing it.
+    """
     m = {s.get("marker"): s for s in snaps}
     if "1001" not in m or "1002" not in m:
         return ["INCOMPLETE(phase_snapshots)"]
@@ -1808,6 +1861,11 @@ def check_stable(n: int, policy: str, snaps: list[dict[str, str]], work_lines: l
         a, b = (sum(int(m[x][k]) for k in f) for x in ("1001", "1002"))
         if a != b:
             errs.append(f"FAIL(phase_not_stable:{label}:{a}->{b})")
+    # N nodes plus one more arena the fixture always holds; a stable but different count is a different graph.
+    for marker in ("1001", "1002"):
+        live = int(m[marker]["live_dynamic_arenas"])
+        if live != n + 1:
+            errs.append(f"FAIL(phase_not_stable:live_at_{marker}={live},want={n + 1})")
     if policy == "off":
         return errs
     if any(d.get("at") == "1001" and d.get("pending") != "0" for d in work_lines):
@@ -1824,7 +1882,8 @@ def cmd_phases(args: argparse.Namespace) -> int:
     global TIMEOUT_S, STAGE
     TIMEOUT_S = args.timeout_s
     with tempfile.TemporaryDirectory() as td:
-        args.src, args.binary = build_template(args.bork, args.runtime_lib, args.template, {"N": args.n, "REP": args.rep}, td, "phased")
+        workdir = args.resume + ".bin" if args.resume else td
+        args.src, args.binary = build_template(args.bork, args.runtime_lib, args.template, {"N": args.n, "REP": args.rep}, workdir, "phased", keep=bool(args.resume))
         args.mode, args.workload = "phases", "repeat_decrement_phased"
         args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.runtime_lib)
         prov = provenance(args)
