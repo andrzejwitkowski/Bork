@@ -378,8 +378,15 @@ unsafe fn open_gate_quiet() -> (*mut c_void, *mut c_void) {
 
 #[test]
 fn accounting_small_paged_grow_align_and_promotion_match_allocator() {
-    // Small mode (force_paged = false)
+    // Small mode (force_paged = false), independent of BORK_ARENA_PAGED in the process environment.
     collector_test(cfg(GcMode::Tracing, false, 100, u64::MAX, false), || unsafe {
+        struct ResetForcePaged(Option<bool>);
+        impl Drop for ResetForcePaged {
+            fn drop(&mut self) {
+                FORCE_PAGED_OVERRIDE.set(self.0);
+            }
+        }
+        let _force_small = ResetForcePaged(FORCE_PAGED_OVERRIDE.replace(Some(false)));
         let (a, b) = open_gate_quiet();
         assert_eq!(alloc_bytes(), 0);
 
