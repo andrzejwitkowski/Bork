@@ -501,7 +501,8 @@ def run_steady_rss(binary: str, env: dict[str, str], sample: bool = True) -> dic
         for line in proc.stdout:
             stdout_buf.append(line)
             s = line.strip()
-            if s in ("1000", "1001", "1002"):
+            # Nothing after 1002 is a marker: a program's result (e.g. r=1000) may equal a marker value.
+            if s in ("1000", "1001", "1002") and not any(m == 1002 for m, _ in marker_seq):
                 marker_seq.append((int(s), time.perf_counter_ns()))
 
     def read_stderr() -> None:

@@ -880,7 +880,18 @@ def test_runner_guards() -> None:
         assert after.startswith(before) and len(after) > len(before)
 
 
+def test_result_equal_to_a_marker_is_not_a_marker() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        script = os.path.join(td, "p.sh")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\necho 1001\necho 1002\necho 1000\n")
+        os.chmod(script, 0o755)
+        r = helper.run_steady_rss(script, dict(os.environ), sample=False)
+        assert "loop_ns" in r and r["stdout"] == "1001\n1002\n1000\n", r
+
+
 def main() -> int:
+    test_result_equal_to_a_marker_is_not_a_marker()
     test_throughput_env_and_history()
     test_runner_guards()
     test_work_validation()
