@@ -251,12 +251,12 @@ for f in "${all_files[@]}"; do
     for alloc in "${alloc_list[@]}"; do
         for policy in "${policy_list[@]}"; do
             cells=$((cells + 1))
+            # Checked between cells only. Past it nothing is measured, but a completed cell is still reused.
+            spent=()
             if [[ -n "$budget_s" ]] && (( SECONDS >= budget_s )); then
-                emit "{\"workload\":\"$name\",\"alloc\":\"$alloc\",\"policy\":\"$policy\",\"rep\":\"$rep\",\"l\":\"$l_default\",\"status\":\"NOT_RUN(campaign_budget)\"}"
-                failures=$((failures + 1))
-                continue
+                spent=(--budget-exhausted)
             fi
-            if res=$(python3 "$helper" run-cell "${args_base[@]}" --alloc "$alloc" --policy "$policy"); then
+            if res=$(python3 "$helper" run-cell "${args_base[@]}" --alloc "$alloc" --policy "$policy" "${spent[@]}"); then
                 emit "$res"
             else
                 emit "$res"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import io
 import json
 import os
@@ -147,6 +148,18 @@ def make_timing_work(analyses: int = 5, kind: str = "full", at: str = "exit", **
     return d
 
 
+def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, analyses: int = 5, **over: str) -> dict[str, str]:
+    """A state the runtime can produce after `analyses` analyses: every one but the first compared, none changed."""
+    d = {"at": at, **{f: "0" for f in helper.EPOCH_COUNTERS}, "epoch": "none", "stable_ns": "none", "observed_ns": "none"}
+    if epoch is not None:
+        d.update(epoch=str(epoch), gate_activations="1", invalidations=str(epoch - 1), invalidations_create=str(epoch - 1))
+        d.update(comparable_analyses=str(max(analyses - 1, 0)), unchanged_analyses=str(max(analyses - 1, 0)))
+        if timing:
+            d.update(stable_ns="1", observed_ns="2")
+    d.update(over)
+    return d
+
+
 def work_lines(gc: dict[str, str]) -> list[dict[str, str]]:
     return [make_work(int(gc.get("collections", "0"))), make_work(0, "incremental")]
 
@@ -199,6 +212,7 @@ def base_args(**kw: object) -> argparse.Namespace:
         expect_work="0",
         bork_sha256=HASH_A,
         lib_sha256=HASH_B,
+        budget_exhausted=False,
     )
     d.update(kw)
     return argparse.Namespace(**d)
@@ -229,6 +243,7 @@ def ok_mem(
     gc = gc if gc is not None else make_gc(timing="0")
     lines.append(fmt_kv("bork gc stats", gc))
     lines.extend(fmt_kv("bork gc work", d) for d in work_lines(gc))
+    lines.append(fmt_kv("bork gc epoch", make_epoch(analyses=int(gc.get("collections", "0")))))
     for s in snaps or []:
         lines.append(fmt_kv("bork arena snapshot", s))
     if extra:
@@ -252,6 +267,7 @@ def ok_timing(
         fmt_kv("bork arena stats", astats if astats is not None else make_astats()),
         fmt_kv("bork gc stats", gc),
         fmt_kv("bork gc timing", timing if timing is not None else make_timing()),
+        fmt_kv("bork gc epoch", make_epoch(timing=True, analyses=int(gc.get("collections", "0")))),
     ]
     if extra:
         lines.append(extra)
@@ -284,6 +300,8 @@ def make_accept_row(
         "gc_work": [] if policy == "off" else work_lines(gc),
         "timing_work": [] if policy == "off" else timing_work_lines(t_gc),
         "timing_run_work": [] if policy == "off" else work_lines(t_gc),
+        "gc_epoch": [] if policy == "off" else [make_epoch(analyses=int(gc["collections"]))],
+        "timing_epoch": [] if policy == "off" else [make_epoch(timing=True, analyses=int(t_gc["collections"]))],
         "median_ns": 60_000_000,
         "min_ns": 55_000_000,
         "max_ns": 65_000_000,
@@ -856,7 +874,7 @@ def test_throughput_env_and_history() -> None:
         with open(old, "wb") as fh:
             fh.write(b"bork arena meta: bork gc stats: ")
         with open(new, "wb") as fh:
-            fh.write(b"bork arena meta: bork gc stats: bork gc work: bork gc timing: bork gc timing-work: ")
+            fh.write(b"bork arena meta: bork gc stats: bork gc work: bork gc timing: bork gc timing-work: bork gc epoch: ")
         gc = make_gc(timing="0")
         m8 = f"{fmt_kv('bork arena meta', make_meta())}\n{fmt_kv('bork gc stats', gc)}\n"
         cap = lambda lib, run, policy="tracing": _capture(lib, run, policy)
@@ -959,6 +977,196 @@ def test_result_equal_to_a_marker_is_not_a_marker() -> None:
         assert "loop_ns" in r and r["stdout"] == "1001\n1002\n1000\n", r
 
 
+def test_epoch_validation() -> None:
+    gc = make_gc()  # collections=5, backward_seen=1
+    work = [w for at in ("1001", "1002", "exit") for w in (make_work(5, at=at), make_work(0, "incremental", at))]
+
+    def check(lines: list, policy: str = "tracing", timing: bool = False, gc_st: dict | None = gc,
+              against: list | None = None, markers: list | None = None) -> str:
+        # By default the expected markers are those under test, with both work kinds each.
+        markers = markers or list(dict.fromkeys(d["at"] for d in lines))
+        if against is None:
+            against = [w for w in work if w["at"] in markers]
+        return ";".join(helper.validate_epoch(lines, against, gc_st, policy, timing, markers=markers))
+
+    every = ["1001", "1002", "exit"]
+
+    good = [make_epoch(m, epoch=e) for m, e in (("1001", 3), ("1002", 3), ("exit", 5))]
+    assert check(good) == ""
+    assert check([make_epoch(timing=True)], timing=True) == ""
+    assert check([], "off") == ""
+    assert check([good[0], good[2]], markers=every) == "INCOMPLETE(gc_epoch_missing:1002)"
+    assert check([good[0], good[1]], markers=every) == "INCOMPLETE(gc_epoch_missing:exit)"
+    # Required by the measurement even when neither the epoch nor the work lines mention it.
+    assert check([good[2]], markers=["1001", "exit"], against=work[-2:]) == "INCOMPLETE(gc_epoch_missing:1001)"
+    assert "out of order" in check([good[1], good[0], good[2]], markers=every)
+    assert "work lines at unexpected marker 1001" in check([good[2]], against=work[:1] + work[-2:])
+    assert "work_kinds:exit" in check([good[2]], against=work[-2:] + [make_work(0, "bogus")])
+    assert "work_kinds:exit" in check([good[2]], against=work[-2:] + work[-1:])
+    assert "work_kinds:exit" in check([good[2]], against=work[-1:])
+    assert "without_work" in check([good[2]], against=["x"]) and "missing" in ";".join(helper.validate_epoch(["x"], work, gc, "rc", False))
+    assert "in Off mode" in check([make_epoch()], "off")
+    assert "missing" in check([], markers=["exit"]) and "missing:exit" in check([make_epoch("1001")], markers=["exit"])
+    assert "duplicate marker" in check([good[0], good[0], good[2]])
+    assert "unexpected marker 7" in check([make_epoch("7"), make_epoch()], markers=["exit"])
+    for bad, want in (
+        (dict(epoch="x"), "epoch"),
+        (dict(epoch="0"), "epoch=0"),
+        (dict(epoch="none"), "with epoch=none"),
+        (dict(gate_activations="2"), "gate_activations=2"),
+        (dict(invalidations_store="1"), "causes do not sum"),
+        (dict(unchanged_analyses="2", comparable_analyses="1"), "unchanged=2"),
+        (dict(comparable_analyses="6", unchanged_analyses="6"), "comparable=6 analyses=5"),
+        (dict(missing_tokens="1"), "missing_tokens=1"),
+        (dict(stable_ns="1"), "presence"),
+    ):
+        got = check([make_epoch() | bad])
+        assert want in got, (bad, got)
+    assert "stable_ns > observed_ns" in check([make_epoch(timing=True, stable_ns="3")], timing=True)
+    assert "presence" in check([make_epoch()], timing=True)
+    assert "backward_seen" in check([make_epoch(epoch=None)], against=[make_work(0), make_work(0, "incremental")])
+    # Invariants of one domain over a whole process; each case breaks exactly one rule.
+    def only(want: str, got: str) -> None:
+        assert want in got and ";" not in got, (want, got)
+
+    def runs(n: int) -> list:
+        return [make_work(n), make_work(0, "incremental")]
+
+    closed = {**gc, "backward_seen": "0"}
+    assert check([make_epoch(epoch=None)], gc_st=closed, against=runs(0)) == "", "no analysis before the gate"
+    assert check([make_epoch(analyses=0)], against=runs(0)) == "", "no analysis after the gate"
+    assert check([make_epoch(analyses=1)], against=runs(1)) == "", "the first analysis compares with nothing"
+    assert check([make_epoch(unchanged_analyses="2")]) == "", "two changes, two invalidations"
+    for short in ("3", "5"):
+        only("!= analyses-1", check([make_epoch(comparable_analyses=short, unchanged_analyses=short)]))
+    only("changed analyses", check([make_epoch(epoch=2, unchanged_analyses="2")]))
+    only("analyses before the gate", check([make_epoch(epoch=None)], gc_st=closed))
+    only("delta unchanged", check([make_epoch("1001", unchanged_analyses="2"), make_epoch(unchanged_analyses="3")]))
+    stamped = lambda at, s, o: make_epoch(at, timing=True, stable_ns=str(s), observed_ns=str(o))
+    assert check([stamped("1001", 1, 10), stamped("exit", 3, 12)], timing=True) == ""
+    only("delta stable_ns", check([stamped("1001", 1, 10), stamped("exit", 5, 12)], timing=True))
+    only("observed_ns_saturated", check([stamped("exit", 1, helper.U64_MAX)], timing=True))
+    no_status = [{k: v for k, v in make_work().items() if k != "status"}, make_work(0, "incremental")]
+    assert helper.validate_work(no_status, 5) == ["INCOMPLETE(gc_work)"]
+    assert helper.bad_statuses(no_status) == ["INCOMPLETE(work_status_missing)"]
+    assert "INCOMPLETE(phase_snapshots" in helper.check_stable(1, "off", [{"marker": "1001"}, {"marker": "1002"}], [], {})[0]
+
+    assert "not monotonic" in check([make_epoch("1001", epoch=5), make_epoch(epoch=3)])
+    assert "not monotonic" in check([make_epoch("1001"), make_epoch(epoch=None)])
+    assert "INCOMPLETE(gc_epoch_missing)" == ";".join(helper.validate_epoch(None, work, gc, "rc", False))
+
+    # The stable loop: no invalidation, and analyses that all started from an unchanged topology.
+    lines = [make_epoch("1001", comparable_analyses="1", unchanged_analyses="0"), make_epoch("1002", comparable_analyses="5", unchanged_analyses="4"), make_epoch()]
+    phases = helper.epoch_phases(lines)
+    loop = lambda a: {k: {"stable_loop": {"analyses": a if k == "full" else 0}} for k in helper.WORK_KINDS}
+    assert helper.check_stable_epoch(phases, loop(4)) == []
+    assert "vacuous" in helper.check_stable_epoch(phases, loop(0))[0]
+    assert "unchanged=4" in helper.check_stable_epoch(phases, loop(5))[0]
+    moved = helper.epoch_phases([lines[0], make_epoch("1002", epoch=4), make_epoch()])
+    assert "phase_epoch_moved" in helper.check_stable_epoch(moved, loop(4))[0]
+
+
+def test_pause_flag_and_pre_gate() -> None:
+    assert helper.pause_flag({"pause_max_ns": "50000000"}) is True
+    assert helper.pause_flag({"pause_max_ns": "1"}) is False and helper.pause_flag(None) is None
+    # A long pause is information: the cell stays ok.
+    long_pause = make_timing() | dict(pause_p50_ns="1", pause_p95_ns="1", pause_p99_ns="1", pause_max_ns="90000000", pause_n="5", samples_total="5", samples_recorded="5")
+    gc = make_gc(timing="1")
+    rc, obj = run_cell_mocked(base_args(), [(0, "ok\n", "", 60_000_000, None), ok_mem(), ok_timing(gc=gc, timing=long_pause)])
+    assert obj["pause_max_ge_50ms"] is True and "pause" not in obj["status"], obj
+
+    ok = {"memory_status": "ok", "gc_stats": [make_gc() | {"backward_seen": "0"}]}
+    assert helper.pre_gate(ok, "rc")
+    assert not helper.pre_gate({**ok, "gc_stats": [make_gc()]}, "rc")
+    assert not helper.pre_gate({"memory_status": "FAIL(exit=1)"}, "rc") and not helper.pre_gate({}, "off")
+    assert helper.pre_gate({"memory_status": "ok", "arena_meta": [make_meta()]}, "off")
+    assert not helper.pre_gate({"memory_status": "ok", "arena_meta": "not_instrumented"}, "off")
+    assert not helper.pre_gate({"memory_status": "ok", "gc_stats": "not_instrumented"}, "rc")
+    assert not helper.pre_gate({"memory_status": "ok", "arena_meta": [make_meta(ab=1)]}, "off")
+
+
+def test_ab_separate_compilers() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        paths = {n: os.path.join(td, n) for n in ("new", "old", "lib.a", "base.a", "t.bork.in")}
+        for name, body in paths.items():
+            with open(body, "w") as fh:
+                # Each fake compiler builds a program that names it, so a side built by the wrong one is visible.
+                fh.write(f'#!/bin/sh\nprintf "#!/bin/sh\\necho 1 # {name}\\n" > "$3"\nchmod +x "$3"\n')
+            os.chmod(body, 0o755)
+        args = [sys.executable, HELPER_PATH, "ab", "--template", paths["t.bork.in"], "--bork", paths["new"],
+                "--baseline-bork", paths["old"], "--baseline-lib", paths["base.a"], "--candidate-lib", paths["lib.a"],
+                "--alloc", "small", "--policy", "off", "--max-series", "1", "--timeout-s", "20"]
+        row = json.loads(subprocess.run(args, capture_output=True, text=True).stdout)
+        assert row["baseline_compiler_sha256"] == helper.file_sha256(paths["old"]), row
+        assert row["compiler_sha256"] == helper.file_sha256(paths["new"]), row
+        assert row["baseline_binary_sha256"] != row["binary_sha256"], row
+        same = json.loads(subprocess.run([a for a in args if a not in ("--baseline-bork", paths["old"])], capture_output=True, text=True).stdout)
+        assert same["baseline_compiler_sha256"] == same["compiler_sha256"] and same["cell_id"] != row["cell_id"], same
+
+
+def test_report_keeps_completed_results() -> None:
+    path = os.path.join(TOOLS_DIR, "..", "docs", "mir", "data", "499-m9b", "tables.py")
+    spec = importlib.util.spec_from_file_location("m9b_tables", path)
+    tables = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tables)
+    row = lambda status, cell="a", schema=4, n=0: {"status": status, "cell_id": cell, "schema_version": schema, "n": n}
+    for retry in ("NOT_RUN(campaign_budget)", "TIMEOUT(throughput:20)", "INCOMPLETE(x)"):
+        assert tables.pick([row("ok"), row(retry)])["status"] == "ok", retry
+        for other in (row(retry, cell="b"), row(retry, schema=5), {"status": retry}):
+            assert tables.pick([row("ok"), other]) is other, other
+    assert tables.pick([row("INCOMPLETE(x)"), row("ok")])["status"] == "ok"
+    assert tables.pick([row("ok", n=1), row("ok", n=2)])["n"] == 2
+
+
+def test_spent_budget_reuses_a_completed_cell() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "out.jsonl")
+        args = base_args(resume=out, budget_exhausted=True)
+
+        def run() -> tuple[int, dict]:
+            buf = io.StringIO()
+            with mock.patch.object(helper, "run_once", side_effect=AssertionError("measured")), redirect_stdout(buf):
+                rc = helper.cmd_run_cell(args)
+            return rc, json.loads(buf.getvalue())
+
+        rc, obj = run()
+        assert rc == 1 and obj["status"] == "NOT_RUN(campaign_budget)" and obj["cell_id"] and obj["schema_version"], obj
+        write_jsonl(out, [{**obj, "status": "ok", "raw_ns": [1]}])
+        rc, obj = run()
+        assert rc == 0 and obj["status"] == "ok" and obj["resumed"], obj
+
+
+def test_ab_pre_gate_needs_both_sides() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        template, lib = os.path.join(td, "t.bork.in"), os.path.join(td, "lib.a")
+        for path in (template, lib):
+            open(path, "w").close()
+        good = {"memory_status": "ok", "gc_stats": [make_gc() | {"backward_seen": "0"}]}
+        args = argparse.Namespace(
+            template=template, bork=lib, baseline_bork=None, baseline_lib=lib, candidate_lib=lib, rep=None, l=None, n=None,
+            alloc="small", policy="rc", k=None, work=None, max_series=1, timeout_s=None, campaign_id=None, require_pre_gate=True,
+        )
+        tp = (0, "1\n", "", 60_000_000, None)
+        for bad_side in (0, 1):
+            captures = [good, good]
+            captures[bad_side] = {"memory_status": "ok", "gc_stats": [make_gc()]}
+            buf = io.StringIO()
+            with mock.patch.object(helper, "build_template", return_value=(template, "/bin/true")), \
+                    mock.patch.object(helper, "run_once", return_value=tp), \
+                    mock.patch.object(helper, "capture", side_effect=captures), redirect_stdout(buf):
+                rc = helper.cmd_ab(argparse.Namespace(**vars(args)))
+            row = json.loads(buf.getvalue())
+            assert rc == 1 and row["status"] == "DISQUALIFIED(pre_gate)" and row["verdict"] == "PASS", row
+        # An epoch line in Off spoils the capture, so it proves nothing.
+        with open(lib, "w") as fh:
+            fh.write("bork arena meta: bork gc epoch: ")
+        meta = fmt_kv("bork arena meta", make_meta())
+        clean = _capture(lib, (0, "ok\n", meta, 1, 10), "off")
+        noisy = _capture(lib, (0, "ok\n", meta + "\n" + fmt_kv("bork gc epoch", make_epoch()), 1, 10), "off")
+        assert helper.pre_gate(clean, "off"), clean
+        assert "in Off mode" in noisy["memory_status"] and not helper.pre_gate(noisy, "off"), noisy
+
+
 def main() -> int:
     test_resume_identity_covers_the_measurement_setup()
     test_stable_loop_wants_n_plus_one_arenas()
@@ -973,6 +1181,12 @@ def main() -> int:
     test_run_cell_invariants()
     test_paired_diff_and_retry()
     test_accept_mode_negative_cases()
+    test_epoch_validation()
+    test_pause_flag_and_pre_gate()
+    test_ab_separate_compilers()
+    test_ab_pre_gate_needs_both_sides()
+    test_report_keeps_completed_results()
+    test_spent_budget_reuses_a_completed_cell()
     print("test_bench_adaptive_helper: ok")
     return 0
 

@@ -1,6 +1,7 @@
 //! Graph Mutation Epoch (#499): T1-T19. Each mutation must move the epoch; the oracle (`checkpoint`) re-traces D and E
 //! and fails if they differ under an unchanged token.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::process::Command;
 
@@ -9,6 +10,7 @@ use super::collector_tests::{collector_test, gated_pair, handle, no_trace, RC};
 use super::epoch::{self, checkpoint, current_value, epoch_matches, stable_token, Hook};
 use super::gc_config::{GcConfig, GcMode};
 use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
+use super::trigger_tests::ProbeGuard;
 use super::*;
 use crate::refs::*;
 
@@ -392,4 +394,221 @@ fn epoch_t19_random_mutations_never_keep_the_epoch() {
             }
         }
     });
+}
+
+// ---- Telemetry (#499) -----------------------------------------------------------------------------------------------
+
+const RC_TIMED: GcConfig = GcConfig { timing: true, ..RC };
+
+/// The `bork gc epoch:` record as `key -> value`, parsed as the harness does.
+fn report() -> HashMap<String, String> {
+    let line = epoch::report_line("t");
+    let body = line.strip_prefix("bork gc epoch: ").expect("prefix");
+    body.split(' ').map(|kv| kv.split_once('=').unwrap()).map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
+}
+
+fn num(key: &str) -> u64 {
+    report()[key].parse().unwrap_or_else(|_| panic!("{key}={}", report()[key]))
+}
+
+const CAUSES: [&str; 7] = [
+    "invalidations_create",
+    "invalidations_destroy",
+    "invalidations_attribute",
+    "invalidations_register",
+    "invalidations_store",
+    "invalidations_move_drop",
+    "invalidations_callback",
+];
+
+/// What `BORK_ARENA_STATS` does at construction; call it before the gate opens.
+fn diagnose() {
+    RUNTIME.with(|r| r.borrow_mut().count_work = true);
+}
+
+fn analyse() {
+    assert_ne!(collector::force_collect(), -2);
+}
+
+/// (analyses that had a predecessor, analyses that started from the predecessor's topology)
+fn compared() -> (u64, u64) {
+    (num("comparable_analyses"), num("unchanged_analyses"))
+}
+
+#[test]
+fn epoch_telemetry_counts_each_cause_once_and_the_sum_matches() {
+    collector_test(RC, || unsafe {
+        diagnose();
+        assert_eq!(report()["epoch"], "none");
+        assert_eq!((num("invalidations"), num("gate_activations")), (0, 0));
+        open();
+        assert_eq!(num("gate_activations"), 1);
+        let hooks = [Hook::Create, Hook::Destroy, Hook::Attribute, Hook::Register, Hook::Store, Hook::MoveDrop, Hook::Callback];
+        for (hook, cause) in hooks.into_iter().zip(CAUSES) {
+            let before = num(cause);
+            epoch::changed(hook);
+            epoch::changed(hook);
+            assert_eq!(num(cause), before + 2, "{hook:?}");
+        }
+        assert_eq!(CAUSES.iter().map(|c| num(c)).sum::<u64>(), num("invalidations"));
+        assert_eq!(num("epoch"), num("invalidations") + 1);
+    });
+    // Telemetry off (no stats, no timing): the epoch still moves, nothing is recorded.
+    collector_test(RC, || unsafe {
+        open();
+        dynamic();
+        assert!(current_value() > 1);
+        assert_eq!(CAUSES.iter().map(|c| num(c)).sum::<u64>(), 0);
+        assert_eq!(report()["stable_ns"], "none");
+        assert_eq!(report()["observed_ns"], "none");
+    });
+    collector_test(OFF, || unsafe {
+        diagnose();
+        let (a, b) = (dynamic(), dynamic());
+        handle(b, a);
+        assert_eq!(report()["epoch"], "none");
+        assert_eq!((num("gate_activations"), num("invalidations")), (0, 0));
+    });
+}
+
+#[test]
+fn epoch_telemetry_unchanged_analyses() {
+    collector_test(RC, || unsafe {
+        diagnose();
+        let (a, b) = open(); // `open` settles: analyses may already have run
+        analyse();
+        let (c0, u0) = compared();
+        analyse();
+        assert_eq!(compared(), (c0 + 1, u0 + 1), "identical token");
+        let lexical = bork_arena_push();
+        let held = create(lexical, b);
+        for _ in 0..4 {
+            bork_arena_retain_strong(a);
+            bork_arena_release_strong(a);
+        }
+        analyse();
+        assert_eq!(compared(), (c0 + 2, u0 + 2), "root-only operations");
+        dynamic();
+        analyse();
+        assert_eq!(compared(), (c0 + 3, u0 + 2), "topology changed");
+        // A token that could not be taken is no hit, and the older one is not reused as the predecessor.
+        epoch::note_analysis(None);
+        analyse();
+        assert_eq!(compared(), (c0 + 3, u0 + 2));
+        assert_eq!(num("missing_tokens"), 1);
+        // Another domain's token is not comparable.
+        epoch::note_analysis(Some(epoch::GraphEpochToken { domain: u64::MAX, value: current_value() }));
+        let (c1, u1) = compared();
+        analyse();
+        assert_eq!(compared(), (c1, u1));
+        bork_ref_drop_value(held);
+        bork_arena_pop(lexical);
+    });
+}
+
+#[test]
+fn epoch_telemetry_skipped_and_deferred_polls_keep_the_previous_token() {
+    collector_test(GcConfig { k: 3, work_threshold: u64::MAX, ..RC }, || unsafe {
+        diagnose();
+        let (a, b) = (dynamic(), dynamic());
+        handle(a, b);
+        handle(b, a);
+        analyse();
+        analyse();
+        let (c0, u0) = compared();
+        assert_eq!(collector::collect_once(collector::Entry::Poll), collector::Outcome::Skipped);
+        bork_arena_release_strong(a); // a nonzero decrement: pending work
+        assert_eq!(collector::collect_once(collector::Entry::Poll), collector::Outcome::Deferred);
+        assert_eq!(compared(), (c0, u0));
+        analyse();
+        assert_eq!(compared(), (c0 + 1, u0 + 1));
+    });
+}
+
+#[test]
+fn epoch_telemetry_compares_against_the_token_taken_before_destruction() {
+    collector_test(RC, || unsafe {
+        diagnose();
+        let (a, b) = open();
+        analyse();
+        handle(a, b);
+        bork_arena_release_strong(b); // garbage cycle a <-> b
+        analyse();
+        assert!(!alive(a) && !alive(b));
+        let (c0, u0) = compared();
+        analyse();
+        assert_eq!(compared(), (c0 + 1, u0), "the destroying analysis recorded the pre-destruction token");
+    });
+}
+
+fn at(t: u64) {
+    collector::TIMING_PROBE.with(|slot| slot.borrow_mut().as_mut().expect("probe").tick_ns = t);
+}
+
+/// Probe events with one of `names` since the previous call.
+fn reads(names: &[&str]) -> usize {
+    collector::TIMING_PROBE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let p = slot.as_mut().expect("probe");
+        let n = p.events.iter().filter(|(name, _)| names.contains(name)).count();
+        p.events.clear();
+        n
+    })
+}
+
+const ANY_CLOCK: &[&str] = &["clock", "epoch_clock"];
+
+fn times() -> (u64, u64) {
+    (num("stable_ns"), num("observed_ns"))
+}
+
+#[test]
+fn epoch_telemetry_stable_time_is_counted_once_between_collection_and_change() {
+    collector_test(RC_TIMED, || unsafe {
+        let _probe = ProbeGuard::install(|_| 0);
+        let (a, b) = (dynamic(), dynamic());
+        handle(b, a); // the gate opens at t=0
+        assert_eq!(times(), (0, 0));
+        at(5);
+        analyse(); // opens the interval
+        at(25);
+        analyse(); // no change: the interval keeps its start
+        at(60);
+        reads(ANY_CLOCK);
+        dynamic(); // closes it
+        assert_eq!(reads(ANY_CLOCK), 1);
+        at(65);
+        dynamic();
+        assert_eq!(reads(ANY_CLOCK), 0, "a change with no open interval reads no clock");
+        at(80);
+        analyse();
+        at(100);
+        assert_eq!(times(), (75, 100));
+        assert_eq!(times(), (75, 100), "reading twice does not move the state");
+
+        // A destroying collection closes at its start and reopens at its end; its own H2 reads no clock.
+        handle(a, b); // closes at t=100
+        at(110);
+        analyse(); // opens
+        bork_arena_release_strong(a);
+        bork_arena_release_strong(b); // garbage cycle a <-> b, topology unchanged
+        at(120);
+        reads(ANY_CLOCK);
+        analyse();
+        assert!(!alive(a) && !alive(b));
+        assert_eq!(reads(&["epoch_clock"]), 0);
+        at(130);
+        assert_eq!(times(), (75 + 10 + 10, 130));
+    });
+    // Domain reset: the next runtime starts from nothing.
+    collector_test(RC, || {
+        assert_eq!(report()["observed_ns"], "none");
+        assert_eq!(num("gate_activations"), 0);
+    });
+}
+
+#[test]
+fn epoch_telemetry_state_stays_small() {
+    println!("epoch telemetry bytes: diag={} token={}", epoch::DIAG_BYTES, std::mem::size_of::<epoch::GraphEpochToken>());
+    assert!(epoch::DIAG_BYTES <= 256);
 }

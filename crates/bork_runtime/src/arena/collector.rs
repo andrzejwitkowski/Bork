@@ -407,7 +407,7 @@ pub(super) fn probe_event(_name: &'static str) {}
 #[cfg(test)]
 pub(super) struct TimingProbe {
     base: Instant,
-    tick_ns: u64,
+    pub(super) tick_ns: u64,
     step_ns: Box<dyn Fn(&'static str) -> u64>,
     pub calls: usize,
     pub events: Vec<(&'static str, u64)>,
@@ -424,6 +424,11 @@ impl TimingProbe {
             events: Vec::new(),
         }
     }
+
+    fn stamp(&mut self, event: &'static str) -> Instant {
+        self.events.push((event, self.tick_ns));
+        self.base + std::time::Duration::from_nanos(self.tick_ns)
+    }
 }
 
 #[cfg(test)]
@@ -431,6 +436,23 @@ thread_local! {
     pub(super) static TIMING_PROBE: RefCell<Option<TimingProbe>> = const { RefCell::new(None) };
     pub(super) static TIMING_SAMPLE_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
     pub(super) static GROUP_IDENTITY_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Clock of the epoch telemetry outside a collection (timing only). A probe event of its own, so it is not counted
+/// among the pause boundaries.
+#[cfg(not(test))]
+pub(super) fn epoch_now() -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+pub(super) fn epoch_now() -> Instant {
+    // `try_with`: the exit report runs in a TLS destructor, where the probe may already be gone.
+    TIMING_PROBE
+        .try_with(|slot| slot.borrow_mut().as_mut().map(|p| p.stamp("epoch_clock")))
+        .ok()
+        .flatten()
+        .unwrap_or_else(Instant::now)
 }
 
 #[cfg(test)]
@@ -441,8 +463,7 @@ pub(super) fn timing_now(enabled: bool) -> Option<Instant> {
     TIMING_PROBE.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.calls += 1;
-            p.events.push(("clock", p.tick_ns));
-            Some(p.base + std::time::Duration::from_nanos(p.tick_ns))
+            Some(p.stamp("clock"))
         } else {
             Some(Instant::now())
         }
@@ -855,6 +876,8 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let runtime = runtime.borrow();
         (runtime.config.timing, runtime.count_work)
     });
+    // Telemetry only: the topology this analysis starts from, read before anything can change it (and before the pause).
+    let epoch_token = if count_work { super::epoch::stable_token() } else { None };
     let pause_t0 = timing_now(timing);
     let (batch, taken, sp_now) = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
@@ -877,11 +900,18 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     probe_event("charge");
     RUNTIME.with(|runtime| CyclePolicy::charge(&mut runtime.borrow_mut().policy, full, analysis.stats));
     let destroy_t0 = timing_now(timing);
+    if let Some(at) = destroy_t0.filter(|_| !analysis.garbage.is_empty()) {
+        // Before the transaction, so its own `changed` finds the interval closed and reads no clock.
+        super::epoch::close_stable(at);
+    }
     let (reclaim_ns, reclaim_end) = match destroy_set::destroy_set_timed(&analysis.garbage, timing) {
         Ok(r) => r,
         Err(e) => collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}")),
     };
     let destroy_end = timing_now(timing);
+    if let Some(at) = destroy_end {
+        super::epoch::open_stable(at);
+    }
     let left_pending = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let has_pending = CyclePolicy::has_pending(&runtime.policy);
@@ -929,6 +959,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     }
     if count_work {
         record_work(kind, &analysis);
+        super::epoch::note_analysis(epoch_token);
     }
     bump(|s| {
         s.collections += 1;
