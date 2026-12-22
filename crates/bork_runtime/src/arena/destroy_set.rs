@@ -112,6 +112,8 @@ pub(super) fn destroy_set_timed(
     }
     super::collector::probe_event("destroy_set_enter");
     validate(g)?;
+    // Once is enough: no stable state exists until the whole transaction ends.
+    super::epoch::changed(super::epoch::Hook::Destroy);
 
     // Phase 0. One mutation guard for the whole transaction, like `destroy_control` holds it through the drain.
     #[cfg(feature = "debug-runtime")]

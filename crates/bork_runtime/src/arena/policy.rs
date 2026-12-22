@@ -140,7 +140,7 @@ pub(super) trait CyclePolicy {
 /// Static dispatch: T, R-pure and R-hybrid share `TracingT` (with an optional `Trial` state for R).
 pub(super) type ActivePolicy = TracingT;
 
-fn is_dynamic(mode: ArenaMode) -> bool {
+pub(super) fn is_dynamic(mode: ArenaMode) -> bool {
     matches!(mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
 }
 

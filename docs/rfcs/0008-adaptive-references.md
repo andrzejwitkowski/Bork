@@ -653,6 +653,39 @@ R with a budget: when R's work since the last `Full` collection exceeds `β·(|D
 - *R-hybrid sampled budget.* R-hybrid charges `stats.members + stats.edges` once per executed collection (after `analyze` succeeds and before `destroy_set`), using checked arithmetic that fails closed via `collector_abort` on overflow. An executed `Full` sets `budget = HYBRID_BETA * (|D| + |E_D|)` (`HYBRID_BETA = 1`) and resets `spent = 0`; an executed `Incremental` adds `|S| + |E_S|` to `spent`. The denominator is explicitly **sampled** at the last executed `Full` (from pre-`destroy_set` `|D| + |E_D|`, not recomputed by scanning `D` on every `Incremental`). Starting from `spent = 0, budget = 0` with strict `spent > budget`, the first non-empty run is `Incremental` unless forced or `full_requested` is set (charging its cost), and the next unblocked poll with a candidate (or `EAGER` safepoint) runs `Full`. Blocked polls and read-only `analyze_now()` calls never alter `spent` or `budget`. Both `CANDIDATE_CAP` and `HYBRID_BETA` are implementation constants to be tuned in #394.
 - *Cost distinction.* The graph-analysis step is `O(|S| + |E_S|)`; total collection cost additionally includes real registry/trace-glue enumeration for `S` and, under `debug-runtime`, ledger and full-`D` checks. The `members + edges` budget is a heuristic, not an exact wall-clock measurement or a constant amortized-cost guarantee.
 
+### 9.5 Graph Mutation Epoch (#499)
+
+Foundation for a liveness certificate (#500). No collection decision reads it.
+
+Let `D` be the set of live dynamic arenas of the domain (full `ArenaId`) and `E` the multiset of counted
+`(owner, target)` edges with `owner` in `D`, as traced from the drop registries. A token is `(domain, value)`, both
+`>= 1`. There is none while collection is off, before the backward gate opens, or in a transient state; no token never
+matches, not even another absent one. Domain ids and values are never reused (exhaustion aborts).
+
+**Guarantee.** Two stable snapshots with equal tokens have equal `D` and equal `E`, multiplicity included. Unequal
+tokens prove nothing (false positives are allowed). Equal tokens say nothing about `strong_count`, external roots,
+reachability or garbage.
+
+A stable snapshot needs an open gate, no destruction or drain in progress, and a MIR operation boundary. A hook may run
+before its physical mutation only because no such snapshot can fall in between.
+
+| Hook | Path | Reports |
+| --- | --- | --- |
+| H1 | `new_control` | a new dynamic arena |
+| H2 | `destroy_control`, `destroy_set` | a dynamic arena leaving `D` |
+| H3 | `attribute_lease` | a lease with a dynamic owner (includes strong and hidden roots) |
+| H4 | `register_glue` | `StrongRoot`, `RefSlot`, `BufRefs`, `Enum` of a dynamic owner (covers `BufGrow`/`SegGrow`) |
+| H5 | `store` | a counted handle of a dynamic owner replaced by an uncounted one |
+| H6 | `bork_ref_drop`, `move_ref` | any counted release or move; the owner is unknown |
+| H7 | `run_drops` | `Enum` and `Opaque` callbacks, whoever owns them |
+
+One exception to H6: the runtime's own `RefSlot`/`BufRefs` glue of an owner outside `D` reports nothing, because those
+leases are not in `E`. A destroyed target is still reported by H2. Generated code moves a managed handle out of a slot
+only through `bork_ref_move_out` (`SlotTake` included).
+
+**Maintenance rule.** Every new path that can change `D` or `E` needs a hook and a regression test; `debug-runtime`
+re-traces the graph before each collection and aborts if it differs under an unchanged token.
+
 ---
 
 ## 10. Destruction engine
