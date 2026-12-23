@@ -1,0 +1,16 @@
+24 runs; 258 functions in the profile, 131 of them never ran in training
+TMP/pg1: profile 76832 bytes, archive 22500834 bytes, 6 s. Now rebuild bork.
+manifest.txt
+runtime.profdata
+24 runs; 258 functions in the profile, 131 of them never ran in training
+CALLER/pg2: profile 76832 bytes, archive 22500762 bytes, 8 s. Now rebuild bork.
+manifest.txt
+runtime.profdata
+same manifest but for the hashes
+24 runs; 258 functions in the profile, 131 of them never ran in training
+rustc has complaints about the profile:
+warning: mismatch
+rustc complains: exit 1
+(llvm-profdata merge failed)
+merge fails: exit 1
+old profile untouched, nothing left behind

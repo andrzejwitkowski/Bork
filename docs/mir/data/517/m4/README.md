@@ -42,7 +42,7 @@ ac843e5 against de6f979, same build on both sides, 30 copies:
 | `op_ref_update` rc-hybrid | 0.996 (0.988-1.003) **PASS** | 0.983 (0.954-1.013) PASS |
 
 Equal instructions, 0.996 of the cycles, fewer L1I misses. The change of the algorithm costs nothing in these cells on the archive of `build.rs`, which is the one #503 measures.
-The old verdict on the archive of `cargo build --release` stays UNRESOLVED; it was not measured again, and closing the exception is for the owner.
+The old verdict on the archive of `cargo build --release` stays UNRESOLVED; it was not measured again. The owner closed the exception for the archive of `build.rs` (`../decision.md`).
 
 ## Limits
 

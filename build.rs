@@ -38,7 +38,7 @@ fn out_dir() -> PathBuf {
 /// The runtime has no dependencies; a nested `cargo` would contend for the outer build's locks.
 fn runtime_rustc() -> Command {
     let mut command = rustc();
-    command.args(["--crate-name", "bork_runtime", "--crate-type", "staticlib", "--edition", "2021"]);
+    command.args(profile::RUSTC_ARGS.split(' '));
     command
 }
 
@@ -101,12 +101,11 @@ fn build_pgo_runtime() {
 }
 
 fn pgo_archive(output: &Path) -> Result<(), String> {
-    let manifest = fs::read_to_string(MANIFEST).map_err(|err| format!("MISSING: {MANIFEST}: {err}"))?;
-    let data = fs::read(PROFILE).map_err(|err| format!("MISSING: {PROFILE}: {err}"))?;
+    let (manifest, data) = profile::stored(Path::new(MANIFEST), Path::new(PROFILE))?;
     let version = run(rustc().arg("-vV"))?;
     let field = |name: &str| version.lines().find_map(|line| line.strip_prefix(name)).unwrap_or("unknown").to_string();
     let current = profile::Current {
-        rustc: version.lines().next().unwrap_or("unknown").to_string(),
+        rustc: profile::one_line(&version),
         llvm: field("LLVM version: "),
         target: field("host: "),
         inputs: inputs_hash()?,

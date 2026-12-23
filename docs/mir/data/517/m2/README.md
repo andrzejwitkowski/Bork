@@ -2,15 +2,15 @@
 
     PERFORMANCE: PASS. Aggregate of the runtime cells 0.876 of the ordinary archive, every runtime cell passes
     STABILITY: UNRESOLVED. More files run slowly than with the ordinary archive, and the slowest are far slower
-    align,pgo: PASS against none in all 10 cells
+    align,pgo: PASS against none in all 10 cells. NOT shown to be better than pgo alone: UNRESOLVED against it in `op_ref_update` rc and `adaptive_churn` rc
     MEMORY, BUILD TIME, SIZE: within the limits
-    RECOMMENDATION: KEEP as an option. `default` stays `none`
+    DECISION OF THE OWNER: KEEP as an option for speed, not as a cure for unstable runtimes. `default` stays `none`
 
 One shared Zen 5. Gates were fixed before measuring: `GATES.md`. A = ordinary archive, P = PGO archive; hashes and the manifest of the profile: `MANIFEST.txt`. All rows: `tables.md`, `files.md`, `tail.md`.
 
 ## What it does
 
-`build.rs` compiles a second archive with one codegen unit and the stored profile, if the manifest matches rustc, LLVM, target, flags and the runtime sources exactly. `--layout=pgo` links it. The ordinary archive is the same file as before, to the byte.
+`build.rs` compiles a second archive with one codegen unit and the stored profile, if the manifest matches all of `rustc -vV`, every argument and the runtime sources exactly. `--layout=pgo` links it. The ordinary archive is the same file as before, to the byte.
 States of the profile, tried through the real build: `profile-states.txt`. How to make it again: `crates/bork_runtime/pgo/README.md`.
 
 ## 1. Performance (21 function orders x 5 runs)
@@ -42,7 +42,7 @@ So slowness belongs neither to the order of the functions nor to the file, but t
 ## 4. `align,pgo` (12 program offsets x 5 runs)
 
 - Against `none`: PASS in all 10 cells, 0.782-0.938. The two loop programs keep the gain of `align` (0.938 and 0.932; spread 18% to under 3%), the others that of `pgo`.
-- Against `pgo` alone: eight cells PASS. `op_ref_update` 0.995 (0.951-1.034) and `adaptive_churn` 1.006 (0.975-1.038) are UNRESOLVED, because of slow files on both sides. No cell is confirmed slower.
+- Against `pgo` alone: eight cells PASS. `op_ref_update` 0.995 (0.951-1.034) and `adaptive_churn` 1.006 (0.975-1.038) are UNRESOLVED, because of slow files on both sides. No cell is confirmed slower. So the combination is for programs with tight loops of their own, not a better `pgo`.
 
 ## 5. Memory (`memory.md`), gate max(1 MiB, 5%)
 
@@ -64,5 +64,8 @@ So slowness belongs neither to the order of the functions nor to the file, but t
 
 ## 8. Correctness
 
-12 compiled test suites, the whole program corpus among them, pass when they link the PGO archive (`suites-on-pgo.txt`). Same exported functions, no counters in the archive. 7 of 7 mutations detected (`mutations.txt`). The lease ledger exists only in the debug runtime, which PGO does not touch.
+12 compiled test suites, the whole program corpus among them, pass when they link the PGO archive (`suites-on-pgo.txt`). Same exported functions, no counters in the archive. 7 of 7 mutations detected, and 3 of 3 of the qualification test (`mutations.txt`). The lease ledger exists only in the debug runtime, which PGO does not touch.
+`tests/pgo_qualification.rs` proves that PGO is really used: it fails with an unusable profile, compares the program to the byte with one that names the archive itself, looks for hot sections, and compares five programs under four policies with ordinary builds. It is ignored in an ordinary `cargo test`; CI has a job for it.
+The profile script writes to any directory, and a failed run leaves the old profile as it was (`profile-script.txt`).
+The manifest got a second format after the measurements (whole toolchain, all arguments). Profile and archive are the measured ones, to the byte.
 `NOT_RUN`: another processor, the `paged` allocator.

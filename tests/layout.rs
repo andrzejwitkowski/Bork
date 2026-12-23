@@ -128,53 +128,22 @@ fn a_debug_build_skips_align_with_a_warning_or_fails_when_strict() {
     assert!(stderr(&build).contains("effective layout: none; skipped: align"), "{}", stderr(&build));
 }
 
-/// Whether this compiler was built with a usable profile: with another rustc than that of the manifest it is not, and then `pgo` has to say so.
-fn pgo_usable(dir: &Path) -> bool {
-    let strict = bork(dir, &["--layout=pgo", "--layout-strict"]);
-    let build = bork(dir, &["--layout=pgo"]);
+/// Holds with any profile: `pgo` is applied without a word, or it is skipped with its status and a strict build fails.
+/// That it is really applied is the business of `tests/pgo_qualification.rs`.
+#[test]
+fn pgo_is_applied_or_says_why_not() {
+    let dir = dir("pgo");
+    let strict = bork(&dir, &["--layout=pgo", "--layout-strict"]);
+    let build = bork(&dir, &["--layout=pgo"]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
     if strict.status.success() {
         assert_eq!((stderr(&strict), stderr(&build)), (String::new(), String::new()));
-        return true;
+        return;
     }
     assert_eq!(strict.status.code(), Some(2));
     for message in [stderr(&strict), stderr(&build)] {
-        assert!(["MISSING", "INVALID", "INCOMPATIBLE", "STALE"].iter().any(|status| message.contains(&format!("pgo (profile {status}"))), "{message}");
+        assert!(["MISSING", "INVALID", "INCOMPATIBLE", "STALE"].iter().any(|status| message.contains(&format!("pgo (profile {status}: "))), "{message}");
     }
-    eprintln!("SKIPPED, no usable profile: {}", stderr(&build));
-    false
-}
-
-/// Functions of the C interface in a linked program or an archive, and whether it holds profiling counters.
-fn symbols(file: &Path) -> (BTreeSet<String>, bool) {
-    let output = Command::new("nm").arg(file).output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let interface = text.lines().filter_map(|line| line.split_once(" T bork_")).map(|(_, name)| name.to_string()).collect();
-    (interface, text.contains("__llvm_prf") || text.contains("__llvm_profile"))
-}
-
-#[test]
-fn pgo_links_the_profiled_archive_with_the_same_interface_and_no_counters() {
-    let (plain, pgo) = (dir("pgo-plain"), dir("pgo"));
-    if !pgo_usable(&pgo) {
-        return;
-    }
-    assert_eq!(bork(&plain, &[]).status.code(), Some(0));
-    let (a, b) = (plain.join("main"), pgo.join("main"));
-    assert_ne!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
-    let ((before, _), (after, counters)) = (symbols(&a), symbols(&b));
-    assert!(before.len() > 20 && before == after, "{:?}", before.symmetric_difference(&after));
-    assert!(!counters);
-    let run = |binary: &Path| Command::new(binary).output().unwrap();
-    assert_eq!(run(&a), run(&b));
-
-    // The order of the list has no meaning, and every build gives the same bytes.
-    let mut both = Vec::new();
-    for list in ["--layout=align,pgo", "--layout=pgo,align", "--layout=pgo,align"] {
-        assert_eq!(bork(&pgo, &[list]).status.code(), Some(0));
-        both.push(fs::read(&b).unwrap());
-    }
-    assert!(both[0] == both[1] && both[1] == both[2]);
 }
 
 #[test]

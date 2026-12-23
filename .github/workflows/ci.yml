@@ -53,8 +53,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
+    outputs:
+      qualify: ${{ steps.pgo.outputs.qualify }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the changed files of a pull request, for the PGO step
 
       - name: Install Rust toolchain
         # The version of the PGO profile of the runtime (crates/bork_runtime/pgo). Raise both together.
@@ -73,6 +77,15 @@ jobs:
 
       - name: Test with codegen
         run: cargo test --workspace --features codegen --verbose
+
+      # A stale profile does not fail a change that has nothing to do with PGO, but it does not count as tested either.
+      - name: State of the PGO profile
+        id: pgo
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then git diff --name-only "$BASE...HEAD" > changed.txt; else : > changed.txt; fi
+          scripts/pgo_ci.sh target/debug/bork changed.txt
 
       - name: Bundle libLLVM beside the release binary
         run: |
@@ -95,3 +108,35 @@ jobs:
           code=0
           "$stage/main" || code=$?
           test "$code" -eq 7
+
+  # Skipped, not green, when the profile is stale. When it runs, it passes only if `pgo` was really applied.
+  pgo:
+    name: PGO qualification (real profile)
+    needs: codegen
+    if: needs.codegen.outputs.qualify == 'true'
+    runs-on: ubuntu-latest
+    env:
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        # The version of the PGO profile of the runtime (crates/bork_runtime/pgo). Raise both together.
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Install LLVM 23 and clang
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          source /etc/os-release
+          echo "deb http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update
+          sudo apt-get install --yes llvm-23-dev clang gdb
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build with the profile and compare
+        run: |
+          set -o pipefail
+          cargo test --features codegen --test pgo_qualification -- --include-ignored | tee pgo.log
+          grep -q '^test result: ok. 2 passed; 0 failed; 0 ignored' pgo.log
