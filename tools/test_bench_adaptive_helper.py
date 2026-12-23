@@ -163,7 +163,7 @@ def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, an
 def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str) -> dict[str, str]:
     """The record that goes with `gc`: every collection a miss for want of a certificate, `noops` settled as Active."""
     times = {f: "none" if gc["timing"] == "0" else "0" for f in (*helper.MEMO_TIMES, *helper.PRUNE_TIMES)}
-    d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS)}, **times}
+    d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS)}, **times}
     d.update(certified_noop=str(noops), noop_active=str(noops), miss_none=gc["collections"])
     return d | over
 
@@ -1134,7 +1134,7 @@ def test_memo_validation() -> None:
     gc = lambda t: make_gc(mode="rc", timing=t)
     runs = [(0, "ok\n", "", 60_000_000, None), ok_mem(gc=gc("0")), ok_timing(gc=gc("1"))]
     rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
-    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 7, obj
+    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 8, obj
     for i, label in ((1, "gc_memo"), (2, "timing_memo")):
         text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith(("bork gc memo:", "bork gc prune:")))
         broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
@@ -1213,6 +1213,51 @@ def test_propagation_records() -> None:
             write_jsonl(path, rows)
             found = "prune_propagated_seeds" in run_validate_accept(path).stderr
         assert found == want, schema
+
+
+def test_hint_records() -> None:
+    gc = make_gc()
+    gc = gc | {"counted_polls": str(int(gc["counted_polls"]) + 2)}
+    # Five generations: one settled by the hint alone, one by the hint and the scan; the hint missed in two of the others.
+    ok = {f"prune_{k}": v for k, v in dict(
+        original_seeds="9", checked_seeds="8", pruned_seeds="4", remaining_seeds="5", hits="1", misses="7", unknown="1",
+        fully_pruned_batches="2", noop_active="2", resolved_generations="5", executed_analyses="3",
+        propagated_seeds="1", scanned_units="96", propagation_generations="1", propagation_misses="2",
+        hint_attempts="4", hint_hits="2", hint_units="41", hint_miss_limit="1", hint_miss_owner_unproven="1").items()}
+    check = lambda rec, **kw: ";".join(helper.validate_memo([rec], gc, "rc", False, **kw))
+    good = make_memo(gc) | ok
+    assert check(good) == "", check(good)
+    for field, value, rule in (("pruned_seeds", "3", "R6"), ("hint_hits", "3", "R9"), ("hint_hits", "0", "R7"), ("hint_attempts", "5", "R9"),
+                               ("hint_miss_not_found", "1", "R9"), ("hint_units", "3", "R9: hint_units"), ("hint_units", "137", "R9: hint_units"),
+                               ("propagation_generations", "4", "R8")):
+        assert rule in check(good | {f"prune_{field}": value}), (field, value, check(good | {f"prune_{field}": value}))
+    # No attempt, nothing else; and no more attempts than generations or candidates without a root.
+    zero = make_memo(gc) | {"prune_resolved_generations": "3", "prune_executed_analyses": "3", "prune_original_seeds": "3", "prune_checked_seeds": "3",
+                            "prune_misses": "3", "prune_remaining_seeds": "3"}
+    gc0 = gc | {"counted_polls": str(int(gc["counted_polls"]) - 2)}
+    assert helper.validate_memo([zero], gc0, "rc", False) == []
+    for field in helper.HINT_COUNTERS:
+        assert "R9" in ";".join(helper.validate_memo([zero | {field: "1"}], gc0, "rc", False)), field
+    many = zero | {"prune_hint_attempts": "4", "prune_hint_units": "4", "prune_hint_miss_owner_gone": "4"}
+    assert "R9: hint_attempts too high" in ";".join(helper.validate_memo([many], gc0, "rc", False))
+    # A new record must have every field; only a runtime (or a row) from before #512 may lack them.
+    for field in helper.HINT_COUNTERS:
+        assert field in check({k: v for k, v in good.items() if k != field}), field
+    old = {k: v for k, v in zero.items() if k not in helper.HINT_COUNTERS}
+    assert helper.validate_memo([old], gc0, "rc", False, hint=False) == [] and helper.validate_memo([old], gc0, "rc", False) != []
+    assert helper.memo_records(fmt_memo(good)) == [good]
+    phases = helper.memo_phases([good | {"at": at} for at in ("1001", "1002", "exit")])
+    assert phases["build"]["prune_hint_units"] == 41 and phases["stable_loop"]["prune_hint_units"] == 0, phases
+    for schema, want in ((6, False), (7, False), (8, True), (None, True)):
+        rows = make_full_rows()
+        row = next(r for r in rows if r["policy"] == "rc" and r["workload"] not in helper.STEADY_WORKLOADS)
+        row["schema_version"] = schema
+        for key in ("gc_memo", "timing_memo"):
+            row[key] = [{k: v for k, v in d.items() if k not in helper.HINT_COUNTERS} for d in row[key]]
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "rows.jsonl")
+            write_jsonl(path, rows)
+            assert ("prune_hint_attempts" in run_validate_accept(path).stderr) == want, schema
 
 
 def test_accept_checks_every_stored_memo_record() -> None:
@@ -1379,6 +1424,7 @@ def main() -> int:
     test_memo_validation()
     test_prune_records()
     test_propagation_records()
+    test_hint_records()
     test_accept_checks_every_stored_memo_record()
     test_pause_flag_and_pre_gate()
     test_ab_separate_compilers()

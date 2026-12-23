@@ -1021,16 +1021,18 @@ one with too many slots, is otherwise analysed. Stopping the closure at a proven
 to save at most a third where it applies; it is not implemented.
 
 **Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
-from the registries. The `Full` oracle of §9.6 covers pruned generations. It also requires that no pruned candidate is in the set `Full` would destroy: the
+from the registries. Random sequences over containers compare every step with a run without the hint. The `Full` oracle of §9.6 covers pruned generations. It also requires that no pruned candidate is in the set `Full` would destroy: the
 comparison of the results alone would miss a wrong proof if another candidate reaches the same arena.
 
 **Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown= propagated_seeds=
-scanned_units= propagation_generations= propagation_misses=
-fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
+scanned_units= propagation_generations= propagation_misses= hint_attempts= hint_hits= hint_units= hint_miss_owner_gone=
+hint_miss_owner_unproven= hint_miss_not_found= hint_miss_limit= hint_miss_other_target= fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
 generations at a tracked poll without a certificate and without a due `Full`. `checked` leaves out candidates that died since
-they were buffered; a batch is fully pruned if all checked ones were. `hits` are direct roots only, `pruned = hits + propagated`, and
+they were buffered; a batch is fully pruned if all checked ones were. `hits` are direct roots only, a verified hint counts in `hint_hits` alone, `pruned = hits + hint_hits + propagated`, and
 `propagation_misses` sums `N0` over the scans that ran, so `scanned_units <= 64 * propagation_generations + 32 * propagation_misses`. The bound itself
-holds per generation; the sums only follow from it. The two times exist only with
+holds per generation, hint units included; the sums only follow from it. `scanned_units` is the scan alone. `hint_attempts` = `hint_hits` + the five misses, at most one per generation, and
+`hint_attempts <= hint_units <= 34 * hint_attempts`. The owner is judged before its registry is searched, so every edge verified is a witness: the misses say why the others were not.
+The harness reads these fields since schema 8. The two times exist only with
 timing on. They cover the walk over the batch alone, for settled and for analysed batches. In an analysed batch that time is
 also part of `analysis_ns` and of the pause, so it must not be added to them; a settled one is no pause. A pruned generation is no certificate miss, so
 `counted_polls = collections - cause_forced + certified_noop + fully_pruned_batches + deferred`.
