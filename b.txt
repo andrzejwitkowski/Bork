@@ -1,0 +1,15 @@
+requested = default
+resolved = none
+effective = none
+strict = false
+skipped = none
+pgo_profile_status = COMPATIBLE
+pgo_profile_sha3_256 = 8970428fbf81bcbd04f0503156da5788ddd85243dda842e8051c5f7a30604595
+runtime_archive = /home/enrju/projects/Bork/.worktrees/517-code-layout/target/debug/build/bork-f39b391ac79f0f43/out/libbork_runtime.a
+runtime_origin = build.rs
+runtime_codegen_units = default
+runtime_rustc = rustc 1.97.1 (8bab26f4f 2026-07-14); binary: rustc; commit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452; commit-date: 2026-07-14; host: x86_64-unknown-linux-gnu; release: 1.97.1; LLVM version: 22.1.6
+ordinary_archive = /home/enrju/projects/Bork/.worktrees/517-code-layout/target/debug/build/bork-f39b391ac79f0f43/out/libbork_runtime.a
+target = x86_64-pc-linux-gnu
+target_cpu = znver5
+compiler_llvm = 23.1.3

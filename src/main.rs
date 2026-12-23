@@ -80,7 +80,12 @@ fn build_command(args: Vec<String>) -> ! {
             "--emit-mir" => emit_mir = true,
             "--layout-strict" => strict = true,
             "--layout-report" => match args.next() {
-                Some(path) => report = Some(PathBuf::from(path)),
+                Some(path) => {
+                    if report.replace(PathBuf::from(path)).is_some() {
+                        eprintln!("--layout-report given twice");
+                        usage(2);
+                    }
+                }
                 None => {
                     eprintln!("--layout-report requires a path");
                     usage(2);
@@ -125,11 +130,11 @@ fn build_command(args: Vec<String>) -> ! {
         run_emit_mir(&path, output.as_deref())
     }
     let output = output.unwrap_or_else(|| PathBuf::from(&path).with_extension(""));
-    if report.as_deref().is_some_and(|report| paths_overlap(&path, report) || report == output) {
+    if report.as_deref().is_some_and(|report| paths_overlap(path.as_ref(), report) || paths_overlap(&output, report)) {
         eprintln!("error: the layout report would overwrite the input or the program");
         process::exit(2);
     }
-    if paths_overlap(&path, &output) {
+    if paths_overlap(path.as_ref(), &output) {
         eprintln!("error: output path would overwrite input file");
         process::exit(2);
     }
@@ -145,7 +150,7 @@ fn run_emit_mir(path: &str, output: Option<&std::path::Path>) -> ! {
         Ok(text) => {
             match output {
                 Some(file) => {
-                    if paths_overlap(path, file) {
+                    if paths_overlap(path.as_ref(), file) {
                         eprintln!("error: output path would overwrite input file");
                         process::exit(2);
                     }
@@ -191,6 +196,11 @@ fn run_build(path: &str, output: &std::path::Path, debug: bool, layout: &str, st
                 eprintln!("warning: {warning}");
             }
             if let Some(path) = report {
+                // Checked before the build as well; now the program exists, and with it what a file system thinks of the two names.
+                if paths_overlap(output, path) {
+                    eprintln!("error: the layout report would overwrite the program");
+                    process::exit(2);
+                }
                 if let Err(err) = fs::write(path, plan.report()) {
                     eprintln!("error: {}: {err}", path.display());
                     process::exit(2);
@@ -215,20 +225,38 @@ fn run_build(_path: &str, _output: &std::path::Path, _debug: bool, _layout: &str
     process::exit(2);
 }
 
-fn paths_overlap(input: &str, output: &std::path::Path) -> bool {
-    if std::path::Path::new(input) == output {
-        return true;
-    }
-    if matches!((fs::canonicalize(input), fs::canonicalize(output)), (Ok(a), Ok(b)) if a == b) {
+/// Whether writing one path would write the other: the same path, another spelling of it, a link to it, or a hard link. Neither has to exist yet.
+fn paths_overlap(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b || matches!((write_target(a), write_target(b)), (Some(a), Some(b)) if a == b) {
         return true;
     }
     // A hard link is a different path to the same file; `fs::write` would truncate the source through it.
     #[cfg(unix)]
-    if let (Ok(a), Ok(b)) = (fs::metadata(input), fs::metadata(output)) {
+    if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b)) {
         use std::os::unix::fs::MetadataExt;
         return a.dev() == b.dev() && a.ino() == b.ino();
     }
     false
+}
+
+/// The file that writing to `path` creates or replaces, without links and `..`. `None` if its directory does not exist.
+fn write_target(path: &std::path::Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    // A link to a file that does not exist yet cannot be canonicalized, but a write goes through it. The limit is that of Linux.
+    for _ in 0..40 {
+        if let Ok(found) = fs::canonicalize(&path) {
+            return Some(found);
+        }
+        let directory = match path.parent() {
+            Some(parent) if parent != std::path::Path::new("") => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        match fs::read_link(&path) {
+            Ok(target) => path = directory.join(target),
+            Err(_) => return Some(fs::canonicalize(directory).ok()?.join(path.file_name()?)),
+        }
+    }
+    None
 }
 
 fn read_source(path: &str) -> String {

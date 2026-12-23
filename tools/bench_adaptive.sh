@@ -157,7 +157,9 @@ build_args=(--bork "$bork")
 [[ -n "$runtime_lib" ]] && build_args+=(--runtime-lib "$runtime_lib")
 [[ -n "$layout" ]] && build_args+=(--layout "$layout")
 printf 'fun main() {}\n' > "$work/probe.bork"
-linked_lib=$(python3 "$helper" build-program "${build_args[@]}" --src "$work/probe.bork" --out "$work/probe") || exit 2
+probe_args=()
+[[ -n "$out_file" ]] && probe_args=(--campaign "$out_file")
+linked_lib=$(python3 "$helper" build-program "${build_args[@]}" "${probe_args[@]}" --src "$work/probe.bork" --out "$work/probe") || exit 2
 
 bork_hash_pre=$(sha256sum "$bork" | awk '{print $1}')
 lib_hash_pre=$(sha256sum "$linked_lib" | awk '{print $1}')
@@ -239,9 +241,8 @@ for f in "${all_files[@]}"; do
         mkdir -p "$out_file.bin"
         bin="$out_file.bin/$name-$key"
     fi
-    if [[ ! -x "$bin" ]]; then
-        python3 "$helper" build-program "${build_args[@]}" --src "$src" --out "$bin" > /dev/null
-    fi
+    # A program from before is measured again only if it is still what its record says.
+    python3 "$helper" build-program "${build_args[@]}" --keep --src "$src" --out "$bin" > /dev/null
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff" --bork-sha256 "$bork_hash_pre" --lib-sha256 "$lib_hash_pre")
     [[ -n "$expect_off" ]] && args_base+=(--expect-off-stdout "$expect_off")
@@ -249,6 +250,7 @@ for f in "${all_files[@]}"; do
     [[ "$steady" == "1" ]] && args_base+=(--steady)
     [[ "$rlat" == "1" ]] && args_base+=(--rlat)
     args_base+=(--src "$src" --rep "$rep" --l "$l_default")
+    [[ -n "$layout" ]] && args_base+=(--layout "$layout")
     [[ -n "$campaign_id" ]] && args_base+=(--campaign-id "$campaign_id")
     [[ -n "$timeout_s" ]] && args_base+=(--timeout-s "$timeout_s")
     [[ -n "$resume" ]] && args_base+=(--resume "$out_file")

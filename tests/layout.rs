@@ -108,6 +108,7 @@ fn contradicting_or_pointless_layout_options_exit_two() {
         (&["--emit-mir", "--layout-strict"], "--emit-mir"),
         (&["--layout", "align"], "unknown flag"),
         (&["--emit-mir", "--layout-report", "x"], "--emit-mir"),
+        (&["--layout-report", "a.txt", "--layout-report", "b.txt"], "given twice"),
     ] {
         let dir = dir("contradicting");
         let build = bork(&dir, args);
@@ -189,7 +190,11 @@ fn the_report_names_the_linked_archive_and_every_skipped_layout() {
         move |key: &str| text.lines().find_map(|line| line.strip_prefix(&format!("{key} = "))).unwrap_or_else(|| panic!("no {key}: {text}")).to_string()
     };
     let plain = report(&[], None);
-    assert_eq!([plain("requested"), plain("effective"), plain("skipped"), plain("strict")], ["none", "none", "none", "false"]);
+    // The alias, and what it stands for. A change of the default changes `resolved` here, and nothing in the harness.
+    assert_eq!([plain("requested"), plain("resolved"), plain("effective"), plain("skipped"), plain("strict")], ["default", "none", "none", "none", "false"]);
+    assert_eq!(report(&["--layout=default"], None)("requested"), "default");
+    let none = report(&["--layout=none"], None);
+    assert_eq!([none("requested"), none("resolved")], ["none", "none"]);
     assert_eq!([plain("runtime_archive"), plain("runtime_origin")], [env!("BORK_RUNTIME_LIB"), "build.rs"]);
 
     let mine = dir.join("mine.a");
@@ -210,4 +215,54 @@ fn the_report_names_the_linked_archive_and_every_skipped_layout() {
     let path = dir.join("none.txt");
     let failed = bork(&dir, &["-g", "--layout=align", "--layout-strict", "--layout-report", path.to_str().unwrap()]);
     assert!(failed.status.code() == Some(2) && !path.exists());
+}
+
+/// The report never lands on the source or on the program, however the path is written, and whether or not the files exist yet.
+#[cfg(unix)]
+#[test]
+fn the_report_overwrites_neither_the_source_nor_the_program() {
+    use std::os::unix::fs::symlink;
+    let dir = dir("report-paths");
+    let real = dir.join("real");
+    let _ = fs::remove_dir_all(&real);
+    fs::create_dir_all(real.join("sub")).unwrap();
+    let (source, program) = (real.join("p.bork"), real.join("p"));
+    fs::write(&source, SOURCE).unwrap();
+    for (link, target) in [("alias", "real"), ("to-program", "real/p"), ("to-source", "real/p.bork"), ("chain", "to-program"), ("hard-source", ""), ("hard-program", "")] {
+        let _ = fs::remove_file(dir.join(link));
+        if !target.is_empty() {
+            symlink(target, dir.join(link)).unwrap();
+        }
+    }
+    fs::hard_link(&source, dir.join("hard-source")).unwrap();
+    let build = |report: &Path, output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_bork")).current_dir(&real).args(["build", "-o"]).arg(output).arg("--layout-report").arg(report).arg(&source).output().unwrap()
+    };
+    let refused = |report: &Path, output: &Path| {
+        let before = fs::read(&program).ok();
+        let result = build(report, output);
+        assert!(result.status.code() == Some(2) && stderr(&result).contains("would overwrite"), "{} on {}: {}", report.display(), output.display(), stderr(&result));
+        assert_eq!(fs::read_to_string(&source).unwrap(), SOURCE);
+        assert_eq!(fs::read(&program).ok(), before);
+    };
+    for exists in [false, true] {
+        assert_eq!(program.exists(), exists);
+        for report in ["real/p", "real/./p", "real/sub/../p", "alias/p", "to-program", "chain", "real/p.bork", "alias/sub/../p.bork", "to-source", "hard-source"] {
+            refused(&dir.join(report), &program);
+        }
+        refused(Path::new("p"), &program);
+        refused(&program, Path::new("p"));
+        refused(Path::new("./p"), &dir.join("chain"));
+        if !exists {
+            // Another name in the same directory is fine, through a link too, and so is a file that is already there.
+            for report in ["real/r.txt", "alias/r.txt"] {
+                let result = build(&dir.join(report), &program);
+                assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+                assert!(fs::read_to_string(real.join("r.txt")).unwrap().starts_with("requested = "));
+            }
+        }
+    }
+    fs::hard_link(&program, dir.join("hard-program")).unwrap();
+    refused(&dir.join("hard-program"), &program);
+    assert!(Command::new(&program).output().unwrap().status.success());
 }

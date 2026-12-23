@@ -283,33 +283,59 @@ def watched(proc: subprocess.Popen, wait):
             timer.cancel()
 
 
+# From this schema on a row says how its program was built.
+LAYOUT_SCHEMA = 10
 LAYOUT_FIELDS = (
-    "requested", "effective", "strict", "skipped", "pgo_profile_status", "pgo_profile_sha3_256", "runtime_sha256", "runtime_origin",
+    "requested", "resolved", "effective", "strict", "skipped", "pgo_profile_status", "pgo_profile_sha3_256", "runtime_sha256", "runtime_origin",
     "runtime_codegen_units", "runtime_rustc", "target", "target_cpu", "compiler_llvm", "linker", "artifact_sha256",
 )
+# What is known about a runtime by where it comes from.
+RUNTIME_UNITS = {"build.rs": "default", "build.rs, pgo": "1", "BORK_RUNTIME_LIB": "unknown"}
 
 
 def layout_names(layout: str | None) -> str:
-    """One spelling per layout: `pgo,align` and `align,pgo` are the same build."""
-    return ",".join(sorted(layout.split(","))) if layout and layout != "default" else "none"
+    """One spelling per request: `pgo,align` and `align,pgo` are the same build. `default` stays `default`: only the compiler knows what it stands for."""
+    return ",".join(sorted(layout.split(","))) if layout else "default"
 
 
 def layout_errors(layout: object, want: str | None) -> list[str]:
-    """Why a row or a build does not show that it has the layout `want`. No record is an error, never a pass."""
+    """Why a row or a build does not show that it was built as `want` (no `want` is `default`). No record is an error, never a pass."""
     if not isinstance(layout, dict):
         return ["layout not recorded"]
-    if missing := [f for f in LAYOUT_FIELDS if layout.get(f) in (None, "")]:
-        return [f"layout without {missing}"]
-    errs = []
-    if layout["requested"] != layout_names(want) or layout["effective"] != layout_names(want):
-        errs.append(f"layout mismatch: want {layout_names(want)}, requested {layout['requested']}, effective {layout['effective']}, skipped {layout['skipped']}")
-    if layout_names(want) != "none" and layout["strict"] != "true":
-        errs.append("a layout that was asked for was not built with --layout-strict")
-    pgo = "pgo" in layout["effective"].split(",")
-    if pgo and (layout["pgo_profile_status"] != "COMPATIBLE" or layout["runtime_origin"] != "build.rs, pgo" or layout["runtime_codegen_units"] != "1"):
-        errs.append(f"layout says pgo, but the profile is {layout['pgo_profile_status']} and the runtime {layout['runtime_origin']}")
+    if wrong := [f for f in LAYOUT_FIELDS if not isinstance(layout.get(f), str) or not layout[f]]:
+        return [f"layout without {wrong}"]
+    errs = [f"layout: {f}={layout[f]!r} is not a hash" for f in ("runtime_sha256", "artifact_sha256") if not HEX64_RE.fullmatch(layout[f])]
+    want, resolved, effective = layout_names(want), layout["resolved"], layout["effective"]
+    # An alias resolves to what the compiler says; anything else resolves to itself.
+    if layout["requested"] != want or (want != "default" and resolved != want) or resolved == "default":
+        errs.append(f"layout mismatch: want {want}, requested {layout['requested']}, resolved {resolved}")
+    if effective != resolved or layout["skipped"] != "none":
+        errs.append(f"layout mismatch: want {want}, that is {resolved}, but effective {effective}, skipped {layout['skipped']}")
+    if layout["strict"] != "true":
+        errs.append("not built with --layout-strict")
+    if RUNTIME_UNITS.get(layout["runtime_origin"]) != layout["runtime_codegen_units"]:
+        errs.append(f"a runtime from {layout['runtime_origin']!r} with codegen units {layout['runtime_codegen_units']!r}")
+    status, profile = layout["pgo_profile_status"], layout["pgo_profile_sha3_256"]
+    if not HEX64_RE.fullmatch(profile) and (profile != "none" or status == "COMPATIBLE"):
+        errs.append(f"layout: pgo_profile_sha3_256={profile!r} is not a hash, the profile is {status}")
+    pgo = "pgo" in effective.split(",")
+    if pgo and (status != "COMPATIBLE" or layout["runtime_origin"] != "build.rs, pgo"):
+        errs.append(f"layout says pgo, but the profile is {status} and the runtime {layout['runtime_origin']}")
     if not pgo and layout["runtime_origin"] == "build.rs, pgo":
         errs.append("the PGO runtime was linked without pgo in the layout")
+    return errs
+
+
+def campaign_errors(rows: list[tuple[str, object]]) -> list[str]:
+    """`rows`: (name, layout). The programs of one campaign differ in themselves only: one request, one profile, one runtime, one toolchain, one target."""
+    errs, first = [], None
+    for name, layout in rows:
+        if not isinstance(layout, dict):
+            continue  # layout_errors has it
+        common = {f: layout.get(f) for f in LAYOUT_FIELDS if f != "artifact_sha256"}
+        first = first or (name, common)
+        if differ := [f for f in common if common[f] != first[1][f]]:
+            errs.append(f"{name}: not of the same campaign as {first[0]}: {', '.join(f'{f} {common[f]!r}, there {first[1][f]!r}' for f in differ)}")
     return errs
 
 
@@ -321,15 +347,18 @@ def linker_version() -> str:
     return tool_version(name) if name else "unavailable"
 
 
+def reports_layout(bork: str) -> bool:
+    return "--layout-report" in subprocess.run([bork, "--help"], capture_output=True, text=True).stdout
+
+
 def build_program(bork: str, src: str, binary: str, runtime_lib: str | None, layout: str | None) -> None:
     """Builds `src` and stores what was really built in `binary + ".layout.json"`. Raises rather than leave a program with another layout.
 
-    An explicit `layout` is always strict. Without one the default of the compiler is built, which may be a compiler too old to report.
+    Always strict. Without a `layout` the default of the compiler is built, which may be a compiler too old to report.
     """
     if runtime_lib and "pgo" in layout_names(layout).split(","):
         raise RuntimeError("pgo chooses the runtime itself: leave --runtime-lib out")
-    help_text = subprocess.run([bork, "--help"], capture_output=True, text=True).stdout
-    reports = "--layout-report" in help_text
+    reports = reports_layout(bork)
     if not reports and (layout or not runtime_lib):
         raise RuntimeError("this compiler cannot report its layout and its runtime: no --layout, and --runtime-lib is needed")
     env = {k: v for k, v in os.environ.items() if k != "BORK_RUNTIME_LIB"}
@@ -343,27 +372,25 @@ def build_program(bork: str, src: str, binary: str, runtime_lib: str | None, lay
     for stale in (report, sidecar, binary):
         if os.path.exists(stale):
             os.remove(stale)
-    build(tmp, ([f"--layout={layout}", "--layout-strict"] if layout else []) + (["--layout-report", report] if reports else []), runtime_lib)
+    build(tmp, [f"--layout={layout or 'default'}", "--layout-strict", "--layout-report", report] if reports else [], runtime_lib)
     if reports:
         with open(report, "r", encoding="utf-8") as fh:
             said = dict(line.rstrip("\n").split(" = ", 1) for line in fh)
         os.remove(report)
-        archive, ordinary = said.pop("runtime_archive"), said.pop("ordinary_archive")
-        if not (archive_sha := file_sha256(archive)):
-            raise RuntimeError(f"the linked runtime {archive} is gone")
+        archive, ordinary = said.pop("runtime_archive", ""), said.pop("ordinary_archive", "")
         result = {
-            **said, "requested": layout_names(said["requested"]), "effective": layout_names(said["effective"]),
-            "runtime_sha256": archive_sha, "linker": linker_version(), "artifact_sha256": file_sha256(tmp),
+            **said, **{f: layout_names(said[f]) for f in ("requested", "resolved", "effective") if f in said},
+            "runtime_sha256": file_sha256(archive), "linker": linker_version(), "artifact_sha256": file_sha256(tmp),
         }
         errs = layout_errors(result, layout)
-        if runtime_lib and archive_sha != file_sha256(runtime_lib):
+        if runtime_lib and result["runtime_sha256"] != file_sha256(runtime_lib):
             errs.append(f"linked {archive}, not {runtime_lib}")
-        if "pgo" in result["effective"].split(","):
+        if not errs and "pgo" in result["effective"].split(","):
             # The word of the compiler is not enough: a build that names the archive itself must give the same program.
-            rest = ",".join(name for name in result["effective"].split(",") if name != "pgo")
+            rest = ",".join(name for name in result["effective"].split(",") if name != "pgo") or "none"
             check = binary + ".check"
-            build(check, [f"--layout={rest}", "--layout-strict"] if rest else [], archive)
-            if archive_sha == file_sha256(ordinary) or file_sha256(check) != file_sha256(tmp):
+            build(check, [f"--layout={rest}", "--layout-strict"], archive)
+            if result["runtime_sha256"] == file_sha256(ordinary) or file_sha256(check) != file_sha256(tmp):
                 errs.append("reported pgo, but the program is not linked with the PGO runtime")
             os.remove(check)
         if errs:
@@ -379,11 +406,38 @@ def built(binary: str) -> dict:
     try:
         with open(binary + ".layout.json", "r", encoding="utf-8") as fh:
             stored = json.load(fh)
+        layout, _ = stored["layout"], stored["runtime_path"]
+        artifact = layout["artifact_sha256"]
     except FileNotFoundError:
         return {}
-    if stored["layout"]["artifact_sha256"] != file_sha256(binary):
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"{binary}: damaged layout record ({exc!r})") from exc
+    if artifact != file_sha256(binary):
         raise RuntimeError(f"{binary} is not the program its layout record describes")
     return stored
+
+
+def check_reused(bork: str, binary: str, runtime_lib: str | None, layout: str | None) -> None:
+    """A resumed campaign measures the program it built before, so that one has to be what a build would give now. Raises if not; it is never rebuilt."""
+    stored = built(binary)
+    if not stored:
+        if layout or not runtime_lib or reports_layout(bork):
+            raise RuntimeError(f"{binary} was built before without a layout record; start a new campaign file")
+        return
+    errs = layout_errors(stored["layout"], layout)
+    if stored["layout"].get("runtime_sha256") != file_sha256(runtime_lib or stored["runtime_path"]):
+        errs.append("the runtime changed since")
+    if errs:
+        raise RuntimeError(f"{binary}, built before: {'; '.join(errs)}")
+
+
+def check_same_campaign(path: str) -> None:
+    """A campaign file holds rows of one schema. Raises if `path` already has rows from before: their layout is unknown, and they must not mix with new ones."""
+    # Failed paired differences carry no schema; they never stand alone.
+    rows = [row for row in read_jsonl_rows(path) if "pair" not in row or "schema_version" in row]
+    old = sorted({str(row.get("schema_version")) for row in rows if row.get("schema_version") != SCHEMA_VERSION})
+    if old:
+        raise RuntimeError(f"{path} has rows of schema {', '.join(old)}, this harness writes {SCHEMA_VERSION}: start a new file")
 
 
 def file_sha256(path: str | None) -> str | None:
@@ -1201,7 +1255,12 @@ def validate_config_match(
 
 def cmd_build_program(args: argparse.Namespace) -> int:
     try:
-        build_program(args.bork, args.src, args.out, args.runtime_lib, args.layout)
+        if args.campaign:
+            check_same_campaign(args.campaign)
+        if args.keep and os.path.isfile(args.out):
+            check_reused(args.bork, args.out, args.runtime_lib, args.layout)
+        else:
+            build_program(args.bork, args.src, args.out, args.runtime_lib, args.layout)
         print(built(args.out).get("runtime_path") or args.runtime_lib)
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -1215,6 +1274,10 @@ def cmd_run_cell(args: argparse.Namespace) -> int:
     STAGE = "unknown"
     try:
         prov = provenance(args)
+        if args.layout and (errs := layout_errors(prov["layout"], args.layout)):
+            raise RuntimeError("; ".join(errs))
+        if prov["layout"] and prov["layout"]["runtime_sha256"] != args.lib_sha256:
+            raise RuntimeError("the program is linked with another runtime than --lib-sha256")
     except RuntimeError as exc:
         print(json.dumps({"workload": args.workload, "alloc": args.alloc, "policy": args.policy, "status": f"FAIL(layout:{exc})"}))
         return 1
@@ -1733,6 +1796,7 @@ def cmd_paired_diff_retry(args: argparse.Namespace) -> int:
                 work=args.work,
                 scale_l=scale_l,
             )
+            res["schema_version"] = SCHEMA_VERSION
             res["layout"], res["ctl_layout"] = built(op_bin).get("layout"), built(ctl_bin).get("layout")
             attempts.append({
                 "attempt": attempt,
@@ -1810,8 +1874,10 @@ def cmd_validate_manifest_dir(args: argparse.Namespace) -> int:
     return 1 if errs else 0
 
 
-def validate_paired_diff_jsonl(path: str, layout: str | None = None, recorded: bool = False, runtime: str | None = None) -> list[str]:
-    """`recorded`: these rows are from schema 10 on (they carry no version themselves), so they must show the layout and the `runtime` of the campaign."""
+def validate_paired_diff_jsonl(path: str, layout: str | None = None, recorded: bool = False, runtime: str | None = None, layouts: list | None = None) -> list[str]:
+    """`recorded`: the rows of the matrix are from LAYOUT_SCHEMA on, so these must be too, and show the layout and the `runtime` of that campaign.
+
+    Their layouts are added to `layouts`, to be compared with those of the matrix."""
     errs = []
     expected = {
         (pair, alloc, policy)
@@ -1853,9 +1919,14 @@ def validate_paired_diff_jsonl(path: str, layout: str | None = None, recorded: b
                 errs.append(f"paired-diff {pair}/{alloc}/{policy}: INCOMPLETE(unresolved) resolution={obj.get('resolution')!r}")
             if obj.get("status") != "ok":
                 errs.append(f"paired-diff {pair}/{alloc}/{policy}: status={obj.get('status')!r}")
+            if not recorded and (obj.get("schema_version") is not None or "layout" in obj or "ctl_layout" in obj):
+                errs.append(f"paired-diff {pair}/{alloc}/{policy}: a new row beside a matrix of historical ones")
             if recorded:
+                if obj.get("schema_version") != SCHEMA_VERSION:
+                    errs.append(f"paired-diff {pair}/{alloc}/{policy}: schema_version={obj.get('schema_version')!r}, the matrix is new")
                 for side in ("layout", "ctl_layout"):
                     errs.extend(f"paired-diff {pair}/{alloc}/{policy}: {side}: {e}" for e in layout_errors(obj.get(side), layout))
+                    layouts.append((f"paired-diff {pair}/{alloc}/{policy}: {side}", obj.get(side)))
                     if isinstance(obj.get(side), dict) and obj[side].get("runtime_sha256") != runtime:
                         errs.append(f"paired-diff {pair}/{alloc}/{policy}: {side}: linked with another runtime than lib_sha256")
             if obj.get("pairs") != PAIRED_DIFF_PAIRS:
@@ -1909,7 +1980,8 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
     seen_keys: set[tuple[str, str, str]] = set()
     seen_workloads: set[str] = set()
     raw_cell_count = 0
-    recorded = False
+    # Rows from before LAYOUT_SCHEMA are judged as the history they are, all of them or none. A layout, `none` and `default` too, needs a record.
+    historical, layouts = 0, []
 
     with open(args.jsonl, "r", encoding="utf-8") as fh:
         for lineno, raw in enumerate(fh, 1):
@@ -1955,12 +2027,22 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
             if _has_incomplete_marker(obj):
                 errs.append(f"{cell}: contains INCOMPLETE marker")
 
-            # Rows from before schema 10 cannot say how they were built. They are judged as before, but never as a campaign with a layout.
-            if obj.get("schema_version") not in range(1, 10) or layout_names(args.layout) != "none":
-                recorded = True
-                errs.extend(f"{cell}: {e}" for e in layout_errors(obj.get("layout"), args.layout))
-                if isinstance(obj.get("layout"), dict) and obj["layout"].get("runtime_sha256") != args.lib_sha256:
-                    errs.append(f"{cell}: the program was linked with another runtime than lib_sha256")
+            schema = obj.get("schema_version")
+            if type(schema) is int and 1 <= schema < LAYOUT_SCHEMA:
+                historical += 1
+                if args.layout:
+                    errs.append(f"{cell}: schema {schema}: the layout is unknown, which does not show `{args.layout}`")
+            else:
+                if type(schema) is not int or not LAYOUT_SCHEMA <= schema <= SCHEMA_VERSION:
+                    errs.append(f"{cell}: unknown schema_version {schema!r}")
+                layout = obj.get("layout")
+                errs.extend(f"{cell}: {e}" for e in layout_errors(layout, args.layout))
+                layouts.append((cell, layout))
+                if isinstance(layout, dict):
+                    if layout.get("runtime_sha256") != args.lib_sha256:
+                        errs.append(f"{cell}: the program was linked with another runtime than lib_sha256")
+                    if layout.get("artifact_sha256") != obj.get("binary_sha256"):
+                        errs.append(f"{cell}: layout is that of another program than binary_sha256")
             missing_prov = [f for f in PROVENANCE_FIELDS if obj.get(f) is None]
             if missing_prov:
                 errs.append(f"{cell}: missing provenance {missing_prov}")
@@ -2045,10 +2127,16 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
     if len(seen_keys) != EXPECTED_CELL_COUNT or raw_cell_count != EXPECTED_CELL_COUNT:
         errs.append(f"cell count mismatch: unique={len(seen_keys)} raw={raw_cell_count} expected={EXPECTED_CELL_COUNT}")
 
+    if historical and layouts:
+        errs.append(f"{historical} rows from before schema {LAYOUT_SCHEMA} and {len(layouts)} new ones are not one campaign")
     if args.paired_diff_jsonl:
-        errs.extend(validate_paired_diff_jsonl(args.paired_diff_jsonl, args.layout, recorded, args.lib_sha256))
+        errs.extend(validate_paired_diff_jsonl(args.paired_diff_jsonl, args.layout, bool(layouts), args.lib_sha256, layouts))
     elif args.require_paired_diff:
         errs.append("missing required --paired-diff-jsonl")
+
+    if layouts and not args.layout:
+        errs.append("new rows need --layout: say what they are to show, `default` included")
+    errs.extend(campaign_errors(layouts))
 
     for e in errs:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -2148,6 +2236,7 @@ def build_template(bork: str, runtime_lib: str | None, template: str, subs: dict
     with open(src, "w", encoding="utf-8") as fh:
         fh.write(content)
     if keep and os.path.isfile(binary):
+        check_reused(bork, binary, runtime_lib, layout)
         return src, binary
     build_program(bork, src, binary, runtime_lib, layout)
     return src, binary
@@ -2404,6 +2493,8 @@ def cmd_phases(args: argparse.Namespace) -> int:
         workdir = args.resume + ".bin" if args.resume else td
         args.src, args.binary = build_template(args.bork, args.runtime_lib, args.template, {"N": args.n, "REP": args.rep}, workdir, "phased", keep=bool(args.resume), layout=args.layout)
         args.runtime_lib = args.runtime_lib or built(args.binary)["runtime_path"]
+        if args.resume:
+            check_same_campaign(args.resume)
         args.mode, args.workload = "phases", os.path.basename(args.template).removesuffix(".bork.in")
         args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.runtime_lib)
         prov = provenance(args)
@@ -2507,6 +2598,7 @@ def main() -> int:
     c.add_argument("--expect-work", default=None)
     c.add_argument("--bork-sha256", default=None)
     c.add_argument("--lib-sha256", default=None)
+    c.add_argument("--layout", default=None, help="the layout the program must have been built with")
     c.add_argument("--src", default=None)
     c.add_argument("--rep", default=None)
     c.add_argument("--l", default=None)
@@ -2555,6 +2647,8 @@ def main() -> int:
     bp.add_argument("--out", required=True)
     bp.add_argument("--runtime-lib", default=None)
     bp.add_argument("--layout", default=None)
+    bp.add_argument("--keep", action="store_true", help="use OUT if it is there and still what a build would give; fail if it is not")
+    bp.add_argument("--campaign", default=None, help="fail if this campaign file has rows of an earlier schema")
     bp.set_defaults(func=cmd_build_program)
 
     ve = sub.add_parser("validate-expect")

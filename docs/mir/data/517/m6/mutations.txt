@@ -1,7 +1,24 @@
-program not compared with one that names the PGO runtime: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
-effective layout not compared with the requested one: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
-incomplete record accepted: test_accept_checks_the_layout_of_every_row AssertionError 
-BORK_RUNTIME_LIB of the caller leaks in: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
-historical rows pass as rows with a layout: test_accept_checks_the_layout_of_every_row AssertionError 
-changed program not noticed: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
-harness builds without --layout-strict: in test_a_program_is_built_with_the_layout_it_is_recorded_with
+program not compared with one that names the PGO runtime: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+harness builds without --layout-strict: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+result of a build not checked: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+a skipped layout accepted: test_accept_checks_the_layout_of_every_row 
+effective layout not compared: test_accept_checks_the_layout_of_every_row 
+BORK_RUNTIME_LIB of the caller leaks in: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+changed program not noticed: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+record of another program accepted: test_accept_checks_the_layout_of_every_row 
+rows of different profiles or toolchains in one campaign: test_accept_checks_the_layout_of_every_row 
+history mixed with new rows: test_accept_checks_the_layout_of_every_row 
+history accepted as none: test_accept_checks_the_layout_of_every_row 
+default taken for none: test_a_program_is_built_with_the_layout_it_is_recorded_with test_accept_checks_the_layout_of_every_row 
+control build of pgo uses the default: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+hash format not checked: test_accept_checks_the_layout_of_every_row 
+resume with another runtime: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+resume without a record: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+resume appends to an old file: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+cell measured with another runtime than named: test_a_program_is_built_with_the_layout_it_is_recorded_with 
+codegen units do not fit the runtime: test_accept_checks_the_layout_of_every_row 
+report compared with the program as text only: the_report_overwrites_neither_the_source_nor_the_program 
+links to files that do not exist yet ignored: the_report_overwrites_neither_the_source_nor_the_program 
+hard links ignored: the_report_overwrites_neither_the_source_nor_the_program 
+second --layout-report wins silently: contradicting_or_pointless_layout_options_exit_two 
+default reported as none: the_report_names_the_linked_archive_and_every_skipped_layout 

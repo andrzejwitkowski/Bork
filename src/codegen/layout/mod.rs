@@ -36,19 +36,33 @@ pub struct Conditions {
 /// The order here is the order of execution; the order on the command line has no meaning.
 static LAYERS: [&dyn Layer; 2] = [&pgo::Pgo, &align::Align];
 
-/// What `--layout` and `--layout-strict` ask for. The default is `default`, which is `none` until #517 decides otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What `--layout=default`, and no `--layout`, stands for. The report names it, so tools do not have to know (#517).
+const DEFAULT: [bool; LAYERS.len()] = [false, false];
+
+/// What `--layout` and `--layout-strict` ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
+    /// Asked for as `default`, whatever that stands for.
+    alias: bool,
     wanted: [bool; LAYERS.len()],
     /// A layer that is not available fails the build instead of being skipped.
     pub strict: bool,
 }
 
+impl Default for Request {
+    fn default() -> Self {
+        Request { alias: true, wanted: DEFAULT, strict: false }
+    }
+}
+
 impl Request {
     /// Parses the value of `--layout`: `none`, `default`, or a comma-separated list of layers.
     pub fn parse(list: &str, strict: bool) -> Result<Self, String> {
-        let mut request = Request { strict, ..Self::default() };
-        if matches!(list, "none" | "default") {
+        if list == "default" {
+            return Ok(Request { strict, ..Self::default() });
+        }
+        let mut request = Request { alias: false, wanted: [false; LAYERS.len()], strict };
+        if list == "none" {
             return Ok(request);
         }
         for name in list.split(',') {
@@ -114,7 +128,7 @@ impl Plan {
     /// What was asked for, what was applied and what was linked, one `key = value` per line, for tools that must not take a fallback for the
     /// real thing (`bork build --layout-report`, #517).
     pub fn report(&self) -> String {
-        let requested = names(LAYERS.iter().zip(self.request.wanted).filter(|(_, wanted)| *wanted).map(|(layer, _)| *layer));
+        let resolved = names(LAYERS.iter().zip(self.request.wanted).filter(|(_, wanted)| *wanted).map(|(layer, _)| *layer));
         // What an archive was compiled with is known only for those of build.rs.
         let (origin, units) = match self.linked.as_path() {
             path if path == Path::new(env!("BORK_RUNTIME_LIB")) => ("build.rs", "default"),
@@ -125,7 +139,8 @@ impl Plan {
         let runtime_rustc = if units == "unknown" { "unknown" } else { env!("BORK_RUNTIME_RUSTC") };
         let (major, minor, patch) = inkwell::support::get_llvm_version();
         [
-            ("requested", requested),
+            ("requested", if self.request.alias { "default".into() } else { resolved.clone() }),
+            ("resolved", resolved),
             ("effective", self.effective()),
             ("strict", self.request.strict.to_string()),
             ("skipped", if self.skipped.is_empty() { "none".into() } else { self.skipped_text() }),
@@ -170,8 +185,9 @@ mod tests {
 
     #[test]
     fn parse_accepts_single_words_and_layers() {
-        assert_eq!(Request::parse("none", false), Ok(Request::default()));
         assert_eq!(Request::parse("default", false), Ok(Request::default()));
+        assert_eq!(Request::parse("none", false).unwrap().wanted, [false; LAYERS.len()]);
+        assert_ne!(Request::parse("none", false), Ok(Request::default()), "what was asked for stays visible");
         assert_eq!(Request::parse("align", true).unwrap().resolve_for(&BUILD).unwrap().effective(), "align");
         assert_eq!(Request::parse("align,pgo", true), Request::parse("pgo,align", true));
     }
