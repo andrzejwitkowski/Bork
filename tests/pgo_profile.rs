@@ -3,6 +3,8 @@
 #[path = "../build/profile.rs"]
 mod profile;
 
+use std::path::{Path, PathBuf};
+
 use profile::{check, one_line, stored, Current, PGO_FLAGS, RUSTC_ARGS};
 
 fn current() -> Current {
@@ -43,6 +45,13 @@ fn every_difference_has_its_status() {
     assert!(check("", &current()).unwrap_err().starts_with("INVALID: "));
 }
 
+/// `tempfile` comes with the `codegen` feature, and these tests run without it too.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pgo-profile").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 /// Broken by hand editing, not by a change of the runtime or of rustc: those only make the profile stale.
 #[test]
 fn the_manifest_in_the_repository_is_complete() {
@@ -54,8 +63,8 @@ fn the_manifest_in_the_repository_is_complete() {
 
 #[test]
 fn a_missing_file_is_reported_as_missing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (manifest, profile) = (dir.path().join("manifest.txt"), dir.path().join("runtime.profdata"));
+    let dir = scratch("missing");
+    let (manifest, profile) = (dir.join("manifest.txt"), dir.join("runtime.profdata"));
     for present in [None, Some((&manifest, &profile)), Some((&profile, &manifest))] {
         for file in [&manifest, &profile] {
             let _ = std::fs::remove_file(file);
@@ -76,8 +85,8 @@ fn a_missing_file_is_reported_as_missing() {
 #[test]
 fn ci_passes_over_nothing_but_a_stale_profile_of_an_unrelated_change() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let (bork, changed, output) = (dir.path().join("bork"), dir.path().join("changed"), dir.path().join("output"));
+    let dir = scratch("ci");
+    let (bork, changed, output) = (dir.join("bork"), dir.join("changed"), dir.join("output"));
     let runtime = "crates/bork_runtime/src/arena.rs";
     for (status, file, qualify) in [
         ("", runtime, "true"),
