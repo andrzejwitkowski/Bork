@@ -51,8 +51,53 @@ thread_local! {
     static WORK: RefCell<[WorkTotals; 2]> = const { RefCell::new([WorkTotals::ZERO; 2]) };
     /// Certificate telemetry. No destructor, like `WORK`.
     static MEMO: RefCell<MemoStats> = const { RefCell::new(MemoStats::ZERO) };
+    static PRUNE: Cell<PruneStats> = const {
+        Cell::new(PruneStats {
+            seeds: policy::Pruned { original: 0, checked: 0, hits: 0, unknown: 0 },
+            noop_active: 0,
+            noop_pressure: 0,
+            analyses: 0,
+        })
+    };
     /// `MemoStats::misses`, apart so that a miss touches one counter.
     static MISSES: [Cell<u64>; 5] = const { [const { Cell::new(0) }; 5] };
+}
+
+/// Candidate pruning (RFC 0008 §9.7) over the generations it looked at: tracked, not certified, no `Full` due.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PruneStats {
+    pub seeds: policy::Pruned,
+    /// Generations settled without an analysis because every candidate still in D was pruned.
+    pub noop_active: u64,
+    pub noop_pressure: u64,
+    /// Generations that still needed an analysis.
+    pub analyses: u64,
+}
+
+impl PruneStats {
+    pub(super) fn noops(&self) -> u64 {
+        self.noop_active + self.noop_pressure
+    }
+}
+
+pub(super) fn prune_stats() -> PruneStats {
+    PRUNE.get()
+}
+
+/// The `bork gc prune:` record.
+pub(super) fn prune_line(at: &str) -> String {
+    let p = prune_stats();
+    let policy::Pruned { original, checked, hits, unknown } = p.seeds;
+    format!(
+        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={hits} remaining_seeds={} hits={hits} misses={} unknown={unknown} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={}",
+        original - hits,
+        checked - hits,
+        p.noops(),
+        p.noop_active,
+        p.noop_pressure,
+        p.noops() + p.analyses,
+        p.analyses,
+    )
 }
 
 /// Index of the reason "ordinary poll" in `MemoStats::misses`, after those of `policy::Miss`.
@@ -810,6 +855,8 @@ pub(super) enum Outcome {
     Collected(usize),
     /// The liveness certificate settled the generation as empty; nothing was analysed.
     CertifiedNoop,
+    /// Every candidate still in D has a lease from outside D, so the generation holds no garbage; nothing was analysed.
+    PrunedNoop,
 }
 
 pub(super) fn collector_abort(message: &str) -> ! {
@@ -943,16 +990,35 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         collector_abort("no graph epoch at a tracked safepoint");
     }
     #[cfg(any(test, feature = "debug-runtime"))]
+    if let Err(message) = check_internal_max() {
+        collector_abort(&message);
+    }
+    #[cfg(any(test, feature = "debug-runtime"))]
     let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
     let pause_t0 = timing_now(timing);
     // One borrow for the certificate and, without it, the batch.
     let taken = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let miss = match epoch_token.filter(|_| tracked).map(|token| settle_certified(&mut runtime, token)) {
-            Some(Ok(settled)) => return Err(settled),
+            Some(Ok((taken, sp_now))) => return Err((taken, sp_now, Outcome::CertifiedNoop)),
             Some(Err(miss)) => Some(miss as usize),
             None => settleable.then_some(MISS_LEGACY),
         };
+        #[cfg(test)]
+        let enabled = !tests_hooks::PRUNE_DISABLED.get();
+        #[cfg(not(test))]
+        let enabled = true;
+        if tracked && enabled && !runtime.policy.full_due() {
+            let RuntimeState { policy, controls, .. } = &mut *runtime;
+            let pruned = policy.prune(controls);
+            // What is left, if anything, are ids of arenas that are gone.
+            let settled = pruned.hits > 0 && pruned.hits == pruned.checked;
+            note_pruned(cause, pruned, settled);
+            if settled {
+                let (taken, sp_now) = consume_empty(&mut runtime);
+                return Err((taken, sp_now, Outcome::PrunedNoop));
+            }
+        }
         probe_event("take_work");
         let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
         probe_event("take_generation");
@@ -961,12 +1027,12 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     });
     let (batch, taken, sp_now, miss) = match taken {
         Ok(work) => work,
-        Err((taken, sp_now)) => {
+        Err((taken, sp_now, outcome)) => {
             #[cfg(any(test, feature = "debug-runtime"))]
-            oracle::check(expected.as_deref(), &[], entry, epoch_token, "certified no-op");
-            record_noop(cause, taken, sp_now, pause_t0);
+            oracle::check(expected.as_deref(), &[], entry, epoch_token, if outcome == Outcome::CertifiedNoop { "certified no-op" } else { "pruned no-op" });
+            record_noop(cause, taken, sp_now, pause_t0, outcome == Outcome::CertifiedNoop);
             std::mem::forget(guard);
-            return Outcome::CertifiedNoop;
+            return outcome;
         }
     };
     if let Some(miss) = miss {
@@ -1084,18 +1150,39 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
 #[inline]
 pub(super) fn settle_certified(runtime: &mut RuntimeState, token: super::epoch::GraphEpochToken) -> Result<(TakenGeneration, u64), policy::Miss> {
     runtime.policy.memo().expect("only R policies settle by certificate").check(token)?;
-    runtime.policy.consume_certified();
+    Ok(consume_empty(runtime))
+}
+
+/// Consumes the pending generation exactly as a collection that found nothing.
+fn consume_empty(runtime: &mut RuntimeState) -> (TakenGeneration, u64) {
+    runtime.policy.consume_settled();
     let taken = runtime.trigger.take_generation();
     let (has_pending, timing) = (CyclePolicy::has_pending(&runtime.policy), runtime.config.timing);
     runtime.trigger.after_collection(has_pending, timing);
     sync_pending_of(runtime);
-    Ok((taken, runtime.trigger.safepoints))
+    (taken, runtime.trigger.safepoints)
 }
 
-/// Telemetry of a certified no-op, kept apart from the collections and their pauses.
-fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Instant>) {
-    let ns = t0.zip(timing_now(t0.is_some())).map(|(t0, t1)| elapsed_ns(t0, t1));
-    MEMO.with_borrow_mut(|m| {
+fn note_pruned(cause: Cause, pruned: policy::Pruned, settled: bool) {
+    let mut p = PRUNE.get();
+    p.seeds.original += pruned.original;
+    p.seeds.checked += pruned.checked;
+    p.seeds.hits += pruned.hits;
+    p.seeds.unknown += pruned.unknown;
+    match cause {
+        _ if !settled => p.analyses += 1,
+        Cause::Active => p.noop_active += 1,
+        // `PressureEmpty` has no candidate, so nothing of it is pruned.
+        _ => p.noop_pressure += 1,
+    }
+    PRUNE.set(p);
+}
+
+/// Telemetry of a no-op, kept apart from the collections and their pauses. A pruned one was counted by `note_pruned`.
+fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Instant>, certified: bool) {
+    let ns = t0.filter(|_| certified).zip(timing_now(certified && t0.is_some())).map(|(t0, t1)| elapsed_ns(t0, t1));
+    if certified {
+        MEMO.with_borrow_mut(|m| {
         match cause {
             Cause::Active => m.noop_active += 1,
             Cause::Pressure => m.noop_pressure += 1,
@@ -1106,7 +1193,8 @@ fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Ins
             m.ns = m.ns.saturating_add(ns);
             m.max_ns = m.max_ns.max(ns);
         }
-    });
+        });
+    }
     if let Some(p0) = t0 {
         TIMING.with_borrow_mut(|t| {
             if let Some(since) = taken.pending_since {
@@ -1187,6 +1275,6 @@ pub(super) fn force_collect() -> i64 {
         Outcome::PreGate => -1,
         Outcome::Blocked => -2,
         Outcome::NotOwner => unreachable!("a forced collection does not need ownership"),
-        Outcome::Skipped | Outcome::Deferred | Outcome::CertifiedNoop => unreachable!("a forced collection always analyses"),
+        Outcome::Skipped | Outcome::Deferred | Outcome::CertifiedNoop | Outcome::PrunedNoop => unreachable!("a forced collection always analyses"),
     }
 }

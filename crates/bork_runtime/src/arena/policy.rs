@@ -328,6 +328,23 @@ struct Trial {
     memo: Memo,
 }
 
+impl Trial {
+    fn full_due(&self) -> bool {
+        self.full_requested || (self.hybrid && self.spent > self.budget)
+    }
+}
+
+/// What `prune` saw in one batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Pruned {
+    pub original: u64,
+    /// Candidates still in D; the rest died after they were buffered.
+    pub checked: u64,
+    pub hits: u64,
+    /// Checked candidates whose `internal_max` is unknown.
+    pub unknown: u64,
+}
+
 /// Per-policy state inside `TracingT`: T counts events; R-pure / R-hybrid buffer candidates.
 enum PolicyState {
     /// Events since the last `take_work` (Policy T). Counted only after the gate: before it nothing can be a dead cycle (§7.2).
@@ -378,13 +395,42 @@ impl TracingT {
         }
     }
 
-    /// The certificate settled the pending generation: consumes its work without charging any (§9.4: `spent` and `budget`
+    /// The certificate or `prune` settled the pending generation: consumes its work without charging any (§9.4: `spent` and `budget`
     /// describe analyses that ran).
-    pub(super) fn consume_certified(&mut self) {
+    pub(super) fn consume_settled(&mut self) {
         if let PolicyState::Trial(r) = &mut self.state {
             r.next = Membership::default();
             r.full_requested = false;
         }
+    }
+
+    /// Whether the pending generation is one `take_work` would settle by `Full`.
+    pub(super) fn full_due(&self) -> bool {
+        matches!(&self.state, PolicyState::Trial(r) if r.full_due())
+    }
+
+    /// Drops the candidates that provably have a lease from outside D (RFC 0008 §9.7): such an arena is live, and so is all
+    /// it reaches, so the others still cover every dead arena. O(batch). Call it only at a stable safepoint.
+    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
+        let mut p = Pruned::default();
+        let PolicyState::Trial(r) = &mut self.state else { return p };
+        p.original = r.next.ids.len() as u64;
+        // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
+        for i in (0..r.next.ids.len()).rev() {
+            let id = r.next.ids[i];
+            // A candidate that died since is left to `collect`.
+            let Some(c) = controls.get(&id).filter(|c| c.state == ArenaState::Alive) else { continue };
+            p.checked += 1;
+            match c.internal_max.get() {
+                Some(bound) if c.strong_count > bound => {
+                    r.next.remove(id);
+                    p.hits += 1;
+                }
+                Some(_) => {}
+                None => p.unknown += 1,
+            }
+        }
+        p
     }
 
     fn note(&mut self, id: ArenaId) -> bool {
@@ -517,9 +563,9 @@ impl CyclePolicy for TracingT {
                 Batch::Full
             }
             PolicyState::Trial(r) => {
-                let requested = std::mem::take(&mut r.full_requested);
                 // shortcut: over-budget waits for the next E1/E2 event (or EAGER safepoint) to run Full; tune in #394.
-                let full = force_full || requested || (r.hybrid && r.spent > r.budget);
+                let full = force_full || r.full_due();
+                r.full_requested = false;
                 let next = std::mem::take(&mut r.next);
                 if full {
                     Batch::Full

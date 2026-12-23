@@ -4,7 +4,7 @@ use std::ptr;
 use super::arena::epoch;
 use super::arena::{
     is_dynamic_arena,
-    attribute_lease, classify_with, register_glue, release_strong_internal, release_weak_internal, validate_adaptive_target,
+    attribute_lease, classify_with, register_glue, release_lease, release_strong_internal, retain_lease, release_weak_internal, validate_adaptive_target,
     retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
     weak_upgrade_internal, ArenaState, GlueKind, LeaseOrigin, RefKind,
 };
@@ -48,6 +48,12 @@ impl RefObservation {
 use super::arena::debug::ledger::Kind;
 
 fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool) -> RefHandle {
+    create_in(source, target, object, adaptive, None).0
+}
+
+/// `slot`: where the caller is about to store the handle, a slot of `source`. Also returns whether the handle is a counted
+/// lease of an owner in D. An in-flight handle (`None`) is an external lease until something stores or registers it.
+fn create_in(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check_handle(target as usize, object as usize);
     assert!(!object.is_null(), "live Ref requires an object pointer");
@@ -57,11 +63,13 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, ada
         validate_adaptive_target(target);
     }
     let kind = classify_with(source, target, adaptive);
+    let mut in_d = false;
     match kind {
         RefKind::Strong | RefKind::Back => {
             let origin = if kind == RefKind::Back { LeaseOrigin::Back } else { LeaseOrigin::Strong };
-            let _class = attribute_lease(source, target, origin);
-            retain_strong_internal(target);
+            let (_class, dynamic) = attribute_lease(source, target, origin);
+            in_d = dynamic;
+            retain_lease(target, slot.filter(|_| in_d).map(|slot| (source.addr(), slot)));
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::ledger::acquire(Kind::Handle, None, target.addr(), Some(_class));
         }
@@ -69,11 +77,7 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, ada
         RefKind::Arena | RefKind::Borrow => {}
         RefKind::None => unreachable!("live arenas never classify as None"),
     }
-    RefHandle {
-        control: target,
-        object,
-        kind,
-    }
+    (RefHandle { control: target, object, kind }, in_d)
 }
 
 #[no_mangle]
@@ -105,13 +109,18 @@ pub unsafe extern "C" fn bork_ref_create_out(
 
 /// Releases the handle `reference`; `slot` is where it was stored when the caller knows (exact ledger release).
 fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
+    drop_stored(reference, slot, false);
+}
+
+/// `edge`: the handle was in a slot of an owner in D.
+fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool) {
     match reference.kind {
         RefKind::Strong | RefKind::Back => {
             #[cfg(feature = "debug-runtime")]
             super::arena::debug::ledger::release_handle(slot, reference.control.addr());
             #[cfg(not(feature = "debug-runtime"))]
             let _ = slot;
-            release_strong_internal(reference.control)
+            release_lease(reference.control, edge)
         }
         RefKind::Weak => release_weak_internal(reference.control),
         RefKind::None | RefKind::Arena | RefKind::Borrow => {}
@@ -126,26 +135,31 @@ fn counted(kind: RefKind) -> bool {
 pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
     // The slot's owner is unknown here, so any counted release is reported (conservative).
     // SAFETY: Guaranteed by the caller.
-    if unsafe { release_slot(reference) } {
+    if unsafe { release_slot(reference, false) } {
         epoch::changed(epoch::Hook::MoveDrop);
     }
 }
 
-/// Runs the runtime's own slot glue for an owner outside D, whose leases are not edges of E: no epoch event.
+/// Runs the runtime's own slot glue of a destroyed arena; `edge`: it was in D. Otherwise there is no epoch
+/// event: the leases of an owner outside D are no edges of E.
 /// `false` for every other kind, which the caller runs as registered.
 ///
 /// # Safety
 /// `value` is the registered, initialized value of an entry of `kind`.
-pub(crate) unsafe fn drop_outside_d(kind: GlueKind, value: *mut c_void) -> bool {
+pub(crate) unsafe fn drop_slots(kind: GlueKind, value: *mut c_void, edge: bool) -> bool {
+    let drop_one = |slot: *mut RefHandle| {
+        // SAFETY: Guaranteed by the caller.
+        if unsafe { release_slot(slot, edge) } && edge {
+            epoch::changed(epoch::Hook::MoveDrop);
+        }
+    };
     // SAFETY: Guaranteed by the caller.
     unsafe {
         match kind {
             GlueKind::RefSlot => {
-                release_slot(value.cast());
+                drop_one(value.cast());
             }
-            GlueKind::BufRefs => for_each_buf_slot(value, |slot| {
-                release_slot(slot);
-            }),
+            GlueKind::BufRefs => for_each_buf_slot(value, drop_one),
             _ => return false,
         }
     }
@@ -153,7 +167,7 @@ pub(crate) unsafe fn drop_outside_d(kind: GlueKind, value: *mut c_void) -> bool 
 }
 
 /// Releases the handle in `reference` and leaves `None`; `true` if it was a counted one.
-unsafe fn release_slot(reference: *mut RefHandle) -> bool {
+unsafe fn release_slot(reference: *mut RefHandle, edge: bool) -> bool {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check(reference as usize, std::mem::size_of::<RefHandle>(), true);
     #[cfg(feature = "debug-runtime")]
@@ -161,7 +175,7 @@ unsafe fn release_slot(reference: *mut RefHandle) -> bool {
     assert!(!reference.is_null(), "Ref drop place must not be null");
     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
     let old = std::mem::replace(unsafe { &mut *reference }, RefHandle::none());
-    drop_ref_value(old, Some(reference.addr()));
+    drop_stored(old, Some(reference.addr()), edge);
     counted(old.kind)
 }
 
@@ -237,12 +251,17 @@ pub unsafe extern "C" fn bork_ref_move_out(output: *mut RefHandle, reference: *m
 }
 
 fn rehome(new_source: *mut c_void, reference: RefHandle, adaptive: bool) -> RefHandle {
+    rehome_in(new_source, reference, adaptive, None).0
+}
+
+/// `slot` and the second result as in `create_in`.
+fn rehome_in(new_source: *mut c_void, reference: RefHandle, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
     if reference.kind == RefKind::None {
-        return RefHandle::none();
+        return (RefHandle::none(), false);
     }
     let pinned = if reference.kind == RefKind::Weak {
         if !weak_upgrade_internal(reference.control) {
-            return RefHandle::none();
+            return (RefHandle::none(), false);
         }
         #[cfg(feature = "debug-runtime")]
         super::arena::debug::ledger::acquire(Kind::TempPin, None, reference.control.addr(), None);
@@ -250,7 +269,7 @@ fn rehome(new_source: *mut c_void, reference: RefHandle, adaptive: bool) -> RefH
     } else {
         false
     };
-    let rebased = create_ref(new_source, reference.control, reference.object, adaptive);
+    let rebased = create_in(new_source, reference.control, reference.object, adaptive, slot);
     if pinned {
         #[cfg(feature = "debug-runtime")]
         super::arena::debug::ledger::release(&[Kind::TempPin], None, reference.control.addr());
@@ -289,14 +308,16 @@ pub unsafe extern "C" fn bork_ref_rehome_out(
 
 fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
     // Retain/rebase first: self-assignment and old-last-owner stores stay live.
-    let new_value = rehome(destination_owner, incoming, adaptive);
     let slot = (destination as *mut RefHandle).addr();
+    let (new_value, mut in_d) = rehome_in(destination_owner, incoming, adaptive, Some(slot));
     let old = std::mem::replace(destination, new_value);
     // A counted edge replaced by nothing counted. Counted by counted is reported by `attribute_lease`.
     if epoch::active() && counted(old.kind) && !counted(new_value.kind) && is_dynamic_arena(destination_owner) {
         epoch::changed(epoch::Hook::Store);
+        in_d = true;
     }
-    drop_ref_value(old, Some(slot));
+    // Before the gate an uncounted `new_value` leaves the owner unlooked-up: the old lease then stays in the bound.
+    drop_stored(old, Some(slot), in_d);
     // The new handle's in-flight lease is stored in `destination`, owned by `destination_owner`.
     #[cfg(feature = "debug-runtime")]
     if matches!(new_value.kind, RefKind::Strong | RefKind::Back) {

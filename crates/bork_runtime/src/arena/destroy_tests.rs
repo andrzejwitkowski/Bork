@@ -355,6 +355,7 @@ fn validate_has_scoped_children_on_forged_control() {
                     state: ArenaState::Alive,
                     mode: ArenaMode::DynamicFree,
                     awaiting_children: false,
+                    internal_max: InternalMax::ZERO,
                 },
             );
         });

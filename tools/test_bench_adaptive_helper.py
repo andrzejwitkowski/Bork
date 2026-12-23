@@ -163,9 +163,16 @@ def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, an
 def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str) -> dict[str, str]:
     """The record that goes with `gc`: every collection a miss for want of a certificate, `noops` settled as Active."""
     times = {f: "none" if gc["timing"] == "0" else "0" for f in helper.MEMO_TIMES}
-    d = {"at": at, **{f: "0" for f in helper.MEMO_COUNTERS}, **times}
+    d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS)}, **times}
     d.update(certified_noop=str(noops), noop_active=str(noops), miss_none=gc["collections"])
     return d | over
+
+
+def fmt_memo(d: dict[str, str]) -> str:
+    """The two runtime lines of a memo record."""
+    prune = {k.removeprefix("prune_"): v for k, v in d.items() if k.startswith("prune_")}
+    memo = {k: v for k, v in d.items() if not k.startswith("prune_")}
+    return fmt_kv("bork gc memo", memo) + "\n" + fmt_kv("bork gc prune", {"at": d["at"], **prune})
 
 
 def memo_lines(gc: dict[str, str]) -> list[dict[str, str]]:
@@ -256,7 +263,7 @@ def ok_mem(
     lines.append(fmt_kv("bork gc stats", gc))
     lines.extend(fmt_kv("bork gc work", d) for d in work_lines(gc))
     lines.append(fmt_kv("bork gc epoch", make_epoch(analyses=int(gc.get("collections", "0")))))
-    lines.extend(fmt_kv("bork gc memo", d) for d in memo_lines(gc))
+    lines.extend(fmt_memo(d) for d in memo_lines(gc))
     for s in snaps or []:
         lines.append(fmt_kv("bork arena snapshot", s))
     if extra:
@@ -281,7 +288,7 @@ def ok_timing(
         fmt_kv("bork gc stats", gc),
         fmt_kv("bork gc timing", timing if timing is not None else make_timing()),
         fmt_kv("bork gc epoch", make_epoch(timing=True, analyses=int(gc.get("collections", "0")))),
-        *(fmt_kv("bork gc memo", d) for d in memo_lines(gc)),
+        *(fmt_memo(d) for d in memo_lines(gc)),
     ]
     if extra:
         lines.append(extra)
@@ -1078,7 +1085,7 @@ def test_epoch_validation() -> None:
     assert helper.check_stable_epoch(phases, loop(4)) == []
     assert "vacuous" in helper.check_stable_epoch(phases, loop(0))[0]
     settled = helper.epoch_phases([make_epoch(m) for m in ("1001", "1002", "exit")])
-    assert helper.check_stable_epoch(settled, loop(0), certified_noop=9) == [], "settled by the certificate, not vacuous"
+    assert helper.check_stable_epoch(settled, loop(0), noops=9) == [], "settled by the certificate, not vacuous"
     assert "unchanged=4" in helper.check_stable_epoch(phases, loop(5))[0]
     moved = helper.epoch_phases([lines[0], make_epoch("1002", epoch=4), make_epoch()])
     assert "phase_epoch_moved" in helper.check_stable_epoch(moved, loop(4))[0]
@@ -1127,7 +1134,7 @@ def test_memo_validation() -> None:
     gc = lambda t: make_gc(mode="rc", timing=t)
     runs = [(0, "ok\n", "", 60_000_000, None), ok_mem(gc=gc("0")), ok_timing(gc=gc("1"))]
     rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
-    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 5, obj
+    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 6, obj
     for i, label in ((1, "gc_memo"), (2, "timing_memo")):
         text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith("bork gc memo:"))
         broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
@@ -1139,6 +1146,27 @@ def test_memo_validation() -> None:
             path = os.path.join(td, "rows.jsonl")
             write_jsonl(path, rows)
             assert f"INCOMPLETE({label}_missing)" in run_validate_accept(path).stderr
+
+
+def test_prune_records() -> None:
+    gc = make_gc()
+    ok = dict(prune_original_seeds="9", prune_checked_seeds="8", prune_pruned_seeds="6", prune_remaining_seeds="3", prune_hits="6",
+              prune_misses="2", prune_unknown="1", prune_fully_pruned_batches="2", prune_noop_active="2",
+              prune_resolved_generations="5", prune_executed_analyses="3")
+    gc2 = gc | {"counted_polls": str(int(gc["counted_polls"]) + 2)}
+    check = lambda rec, **kw: ";".join(helper.validate_memo([rec], gc2, "rc", False, **kw))
+    good = make_memo(gc2) | ok
+    assert check(good) == "", check(good)
+    assert "R4" in ";".join(helper.validate_memo([good], gc, "rc", False))
+    for field, value, rule in (("hits", "5", "R6"), ("unknown", "3", "R6"), ("remaining_seeds", "2", "R6"), ("noop_active", "1", "R7"),
+                               ("executed_analyses", "4", "R7"), ("resolved_generations", "4", "R7")):
+        assert rule in check(good | {f"prune_{field}": value}), field
+    assert "mixed pair" in check(good, matched=False)
+    old = {k: v for k, v in make_memo(gc).items() if not k.startswith("prune_")}
+    assert helper.validate_memo([old], gc, "rc", False, pruning=False) == []
+    assert helper.validate_memo([old], gc, "rc", False) != []
+    joined = helper.memo_records(fmt_memo(good))
+    assert joined == [good], joined
 
 
 def test_accept_checks_every_stored_memo_record() -> None:
