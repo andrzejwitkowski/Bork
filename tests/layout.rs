@@ -89,7 +89,7 @@ fn a_build_does_not_inherit_the_layout_of_the_previous_one() {
 
 #[test]
 fn invalid_layouts_exit_two_and_build_nothing() {
-    for list in ["fast", "", "align,", "align,align", "none,align", "default,align"] {
+    for list in ["fast", "", "align,", "align,align", "pgo,align,pgo", "none,align", "default,pgo"] {
         let dir = dir("invalid");
         let build = bork(&dir, &[&format!("--layout={list}")]);
         assert_eq!(build.status.code(), Some(2), "{list}: {}", stderr(&build));
@@ -126,4 +126,46 @@ fn a_debug_build_skips_align_with_a_warning_or_fails_when_strict() {
     let build = bork(&dir, &["-g", "--layout=align"]);
     assert_eq!(build.status.code(), Some(0));
     assert!(stderr(&build).contains("effective layout: none; skipped: align"), "{}", stderr(&build));
+}
+
+/// Holds with any profile: `pgo` is applied without a word, or it is skipped with its status and a strict build fails.
+/// That it is really applied is the business of `tests/pgo_qualification.rs`.
+#[test]
+fn pgo_is_applied_or_says_why_not() {
+    let dir = dir("pgo");
+    let strict = bork(&dir, &["--layout=pgo", "--layout-strict"]);
+    let build = bork(&dir, &["--layout=pgo"]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    if strict.status.success() {
+        assert_eq!((stderr(&strict), stderr(&build)), (String::new(), String::new()));
+        return;
+    }
+    assert_eq!(strict.status.code(), Some(2));
+    for message in [stderr(&strict), stderr(&build)] {
+        assert!(["MISSING", "INVALID", "INCOMPATIBLE", "STALE"].iter().any(|status| message.contains(&format!("pgo (profile {status}: "))), "{message}");
+    }
+}
+
+#[test]
+fn a_runtime_of_the_user_comes_before_pgo_but_not_before_align() {
+    let dir = dir("override");
+    let runtime = dir.join("mine.a");
+    let build = |args: &[&str]| {
+        let (main, source) = (dir.join("main"), dir.join("main.bork"));
+        Command::new(env!("CARGO_BIN_EXE_bork")).arg("build").args(args).arg("-o").arg(main).arg(source).env("BORK_RUNTIME_LIB", &runtime).output().unwrap()
+    };
+    let strict = build(&["--layout=pgo", "--layout-strict"]);
+    assert_eq!(strict.status.code(), Some(2));
+    assert!(stderr(&strict).contains("BORK_RUNTIME_LIB names another runtime"), "{}", stderr(&strict));
+    // The archive does not exist, so the error shows which one `bork` wanted to link.
+    let build = build(&["--layout=pgo,align"]);
+    assert_eq!(build.status.code(), Some(2));
+    assert!(stderr(&build).contains("mine.a"), "{}", stderr(&build));
+}
+
+#[test]
+fn a_debug_build_skips_pgo() {
+    let build = bork(&dir("debug-pgo"), &["-g", "--layout=pgo"]);
+    assert_eq!(build.status.code(), Some(0));
+    assert!(stderr(&build).contains("effective layout: none; skipped: pgo (not available with -g)"), "{}", stderr(&build));
 }

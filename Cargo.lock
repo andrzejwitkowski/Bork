@@ -93,6 +93,7 @@ dependencies = [
  "lalrpop",
  "lalrpop-util",
  "serde_json",
+ "sha3",
  "tempfile",
  "tokio",
  "tower-lsp",

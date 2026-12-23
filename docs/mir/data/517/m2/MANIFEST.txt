@@ -1,0 +1,23 @@
+bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e  target/m0/lib/A/libbork_runtime.a
+84dcb620e4bf6401dc722d31b28df8f2f468705794f6431bf0145bc9ec2450fb  target/m0/lib/P/libbork_runtime.a
+b87bc6a1ed10fffd3562c9467efb7c52b63324be81070fcc5a446f05627a4266  target/release/bork
+
+# Written by tools/pgo_runtime.sh. build.rs uses the profile only if format, profile, rustc, llvm, target, flags and inputs are those of the build.
+format = 1
+profile_sha3_256 = 8970428fbf81bcbd04f0503156da5788ddd85243dda842e8051c5f7a30604595
+inputs_sha3_256 = 067177ca5574fb737a8b42b0f4fe932166fd712ef0bfa90ac2ef5dfe8e1abefb
+rustc = rustc 1.97.1 (8bab26f4f 2026-07-14)
+llvm = 22.1.6
+target = x86_64-unknown-linux-gnu
+flags = -C opt-level=2 -C codegen-units=1
+# From here on for the reader only. CPU, features and LTO are those that rustc uses when `flags` does not name them.
+target_cpu = x86_64 (default)
+target_features = fxsr,sse,sse2
+lto = none
+source_commit = 4adeecad224fdedd057cd04196e0d0c735fb008e
+script_version = 1
+llvm_profdata = 22.1.6-rust-1.97.1-stable
+bork_sha256 = 92f26b2d1e762155a0be3a3fbed56ce3c50f30c0d61653f8136095b28b9faa36
+training = adaptive_cycles:REP=5 adaptive_mixed_1:N=3000 adaptive_mixed_50:N=3000 adaptive_mixed_100:N=3000 weak_observation_heavy:REP=200000 many_small_cycles:
+policies = off rc rc-hybrid tracing
+weighting = equal total of counts per run, whole weights up to 100

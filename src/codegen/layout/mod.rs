@@ -2,22 +2,38 @@
 //! a build resolves its [`Request`] into a [`Plan`] first, so what is applied never differs from what is reported.
 
 mod align;
+mod pgo;
+
+use std::path::Path;
 
 use inkwell::module::Module;
 
 /// One optimisation. It acts in the hooks it implements; the pipeline calls each hook for the applied layers in registry order.
 pub trait Layer: Sync {
     fn name(&self) -> &'static str;
-    /// Why this build cannot use the layer, if it cannot. `arch` is that of the generated code (`std::env::consts::ARCH`).
-    fn unavailable(&self, debug: bool, arch: &str) -> Option<String>;
+    /// Why this build cannot use the layer, if it cannot.
+    fn unavailable(&self, build: &Conditions) -> Option<String>;
+    /// The runtime archive to link instead of the ordinary one.
+    fn runtime_archive(&self) -> Option<&'static Path> {
+        None
+    }
     /// Runs on the optimised module, right before the object is emitted.
     fn on_optimized_module(&self, _module: &Module<'_>) -> Result<(), String> {
         Ok(())
     }
 }
 
+/// What the availability of a layer depends on.
+pub struct Conditions {
+    debug: bool,
+    /// Architecture of the generated code.
+    arch: &'static str,
+    /// `BORK_RUNTIME_LIB` names another archive than the built-in one: the user's choice of the runtime comes before that of a layer.
+    runtime_override: bool,
+}
+
 /// The order here is the order of execution; the order on the command line has no meaning.
-static LAYERS: [&dyn Layer; 1] = [&align::Align];
+static LAYERS: [&dyn Layer; 2] = [&pgo::Pgo, &align::Align];
 
 /// What `--layout` and `--layout-strict` ask for. The default is `default`, which is `none` until #517 decides otherwise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,13 +69,15 @@ impl Request {
 
     /// Decides what this build applies, before any work is done.
     pub(super) fn resolve(self, debug: bool) -> Result<Plan, String> {
-        self.resolve_for(debug, std::env::consts::ARCH)
+        // `cargo run` and `cargo test` set the variable to the archive of build.rs themselves; that is no choice of the user.
+        let runtime_override = std::env::var_os("BORK_RUNTIME_LIB").is_some_and(|path| path != env!("BORK_RUNTIME_LIB"));
+        self.resolve_for(&Conditions { debug, arch: std::env::consts::ARCH, runtime_override })
     }
 
-    fn resolve_for(self, debug: bool, arch: &str) -> Result<Plan, String> {
+    fn resolve_for(self, build: &Conditions) -> Result<Plan, String> {
         let mut plan = Plan::default();
         for (layer, _) in LAYERS.iter().zip(self.wanted).filter(|(_, wanted)| *wanted) {
-            match layer.unavailable(debug, arch) {
+            match layer.unavailable(build) {
                 Some(reason) => plan.skipped.push((layer.name(), reason)),
                 None => plan.applied.push(*layer),
             }
@@ -96,6 +114,10 @@ impl Plan {
         self.skipped.iter().map(|(name, reason)| format!("{name} ({reason})")).collect::<Vec<_>>().join(", ")
     }
 
+    pub(super) fn runtime_archive(&self) -> Option<&'static Path> {
+        self.applied.iter().find_map(|layer| layer.runtime_archive())
+    }
+
     pub(super) fn on_optimized_module(&self, module: &Module<'_>) -> Result<(), String> {
         self.applied.iter().try_for_each(|layer| layer.on_optimized_module(module).map_err(|err| format!("layout `{}`: {err}", layer.name())))
     }
@@ -105,18 +127,21 @@ impl Plan {
 mod tests {
     use super::*;
 
+    const BUILD: Conditions = Conditions { debug: false, arch: "x86_64", runtime_override: false };
+
     #[test]
     fn parse_accepts_single_words_and_layers() {
         assert_eq!(Request::parse("none", false), Ok(Request::default()));
         assert_eq!(Request::parse("default", false), Ok(Request::default()));
-        assert_eq!(Request::parse("align", true).unwrap().resolve_for(false, "x86_64").unwrap().effective(), "align");
+        assert_eq!(Request::parse("align", true).unwrap().resolve_for(&BUILD).unwrap().effective(), "align");
+        assert_eq!(Request::parse("align,pgo", true), Request::parse("pgo,align", true));
     }
 
     #[test]
     fn parse_rejects_everything_else() {
         for (list, part) in [
             ("", "empty"), ("align,", "empty"), (",align", "empty"), ("align,align", "twice"), ("none,align", "combined"),
-            ("align,default", "combined"), ("pgo", "unknown"), ("Align", "unknown"), ("align, align", "unknown"),
+            ("align,default", "combined"), ("Align", "unknown"), ("align, align", "unknown"),
         ] {
             let err = Request::parse(list, false).expect_err(list);
             assert!(err.contains(part), "{list}: {err}");
@@ -125,12 +150,17 @@ mod tests {
 
     #[test]
     fn unavailable_layers_are_skipped_with_a_reason_or_fail_a_strict_build() {
-        for (debug, arch, reason) in [(true, "x86_64", "-g"), (false, "aarch64", "aarch64")] {
-            let plan = Request::parse("align", false).unwrap().resolve_for(debug, arch).unwrap();
+        for (list, build, reason) in [
+            ("align", Conditions { debug: true, ..BUILD }, "-g"),
+            ("align", Conditions { arch: "aarch64", ..BUILD }, "aarch64"),
+            ("pgo", Conditions { debug: true, ..BUILD }, "-g"),
+            ("pgo", Conditions { runtime_override: true, ..BUILD }, "BORK_RUNTIME_LIB"),
+        ] {
+            let plan = Request::parse(list, false).unwrap().resolve_for(&build).unwrap();
             assert_eq!(plan.effective(), "none");
             assert!(plan.warning().unwrap().contains(reason), "{:?}", plan.warning());
-            assert!(Request::parse("align", true).unwrap().resolve_for(debug, arch).err().unwrap().contains(reason));
+            assert!(Request::parse(list, true).unwrap().resolve_for(&build).err().unwrap().contains(reason));
         }
-        assert!(Request::parse("none", true).unwrap().resolve_for(true, "aarch64").unwrap().warning().is_none());
+        assert!(Request::parse("none", true).unwrap().resolve_for(&Conditions { debug: true, arch: "aarch64", runtime_override: true }).unwrap().warning().is_none());
     }
 }

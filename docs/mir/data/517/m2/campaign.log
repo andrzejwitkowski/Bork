@@ -1,0 +1,49 @@
+upd/rc
+upd/tracing
+churn/rc
+noalloc/rc
+fanout/rc
+phased/rc
+scc/rc
+hcycle/rc
+upd/rc 10
+upd/rc-hybrid 10
+upd/tracing 21
+churn/rc 17
+churn/rc-hybrid 17
+noalloc/rc 9
+noalloc/rc-hybrid 9
+phased/rc 3
+scc/rc 10
+arena/off 19s {'sibling': 4}
+sort/off 50s {'sibling': 7}
+smallfns/off 89s {'sibling': 10}
+bigcode/off 129s {'sibling': 29}
+upd/rc 172s {'sibling': 60, 'dropped after 4 tries': 5}
+churn/rc 212s {'sibling': 67, 'dropped after 4 tries': 5}
+noalloc/rc 251s {'sibling': 80, 'dropped after 4 tries': 5}
+hcycle/rc 275s {'sibling': 85, 'dropped after 4 tries': 5}
+vec/rc 291s {'sibling': 92, 'dropped after 4 tries': 5}
+scc/rc 380s {'sibling': 95, 'dropped after 4 tries': 5}
+upd/off 24s {'sibling': 9}
+upd/rc 58s {'sibling': 11}
+upd/rc-hybrid 92s {'sibling': 15}
+upd/tracing 128s {'sibling': 19}
+pop/rc 159s {'sibling': 23}
+churn/rc 193s {'sibling': 31, 'dropped after 4 tries': 1}
+churn/rc-hybrid 227s {'sibling': 36, 'dropped after 4 tries': 1}
+noalloc/rc 260s {'sibling': 39, 'dropped after 4 tries': 1}
+noalloc/rc-hybrid 293s {'sibling': 42, 'dropped after 4 tries': 1}
+fanout/rc 341s {'sibling': 44, 'dropped after 4 tries': 1}
+phased/rc 363s {'sibling': 44, 'dropped after 4 tries': 1}
+scc/rc 443s {'sibling': 53, 'dropped after 4 tries': 2}
+vec/rc 458s {'sibling': 57, 'dropped after 4 tries': 2}
+vect/tracing 495s {'sibling': 58, 'dropped after 4 tries': 2}
+hread/rc 516s {'sibling': 69, 'dropped after 4 tries': 4}
+hcycle/rc 537s {'sibling': 74, 'dropped after 4 tries': 4}
+hwrite/rc 569s {'sibling': 79, 'dropped after 4 tries': 4}
+arena/off 586s {'sibling': 85, 'dropped after 4 tries': 4}
+sort/off 614s {'sibling': 87, 'dropped after 4 tries': 4}
+smallfns/off 648s {'sibling': 90, 'dropped after 4 tries': 4}
+bigcode/off 682s {'sibling': 101, 'dropped after 4 tries': 5}
+CAMPAIGN DONE

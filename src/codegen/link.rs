@@ -7,11 +7,12 @@ const RUNTIME_NATIVE_LIBS: &[&str] = &["-lgcc_s", "-lutil", "-lrt", "-lpthread",
 
 /// Links `object` into an executable with `clang`, against `bork_runtime` and libc.
 pub fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
-    link_executable_with_debug(object, output, false)
+    link_executable_with_debug(object, output, false, None)
 }
 
-pub fn link_executable_with_debug(object: &Path, output: &Path, debug: bool) -> Result<(), String> {
-    let runtime = runtime_library(debug);
+/// `runtime` is the archive a layout chose; it is `None` whenever `BORK_RUNTIME_LIB` is set.
+pub fn link_executable_with_debug(object: &Path, output: &Path, debug: bool, runtime: Option<&Path>) -> Result<(), String> {
+    let runtime = runtime.map_or_else(|| runtime_library(debug), |path| path.into());
     let override_variable = if debug {
         "BORK_RUNTIME_DEBUG_LIB"
     } else {

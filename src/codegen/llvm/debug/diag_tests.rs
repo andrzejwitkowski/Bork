@@ -140,7 +140,7 @@ fn run_module(module: &inkwell::module::Module<'_>) -> std::process::Output {
     let object = dir.path().join("test.o");
     let binary = dir.path().join("test");
     crate::codegen::llvm::write_object_with_debug(module, &object, true, &Default::default()).unwrap();
-    crate::codegen::link::link_executable_with_debug(&object, &binary, true).unwrap();
+    crate::codegen::link::link_executable_with_debug(&object, &binary, true, None).unwrap();
     std::process::Command::new(&binary).output().unwrap()
 }
 

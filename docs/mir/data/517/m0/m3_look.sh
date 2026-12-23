@@ -5,7 +5,7 @@ NL="-lgcc_s -lutil -lrt -lpthread -lm -ldl"; L="clang -fuse-ld=lld -B$M/lld"; PR
 F="-reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold"
 if [ $1 = build ]; then
   mkdir -p $M/b; : > $M/b/time
-  for l in B D; do
+  for l in ${LIBS:-B D}; do
     for t in cycles mixed1 mixed50 weak small; do for p in off rc tracing; do
       $L -Wl,-q -o $M/b/t_$t-$l $M/o/t_$t.base.o $M/lib/$l/libbork_runtime.a $NL
       BORK_ADAPTIVE_GC=$p taskset -c 4 perf record -q -e cycles:u -j any,u -c 200003 -o $M/b/$l-$t-$p.data $M/b/t_$t-$l > /dev/null 2>> $M/b/perf.err
