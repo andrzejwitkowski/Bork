@@ -422,7 +422,8 @@ fn garbage(batch: Batch, truncate: bool) -> (Vec<usize>, usize) {
 }
 
 /// Random graphs with random candidates: a truncated analysis reports the same arenas in the same order as the whole closure and visits no
-/// more, and both agree with `Full`. The state is only analysed, so one graph serves many batches.
+/// more. Both agree with a model that knows only the edges and roots this test made: `Full` shares its code with what is tested here, so it is
+/// checked against the model too. The state is only analysed, so one graph serves many batches.
 #[test]
 fn a_truncated_analysis_equals_the_whole_closure_on_random_graphs() {
     let (mut smaller, mut dead) = (0, 0);
@@ -433,25 +434,31 @@ fn a_truncated_analysis_equals_the_whole_closure_on_random_graphs() {
             let (first, second) = (dynamic(), dynamic());
             handle(second, first); // opens the gate; nothing polls
             let xs: Vec<Arena> = (0..24).map(|_| dynamic()).collect();
+            let mut edges = Vec::new();
             for _ in 0..20 + rng.below(50) {
                 let (f, t) = (rng.below(xs.len()), rng.below(xs.len()));
                 if f != t {
                     handle(xs[f], xs[t]);
+                    edges.push((f, t));
                 }
             }
             // Each keeps its creator count with a probability that differs between graphs.
             let keep = rng.below(4);
-            xs.iter().for_each(|&x| {
-                if rng.below(6) >= keep {
-                    release(x);
-                }
-            });
+            let mut reached: Vec<bool> = xs.iter().map(|_| rng.below(6) < keep).collect();
+            xs.iter().zip(&reached).filter(|(_, &kept)| !kept).for_each(|(&x, _)| release(x));
+            for _ in 0..xs.len() {
+                edges.iter().for_each(|&(f, t)| reached[t] |= reached[f]);
+            }
             let live: Vec<Arena> = xs.iter().copied().filter(|&x| alive(x)).collect();
             let full = {
                 let mut g = garbage(Batch::Full, false).0;
                 g.sort_unstable();
                 g
             };
+            // Reference counting has already freed what is dead and on no cycle.
+            let model: Vec<usize> = xs.iter().zip(&reached).filter(|(&x, &r)| !r && alive(x)).map(|(x, _)| x.addr()).collect();
+            assert_eq!(full, model, "seed {seed}");
+            assert!(xs.iter().zip(&reached).all(|(&x, &r)| !r || alive(x)), "seed {seed}");
             for _ in 0..8 {
                 // CI: the batch holds every dead arena; the live ones are a random choice in a random place.
                 let mut ids: Vec<Arena> = live.iter().copied().filter(|&x| full.contains(&x.addr()) || rng.below(3) == 0).collect();

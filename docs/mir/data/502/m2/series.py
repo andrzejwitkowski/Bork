@@ -1,5 +1,5 @@
 """series.py <ab.jsonl> <campaign id> : cells with several series. The unit is the series, not the pair: `ab` links the program anew for each one, and
-where it lands in memory moves a whole series by several percent, which the interval of one series cannot show. Prints the mean of the series
+whole series of the same two archives differ by several percent, which the interval of one series cannot show. Prints the mean of the series
 medians with a 95% bootstrap over series, and the verdict of the 3% gate on that interval."""
 import collections, json, random, statistics as s, sys
 d = collections.defaultdict(list)

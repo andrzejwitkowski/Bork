@@ -1,8 +1,8 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
-## #502: truncated closure (implemented, gate not met) and local certificates (study)
+## #502: truncated closure (implemented, one gate unresolved) and local certificates (study)
 
-    M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, so REWORK. B0: REJECT. B1: REWORK, separate research issue
+    M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, KEEP WITH EXPLICIT EXCEPTION proposed (#517, #503). B0: REJECT. B1: REWORK, separate research issue
     FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
 
 Requests against a long-lived cache of 3000 nodes. Reports, rows, patches and programs: `docs/mir/data/502/m0/`, `m1/` and, for the production code, `m2/`. *Work* counts what the collector looked at; the times there come from a shared desktop and are indicative. Neither is accepted production performance.
