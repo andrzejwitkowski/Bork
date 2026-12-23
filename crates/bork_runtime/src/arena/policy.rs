@@ -19,7 +19,7 @@ use super::collector;
 use super::epoch::GraphEpochToken;
 use super::gc_config::GcMode;
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
-use crate::trace::{for_each_lease, Lease};
+use crate::trace::{for_each_lease, scan_cost, Lease};
 
 /// Soft threshold on buffered candidates that requests a Full collection without dropping any candidate.
 /// ponytail: tune in #394.
@@ -32,6 +32,10 @@ const FEW: usize = 8;
 const UNUSED_LIMIT: u32 = 8;
 /// ... and at every such analysis regardless, so that a changed program is noticed.
 const PROBE_EVERY: u32 = 16;
+/// What one propagation may spend (RFC 0008 §9.7): this many units, and so many more per candidate without a root of its own.
+/// A unit is a registry entry looked at or a slot read. Empirical (#511).
+pub(super) const PROPAGATION_BASE_BUDGET: usize = 64;
+pub(super) const PROPAGATION_BUDGET_PER_MISS: usize = 32;
 /// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
@@ -177,9 +181,99 @@ impl Membership {
         }
     }
 
+    pub(super) fn swap(&mut self, i: usize, j: usize) {
+        if i != j {
+            self.ids.swap(i, j);
+            self.pos.insert(self.ids[i], i);
+            self.pos.insert(self.ids[j], j);
+        }
+    }
+
+    /// Every id once, at the index the map gives.
+    #[cfg(test)]
+    pub(super) fn is_exact(&self) -> bool {
+        self.ids.len() == self.pos.len() && self.ids.iter().enumerate().all(|(i, id)| self.pos.get(id) == Some(&i))
+    }
+
     #[cfg(test)]
     pub(super) fn ids(&self) -> &[ArenaId] {
         &self.ids
+    }
+}
+
+fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
+    controls.get(id).filter(|c| c.state == ArenaState::Alive)
+}
+
+/// Lemma W: more leases than D can hold.
+fn rooted(c: &ArenaControl) -> bool {
+    c.internal_max.get().is_some_and(|bound| c.strong_count > bound)
+}
+
+impl Membership {
+    /// Moves the candidates proven live to the front and returns their number: first those with a root, then what they reach through
+    /// candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned at most once. Stopping
+    /// anywhere is sound: every arena in front is proven when it gets there.
+    #[inline(never)]
+    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, p: &mut Pruned) -> usize {
+        let mut proven = 0;
+        for i in 0..self.ids.len() {
+            if in_d(controls, &self.ids[i]).is_some_and(rooted) {
+                self.swap(i, proven);
+                proven += 1;
+            }
+        }
+        #[cfg(test)]
+        if super::tests_hooks::PROPAGATION_DISABLED.get() {
+            return proven;
+        }
+        let (all, misses) = (p.checked as usize, (p.checked - p.hits) as usize);
+        // A batch has at most `CANDIDATE_CAP` ids here: above it a `Full` is due.
+        let budget = PROPAGATION_BASE_BUDGET + PROPAGATION_BUDGET_PER_MISS * misses;
+        let mut left = budget;
+        // Only `Enum` glue writes to it, and that is never traced here.
+        let mut scratch = Vec::new();
+        let mut next = 0;
+        #[cfg(test)]
+        if super::tests_hooks::FALSE_PROOF.get() {
+            proven += 1;
+        }
+        'scan: while next < proven {
+            let entries = controls[&self.ids[next]].drops();
+            next += 1;
+            for e in entries {
+                if left == 0 || proven == all {
+                    break 'scan;
+                }
+                // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.
+                let Some(cost) = unsafe { scan_cost(e) }.filter(|&cost| cost <= left) else {
+                    left -= 1;
+                    continue;
+                };
+                left -= cost;
+                // SAFETY: as above.
+                let _visited = unsafe {
+                    for_each_lease(e, &mut scratch, &mut |lease| {
+                        let (Lease::Handle { target, .. } | Lease::Root { target }) = lease;
+                        let Some(id) = NonZeroUsize::new(target).map(ArenaId) else { return };
+                        if let Some(&at) = self.pos.get(&id) {
+                            if at >= proven && in_d(controls, &id).is_some() {
+                                self.swap(at, proven);
+                                proven += 1;
+                            }
+                        }
+                    })
+                };
+                debug_assert!(_visited <= cost);
+                #[cfg(test)]
+                super::tests_hooks::PROPAGATION_TRACED.with(|t| t.set((t.get().0 + 1, t.get().1 + _visited)));
+            }
+        }
+        p.propagated = proven as u64 - p.hits;
+        p.units = (budget - left) as u64;
+        p.propagations = 1;
+        p.propagation_misses = misses as u64;
+        proven
     }
 }
 
@@ -340,15 +434,22 @@ pub(super) struct Pruned {
     pub original: u64,
     /// Candidates still in D; the rest died after they were buffered.
     pub checked: u64,
+    /// Candidates with a root of their own.
     pub hits: u64,
     /// Checked candidates whose `internal_max` is unknown.
     pub unknown: u64,
+    /// Candidates without one that a path inside the batch proves live.
+    pub propagated: u64,
+    /// Units the scan spent, whether scans ran, and the candidates that set their budget.
+    pub units: u64,
+    pub propagations: u64,
+    pub propagation_misses: u64,
 }
 
 impl Pruned {
-    /// Nothing but rooted candidates and ids of arenas that are gone.
+    /// Nothing but candidates proven live and ids of arenas that are gone.
     pub(super) fn settles(&self) -> bool {
-        self.hits > 0 && self.hits == self.checked
+        self.hits > 0 && self.hits + self.propagated == self.checked
     }
 }
 
@@ -416,27 +517,25 @@ impl TracingT {
         matches!(&self.state, PolicyState::Trial(r) if r.full_due())
     }
 
-    /// Drops the candidates that provably have a lease from outside D (RFC 0008 §9.7): such an arena is live, and so is all
-    /// it reaches, so the others still cover every dead arena. O(batch). Call it only at a stable safepoint.
-    /// If every candidate still in D is rooted, the batch stays as it is and the caller consumes it (`Pruned::settles`).
+    /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, and those a path of candidates
+    /// connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
+    /// `propagate`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
     pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
         let mut p = Pruned::default();
         let PolicyState::Trial(r) = &mut self.state else { return p };
         p.original = r.next.ids.len() as u64;
         // A candidate that died since is left to `collect`.
-        let alive = |id: &ArenaId| controls.get(id).filter(|c| c.state == ArenaState::Alive);
-        let rooted = |c: &ArenaControl| c.internal_max.get().is_some_and(|bound| c.strong_count > bound);
-        for c in r.next.ids.iter().filter_map(alive) {
+        for c in r.next.ids.iter().filter_map(|id| in_d(controls, id)) {
             p.checked += 1;
             p.hits += u64::from(rooted(c));
             p.unknown += u64::from(c.internal_max == InternalMax::UNKNOWN);
         }
         if p.hits > 0 && !p.settles() {
-            // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
-            for i in (0..r.next.ids.len()).rev() {
-                let id = r.next.ids[i];
-                if alive(&id).is_some_and(rooted) {
-                    r.next.remove(id);
+            let proven = r.next.prove(controls, &mut p);
+            if !p.settles() {
+                // Reverse order keeps `swap_remove` from moving a proven id into `i`.
+                for i in (0..proven).rev() {
+                    r.next.remove(r.next.ids[i]);
                 }
             }
         }
@@ -484,7 +583,7 @@ impl TracingT {
         self.members.as_mut()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "debug-runtime"))]
     pub(super) fn candidates(&self) -> Option<Vec<ArenaId>> {
         match &self.state {
             PolicyState::Tracing { .. } => None,

@@ -7,6 +7,8 @@ pub(crate) mod policy;
 mod policy_tests;
 #[cfg(test)]
 mod prune_tests;
+#[cfg(test)]
+mod propagate_tests;
 // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
 mod gc_config;
 // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
@@ -2040,6 +2042,12 @@ pub(crate) mod tests_hooks {
         pub(crate) static LOSE_ONE_GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Turns candidate pruning off, so that a test reaches the certificate or the analysis behind it.
         pub(crate) static PRUNE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Leaves pruning to direct roots (#501), so that a test reaches the certificate or the analysis behind the propagation.
+        pub(crate) static PROPAGATION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Counts one candidate as proven without a proof: the oracle must notice.
+        pub(crate) static FALSE_PROOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Entries the propagation really traced, and the slots it visited in them.
+        pub(crate) static PROPAGATION_TRACED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
         /// Collections the oracle did not check because of `CI_BROKEN`.
         pub(crate) static ORACLE_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }

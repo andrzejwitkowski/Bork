@@ -351,7 +351,8 @@ fn a_dead_cycle_in_a_batch_with_a_large_live_graph() {
     }
 }
 
-/// A holder in D is no root: what it holds is analysed, live or dead.
+/// A holder in D is no root: what it holds is analysed, live or dead. The holder is no candidate here; one that is, and has a root,
+/// proves what it holds (`propagate_tests`).
 #[test]
 fn a_dynamic_holder_proves_nothing() {
     both(|| unsafe {
@@ -360,6 +361,7 @@ fn a_dynamic_holder_proves_nothing() {
         handle(b, a);
         handle(holder, a);
         handle(b, holder);
+        assert_eq!(poll(), Outcome::PrunedNoop); // the holder leaves the buffer
         bork_arena_release_strong(a);
         bork_arena_release_strong(b);
         assert_eq!(poll(), Outcome::Collected(0));
@@ -483,10 +485,13 @@ fn only_tracked_polls_of_r_prune() {
 fn certificates_come_only_from_an_analysis() {
     pure(|| unsafe {
         let (a, b) = gated_pair();
-        dynamic();
-        churn(b);
-        churn(a); // held by `b` alone
+        let rooted = dynamic();
+        churn(rooted); // pruned, and it holds nothing
+        churn(a); // held by `b` alone, which is no candidate
+        let before = seeds();
         assert_eq!(poll(), Outcome::Collected(0));
+        let now = seeds();
+        assert_eq!((now.checked - before.checked, now.hits - before.hits, now.propagated), (2, 1, 0));
         assert!(certified());
         churn(a);
         assert_eq!(poll(), Outcome::CertifiedNoop);

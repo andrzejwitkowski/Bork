@@ -53,7 +53,7 @@ thread_local! {
     static MEMO: RefCell<MemoStats> = const { RefCell::new(MemoStats::ZERO) };
     static PRUNE: Cell<PruneStats> = const {
         Cell::new(PruneStats {
-            seeds: policy::Pruned { original: 0, checked: 0, hits: 0, unknown: 0 },
+            seeds: policy::Pruned { original: 0, checked: 0, hits: 0, unknown: 0, propagated: 0, units: 0, propagations: 0, propagation_misses: 0 },
             noop_active: 0,
             noop_pressure: 0,
             analyses: 0,
@@ -92,10 +92,11 @@ pub(super) fn prune_stats() -> PruneStats {
 /// The `bork gc prune:` record.
 pub(super) fn prune_line(at: &str, timing: bool) -> String {
     let p = prune_stats();
-    let policy::Pruned { original, checked, hits, unknown } = p.seeds;
+    let policy::Pruned { original, checked, hits, unknown, propagated, units, propagations, propagation_misses } = p.seeds;
+    let pruned = hits + propagated;
     format!(
-        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={hits} remaining_seeds={} hits={hits} misses={} unknown={unknown} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
-        original - hits,
+        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={pruned} remaining_seeds={} hits={hits} misses={} unknown={unknown} propagated_seeds={propagated} scanned_units={units} propagation_generations={propagations} propagation_misses={propagation_misses} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
+        original - pruned,
         checked - hits,
         p.noops(),
         p.noop_active,
@@ -862,7 +863,7 @@ pub(super) enum Outcome {
     Collected(usize),
     /// The liveness certificate settled the generation as empty; nothing was analysed.
     CertifiedNoop,
-    /// Every candidate still in D has a lease from outside D, so the generation holds no garbage; nothing was analysed.
+    /// Every candidate still in D is proven live, so the generation holds no garbage; nothing was analysed.
     PrunedNoop,
 }
 
@@ -1017,10 +1018,14 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let enabled = true;
         if tracked && enabled && !runtime.policy.full_due() {
             let RuntimeState { policy, controls, .. } = &mut *runtime;
+            #[cfg(any(test, feature = "debug-runtime"))]
+            let before = policy.candidates().unwrap_or_default();
             let t0 = timing_now(timing);
             probe_event("prune");
             let pruned = policy.prune(controls);
             let ns = t0.zip(timing_now(timing)).map_or(0, |(t0, t1)| elapsed_ns(t0, t1));
+            #[cfg(any(test, feature = "debug-runtime"))]
+            oracle::check_proofs(expected.as_deref(), before, if pruned.settles() { None } else { policy.candidates() });
             note_pruned(cause, pruned, ns);
             if pruned.settles() {
                 let (taken, sp_now) = consume_empty(&mut runtime);
@@ -1182,6 +1187,10 @@ fn note_pruned(cause: Cause, pruned: policy::Pruned, ns: u64) {
     p.seeds.checked += pruned.checked;
     p.seeds.hits += pruned.hits;
     p.seeds.unknown += pruned.unknown;
+    p.seeds.propagated += pruned.propagated;
+    p.seeds.units += pruned.units;
+    p.seeds.propagations += pruned.propagations;
+    p.seeds.propagation_misses += pruned.propagation_misses;
     match cause {
         _ if !pruned.settles() => p.analyses += 1,
         Cause::Active => p.noop_active += 1,
@@ -1243,6 +1252,16 @@ mod oracle {
         match policy::analyze_with(policy::Batch::Full) {
             Ok(analysis) => Some(ids(&analysis.garbage)),
             Err(e) => collector_abort(&format!("{e:?}")),
+        }
+    }
+
+    /// No candidate that pruning took out may be garbage. Comparing the results is not enough: another candidate may reach the same arena.
+    pub(super) fn check_proofs(expected: Option<&[usize]>, before: Vec<ArenaId>, after: Option<Vec<ArenaId>>) {
+        let Some(expected) = expected else { return };
+        let kept = ids(&after.unwrap_or_default());
+        let wrong: Vec<usize> = ids(&before).into_iter().filter(|id| kept.binary_search(id).is_err() && expected.binary_search(id).is_ok()).collect();
+        if !wrong.is_empty() {
+            collector_abort(&format!("garbage oracle: pruned as live but garbage: {wrong:?}, expected={expected:?}"));
         }
     }
 
