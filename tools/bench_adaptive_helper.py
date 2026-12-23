@@ -219,7 +219,9 @@ PROPAGATION_BASE_BUDGET, PROPAGATION_BUDGET_PER_MISS = 64, 32
 # The same record since #512 (schema 8): the owner hint, checked at most once per generation, before the propagation and from its budget.
 HINT_MISSES = ("hint_miss_owner_gone", "hint_miss_owner_unproven", "hint_miss_not_found", "hint_miss_limit", "hint_miss_other_target")
 HINT_COUNTERS = tuple(f"prune_{f}" for f in ("hint_attempts", "hint_hits", "hint_units", *HINT_MISSES))
-HINT_MAX_UNITS = 34
+# Units of one check by its outcome, (least, most): the owner, the entries looked at (32 at most) and the slot if one was found.
+HINT_COSTS = {"hint_hits": (3, 34), "hint_miss_owner_gone": (1, 1), "hint_miss_owner_unproven": (1, 1), "hint_miss_not_found": (1, 33),
+              "hint_miss_limit": (33, 33), "hint_miss_other_target": (3, 34)}
 PAUSE_FLAG_NS = 50_000_000
 WORK_KINDS = ("full", "incremental")
 WORK_U64_FIELDS = (
@@ -554,11 +556,31 @@ def memo_records(err: str) -> list[dict[str, str]]:
     return [{**m, **{k if k in PRUNE_TIMES else f"prune_{k}": v for k, v in p.items() if k != "at"}} for m, p in itertools.zip_longest(memo, prune, fillvalue={})]
 
 
+def hint_units_outside_scans(p: dict[str, int]) -> int:
+    """The most hint units that generations without a scan can have spent. Such a generation has a candidate without a root. Its hint either proved
+    the last one, so it is fully pruned, or missed where nothing had a root, so it was analysed. A scan needs a direct root or a hint hit."""
+    room = max(0, min(p["resolved_generations"] - p["propagation_generations"], p["misses"] - p["propagation_misses"]))
+    hits = max(0, min(room, p["hint_hits"], p["fully_pruned_batches"], p["hits"] + p["hint_hits"] - p["propagation_generations"]))
+    units = HINT_COSTS["hint_hits"][1] * hits
+    room = min(room - hits, p["executed_analyses"])
+    for f in sorted(HINT_MISSES, key=lambda f: -HINT_COSTS[f][1]):
+        n = min(room, p[f])
+        units, room = units + HINT_COSTS[f][1] * n, room - n
+    return min(units, p["hint_units"])
+
+
 def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
     """`validate_memo` requires the propagation counters where the runtime has them; they are 0 only for one from before #511.
-    The runtime keeps the budget per generation; R8 is the sum of it. The hint counters (R9) are 0 likewise for one from before #512."""
+    The hint counters (R9) are 0 likewise for one from before #512.
+
+    The records are sums over generations. That one generation keeps `hint + scan <= 64 + 32 * N0` cannot be read off them: a generation over its
+    budget hides behind one below it. The runtime computes the scan's budget that way and its tests check every generation (`step` in
+    `propagate_tests.rs`). The sums must still satisfy what follows from it: R8 for the scans alone, R9 for the checks alone, and R10 for both, where
+    only the hint units that cannot have been spent beside a scan are allowed on top of the scans' budgets."""
     p = {f.removeprefix("prune_"): v.get(f, 0) for f in (*PRUNE_COUNTERS, *PROPAGATION_COUNTERS, *HINT_COUNTERS)}
     scans, scan_misses = p["propagation_generations"], p["propagation_misses"]
+    budget = PROPAGATION_BASE_BUDGET * scans + PROPAGATION_BUDGET_PER_MISS * scan_misses
+    checks = [(p[f], *HINT_COSTS[f]) for f in ("hint_hits", *HINT_MISSES)]
     return [f"{where}: {text}" for ok, text in (
         (p["checked_seeds"] == p["hits"] + p["misses"], "R6: checked_seeds != hits + misses"),
         (p["pruned_seeds"] == p["hits"] + p["hint_hits"] + p["propagated_seeds"], "R6: pruned_seeds != hits + hint_hits + propagated"),
@@ -569,11 +591,15 @@ def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
         (p["executed_analyses"] <= sum(v[f] for f in MEMO_MISSES if f != "miss_legacy"), "R7: more analyses than certificate misses"),
         (p["propagated_seeds"] <= scan_misses <= p["misses"], "R8: propagated_seeds or propagation_misses too high"),
         (scans <= min(scan_misses, p["hits"] + p["hint_hits"], p["resolved_generations"]), "R8: propagation_generations too high"),
-        (p["scanned_units"] <= PROPAGATION_BASE_BUDGET * scans + PROPAGATION_BUDGET_PER_MISS * scan_misses, "R8: scanned_units over budget"),
+        (scans or not scan_misses, "R8: propagation_misses without a scan"),
+        (scans or not p["propagated_seeds"], "R8: propagated_seeds without a scan"),
+        (scans or not p["scanned_units"], "R8: scanned_units without a scan"),
+        (p["scanned_units"] <= budget, "R8: scanned_units over budget"),
         (p["hint_attempts"] == p["hint_hits"] + sum(p[f] for f in HINT_MISSES), "R9: hint_attempts != hint_hits + misses"),
         (p["hint_attempts"] <= min(p["misses"], p["resolved_generations"]), "R9: hint_attempts too high"),
         (p["hint_hits"] + p["propagated_seeds"] <= p["misses"], "R9: more candidates proven than had no root"),
-        (p["hint_attempts"] <= p["hint_units"] <= HINT_MAX_UNITS * p["hint_attempts"], "R9: hint_units out of range"),
+        (sum(n * least for n, least, _ in checks) <= p["hint_units"] <= sum(n * most for n, _, most in checks), "R9: hint_units out of range"),
+        (p["scanned_units"] + p["hint_units"] <= budget + hint_units_outside_scans(p), "R10: hint and scan over their shared budget"),
         (matched or not any(p.values()), "pruning in a mixed pair"),
     ) if not ok]
 

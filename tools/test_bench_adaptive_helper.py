@@ -1193,6 +1193,13 @@ def test_propagation_records() -> None:
                                ("propagation_misses", "5", "R8"), ("propagation_misses", "2", "R8"), ("propagation_generations", "4", "R8"),
                                ("propagation_generations", "1", "over budget")):
         assert rule in check(good | {f"prune_{field}": value}), (field, value)
+    # Without a scan the other three are zero; each violation alone, the rest of the record still adding up.
+    idle = good | {f"prune_{f}": "0" for f in ("propagation_generations", "propagation_misses", "propagated_seeds", "scanned_units")} | {
+        "prune_pruned_seeds": "4", "prune_remaining_seeds": "5"}
+    assert check(idle) == "", check(idle)
+    for change, field in (({"propagation_misses": "3"}, "propagation_misses"), ({"scanned_units": "1"}, "scanned_units"),
+                          ({"propagated_seeds": "1", "pruned_seeds": "5", "remaining_seeds": "4"}, "propagated_seeds")):
+        assert f"R8: {field} without a scan" in check(idle | {f"prune_{k}": v for k, v in change.items()}), field
     # A new record must have every field; only a runtime (or a row) from before #511 may lack them.
     for field in helper.PROPAGATION_COUNTERS:
         assert field in check({k: v for k, v in good.items() if k != field}), field
@@ -1258,6 +1265,52 @@ def test_hint_records() -> None:
             path = os.path.join(td, "rows.jsonl")
             write_jsonl(path, rows)
             assert ("prune_hint_attempts" in run_validate_accept(path).stderr) == want, schema
+
+
+def test_the_hint_and_the_scan_share_one_budget() -> None:
+    gc = make_gc()
+    names = [f.removeprefix("prune_") for f in (*helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS)]
+
+    def generation(n0: int, hits: int = 0, hint: str | None = None, hint_units: int = 0, scan: int | None = None, propagated: int = 0) -> dict[str, int]:
+        """The counters of one generation with `n0` candidates without a root; `scan`: units of the propagation, None if none ran."""
+        g = dict.fromkeys(names, 0)
+        g.update(checked_seeds=hits + n0, original_seeds=hits + n0, hits=hits, misses=n0, resolved_generations=1)
+        if hint:
+            g.update({"hint_attempts": 1, hint: 1, "hint_units": hint_units})
+        if scan is not None:
+            g.update(propagation_generations=1, propagation_misses=n0, scanned_units=scan, propagated_seeds=propagated)
+        g["pruned_seeds"] = hits + g["hint_hits"] + propagated
+        g["remaining_seeds"] = g["original_seeds"] - g["pruned_seeds"]
+        done = g["pruned_seeds"] == g["checked_seeds"]
+        g.update(fully_pruned_batches=int(done), noop_active=int(done), executed_analyses=int(not done))
+        return g
+
+    def errors(*generations: dict[str, int], **over: int) -> str:
+        total = {f: sum(g[f] for g in generations) for f in names} | over
+        polls = str(int(gc["counted_polls"]) + total["fully_pruned_batches"])
+        return ";".join(helper.validate_memo([make_memo(gc) | {f"prune_{f}": str(n) for f, n in total.items()}], gc | {"counted_polls": polls}, "rc", False))
+
+    over = "gc_memo[exit]: R10: hint and scan over their shared budget"
+    # One generation: 64 + 2 * 32 = 128 units for both.
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=94)) == ""
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=95)) == over, "R8 and R9 alone accept it"
+    # Settled by the hint alone, or missed with nothing to scan from: valid without a propagation, and not charged to one.
+    alone, missed = generation(1, hint="hint_hits", hint_units=34), generation(1, hint="hint_miss_limit", hint_units=33)
+    full = generation(1, hits=1, scan=96)
+    assert errors(alone) == errors(missed) == errors(alone, missed) == ""
+    assert errors(full, alone, missed) == ""
+    # Sums cannot show every excess: 138 units of 128 pass beside a cheap check. The runtime's own tests look at each generation.
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=104)) == over
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=104), generation(1, hint="hint_hits", hint_units=3)) == ""
+    # A generation without an unproven candidate, and so without a check, leaves no room for hint units ...
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=128), generation(0, hits=1)) == over
+    # ... nor does an analysed one for a hit, nor a settled one for a miss.
+    assert errors(generation(2, hint="hint_hits", hint_units=34, scan=128), generation(1)) == over
+    assert errors(generation(2, hits=1, hint="hint_miss_other_target", hint_units=34, scan=128, propagated=2), generation(1, hint="hint_hits", hint_units=3)) == over
+    # The outcomes bound the price of the checks.
+    for outcome, (least, most) in helper.HINT_COSTS.items():
+        for units, ok in ((least, True), (most, True), (least - 1, False), (most + 1, False)):
+            assert ("R9: hint_units out of range" not in errors(generation(1, hint=outcome, hint_units=units))) == ok, (outcome, units)
 
 
 def test_accept_checks_every_stored_memo_record() -> None:
@@ -1425,6 +1478,7 @@ def main() -> int:
     test_prune_records()
     test_propagation_records()
     test_hint_records()
+    test_the_hint_and_the_scan_share_one_budget()
     test_accept_checks_every_stored_memo_record()
     test_pause_flag_and_pre_gate()
     test_ab_separate_compilers()

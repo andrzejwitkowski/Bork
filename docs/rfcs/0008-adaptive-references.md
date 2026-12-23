@@ -1032,7 +1032,11 @@ they were buffered; a batch is fully pruned if all checked ones were. `hits` are
 `propagation_misses` sums `N0` over the scans that ran, so `scanned_units <= 64 * propagation_generations + 32 * propagation_misses`. The bound itself
 holds per generation, hint units included; the sums only follow from it. `scanned_units` is the scan alone. `hint_attempts` = `hint_hits` + the five misses, at most one per generation, and
 `hint_attempts <= hint_units <= 34 * hint_attempts`. The owner is judged before its registry is searched, so every edge verified is a witness: the misses say why the others were not.
-The harness reads these fields since schema 8. The two times exist only with
+The harness reads these fields since schema 8.
+What the sums can show: without a scan, `propagation_misses`, `propagated_seeds` and `scanned_units` are 0; each outcome of a check has its least and most units (a hit or another target 3-34, no entry 1-33, the limit 33, the other two 1);
+and `scanned_units + hint_units <= 64 * propagation_generations + 32 * propagation_misses + O`. `O` bounds the hint units spent in generations without a scan, which have no scan budget to share: there a hint either proved the last
+candidate (a fully pruned generation) or missed while nothing had a root (an analysed one). That one generation stays within `64 + 32 * N0` is not visible in sums, where an excess can hide behind a cheaper generation: the runtime
+derives the scan's budget from what the hint spent, and its tests check every generation. The two times exist only with
 timing on. They cover the walk over the batch alone, for settled and for analysed batches. In an analysed batch that time is
 also part of `analysis_ns` and of the pause, so it must not be added to them; a settled one is no pause. A pruned generation is no certificate miss, so
 `counted_polls = collections - cause_forced + certified_noop + fully_pruned_batches + deferred`.
