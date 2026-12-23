@@ -1,0 +1,14 @@
+passes | (no mutation) | 
+caught | stops at an arena without a root of its own | aborts the test process: garbage oracle: the closure stopped at garbage; 
+caught | an unknown bound counts as zero | prune_tests::an_unknown_bound_falls_back_to_the_analysis, truncate_tests::an_unknown_bound_is_no_boundary
+caught | leases of owners that were not visited are subtracted | aborts the test process: garbage oracle: analysis differs from Full; 
+caught | a due Full runs as a (truncated) Incremental | collector_tests::container_sequences_match_the_model_and_a_run_without_the_hint, hint_tests::a_full_that_is_due_ignores_the_hint, hint_tests::an_enum_is_a_miss_and_its_glue_is_not_run, hint_tests::memory_outside_the_registered_slots_is_no_edge, memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full, policy_r_tests::blocked_polls_preserve_pending_full_requested_and_budget ...
+caught | the ordinary poll truncates | policy_r_tests::rc_hybrid_budget_start_strict_threshold_and_reset, truncate_tests::only_an_incremental_of_a_tracked_poll_is_truncated
+caught | EAGER truncates | truncate_tests::only_an_incremental_of_a_tracked_poll_is_truncated
+caught | a candidate is lost | aborts the test process: garbage oracle: analysis differs from Full; 
+caught | the lookup is kept for the wrong arena | aborts the test process: Inconsistent { id: 23, rc: 3, internal: 4 }; 
+caught | a certificate outlives a change of the graph | aborts the test process: garbage oracle: certified no-op differs from Full; memo_tests::a_changed_epoch_drops_the_certificate_whatever_the_baseline_holds
+caught | a certificate ignores counts below its base | aborts the test process: garbage oracle: certified no-op differs from Full; 
+caught | a truncated analysis with garbage certifies | memo_tests::work_created_by_a_destruction_is_a_generation_of_its_own
+caught | the oracle does not look at the boundary | truncate_tests::the_oracle_aborts_on_a_false_boundary
+survived: 0

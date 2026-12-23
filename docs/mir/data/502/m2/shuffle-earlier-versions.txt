@@ -1,0 +1,3 @@
+rc op_ref_update-1-400000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9943-1.0054] median 0.9996 range 0.979-1.029 icache misses 13.5M
+rc op_ref_update-1-400000-100-1 m2c       instr 1.00055 cycles, mean over 40 orders 1.0102 [95% 1.0036-1.0170] median 1.0101 range 0.983-1.077 icache misses 13.7M
+rc op_ref_update-1-400000-100-1 m2d       instr 1.00000 cycles, mean over 40 orders 1.0051 [95% 0.9984-1.0117] median 1.0062 range 0.978-1.059 icache misses 16.3M

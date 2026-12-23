@@ -1015,13 +1015,13 @@ event above stand, and the scan has what is left. Finding the entry takes `O(min
 
 *What it does not do.* It serves the *construction* of a graph in a dynamic container. A later change of links between old elements makes candidates whose last store is long past, and those are analysed.
 
-**Poll order.** Trigger, certificate (§9.6), then unless a `Full` is due: direct roots, the owner hint, propagation; analysis of what is left (truncated, once #502 is implemented). Forced, `EAGER` and
+**Poll order.** Trigger, certificate (§9.6), then unless a `Full` is due: direct roots, the owner hint, propagation; analysis of what is left, truncated as above. Forced, `EAGER` and
 ordinary polls and `tracing` never prune. No allocation.
 
 **Limits.** A path is recognised only through candidates of the same batch and within the budget, plus the one edge of the hint. An arena held only by an arena that is no candidate, or by
 one with too many slots, is otherwise analysed.
 
-**Truncated closure (#502).** *Specified and proven here; the runtime does not implement it yet.* Pruning decides which candidates an analysis starts from. This part decides where it stops: at an arena that has a
+**Truncated closure (#502).** *Implemented; acceptance is open (`docs/mir/data/502/m2/`).* Pruning decides which candidates an analysis starts from. This part decides where it stops: at an arena that has a
 root of its own. What lies behind such an arena is live and need not be visited. Lemma P does not show this. It removes seeds and leaves the analysis as it is, while here arenas that are *reached* stay unvisited, so leases
 are missing from the internal counts, and what the residual counts then mean has to be proven again.
 
@@ -1094,19 +1094,19 @@ tested again for each lease onto it, so tests are bounded by the leases read. `F
 
 *What is no longer checked.* An analysis aborts if the trace shows more leases on an arena than its count. In a release build this check now covers `F` only. `debug-runtime` compares every arena of D before each collection, as before.
 
-**Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
+**Verification.** The `Full` oracle also checks every arena a closure stopped at. Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
 from the registries. Random sequences over containers compare every step with a run without the hint. The `Full` oracle of §9.6 covers pruned generations. It also requires that no pruned candidate is in the set `Full` would destroy: the
 comparison of the results alone would miss a wrong proof if another candidate reaches the same arena.
 
 **Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown= propagated_seeds=
 scanned_units= propagation_generations= propagation_misses= hint_attempts= hint_hits= hint_units= hint_miss_owner_gone=
-hint_miss_owner_unproven= hint_miss_not_found= hint_miss_limit= hint_miss_other_target= fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
+hint_miss_owner_unproven= hint_miss_not_found= hint_miss_limit= hint_miss_other_target= fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= boundary_tests= boundary_stops= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
 generations at a tracked poll without a certificate and without a due `Full`. `checked` leaves out candidates that died since
 they were buffered; a batch is fully pruned if all checked ones were. `hits` are direct roots only, a verified hint counts in `hint_hits` alone, `pruned = hits + hint_hits + propagated`, and
 `propagation_misses` sums `N0` over the scans that ran, so `scanned_units <= 64 * propagation_generations + 32 * propagation_misses`. The bound itself
 holds per generation, hint units included; the sums only follow from it. `scanned_units` is the scan alone. `hint_attempts` = `hint_hits` + the five misses, at most one per generation, and
 `hint_attempts <= hint_units <= 34 * hint_attempts`. The owner is judged before its registry is searched, so every edge verified is a witness: the misses say why the others were not.
-The harness reads these fields since schema 8.
+The harness reads these fields since schema 8. `boundary_tests` counts the targets the truncated analyses tested and `boundary_stops` those at which they stopped (schema 9); both are 0 without an executed analysis.
 What the sums can show: without a scan, `propagation_misses`, `propagated_seeds` and `scanned_units` are 0; each outcome of a check has its least and most units (a hit or another target 3-34, no entry 1-33, the limit 33, the other two 1);
 and `scanned_units + hint_units <= 64 * propagation_generations + 32 * propagation_misses + O`. `O` bounds the hint units spent in generations without a scan, which have no scan budget to share: there a hint either proved the last
 candidate (a fully pruned generation) or missed while nothing had a root (an analysed one). That one generation stays within `64 + 32 * N0` is not visible in sums, where an excess can hide behind a cheaper generation: the runtime

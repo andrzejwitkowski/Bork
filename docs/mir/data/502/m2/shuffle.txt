@@ -1,0 +1,14 @@
+off op_ref_update-1-400000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9952-1.0046] median 0.9986 range 0.985-1.030 icache misses 1.8M
+off op_ref_update-1-400000-100-1 fin       instr 1.00000 cycles, mean over 40 orders 1.0007 [95% 0.9959-1.0058] median 0.9995 range 0.982-1.033 icache misses 2.1M
+rc op_ref_update-1-400000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9921-1.0081] median 0.9971 range 0.975-1.078 icache misses 13.7M
+rc op_ref_update-1-400000-100-1 fin       instr 1.00000 cycles, mean over 40 orders 1.0079 [95% 0.9988-1.0173] median 1.0048 range 0.978-1.066 icache misses 14.5M
+rc-hybrid op_ref_update-1-400000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9938-1.0061] median 1.0002 range 0.972-1.047 icache misses 13.5M
+rc-hybrid op_ref_update-1-400000-100-1 fin       instr 1.00000 cycles, mean over 40 orders 1.0060 [95% 0.9982-1.0142] median 1.0018 range 0.974-1.056 icache misses 14.7M
+tracing op_ref_update-1-400000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9940-1.0063] median 0.9978 range 0.976-1.038 icache misses 23.2M
+tracing op_ref_update-1-400000-100-1 fin       instr 1.00315 cycles, mean over 40 orders 1.0110 [95% 1.0036-1.0190] median 1.0112 range 0.980-1.076 icache misses 24.6M
+rc adaptive_churn-1-10000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9953-1.0046] median 0.9973 range 0.984-1.026 icache misses 1.5M
+rc adaptive_churn-1-10000-100-1 fin       instr 1.00215 cycles, mean over 40 orders 1.0046 [95% 0.9998-1.0096] median 1.0029 range 0.987-1.028 icache misses 1.6M
+rc-hybrid adaptive_churn-1-10000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9952-1.0047] median 1.0000 range 0.982-1.021 icache misses 1.6M
+rc-hybrid adaptive_churn-1-10000-100-1 fin       instr 1.00182 cycles, mean over 40 orders 1.0041 [95% 0.9994-1.0091] median 1.0040 range 0.979-1.027 icache misses 1.6M
+rc adaptive_churn_noalloc-1-200000-100-1 base      instr 1.00000 cycles, mean over 40 orders 1.0000 [95% 0.9923-1.0076] median 0.9977 range 0.974-1.050 icache misses 27.5M
+rc adaptive_churn_noalloc-1-200000-100-1 fin       instr 0.99988 cycles, mean over 40 orders 1.0059 [95% 0.9969-1.0150] median 1.0010 range 0.976-1.102 icache misses 27.6M
