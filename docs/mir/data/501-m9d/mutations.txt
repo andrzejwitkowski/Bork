@@ -1,8 +1,9 @@
 1_missing_inc:  SIGABRT 0-compile-errors 
 2_extra_dec:  SIGABRT 0-compile-errors 
 3_double_dec:  SIGABRT 0-compile-errors 
-4_unknown_not_sticky: test result: FAILED. 322 passed; 1 failed; 4 ignored; 0 meas  0-compile-errors arena::prune_tests::unknown_is_sticky_and_an_underflow_becomes_unknown 
-5_lost_requalification: test result: FAILED. 301 passed; 22 failed; 4 ignored; 0 mea  0-compile-errors arena::collector_tests::random_operation_sequences_match_the_independent_model arena::memo_tests::a_dead_cycle_beside_a_large_live_graph_is_collected_alone arena::memo_tests::a_dead_cycle_waits_exactly_k_safepoints 
-6_full_skipped: test result: FAILED. 319 passed; 4 failed; 4 ignored; 0 meas  0-compile-errors arena::memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full arena::prune_tests::a_full_that_is_due_finds_garbage_outside_the_batch arena::prune_tests::hybrid_accounts_only_for_analyses_that_ran 
+4_unknown_not_sticky: test result: FAILED. 327 passed; 1 failed; 4 ignored; 0 meas  0-compile-errors arena::prune_tests::unknown_is_sticky_and_an_underflow_becomes_unknown 
+5_lost_requalification: test result: FAILED. 305 passed; 23 failed; 4 ignored; 0 mea  0-compile-errors arena::collector_tests::random_operation_sequences_match_the_independent_model arena::memo_tests::a_dead_cycle_beside_a_large_live_graph_is_collected_alone arena::memo_tests::a_dead_cycle_waits_exactly_k_safepoints 
+6_full_skipped: test result: FAILED. 324 passed; 4 failed; 4 ignored; 0 meas  0-compile-errors arena::memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full arena::prune_tests::a_full_that_is_due_finds_garbage_outside_the_batch arena::prune_tests::hybrid_accounts_only_for_analyses_that_ran 
 7_register_not_counted:  SIGABRT 0-compile-errors 
-8_stale_key: test result: FAILED. 322 passed; 1 failed; 4 ignored; 0 meas  0-compile-errors arena::prune_tests::a_registration_without_a_store_is_counted 
+8_key_not_cleared_by_decrement: test result: FAILED. 326 passed; 2 failed; 4 ignored; 0 meas  0-compile-errors arena::prune_tests::a_registration_without_a_store_is_counted arena::prune_tests::any_decrement_of_the_target_ends_the_key 
+9_key_ignores_slot: test result: FAILED. 327 passed; 1 failed; 4 ignored; 0 meas  0-compile-errors arena::prune_tests::a_registration_is_skipped_only_for_a_lease_still_in_the_bound 

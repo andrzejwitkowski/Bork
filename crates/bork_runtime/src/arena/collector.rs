@@ -57,6 +57,8 @@ thread_local! {
             noop_active: 0,
             noop_pressure: 0,
             analyses: 0,
+            ns: 0,
+            max_ns: 0,
         })
     };
     /// `MemoStats::misses`, apart so that a miss touches one counter.
@@ -72,6 +74,9 @@ pub(super) struct PruneStats {
     pub noop_pressure: u64,
     /// Generations that still needed an analysis.
     pub analyses: u64,
+    /// Timing only: `TracingT::prune` alone, whether or not it settled the batch.
+    pub ns: u64,
+    pub max_ns: u64,
 }
 
 impl PruneStats {
@@ -85,11 +90,11 @@ pub(super) fn prune_stats() -> PruneStats {
 }
 
 /// The `bork gc prune:` record.
-pub(super) fn prune_line(at: &str) -> String {
+pub(super) fn prune_line(at: &str, timing: bool) -> String {
     let p = prune_stats();
     let policy::Pruned { original, checked, hits, unknown } = p.seeds;
     format!(
-        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={hits} remaining_seeds={} hits={hits} misses={} unknown={unknown} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={}",
+        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={hits} remaining_seeds={} hits={hits} misses={} unknown={unknown} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
         original - hits,
         checked - hits,
         p.noops(),
@@ -97,6 +102,8 @@ pub(super) fn prune_line(at: &str) -> String {
         p.noop_pressure,
         p.noops() + p.analyses,
         p.analyses,
+        fmt_opt_u64(timing.then_some(p.ns)),
+        fmt_opt_u64(timing.then_some(p.max_ns)),
     )
 }
 
@@ -1010,8 +1017,11 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let enabled = true;
         if tracked && enabled && !runtime.policy.full_due() {
             let RuntimeState { policy, controls, .. } = &mut *runtime;
+            let t0 = timing_now(timing);
+            probe_event("prune");
             let pruned = policy.prune(controls);
-            note_pruned(cause, pruned);
+            let ns = t0.zip(timing_now(timing)).map_or(0, |(t0, t1)| elapsed_ns(t0, t1));
+            note_pruned(cause, pruned, ns);
             if pruned.settles() {
                 let (taken, sp_now) = consume_empty(&mut runtime);
                 return Err((taken, sp_now, Outcome::PrunedNoop));
@@ -1164,8 +1174,10 @@ fn consume_empty(runtime: &mut RuntimeState) -> (TakenGeneration, u64) {
     (taken, runtime.trigger.safepoints)
 }
 
-fn note_pruned(cause: Cause, pruned: policy::Pruned) {
+fn note_pruned(cause: Cause, pruned: policy::Pruned, ns: u64) {
     let mut p = PRUNE.get();
+    p.ns = p.ns.saturating_add(ns);
+    p.max_ns = p.max_ns.max(ns);
     p.seeds.original += pruned.original;
     p.seeds.checked += pruned.checked;
     p.seeds.hits += pruned.hits;

@@ -162,7 +162,7 @@ def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, an
 
 def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str) -> dict[str, str]:
     """The record that goes with `gc`: every collection a miss for want of a certificate, `noops` settled as Active."""
-    times = {f: "none" if gc["timing"] == "0" else "0" for f in helper.MEMO_TIMES}
+    times = {f: "none" if gc["timing"] == "0" else "0" for f in (*helper.MEMO_TIMES, *helper.PRUNE_TIMES)}
     d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS)}, **times}
     d.update(certified_noop=str(noops), noop_active=str(noops), miss_none=gc["collections"])
     return d | over
@@ -170,7 +170,7 @@ def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str)
 
 def fmt_memo(d: dict[str, str]) -> str:
     """The two runtime lines of a memo record."""
-    prune = {k.removeprefix("prune_"): v for k, v in d.items() if k.startswith("prune_")}
+    prune = {k if k in helper.PRUNE_TIMES else k.removeprefix("prune_"): v for k, v in d.items() if k.startswith("prune_")}
     memo = {k: v for k, v in d.items() if not k.startswith("prune_")}
     return fmt_kv("bork gc memo", memo) + "\n" + fmt_kv("bork gc prune", {"at": d["at"], **prune})
 
@@ -1162,6 +1162,12 @@ def test_prune_records() -> None:
                                ("executed_analyses", "4", "R7"), ("resolved_generations", "4", "R7")):
         assert rule in check(good | {f"prune_{field}": value}), field
     assert "mixed pair" in check(good, matched=False)
+    assert "timing off" in check(good | {"prune_ns": "4"})
+    untimed = {k: v for k, v in good.items() if k not in helper.PRUNE_TIMES}
+    assert check(untimed) == "" and "prune_max_ns" not in helper.memo_records(fmt_memo(untimed))[0], "rows from before the times"
+    timed = lambda ns, top, **over: ";".join(helper.validate_memo(
+        [good | {"certified_ns": "0", "certified_max_ns": "0", "prune_ns": ns, "prune_max_ns": top} | over], gc2 | {"timing": "1"}, "rc", True))
+    assert timed("9", "5") == "" and "prune_ns=4" in timed("4", "5") and timed("none", "none") != "", timed("9", "5")
     old = {k: v for k, v in make_memo(gc).items() if not k.startswith("prune_")}
     assert helper.validate_memo([old], gc, "rc", False, pruning=False) == []
     assert helper.validate_memo([old], gc, "rc", False) != []

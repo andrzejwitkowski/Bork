@@ -113,7 +113,7 @@ unsafe extern "C" fn trace_one_field(value: *mut c_void, sink: *mut c_void) {
     bork_trace_ref(sink, value.cast());
 }
 
-unsafe fn register_enum(owner: *mut c_void, field: *mut RefHandle) {
+pub(super) unsafe fn register_enum(owner: *mut c_void, field: *mut RefHandle) {
     bork_arena_register_glue(owner, field.cast(), GlueKind::Enum as u32, Some(drop_one_field), Some(trace_one_field));
 }
 

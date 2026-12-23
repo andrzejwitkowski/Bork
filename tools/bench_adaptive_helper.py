@@ -535,13 +535,16 @@ def validate_epoch(
     return errs
 
 
+PRUNE_TIMES = ("prune_ns", "prune_max_ns")
+
+
 def memo_records(err: str) -> list[dict[str, str]]:
     """The `bork gc memo:` records, each joined with the `bork gc prune:` record that follows it. A prune record without its
     memo record stays a record of its own, which `validate_memo` rejects."""
     memo, prune = (parse_prefixed_kv(err, f"bork gc {name}:") for name in ("memo", "prune"))
     if prune and [d.get("at") for d in prune] != [d.get("at") for d in memo]:
         return memo + prune
-    return [{**m, **{f"prune_{k}": v for k, v in p.items() if k != "at"}} for m, p in itertools.zip_longest(memo, prune, fillvalue={})]
+    return [{**m, **{k if k in PRUNE_TIMES else f"prune_{k}": v for k, v in p.items() if k != "at"}} for m, p in itertools.zip_longest(memo, prune, fillvalue={})]
 
 
 def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
@@ -573,6 +576,8 @@ def validate_memo(
     `matched`: compiler and runtime are both the candidate's, so every poll must be a tracked one. Otherwise the whole
     program polls the ordinary way and nothing may be certified or pruned. `pruning`: the runtime has #501."""
     fields = MEMO_COUNTERS + (PRUNE_COUNTERS if pruning else ())
+    # The first rows of #501 have prune counters without times.
+    times = MEMO_TIMES + (PRUNE_TIMES if pruning and isinstance(lines, list) and any(f in d for d in lines if isinstance(d, dict) for f in PRUNE_TIMES) else ())
     if policy not in MEMO_POLICIES:
         return [f"{label}: memo line in {policy} mode"] if lines and lines != "not_instrumented" else []
     if not isinstance(lines, list) or not lines or not all(isinstance(d, dict) for d in lines):
@@ -588,15 +593,17 @@ def validate_memo(
         try:
             v = {f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in fields}
             if timing:
-                v.update({f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in MEMO_TIMES})
-            elif any(d.get(f) != "none" for f in MEMO_TIMES):
-                errs.append(f"{where}: certified time with timing off")
+                v.update({f: parse_strict_u64(f"{where}.{f}", d.get(f), 0) for f in times})
+            elif any(d.get(f) != "none" for f in times):
+                errs.append(f"{where}: certified or prune time with timing off")
         except ValueError as exc:
             return errs + [str(exc)]
         if v["certified_noop"] != sum(v[f] for f in MEMO_NOOPS):
             errs.append(f"{where}: R3: certified_noop={v['certified_noop']} != sum of noop_*")
         if timing and (v["certified_max_ns"] > v["certified_ns"] or (v["certified_ns"] and not v["certified_noop"])):
             errs.append(f"{where}: certified_ns={v['certified_ns']} max={v['certified_max_ns']} for {v['certified_noop']} no-ops")
+        if "prune_ns" in v and (v["prune_max_ns"] > v["prune_ns"] or (v["prune_ns"] and not v["prune_resolved_generations"])):
+            errs.append(f"{where}: prune_ns={v['prune_ns']} max={v['prune_max_ns']} for {v['prune_resolved_generations']} generations")
         if pruning:
             errs.extend(prune_errors(v, where, matched))
         if v["miss_legacy"] and (matched or v["certified_noop"]):
@@ -2185,7 +2192,7 @@ def epoch_phases(lines: list[dict[str, str]]) -> dict:
 
 def memo_phases(lines: list[dict[str, str]]) -> dict:
     """Phase differences of validated memo records; `certified_max_ns` is no counter and stays in the raw ones."""
-    fields = (*MEMO_COUNTERS, "certified_ns", *(PRUNE_COUNTERS if "prune_hits" in lines[-1] else ()))
+    fields = (*MEMO_COUNTERS, "certified_ns", *(f for f in (*PRUNE_COUNTERS, "prune_ns") if f in lines[-1]))
     return split_phases({d["at"]: {f: 0 if d[f] == "none" else int(d[f]) for f in fields} for d in lines})
 
 

@@ -1222,7 +1222,7 @@ impl RuntimeState {
         let _ = writeln!(out, "{}", epoch::report_line(at));
         if self.config.mode.is_r() {
             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
-            let _ = writeln!(out, "{}", collector::prune_line(at));
+            let _ = writeln!(out, "{}", collector::prune_line(at, self.config.timing));
         }
         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
