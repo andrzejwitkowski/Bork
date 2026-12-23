@@ -12,6 +12,8 @@
 
 `default` is `none`.
 
+The harness (M6) records and checks the layout of every program: `docs/mir/adaptive-benchmark.md`, mutations in `m6/mutations.txt`.
+
 **Known price of `pgo`:** its files vary more than those of the ordinary runtime. 5-6% of the copies run over 5% slower than the median copy (ordinary: 0.3-1.7%), and the worst copy of `adaptive_churn` took 1.393 times the time of today's runtime. PGO does not solve the stability of the runtime.
 
 ## The performance exception of #516
@@ -23,4 +25,4 @@ Closed by the owner **for the archive of `build.rs`**: `op_ref_update` rc 1.000 
 - It does not show that the runtime is insensitive to layout in general.
 - No other open cell is closed by it. The acceptance of ADP-M9 is the business of #503.
 
-Open: other processors, the `paged` allocator, the layout in the harness (M6), a change of `default`, the full campaign (#503, with a profile made again for the final runtime).
+Open: other processors, the `paged` allocator, a change of `default`, the full campaign (#503, with a profile made again for the final runtime).

@@ -98,7 +98,7 @@ pub fn build_with_options(
     options: BuildOptions,
     source: Option<SourceContext<'_>>,
 ) -> Result<layout::Plan, BuildError> {
-    let plan = options.layout.resolve(options.debug).map_err(BuildError::Toolchain)?;
+    let mut plan = options.layout.resolve(options.debug).map_err(BuildError::Toolchain)?;
     let context = Context::create();
     let module = emit_checked(&context, checked, options, source)?;
     let object = Builder::new()
@@ -112,6 +112,6 @@ pub fn build_with_options(
         llvm::write_object_with_debug(&module, object.path(), options.debug, &plan).and_then(|()| {
             link::link_executable_with_debug(object.path(), output, options.debug, plan.runtime_archive())
         });
-    linked.map_err(BuildError::Toolchain)?;
+    plan.linked = linked.map_err(BuildError::Toolchain)?;
     Ok(plan)
 }

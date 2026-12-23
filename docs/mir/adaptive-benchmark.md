@@ -1,5 +1,18 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## Layouts and the measured runtime (#517, schema 10)
+
+- **Without `--runtime-lib` the harness measures the archive of `build.rs` that `bork build` links**, the one users get. `--runtime-lib` still names another one, for comparisons with older runtimes; both sides of a comparison must be built the same way.
+- `--layout align|pgo|align,pgo` (`bench_adaptive.sh`, and `ab`, `phases` and `paired-diff-retry` of the helper; `ab` also has `--baseline-layout`) builds with `--layout-strict`, always. `pgo` excludes `--runtime-lib`, because it chooses the runtime itself.
+- Every row has `layout`: what was requested, what that stands for (`resolved`), what was applied (`effective`), strict, skipped with the reason, state and hash of the profile, hash and origin of the runtime, its codegen units and rustc with LLVM, target and CPU, LLVM of the compiler, linker, and the hash of the program. It is part of `cell_id`.
+- **`default` is an alias, and only the compiler knows what it stands for.** The harness stores the alias and the answer. `--layout default` and `--layout none` are different requests, even while they build the same program. When `default` changes (M7), the harness needs no change, and a fallback of the new default is refused like any other.
+- The record comes from `bork build --layout-report`, which names the archive the link step used. For `pgo` that is not taken on trust: a second build that names the archive itself must give the same program to the byte. A program that is not what was asked for is deleted and nothing is measured.
+- A resumed campaign uses a program of before only if its record is there, describes that file, and names the layout and the runtime of now. Otherwise it stops; it does not rebuild.
+- `validate-accept --layout L` checks every row and both programs of every paired difference: the layout, the format of the hashes, that the record is of the measured program and of the runtime of the campaign, and that all rows share one profile, runtime, toolchain, target and linker. New rows need `--layout`; `bench_adaptive.sh` passes `default` if nothing else was asked for.
+- **Older rows** (schema 1-9) have no `layout`. That means unknown, not `none`. Without `--layout` a file of only such rows validates as before; with any `--layout` it fails. Old and new rows never form one campaign: `validate-accept` refuses the mix, and `--resume` refuses to append to a file of an earlier schema.
+- A compiler that cannot report still runs with `--runtime-lib` and without `--layout`. `accept` refuses such new rows, `smoke`, `calib`, `ab` and `phases` do not.
+- The final campaign (#503) needs a profile made for the final runtime (`crates/bork_runtime/pgo/README.md`). A stale one stops the runner before the first cell.
+
 ## #502: truncated closure (implemented, one gate unresolved) and local certificates (study)
 
     M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, KEEP WITH EXPLICIT EXCEPTION proposed (#517, #503). B0: REJECT. B1: REWORK, separate research issue

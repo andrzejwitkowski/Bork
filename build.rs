@@ -89,7 +89,8 @@ fn build_pgo_runtime() {
     // A name of its own directory, not of its own file: rustc puts the file name into the members of the archive.
     let output = out_dir().join("pgo").join("libbork_runtime.a");
     let _ = fs::remove_dir_all(output.parent().unwrap());
-    let status = match pgo_archive(&output) {
+    let version = run(rustc().arg("-vV")).unwrap_or_else(|_| "unknown".into());
+    let status = match pgo_archive(&output, &version) {
         Ok(()) => "COMPATIBLE".to_string(),
         Err(reason) => {
             let _ = fs::remove_file(&output);
@@ -98,14 +99,17 @@ fn build_pgo_runtime() {
     };
     println!("cargo:rustc-env=BORK_RUNTIME_PGO_LIB={}", output.display());
     println!("cargo:rustc-env=BORK_RUNTIME_PGO_STATUS={status}");
+    // For `--layout-report`: what the archives were made with.
+    let profile = fs::read(PROFILE).map_or("none".into(), |data| hex(Sha3_256::digest(data)));
+    println!("cargo:rustc-env=BORK_RUNTIME_PGO_PROFILE={profile}");
+    println!("cargo:rustc-env=BORK_RUNTIME_RUSTC={}", profile::one_line(&version));
 }
 
-fn pgo_archive(output: &Path) -> Result<(), String> {
+fn pgo_archive(output: &Path, version: &str) -> Result<(), String> {
     let (manifest, data) = profile::stored(Path::new(MANIFEST), Path::new(PROFILE))?;
-    let version = run(rustc().arg("-vV"))?;
     let field = |name: &str| version.lines().find_map(|line| line.strip_prefix(name)).unwrap_or("unknown").to_string();
     let current = profile::Current {
-        rustc: profile::one_line(&version),
+        rustc: profile::one_line(version),
         llvm: field("LLVM version: "),
         target: field("host: "),
         inputs: inputs_hash()?,

@@ -4,9 +4,10 @@
 mod align;
 mod pgo;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use inkwell::module::Module;
+use inkwell::targets::TargetMachine;
 
 /// One optimisation. It acts in the hooks it implements; the pipeline calls each hook for the applied layers in registry order.
 pub trait Layer: Sync {
@@ -35,19 +36,33 @@ pub struct Conditions {
 /// The order here is the order of execution; the order on the command line has no meaning.
 static LAYERS: [&dyn Layer; 2] = [&pgo::Pgo, &align::Align];
 
-/// What `--layout` and `--layout-strict` ask for. The default is `default`, which is `none` until #517 decides otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What `--layout=default`, and no `--layout`, stands for. The report names it, so tools do not have to know (#517).
+const DEFAULT: [bool; LAYERS.len()] = [false, false];
+
+/// What `--layout` and `--layout-strict` ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
+    /// Asked for as `default`, whatever that stands for.
+    alias: bool,
     wanted: [bool; LAYERS.len()],
     /// A layer that is not available fails the build instead of being skipped.
     pub strict: bool,
 }
 
+impl Default for Request {
+    fn default() -> Self {
+        Request { alias: true, wanted: DEFAULT, strict: false }
+    }
+}
+
 impl Request {
     /// Parses the value of `--layout`: `none`, `default`, or a comma-separated list of layers.
     pub fn parse(list: &str, strict: bool) -> Result<Self, String> {
-        let mut request = Request { strict, ..Self::default() };
-        if matches!(list, "none" | "default") {
+        if list == "default" {
+            return Ok(Request { strict, ..Self::default() });
+        }
+        let mut request = Request { alias: false, wanted: [false; LAYERS.len()], strict };
+        if list == "none" {
             return Ok(request);
         }
         for name in list.split(',') {
@@ -75,7 +90,7 @@ impl Request {
     }
 
     fn resolve_for(self, build: &Conditions) -> Result<Plan, String> {
-        let mut plan = Plan::default();
+        let mut plan = Plan { request: self, ..Plan::default() };
         for (layer, _) in LAYERS.iter().zip(self.wanted).filter(|(_, wanted)| *wanted) {
             match layer.unavailable(build) {
                 Some(reason) => plan.skipped.push((layer.name(), reason)),
@@ -89,9 +104,17 @@ impl Request {
     }
 }
 
+fn names(layers: impl Iterator<Item = &'static dyn Layer>) -> String {
+    let names: Vec<_> = layers.map(|layer| layer.name()).collect();
+    if names.is_empty() { "none".into() } else { names.join(",") }
+}
+
 /// What a build applies and what it had to skip.
 #[derive(Default)]
 pub struct Plan {
+    request: Request,
+    /// The runtime archive the link step used, not the one it was meant to use.
+    pub(super) linked: PathBuf,
     applied: Vec<&'static dyn Layer>,
     skipped: Vec<(&'static str, String)>,
 }
@@ -99,10 +122,41 @@ pub struct Plan {
 impl Plan {
     /// The names of the applied layers in order of execution, or `none`.
     pub fn effective(&self) -> String {
-        match self.applied.is_empty() {
-            true => "none".into(),
-            false => self.applied.iter().map(|layer| layer.name()).collect::<Vec<_>>().join(","),
-        }
+        names(self.applied.iter().copied())
+    }
+
+    /// What was asked for, what was applied and what was linked, one `key = value` per line, for tools that must not take a fallback for the
+    /// real thing (`bork build --layout-report`, #517).
+    pub fn report(&self) -> String {
+        let resolved = names(LAYERS.iter().zip(self.request.wanted).filter(|(_, wanted)| *wanted).map(|(layer, _)| *layer));
+        // What an archive was compiled with is known only for those of build.rs.
+        let (origin, units) = match self.linked.as_path() {
+            path if path == Path::new(env!("BORK_RUNTIME_LIB")) => ("build.rs", "default"),
+            path if path == Path::new(pgo::ARCHIVE) => ("build.rs, pgo", "1"),
+            path if path == Path::new(env!("BORK_RUNTIME_DEBUG_LIB")) => ("build.rs, debug", "default"),
+            _ => ("BORK_RUNTIME_LIB", "unknown"),
+        };
+        let runtime_rustc = if units == "unknown" { "unknown" } else { env!("BORK_RUNTIME_RUSTC") };
+        let (major, minor, patch) = inkwell::support::get_llvm_version();
+        [
+            ("requested", if self.request.alias { "default".into() } else { resolved.clone() }),
+            ("resolved", resolved),
+            ("effective", self.effective()),
+            ("strict", self.request.strict.to_string()),
+            ("skipped", if self.skipped.is_empty() { "none".into() } else { self.skipped_text() }),
+            ("pgo_profile_status", pgo::STATUS.into()),
+            ("pgo_profile_sha3_256", env!("BORK_RUNTIME_PGO_PROFILE").into()),
+            ("runtime_archive", self.linked.display().to_string()),
+            ("runtime_origin", origin.into()),
+            ("runtime_codegen_units", units.into()),
+            ("runtime_rustc", runtime_rustc.into()),
+            ("ordinary_archive", env!("BORK_RUNTIME_LIB").into()),
+            ("target", TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()),
+            ("target_cpu", TargetMachine::get_host_cpu_name().to_string_lossy().into_owned()),
+            ("compiler_llvm", format!("{major}.{minor}.{patch}")),
+        ]
+        .map(|(key, value)| format!("{key} = {}\n", value.replace('\n', " ")))
+        .concat()
     }
 
     /// The warning for a build that applied less than it was asked for.
@@ -131,8 +185,9 @@ mod tests {
 
     #[test]
     fn parse_accepts_single_words_and_layers() {
-        assert_eq!(Request::parse("none", false), Ok(Request::default()));
         assert_eq!(Request::parse("default", false), Ok(Request::default()));
+        assert_eq!(Request::parse("none", false).unwrap().wanted, [false; LAYERS.len()]);
+        assert_ne!(Request::parse("none", false), Ok(Request::default()), "what was asked for stays visible");
         assert_eq!(Request::parse("align", true).unwrap().resolve_for(&BUILD).unwrap().effective(), "align");
         assert_eq!(Request::parse("align,pgo", true), Request::parse("pgo,align", true));
     }

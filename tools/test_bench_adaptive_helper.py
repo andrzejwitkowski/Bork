@@ -232,6 +232,7 @@ def base_args(**kw: object) -> argparse.Namespace:
         bork_sha256=HASH_A,
         lib_sha256=HASH_B,
         budget_exhausted=False,
+        layout=None,
     )
     d.update(kw)
     return argparse.Namespace(**d)
@@ -295,6 +296,17 @@ def ok_timing(
     return (0, out, "\n".join(lines) + "\n", 60_000_000, None)
 
 
+def make_layout(layout: str = "default", resolved: str | None = None, **change: object) -> dict:
+    resolved = resolved or ("none" if layout == "default" else layout)
+    pgo = "pgo" in resolved
+    return {
+        "requested": layout, "resolved": resolved, "effective": resolved, "strict": "true", "skipped": "none", "pgo_profile_status": "COMPATIBLE", "pgo_profile_sha3_256": HASH_C,
+        "runtime_sha256": HASH_B, "runtime_origin": "build.rs, pgo" if pgo else "build.rs", "runtime_codegen_units": "1" if pgo else "default",
+        "runtime_rustc": "rustc 1", "target": "x86_64", "target_cpu": "znver5", "compiler_llvm": "23.1.3", "linker": "GNU ld", "artifact_sha256": HASH_A,
+        **change,
+    }
+
+
 def make_accept_row(
     wl: str,
     alloc: str,
@@ -318,6 +330,9 @@ def make_accept_row(
         "runs": 5,
         "raw_ns": [60_000_000] * 5,
         **{f: "x" for f in helper.PROVENANCE_FIELDS},
+        "schema_version": helper.SCHEMA_VERSION,
+        "binary_sha256": HASH_A,
+        "layout": make_layout(runtime_sha256=lib_hash),
         "gc_work": [] if policy == "off" else work_lines(gc),
         "timing_work": [] if policy == "off" else timing_work_lines(t_gc),
         "timing_run_work": [] if policy == "off" else work_lines(t_gc),
@@ -357,6 +372,17 @@ def make_full_rows(k: str = "1", work: str = "0") -> list[dict]:
     ]
 
 
+def make_historical(rows: list[dict], schema: int | None = 9) -> list[dict]:
+    """The rows as a harness from before the layouts wrote them. Paired differences had no schema."""
+    for row in rows:
+        row.pop("layout", None)
+        row.pop("ctl_layout", None)
+        row["schema_version"] = schema
+        if "pair" in row:
+            del row["schema_version"]
+    return rows
+
+
 def make_paired_rows(resolution: str = "resolved") -> list[dict]:
     out = []
     for pair in helper.EXPECTED_PAIRED_DIFFS:
@@ -366,6 +392,9 @@ def make_paired_rows(resolution: str = "resolved") -> list[dict]:
                     "pair": pair,
                     "alloc": alloc,
                     "policy": policy,
+                    "schema_version": helper.SCHEMA_VERSION,
+                    "layout": make_layout(),
+                    "ctl_layout": make_layout(),
                     "pairs": helper.PAIRED_DIFF_PAIRS,
                     "raw_diffs_ns": [10.0] * helper.PAIRED_DIFF_PAIRS if resolution == "resolved" else [-1.0] * 10 + [1.0] * 11,
                     "execution_status": "ok",
@@ -393,6 +422,7 @@ def run_validate_accept(
     lib_hash_post: str | None = HASH_B,
     paired_path: str | None = None,
     require_paired: bool = False,
+    layout: str | None = "default",
 ) -> subprocess.CompletedProcess[str]:
     cmd = [
         sys.executable, HELPER_PATH, "validate-accept",
@@ -403,6 +433,8 @@ def run_validate_accept(
         "--bork-sha256", bork_hash,
         "--lib-sha256", lib_hash,
     ]
+    if layout is not None:
+        cmd += ["--layout", layout]
     if bork_hash_post is not None:
         cmd += ["--bork-sha256-post", bork_hash_post]
     if lib_hash_post is not None:
@@ -607,7 +639,7 @@ def test_paired_diff_and_retry() -> None:
     # Retry mechanism: escalates scale on unresolved and succeeds when resolved.
     built_scales: list[int] = []
 
-    def fake_build(_bork: str, _lib: str, _op: str, _ctl: str, l: int, _td: str) -> tuple[str, str]:
+    def fake_build(_bork: str, _lib: str, _op: str, _ctl: str, l: int, _td: str, _layout: str | None) -> tuple[str, str]:
         built_scales.append(l)
         return ("op", "ctl")
 
@@ -618,7 +650,7 @@ def test_paired_diff_and_retry() -> None:
 
     args_retry = argparse.Namespace(
         name="p", op_src="a", ctl_src="b", bork="b", runtime_lib="l", alloc="small", policy="off",
-        denom_mult=1.0, expect_stdout_expr="@L@", initial_l=100, scale_factor=2, max_l=800, max_attempts=3, k=None, work=None,
+        denom_mult=1.0, expect_stdout_expr="@L@", initial_l=100, scale_factor=2, max_l=800, max_attempts=3, k=None, work=None, layout=None,
     )
     buf = io.StringIO()
     with mock.patch.object(helper, "build_pair_binaries", side_effect=fake_build):
@@ -1134,7 +1166,7 @@ def test_memo_validation() -> None:
     gc = lambda t: make_gc(mode="rc", timing=t)
     runs = [(0, "ok\n", "", 60_000_000, None), ok_mem(gc=gc("0")), ok_timing(gc=gc("1"))]
     rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
-    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 9, obj
+    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 10, obj
     for i, label in ((1, "gc_memo"), (2, "timing_memo")):
         text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith(("bork gc memo:", "bork gc prune:")))
         broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
@@ -1212,7 +1244,8 @@ def test_propagation_records() -> None:
     for schema, want in ((6, False), (7, True), (None, True)):
         rows = make_full_rows()
         row = next(r for r in rows if r["policy"] == "rc" and r["workload"] not in helper.STEADY_WORKLOADS)
-        row["schema_version"] = schema
+        if schema:
+            make_historical(rows, schema)
         for key in ("gc_memo", "timing_memo"):
             row[key] = [{k: v for k, v in d.items() if k not in helper.PROPAGATION_COUNTERS} for d in row[key]]
         with tempfile.TemporaryDirectory() as td:
@@ -1258,7 +1291,8 @@ def test_hint_records() -> None:
     for schema, want in ((6, False), (7, False), (8, True), (None, True)):
         rows = make_full_rows()
         row = next(r for r in rows if r["policy"] == "rc" and r["workload"] not in helper.STEADY_WORKLOADS)
-        row["schema_version"] = schema
+        if schema:
+            make_historical(rows, schema)
         for key in ("gc_memo", "timing_memo"):
             row[key] = [{k: v for k, v in d.items() if k not in helper.HINT_COUNTERS} for d in row[key]]
         with tempfile.TemporaryDirectory() as td:
@@ -1289,7 +1323,8 @@ def test_boundary_records() -> None:
     for schema, want in ((7, False), (8, False), (9, True), (None, True)):
         rows = make_full_rows()
         row = next(r for r in rows if r["policy"] == "rc" and r["workload"] not in helper.STEADY_WORKLOADS)
-        row["schema_version"] = schema
+        if schema:
+            make_historical(rows, schema)
         for key in ("gc_memo", "timing_memo"):
             row[key] = [{k: v for k, v in d.items() if k not in helper.BOUNDARY_COUNTERS} for d in row[key]]
         with tempfile.TemporaryDirectory() as td:
@@ -1467,7 +1502,7 @@ def test_ab_pre_gate_needs_both_sides() -> None:
         good = {"memory_status": "ok", "gc_stats": [make_gc() | {"backward_seen": "0"}]}
         args = argparse.Namespace(
             template=template, bork=lib, baseline_bork=None, baseline_lib=lib, candidate_lib=lib, rep=None, l=None, n=None,
-            alloc="small", policy="rc", k=None, work=None, max_series=1, timeout_s=None, campaign_id=None, require_pre_gate=True,
+            alloc="small", policy="rc", k=None, work=None, max_series=1, timeout_s=None, campaign_id=None, require_pre_gate=True, layout=None, baseline_layout=None,
         )
         tp = (0, "1\n", "", 60_000_000, None)
         for bad_side in (0, 1):
@@ -1488,6 +1523,256 @@ def test_ab_pre_gate_needs_both_sides() -> None:
         noisy = _capture(lib, (0, "ok\n", meta + "\n" + fmt_kv("bork gc epoch", make_epoch()), 1, 10), "off")
         assert helper.pre_gate(clean, "off"), clean
         assert "in Off mode" in noisy["memory_status"] and not helper.pre_gate(noisy, "off"), noisy
+
+
+FAKE_BORK = '''#!/usr/bin/env python3
+"""A compiler that reports its layout. FAKE says how it misbehaves. A program is its source, its alignment and the bytes of its runtime."""
+import os, shutil, sys
+here, fake, args = os.path.dirname(os.path.abspath(__file__)), os.environ.get("FAKE", ""), sys.argv[1:]
+if args == ["--help"]:
+    print("bork build [--layout-report <path>]")
+    sys.exit()
+value = lambda name: args[args.index(name) + 1]
+requested = next((a.split("=", 1)[1] for a in args if a.startswith("--layout=")), "default")
+# What `default` stands for is the business of the compiler. DEFAULT plays a later one.
+wanted = resolved = (os.environ.get("DEFAULT", "none") if requested == "default" else requested).split(",")
+strict, own = "--layout-strict" in args, os.environ.get("BORK_RUNTIME_LIB")
+ordinary, profiled = os.path.join(here, "ordinary.a"), os.path.join(here, "pgo.a")
+skipped = "none"
+if "pgo" in wanted and (own or fake in ("stale", "silent")):
+    if strict and fake != "silent":
+        sys.exit("error: --layout-strict: pgo (profile STALE: x)")
+    wanted, skipped = [w for w in wanted if w != "pgo"] or ["none"], "pgo (profile STALE: x)"
+archive = own or (profiled if "pgo" in wanted else ordinary)
+linked = ordinary if fake == "links-ordinary" and "pgo" in wanted else archive
+with open(value("-o"), "wb") as out:
+    out.write(b"#!/bin/true\\n" + open(args[-1], "rb").read() + (b"aligned" if "align" in wanted else b"") + open(linked, "rb").read())
+os.chmod(value("-o"), 0o755)
+pgo = archive == profiled
+with open(value("--layout-report"), "w") if "--layout-report" in args else open(os.devnull, "w") as report:
+    for key, val in {
+        "requested": requested, "resolved": ",".join(resolved), "effective": ",".join(reversed(wanted)), "strict": str(strict).lower(), "skipped": skipped,
+        "pgo_profile_status": "STALE: x" if fake == "says-stale" else "COMPATIBLE", "pgo_profile_sha3_256": "c" * 64, "runtime_archive": archive,
+        "runtime_origin": "build.rs, pgo" if pgo else "BORK_RUNTIME_LIB" if own else "build.rs", "runtime_codegen_units": 1 if pgo else "unknown" if own else "default",
+        "runtime_rustc": "rustc 1", "ordinary_archive": ordinary, "target": "x86_64", "target_cpu": "znver5", "compiler_llvm": "23.1.3",
+    }.items():
+        if (fake, key) != ("forgets", "effective"):
+            report.write(f"{key} = {val}\\n")
+'''
+
+
+def test_a_program_is_built_with_the_layout_it_is_recorded_with() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        bork, src, out = (os.path.join(td, n) for n in ("bork", "p.bork", "p"))
+        for name, text in (("bork", FAKE_BORK), ("p.bork", "x"), ("ordinary.a", "ordinary"), ("pgo.a", "profiled"), ("mine.a", "mine"), ("copy.a", "profiled")):
+            with open(os.path.join(td, name), "w") as fh:
+                fh.write(text)
+        os.chmod(bork, 0o755)
+        lib = lambda name: os.path.join(td, name)
+
+        def build(layout: str | None, runtime: str | None = None, fake: str = "", default: str = "none") -> dict | str:
+            with mock.patch.dict(os.environ, {"FAKE": fake, "DEFAULT": default, "BORK_RUNTIME_LIB": lib("mine.a")}):  # a variable of the caller must not leak in
+                try:
+                    helper.build_program(bork, src, out, runtime, layout)
+                except (RuntimeError, KeyError) as exc:
+                    assert not os.path.exists(out) and not os.path.exists(out + ".layout.json"), "a refused program must not stay behind"
+                    return str(exc)
+            assert not [f for f in os.listdir(td) if f.endswith((".tmp", ".check", ".report"))]
+            return helper.built(out)
+
+        for layout, effective, archive in ((None, "none", "ordinary.a"), ("none", "none", "ordinary.a"), ("align", "align", "ordinary.a"),
+                                           ("pgo", "pgo", "pgo.a"), ("pgo,align", "align,pgo", "pgo.a"), ("align,pgo", "align,pgo", "pgo.a")):
+            got = build(layout)
+            assert got["runtime_path"] == lib(archive), (layout, got)
+            assert got["layout"]["effective"] == got["layout"]["resolved"] == effective and got["layout"]["requested"] == (effective if layout else "default"), got
+            assert got["layout"]["strict"] == "true", got
+            assert got["layout"]["runtime_sha256"] == helper.file_sha256(lib(archive)) and got["layout"]["artifact_sha256"] == helper.file_sha256(out)
+            assert set(got["layout"]) == set(helper.LAYOUT_FIELDS), got
+        assert build(None, lib("mine.a"))["layout"]["runtime_origin"] == "BORK_RUNTIME_LIB"
+        # Every way to get something else than asked for is an error, also when the compiler does not say so.
+        assert "STALE" in build("pgo", fake="stale")
+        assert "want pgo, that is pgo, but effective none, skipped pgo (profile STALE: x)" in build("pgo", fake="silent")
+        # M7 may give `default` another meaning. The harness learns it from the compiler, and a fallback of the new default is refused as well.
+        for request in (None, "default"):
+            got = build(request, default="align,pgo")
+            assert (got["layout"]["requested"], got["layout"]["resolved"], got["runtime_path"]) == ("default", "align,pgo", lib("pgo.a")), got
+            assert "but effective align" in build(request, default="align,pgo", fake="silent")
+            assert "STALE" in build(request, default="align,pgo", fake="stale")
+            assert "not linked with the PGO runtime" in build(request, default="pgo", fake="links-ordinary")
+        got = build("none", default="align,pgo")["layout"]
+        assert (got["requested"], got["resolved"], got["effective"]) == ("none", "none", "none"), "`none` is not the default"
+        assert "layout mismatch" in build("align,pgo", fake="silent")
+        assert "not linked with the PGO runtime" in build("pgo", fake="links-ordinary")
+        assert "not linked with the PGO runtime" in build("align,pgo", fake="links-ordinary")
+        assert "says pgo, but the profile is STALE" in build("pgo", fake="says-stale")
+        assert "layout without ['effective']" in build("align", fake="forgets")
+        assert "leave --runtime-lib out" in build("pgo", lib("copy.a"))
+        # A program swapped after the build is noticed.
+        build("align")
+        with open(out, "a") as fh:
+            fh.write("other")
+        try:
+            helper.built(out)
+            raise AssertionError("a changed program was accepted")
+        except RuntimeError as exc:
+            assert "not the program" in str(exc)
+        with open(out + ".layout.json", "w") as fh:
+            fh.write("{")
+        try:
+            helper.built(out)
+            raise AssertionError("a damaged record was accepted")
+        except RuntimeError as exc:
+            assert "damaged" in str(exc)
+
+        # Resume: the program of before is used only while it is what a build would give now. It is never rebuilt behind the user's back.
+        def keep(layout: str | None, runtime: str | None = None, campaign: str | None = None) -> str:
+            cmd = [sys.executable, HELPER_PATH, "build-program", "--bork", bork, "--src", src, "--out", out, "--keep"]
+            for flag, val in (("--layout", layout), ("--runtime-lib", runtime), ("--campaign", campaign)):
+                cmd += [flag, val] if val else []
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            assert (r.returncode == 0) == (r.stderr == ""), r.stderr
+            return r.stderr
+        build("align")
+        first = os.stat(out).st_mtime_ns
+        assert keep("align") == "" and os.stat(out).st_mtime_ns == first, "used, not rebuilt"
+        assert "layout mismatch" in keep("none") and "layout mismatch" in keep(None)
+        assert "the runtime changed since" in keep("align", lib("mine.a"))
+        with open(lib("ordinary.a"), "a") as fh:
+            fh.write("!")
+        assert "the runtime changed since" in keep("align")
+        with open(lib("ordinary.a"), "w") as fh:
+            fh.write("ordinary")
+        assert keep("align") == ""
+        os.rename(out + ".layout.json", out + ".away")
+        assert "without a layout record" in keep("align") and "without a layout record" in keep(None, lib("mine.a"))
+        os.rename(out + ".away", out + ".layout.json")
+        with open(out, "a") as fh:
+            fh.write("other")
+        assert "not the program" in keep("align")
+
+        # One campaign file, one schema.
+        campaign = lib("campaign.jsonl")
+        build("align")
+        write_jsonl(campaign, [{"schema_version": helper.SCHEMA_VERSION, "workload": "w"}, {"pair": "p", "status": "NOT_RUN(campaign_budget)"}])
+        assert keep("align", campaign=campaign) == ""
+        write_jsonl(campaign, [{"schema_version": helper.SCHEMA_VERSION, "workload": "w"}, {"schema_version": 9, "workload": "w"}])
+        assert "rows of schema 9" in keep("align", campaign=campaign)
+
+        # A cell whose program is not what was asked for, or runs another runtime than the row would name, is not measured.
+        for change in ({"layout": "pgo"}, {"lib_sha256": HASH_C}):
+            args = base_args(**{"binary": out, "layout": "align", "lib_sha256": helper.file_sha256(lib("ordinary.a")), **change})
+            buf = io.StringIO()
+            with mock.patch.object(helper, "run_once", side_effect=AssertionError("measured")), redirect_stdout(buf):
+                assert helper.cmd_run_cell(args) == 1
+            assert json.loads(buf.getvalue())["status"].startswith("FAIL(layout:"), buf.getvalue()
+
+        # An older compiler: as before with a library, refused with a layout.
+        old = lib("old")
+        with open(old, "w") as fh:
+            fh.write('#!/bin/sh\ncp /bin/true "$3"\n')
+        os.chmod(old, 0o755)
+        helper.build_program(old, src, out, lib("mine.a"), None)
+        assert helper.built(out) == {}
+        for args in ((lib("mine.a"), "align"), (None, None)):
+            try:
+                helper.build_program(old, src, out, *args)
+                raise AssertionError("accepted")
+            except RuntimeError as exc:
+                assert "cannot report" in str(exc)
+
+        # The whole runner: the header, the rows and the hash of the runtime agree, and a fallback measures nothing.
+        run = lambda *extra, fake="": subprocess.run(
+            ["bash", BENCH_SH, "--mode", "smoke", "--bork", bork, "--runs", "1", "--workloads", "^long_cascade$", "--allocs", "small", "--policies", "off", *extra],
+            capture_output=True, text=True, env={**os.environ, "FAKE": fake})
+        r = run("--layout", "pgo", "--budget-s", "0")
+        row = json.loads(next(l for l in r.stdout.splitlines() if l.startswith("{")))
+        want = helper.file_sha256(lib("pgo.a"))
+        assert f"lib_sha256={want} layout=pgo" in r.stdout and row["lib_sha256"] == row["layout"]["runtime_sha256"] == want, r.stdout + r.stderr
+        for fake in ("stale", "silent", "links-ordinary"):
+            r = run("--layout", "pgo", fake=fake)
+            assert r.returncode == 2 and "{" not in r.stdout, (fake, r.stdout, r.stderr)
+        assert run("--layout", "pgo", "--runtime-lib", lib("copy.a")).returncode == 2
+
+
+def test_accept_checks_the_layout_of_every_row() -> None:
+    def errors(change=None, layout: str | None = "default", pairs=None, base: dict | None = None) -> str:
+        rows, paired = make_full_rows(), make_paired_rows()
+        for row in rows:
+            row["layout"] = base or make_layout()
+        for row in paired:
+            row["layout"], row["ctl_layout"] = base or make_layout(), base or make_layout()
+        if change:
+            change(rows)
+        if pairs:
+            pairs(paired)
+        with tempfile.TemporaryDirectory() as td:
+            a, b = os.path.join(td, "rows.jsonl"), os.path.join(td, "pairs.jsonl")
+            write_jsonl(a, rows)
+            write_jsonl(b, paired)
+            err = io.StringIO()
+            args = argparse.Namespace(manifest=MANIFEST_PATH, jsonl=a, expect_k="1", expect_work="0", bork_sha256=HASH_A, lib_sha256=HASH_B, bork_sha256_post=None,
+                                      lib_sha256_post=None, layout=layout, paired_diff_jsonl=b, require_paired_diff=True)
+            with mock.patch.object(sys, "stderr", err):
+                rc = helper.cmd_validate_accept(args)
+            assert (rc == 0) == (err.getvalue() == ""), err.getvalue()
+            return err.getvalue()
+
+    one = lambda **change: lambda rows: rows[7].update(layout={**rows[7]["layout"], **change})
+    every = lambda **change: lambda rows: [row.update(layout={**row["layout"], **change}) for row in rows]
+    pgo = {"layout": "pgo", "base": make_layout("pgo")}
+    assert errors() == "" and errors(**pgo) == "" and errors(layout="none", base=make_layout("none")) == ""
+    assert errors(layout="pgo,align", base=make_layout("align,pgo")) == ""
+    # The request, what it stands for, and what was applied.
+    assert "want align, requested default" in errors(layout="align")
+    assert "want none, requested default" in errors(layout="none"), "`default` does not show that `none` was asked for"
+    assert "want default, requested none" in errors(base=make_layout("none"))
+    assert errors(base=make_layout("default", "align")) == "", "a later default"
+    assert "resolved align" in errors(one(resolved="align", effective="align"), layout="none", base=make_layout("none"))
+    assert "but effective none" in errors(one(effective="none"), **pgo)
+    assert "skipped pgo (x)" in errors(one(skipped="pgo (x)"), **pgo)
+    assert "not built with --layout-strict" in errors(one(strict="false")) and "not built with --layout-strict" in errors(one(strict="false"), **pgo)
+    assert "need --layout" in errors(layout=None)
+    # PGO is what it says.
+    assert "profile is STALE" in errors(one(pgo_profile_status="STALE: x"), **pgo)
+    assert "the runtime build.rs" in errors(one(runtime_origin="build.rs", runtime_codegen_units="default"), **pgo)
+    assert "without pgo in the layout" in errors(one(runtime_origin="build.rs, pgo", runtime_codegen_units="1"))
+    assert "codegen units 'default'" in errors(one(runtime_codegen_units="default"), **pgo)
+    # Hashes.
+    for field in ("runtime_sha256", "artifact_sha256", "pgo_profile_sha3_256"):
+        for bad in ("x", "A" * 64, "a" * 63):
+            assert f"{field}={bad!r} is not a hash" in errors(one(**{field: bad})), (field, bad)
+    assert "is not a hash" in errors(one(pgo_profile_sha3_256="none"), **pgo)
+    assert errors(every(pgo_profile_sha3_256="none", pgo_profile_status="MISSING: x"), pairs=lambda rows: [
+        row.update({side: {**row[side], "pgo_profile_sha3_256": "none", "pgo_profile_status": "MISSING: x"}}) for row in rows for side in ("layout", "ctl_layout")]) == ""
+    assert "another runtime than lib_sha256" in errors(one(runtime_sha256=HASH_C))
+    assert "another program than binary_sha256" in errors(one(artifact_sha256=HASH_C))
+    assert "another program than binary_sha256" in errors(lambda rows: rows[7].update(binary_sha256=HASH_C))
+    # One campaign: each of these is a valid layout of its own.
+    for field, other in (("pgo_profile_sha3_256", HASH_A), ("runtime_rustc", "rustc 2"), ("compiler_llvm", "24"), ("target_cpu", "znver4"), ("target", "y"), ("linker", "LLD")):
+        found = errors(one(**{field: other}), **pgo)
+        assert "not of the same campaign" in found and field in found and found.count("ERROR") == 1, found
+    assert "not of the same campaign" in errors(one(resolved="align", effective="align")), "two meanings of default"
+    found = errors(pairs=lambda rows: rows[3].update(ctl_layout=make_layout(linker="LLD")))
+    assert "ctl_layout: not of the same campaign" in found, found
+    # No record, or half of one.
+    assert "layout without ['linker']" in errors(one(linker=None)) and "layout without ['strict']" in errors(one(strict=True))
+    assert "layout not recorded" in errors(lambda rows: rows[7].pop("layout"))
+    assert "ctl_layout: layout mismatch" in errors(pairs=lambda rows: rows[0].update(ctl_layout=make_layout("align")))
+    assert "ctl_layout: linked with another runtime" in errors(pairs=lambda rows: rows[0].update(ctl_layout=make_layout(runtime_sha256=HASH_C)))
+
+    # History (schema 1-9): valid as what it is, and no proof of any layout, `none` and `default` included.
+    for schema in (5, 9):
+        assert errors(lambda rows: make_historical(rows, schema), layout=None, pairs=make_historical) == "", schema
+    for layout in ("none", "default", "pgo"):
+        assert f"the layout is unknown, which does not show `{layout}`" in errors(make_historical, layout=layout, pairs=make_historical)
+    # History and new rows are not one campaign, whichever is the odd one out.
+    for layout in (None, "default"):
+        assert "1 rows from before schema 10 and 255 new ones" in errors(lambda rows: make_historical(rows[7:8]), layout=layout)
+        assert "255 rows from before schema 10 and 1 new ones" in errors(lambda rows: make_historical(rows[1:]), layout=layout)
+    assert "a new row beside a matrix of historical ones" in errors(make_historical, layout=None)
+    assert "the matrix is new" in errors(pairs=make_historical)
+    for schema in (None, "10", True, 0, helper.SCHEMA_VERSION + 1):
+        assert "unknown schema_version" in errors(lambda rows: rows[7].update(schema_version=schema)), schema
 
 
 def main() -> int:
@@ -1517,6 +1802,8 @@ def main() -> int:
     test_ab_pre_gate_needs_both_sides()
     test_report_keeps_completed_results()
     test_spent_budget_reuses_a_completed_cell()
+    test_a_program_is_built_with_the_layout_it_is_recorded_with()
+    test_accept_checks_the_layout_of_every_row()
     print("test_bench_adaptive_helper: ok")
     return 0
 
