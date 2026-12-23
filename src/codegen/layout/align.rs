@@ -24,12 +24,12 @@ impl super::Layer for Align {
         "align"
     }
 
-    fn unavailable(&self, debug: bool, arch: &str) -> Option<String> {
-        if debug {
+    fn unavailable(&self, build: &super::Conditions) -> Option<String> {
+        if build.debug {
             return Some("not available with -g".into());
         }
         // Measured on Zen 5 only; other architectures have other fetch blocks.
-        (arch != "x86_64").then(|| format!("not supported on {arch}"))
+        (build.arch != "x86_64").then(|| format!("not supported on {}", build.arch))
     }
 
     fn on_optimized_module(&self, module: &Module<'_>) -> Result<(), String> {

@@ -1,0 +1,7 @@
+damaged profile -> warning: effective layout: none; skipped: pgo (profile INVALID: profile_sha3_256 is `4081f3e539b5709b8dc0b4c0ea5fa87d72fd4434af33429aa37174ee354eb1fa`, the profile is for `8970428fbf81bcbd04f0503156da5788ddd85243dda842e8051c5f7a30604595`) exit 0 
+truncated profile with a matching hash -> warning: effective layout: none; skipped: pgo (profile INVALID: rustc on the profile: warning: /home/enrju/projects/Bork/.worktrees/517-code-layout/crates/bork_runtime/pgo/runtime.profdata: malformed instrumentation pr exit 0 
+no manifest -> warning: effective layout: none; skipped: pgo (profile MISSING: crates/bork_runtime/pgo/manifest.txt: No such file or directory (os error 2)) exit 0 
+profile of another rustc -> warning: effective layout: none; skipped: pgo (profile INCOMPATIBLE: rustc is `rustc 1.97.1 (8bab26f4f 2026-07-14)`, the profile is for `rustc 1.96.0`) exit 0 
+changed runtime source -> warning: effective layout: none; skipped: pgo (profile STALE: the runtime sources changed since the profile was made, run tools/pgo_runtime.sh) exit 0 
+changed runtime test only -> exit 0 
+restored -> exit 0 

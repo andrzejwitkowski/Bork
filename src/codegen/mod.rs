@@ -110,11 +110,7 @@ pub fn build_with_options(
         })?;
     let linked =
         llvm::write_object_with_debug(&module, object.path(), options.debug, &plan).and_then(|()| {
-            if options.debug {
-                link::link_executable_with_debug(object.path(), output, true)
-            } else {
-                link::link_executable(object.path(), output)
-            }
+            link::link_executable_with_debug(object.path(), output, options.debug, plan.runtime_archive())
         });
     linked.map_err(BuildError::Toolchain)?;
     Ok(plan)

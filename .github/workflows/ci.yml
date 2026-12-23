@@ -57,7 +57,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        # The version of the PGO profile of the runtime (crates/bork_runtime/pgo). Raise both together.
+        uses: dtolnay/rust-toolchain@1.97.1
 
       - name: Install LLVM 23 and clang
         run: |
