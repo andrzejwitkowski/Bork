@@ -1,0 +1,9 @@
+program          policy     prop  ms
+fanout-10000     rc         0     5029   (four processes in parallel)
+fanout-10000     rc-hybrid  0     4384   (four processes in parallel)
+fanout-10000     rc         16    41 44 47
+fanout-10000     rc-hybrid  16    42 37 37
+fanout-100000    rc         16    215 241 447
+fanout-100000    rc-hybrid  16    286 277 242
+holder_dynamic-10000  rc    0     4741   (four processes in parallel)
+holder_dynamic-10000  rc    16    4790   (four processes in parallel)

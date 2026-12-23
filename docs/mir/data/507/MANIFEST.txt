@@ -1,0 +1,23 @@
+#507 census. Counts only, except times.txt. Shared desktop, not isolated.
+runtime: 8d58c39 (main after #509), release; compiler: the one of 501-m9d (src/ unchanged since). census = that runtime plus census.patch (throwaway, applied to crates/bork_runtime, never merged)
+rustc: 1.97.1
+26934889fc362b82cdbbc2aa63d59b19d05afb02a362ea5bb4b9ebd4f906d522  bork
+389394c665523ebedc1ce00cf6a4fff10d858255ec2fb79e127e4207745ebce3  census runtime, release
+e686376ceaf9792b815ca7ddb0191e5f782adfcbf034220429caa7296cb8ae53  census runtime, release with debug-runtime (oracle rows)
+
+census-rows.txt   BORK_ARENA_STATS=1 CENSUS=1 CENSUS_PROP=0|16, N=1000 and 3000 in place of 100000, REP=2000, L=20000. holder_dynamic is
+                  501-m9d/holder_dynamic-2000.bork with N in place of 2000.
+oracle-rows.txt   the same with N=100, REP=300, L=2000 and "bork build -g", linked with the debug-runtime archive. It aborts if any generation,
+                  pruned ones included, differs from a Full analysis. (Without -g the compiler does not report handles moved by a buffer
+                  growth to the debug ledger, and holder_dynamic aborts on main too.)
+matrix-sweep.txt  unmodified runtime, rc, K=1/WORK=0, small, all 32 workloads, N=2000, REP=300, L=2000. H = epoch hooks
+                  create/destroy/attribute/register/store/move_drop
+unshifted_base.bork  the certificate with an unmoved base calls a dead pair live: hitnaive=1 wrongnaive=1 wrong507=0 (rc), hitnaive=2 wrongnaive=1
+                  wrong507=0 (rc-hybrid), K=1/WORK=0
+times.txt         wall time of whole processes, one number per run, no CENSUS
+
+fields of census rows: empty = analyses without garbage; empty_work = their members + edges; hit507 = of those, settled by the weakest sound #507
+certificate; hitpath = the same if new arenas may also be reached from old ones; hitnaive = RC >= unmoved base; wrong* = the certificate would
+have hidden garbage; fail_edge/root/new = why the newest certificate failed (not exclusive); changed = intervals with a graph change;
+hook_additive = of those, only create, attribute or register hooks; state_additive = no old edge and no old root lost;
+prop=16 = prune along edges inside the batch, at most 16 slots per candidate; prop_slots = slots it read
