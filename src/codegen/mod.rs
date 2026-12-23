@@ -1,3 +1,4 @@
+pub mod layout;
 mod link;
 pub use link::link_executable;
 pub mod llvm;
@@ -22,12 +23,13 @@ pub enum BuildError {
 
 /// Compiles an already-checked program to a native executable at `output`.
 pub fn build(checked: &CheckResult, output: &Path) -> Result<(), BuildError> {
-    build_with_options(checked, output, BuildOptions::default(), None)
+    build_with_options(checked, output, BuildOptions::default(), None).map(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuildOptions {
     pub debug: bool,
+    pub layout: layout::Request,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,13 +91,14 @@ pub fn emit_ir_with_source(checked: &CheckResult, options: BuildOptions, source:
     Ok(module.print_to_string().to_string())
 }
 
-/// Builds with source-level debugging when requested. Debug builds require source context.
+/// Builds with source-level debugging when requested. Debug builds require source context. Returns the layout it applied.
 pub fn build_with_options(
     checked: &CheckResult,
     output: &Path,
     options: BuildOptions,
     source: Option<SourceContext<'_>>,
-) -> Result<(), BuildError> {
+) -> Result<layout::Plan, BuildError> {
+    let plan = options.layout.resolve(options.debug).map_err(BuildError::Toolchain)?;
     let context = Context::create();
     let module = emit_checked(&context, checked, options, source)?;
     let object = Builder::new()
@@ -106,12 +109,13 @@ pub fn build_with_options(
             BuildError::Toolchain(format!("failed to create temporary object: {err}"))
         })?;
     let linked =
-        llvm::write_object_with_debug(&module, object.path(), options.debug).and_then(|()| {
+        llvm::write_object_with_debug(&module, object.path(), options.debug, &plan).and_then(|()| {
             if options.debug {
                 link::link_executable_with_debug(object.path(), output, true)
             } else {
                 link::link_executable(object.path(), output)
             }
         });
-    linked.map_err(BuildError::Toolchain)
+    linked.map_err(BuildError::Toolchain)?;
+    Ok(plan)
 }

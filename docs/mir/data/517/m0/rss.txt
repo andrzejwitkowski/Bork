@@ -1,0 +1,5 @@
+peak RSS KB, median of 5, archive A B C D
+churn/rc 2864 2888 3104 3036 
+scc/rc 54740 54720 54812 54784 
+fanout/rc 58920 58932 59132 58964 
+hcycle/rc 4760 4772 4768 4780 

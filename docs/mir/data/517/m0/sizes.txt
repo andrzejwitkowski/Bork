@@ -1,0 +1,21 @@
+variant | exe .text | exe bytes | archive bytes
+A | 794836 | 5458960 | 22743730
+B | 770510 | 5343992 | 22387722
+C | 870820 | 5541344 | 22921810
+D | 849342 | 5425880 | 22500802
+program .text, base and l64:
+upd 1893 1893 
+pop 2389 2405 
+churn 781 845 
+noalloc 3653 3717 
+fanout 1701 1749 
+phased 3861 3909 
+scc 3765 3797 
+vec 3741 3869 
+hread 4845 4973 
+hcycle 4813 4941 
+hwrite 5261 5357 
+arena 621 829 
+sort 581 789 
+smallfns 30669 30669 
+bigcode 492733 492733 

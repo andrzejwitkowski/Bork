@@ -34,7 +34,7 @@ fn build_debug(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-storage-calls").join(format!("{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bin = dir.join("prog");
-    build_with_options(&checked, &bin, BuildOptions { debug: true }, Some(SourceContext { path: &path, text: &text })).unwrap_or_else(|e| panic!("{name}: build failed: {e:?}"));
+    build_with_options(&checked, &bin, BuildOptions { debug: true, ..Default::default() }, Some(SourceContext { path: &path, text: &text })).unwrap_or_else(|e| panic!("{name}: build failed: {e:?}"));
     bin
 }
 

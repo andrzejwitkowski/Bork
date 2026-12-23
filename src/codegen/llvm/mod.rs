@@ -19,6 +19,7 @@ use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
 
+use crate::codegen::layout::Plan;
 use crate::diag::{Diagnostic, Phase, Severity};
 use crate::mono::Mono;
 use crate::ty::TyCtx;
@@ -102,13 +103,14 @@ pub fn emit_module_from<'ctx>(
 
 /// Failures here are toolchain problems, not user errors.
 pub fn write_object(module: &Module<'_>, path: &Path) -> Result<(), String> {
-    write_object_with_debug(module, path, false)
+    write_object_with_debug(module, path, false, &Plan::default())
 }
 
 pub fn write_object_with_debug(
     module: &Module<'_>,
     path: &Path,
     debug: bool,
+    layout: &Plan,
 ) -> Result<(), String> {
     let machine = context::native_target_machine_with_debug(debug)?;
     module.set_triple(&machine.get_triple());
@@ -139,6 +141,7 @@ pub fn write_object_with_debug(
             options,
         )
         .map_err(|err| format!("LLVM pass pipeline failed: {err}"))?;
+    layout.on_optimized_module(module)?;
     module
         .verify()
         .map_err(|err| format!("LLVM rejected the optimized module: {err}"))?;
