@@ -965,7 +965,7 @@ root of its own once its variable is gone. The domain therefore remembers one pl
 
 1. `v` is a candidate in D that is not proven yet (otherwise there is no attempt, and nothing is paid);
 2. the domain's table has `u`, `Alive` and dynamic;
-3. `S(u) > U(u)`, or `u` is already in `P`;
+3. `S(u) > U(u)` (so far `P` holds direct roots only, so this is also what membership in `P` means);
 4. one of the 32 newest entries of `u`'s registry *covers* `s`: a `RefSlot` whose value is `s`, or a `BufRefs` with `s = ptr + i * size_of(handle)` for some `0 <= i < cap`;
 5. only now `s` is read: it holds a counted handle whose target is `v`.
 
@@ -976,8 +976,8 @@ address of a `RefSlot` and `ptr + i` for all `i < cap` of a `BufRefs`. (c) Step 
 of `u`. ∎ How `s` was written, moved, dropped or reused since the hint was recorded does not occur in the proof. A stale hint misses, or finds an edge that really exists.
 
 **Lemma H' (live witness).** With step 3, `v` is live and may join `P`.
-*Proof.* `u` is live by Lemma W or by membership in `P`. The edge of Lemma H is the inductive step of Lemma B, read under the same borrow. ∎ So consequences 1-4 above hold for the enlarged `P`: CI, the garbage set and the
-safepoint of reclamation are those of an analysis. A cycle of hints proves nothing: one step is taken, and its end must be proven by other means. `Alive`, a positive count or the hint itself are never a proof.
+*Proof.* `u` is live by Lemma W. The edge of Lemma H is the inductive step of Lemma B, read under the same borrow. ∎ So consequences 1-4 above hold for the enlarged `P`: CI, the garbage set and the
+safepoint of reclamation are those of an analysis. A cycle of hints proves nothing: one step is taken, and its end must have a root. `Alive`, a positive count or the hint itself are never a proof.
 
 *The logical range* of a buffer is the range the trace covers, `[ptr, ptr + cap)` of the header, not the length of the `Vec`: slots past the length are `None`, since `slotTake` and `slotDrop` clear them.
 
