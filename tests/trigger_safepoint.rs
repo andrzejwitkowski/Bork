@@ -300,6 +300,70 @@ fn certified_loop_work_is_independent_of_n_and_rep() {
     assert!(!err.contains(MEMO), "tracing has no certificate:\n{err}");
 }
 
+/// A list built through one variable (#511): each node holds the one before and the shared parent, and takes over its only root. At 1001 the list is
+/// built, at 1002 its last edge has closed a cycle through the parent, and at 1003 every root is gone.
+fn list_source(n: u32) -> String {
+    format!(
+        "class Node {{
+    id: i32
+    parent: Ref<Node>
+    prev: Ref<Node>
+}}
+fun main(): i32 {{
+    {{
+        val p: Ref<Node> = Node(0, None, None)
+        var prev: ArenaRef<Node> = None
+        var i = 0
+        while (i < {n}) {{
+            val c: ArenaRef<Node> = Node(i + 1, p, prev)
+            prev = c
+            i = i + 1
+        }}
+        println(1001)
+        if val pr = p {{
+            pr.prev = prev
+        }}
+        println(1002)
+    }}
+    var d = 0
+    while (d < 4) {{
+        d = d + 1
+    }}
+    println(1003)
+    println({n})
+    return 0
+}}
+"
+    )
+}
+
+#[test]
+fn a_list_built_through_one_variable_needs_no_analysis_per_node() {
+    let dir = scratch("propagation");
+    let bins: Vec<(u32, PathBuf)> = [1_000, 30_000].map(|n| (n, build_ring(&dir, &format!("list_{n}"), &list_source(n), false, None))).into();
+    std::thread::scope(|s| {
+        for (n, bin) in &bins {
+            s.spawn(move || {
+                for mode in ["rc", "rc-hybrid"] {
+                    let err = run_ring(bin, mode, *n, Duration::from_secs(60));
+                    let what = format!("{mode} N={n}:\n{err}");
+                    let prune = |name| at(&err, PRUNE, "1001", name);
+                    assert!(at(&err, WORK, "1001", "analyses") <= 4, "{what}");
+                    assert!(prune("propagated_seeds") >= u64::from(*n) - 4, "every node loses its root to the next: {what}");
+                    assert_eq!(prune("pruned_seeds"), prune("hits") + prune("propagated_seeds"), "{what}");
+                    assert!(prune("scanned_units") <= 64 * prune("propagation_generations") + 32 * prune("propagation_misses"), "{what}");
+                    assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(*n) + 1, "the whole cycle: {what}");
+                    assert_memo_relations(&err);
+                }
+            });
+        }
+    });
+    // Under the lease ledger and the `Full` oracle, which checks every proof.
+    let err = run_ring(&build_ring(&dir, "list_debug", &list_source(200), true, None), "rc", 200, Duration::from_secs(60));
+    assert!(at(&err, PRUNE, "1001", "propagated_seeds") >= 196, "{err}");
+    assert_eq!(gc_field(&err, "arenas_destroyed"), 201, "{err}");
+}
+
 /// The program of an older compiler: the same module, its safepoints calling the ordinary poll.
 fn build_with_ordinary_polls(dir: &Path, source: &str) -> PathBuf {
     let checked = bork::frontend::check(source);
