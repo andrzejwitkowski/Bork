@@ -2,7 +2,7 @@
 
 ## #512: owner hint for dynamic containers
 
-    RECOMMENDATION: KEEP
+    RECOMMENDATION: KEEP, if CI is green on the pull request
     FORMAL ACCEPTANCE: NOT_RUN (full smoke, calibration and accept are left to #503)
     #394: OPEN
 
@@ -14,7 +14,8 @@ covers the slot, and the slot holds the target now. Nothing keeps the hint curre
 
 ### Building a graph held by a `Vec` in a dynamic arena
 
-Time of the build phase, one run of the base and the median of 3 of the candidate. `p.back = cur` before the push; after it the numbers are the same at 1/0.
+Time of the build phase, one run of the base and the median of 3 of the candidate. `p.back = cur` before the push. With the link after the push the numbers
+are the same at 1/0, but **at 256/64 the base was linear already** (N=10,000: 3 analyses, 21.7 ms against 20.4), so the hint gains nothing there. All cells: `scale.md`.
 
 | N | policy, K/WORK | base ms | candidate ms | analyses | members + edges |
 |---|---|---|---|---|---|
@@ -39,6 +40,8 @@ The final reclamation does not change (3.4 against 3.9 ms at N=10,000).
 | 10,000 | 182 | 182 | 200 -> 200 |
 | 100,000 | not reached | 5255 | 200 |
 
+So at N=100,000 the whole program takes 5.6 s, of which the build is 0.27 s and these 100 changes are 5.3 s.
+
 **Not improved.** Such a candidate's last store is long past, so the hint names something else, and every change analyses the graph.
 
 ### Throughput A/B (21 pairs, candidate / #511, small, gate 1.03)
@@ -57,6 +60,7 @@ The candidate against itself gives 1.025 (`op_ref_update`) and 0.995 (`adaptive_
 +0.4% (rc-hybrid), `op_ref_pop` 0.0%.
 
 - *The first implementation failed*: `adaptive_churn`/rc 1.035, 1.037, 1.076, 1.020 with +3.1% instructions. It looked arenas up four times per check. Three lookups were redundant and are gone; no parameter was changed.
+- *A failed check.* `adaptive_churn` has the cheapest one (the owner has no root). The dearest, 33 units, takes about 30 ns more than no check (`hint-costs.txt`); no workload has it.
 - *Cumulative.* Against #509: `op_ref_update` 1.031 (rc; again 1.003, 1.015) and 0.997, `adaptive_churn` 0.998 and 0.995, `adaptive_churn_noalloc` 1.009 and 1.002, `op_ref_pop` 1.018 and 1.078. The last is noise: three more series give 1.005, 1.002 and 1.010, and the
   instruction counts are equal to 0.01%. Against the runtime before #509: `adaptive_churn` 1.022 and 1.008, `op_ref_update` 0.77, `adaptive_churn_noalloc` 0.72 and 0.67, `op_ref_pop` 1.00.
 

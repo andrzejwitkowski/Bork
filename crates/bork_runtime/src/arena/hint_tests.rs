@@ -733,3 +733,40 @@ fn the_hint_belongs_to_its_domain() {
         hit();
     });
 }
+
+// ---- cost in time (run with --release --ignored --nocapture) ----------------------------------------------------------
+
+/// `prune` alone on a batch of one, 1000 times: every outcome of a check, the dearest miss included.
+#[test]
+#[ignore = "measurement, not a check"]
+fn hint_costs() {
+    for (what, newer, rooted, planted) in [("no hint", 0, true, false), ("hit", 0, true, true), ("hit behind 31 entries", 31, true, true), ("owner without a root", 0, false, true), ("limit: 32 entries, no slot", 1000, true, true)] {
+        collector_test(super::memo_tests::cfg(GcMode::Rc, u64::MAX, u64::MAX), move || unsafe {
+            let (a, b) = (dynamic(), dynamic());
+            handle(b, a);
+            let (h, x, outer) = (dynamic(), dynamic(), dynamic());
+            let s = buffer(h, 4, None);
+            put(s, h, x);
+            pad(h, newer);
+            release(x);
+            if !rooted {
+                handle(outer, h);
+                release(h);
+            }
+            let (mut ns, mut last) = (Vec::new(), Pruned::default());
+            for _ in 0..1000 {
+                RUNTIME.with(|r| r.borrow_mut().policy.consume_settled());
+                churn(x);
+                plant(h, s, if planted { x } else { h });
+                RUNTIME.with(|r| {
+                    let RuntimeState { policy, controls, owner_hint, .. } = &mut *r.borrow_mut();
+                    let t = std::time::Instant::now();
+                    last = policy.prune(controls, owner_hint);
+                    ns.push(t.elapsed().as_nanos() as u64);
+                });
+            }
+            ns.sort_unstable();
+            println!("{what} | p50={} p95={} p99={} ns | hits={} units={} misses={:?}", ns[500], ns[950], ns[990], last.hint_hits, last.hint_units, last.hint_misses);
+        });
+    }
+}
