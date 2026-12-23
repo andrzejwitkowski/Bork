@@ -1,0 +1,63 @@
+t_cycles-off counts 50877563 weight 16
+t_cycles-rc counts 112140226 weight 7
+t_cycles-rc-hybrid counts 110980226 weight 7
+t_cycles-tracing counts 97321926 weight 8
+t_mixed1-off counts 4592318 weight 100
+t_mixed1-rc counts 7726644 weight 100
+t_mixed1-rc-hybrid counts 7740720 weight 100
+t_mixed1-tracing counts 551298937 weight 1
+t_mixed50-off counts 4954946 weight 100
+t_mixed50-rc counts 8414617 weight 96
+t_mixed50-rc-hybrid counts 8473334 weight 95
+t_mixed50-tracing counts 678678141 weight 1
+t_mixed100-off counts 5319006 weight 100
+t_mixed100-rc counts 9017123 weight 89
+t_mixed100-rc-hybrid counts 9035180 weight 89
+t_mixed100-tracing counts 803898400 weight 1
+t_weak-off counts 48629617 weight 17
+t_weak-rc counts 49425578 weight 16
+t_weak-rc-hybrid counts 49425548 weight 16
+t_weak-tracing counts 49029166 weight 16
+t_small-off counts 101767569 weight 8
+t_small-rc counts 224266665 weight 4
+t_small-rc-hybrid counts 221993197 weight 4
+t_small-tracing counts 194659707 weight 4
+Instrumentation level: IR  entry_first = 0  instrument_loop_entries = 0
+Total functions: 578
+Maximum function count: 977369563
+Maximum internal block count: 977369563
+Total number of blocks: 3830
+Total count: 18011730376
+
+---- D
+t_cycles-off counts 33474667 weight 22
+t_cycles-rc counts 75011835 weight 10
+t_cycles-rc-hybrid counts 74116533 weight 10
+t_cycles-tracing counts 63247284 weight 12
+t_mixed1-off counts 2871875 weight 100
+t_mixed1-rc counts 5152047 weight 100
+t_mixed1-rc-hybrid counts 5160897 weight 100
+t_mixed1-tracing counts 493646309 weight 1
+t_mixed50-off counts 3130344 weight 100
+t_mixed50-rc counts 5637918 weight 100
+t_mixed50-rc-hybrid counts 5652190 weight 100
+t_mixed50-tracing counts 612138939 weight 1
+t_mixed100-off counts 3365766 weight 100
+t_mixed100-rc counts 6059166 weight 100
+t_mixed100-rc-hybrid counts 6079594 weight 100
+t_mixed100-tracing counts 727847347 weight 1
+t_weak-off counts 29215284 weight 25
+t_weak-rc counts 30012095 weight 24
+t_weak-rc-hybrid counts 30014503 weight 24
+t_weak-tracing counts 29614836 weight 25
+t_small-off counts 66949450 weight 11
+t_small-rc counts 150004453 weight 5
+t_small-rc-hybrid counts 148232203 weight 5
+t_small-tracing counts 126480557 weight 6
+Instrumentation level: IR  entry_first = 0  instrument_loop_entries = 0
+Total functions: 258
+Maximum function count: 1222873466
+Maximum internal block count: 1222873466
+Total number of blocks: 3434
+Total count: 15029207981
+

@@ -1,0 +1,53 @@
+upd/off 7s {}
+upd/rc 16s {'sibling': 1}
+upd/rc-hybrid 26s {'sibling': 2}
+upd/tracing 36s {'sibling': 4}
+pop/rc 45s {'sibling': 5}
+churn/rc 54s {'sibling': 6}
+churn/rc-hybrid 64s {'sibling': 8}
+noalloc/rc 73s {'sibling': 8}
+noalloc/rc-hybrid 82s {'sibling': 8}
+fanout/rc 96s {'sibling': 9}
+phased/rc 103s {'sibling': 9}
+scc/rc 125s {'sibling': 11}
+vec/rc 129s {'sibling': 11}
+vect/tracing 140s {'sibling': 11}
+hread/rc 146s {'sibling': 12}
+hcycle/rc 153s {'sibling': 25, 'kept after 4 tries': 2}
+hwrite/rc 162s {'sibling': 27, 'kept after 4 tries': 2}
+arena/off 167s {'sibling': 28, 'kept after 4 tries': 2}
+sort/off 175s {'sibling': 28, 'kept after 4 tries': 2}
+smallfns/off 184s {'sibling': 30, 'kept after 4 tries': 2}
+bigcode/off 193s {'sibling': 30, 'kept after 4 tries': 2}
+arena/off 20s {'sibling': 5}
+sort/off 51s {'sibling': 9}
+smallfns/off 91s {'sibling': 20, 'kept after 4 tries': 1}
+bigcode/off 128s {'sibling': 21, 'kept after 4 tries': 1}
+upd/rc 167s {'sibling': 26, 'kept after 4 tries': 1}
+churn/rc 206s {'sibling': 30, 'kept after 4 tries': 1}
+noalloc/rc 244s {'sibling': 35, 'kept after 4 tries': 1}
+hcycle/rc 268s {'sibling': 44, 'kept after 4 tries': 1}
+vec/rc 284s {'sibling': 48, 'kept after 4 tries': 1}
+scc/rc 373s {'sibling': 52, 'kept after 4 tries': 2}
+upd/off 47s {'sibling': 8}
+upd/rc 114s {'sibling': 12}
+upd/rc-hybrid 183s {'sibling': 20}
+upd/tracing 251s {'sibling': 28}
+pop/rc 313s {'sibling': 34}
+churn/rc 378s {'sibling': 37}
+churn/rc-hybrid 443s {'sibling': 46}
+noalloc/rc 510s {'sibling': 56}
+noalloc/rc-hybrid 577s {'sibling': 67}
+fanout/rc 674s {'sibling': 79}
+phased/rc 718s {'sibling': 86}
+scc/rc 872s {'sibling': 93}
+vec/rc 900s {'sibling': 98}
+vect/tracing 977s {'sibling': 113, 'kept after 4 tries': 2}
+hread/rc 1018s {'sibling': 123, 'kept after 4 tries': 2}
+hcycle/rc 1061s {'sibling': 150, 'kept after 4 tries': 5}
+hwrite/rc 1124s {'sibling': 161, 'kept after 4 tries': 5}
+arena/off 1160s {'sibling': 178, 'kept after 4 tries': 7}
+sort/off 1216s {'sibling': 181, 'kept after 4 tries': 7}
+smallfns/off 1282s {'sibling': 188, 'kept after 4 tries': 7}
+bigcode/off 1346s {'sibling': 196, 'kept after 4 tries': 7}
+CONFIRM DONE

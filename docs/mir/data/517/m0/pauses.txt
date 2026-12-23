@@ -1,0 +1,13 @@
+collector pauses rc, standard link, medians of 11 runs: program archive p50 p95 p99 us, pauses per run
+churn A 0.56 0.59 0.70 100000
+churn B 0.52 0.53 0.63 100000
+churn C 0.53 0.55 0.66 100000
+churn D 0.50 0.51 0.61 100000
+hcycle A 207.68 224.62 254.54 602
+hcycle B 207.53 225.76 259.80 602
+hcycle C 191.19 207.71 238.73 602
+hcycle D 190.47 209.02 238.12 602
+scc A 62550.21 62550.21 62550.21 1
+scc B 61110.08 61110.08 61110.08 1
+scc C 58402.62 58402.62 58402.62 1
+scc D 58816.64 58816.64 58816.64 1

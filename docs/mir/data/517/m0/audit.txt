@@ -1,0 +1,22 @@
+cell | source | time ms | between groups: max/min-1 | within a group: median of (max/min-1) | cycles between | instructions between | L1I misses M, min-max of groups
+churn/rc | program offset | 132.5 | 2.0% | 3.9% | 2.0% | 0.0% | 11.70-16.12
+churn/rc | function order | 132.4 | 1.5% | 2.1% | 1.6% | 0.0% | 12.83-18.56
+churn/rc | copy | 131.5 | 2.0% | 1.4% | 2.1% | 0.0% | 11.73-15.43
+churn/rc | one file | 130.8 | 1.0% | 2.5% | 1.1% | 0.0% | 11.63-11.85
+churn/rc | one file, no ASLR | 130.9 | 0.7% | 1.6% | 0.6% | 0.0% | 11.76-11.91
+churn/rc | load on another core | 130.6 | 0.0% | 2.6% | 0.0% | 0.0% | 11.80-11.80
+churn/rc | load on the sibling | 206.2 | 0.0% | 0.9% | 0.0% | 0.0% | 10.78-10.78
+arena/off | function order | 57.2 | 19.3% | 7.2% | 19.6% | 0.0% | 0.01-0.02
+arena/off | program offset | 59.6 | 19.0% | 3.4% | 19.1% | 0.0% | 0.01-0.01
+arena/off | copy | 57.7 | 3.2% | 6.9% | 3.1% | 0.0% | 0.01-0.01
+arena/off | one file, no ASLR | 57.9 | 2.8% | 9.8% | 2.9% | 0.0% | 0.01-0.01
+arena/off | one file | 57.7 | 1.6% | 4.0% | 1.6% | 0.0% | 0.01-0.01
+arena/off | load on another core | 57.7 | 0.0% | 2.3% | 0.0% | 0.0% | 0.01-0.01
+arena/off | load on the sibling | 80.0 | 0.0% | 3.2% | 0.0% | 0.0% | 0.01-0.01
+sort/off | one file | 96.2 | 4.0% | 6.6% | 4.0% | 0.0% | 0.01-0.01
+sort/off | copy | 96.4 | 1.3% | 5.3% | 1.4% | 0.0% | 0.01-0.02
+sort/off | function order | 95.6 | 19.4% | 6.6% | 19.4% | 0.0% | 0.01-0.02
+sort/off | program offset | 100.0 | 20.0% | 4.3% | 20.2% | 0.0% | 0.01-0.02
+sort/off | one file, no ASLR | 98.2 | 4.1% | 7.3% | 4.0% | 0.0% | 0.01-0.01
+sort/off | load on another core | 97.7 | 0.0% | 10.7% | 0.0% | 0.0% | 0.01-0.01
+sort/off | load on the sibling | 133.1 | 0.0% | 1.7% | 0.0% | 0.0% | 0.01-0.01

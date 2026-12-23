@@ -1,0 +1,50 @@
+base ac843e54f70bdfa749eb395362442348b42ad479 tree 54c8e8a1bc5714b3dab3eff85713ff0e8de59b4e
+rustc 1.97.1 (8bab26f4f 2026-07-14);binary: rustc;commit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452;commit-date: 2026-07-14;host: x86_64-unknown-linux-gnu;release: 1.97.1;LLVM version: 22.1.6;
+Bork LLVM 23.1.3; clang 21.1.8; GNU ld (GNU Binutils for Ubuntu) 2.46; rust-lld 22.1.6; BOLT 22.1.2; llvm-profdata 21.1.8
+7.0.0-44-generic
+Model name:                              AMD Ryzen AI 9 HX 470 w/ Radeon 890M
+L1i cache:                               384 KiB (12 instances)
+governor powersave, NMI watchdog on, CPU 2, sibling 14
+e0f3c433d9e1119d49a7e84f55a4d165f84832d7959fb40f24b27820a36eb844 bork
+bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e  lib/A/libbork_runtime.a
+6bc125465e3be99c8334d0bf6cffdaac1fa48c7e1580170001252e1e3085cfbd  lib/An/libbork_runtime.a
+81b7eb0f1d14ac344add4d10250a209b5c9fb44b2dba8319459940c2a654d211  lib/B/libbork_runtime.a
+98a9d03ca3f020220e9b5bb911e489afdaf1c45d0ed75d0ae62cb90a603e0414  lib/C/libbork_runtime.a
+91049d6bdae5bea4297337927a50259286ce805c4e159ec11a6d73702342ce9c  lib/D/libbork_runtime.a
+5837c9f1fc8a0c05ca91506585d1b7527234b651af888cc15b502c846fef43fd  lib/Dfl64/libbork_runtime.a
+3182babb14e5aa78282af2ac7e99e98ea9a321e683aa5a69d9f6cb93a81c586b  lib/Al64/libbork_runtime.a
+8917fd7f1e7d0d55d94e9e38252787f29def2b38ba7b9769e123a94813b73248  lib/Bl64/libbork_runtime.a
+b0a8386fece9d641db449a297b0df626d5e28ad9f48a73897d69498dae0c6799  prof/C.profdata
+0fc85ec45db5e29102e7cd2bfbc2e067591657283f5ac501185331519da91245  prof/D.profdata
+37deee5f2d7201588035db1ec45f3140069dbae771fbc7b6011e68f5df7cd452  o/upd.base.o
+9e88777a161ddf8ec8516e3b38aef2a3ff149d72bac288380a95aa2acf06b196  o/upd.l64.o
+5bbc94f6d2a2cf95fba301fcf23b6d977c14f06be1d96711736d7429cfb25eee  o/pop.base.o
+3fc1aede3eebbd473579457f64dfadb5e43d590f3e6a1349853f98a292a33608  o/pop.l64.o
+0e2cb30bd7e269a6c8cbbaa7a17663f63eb402fa78d1c2216042c0053aa7e75b  o/churn.base.o
+8a0a5f8a34f3c0c61609cd3ecc0ec0f7a1054ccbdae043634024db0b4463b8a6  o/churn.l64.o
+ae14da443bacdf4278043e7f671b8718d19ee0e7ab3fe9c88e6f2489e8ee8eeb  o/noalloc.base.o
+472222dcba06738988c1c127f4cb7dd36f6777d8292b3199b6f2cdff584e3116  o/noalloc.l64.o
+0e702a43b95a17b030ab25deb136944afbdf013b73b6c98a831a0fbe42494de3  o/fanout.base.o
+e1874e5cc3f61f69f2a2cc9ca5bfee35008e78d4d6311257e24b0525823213d0  o/fanout.l64.o
+09ed890aed4165050d67475a74a3089aeb4a8c6f4872362b11bc8d04df5f6b97  o/phased.base.o
+428c218e0131923a16e3ae1dd43c349cf653937218728be74473f2de2fcfa7bf  o/phased.l64.o
+1baa605bbedbad7f66499ab2c6edd837a0e3f89ba5d00f10c52523ee0c5e771b  o/scc.base.o
+3e5f67c5df93b73913869cab830377026d4e51f9dad0687682ca519dc2adf13d  o/scc.l64.o
+6cf15db8667ee9ceb7d3285b524e9409316c5c4552518acbdb53001d3e6041bb  o/vec.base.o
+d47844151caba46d12f1a0c5585b11be84d56fa8f2fe3175cd7aff78ce4f2e58  o/vec.l64.o
+a4e6cc697dbf5de65c0481329bd970eacbfdf90840faae5c6d70efaa22fb8ce8  o/vect.base.o
+bd79ba6cebfe542d28bda772b9f0f5f63a3b479206d782a1877cfc7deab7234f  o/vect.l64.o
+599c6349f304f679acdbfd18c0a50d7e18cf5d34ee187c1b327cf6c41e2a3a2f  o/hread.base.o
+19293b60c808394b0696a1538e20592431fca2c3f2137ded5f45e517b765afe1  o/hread.l64.o
+b6d86bbc2f872cbaf770c32f1f25df04602e2de38c6cbfb0b08771479a79ab82  o/hcycle.base.o
+8a910a509a3f26ada41309b99acaa867d3a5c5480cca249c3588092e6fdbe7c5  o/hcycle.l64.o
+344ffa21c79c372530f05d72148ca7645c863870d129d49fe9641421c02b0845  o/hwrite.base.o
+c65b9ee2c416cd45efb4bc2ba8682100f9f945f6bcf6c67081dcca5c3e47593f  o/hwrite.l64.o
+ef3d7a6a6947a269224a17aa491d0b02c002e365a9bdbfb7f400ce09064c2529  o/arena.base.o
+14a56bc393ed07c217cec10080cb102b8573c209258b7dac9ade2c2461e96561  o/arena.l64.o
+105841a1139d92bb71e0ad2452fe74e37a78e7781d4741b0c363652afe4daa69  o/sort.base.o
+5a3ed4ef838a9b09eaf50d76e031df4d10fd52a1955164ea14e0ac288a5c80df  o/sort.l64.o
+f03b6ce5ffe33703140d07c4cc1f46f9eab8c0a1fb97f1e9a6ed7bc5d5bd095e  o/smallfns.base.o
+758d7057772af3f0dfe3c7ae9d6135cc148646b615b1c4097838d114d8c1275f  o/smallfns.l64.o
+c521b9266979e30a877d05666bb49992119d81c847ed0b8510a41a73158a1489  o/bigcode.base.o
+374d53130a7ab5fa5b6714efae6b39f0a6fd83a4dd2da83253f849a42db39480  o/bigcode.l64.o

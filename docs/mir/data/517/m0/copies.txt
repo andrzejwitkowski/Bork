@@ -1,0 +1,9 @@
+cell | seed | campaign ms | original now | copies: median, min-max | L1I misses M of copies, min-max
+churn/rc | bad 17 | 126.6 | 122.9 | 111.7, 111.3-138.4 | 7.7-33.3
+churn/rc | median 15 | 112.0 | 112.1 | 111.7, 111.3-112.5 | 7.5-8.2
+noalloc/rc | bad 9 | 116.1 | 109.5 | 109.3, 108.7-110.5 | 3.3-3.4
+noalloc/rc | median 20 | 109.8 | 110.2 | 109.8, 108.7-126.1 | 3.4-19.9
+phased/rc | bad 3 | 91.2 | 90.9 | 74.7, 73.1-76.3 | 2.9-3.2
+phased/rc | median 14 | 72.9 | 73.9 | 74.0, 73.3-79.2 | 2.9-3.9
+upd/rc | bad 10 | 122.4 | 115.5 | 115.2, 114.9-115.5 | 3.4-3.7
+upd/rc | median 13 | 115.2 | 115.1 | 114.9, 114.6-116.5 | 2.4-2.5
