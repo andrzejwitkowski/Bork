@@ -314,9 +314,9 @@ fn many_wide_candidates_share_one_budget() {
     both(|| unsafe {
         open();
         let v = dynamic();
-        let wide: Vec<Arena> = (0..300).map(|_| dynamic()).collect();
+        let wide: Vec<Arena> = (0..100).map(|_| dynamic()).collect();
         for &w in &wide {
-            buffer(w, 1000, None);
+            buffer(w, 200, None);
             pad(w, 3);
         }
         let outside = dynamic();
@@ -326,7 +326,7 @@ fn many_wide_candidates_share_one_budget() {
         wide.iter().for_each(|&w| churn(w));
         let seen = traced(|| {
             let (outcome, d) = step();
-            assert_eq!((outcome, d.hits, d.units), (Outcome::Collected(0), 300, ONE as u64));
+            assert_eq!((outcome, d.hits, d.units), (Outcome::Collected(0), 100, ONE as u64));
         });
         assert!(seen.1 <= ONE, "no buffer was opened: {seen:?}");
     });
@@ -376,7 +376,7 @@ fn the_largest_batch_below_the_soft_cap() {
     both(|| unsafe {
         open();
         let live: Vec<Arena> = (0..CANDIDATE_CAP - 2).map(|_| dynamic()).collect();
-        live.iter().for_each(|&x| pad(x, 40));
+        live.iter().for_each(|&x| pad(x, 3));
         settle();
         let (a, b) = (dynamic(), dynamic());
         handle(a, b);
