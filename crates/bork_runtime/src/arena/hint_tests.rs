@@ -388,6 +388,31 @@ fn a_destroyed_owner_is_not_looked_into_and_a_reused_block_not_read() {
     });
 }
 
+/// A control block outlives its arena while a weak reference holds it, and a lexical arena is in the same table: neither is in D.
+#[test]
+fn an_owner_outside_d_is_gone() {
+    run(GcMode::Rc, || unsafe {
+        let (h, s, x) = held();
+        hit();
+        let keep = dynamic();
+        handle(keep, x);
+        bork_arena_retain_weak(h);
+        release(h);
+        assert_eq!(bork_arena_state(h), ArenaState::Dead);
+        let lexical = bork_arena_push();
+        settle_all();
+        for owner in [h, lexical] {
+            plant(owner, s, x);
+            dynamic(); // no certificate settles it
+            churn(x);
+            let (_, d) = step();
+            assert!(missed(d, HintMiss::OwnerGone), "{d:?}");
+            assert_eq!(hint(), OwnerHint::default());
+        }
+        bork_arena_release_weak(h);
+    });
+}
+
 #[test]
 fn a_holder_that_lost_its_last_root_proves_nothing() {
     both(|| unsafe {
@@ -570,6 +595,23 @@ fn a_check_looks_at_a_limited_number_of_entries() {
             });
         }
     }
+}
+
+#[test]
+fn the_hint_and_the_scan_share_one_budget() {
+    both(|| unsafe {
+        open();
+        let h = dynamic();
+        let slots = buffer(h, 200, None);
+        let xs = chain(4);
+        xs.iter().for_each(|&x| pad(x, 100));
+        put(slots, h, xs[0]);
+        settle();
+        xs.iter().for_each(|&x| release(x));
+        // 64 + 4 * 32 = 192 units: three for the hint, 101 for the first arena, and the second runs out.
+        let (outcome, d) = step();
+        assert_eq!((outcome, d.hint_units, d.units), (Outcome::Collected(0), 3, 189), "{d:?}");
+    });
 }
 
 // ---- policies, Full and certificates --------------------------------------------------------------------------------

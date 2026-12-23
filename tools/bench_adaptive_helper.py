@@ -2238,7 +2238,7 @@ def cmd_phases(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as td:
         workdir = args.resume + ".bin" if args.resume else td
         args.src, args.binary = build_template(args.bork, args.runtime_lib, args.template, {"N": args.n, "REP": args.rep}, workdir, "phased", keep=bool(args.resume))
-        args.mode, args.workload = "phases", "repeat_decrement_phased"
+        args.mode, args.workload = "phases", os.path.basename(args.template).removesuffix(".bork.in")
         args.bork_sha256, args.lib_sha256 = file_sha256(args.bork), file_sha256(args.runtime_lib)
         prov = provenance(args)
         if args.resume and (done := find_completed(args.resume, prov["cell_id"], args.runs)):
@@ -2310,8 +2310,9 @@ def cmd_phases(args: argparse.Namespace) -> int:
             errs.extend(found)
             if args.policy != "off" and work and not found:
                 row["epoch_phases"] = epoch_phases(row["gc_epoch"])
-                errs.extend(check_stable_epoch(row["epoch_phases"], work, noops))
-        if args.policy == "off" or work:
+                if not args.changing_loop:
+                    errs.extend(check_stable_epoch(row["epoch_phases"], work, noops))
+        if not args.changing_loop and (args.policy == "off" or work):
             errs.extend(check_stable(args.n, args.policy, row["snapshots"], row["gc_work"], work))
         print(json.dumps({**row, "status": ";".join(errs) or "ok"}))
         return 1 if errs else 0
@@ -2418,6 +2419,7 @@ def main() -> int:
     ph.add_argument("--resume", default=None)
     ph.add_argument("--rss-overhead", action="store_true", help="also time the phases under the RSS sampler")
     ph.add_argument("--mixed-pair", action="store_true", help="compiler and runtime of different versions: only ordinary polls, nothing certified (#500)")
+    ph.add_argument("--changing-loop", action="store_true", help="the loop between 1001 and 1002 changes the graph, so nothing is required to be stable (#512)")
     ph.set_defaults(func=cmd_phases)
     ab = sub.add_parser("ab", help="paired runtime A/B: ratio = candidate / baseline")
     ab.add_argument("--template", required=True)

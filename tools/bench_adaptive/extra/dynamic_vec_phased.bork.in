@@ -1,0 +1,54 @@
+// A graph held by a Vec in a dynamic arena (#512), run by `bench_adaptive_helper.py phases`. Not part of the 32-workload matrix.
+// To 1001: N linked nodes are built, the back link stored before the push. To 1002: REP links between old nodes change. Then everything is reclaimed.
+// expect-off-stdout: 1001\n1002\n@REP@\n
+class Node {
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+}
+class Holder {
+    nodes: Vec<Ref<Node>>
+}
+
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        if val p = prev {
+            p.back = cur
+        }
+        h.nodes.push(cur)
+        i = i + 1
+    }
+}
+
+fun main(): i32 {
+    val n = @N@
+    var h = Holder(vecNew())
+    build(&rw h, n)
+    var d = 0
+    while (d < 8192) {
+        d = d + 1
+    }
+    println(1001)
+    var r = 0
+    var at = 0
+    while (r < @REP@) {
+        val x = h.nodes.get(at)
+        val y = h.nodes.get(n - 1 - at)
+        if val p = x {
+            p.back = move y
+        }
+        at = at + 7
+        if (at >= n) {
+            at = at - n
+        }
+        r = r + 1
+    }
+    println(1002)
+    println(r)
+    return 0
+}
