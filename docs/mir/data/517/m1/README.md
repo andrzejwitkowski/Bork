@@ -1,6 +1,6 @@
 # #517 M1: `--layout` and `align`
 
-    CORRECTNESS: targeted tests pass, 6 of 6 mutations detected
+    CORRECTNESS: targeted tests pass, 13 of 13 mutations detected
     GATE (3%): PASS in every measured cell
     RECOMMENDATION: KEEP as an option for x86-64. `default` stays `none`
     STABILITY OF THE RUNTIME: not a goal of `align` and not changed by it
@@ -11,10 +11,14 @@ Zen 5 only, shared desktop. Method, tools and most measurements: `../m0`.
 
 - `bork build --layout=none|default|align [--layout-strict]`. The layers are a static list (`src/codegen/layout`); a request is resolved before the build, and a skipped layer is reported or, with `--layout-strict`, an error (exit 2).
 - `align` puts `llvm.loop.align = 64` on the latches of every loop of the optimised module. No global LLVM option, no aligned functions, nothing in the runtime.
+- Loops are found through dominators, as LLVM does. Left alone, without a message: cycles with several entries, loops that share a latch, loops whose latches carry different ids, and loops that already have an alignment. Other properties of an existing id are kept.
+- `--layout` is given once, as a list; twice, or together with `--emit-mir`, is an error (exit 2). `--layout-strict` alone is allowed.
 - Skipped with `-g` and on anything but x86-64. 64 bytes were chosen on Zen 5; other x86-64 processors are `NOT_RUN`, which is one reason why it is not the default.
 - LLVM leaves some loops unaligned: cold ones, and loops where the padding would not pay.
 
 ## The product against M0
+
+After the review the search for loops was made stricter. All 19 measured programs, those below included, kept their machine code to the byte, so nothing was measured again.
 
 For all 16 programs of M0, `none` gives the same object to the byte as the compiler before this change, and `align` the same machine code as `-align-loops=64`. So the confirmation of M0 (`A:l64` in `../m0/tables.md`) holds for the product:
 `arena_baseline` 0.925 (0.889-0.962), `sort_loop` 0.928 (0.895-0.964), spread 18% to under 1%; the other cells 0.990-1.005.

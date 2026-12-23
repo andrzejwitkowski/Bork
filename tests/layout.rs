@@ -97,6 +97,26 @@ fn invalid_layouts_exit_two_and_build_nothing() {
     }
 }
 
+/// Nothing the user says about the layout is dropped silently.
+#[test]
+fn contradicting_or_pointless_layout_options_exit_two() {
+    for (args, part) in [
+        (&["--layout=align", "--layout=none"][..], "given twice"),
+        (&["--layout=align", "--layout=align"], "given twice"),
+        (&["--emit-mir", "--layout=align"], "--emit-mir"),
+        (&["--layout=nonsense", "--emit-mir"], "--emit-mir"),
+        (&["--emit-mir", "--layout-strict"], "--emit-mir"),
+        (&["--layout", "align"], "unknown flag"),
+    ] {
+        let dir = dir("contradicting");
+        let build = bork(&dir, args);
+        assert_eq!(build.status.code(), Some(2), "{args:?}: {}", stderr(&build));
+        assert!(stderr(&build).contains(part) && !dir.join("main").exists(), "{args:?}: {}", stderr(&build));
+    }
+    // `--layout-strict` alone is a promise that is kept: nothing was asked for, so nothing can be skipped.
+    assert_eq!(bork(&dir("strict-alone"), &["--layout-strict"]).status.code(), Some(0));
+}
+
 #[test]
 fn a_debug_build_skips_align_with_a_warning_or_fails_when_strict() {
     let dir = dir("debug");
