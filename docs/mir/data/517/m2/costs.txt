@@ -1,0 +1,11 @@
+collector pauses under rc, us, medians of 15 runs: program archive p50 p95 p99 max
+churn A 0.57 0.59 0.66 20.51
+churn P 0.50 0.51 0.56 20.46
+hcycle A 207.93 225.98 247.03 649.55
+hcycle P 188.49 208.78 230.40 544.25
+scc A 61615.76 61615.76 61615.76 61615.76
+scc P 56779.55 56779.55 56779.55 56779.55
+.text of a program (op_ref_update): A 794836 P 849294 
+archive bytes: A 22743730 P 22500754
+added to build.rs: 1929 ms
+clean release build of bork, 6 jobs: 36 s
