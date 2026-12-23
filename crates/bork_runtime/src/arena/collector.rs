@@ -974,7 +974,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         let runtime = runtime.borrow();
         (runtime.config, runtime.count_work)
     });
-    let (timing, trial) = (config.timing, matches!(config.mode, GcMode::Rc | GcMode::RcHybrid));
+    let (timing, trial) = (config.timing, config.mode.is_r());
     // Generations a certificate could settle: forced and EAGER collections always run the real analysis.
     let settleable = trial && matches!(cause, Cause::Active | Cause::Pressure | Cause::PressureEmpty);
     let tracked = settleable && entry == Entry::PollTracked;
@@ -996,7 +996,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     #[cfg(any(test, feature = "debug-runtime"))]
     let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
     let pause_t0 = timing_now(timing);
-    // One borrow for the certificate and, without it, the batch.
+    // One borrow for the certificate, the pruning and, without either, the batch.
     let taken = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let miss = match epoch_token.filter(|_| tracked).map(|token| settle_certified(&mut runtime, token)) {
@@ -1011,10 +1011,8 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         if tracked && enabled && !runtime.policy.full_due() {
             let RuntimeState { policy, controls, .. } = &mut *runtime;
             let pruned = policy.prune(controls);
-            // What is left, if anything, are ids of arenas that are gone.
-            let settled = pruned.hits > 0 && pruned.hits == pruned.checked;
-            note_pruned(cause, pruned, settled);
-            if settled {
+            note_pruned(cause, pruned);
+            if pruned.settles() {
                 let (taken, sp_now) = consume_empty(&mut runtime);
                 return Err((taken, sp_now, Outcome::PrunedNoop));
             }
@@ -1030,7 +1028,10 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         Err((taken, sp_now, outcome)) => {
             #[cfg(any(test, feature = "debug-runtime"))]
             oracle::check(expected.as_deref(), &[], entry, epoch_token, if outcome == Outcome::CertifiedNoop { "certified no-op" } else { "pruned no-op" });
-            record_noop(cause, taken, sp_now, pause_t0, outcome == Outcome::CertifiedNoop);
+            if outcome == Outcome::CertifiedNoop {
+                note_certified(cause, pause_t0);
+            }
+            record_noop(taken, sp_now, pause_t0);
             std::mem::forget(guard);
             return outcome;
         }
@@ -1163,14 +1164,14 @@ fn consume_empty(runtime: &mut RuntimeState) -> (TakenGeneration, u64) {
     (taken, runtime.trigger.safepoints)
 }
 
-fn note_pruned(cause: Cause, pruned: policy::Pruned, settled: bool) {
+fn note_pruned(cause: Cause, pruned: policy::Pruned) {
     let mut p = PRUNE.get();
     p.seeds.original += pruned.original;
     p.seeds.checked += pruned.checked;
     p.seeds.hits += pruned.hits;
     p.seeds.unknown += pruned.unknown;
     match cause {
-        _ if !settled => p.analyses += 1,
+        _ if !pruned.settles() => p.analyses += 1,
         Cause::Active => p.noop_active += 1,
         // `PressureEmpty` has no candidate, so nothing of it is pruned.
         _ => p.noop_pressure += 1,
@@ -1178,11 +1179,9 @@ fn note_pruned(cause: Cause, pruned: policy::Pruned, settled: bool) {
     PRUNE.set(p);
 }
 
-/// Telemetry of a no-op, kept apart from the collections and their pauses. A pruned one was counted by `note_pruned`.
-fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Instant>, certified: bool) {
-    let ns = t0.filter(|_| certified).zip(timing_now(certified && t0.is_some())).map(|(t0, t1)| elapsed_ns(t0, t1));
-    if certified {
-        MEMO.with_borrow_mut(|m| {
+fn note_certified(cause: Cause, t0: Option<Instant>) {
+    let ns = t0.zip(timing_now(t0.is_some())).map(|(t0, t1)| elapsed_ns(t0, t1));
+    MEMO.with_borrow_mut(|m| {
         match cause {
             Cause::Active => m.noop_active += 1,
             Cause::Pressure => m.noop_pressure += 1,
@@ -1193,8 +1192,11 @@ fn record_noop(cause: Cause, taken: TakenGeneration, sp_now: u64, t0: Option<Ins
             m.ns = m.ns.saturating_add(ns);
             m.max_ns = m.max_ns.max(ns);
         }
-        });
-    }
+    });
+}
+
+/// The generation of a no-op, kept apart from the collections and their pauses.
+fn record_noop(taken: TakenGeneration, sp_now: u64, t0: Option<Instant>) {
     if let Some(p0) = t0 {
         TIMING.with_borrow_mut(|t| {
             if let Some(since) = taken.pending_since {

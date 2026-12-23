@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use super::collector;
 use super::epoch::GraphEpochToken;
 use super::gc_config::GcMode;
-use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, IN_DESTRUCTION};
+use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
 use crate::trace::{for_each_lease, Lease};
 
 /// Soft threshold on buffered candidates that requests a Full collection without dropping any candidate.
@@ -345,6 +345,13 @@ pub(super) struct Pruned {
     pub unknown: u64,
 }
 
+impl Pruned {
+    /// Nothing but rooted candidates and ids of arenas that are gone.
+    pub(super) fn settles(&self) -> bool {
+        self.hits > 0 && self.hits == self.checked
+    }
+}
+
 /// Per-policy state inside `TracingT`: T counts events; R-pure / R-hybrid buffer candidates.
 enum PolicyState {
     /// Events since the last `take_work` (Policy T). Counted only after the gate: before it nothing can be a dead cycle (§7.2).
@@ -411,23 +418,26 @@ impl TracingT {
 
     /// Drops the candidates that provably have a lease from outside D (RFC 0008 §9.7): such an arena is live, and so is all
     /// it reaches, so the others still cover every dead arena. O(batch). Call it only at a stable safepoint.
+    /// If every candidate still in D is rooted, the batch stays as it is and the caller consumes it (`Pruned::settles`).
     pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
         let mut p = Pruned::default();
         let PolicyState::Trial(r) = &mut self.state else { return p };
         p.original = r.next.ids.len() as u64;
-        // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
-        for i in (0..r.next.ids.len()).rev() {
-            let id = r.next.ids[i];
-            // A candidate that died since is left to `collect`.
-            let Some(c) = controls.get(&id).filter(|c| c.state == ArenaState::Alive) else { continue };
+        // A candidate that died since is left to `collect`.
+        let alive = |id: &ArenaId| controls.get(id).filter(|c| c.state == ArenaState::Alive);
+        let rooted = |c: &ArenaControl| c.internal_max.get().is_some_and(|bound| c.strong_count > bound);
+        for c in r.next.ids.iter().filter_map(alive) {
             p.checked += 1;
-            match c.internal_max.get() {
-                Some(bound) if c.strong_count > bound => {
+            p.hits += u64::from(rooted(c));
+            p.unknown += u64::from(c.internal_max == InternalMax::UNKNOWN);
+        }
+        if p.hits > 0 && !p.settles() {
+            // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
+            for i in (0..r.next.ids.len()).rev() {
+                let id = r.next.ids[i];
+                if alive(&id).is_some_and(rooted) {
                     r.next.remove(id);
-                    p.hits += 1;
                 }
-                Some(_) => {}
-                None => p.unknown += 1,
             }
         }
         p

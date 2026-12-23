@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -535,14 +536,17 @@ def validate_epoch(
 
 
 def memo_records(err: str) -> list[dict[str, str]]:
-    """The `bork gc memo:` records, each joined with the `bork gc prune:` record of its marker."""
-    prune = {d.get("at"): d for d in parse_prefixed_kv(err, "bork gc prune:")}
-    return [{**m, **{f"prune_{k}": v for k, v in prune.get(m.get("at"), {}).items() if k != "at"}} for m in parse_prefixed_kv(err, "bork gc memo:")]
+    """The `bork gc memo:` records, each joined with the `bork gc prune:` record that follows it. A prune record without its
+    memo record stays a record of its own, which `validate_memo` rejects."""
+    memo, prune = (parse_prefixed_kv(err, f"bork gc {name}:") for name in ("memo", "prune"))
+    if prune and [d.get("at") for d in prune] != [d.get("at") for d in memo]:
+        return memo + prune
+    return [{**m, **{f"prune_{k}": v for k, v in p.items() if k != "at"}} for m, p in itertools.zip_longest(memo, prune, fillvalue={})]
 
 
 def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
     p = {f.removeprefix("prune_"): v[f] for f in PRUNE_COUNTERS}
-    errs = [f"{where}: {text}" for ok, text in (
+    return [f"{where}: {text}" for ok, text in (
         (p["checked_seeds"] == p["hits"] + p["misses"], "R6: checked_seeds != hits + misses"),
         (p["pruned_seeds"] == p["hits"], "R6: pruned_seeds != hits"),
         (p["remaining_seeds"] == p["original_seeds"] - p["pruned_seeds"], "R6: remaining_seeds != original - pruned"),
@@ -552,7 +556,6 @@ def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
         (p["executed_analyses"] <= sum(v[f] for f in MEMO_MISSES if f != "miss_legacy"), "R7: more analyses than certificate misses"),
         (matched or not any(p.values()), "pruning in a mixed pair"),
     ) if not ok]
-    return errs
 
 
 def validate_memo(

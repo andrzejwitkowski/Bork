@@ -21,8 +21,8 @@ pub(super) enum GcMode {
 }
 
 impl GcMode {
-    /// The R policies: they drop candidates with a proven external root (RFC 0008 §9.7).
-    pub(super) fn prunes(self) -> bool {
+    /// R-pure or R-hybrid.
+    pub(super) fn is_r(self) -> bool {
         matches!(self, Self::Rc | Self::RcHybrid)
     }
 

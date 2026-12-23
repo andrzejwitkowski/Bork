@@ -1,0 +1,9 @@
+arena_baseline rc base: ins 1.000 cyc 1.000 cand: ins 1.000 cyc 1.182 base ins 268982038
+op_ref_pop off base: ins 1.000 cyc 1.000 cand: ins 0.979 cyc 0.986 base ins 2656850077
+op_ref_pop rc base: ins 1.000 cyc 1.000 cand: ins 0.979 cyc 0.871 base ins 2684419463
+adaptive_churn rc base: ins 1.000 cyc 1.000 cand: ins 1.007 cyc 1.036 base ins 271639014
+adaptive_churn off base: ins 1.000 cyc 1.000 cand: ins 0.979 cyc 1.027 base ins 172016036
+op_ref_update off base: ins 1.000 cyc 1.000 cand: ins 0.945 cyc 0.949 base ins 3365598346
+op_ref_update rc base: ins 1.000 cyc 1.000 cand: ins 0.812 cyc 0.784 base ins 5756678402
+adaptive_churn_noalloc off base: ins 1.000 cyc 1.000 cand: ins 0.982 cyc 0.960 base ins 4510400987
+ref_baseline rc base: ins 1.000 cyc 1.000 cand: ins 1.014 cyc 1.024 base ins 3305061964

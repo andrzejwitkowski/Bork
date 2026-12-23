@@ -366,8 +366,13 @@ fn assert_ordinary(old: &str, new: &str, what: &str) {
     for name in ["polls", "counted_polls", "skipped", "deferred", "activations", "blocked", "arenas_destroyed"] {
         assert_eq!(gc_field(old, name), gc_field(new, name), "{what}: {name}\n{old}\n{new}");
     }
-    for (cause, noop) in [("cause_active", "noop_active"), ("cause_pressure", "noop_pressure"), ("cause_pressure_empty", "noop_pressure_empty")] {
-        assert_eq!(gc_field(old, cause), gc_field(new, cause) + memo(new, noop) + if noop == "noop_pressure_empty" { 0 } else { at(new, PRUNE, "exit", noop) }, "{what}: {cause}\n{old}\n{new}");
+    let pruned = |n: &str| at(new, PRUNE, "exit", n);
+    for (cause, noop, pruned) in [
+        ("cause_active", "noop_active", pruned("noop_active")),
+        ("cause_pressure", "noop_pressure", pruned("noop_pressure")),
+        ("cause_pressure_empty", "noop_pressure_empty", 0),
+    ] {
+        assert_eq!(gc_field(old, cause), gc_field(new, cause) + memo(new, noop) + pruned, "{what}: {cause}\n{old}\n{new}");
     }
     assert!(gc_field(old, "collections") > gc_field(new, "collections"), "{what}");
     assert_memo_relations(old);

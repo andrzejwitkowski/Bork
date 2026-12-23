@@ -144,13 +144,13 @@ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
     }
 }
 
-/// Runs the runtime's own slot glue of a destroyed arena; `edge`: it was in D. Otherwise there is no epoch
+/// Releases what the runtime's own glue (slots, buffers, strong roots) of a destroyed arena holds; `edge`: it was in D. Otherwise there is no epoch
 /// event: the leases of an owner outside D are no edges of E.
 /// `false` for every other kind, which the caller runs as registered.
 ///
 /// # Safety
 /// `value` is the registered, initialized value of an entry of `kind`.
-pub(crate) unsafe fn drop_slots(kind: GlueKind, value: *mut c_void, edge: bool) -> bool {
+pub(crate) unsafe fn drop_leases(kind: GlueKind, value: *mut c_void, edge: bool) -> bool {
     let drop_one = |slot: *mut RefHandle| {
         // SAFETY: Guaranteed by the caller.
         if unsafe { release_slot(slot, edge) } && edge {
@@ -164,6 +164,7 @@ pub(crate) unsafe fn drop_slots(kind: GlueKind, value: *mut c_void, edge: bool) 
                 drop_one(value.cast());
             }
             GlueKind::BufRefs => for_each_buf_slot(value, drop_one),
+            GlueKind::StrongRoot => release_lease(value, edge),
             _ => return false,
         }
     }

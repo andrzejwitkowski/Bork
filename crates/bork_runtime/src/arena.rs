@@ -1220,7 +1220,7 @@ impl RuntimeState {
             return;
         }
         let _ = writeln!(out, "{}", epoch::report_line(at));
-        if matches!(self.config.mode, gc_config::GcMode::Rc | gc_config::GcMode::RcHybrid) {
+        if self.config.mode.is_r() {
             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
             let _ = writeln!(out, "{}", collector::prune_line(at));
         }
@@ -1622,7 +1622,7 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
             epoch::changed(epoch::Hook::Create);
         }
         // Nobody reads the bound in the other modes, so registrations do not keep it there.
-        let internal_max = if runtime.config.mode.prunes() { InternalMax::ZERO } else { InternalMax::UNKNOWN };
+        let internal_max = if runtime.config.mode.is_r() { InternalMax::ZERO } else { InternalMax::UNKNOWN };
         runtime.controls.insert(
             id,
             ArenaControl {
@@ -1874,9 +1874,7 @@ fn run_drops(id: ArenaId) {
             // Destroying a dynamic target is still reported by `destroy_control`.
             // An owner in D does release edges: its runtime glue takes them off `internal_max`; generated glue does not
             // know the owner and leaves the bound too high.
-            if in_d && entry.kind == GlueKind::StrongRoot {
-                release_lease(entry.value, true);
-            } else if !crate::refs::drop_slots(entry.kind, entry.value, in_d) {
+            if !crate::refs::drop_leases(entry.kind, entry.value, in_d) {
                 (entry.drop_fn)(entry.value);
             }
         }
@@ -1975,7 +1973,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         #[cfg(feature = "debug-runtime")]
         let _mutation = debug::Mutation::begin();
         let mut runtime = runtime.borrow_mut();
-        let prunes = runtime.config.mode.prunes();
+        let is_r = runtime.config.mode.is_r();
         let control = runtime
             .controls
             .get_mut(&id)
@@ -1983,10 +1981,10 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
         // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
         // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
-        if policy::is_dynamic(control.mode) && kind.internalizes() {
+        let internal = policy::is_dynamic(control.mode) && kind.internalizes();
+        if internal {
             epoch::changed(epoch::Hook::Register);
         }
-        let internal = prunes && policy::is_dynamic(control.mode) && kind.internalizes();
         let drops = control.drops_mut();
         let cap_before = drops.capacity();
         drops.push(DropEntry {
@@ -1997,7 +1995,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         });
         let cap_after = drops.capacity();
         runtime.note_drop_capacity_change(cap_before, cap_after);
-        if internal {
+        if internal && is_r {
             let entry = DropEntry { value, drop_fn, kind, trace };
             // SAFETY: a registered value is initialized; the trace only reads it.
             unsafe { runtime.count_registered(arena.addr(), &entry) };

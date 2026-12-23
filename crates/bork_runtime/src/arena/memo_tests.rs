@@ -14,9 +14,9 @@ use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
 use super::*;
 use crate::refs::*;
 
-const MODES: [GcMode; 2] = [GcMode::Rc, GcMode::RcHybrid];
+pub(super) const MODES: [GcMode; 2] = [GcMode::Rc, GcMode::RcHybrid];
 
-fn cfg(mode: GcMode, k: u64, work_threshold: u64) -> GcConfig {
+pub(super) fn cfg(mode: GcMode, k: u64, work_threshold: u64) -> GcConfig {
     GcConfig { mode, eager: false, k, work_threshold, timing: false }
 }
 
@@ -33,7 +33,7 @@ fn both(f: unsafe fn()) {
     }
 }
 
-fn poll() -> Outcome {
+pub(super) fn poll() -> Outcome {
     collect_once(Entry::PollTracked)
 }
 
@@ -41,7 +41,7 @@ fn memo_state() -> (Result<GraphEpochToken, Miss>, usize, usize) {
     RUNTIME.with(|r| r.borrow_mut().policy.memo().expect("R policy").state())
 }
 
-fn certified() -> bool {
+pub(super) fn certified() -> bool {
     memo_state().0.is_ok_and(|t| t.is_current())
 }
 
@@ -66,7 +66,7 @@ fn assert_relations() {
 }
 
 /// A net-zero lease change on `x`: publishes a candidate and changes nothing else.
-unsafe fn churn(x: *mut c_void) {
+pub(super) unsafe fn churn(x: *mut c_void) {
     bork_arena_retain_strong(x);
     bork_arena_release_strong(x);
     assert!(pending());

@@ -8,7 +8,8 @@
 
 Contract and proof: RFC 0008 §9.7. Specification: `docs/superpowers/plans/2026-12-23-501-m9d-root-witness.md`. Census before the
 implementation: `docs/mir/data/501-m9d/m0.md`; raw rows, hashes and the script are beside it. Base db89c2b (M9c), same compiler on
-both sides. Shared desktop, not isolated.
+both sides. Shared desktop, not isolated. The timings below are of 57e38b9. A later cleanup changed runtime code without a new
+timing campaign; its instruction counts (`instructions-cleanup.txt`) are within 0.3 points of 57e38b9, `op_ref_update` / rc 2 points lower.
 
 **What it does.** Each arena keeps an upper bound on the leases it has from other dynamic arenas. A candidate with more leases than
 that has a root outside, so R drops it without building a graph.

@@ -1136,7 +1136,7 @@ def test_memo_validation() -> None:
     rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
     assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 6, obj
     for i, label in ((1, "gc_memo"), (2, "timing_memo")):
-        text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith("bork gc memo:"))
+        text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith(("bork gc memo:", "bork gc prune:")))
         broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
         assert f"INCOMPLETE({label}_missing)" in run_cell_mocked(base_args(policy="rc"), broken)[1]["status"]
         rows = make_full_rows()
@@ -1167,6 +1167,10 @@ def test_prune_records() -> None:
     assert helper.validate_memo([old], gc, "rc", False) != []
     joined = helper.memo_records(fmt_memo(good))
     assert joined == [good], joined
+    lone = "\n".join(l for l in fmt_memo(good).splitlines() if "prune:" in l)
+    for text in (lone, fmt_memo(good) + "\n" + lone):
+        assert helper.validate_memo(helper.memo_records(text), gc2, "rc", False) != [], text
+    assert helper.validate_memo(helper.memo_records(lone), gc2, "tracing", False) != []
 
 
 def test_accept_checks_every_stored_memo_record() -> None:

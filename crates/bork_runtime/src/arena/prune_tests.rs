@@ -6,18 +6,15 @@ use std::ffi::c_void;
 use super::collector::{self, collect_once, Entry, Outcome};
 use super::collector_tests::{collector_test, gated_pair, handle, pending};
 use super::gc_config::{GcConfig, GcMode};
+use super::memo_tests::{certified, cfg, churn, poll, MODES};
 use super::policy::{Pruned, CANDIDATE_CAP};
 use super::policy_tests::{alive, dynamic, object, slot_in};
 use super::*;
 use crate::refs::*;
 
-fn cfg(mode: GcMode) -> GcConfig {
-    GcConfig { mode, eager: false, k: 1, work_threshold: 0, timing: false }
-}
-
 fn both(f: unsafe fn()) {
-    for mode in [GcMode::Rc, GcMode::RcHybrid] {
-        collector_test(cfg(mode), move || {
+    for mode in MODES {
+        collector_test(cfg(mode, 1, 0), move || {
             // SAFETY: each scenario uses the runtime ABI as generated code does.
             unsafe { f() };
             assert_eq!(check_internal_max(), Ok(()));
@@ -28,15 +25,11 @@ fn both(f: unsafe fn()) {
 
 /// R-pure only: in R-hybrid a `Full` that the budget makes due comes before any pruning.
 fn pure(f: unsafe fn()) {
-    collector_test(cfg(GcMode::Rc), move || {
+    collector_test(cfg(GcMode::Rc, 1, 0), move || {
         // SAFETY: as in `both`.
         unsafe { f() };
         assert_eq!(check_internal_max(), Ok(()));
     });
-}
-
-fn poll() -> Outcome {
-    collect_once(Entry::PollTracked)
 }
 
 /// `(strong_count, internal_max)`.
@@ -46,12 +39,6 @@ fn counts(a: *mut c_void) -> (usize, Option<usize>) {
 
 fn seeds() -> Pruned {
     collector::prune_stats().seeds
-}
-
-/// Publishes `x` as a candidate and changes nothing else.
-unsafe fn churn(x: *mut c_void) {
-    bork_arena_retain_strong(x);
-    bork_arena_release_strong(x);
 }
 
 // ---- the bound ----------------------------------------------------------------------------------------------------
@@ -208,8 +195,8 @@ fn an_internalized_last_root_is_not_a_witness() {
 #[test]
 fn a_dead_cycle_in_a_batch_with_a_large_live_graph() {
     for points_at_live in [false, true] {
-        for mode in [GcMode::Rc, GcMode::RcHybrid] {
-            collector_test(cfg(mode), move || unsafe {
+        for mode in MODES {
+            collector_test(cfg(mode, 1, 0), move || unsafe {
                 let live: Vec<_> = (0..200).map(|_| dynamic()).collect();
                 for i in 0..200 {
                     handle(live[i], live[(i + 1) % 200]);
@@ -296,7 +283,7 @@ fn the_soft_cap_still_runs_full() {
 /// A dead cycle nobody reported (E2 withheld) is found by `Full` only. A batch of rooted candidates must not cancel that `Full`.
 #[test]
 fn a_full_that_is_due_finds_garbage_outside_the_batch() {
-    collector_test(cfg(GcMode::Rc), || unsafe {
+    collector_test(cfg(GcMode::Rc, 1, 0), || unsafe {
         let live = dynamic();
         let (a, b) = (dynamic(), dynamic());
         handle(b, a);
@@ -318,7 +305,7 @@ fn a_full_that_is_due_finds_garbage_outside_the_batch() {
 /// Pruned generations cost nothing, so they do not bring the next `Full` nearer; one that is due is not cancelled either.
 #[test]
 fn hybrid_accounts_only_for_analyses_that_ran() {
-    collector_test(cfg(GcMode::RcHybrid), || unsafe {
+    collector_test(cfg(GcMode::RcHybrid, 1, 0), || unsafe {
         let (a, b) = gated_pair();
         let budget = || RUNTIME.with(|r| (r.borrow().policy.spent(), r.borrow().policy.budget()));
         churn(b);
@@ -354,7 +341,7 @@ fn only_tracked_polls_of_r_prune() {
         (GcMode::RcHybrid, true, Entry::PollTracked),
         (GcMode::Tracing, false, Entry::PollTracked),
     ] {
-        collector_test(GcConfig { eager, ..cfg(mode) }, move || unsafe {
+        collector_test(GcConfig { eager, ..cfg(mode, 1, 0) }, move || unsafe {
             let (a, b) = (dynamic(), dynamic());
             handle(b, a);
             churn(b);
@@ -369,7 +356,6 @@ fn only_tracked_polls_of_r_prune() {
 fn certificates_come_only_from_an_analysis() {
     pure(|| unsafe {
         let (a, b) = gated_pair();
-        let certified = || RUNTIME.with(|r| r.borrow_mut().policy.memo().unwrap().state().0.is_ok_and(|t| t.is_current()));
         dynamic();
         churn(b);
         churn(a); // held by `b` alone
