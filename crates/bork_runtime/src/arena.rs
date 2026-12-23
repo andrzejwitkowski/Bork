@@ -11,6 +11,8 @@ mod prune_tests;
 mod propagate_tests;
 #[cfg(test)]
 mod hint_tests;
+#[cfg(test)]
+mod truncate_tests;
 // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
 mod gc_config;
 // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
@@ -2053,6 +2055,10 @@ pub(crate) mod tests_hooks {
         pub(crate) static HINT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Takes the owner hint for a proof without checking it: the oracle must notice.
         pub(crate) static FALSE_HINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Visits the whole closure, for differential runs.
+        pub(crate) static TRUNCATION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Stops the closure at every arena, root or not: the oracle must notice.
+        pub(crate) static FALSE_BOUNDARY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Counts one candidate as proven without a proof: the oracle must notice.
         pub(crate) static FALSE_PROOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Entries the propagation really traced, and the slots it visited in them.

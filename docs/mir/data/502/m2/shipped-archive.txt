@@ -1,0 +1,8 @@
+# the archive bork build links (rustc -C opt-level=2), candidate / base
+adaptive_churn            rc         series   4  mean 1.0070  95% 1.0008-1.0110  median 1.0093  range 0.998-1.012  PASS
+adaptive_churn            rc-hybrid  series   4  mean 1.0054  95% 1.0026-1.0085  median 1.0050  range 1.002-1.010  PASS
+dynamic_vec_phased        tracing    series   4  mean 1.0258  95% 1.0236-1.0281  median 1.0259  range 1.023-1.029  PASS
+op_ref_update             rc         series  16  mean 0.9934  95% 0.9898-0.9965  median 0.9941  range 0.977-1.002  PASS
+op_ref_update             rc-hybrid  series  16  mean 0.9990  95% 0.9927-1.0043  median 0.9999  range 0.963-1.015  PASS
+# the benchmark archive of the base against itself
+op_ref_update             rc         series  16  mean 0.9926  95% 0.9755-1.0062  median 0.9985  range 0.899-1.039  PASS

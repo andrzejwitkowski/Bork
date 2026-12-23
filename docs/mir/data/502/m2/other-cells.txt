@@ -1,0 +1,32 @@
+== lookup
+dynamic_vec_phased        rc         series   1  mean 0.9543  95% 
+http_cycle_dynamic        rc         series   1  mean 0.9662  95% 
+http_cycle_lexical        rc         series   1  mean 0.9566  95% 
+http_link_dynamic         rc         series   1  mean 0.9604  95% 
+http_read_dynamic         rc         series   1  mean 0.9687  95% 
+http_write_dynamic        rc         series   1  mean 0.9473  95% 
+== boundary
+dynamic_vec_phased        rc         series   1  mean 0.9413  95% 
+http_cycle_dynamic        rc         series   1  mean 0.5485  95% 
+http_cycle_lexical        rc         series   1  mean 0.1186  95% 
+http_link_dynamic         rc         series   1  mean 1.0101  95% 
+http_read_dynamic         rc         series   1  mean 1.0107  95% 
+http_write_dynamic        rc         series   1  mean 0.5572  95% 
+== cumulative
+adaptive_churn            rc         series   1  mean 1.0843  95% 
+adaptive_churn            rc-hybrid  series   1  mean 1.0829  95% 
+adaptive_churn_noalloc    off        series   1  mean 0.9917  95% 
+adaptive_churn_noalloc    rc         series   1  mean 0.6150  95% 
+arena_baseline            rc         series   1  mean 0.9886  95% 
+op_ref_pop                rc         series   1  mean 0.9869  95% 
+op_ref_update             off        series   1  mean 0.9560  95% 
+op_ref_update             rc         series   1  mean 0.8727  95% 
+op_ref_update             rc-hybrid  series   1  mean 0.8689  95% 
+== cumulative-base
+adaptive_churn            rc         series   1  mean 1.0899  95% 
+adaptive_churn            rc-hybrid  series   1  mean 1.0586  95% 
+op_ref_update             rc         series   1  mean 0.8538  95% 
+== aa
+adaptive_churn            rc         series   1  mean 0.9926  95% 
+arena_baseline            rc         series   1  mean 0.9964  95% 
+op_ref_update             rc         series   1  mean 1.0057  95% 

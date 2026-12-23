@@ -1,0 +1,67 @@
+// HTTP-like (#502), not part of the 32-workload matrix: cycle_dynamic behind 200 older arenas that have a root and reach nothing
+// To 1001: a cache of N linked nodes is built. To 1002: REP requests.
+// expect-off-stdout: 1001\n1002\n@REP@\n
+class Node {
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+}
+class Holder {
+    nodes: Vec<Ref<Node>>
+}
+
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        if val p = prev {
+            p.back = cur
+        }
+        h.nodes.push(cur)
+        i = i + 1
+    }
+}
+fun request(r: i32, e: Ref<Node>) {
+    val a: ArenaRef<Node> = Node(r, e, None)
+    val b: ArenaRef<Node> = Node(r, a, None)
+    if val x = a {
+        x.back = b
+    }
+}
+
+fun main(): i32 {
+    val n = @N@
+    var decoys: Vec<Ref<Node>> = vecNew()
+    var i = 0
+    while (i < 200) {
+        val one: Ref<Node> = Node(i, None, None)
+        decoys.push(one)
+        i = i + 1
+    }
+    var o = Holder(vecNew())
+    build(&rw o, n)
+    var d = 0
+    while (d < 8192) {
+        d = d + 1
+    }
+    var r = 0
+    var at = 0
+    var seen = 0
+    var w = 0
+    println(1001)
+    while (r < @REP@) {
+        val e = o.nodes.get(at)
+        request(r, e)
+        at = at + 7
+        if (at >= n) {
+            at = at - n
+        }
+        r = r + 1
+    }
+    println(1002)
+    println(r)
+    return 0
+}

@@ -1,0 +1,39 @@
+--- a/crates/bork_runtime/src/arena/policy.rs	2026-12-23 12:41:23.384279401 +0100
++++ b/crates/bork_runtime/src/arena/policy.rs	2026-12-23 13:49:52.914401610 +0100
+@@ -847,14 +847,17 @@
+     let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
+     let mut edges: Vec<(u32, u32)> = Vec::new();
+     let mut scratch: Vec<(usize, usize)> = Vec::new();
++    for id in &s.ids {
++        ctls.push(controls.get(id).ok_or(PolicyError::StaleMember(id.as_usize()))?);
++    }
+     let mut i = 0;
+     while i < s.ids.len() {
+         let id = s.ids[i];
+-        let c = controls
+-            .get(&id)
+-            .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
+-            .ok_or(PolicyError::StaleMember(id.as_usize()))?;
+-        ctls.push(c);
++        // Looked up when `id` joined S.
++        let c = ctls[i];
++        if c.state != ArenaState::Alive || !is_dynamic(c.mode) {
++            return Err(PolicyError::StaleMember(id.as_usize()));
++        }
+         if let Some(identity) = identity.as_mut() {
+             identity.add(id);
+         }
+@@ -877,7 +880,12 @@
+                     }
+                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
+                         let j = s.pos.get(&tid).copied().or_else(|| {
+-                            d.filter(|d| d.pos.contains_key(&tid))?;
++                            d?;
++                            let c = in_d(controls, &tid).filter(|c| is_dynamic(c.mode))?;
++                            if rooted(c) {
++                                return None;
++                            }
++                            ctls.push(c);
+                             let sm = s.to_mut();
+                             let j = sm.ids.len();
+                             sm.insert(tid);

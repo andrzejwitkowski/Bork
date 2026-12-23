@@ -1,5 +1,18 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## #502: truncated closure (implemented, one gate unresolved) and local certificates (study)
+
+    M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, KEEP WITH EXPLICIT EXCEPTION proposed (#517, #503). B0: REJECT. B1: REWORK, separate research issue
+    FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
+
+Requests against a long-lived cache of 3000 nodes. Reports, rows, patches and programs: `docs/mir/data/502/m0/`, `m1/` and, for the production code, `m2/`. *Work* counts what the collector looked at; the times there come from a shared desktop and are indicative. Neither is accepted production performance.
+
+- **A, stop the closure at an arena with a root of its own:** 109-934 times less work when a request leaves a dead cycle pointing at a cache in a lexical `Vec`; at most 1.9 times for a cache in a dynamic holder. The 5% it cost elsewhere came from a second lookup per arena; without it the same programs need 8% fewer cycles than the base.
+  Production code: 0.11 of the time of the base for the lexical cache, 0.51 for the dynamic one, 0.90 for the dynamic `Vec` of #512; at N=100,000 a request takes 0.004 ms instead of 25.
+- **B0, a certificate over a prefix of ids:** a request in flight gets into it and voids it when it ends.
+- **B1, a certificate per group:** 31-416 times less work for a dynamic cache, but it fails when a request takes the reference with `move`, at a write every 100 requests under 256/64, and with many small caches.
+- **K/WORK matters more than any of them.** The defaults are 1/0. At 4096/16384 the unchanged runtime does 23-80 units of work per request (20,000 requests) in the programs that cost 21,000-42,000 at 1/0 and 3,000-4,700 at 256/64 (1000 requests), and no variant gains anything. The price is later reclamation and more memory held meanwhile, which was not measured: a question for #503, not a recommendation.
+
 ## #512: owner hint for dynamic containers
 
     RECOMMENDATION: KEEP, if CI is green on the pull request

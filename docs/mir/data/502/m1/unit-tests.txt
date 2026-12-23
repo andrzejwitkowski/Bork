@@ -1,0 +1,3 @@
+test arena::policy_r_tests::rc_hybrid_budget_start_strict_threshold_and_reset ... FAILED
+test arena::trigger_tests::set_identity_ignores_order_and_only_exists_with_timing ... FAILED
+test result: FAILED. 375 passed; 2 failed; 6 ignored; 0 measured; 0 filtered out; finished in 5.57s

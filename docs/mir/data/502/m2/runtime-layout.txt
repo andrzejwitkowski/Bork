@@ -1,0 +1,2 @@
+op_ref_update rc, dead bytes in analyze [0, 72, 168, 264, 360, 456] base cycles relative to the median base: [0.998, 1.002, 0.991, 1.009, 1.023, 0.996] median 1.0 instructions 1.0
+op_ref_update rc, dead bytes in analyze [0, 72, 168, 264, 360, 456] m2c cycles relative to the median base: [1.037, 1.06, 1.017, 1.021, 1.035, 1.058] median 1.036 instructions 1.0005

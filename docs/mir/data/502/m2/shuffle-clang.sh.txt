@@ -1,0 +1,3 @@
+#!/bin/bash
+# experiment only: links the program with its functions in a random order (seed $SEED), as `clang` for `bork build`
+exec /usr/bin/clang -fuse-ld=$(ls $HOME/.rustup/toolchains/stable-*/lib/rustlib/*/bin/gcc-ld/ld.lld | head -1) "$@" "-Wl,--shuffle-sections=.text*=$SEED"

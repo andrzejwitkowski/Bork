@@ -669,6 +669,7 @@ R with a budget: when R's work since the last `Full` collection exceeds `β·(|D
 - *Pruning (#501).* A `Full` that is due (soft cap or budget) runs before any pruning, so §9.7 never cancels one. Pruned
   generations charge nothing, as no analysis ran; later `Full`s may therefore fall at other polls than without pruning. By
   Theorem R that changes neither the garbage found nor when.
+- *Truncation (#502).* Specified in §9.7: it lowers what an `Incremental` charges and never touches a `Full`.
 
 ### 9.5 Graph Mutation Epoch (#499)
 
@@ -745,6 +746,7 @@ PressureEmpty.
 - *After a pruned `Incremental` (§9.7).* Lemma P keeps CI for the remaining batch, so Theorem R holds for it as for a
   whole one and an analysis without garbage certifies. A generation settled by pruning alone ran no analysis and takes no
   certificate.
+- *After a truncated `Incremental` (§9.7, #502).* It visits fewer arenas, but its batch is whole. Theorem F gives `Garbage(D) = ∅` from an empty result, and Corollary F5 the certificate.
 - Any other batch that is cut short does not satisfy Theorem R and MUST NOT certify without a proof of its own.
 
 **Invariants.**
@@ -826,7 +828,7 @@ certified_max_ns=N|none`. A certified no-op is neither a collection nor an analy
 `counted_polls = collections - cause_forced + certified_noop + deferred` (plus the pruned generations of §9.7) and
 `collections - cause_forced - cause_eager = Σ miss_*`.
 
-### 9.7 Candidate pruning by a proven root (#501, #511, #512)
+### 9.7 Candidate pruning and closure truncation by a proven root (#501, #511, #512, #502)
 
 R-pure and R-hybrid only, at the tracked poll. A candidate that some lease from outside D holds is live; it needs no graph.
 
@@ -1013,26 +1015,98 @@ event above stand, and the scan has what is left. Finding the entry takes `O(min
 
 *What it does not do.* It serves the *construction* of a graph in a dynamic container. A later change of links between old elements makes candidates whose last store is long past, and those are analysed.
 
-**Poll order.** Trigger, certificate (§9.6), then unless a `Full` is due: direct roots, the owner hint, propagation; analysis of what is left. Forced, `EAGER` and
+**Poll order.** Trigger, certificate (§9.6), then unless a `Full` is due: direct roots, the owner hint, propagation; analysis of what is left, truncated as above. Forced, `EAGER` and
 ordinary polls and `tracing` never prune. No allocation.
 
 **Limits.** A path is recognised only through candidates of the same batch and within the budget, plus the one edge of the hint. An arena held only by an arena that is no candidate, or by
-one with too many slots, is otherwise analysed. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
-to save at most a third where it applies; it is not implemented.
+one with too many slots, is otherwise analysed.
 
-**Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
+**Truncated closure (#502).** *Implemented; acceptance is open (`docs/mir/data/502/m2/`).* Pruning decides which candidates an analysis starts from. This part decides where it stops: at an arena that has a
+root of its own. What lies behind such an arena is live and need not be visited. Lemma P does not show this. It removes seeds and leaves the analysis as it is, while here arenas that are *reached* stay unvisited, so leases
+are missing from the internal counts, and what the residual counts then mean has to be proven again.
+
+*Definitions*, at a stable safepoint, in the snapshot the analysis reads:
+
+- `K`: the candidates in D that the analysis starts from (the whole batch, less those §9.7 pruned). CI holds for `K`: every arena of `ResidualGarbage` is reached from `K` over E.
+- `L = { v ∈ D | S(v) > U(v) }`, the arenas with a *direct* witness. An unknown `U` is never in `L`.
+- `F`, the visited set: the least set that contains `K` and with `u ∈ F` and `(u -> v) ∈ E` also `v`, if `v ∈ D − L`. An arena of `K ∩ L` is in `F` as a seed and is visited like any other.
+- `E_F`: the leases of E with owner and target in `F`, with multiplicity.
+- `internal_F(v)`: the number of leases of `E_F` onto `v`. `residual_F(v) = S(v) − internal_F(v)`.
+- `M_F`: what is reached over `E_F` from `{ v ∈ F | residual_F(v) > 0 }`. `Garbage_F = F − M_F`.
+
+The *boundary* is every lease that `E_F` leaves out although one end is in `F`:
+
+| Lease | Counted in `residual_F` | Why this is right |
+| --- | --- | --- |
+| from `F` to an arena of `L − F` | the target has no residual count | the target is live by Lemma W and is not judged |
+| from outside `F` (a cut arena, or one never reached) to `v ∈ F` | stays in `residual_F(v)`, once per lease | either the owner is live and so is `v`, or the owner is dead and `v` is kept too long; F2 excludes the second case |
+| from outside D to `v ∈ F` | stays in `residual_F(v)` | a root (§8.1) |
+
+The leases of an owner that was not visited MUST NOT be subtracted, not even when they are known. That is the one mistake here that would destroy live arenas.
+
+**Lemma F1 (safety).** `Garbage_F ∩ Live = ∅`. It needs TE, not CI, and not even that the arenas of `L` are live.
+*Proof.* Let `v ∈ F` be live, with a path `r -> ... -> v` in D from an arena `r` that has a lease from outside D. If the whole path lies in `F`, all its leases are in `E_F`, `residual_F(r) >= E(r) > 0`, and `v ∈ M_F`. Otherwise let `w` be the last
+arena of the path outside `F` and `w'` its successor, which is in `F`. The lease `w -> w'` is not in `E_F`, so `residual_F(w') > 0`. The rest of the path lies in `F`, so `v ∈ M_F`. ∎ (The Safety Lemma of §8.2 for `S = F`: it holds for every set.)
+
+**Lemma F2 (completeness).** Under TE+ and CI for `K`, `ResidualGarbage ⊆ Garbage_F`.
+*Proof.* Let `g ∈ ResidualGarbage`.
+(a) *`g` is visited.* By CI a path leads from some `k ∈ K` to `g`. An arena on it that were live would make `g` live. So all of them are dead, none is in `L` (Lemma W), the closure stops at none, and `g ∈ F`.
+(b) *Its residual count is zero.* No lease on `g` comes from outside D or from a live owner. So every owner is a dead arena of D, is in `ResidualGarbage`, and by (a) is in `F`. All leases on `g` are in `E_F` with their multiplicity, and TE+ says there are no others.
+(c) *It is not marked.* Otherwise a path in `E_F` leads to `g` from some `m` with `residual_F(m) > 0`. An arena that reaches `g` is dead, so `m` is dead, and (b) gives `residual_F(m) = 0`. ∎
+
+**Theorem F.** Under TE+, CI and a whole batch, `Garbage_F = ResidualGarbage`, for `L` and for every subset of the live arenas in its place.
+*Proof.* F1 and F2; F2 uses of `L` only that its arenas are live. ∎ With Theorem R: a truncated analysis finds exactly what the full closure finds.
+
+*Cases.*
+
+- *An arena both cut and a candidate.* If it is a seed it is in `F`, whichever edge reaches it first. At a tracked poll pruning has already taken every rooted candidate out, so `K ∩ L = ∅` there;
+  the theorem does not rely on it. A pruned candidate is treated like any other arena when an edge reaches it: cut if it has a root of its own, visited if it was proven only by propagation or by the hint.
+- *A dead cycle that points at a live graph.* The cycle is visited whole; its leases onto the graph are not subtracted from anything.
+- *A cycle or SCC across the boundary.* One arena of it is in `L`, so all of it is live. The part inside `F` is marked: the part outside, or the seed in `L` itself, leaves it a residual count.
+- *Reached from the boundary and from a candidate.* It is visited from the candidate, and marked by the lease that was not subtracted.
+- *Parallel leases.* Counted singly on both sides; nothing merges them.
+- *A root lost since the last poll.* `L` is read now, under the borrow of the analysis. Nothing is kept for the next one.
+
+**Corollary F3 (order).** The dead arenas appear in `F` in the same relative order as in the full closure, so `destroy_set` gets the same sequence.
+*Proof.* A dead arena is a seed or is first reached from a dead owner. Seeds have the same order. Dead owners are scanned in their order of joining, each over the same registry; by induction the dead arenas join in the same order, live ones only fall out between them. ∎ This compares two
+`Incremental` analyses of one batch. The order has no meaning in the contract (above).
+
+**Corollary F4 (CI, generations, safepoint).** The truncation reads the graph and changes no count, candidate, generation, trigger or pressure. The batch is consumed as before and `ResidualGarbage` is destroyed whole, so CI holds with what `destroy_set` adds to the next generation (§9.2, steps 5 and 7). Triggers never
+read what an analysis visited, so under R-pure every poll does what it did, and every arena is reclaimed at the same safepoint.
+
+**Corollary F5 (certificate).** If a truncated analysis at a tracked poll finds nothing, the certificate of §9.6 may be taken from it, with the token read before it.
+*Proof.* Theorem C needs three facts about `t0`: all of D was live; the token belongs to that graph; `base` holds the counts of that moment. By Theorem F `Garbage_F = ∅` gives `ResidualGarbage = ∅`, that is `D = Live`: a statement about all of D, although only `F` was visited. The token was read
+before the analysis, which changes neither graph nor counts. `base` is stored as differences from the counts at certification and so covers the arenas that were not visited. No other premise of §9.6 mentions the visited set. ∎ Not taking it would cost much: a program that builds a cache of 3000 nodes and reads it 1000 times runs 1001 analyses instead of 2 (rc, 1/0)
+(`docs/mir/data/502/m1/`).
+
+**R-hybrid.** `spent` is charged `|F| + |E_F|`, the work that was done; `budget` is still set by a `Full`, which is never truncated. `spent` grows more slowly, so sampled `Full`s run later or not at all. By Theorem R and Theorem F each poll finds the same garbage in either mode, so neither the set nor the safepoint changes; the order inside
+one set may, as it does whenever another mode runs. A due `Full` (soft cap or budget) runs as `Full`: it is neither pruned nor truncated. Which polls take a certificate can change with the mode, because pruning is skipped before a due `Full`; each certificate is sound by itself.
+
+*Where it applies.* Only in an `Incremental` of a tracked poll, exactly where pruning may run. The bound `U` counts an edge when `store` is told an owner in D. Code that names a wrong owner (GRAPH-COVERAGE, §9.6) could leave `U < I`, and then `S > U` proves nothing. The ordinary poll makes no promise about its code, so it MUST NOT truncate. `Full`,
+forced, `EAGER` collections and `tracing` do not either.
+
+*Premise and its maintenance.* The only premise beyond Theorem R is INTERNAL-MAX, already kept by the table above and Lemma K. There is no new state, hook or invalidation: no operation of the mutator can make a truncation wrong, only the next analysis larger. *Direction of an error:* a wrong bound would hide a dead arena behind the boundary and leak it; by F1 it can never destroy a live one.
+
+*Cost.* Each counted lease read whose target is in D and not yet in `F` is tested once: one lookup of its control block and one comparison. A target that is not cut is visited and needs that lookup anyway; the implementation MUST keep it for the visit, or every visited arena is looked up twice (measured: +10% instructions). A cut target is
+tested again for each lease onto it, so tests are bounded by the leases read. `F ⊆ S` and `E_F ⊆ E_S`: no analysis visits more than before.
+
+*What it does not do.* A cache whose nodes are held only by a container in D has no `L` arena among them; each node is live through a path, and the analysis visits it all, as before. The fallback is that ordinary analysis, not a special case.
+
+*What is no longer checked.* An analysis aborts if the trace shows more leases on an arena than its count. In a release build this check now covers `F` only. `debug-runtime` compares every arena of D before each collection, as before.
+
+**Verification.** The `Full` oracle also checks every arena a closure stopped at. Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
 from the registries. Random sequences over containers compare every step with a run without the hint. The `Full` oracle of §9.6 covers pruned generations. It also requires that no pruned candidate is in the set `Full` would destroy: the
 comparison of the results alone would miss a wrong proof if another candidate reaches the same arena.
 
 **Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown= propagated_seeds=
 scanned_units= propagation_generations= propagation_misses= hint_attempts= hint_hits= hint_units= hint_miss_owner_gone=
-hint_miss_owner_unproven= hint_miss_not_found= hint_miss_limit= hint_miss_other_target= fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
+hint_miss_owner_unproven= hint_miss_not_found= hint_miss_limit= hint_miss_other_target= fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= boundary_tests= boundary_stops= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
 generations at a tracked poll without a certificate and without a due `Full`. `checked` leaves out candidates that died since
 they were buffered; a batch is fully pruned if all checked ones were. `hits` are direct roots only, a verified hint counts in `hint_hits` alone, `pruned = hits + hint_hits + propagated`, and
 `propagation_misses` sums `N0` over the scans that ran, so `scanned_units <= 64 * propagation_generations + 32 * propagation_misses`. The bound itself
 holds per generation, hint units included; the sums only follow from it. `scanned_units` is the scan alone. `hint_attempts` = `hint_hits` + the five misses, at most one per generation, and
 `hint_attempts <= hint_units <= 34 * hint_attempts`. The owner is judged before its registry is searched, so every edge verified is a witness: the misses say why the others were not.
-The harness reads these fields since schema 8.
+The harness reads these fields since schema 8. `boundary_tests` counts the targets the truncated analyses tested and `boundary_stops` those at which they stopped (schema 9); both are 0 without an executed analysis.
 What the sums can show: without a scan, `propagation_misses`, `propagated_seeds` and `scanned_units` are 0; each outcome of a check has its least and most units (a hit or another target 3-34, no entry 1-33, the limit 33, the other two 1);
 and `scanned_units + hint_units <= 64 * propagation_generations + 32 * propagation_misses + O`. `O` bounds the hint units spent in generations without a scan, which have no scan budget to share: there a hint either proved the last
 candidate (a fully pruned generation) or missed while nothing had a root (an analysed one). That one generation stays within `64 + 32 * N0` is not visible in sums, where an excess can hide behind a cheaper generation: the runtime
@@ -1262,6 +1336,7 @@ Changing the issues happens only after the owner accepts the RFC.
 | Pure tracing from registered roots | requires stack maps or scanning all lexical arenas (a global GC). Loses deterministic RC for acyclic garbage |
 | Runtime SCC (Tarjan) | unnecessary for correctness. SCC is used only in proofs |
 | Static `may_cycle` (SCC of types) in the MVP | the type graph ≠ the ownership graph (construction groups, colocation, hidden leases). A false `false` breaks completeness. Moved to M10 on the allocation-group graph |
+| Certificate over a prefix of `ArenaId`s (#502, B0) | the prefix takes in whatever exists when it is issued. A request in flight becomes a member or one of its few roots, and its end voids the only certificate; older arenas with roots of their own keep it from being issued. Measured in `docs/mir/data/502/m0/` |
 | Strict Weak semantics | downstream retention (an acyclic object held by a cycle), plus `Eq` and `strongCount` depending on the moment of collection. Full determinism would require a collection at observations |
 | Collection inside `pop`/`reset` | arena lifetime boundaries are not automatically consistent safepoints |
 | Replacing hidden leases with Weak without proof | risk of UAF of direct object handles |

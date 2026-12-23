@@ -1,0 +1,7 @@
+base against fin: 45 of 47 store, retain, release, move, drop, registration and pruning functions have identical machine code up to addresses
+   differs: bork_runtime::arena::classify_with
+   differs: bork_runtime::arena::destroy_control
+base-o2 against fin-o2: 45 of 47 store, retain, release, move, drop, registration and pruning functions have identical machine code up to addresses
+   differs: bork_runtime::arena::classify_with
+   differs: bork_runtime::arena::destroy_control
+The two functions that differ (classify_with, destroy_control) differ only in the offset of thread-locals, 16 bytes.

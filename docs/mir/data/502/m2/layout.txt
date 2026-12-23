@@ -1,0 +1,27 @@
+off arena_baseline-1-300-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.197
+off arena_baseline-1-300-100-1 m2    instructions 1.0000  cycles over 12 placements: median 1.0006 mean 0.9998 min 0.9959  spread of itself 1.210
+rc arena_baseline-1-300-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.195
+rc arena_baseline-1-300-100-1 m2    instructions 1.0000  cycles over 12 placements: median 0.9976 mean 0.9979 min 1.0006  spread of itself 1.197
+rc adaptive_churn-1-10000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.049
+rc adaptive_churn-1-10000-100-1 lk    instructions 1.0073  cycles over 12 placements: median 1.0210 mean 1.0247 min 1.0161  spread of itself 1.087
+rc adaptive_churn-1-10000-100-1 m2    instructions 1.0075  cycles over 12 placements: median 1.0251 mean 1.0254 min 1.0248  spread of itself 1.047
+tracing op_ref_update-1-400000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.016
+tracing op_ref_update-1-400000-100-1 m2    instructions 1.0132  cycles over 12 placements: median 1.0385 mean 1.0433 min 1.0278  spread of itself 1.057
+rc op_ref_update-1-400000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.032
+rc op_ref_update-1-400000-100-1 m2    instructions 1.0005  cycles over 12 placements: median 1.0091 mean 1.0086 min 0.9948  spread of itself 1.054
+# second version: candidates are looked up when visited, as in the base
+tracing op_ref_update-1-400000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.019
+tracing op_ref_update-1-400000-100-1 m2b   instructions 1.0040  cycles over 12 placements: median 0.9995 mean 1.0057 min 0.9977  spread of itself 1.038
+rc adaptive_churn-1-10000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.046
+rc adaptive_churn-1-10000-100-1 lkb   instructions 1.0033  cycles over 12 placements: median 1.0148 mean 1.0275 min 1.0154  spread of itself 1.111
+rc adaptive_churn-1-10000-100-1 m2b   instructions 1.0035  cycles over 12 placements: median 1.0113 mean 1.0119 min 1.0097  spread of itself 1.065
+rc op_ref_update-1-400000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.023
+rc op_ref_update-1-400000-100-1 m2b   instructions 1.0005  cycles over 12 placements: median 1.0202 mean 1.0181 min 1.0095  spread of itself 1.050
+rc-hybrid adaptive_churn-1-10000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.046
+rc-hybrid adaptive_churn-1-10000-100-1 m2b   instructions 1.0034  cycles over 12 placements: median 1.0127 mean 1.0123 min 1.0093  spread of itself 1.067
+tracing adaptive_churn-1-10000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.060
+tracing adaptive_churn-1-10000-100-1 m2b   instructions 1.0016  cycles over 12 placements: median 0.9975 mean 1.0015 min 0.9996  spread of itself 1.081
+# third version: boundary counters noted by the analysis
+rc op_ref_update-1-400000-100-1 base  instructions 1.0000  cycles over 12 placements: median 1.0000 mean 1.0000 min 1.0000  spread of itself 1.033
+rc op_ref_update-1-400000-100-1 m2b   instructions 1.0005  cycles over 12 placements: median 1.0182 mean 1.0164 min 1.0123  spread of itself 1.039
+rc op_ref_update-1-400000-100-1 m2c   instructions 1.0005  cycles over 12 placements: median 1.0139 mean 1.0134 min 1.0190  spread of itself 1.014

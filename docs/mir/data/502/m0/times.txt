@@ -1,0 +1,71 @@
+# http_*, attempts inside the pause
+http_cycle_lexical 3000 1000 100 1 rc 1/0 base:base ms=240.7 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=220.8/234.6/490.3/967.7 attempt_max_us=-
+http_cycle_lexical 3000 1000 100 1 rc 1/0 m0:base ms=255.2 ratio=1.049 [1.045-1.066] pause_us p50/95/99/max=233.0/257.1/528.3/848.9 attempt_max_us=0.0
+http_cycle_lexical 3000 1000 100 1 rc 1/0 m0:a ms=19.8 ratio=0.082 [0.075-0.094] pause_us p50/95/99/max=1.9/2.4/2.9/1453.6 attempt_max_us=0.0
+http_cycle_lexical 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=272.2 ratio=1.119 [1.064-1.134] pause_us p50/95/99/max=235.9/247.8/265.4/756.7 attempt_max_us=0.0
+http_read_dynamic 3000 1000 100 1 rc 1/0 base:base ms=238.3 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=204.9/225.9/242.9/698.5 attempt_max_us=-
+http_read_dynamic 3000 1000 100 1 rc 1/0 m0:base ms=254.0 ratio=1.049 [1.027-1.066] pause_us p50/95/99/max=222.7/244.4/522.4/729.8 attempt_max_us=0.0
+http_read_dynamic 3000 1000 100 1 rc 1/0 m0:a ms=259.3 ratio=1.079 [1.055-1.081] pause_us p50/95/99/max=227.6/247.4/261.1/636.8 attempt_max_us=0.0
+http_read_dynamic 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=22.5 ratio=0.092 [0.091-0.095] pause_us p50/95/99/max=0.6/2.0/2.8/1092.1 attempt_max_us=538.5
+http_cycle_dynamic 3000 1000 100 1 rc 1/0 base:base ms=468.4 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=220.6/233.3/245.5/1946.4 attempt_max_us=-
+http_cycle_dynamic 3000 1000 100 1 rc 1/0 m0:base ms=512.9 ratio=1.095 [1.024-1.112] pause_us p50/95/99/max=235.0/249.5/304.2/655.8 attempt_max_us=0.0
+http_cycle_dynamic 3000 1000 100 1 rc 1/0 m0:a ms=292.5 ratio=0.611 [0.589-0.730] pause_us p50/95/99/max=224.8/249.1/295.4/650.0 attempt_max_us=0.0
+http_cycle_dynamic 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=20.3 ratio=0.044 [0.043-0.044] pause_us p50/95/99/max=0.9/2.5/3.5/1427.0 attempt_max_us=898.7
+http_write_dynamic 3000 1000 100 1 rc 1/0 base:base ms=480.3 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=223.3/264.5/482.4/699.5 attempt_max_us=-
+http_write_dynamic 3000 1000 100 1 rc 1/0 m0:base ms=512.7 ratio=1.073 [1.058-1.091] pause_us p50/95/99/max=237.2/504.3/515.6/903.5 attempt_max_us=0.0
+http_write_dynamic 3000 1000 100 1 rc 1/0 m0:a ms=268.1 ratio=0.568 [0.548-0.569] pause_us p50/95/99/max=198.6/258.0/273.8/657.7 attempt_max_us=0.0
+http_write_dynamic 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=38.1 ratio=0.080 [0.077-0.099] pause_us p50/95/99/max=0.9/2.8/523.3/1065.8 attempt_max_us=530.6
+http_cycle_dynamic 10000 300 100 1 rc 1/0 base:base ms=563.1 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=874.0/986.7/1136.2/2478.6 attempt_max_us=-
+http_cycle_dynamic 10000 300 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=67.7 ratio=0.113 [0.073-0.120] pause_us p50/95/99/max=0.9/1.0/896.9/2460.1 attempt_max_us=966.0
+# before one lookup was removed from release_lease, attempts outside the pause
+op_ref_update 1 1000000 1 1 rc 1/0 base:base ms=546.3 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=2.9/2.9/2.9/2.9 attempt_max_us=-
+op_ref_update 1 1000000 1 1 rc 1/0 m0:base ms=577.2 ratio=1.052 [1.046-1.071] pause_us p50/95/99/max=2.6/2.6/2.6/2.6 attempt_max_us=0.0
+op_ref_update 1 1000000 1 1 rc 1/0 m0:a ms=585.5 ratio=1.073 [1.052-1.104] pause_us p50/95/99/max=2.5/2.5/2.5/2.5 attempt_max_us=0.0
+op_ref_update 1 1000000 1 1 rc 1/0 m0:b1:M0_STACK=1 ms=583.1 ratio=1.075 [1.039-1.107] pause_us p50/95/99/max=2.9/2.9/2.9/2.9 attempt_max_us=0.0
+adaptive_churn 1 50000 1 1 rc 1/0 base:base ms=76.2 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=0.6/0.6/1.3/42.7 attempt_max_us=-
+adaptive_churn 1 50000 1 1 rc 1/0 m0:base ms=75.3 ratio=0.989 [0.933-1.064] pause_us p50/95/99/max=0.6/0.8/1.3/15.1 attempt_max_us=0.0
+adaptive_churn 1 50000 1 1 rc 1/0 m0:a ms=75.0 ratio=1.001 [0.929-1.024] pause_us p50/95/99/max=0.6/1.3/1.3/79.9 attempt_max_us=0.0
+adaptive_churn 1 50000 1 1 rc 1/0 m0:b1:M0_STACK=1 ms=74.8 ratio=0.965 [0.919-0.999] pause_us p50/95/99/max=0.6/1.3/1.4/11.9 attempt_max_us=0.0
+http_write_dynamic 3000 1000 1 1 rc 256/64 base:base ms=99.2 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=246.8/268.5/700.1/1129.7 attempt_max_us=-
+http_write_dynamic 3000 1000 1 1 rc 256/64 m0:base ms=116.0 ratio=1.131 [1.108-1.161] pause_us p50/95/99/max=262.2/283.5/565.2/1278.2 attempt_max_us=0.0
+http_write_dynamic 3000 1000 1 1 rc 256/64 m0:a ms=114.0 ratio=1.063 [1.053-1.151] pause_us p50/95/99/max=269.0/613.4/722.2/1032.7 attempt_max_us=0.0
+http_write_dynamic 3000 1000 1 1 rc 256/64 m0:b1:M0_STACK=1 ms=119.8 ratio=1.210 [1.164-1.224] pause_us p50/95/99/max=267.1/581.1/612.2/1019.7 attempt_max_us=805.2
+http_cycle_dynamic 10000 300 100 1 rc 1/0 base:base ms=558.3 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=871.1/912.3/1130.7/2392.1 attempt_max_us=-
+http_cycle_dynamic 10000 300 100 1 rc 1/0 m0:base ms=564.8 ratio=1.014 [1.003-1.014] pause_us p50/95/99/max=2153.3/3065.5/3220.0/4036.4 attempt_max_us=0.0
+http_cycle_dynamic 10000 300 100 1 rc 1/0 m0:a ms=300.0 ratio=0.534 [0.528-0.537] pause_us p50/95/99/max=861.3/903.6/938.5/2433.7 attempt_max_us=0.0
+http_cycle_dynamic 10000 300 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=39.5 ratio=0.071 [0.055-0.072] pause_us p50/95/99/max=0.9/1.0/933.6/2521.8 attempt_max_us=1043.1
+# after, attempts outside the pause
+op_ref_update 1 1000000 1 1 rc 1/0 base:base ms=538.0 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=2.8/2.8/2.8/2.8 attempt_max_us=-
+op_ref_update 1 1000000 1 1 rc 1/0 a:base ms=550.4 ratio=1.018 [0.999-1.031] pause_us p50/95/99/max=2.5/2.5/2.5/2.5 attempt_max_us=-
+op_ref_update 1 1000000 1 1 rc 1/0 m0:base ms=541.9 ratio=1.015 [0.993-1.027] pause_us p50/95/99/max=2.6/2.6/2.6/2.6 attempt_max_us=0.0
+op_ref_update 1 1000000 1 1 rc 1/0 m0:b1:M0_STACK=1 ms=554.5 ratio=1.048 [1.001-1.071] pause_us p50/95/99/max=2.8/2.8/2.8/2.8 attempt_max_us=0.0
+adaptive_churn 1 50000 1 1 rc 1/0 base:base ms=75.9 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=0.6/1.3/1.4/16.2 attempt_max_us=-
+adaptive_churn 1 50000 1 1 rc 1/0 a:base ms=74.2 ratio=0.977 [0.956-1.024] pause_us p50/95/99/max=0.6/1.3/1.6/41.4 attempt_max_us=-
+adaptive_churn 1 50000 1 1 rc 1/0 m0:base ms=77.9 ratio=1.027 [0.967-1.112] pause_us p50/95/99/max=0.6/0.7/1.6/35.8 attempt_max_us=0.0
+adaptive_churn 1 50000 1 1 rc 1/0 m0:b1:M0_STACK=1 ms=84.6 ratio=1.159 [0.980-1.198] pause_us p50/95/99/max=0.6/1.4/1.5/74.2 attempt_max_us=0.0
+http_cycle_lexical 3000 1000 100 1 rc 1/0 base:base ms=242.6 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=221.5/473.2/548.7/836.4 attempt_max_us=-
+http_cycle_lexical 3000 1000 100 1 rc 1/0 a:base ms=23.6 ratio=0.098 [0.073-0.101] pause_us p50/95/99/max=1.6/2.0/2.3/1342.8 attempt_max_us=-
+http_cycle_lexical 3000 1000 100 1 rc 1/0 m0:base ms=260.8 ratio=1.075 [1.059-1.154] pause_us p50/95/99/max=378.3/431.4/470.1/874.9 attempt_max_us=0.0
+http_cycle_lexical 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=268.7 ratio=1.105 [1.097-1.126] pause_us p50/95/99/max=236.9/389.2/414.0/813.4 attempt_max_us=0.0
+http_read_dynamic 3000 1000 100 1 rc 1/0 base:base ms=238.2 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=202.5/233.8/485.6/755.6 attempt_max_us=-
+http_read_dynamic 3000 1000 100 1 rc 1/0 a:base ms=253.6 ratio=1.049 [1.022-1.058] pause_us p50/95/99/max=213.1/234.1/244.5/613.0 attempt_max_us=-
+http_read_dynamic 3000 1000 100 1 rc 1/0 m0:base ms=251.8 ratio=1.058 [1.034-1.074] pause_us p50/95/99/max=223.3/509.5/528.0/793.4 attempt_max_us=0.0
+http_read_dynamic 3000 1000 100 1 rc 1/0 m0:b1:M0_STACK=1 ms=20.2 ratio=0.082 [0.081-0.099] pause_us p50/95/99/max=0.6/0.7/0.9/643.4 attempt_max_us=232.3
+http_write_dynamic 3000 1000 1 1 rc 256/64 base:base ms=100.4 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=246.2/538.8/590.6/948.8 attempt_max_us=-
+http_write_dynamic 3000 1000 1 1 rc 256/64 a:base ms=104.3 ratio=1.055 [0.994-1.082] pause_us p50/95/99/max=255.8/265.0/281.5/612.4 attempt_max_us=-
+http_write_dynamic 3000 1000 1 1 rc 256/64 m0:base ms=110.7 ratio=1.114 [1.030-1.180] pause_us p50/95/99/max=261.4/410.5/501.2/1277.1 attempt_max_us=0.0
+http_write_dynamic 3000 1000 1 1 rc 256/64 m0:b1:M0_STACK=1 ms=108.7 ratio=1.053 [1.007-1.120] pause_us p50/95/99/max=270.7/580.1/682.4/865.5 attempt_max_us=543.7
+http_cycle_dynamic 3000 20000 100 1 rc 4096/16384 base:base ms=80.6 ratio=1.000 [1.000-1.000] pause_us p50/95/99/max=223.9/663.5/812.4/812.4 attempt_max_us=-
+http_cycle_dynamic 3000 20000 100 1 rc 4096/16384 a:base ms=69.9 ratio=0.866 [0.862-0.941] pause_us p50/95/99/max=227.2/660.2/694.4/694.4 attempt_max_us=-
+http_cycle_dynamic 3000 20000 100 1 rc 4096/16384 m0:a+b1:M0_STACK=1 ms=81.7 ratio=1.026 [0.924-1.147] pause_us p50/95/99/max=242.2/695.2/704.4/704.4 attempt_max_us=249.7
+# instructions:u
+op_ref_update-1-1000000-1-1 base:base 11764794956
+op_ref_update-1-1000000-1-1 a:base 11765107562
+op_ref_update-1-1000000-1-1 m0:base 11906987877
+op_ref_update-1-1000000-1-1 m0:b1 11905497569
+adaptive_churn-1-50000-1-1 base:base 1378241337
+adaptive_churn-1-50000-1-1 a:base 1378304625
+adaptive_churn-1-50000-1-1 m0:base 1413778427
+adaptive_churn-1-50000-1-1 m0:b1 1415202774
+rss_kb=9440 cycle_dynamic N=10000 base
+rss_kb=9692 cycle_dynamic N=10000 b1

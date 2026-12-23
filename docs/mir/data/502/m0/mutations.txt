@@ -1,0 +1,6 @@
+noinv chain_cut b0: bork: collector aborted: m0 audit: certificate 0 covers arena 165 without a path
+noinv chain_cut b1: bork: collector aborted: m0 audit: certificate 1 covers arena 165 without a path
+noinv cross_cycle b1: bork: collector aborted: m0 audit: certificate 1 covers arena 165 without a path
+noroot root_cycle b0: bork: collector aborted: garbage oracle: pruned as live but garbage: [815], expected=[815, 817, 819,
+noroot root_cycle b1: bork: collector aborted: garbage oracle: pruned as live but garbage: [815], expected=[815, 817, 819,
+reuse cross_cycle b1: bork: collector aborted: m0 audit: certificate 1 covers arena 165 without a path

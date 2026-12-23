@@ -1,0 +1,5 @@
+#!/bin/bash
+# experiment only: an unused block of PAD bytes in front of the program's own code
+o=/home/enrju/projects/Bork/.worktrees/502-local-liveness/target/m0/lay/pad$PAD.o
+[ -f $o ] || { printf '.section .text.pad,"axR",@progbits\n.p2align 4\npad:\n.skip %s,0x90\n' "$PAD" > $o.s; /usr/bin/clang -c -o $o $o.s; }
+exec /usr/bin/clang $o "$@"
