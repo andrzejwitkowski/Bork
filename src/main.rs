@@ -67,7 +67,7 @@ fn main() {
 fn build_command(args: Vec<String>) -> ! {
     let mut debug = false;
     let mut emit_mir = false;
-    let mut layout = "default".to_string();
+    let mut layout: Option<String> = None;
     let mut strict = false;
     let mut output: Option<PathBuf> = None;
     let mut file: Option<String> = None;
@@ -78,7 +78,12 @@ fn build_command(args: Vec<String>) -> ! {
             "-g" => debug = true,
             "--emit-mir" => emit_mir = true,
             "--layout-strict" => strict = true,
-            other if other.starts_with("--layout=") => layout = other["--layout=".len()..].to_string(),
+            other if other.starts_with("--layout=") => {
+                if layout.replace(other["--layout=".len()..].to_string()).is_some() {
+                    eprintln!("--layout given twice; name all layouts in one list");
+                    usage(2);
+                }
+            }
             "-o" => match args.next() {
                 Some(path) => output = Some(PathBuf::from(path)),
                 None => {
@@ -105,6 +110,10 @@ fn build_command(args: Vec<String>) -> ! {
         usage(2);
     };
     if emit_mir {
+        if layout.is_some() || strict {
+            eprintln!("--layout and --layout-strict have no meaning with --emit-mir, which builds no program");
+            usage(2);
+        }
         run_emit_mir(&path, output.as_deref())
     }
     let output = output.unwrap_or_else(|| PathBuf::from(&path).with_extension(""));
@@ -112,7 +121,7 @@ fn build_command(args: Vec<String>) -> ! {
         eprintln!("error: output path would overwrite input file");
         process::exit(2);
     }
-    run_build(&path, &output, debug, &layout, strict)
+    run_build(&path, &output, debug, layout.as_deref().unwrap_or("default"), strict)
 }
 
 /// Prints the MIR of `path` to stdout, or to `output` when given. Needs no LLVM.

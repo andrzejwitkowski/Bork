@@ -81,7 +81,7 @@ cargo run --bin bork -- --dump-arenas path/to/file.bork
 
 `--dump-arenas` prints the compile-time arena / ownership tree (see [docs/memory-model.md](docs/memory-model.md)).
 
-`bork build --layout=align file.bork` starts the loops of the program at multiples of 64 bytes, so that the speed of tight loops does not depend on where the linker puts them (x86-64; measured on Zen 5 only, see [docs/mir/data/517](docs/mir/data/517/m1/README.md)). It does not touch the runtime. `--layout=none` is the default and changes nothing. With `-g` the layout is skipped with a warning; `--layout-strict` makes that an error.
+`bork build --layout=align file.bork` starts the loops of the program at multiples of 64 bytes, so that the speed of tight loops does not depend on where the linker puts them (x86-64; measured on Zen 5 only, see [docs/mir/data/517](docs/mir/data/517/m1/README.md)). It does not touch the runtime. `--layout=none` is the default and changes nothing. With `-g` the layout is skipped with a warning; `--layout-strict` makes that an error. Give `--layout` once, with a comma-separated list; it cannot be combined with `--emit-mir`.
 
 `bork build --emit-mir file.bork` prints the MIR of every function instead of building (see [docs/mir/example.md](docs/mir/example.md)).
 
