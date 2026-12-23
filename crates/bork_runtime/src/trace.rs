@@ -80,6 +80,26 @@ pub(crate) unsafe fn scan_cost(entry: &DropEntry) -> Option<usize> {
     }
 }
 
+/// The slot at address `at`, if `for_each_lease` would look at it itself: `at` is the slot of a `RefSlot`, or one below `cap` of a `BufRefs`.
+/// `Enum` glue is not asked, and the other kinds have no slots. Reads at most the buffer's header.
+///
+/// # Safety
+/// As `for_each_lease`. The result points at an initialized handle.
+pub(crate) unsafe fn covered_slot(entry: &DropEntry, at: usize) -> Option<*const RefHandle> {
+    match entry.kind {
+        GlueKind::RefSlot => (entry.value.addr() == at).then_some(entry.value.cast_const().cast()),
+        GlueKind::BufRefs => {
+            // SAFETY: Guaranteed by the caller.
+            let header = unsafe { &*entry.value.cast::<BufHeader>() };
+            let offset = at.checked_sub(header.ptr.addr())?;
+            let index = offset / std::mem::size_of::<RefHandle>();
+            // SAFETY: `index` is below `cap`, inside the buffer.
+            (offset % std::mem::size_of::<RefHandle>() == 0 && index < header.cap).then(|| unsafe { header.ptr.add(index).cast_const() })
+        }
+        GlueKind::StrongRoot | GlueKind::Enum | GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +167,29 @@ mod tests {
         }
         // SAFETY: an enum is not looked into.
         assert_eq!(unsafe { scan_cost(&entry(GlueKind::Enum, 0x70 as *mut c_void)) }, None);
+    }
+
+    /// `covered_slot` and the trace must agree on what an entry's slots are.
+    #[test]
+    fn a_slot_is_covered_exactly_if_the_trace_visits_it() {
+        let slots: [RefHandle; 4] = std::array::from_fn(|i| handle(RefKind::Strong, 0x10 * (i + 1)));
+        let base = slots.as_ptr().addr();
+        for cap in 0..=3 {
+            let mut header = BufHeader { ptr: slots.as_ptr().cast_mut(), cap };
+            let one = slot_ptr(&slots[1]);
+            for e in [entry(GlueKind::BufRefs, std::ptr::from_mut(&mut header).cast()), entry(GlueKind::RefSlot, one)] {
+                let visited: Vec<usize> = leases(&e).iter().map(|l| if let Lease::Handle { slot, .. } = l { *slot } else { unreachable!() }).collect();
+                for at in (base.saturating_sub(8)..base + 4 * std::mem::size_of::<RefHandle>()).chain([0, usize::MAX]) {
+                    // SAFETY: the entries are built over live stack values.
+                    let found = unsafe { covered_slot(&e, at) };
+                    assert_eq!(found.map(|p| p.addr()), visited.contains(&at).then_some(at), "cap={cap} {:?}", e.kind);
+                }
+            }
+        }
+        for kind in [GlueKind::StrongRoot, GlueKind::Enum, GlueKind::Opaque, GlueKind::Observation] {
+            // SAFETY: these kinds are not read.
+            assert_eq!(unsafe { covered_slot(&entry(kind, 0x70 as *mut c_void), 0x70) }, None, "{kind:?}");
+        }
     }
 
     fn slot_ptr(slot: &RefHandle) -> *mut c_void {

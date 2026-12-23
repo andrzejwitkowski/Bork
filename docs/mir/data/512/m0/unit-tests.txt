@@ -1,0 +1,72 @@
+Danger cases and random containers (witness_tests of experiment.patch), debug-runtime, Full oracle on every poll. MUT-* must abort.
+off: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.67s
+a0-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.67s
+a0-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.58s
+a0-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+a0-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.63s
+a1-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.60s
+a1-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+a1-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.63s
+a1-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.66s
+b-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+b-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.67s
+b-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+b-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.65s
+c2-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.58s
+c2-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.63s
+c2-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.64s
+c2-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+c256-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.61s
+c256-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.64s
+c256-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.62s
+c256-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.62s
+d-read: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.63s
+d-slot: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.64s
+d-k: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.76s
+d-plus: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 1.95s
+MUT-anyslot-a1: bork: collector aborted: garbage oracle: pruned as live but garbage: [5], expected=[5, 6]
+MUT-anyslot-d: bork: collector aborted: garbage oracle: pruned as live but garbage: [5], expected=[5, 6]
+MUT-nogrow-a1: bork: collector aborted: garbage oracle: pruned as live but garbage: [5], expected=[5, 6]
+MUT-nogrow-d: bork: collector aborted: garbage oracle: pruned as live but garbage: [5, 6], expected=[5, 6]
+
+random Rc 1/0 79 gens=543 probes=90 found=90 units=198 entries=108 max_units=5 starved=0 owner_dead=2 miss_cover=0 miss_enum=0 miss_content=43 unresolved=30 accepted=15 wseeds=15 chain=[15,0,0,0,0] ok=[45,45,42] bad=[0,0,0] lost=[4,4,7] bad_owner=0 wrong_proof=0 cand=2322 cand_rooted=1651 depth=[487,101,10,3,0] dead=70 xgens=1321 solved=[821,1288,1297,1300,1300] wdepth=[2,13,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=f02efea2c0919e30 chron_n=5
+random Rc 4/8 79 gens=277 probes=33 found=33 units=77 entries=44 max_units=5 starved=2 owner_dead=2 miss_cover=0 miss_enum=0 miss_content=17 unresolved=12 accepted=2 wseeds=2 chain=[2,0,0,0,0] ok=[14,14,14] bad=[0,0,0] lost=[2,2,2] bad_owner=0 wrong_proof=0 cand=1858 cand_rooted=1279 depth=[406,89,9,3,0] dead=72 xgens=388 solved=[130,356,363,365,365] wdepth=[0,2,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=723c823e954dddf6 chron_n=5
+random Rc 256/64 79 gens=22 probes=4 found=4 units=9 entries=5 max_units=3 starved=0 owner_dead=1 miss_cover=0 miss_enum=0 miss_content=2 unresolved=1 accepted=0 wseeds=0 chain=[0,0,0,0,0] ok=[1,1,3] bad=[0,0,0] lost=[2,2,0] bad_owner=0 wrong_proof=0 cand=487 cand_rooted=290 depth=[95,24,2,0,0] dead=76 xgens=67 solved=[25,42,42,42,42] wdepth=[0,0,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=82c73d9beeb7afb5 chron_n=5
+random RcHybrid 1/0 79 gens=521 probes=88 found=88 units=194 entries=106 max_units=5 starved=0 owner_dead=2 miss_cover=0 miss_enum=0 miss_content=43 unresolved=28 accepted=15 wseeds=15 chain=[15,0,0,0,0] ok=[43,43,41] bad=[0,0,0] lost=[4,4,6] bad_owner=0 wrong_proof=0 cand=2242 cand_rooted=1595 depth=[470,96,8,3,0] dead=70 xgens=1267 solved=[789,1238,1245,1248,1248] wdepth=[2,13,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=f02efea2c0919e30 chron_n=5
+random RcHybrid 4/8 79 gens=249 probes=28 found=28 units=66 entries=38 max_units=5 starved=2 owner_dead=2 miss_cover=0 miss_enum=0 miss_content=14 unresolved=10 accepted=2 wseeds=2 chain=[2,0,0,0,0] ok=[12,12,11] bad=[0,0,0] lost=[1,1,2] bad_owner=0 wrong_proof=0 cand=1691 cand_rooted=1191 depth=[355,84,9,3,0] dead=49 xgens=358 solved=[128,327,334,336,336] wdepth=[0,2,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=723c823e954dddf6 chron_n=5
+random RcHybrid 256/64 79 gens=19 probes=3 found=3 units=6 entries=3 max_units=3 starved=0 owner_dead=1 miss_cover=0 miss_enum=0 miss_content=1 unresolved=1 accepted=0 wseeds=0 chain=[0,0,0,0,0] ok=[1,1,2] bad=[0,0,0] lost=[1,1,0] bad_owner=0 wrong_proof=0 cand=426 cand_rooted=261 depth=[86,24,2,0,0] dead=53 xgens=60 solved=[23,39,39,39,39] wdepth=[0,0,0,0,0] peak=0 map_len=0 map_cap=0 hint_bytes=32 chron=82c73d9beeb7afb5 chron_n=5
+random Rc 1/0 79 gens=542 probes=602 found=582 units=2481 entries=1677 max_units=20 starved=0 owner_dead=67 miss_cover=0 miss_enum=0 miss_content=159 unresolved=60 accepted=94 wseeds=96 chain=[81,12,1,0,0] ok=[356,185,278] bad=[0,0,0] lost=[2,173,80] bad_owner=0 wrong_proof=0 cand=2322 cand_rooted=1652 depth=[486,101,10,3,0] dead=70 xgens=1321 solved=[822,1288,1297,1300,1300] wdepth=[48,42,3,1,0] peak=502 map_len=502 map_cap=895 hint_bytes=32 chron=f02efea2c0919e30 chron_n=5
+random Rc 4/8 79 gens=277 probes=483 found=496 units=2187 entries=1518 max_units=20 starved=0 owner_dead=58 miss_cover=0 miss_enum=0 miss_content=146 unresolved=59 accepted=47 wseeds=49 chain=[39,7,1,0,0] ok=[292,137,239] bad=[0,0,0] lost=[2,157,55] bad_owner=0 wrong_proof=0 cand=1858 cand_rooted=1279 depth=[406,89,9,3,0] dead=72 xgens=388 solved=[130,356,363,365,365] wdepth=[23,20,3,1,0] peak=510 map_len=510 map_cap=896 hint_bytes=32 chron=723c823e954dddf6 chron_n=5
+random Rc 256/64 79 gens=22 probes=165 found=253 units=1161 entries=894 max_units=20 starved=0 owner_dead=60 miss_cover=0 miss_enum=0 miss_content=49 unresolved=39 accepted=3 wseeds=3 chain=[3,0,0,0,0] ok=[144,43,126] bad=[0,0,0] lost=[1,102,19] bad_owner=0 wrong_proof=0 cand=487 cand_rooted=290 depth=[95,24,2,0,0] dead=76 xgens=67 solved=[25,42,42,42,42] wdepth=[1,1,1,0,0] peak=568 map_len=568 map_cap=896 hint_bytes=32 chron=82c73d9beeb7afb5 chron_n=5
+random RcHybrid 1/0 79 gens=529 probes=592 found=578 units=2452 entries=1661 max_units=20 starved=0 owner_dead=68 miss_cover=0 miss_enum=0 miss_content=158 unresolved=59 accepted=94 wseeds=96 chain=[81,12,1,0,0] ok=[352,184,276] bad=[0,0,0] lost=[2,170,78] bad_owner=0 wrong_proof=0 cand=2253 cand_rooted=1596 depth=[476,99,9,3,0] dead=70 xgens=1276 solved=[788,1245,1253,1256,1256] wdepth=[48,42,3,1,0] peak=503 map_len=503 map_cap=895 hint_bytes=32 chron=f02efea2c0919e30 chron_n=5
+random RcHybrid 4/8 79 gens=256 probes=443 found=471 units=2069 entries=1452 max_units=20 starved=0 owner_dead=57 miss_cover=0 miss_enum=0 miss_content=138 unresolved=59 accepted=43 wseeds=44 chain=[36,6,1,0,0] ok=[276,125,231] bad=[0,0,0] lost=[2,153,47] bad_owner=0 wrong_proof=0 cand=1726 cand_rooted=1194 depth=[362,86,9,3,0] dead=72 xgens=359 solved=[122,329,336,338,338] wdepth=[19,20,3,1,0] peak=515 map_len=515 map_cap=894 hint_bytes=32 chron=723c823e954dddf6 chron_n=5
+random RcHybrid 256/64 79 gens=19 probes=134 found=201 units=885 entries=675 max_units=16 starved=0 owner_dead=51 miss_cover=0 miss_enum=0 miss_content=44 unresolved=27 accepted=3 wseeds=3 chain=[3,0,0,0,0] ok=[106,29,89] bad=[0,0,0] lost=[0,77,17] bad_owner=0 wrong_proof=0 cand=426 cand_rooted=261 depth=[86,24,2,0,0] dead=53 xgens=60 solved=[23,39,39,39,39] wdepth=[1,1,1,0,0] peak=573 map_len=573 map_cap=895 hint_bytes=32 chron=82c73d9beeb7afb5 chron_n=5
+
+Existing suites, off and a1k. s4 = debug-runtime, s5 = whole arena suite without the ledger (Full oracle on).
+s2-collector_tests-a1k: test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 384 filtered out; finished in 90.82s
+s2-collector_tests-off: test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 384 filtered out; finished in 90.82s
+s4-destroy_tests-a1k: test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 405 filtered out; finished in 9.44s
+s4-destroy_tests-off: test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 405 filtered out; finished in 9.87s
+s4-policy_r_tests-a1k: test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 414 filtered out; finished in 11.53s
+s4-policy_r_tests-off: test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 414 filtered out; finished in 12.45s
+s4-policy_tests-a1k: test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 395 filtered out; finished in 0.21s
+s4-policy_tests-off: test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 395 filtered out; finished in 0.21s
+s4-small_tests-a1k: test result: ok. 24 passed; 0 failed; 2 ignored; 0 measured; 400 filtered out; finished in 0.01s
+s4-small_tests-off: test result: ok. 24 passed; 0 failed; 2 ignored; 0 measured; 400 filtered out; finished in 0.01s
+s4-trigger_tests-a1k: test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 390 filtered out; finished in 3.15s
+s4-trigger_tests-off: test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 390 filtered out; finished in 3.50s
+s5-all-a1k: test result: FAILED. 302 passed; 10 failed; 4 ignored; 0 measured; 46 filtered out; finished in 12.61s
+s5-all-off: test result: ok. 312 passed; 0 failed; 4 ignored; 0 measured; 46 filtered out; finished in 13.23s
+suite-epoch_tests-off: test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 405 filtered out; finished in 1.04s
+suite-epoch_tests-a1+: test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 405 filtered out; finished in 1.04s
+test arena::memo_tests::an_empty_batch_may_certify_and_be_settled ... FAILED
+test arena::propagate_tests::a_buffer_is_read_only_if_the_budget_covers_all_of_it ... FAILED
+test arena::propagate_tests::a_full_that_is_due_is_not_replaced ... FAILED
+test arena::propagate_tests::a_path_through_an_arena_outside_the_batch_proves_nothing ... FAILED
+test arena::propagate_tests::an_enum_is_never_traced ... FAILED
+test arena::propagate_tests::certificates_go_first_and_come_only_from_an_analysis ... FAILED
+test arena::propagate_tests::without_a_root_in_the_batch_nothing_is_scanned ... FAILED
+test arena::prune_tests::certificates_come_only_from_an_analysis ... FAILED
+test arena::prune_tests::hybrid_accounts_only_for_analyses_that_ran ... FAILED
+test arena::prune_tests::pruning_has_its_own_clock ... FAILED
+test result: FAILED. 302 passed; 10 failed; 4 ignored; 0 measured; 46 filtered out; finished in 12.61s

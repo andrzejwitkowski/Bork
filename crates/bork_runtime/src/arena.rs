@@ -9,6 +9,8 @@ mod policy_tests;
 mod prune_tests;
 #[cfg(test)]
 mod propagate_tests;
+#[cfg(test)]
+mod hint_tests;
 // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
 mod gc_config;
 // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
@@ -992,6 +994,8 @@ struct RuntimeState {
     /// The last lease `store` counted in `internal_max`, as (owner, slot, target). A fresh slot is stored and then
     /// registered; the registration must not count the same lease again (§9.7). (0, 0, 0) is none.
     last_edge: (usize, usize, usize),
+    /// Where an edge onto a candidate may be found (§9.7). A guess: nothing keeps it current, `prune` checks it.
+    owner_hint: policy::OwnerHint,
     /// Analysis-work counters are a diagnostic (#498): counted only when something will report them.
     count_work: bool,
 }
@@ -1425,6 +1429,7 @@ impl RuntimeState {
             trigger: collector::Trigger::new(),
             domain,
             last_edge: (0, 0, 0),
+            owner_hint: policy::OwnerHint::default(),
             count_work,
         }
     }
@@ -2044,6 +2049,10 @@ pub(crate) mod tests_hooks {
         pub(crate) static PRUNE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Leaves pruning to direct roots (#501), so that a test reaches the certificate or the analysis behind the propagation.
         pub(crate) static PROPAGATION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Leaves pruning to direct roots and the scan (#511), for differential runs.
+        pub(crate) static HINT_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Takes the owner hint for a proof without checking it: the oracle must notice.
+        pub(crate) static FALSE_HINT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Counts one candidate as proven without a proof: the oracle must notice.
         pub(crate) static FALSE_PROOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Entries the propagation really traced, and the slots it visited in them.
@@ -2378,7 +2387,7 @@ pub(crate) fn retain_lease(arena: *mut c_void, edge: Option<(usize, usize)>) {
     let id = id_from_token(arena);
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let RuntimeState { controls, policy, last_edge, .. } = &mut *runtime;
+        let RuntimeState { controls, policy, last_edge, owner_hint, .. } = &mut *runtime;
         let control = controls
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
@@ -2400,6 +2409,10 @@ pub(crate) fn retain_lease(arena: *mut c_void, edge: Option<(usize, usize)>) {
         if let Some((owner, slot)) = edge {
             control.internal_max.add();
             *last_edge = (owner, slot, arena.addr());
+            // Off and `tracing` keep every bound unknown and never ask the hint.
+            if control.internal_max != InternalMax::UNKNOWN {
+                owner_hint.record(owner, slot, arena.addr());
+            }
         }
         policy.note_rc(id, before, control.strong_count);
     });

@@ -10,7 +10,7 @@ use super::gc_config::{GcConfig, GcMode};
 use super::memo_tests::{certified, cfg, churn, poll, MODES};
 use super::policy::{Pruned, CANDIDATE_CAP};
 use super::policy_tests::{alive, dynamic, object, slot_in};
-use super::propagate_tests::buffer;
+use super::propagate_tests::{buffer, decoy};
 use super::*;
 use crate::refs::*;
 
@@ -439,7 +439,8 @@ fn hybrid_accounts_only_for_analyses_that_ran() {
         dynamic();
         assert_eq!(poll(), Outcome::PrunedNoop);
         assert_eq!(budget(), start);
-        // `a` is held by `b` alone: real Incrementals until `spent > budget`.
+        // `a` is held by `b` alone, and the owner hint (#512) names another edge: real Incrementals until `spent > budget`.
+        decoy();
         while budget().0 <= budget().1 {
             churn(a);
             dynamic();
@@ -479,6 +480,7 @@ fn only_tracked_polls_of_r_prune() {
 fn certificates_come_only_from_an_analysis() {
     pure(|| unsafe {
         let (a, b) = gated_pair();
+        decoy();
         let rooted = dynamic();
         churn(rooted); // pruned, and it holds nothing
         churn(a); // held by `b` alone, which is no candidate
@@ -531,6 +533,7 @@ fn pruning_has_its_own_clock() {
     for timing in [false, true] {
         collector_test(GcConfig { timing, ..cfg(GcMode::Rc, 1, 0) }, move || unsafe {
             let (a, b) = gated_pair();
+            decoy();
             let before = collector::prune_stats();
             collector::reset_timing();
             collector::TIMING_PROBE.set(Some(collector::TimingProbe::new(|e| u64::from(e == "prune") * 7)));

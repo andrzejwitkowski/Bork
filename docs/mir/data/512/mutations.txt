@@ -1,0 +1,24 @@
+Mutations of the owner hint, applied one at a time to the final code (9c94444); hint, container, propagate, prune and trace tests, no debug-runtime.
+1 the slot's content is not looked at: DETECTED by 1: collector_tests::container_sequences_match_the_model_and_a_run_without_the_hint (hint_tests: process died)
+2 the owner needs no proof: DETECTED by 1: propagate_tests::a_mixed_batch_keeps_only_what_is_dead (hint_tests: process died)
+2b a positive count passes for a root: DETECTED by 1: propagate_tests::a_mixed_batch_keeps_only_what_is_dead (hint_tests: process died)
+3 the slot needs no registry entry: DETECTED by 6: collector_tests::container_sequences_match_the_model_and_a_run_without_the_hint, hint_tests::a_check_looks_at_a_limited_number_of_entries, hint_tests::an_enum_is_a_miss_and_its_glue_is_not_run, hint_tests::every_buffer_of_the_owner_is_found
+3b one slot past the end of a buffer is covered: DETECTED by 1: trace::tests::a_slot_is_covered_exactly_if_the_trace_visits_it (hint_tests: process died)
+4 any counted handle in the slot will do: DETECTED by hint_tests::an_edge_that_is_gone_is_no_proof (SIGABRT: garbage oracle: pruned as live but garbage: [5], expected=[5, 6])
+5 the owner's state and mode are not checked: DETECTED by 1: hint_tests::an_owner_outside_d_is_gone
+6 no limit on the entries: DETECTED by 1: hint_tests::a_check_looks_at_a_limited_number_of_entries
+6b the hint has a budget of its own: DETECTED by 1: hint_tests::the_hint_and_the_scan_share_one_budget
+7 settled one candidate too early: DETECTED by 1: hint_tests::a_certificate_comes_only_from_the_analysis_of_the_rest (hint_tests: process died)
+7b a hint hit counts as propagated too: DETECTED by 1: hint_tests::a_certificate_comes_only_from_the_analysis_of_the_rest (hint_tests: process died)
+7c the proven target stays in the batch: DETECTED by hint_tests::a_certificate_comes_only_from_the_analysis_of_the_rest (SIGABRT: a panic escaped the collector after its work batch was taken)
+8 pruning although a Full is due: DETECTED by 5: hint_tests::a_full_that_is_due_ignores_the_hint, propagate_tests::a_full_that_is_due_is_not_replaced, prune_tests::a_full_that_is_due_finds_garbage_outside_the_batch, prune_tests::hybrid_accounts_only_for_analyses_that_ran
+9 ordinary, forced and EAGER polls prune: DETECTED by 4: collector_tests::container_sequences_match_the_model_and_a_run_without_the_hint, hint_tests::forced_eager_and_ordinary_polls_do_not_ask_the_hint, prune_tests::hybrid_accounts_only_for_analyses_that_ran, prune_tests::only_tracked_polls_of_r_prune
+9b the target may have a root already: DETECTED by hint_tests::a_certificate_comes_only_from_the_analysis_of_the_rest (SIGABRT: a panic escaped the collector after its work batch was taken)
+10 a dead owner keeps its hint: DETECTED by 2: hint_tests::a_destroyed_owner_is_not_looked_into_and_a_reused_block_not_read, hint_tests::an_owner_outside_d_is_gone
+11 the older owner does not stay: DETECTED by 2: hint_tests::a_store_replaces_the_hint_unless_it_names_an_older_owner_of_the_same_target, hint_tests::the_order_of_the_back_link_and_the_push_does_not_matter
+12 recorded under Off and tracing: DETECTED by 2: hint_tests::only_a_store_of_an_owner_in_d_under_an_r_policy_records, hint_tests::the_hint_belongs_to_its_domain
+13 a false hint, the proof check removed: DETECTED by 2: hint_tests::the_oracle_aborts_on_a_false_hint_that_another_candidate_hides, propagate_tests::the_oracle_aborts_on_a_wrong_proof_that_another_candidate_hides
+5 and 6b passed at first; an_owner_outside_d_is_gone and the_hint_and_the_scan_share_one_budget were added for them.
+Every row names a test that failed. 4, 7c and 9b only killed the process at first; run again one test at a time, all three are aborts, not time limits.
+Domain check: there is none to remove. The hint is a field of RuntimeState, which is thread-local and one per domain, and check_hint resolves its owner and target only in that state's own table and batch, so a hint
+cannot meet another domain's arenas even though ids repeat between threads. hint_tests::the_hint_belongs_to_its_domain pins that two runtimes do not share it. What the check does have, the owner's state and mode, is mutation 5.

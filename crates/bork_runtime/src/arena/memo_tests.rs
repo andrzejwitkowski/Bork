@@ -427,6 +427,7 @@ fn an_empty_batch_may_certify_and_be_settled() {
                 let (a, b) = (dynamic(), dynamic());
                 handle(a, b);
                 handle(b, a);
+                handle(dynamic(), dynamic()); // the owner hint (#512) names this edge
                 bork_arena_retain_strong(b);
                 bork_arena_release_strong(b);
                 assert_eq!(poll(), Outcome::PrunedNoop); // `b` leaves the buffer, so nothing proves `a` below
