@@ -5,6 +5,8 @@ pub(crate) mod debug;
 pub(crate) mod policy;
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod prune_tests;
 // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
 mod gc_config;
 // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
@@ -449,6 +451,34 @@ struct ArenaControl {
     mode: ArenaMode,
     /// Drops ran but scoped children are still live; the last one re-queues Finalize.
     awaiting_children: bool,
+    /// Upper bound on the counted leases from D onto this arena (RFC 0008 §9.7). Too high only costs a pruned candidate;
+    /// too low would leak a dead cycle.
+    internal_max: InternalMax,
+}
+
+/// `u32::MAX` means "unknown" and is never left again: a count that was lost once cannot be rebuilt from later changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InternalMax(u32);
+
+impl InternalMax {
+    const ZERO: Self = Self(0);
+    pub(crate) const UNKNOWN: Self = Self(u32::MAX);
+
+    /// The bound, unless unknown.
+    pub(crate) fn get(self) -> Option<usize> {
+        (self != Self::UNKNOWN).then_some(self.0 as usize)
+    }
+
+    fn add(&mut self) {
+        self.0 = self.0.saturating_add(1);
+    }
+
+    /// Removes a lease that was counted. At zero one was not, so the bound cannot be trusted any more.
+    fn sub(&mut self) {
+        if *self != Self::UNKNOWN {
+            self.0 = self.0.checked_sub(1).unwrap_or(u32::MAX);
+        }
+    }
 }
 
 impl ArenaControl {
@@ -957,11 +987,53 @@ struct RuntimeState {
     trigger: collector::Trigger,
     /// Identity of this domain iff it owns collection (see `collector`); fixed at construction.
     domain: Option<u64>,
+    /// The last lease `store` counted in `internal_max`, as (owner, slot, target). A fresh slot is stored and then
+    /// registered; the registration must not count the same lease again (§9.7). (0, 0, 0) is none.
+    last_edge: (usize, usize, usize),
     /// Analysis-work counters are a diagnostic (#498): counted only when something will report them.
     count_work: bool,
 }
 
 impl RuntimeState {
+    /// Counts the leases `entry` makes edges of `owner` (in D), except the one `store` has just counted.
+    ///
+    /// # Safety
+    /// `entry.value` is initialized for `entry.kind`.
+    #[inline]
+    unsafe fn count_registered(&mut self, owner: usize, entry: &DropEntry) {
+        let last = std::mem::take(&mut self.last_edge);
+        // The common case, a field that was just stored or is empty, without the generic trace.
+        if entry.kind == GlueKind::RefSlot {
+            // SAFETY: a `RefSlot` entry is an initialized handle.
+            match unsafe { crate::refs::counted_edge(entry.value.cast()) } {
+                None => return,
+                Some((slot, target)) if last == (owner, slot, target) => return,
+                Some(_) => {}
+            }
+        }
+        // SAFETY: Guaranteed by the caller.
+        unsafe { self.count_traced(owner, last, entry) }
+    }
+
+    /// # Safety
+    /// As `count_registered`.
+    #[inline(never)]
+    unsafe fn count_traced(&mut self, owner: usize, last: (usize, usize, usize), entry: &DropEntry) {
+        let (mut scratch, controls) = (Vec::new(), &mut self.controls);
+        // SAFETY: Guaranteed by the caller.
+        unsafe {
+            crate::trace::for_each_lease(entry, &mut scratch, &mut |lease| {
+                let target = match lease {
+                    crate::trace::Lease::Handle { slot, target } if last == (owner, slot, target) => return,
+                    crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => target,
+                };
+                if let Some(c) = std::num::NonZeroUsize::new(target).and_then(|t| controls.get_mut(&ArenaId(t))) {
+                    c.internal_max.add();
+                }
+            });
+        }
+    }
+
     /// Sets `backward_seen` and, on the first flip, backfills the policy's membership with the arenas that already exist.
     fn open_gate(&mut self) {
         if !self.backward_seen {
@@ -1148,8 +1220,9 @@ impl RuntimeState {
             return;
         }
         let _ = writeln!(out, "{}", epoch::report_line(at));
-        if matches!(self.config.mode, gc_config::GcMode::Rc | gc_config::GcMode::RcHybrid) {
+        if self.config.mode.is_r() {
             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
+            let _ = writeln!(out, "{}", collector::prune_line(at, self.config.timing));
         }
         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
@@ -1317,6 +1390,7 @@ impl RuntimeState {
                 state: ArenaState::Alive,
                 mode: ArenaMode::DomainRoot,
                 awaiting_children: false,
+                internal_max: InternalMax::ZERO,
             },
         );
         let initial_cap = controls.capacity();
@@ -1348,6 +1422,7 @@ impl RuntimeState {
             config,
             trigger: collector::Trigger::new(),
             domain,
+            last_edge: (0, 0, 0),
             count_work,
         }
     }
@@ -1546,6 +1621,8 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
         if policy::is_dynamic(mode) {
             epoch::changed(epoch::Hook::Create);
         }
+        // Nobody reads the bound in the other modes, so registrations do not keep it there.
+        let internal_max = if runtime.config.mode.is_r() { InternalMax::ZERO } else { InternalMax::UNKNOWN };
         runtime.controls.insert(
             id,
             ArenaControl {
@@ -1559,6 +1636,7 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 state: ArenaState::Alive,
                 mode,
                 awaiting_children: false,
+                internal_max,
             },
         );
         runtime.peak_controls = runtime.peak_controls.max(runtime.controls.len());
@@ -1676,6 +1754,39 @@ fn check_trace<'a>(owner: usize, drops: impl IntoIterator<Item = &'a DropEntry>,
     debug::ledger::check_handles(owner, handles, fatal);
 }
 
+/// `internal_max >= I` (RFC 0008 §9.7) for every arena of D, with I counted from the ledger, or without one from the
+/// registries: neither is maintained together with the bound.
+#[cfg(any(test, feature = "debug-runtime"))]
+pub(crate) fn check_internal_max() -> Result<(), String> {
+    RUNTIME.with(|runtime| {
+        let runtime = runtime.borrow();
+        let in_d = |c: &ArenaControl| c.state == ArenaState::Alive && policy::is_dynamic(c.mode);
+        let mut internal: HashMap<usize, usize> = HashMap::new();
+        for (_id, _c) in runtime.controls.iter().filter(|(_, c)| in_d(c)) {
+            #[cfg(feature = "debug-runtime")]
+            for (_, target, _) in debug::ledger::leases_of(_id.as_usize()) {
+                *internal.entry(target).or_default() += 1;
+            }
+            #[cfg(not(feature = "debug-runtime"))]
+            for e in _c.drops() {
+                // SAFETY: registered values are initialized and live while the entry exists.
+                unsafe {
+                    crate::trace::for_each_lease(e, &mut Vec::new(), &mut |lease| match lease {
+                        crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => *internal.entry(target).or_default() += 1,
+                    });
+                }
+            }
+        }
+        for (id, c) in runtime.controls.iter().filter(|(_, c)| in_d(c)) {
+            let real = internal.get(&id.as_usize()).copied().unwrap_or(0);
+            if c.internal_max.get().is_some_and(|bound| bound < real) {
+                return Err(format!("internal_max of arena {} is {:?}, below its {real} leases from D", id.as_u64(), c.internal_max));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// The leases of every entry in `arena`'s real drop registry, in registration order (tests).
 #[cfg(test)]
 pub(crate) fn registered_leases(arena: *mut c_void) -> Vec<crate::trace::Lease> {
@@ -1761,7 +1872,9 @@ fn run_drops(id: ArenaId) {
         unsafe {
             // The runtime's own slot glue of an owner outside D releases no edge of E, so it is no epoch event.
             // Destroying a dynamic target is still reported by `destroy_control`.
-            if in_d || !crate::refs::drop_outside_d(entry.kind, entry.value) {
+            // An owner in D does release edges: its runtime glue takes them off `internal_max`; generated glue does not
+            // know the owner and leaves the bound too high.
+            if !crate::refs::drop_leases(entry.kind, entry.value, in_d) {
                 (entry.drop_fn)(entry.value);
             }
         }
@@ -1860,6 +1973,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         #[cfg(feature = "debug-runtime")]
         let _mutation = debug::Mutation::begin();
         let mut runtime = runtime.borrow_mut();
+        let is_r = runtime.config.mode.is_r();
         let control = runtime
             .controls
             .get_mut(&id)
@@ -1867,7 +1981,8 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
         // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
         // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
-        if policy::is_dynamic(control.mode) && kind.internalizes() {
+        let internal = policy::is_dynamic(control.mode) && kind.internalizes();
+        if internal {
             epoch::changed(epoch::Hook::Register);
         }
         let drops = control.drops_mut();
@@ -1880,6 +1995,11 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         });
         let cap_after = drops.capacity();
         runtime.note_drop_capacity_change(cap_before, cap_after);
+        if internal && is_r {
+            let entry = DropEntry { value, drop_fn, kind, trace };
+            // SAFETY: a registered value is initialized; the trace only reads it.
+            unsafe { runtime.count_registered(arena.addr(), &entry) };
+        }
     });
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
@@ -1918,6 +2038,8 @@ pub(crate) mod tests_hooks {
         pub(crate) static RELEASE_NOTE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Drops one arena from the result of the real analysis: the oracle must notice.
         pub(crate) static LOSE_ONE_GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Turns candidate pruning off, so that a test reaches the certificate or the analysis behind it.
+        pub(crate) static PRUNE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Collections the oracle did not check because of `CI_BROKEN`.
         pub(crate) static ORACLE_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
@@ -2001,14 +2123,15 @@ fn owner_is_confined_to(runtime: &RuntimeState, owner: LeaseOwner, scope: ArenaI
 }
 
 #[cfg(feature = "debug-runtime")]
-pub(crate) type Attributed = debug::ledger::LeaseClass;
+pub(crate) type Class = debug::ledger::LeaseClass;
 #[cfg(not(feature = "debug-runtime"))]
-pub(crate) type Attributed = ();
+pub(crate) type Class = ();
 
 /// Single attribution point for a counted lease `owner -> target` (RFC 0008 §5.1-5.5, §7.2). Asserts
 /// L0 and I1/I5' (only for a `DynamicOwner`) and Conf (for every owner), and sets `backward_seen` for a
 /// backward edge. A lexical or external owner with a newer id is an external root, not a graph edge.
-pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) -> Attributed {
+/// Returns the ledger's class and whether the owner is in D.
+pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) -> (Class, bool) {
     let target = id_from_token(target);
     let owner = id_from_token(owner);
     // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
@@ -2016,7 +2139,7 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
     let audit = debug::ledger::audit_reports();
     #[cfg(feature = "debug-runtime")]
     let mut class = debug::ledger::LeaseClass::External;
-    RUNTIME.with(|runtime| {
+    let in_d = RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let owner = lease_owner(&runtime, owner);
         let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
@@ -2087,13 +2210,13 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
                 panic!("Conf: counted lease escapes scoped arena (planner bug)");
             }
         }
+        matches!(owner, LeaseOwner::Dynamic(_))
     });
     // E3 (Policy T): the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
     collector::sync_pending();
-    #[cfg(feature = "debug-runtime")]
-    {
-        class
-    }
+    #[cfg(not(feature = "debug-runtime"))]
+    let class = ();
+    (class, in_d)
 }
 
 #[cfg(test)]
@@ -2107,7 +2230,7 @@ unsafe extern "C" fn drop_strong_root(value: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void) {
-    let _class = attribute_lease(owner, target, LeaseOrigin::StrongRoot);
+    let (_class, _) = attribute_lease(owner, target, LeaseOrigin::StrongRoot);
     // The creator's initial count becomes the owner's lease; no retain happens here.
     #[cfg(feature = "debug-runtime")]
     debug::ledger::root_from_initial(owner.addr(), target.addr(), _class);
@@ -2236,12 +2359,18 @@ pub unsafe extern "C" fn bork_arena_weak_count(arena: *mut c_void) -> usize {
 }
 
 pub(crate) fn retain_strong_internal(arena: *mut c_void) {
+    retain_lease(arena, None);
+}
+
+/// Retains `arena`; `edge` is the `(owner, slot)` the lease is stored in, if that owner is in D.
+#[inline(always)]
+pub(crate) fn retain_lease(arena: *mut c_void, edge: Option<(usize, usize)>) {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
     let id = id_from_token(arena);
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
-        let RuntimeState { controls, policy, .. } = &mut *runtime;
+        let RuntimeState { controls, policy, last_edge, .. } = &mut *runtime;
         let control = controls
             .get_mut(&id)
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
@@ -2260,6 +2389,10 @@ pub(crate) fn retain_strong_internal(arena: *mut c_void) {
         let before = control.strong_count;
         assert!(before > 0, "cannot resurrect an arena");
         control.strong_count = before.checked_add(1).expect("arena strong_count overflow");
+        if let Some((owner, slot)) = edge {
+            control.internal_max.add();
+            *last_edge = (owner, slot, arena.addr());
+        }
         policy.note_rc(id, before, control.strong_count);
     });
 }
@@ -2275,7 +2408,7 @@ pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, t
             c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
         });
     if dynamic {
-        let _class = attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
+        let (_class, _) = attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
         retain_strong_internal(target);
         #[cfg(feature = "debug-runtime")]
         debug::ledger::acquire(debug::ledger::Kind::Root, Some(owner.addr()), target.addr(), Some(_class));
@@ -2291,6 +2424,12 @@ pub unsafe extern "C" fn bork_arena_retain_strong(arena: *mut c_void) {
 }
 
 pub(crate) fn release_strong_internal(arena: *mut c_void) {
+    release_lease(arena, false);
+}
+
+/// Releases `arena`; `edge` only if the lease was stored in a slot, or registered as a root, of an owner in D.
+#[inline(always)]
+pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
     let id = id_from_token(arena);
@@ -2303,6 +2442,13 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
             .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
         assert!(control.strong_count > 0, "arena strong_count underflow");
         control.strong_count -= 1;
+        if edge {
+            control.internal_max.sub();
+            // The lease `store` counted may be the one that goes: a later registration must count again.
+            if runtime.last_edge.2 == arena.addr() {
+                runtime.last_edge = (0, 0, 0);
+            }
+        }
         let alive = control.state == ArenaState::Alive;
         let destroy = control.strong_count == 0 && alive;
         if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
@@ -2423,11 +2569,14 @@ pub(crate) fn classify_with(source: *mut c_void, target: *mut c_void, adaptive: 
     }
 }
 
-/// I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
+/// The target is Alive, and I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
 pub(crate) fn validate_adaptive_target(target: *mut c_void) {
     let target = id_from_token(target);
     RUNTIME.with(|runtime| {
-        let mode = runtime.borrow().controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64())).mode;
+        let runtime = runtime.borrow();
+        let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
+        assert_eq!(control.state, ArenaState::Alive);
+        let mode = control.mode;
         #[cfg(feature = "debug-runtime")]
         if mode != ArenaMode::DynamicFree {
             debug::ledger::violation("I5'");

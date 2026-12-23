@@ -21,6 +21,11 @@ pub(super) enum GcMode {
 }
 
 impl GcMode {
+    /// R-pure or R-hybrid.
+    pub(super) fn is_r(self) -> bool {
+        matches!(self, Self::Rc | Self::RcHybrid)
+    }
+
     pub(super) fn as_str(self) -> &'static str {
         match self {
             GcMode::Off => "off",

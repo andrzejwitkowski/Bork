@@ -1,5 +1,113 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## M9d (#501): candidates with a proven external root
+
+    RECOMMENDATION: KEEP, with two cells measured as REGRESSION: arena_baseline (code placement) and adaptive_churn / rc (real, about 2.4%)
+    FORMAL ACCEPTANCE: NOT_RUN (full smoke, calibration and accept are left to #503 by the owner's decision)
+    #394: OPEN
+
+Contract and proof: RFC 0008 §9.7. Specification: `docs/superpowers/plans/2026-12-23-501-m9d-root-witness.md`. Census before the
+implementation: `docs/mir/data/501-m9d/m0.md`; raw rows, hashes and the script are beside it. Base db89c2b (M9c), same compiler on
+both sides. Shared desktop, not isolated. "Final" below is the runtime of
+274b1be; the other tables are of 57e38b9 and were not repeated.
+
+**What it does.** Each arena keeps an upper bound on the leases it has from other dynamic arenas. A candidate with more leases than
+that has a root outside, so R drops it without building a graph.
+
+### Final targeted A/B (274b1be, small, rc, 21 pairs)
+
+| workload | against | median | interval | verdict |
+|---|---|---|---|---|
+| `arena_baseline` (pre-gate) | M9c | 1.187 | 1.157-1.194 | **REGRESSION** (placement, below) |
+| `adaptive_churn` | M9c | 1.040 | 1.035-1.046 | **REGRESSION** (real cost about 2.4%, below) |
+| `adaptive_churn` | 57e38b9 | 1.019 | 1.012-1.025 | PASS |
+| `op_ref_update` | M9c | 0.762 | 0.757-0.765 | PASS |
+| `op_ref_update` | 57e38b9 | 0.952 | 0.950-0.956 | PASS |
+
+`repeat_decrement_phased` N=3000, REP=5000, K=1/WORK=0, median of 5: build 641.5 ms (M9c), 6.8 ms (57e38b9), **6.6 ms** (final); loop 2.59 / 2.57 /
+2.59 ms. Pruning itself took 0.63 ms for 25,000 generations, 25 ns each and at most 100 ns, clock readings included.
+
+**`arena_baseline` is code placement.** `main` takes 99.6% of the cycles, and its instructions are identical in both binaries once addresses are masked. An
+unused block of 0 to 176 bytes was linked in front of the same objects, for both runtimes:
+
+| address of `main` mod 64 | base, M cycles | final, M cycles | front-end stalls, M |
+|---|---|---|---|
+| 0 | 113.5-114.1 | 113.6-115.5 | 36-40 |
+| 16 | 97.5-98.9 | 97.3-98.9 | 24-25 |
+| 32 | 99.6-100.8 | 101.0-101.9 | 26-27 |
+| 48 | 106.7-108.8 | 106.3-109.2 | 26-28 |
+
+The median over the 12 placements is 103.7 (base) and 104.1 (final). The A/B compares offset 16 (base, 0x18450) with offset 0 (candidate, 0x183c0).
+No padding or alignment was added to the product, and the measured verdict stays.
+
+**`adaptive_churn` / rc is a small real cost.** Over 12 placements the final runtime needs 1.024x the cycles of M9c (0.8% more instructions, 1.005-1.043 by
+placement; 57e38b9: 1.021x). Every batch there is a dead pair: the check of its two candidates never pays off. The 3% gate of M9 is for Off and
+pre-gate cells, so this cell does not break it.
+
+### Building a live graph (`repeat_decrement_phased`, K=1, WORK=0, small; median of 3, one run from N=10000)
+
+| policy | N | build ms, M9c -> M9d | build members+edges | loop ms |
+|---|---|---|---|---|
+| rc | 1000 | 67.4 -> 2.6 | 3,004,997 -> 0 | 2.41 -> 2.44 |
+| rc | 3000 | 642.0 -> 6.6 | 27,014,997 -> 0 | 2.73 -> 2.57 |
+| rc-hybrid | 3000 | 510.8 -> 6.8 | 27,017,996 -> 0 | 2.66 -> 2.63 |
+| rc | 10,000 / 30,000 / 100,000 | 21.6 / 65.4 / 222.1 (M9d) | 0 | 2.5 / 2.7 / 3.0 |
+| rc-hybrid | 10,000 / 30,000 / 100,000 | 21.3 / 65.1 / 248.2 (M9d) | 0 | 2.5 / 2.7 / 3.0 |
+
+The build is linear in N. `tracing` at N=100,000 is still a TIMEOUT (60 s). With the certificate switched off the candidate gives the
+same times: in this workload pruning alone is enough. The loop used to be settled by certificates and is now settled by pruning.
+
+### Matrix cells that timed out in M9c (N=100,000, 20 s, one run each)
+
+`adaptive_chain`, `adaptive_scc`, `adaptive_mixed_100`, `repeat_decrement_big_live_graph` and `small_dead_cycle_in_big_graph`, both R
+policies and both allocators: **all 20 cells are ok, in 0.2-0.8 s**, at the defaults and at K=256/WORK=64. `adaptive_fanout` is still
+a TIMEOUT in all 4: the previous node is held only by the new one, which a direct root does not show. The other cells of the
+matrix were NOT_RUN.
+
+### Throughput A/B (21 pairs, candidate / M9c, gate 1.03)
+
+| workload | alloc | policy | median | interval | verdict |
+|---|---|---|---|---|---|
+| A/A `op_ref_update` | small | off | 0.997 | 0.992-1.004 | (noise) |
+| `adaptive_churn_noalloc` | small | off | 0.980 | 0.972-0.991 | PASS |
+| `adaptive_churn_noalloc` | paged | off | 0.982 | 0.970-0.999 | PASS |
+| `op_ref_update` | small | off | 0.955 | 0.950-0.962 | PASS |
+| `op_ref_pop` (pre-gate) | small | off / rc / rc-hybrid | 0.976 / 0.984 / 0.990 | up to 1.004 | PASS x 3 |
+| `arena_baseline` (pre-gate) | small | rc | 1.185 | 1.151-1.197 | **REGRESSION**, see below |
+| `op_ref_update` | small | rc / rc-hybrid | 0.787 / 0.799 | up to 0.802 | PASS x 2 |
+| `adaptive_churn_noalloc` | small | rc / rc-hybrid | 0.803 / 0.673 | up to 0.809 | PASS x 2 |
+| `adaptive_churn` | small | rc | 1.020 | 1.014-1.038 | **UNRESOLVED** |
+| `adaptive_churn` | small | rc-hybrid | 1.020 | 1.014-1.028 | PASS |
+| `ref_baseline` | small | rc / rc-hybrid | 1.010 / 1.012 | up to 1.023 | PASS x 2 |
+| `adaptive_churn` | small | tracing | 0.997 | 0.994-1.004 | PASS |
+
+Against M8, `adaptive_churn_noalloc` small: off 0.992 (0.975-0.999), rc 0.637, rc-hybrid 0.546.
+
+- **`arena_baseline`.** Code placement, shown above. It probably also explains the reverse result of M9b (0.842) in this cell.
+- **`adaptive_churn`.** Every batch is a dead pair, so nothing is ever pruned: this is the pure cost of the bound and the check. Resolved above.
+- **Instructions**, candidate / base: `op_ref_update` 0.947 (off) and 0.833 (rc), `op_ref_pop` 0.98, `ref_baseline` 1.012. The first version
+  cost 2-4%; inlining the steps of a store and one lookup less per adaptive store more than paid for it.
+
+### Correctness
+
+- Runtime tests: debug, `debug-runtime` and release, 0 failed. They include the `Full` oracle on every R collection, the bound against the ledger, and
+  random programs whose state after every poll equals that of the ordinary poll. Targeted compiled suites and the corpus lease
+  audit: 0 failed. The remaining workspace tests were left to CI.
+- Nine mutations of the bound, its store/register key, the requalification and the due `Full` are all caught (`mutations.txt`, final code).
+- Churn on a long-lived arena, 111,000 rounds: the bound stays exact and no arena becomes unknown.
+
+### Limits
+
+- The bound rests on two contracts of the slot protocol that the MIR verifier enforces (RFC §9.7, Lemma K).
+- Only direct roots. A container that itself lives in a dynamic arena hides them: work fell 3x (rc) and 2x (rc-hybrid) there in the census, still
+  quadratic. Together with `adaptive_fanout` that needs a proof along a path, which is a separate issue.
+- Handles taken out by address and enum payloads leave the bound too high; such arenas are analysed as before.
+- With more than 1024 candidates a `Full` is due first, so at K=4096/WORK=16384 `chain` and `churn_noalloc` do not gain.
+- #507 (a certificate that survives additive changes) aimed at the same build cost. It should be judged again on `adaptive_fanout` and dynamic
+  holders, the only cases measured here that remain slow.
+- The extra dynamic arena M9a could not explain is the emptied source of the `copy_into` in `vecNew`; the `Vec` buffer of these
+  workloads is in a lexical arena.
+
 ## M9c (#500): R-Memo, the liveness certificate
 
     TECHNICAL FOUNDATION: READY PENDING CI (Theorem C accepted by the owner)

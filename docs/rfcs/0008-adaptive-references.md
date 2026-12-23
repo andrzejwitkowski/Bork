@@ -622,7 +622,7 @@ where `ResidualGarbage` is the dead arenas of D that survived RC, and `Pending` 
 5. If t dies, its drops perform `Release` for its edges and we apply steps 3–5 recursively (worklist).
 6. `MoveOut` into a protected temporary does not reduce reachability.
 7. Candidates generated during a collection go into the next generation.
-8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis, with one proven exception: a valid liveness certificate (§9.6) shows `ResidualGarbage = ∅`, so CI holds with an empty buffer.
+8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis, with two proven exceptions: a valid liveness certificate (§9.6) shows `ResidualGarbage = ∅`, so CI holds with an empty buffer; and a candidate with a proven external root may leave the buffer (Lemma P, §9.7).
 9. Resurrection through Weak upgrade (§3.5) reduces `ResidualGarbage`.
 
 **Theorem R (completeness of a single collection).** CI, TE+ and batch = whole buffer ⇒ `Garbage(S) = ResidualGarbage`.
@@ -666,6 +666,9 @@ R with a budget: when R's work since the last `Full` collection exceeds `β·(|D
   recovery: under CI an `Incremental` would find the same garbage. A certified no-op (§9.6) may therefore replace either
   `Full`. It clears `full_requested` with the generation it belongs to and leaves `spent` and `budget` as they were, so
   with `spent > budget` the first real analysis afterwards is still `Full`.
+- *Pruning (#501).* A `Full` that is due (soft cap or budget) runs before any pruning, so §9.7 never cancels one. Pruned
+  generations charge nothing, as no analysis ran; later `Full`s may therefore fall at other polls than without pruning. By
+  Theorem R that changes neither the garbage found nor when.
 
 ### 9.5 Graph Mutation Epoch (#499)
 
@@ -739,7 +742,10 @@ PressureEmpty.
 - *After `Incremental`.* `take_work` detaches the whole buffer, and only ids that left D are dropped from it. By CI and
   Theorem R (§9.2) `Garbage(S) = ResidualGarbage`, so `Garbage(S) = ∅` means `ResidualGarbage = ∅`: no
   dead arena is left in all of D although only S was visited, and `Garbage(D) = D − Live = ∅` (Precision Lemma). An empty batch is the case `S = ∅`: CI alone gives `ResidualGarbage = ∅`.
-- A batch that is cut short or pruned (#501) does not satisfy Theorem R and MUST NOT certify without a proof of its own.
+- *After a pruned `Incremental` (§9.7).* Lemma P keeps CI for the remaining batch, so Theorem R holds for it as for a
+  whole one and an analysis without garbage certifies. A generation settled by pruning alone ran no analysis and takes no
+  certificate.
+- Any other batch that is cut short does not satisfy Theorem R and MUST NOT certify without a proof of its own.
 
 **Invariants.**
 
@@ -804,8 +810,114 @@ release archive contains none of this.
 **Telemetry.** One line per marker and at exit, R policies only: `bork gc memo: at= certified_noop= noop_active=
 noop_pressure= noop_pressure_empty= miss_none= miss_epoch= miss_below= miss_overflow= miss_legacy= certified_ns=N|none
 certified_max_ns=N|none`. A certified no-op is neither a collection nor an analysis, so
-`counted_polls = collections - cause_forced + certified_noop + deferred` and
+`counted_polls = collections - cause_forced + certified_noop + deferred` (plus the pruned generations of §9.7) and
 `collections - cause_forced - cause_eager = Σ miss_*`.
+
+### 9.7 Candidate pruning by a direct external root (#501)
+
+R-pure and R-hybrid only, at the tracked poll. A candidate that some lease from outside D holds is live; it needs no graph.
+
+**Definitions.** D and E as in §9.5, at a stable safepoint. For `v ∈ D`: `S(v) = strong_count`; `I(v)` = the counted leases on
+`v` whose owner is in D, with multiplicity (`internal_D(v)`, §8.1; the unit is a lease, not a slot or an arena pair);
+`E(v) = S(v) − I(v)`. There is no third part: by I3 every count is a lease, and by TE+ every lease of an owner in D is
+traced. `E(v)` counts the leases of the domain root, lexical arenas, temporaries, handles in flight and observations. Each of
+them is a root (§5.1), and no owner is being destroyed at a stable safepoint. `U(v) = internal_max` is a stored bound.
+
+**Invariant INTERNAL-MAX.** `U(v) >= I(v)`, or `U(v)` is *unknown*.
+
+**Lemma W (witness).** `S(v) > U(v) >= I(v)` implies `E(v) > 0`, so `v` is live. `S(v) <= U(v)` implies nothing.
+
+**Lemma P (pruning).** If CI holds and `v` is live, CI holds without the candidate `v`.
+*Proof.* Let `g ∈ ResidualGarbage`. By CI some candidate `s` reaches `g`. If `s` were live, `g` would be live. So `s ≠ v`, and
+`s` still covers `g`. ∎ This holds for any number of live candidates, and for SCCs shared between candidates.
+
+*Consequences.* (1) By Theorem R the remaining batch yields the same garbage set. The analysis is unchanged: a lease of an
+arena that is no longer visited is simply not subtracted, which is the case the Safety Lemma covers. (2) If no candidate is
+left, `ResidualGarbage = ∅` and the generation is consumed as an empty collection. (3) The proof is about this safepoint only.
+Losing the last root later is a release (E1), or an internalization without a count change (E2); both buffer a new
+candidate, so the arena is judged again at the safepoint where it would have been without pruning. (4) A wrong witness would
+leak a dead cycle; it can never destroy a live arena.
+
+**Maintaining the bound.** A `u32` in the padding of `ArenaControl` (64 bytes as before), kept under the R
+policies from the start, so nothing has to be rebuilt when the gate opens. `u32::MAX` is *unknown*: reached by saturation or
+by an underflow, never left, never pruned. Off and `tracing` create every arena unknown.
+
+| Operation | Change of I | Change of U |
+| --- | --- | --- |
+| `new_control` | 0 | 0 |
+| `store` of a counted handle, owner in D | +1 on the new target | +1 |
+| `store` over a counted handle, owner in D | −1 on the old target | −1; before the gate 0 if the new handle is uncounted (the owner is not looked up) |
+| `register_glue` (`StrongRoot`, `RefSlot`, `BufRefs`, `Enum`), owner in D: strong and hidden roots, E2 | +1 per traced lease | +1 per traced lease, except the one the last `store` counted |
+| destruction of an owner in D | −1 per lease | −1 for `RefSlot`, `BufRefs`, `StrongRoot`; 0 for `Enum` and `Opaque` |
+| `bork_ref_drop`, `bork_ref_move*` | −1 or 0 (owner unknown) | 0 |
+| create, clone, rehome into a temporary, observation, raw retain and release | 0 (in flight: external) | 0 |
+| any operation of an owner outside D | 0 | 0 |
+| `BufGrow`, `SegGrow` (register the empty buffer, then move within one owner) | 0 | 0 |
+
+- *Every +1 of I has a +1 of U.* An edge enters E only when a registered slot receives a handle (`store`) or when a slot that
+  holds one is registered. `attribute_lease` is deliberately not the place: `rehome` followed by `store` attributes the same
+  edge twice, the first time for a handle in flight.
+- *One lease, counted once.* A fresh field is stored and then registered. The domain remembers the last lease `store` counted
+  as the key `(owner, slot, target)`; the registration of exactly that one counts nothing (Lemma K). Other payloads of the same
+  `Enum` are counted again: too high, hence safe.
+- *Every −1 of U removes a counted lease.* It is applied only where the owner is known to be in D.
+- *Membership.* The mode of an arena is fixed when it is created, so an owner never enters D with leases it already had. An
+  owner leaves D when it is destroyed; its leases then leave I at once and U later or never.
+- *Observation.* The runtime state is thread-local and one domain collects. Both numbers are read under the same borrow at a
+  stable safepoint, so no lock or atomic is needed.
+
+**Lemma K (the skipped count).** Let `J(v)` be the number of counted handles and roots on `v` that lie where a `store` with an owner in D
+put them, or in a place a registry entry of an owner in D covers. `I(v)` counts only the second kind, so `J(v) >= I(v)`. Then
+`U(v) >= J(v)` always holds, and while the key names a target `t` whose stored lease is no longer in its slot, `U(t) >= J(t) + 1`.
+*Proof*, by operations.
+
+- *`store`*: J and U of the new target both grow by one, and the key names that lease. The old lease leaves J; U falls by one or not at
+  all. If U falls and the old target is the key's, the key is cleared.
+- *Registration that matches the key.* Either the slot still holds the stored lease, which is in J already, so J does not change. Or that
+  lease was moved or dropped by address, which took one from J and nothing from U; the slot now holds another handle on the
+  same target, J grows by one, and the spare count pays for it. The key is cleared, so it pays once.
+- *Any other registration* counts each lease it adds to J, and clears the key.
+- *`move_ref`, `bork_ref_drop`, `Enum` glue*: J falls or stays, U stays. If the lease was the key's, this is the spare count.
+- *A decrement of U* happens only in `store` and for a dying owner in D, for a lease that is in J at that moment, so both fall. It clears a key
+  with the same target. Without that, `store t; store none; adopt t; register` would skip a count that is gone.
+- *`BufGrow`, `SegGrow`*: the new buffer is registered empty, which clears the key; the handles then move between two places of one owner,
+  and J does not change.
+- *Create, clone, `rehome`*: a handle in flight is not in J and sets no key.
+- *Destruction and reuse.* A token is an `ArenaId`, never reused, so a key of a dead owner or target matches nothing. A block with a
+  registered slot does not return to the free list while its entry exists.
+- *Safepoints*: the poll changes neither U, J nor the key. None falls between a store and the registration of its slot anyway: TE+
+  would report the stored lease as untraced. ∎
+
+*Two assumptions*, both older contracts of the slot protocol that the MIR lease verifier (`src/mir/lease.rs`) enforces before any code
+is emitted:
+
+1. *A slot has at most one registry entry* (§7.1). A second entry for the key's slot would add to I and be skipped. The same mistake would
+   release the lease twice. Rejected as "registered for release twice"; under `debug-runtime` TE+ finds it, because the trace reports the
+   slot twice and the ledger once.
+2. *A counted handle that `store` overwrites was put there by `store` or is covered by an entry*, so it is in J. No handle is written bitwise into a slot of
+   another owner (§5.5). A `fresh` store zeroes its slot, which must be "proven to hit an empty slot"; any other store needs a slot whose release is
+   "registered on every path". Object fields, array elements and buffers are registered where they are built.
+
+The order of store and registration is no assumption: it only decides how often the key helps.
+
+**Poll order.** Trigger, certificate (§9.6), pruning unless a `Full` is due, analysis of what is left. Forced, `EAGER` and
+ordinary polls and `tracing` never prune. Cost: O(batch), no allocation.
+
+**Limits.** Only a direct root is recognised. An arena held only by another arena of D, live or not, is analysed: a list whose
+only root is its head, or a container that itself lives in D. Following such a path needs a proof that its edges still exist;
+that is not part of #501. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
+to save at most a third where it applies; it is not implemented.
+
+**Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
+from the registries. The `Full` oracle of §9.6 covers pruned generations.
+
+**Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown=
+fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
+generations at a tracked poll without a certificate and without a due `Full`. `checked` leaves out candidates that died since
+they were buffered; a batch is fully pruned if all checked ones were. The two times exist only with
+timing on. They cover the walk over the batch alone, for settled and for analysed batches. In an analysed batch that time is
+also part of `analysis_ns` and of the pause, so it must not be added to them; a settled one is no pause. A pruned generation is no certificate miss, so
+`counted_polls = collections - cause_forced + certified_noop + fully_pruned_batches + deferred`.
 
 ---
 
@@ -942,7 +1054,7 @@ forced:    force_collect()
 
 - **Pending work MUST NOT be lost.** A collection takes the current generation, and after it finishes the pending state follows from `has_pending()` (including candidates generated during `destroy_set`), not from unconditional zeroing.
 - **Progress guarantee P.** If the gate is active and the graph has stabilized (no further mutations creating or removing edges to the arenas under consideration), then arenas that were dead at the moment of stabilization are reclaimed after at most `K + c` safepoints, where `c` is the number of additional collections in active drain (`c = 0` for T and for R with batch = the whole buffer, per Theorem R).
-- A certified no-op (§9.6) consumes a generation at the safepoint where the empty collection would have, so it moves no reclamation: P is unchanged.
+- A certified (§9.6) or pruned (§9.7) no-op consumes a generation at the safepoint where the empty collection would have, so it moves no reclamation: P is unchanged.
 - The guarantee does not cover objects that legitimately became reachable again in the meantime (§3.5), nor programs that terminate earlier. The domain's memory returns when it ends.
 - A program executing infinitely many steps passes through infinitely many safepoints, because there is a safepoint on every backedge and at every return (§8.4).
 

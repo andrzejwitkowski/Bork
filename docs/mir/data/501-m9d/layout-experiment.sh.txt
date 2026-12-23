@@ -1,0 +1,37 @@
+#!/bin/bash
+# experiment only: an unused block of PAD bytes in front of the program's own code
+printf '.section .text.pad,"axR",@progbits\n.p2align 4\npad:\n.skip %s,0x90\n' "$PAD" > $SCRATCH/lay/pad.s
+/usr/bin/clang -c -o $SCRATCH/lay/pad.o $SCRATCH/lay/pad.s
+exec /usr/bin/clang $SCRATCH/lay/pad.o "$@"
+
+# --- run.sh
+S=$SCRATCH; P="0 16 32 48 64 80 96 112 128 144 160 176"
+for l in base head; do for p in $P; do PAD=$p PATH=$PWD/bin:$PATH BORK_RUNTIME_LIB=$S/F/lib-$l.a $S/F/bork build -o a-$l-$p a.bork || exit 1; done; done
+code(){ objdump -d --no-show-raw-insn --disassemble=main $1 | grep -E '^ +[0-9a-f]+:' | sed -E 's/^ +[0-9a-f]+:\t//; s/[0-9a-f]+ <[^>]*>/ADDR/g; s/0x[0-9a-f]+\(%rip\)/RIP/g; s/ +#.*//' ; }
+for l in base head; do code a-$l-0 | wc -l; code a-$l-0 | md5sum; done
+for r in 1 2 3; do for l in base head; do for p in $P; do BORK_ADAPTIVE_GC=rc taskset -c 2 perf stat -r 5 -x, -e instructions:u,cycles:u,stalled-cycles-frontend:u ./a-$l-$p 2>pf >/dev/null; echo "$l $p $(nm a-$l-$p | awk '$3=="main"{print $1}') $(awk -F, '{print $1}' pf | tr '\n' ' ')"; done; done; done > layout.txt
+python3 - <<'E'
+import collections,statistics as st
+d=collections.defaultdict(list)
+for l in open('layout.txt'):
+    a=l.split(); d[a[0],int(a[2],16)%256,a[2]].append(tuple(map(int,a[3:6])))
+for (l,m,ad),v in sorted(d.items(),key=lambda x:(x[0][1],x[0][0])): print(l,'main',ad.lstrip('0'),'mod256',m,'ins %.2fM cyc %.1fM fe-stall %.1fM'%tuple(st.median(x[i] for x in v)/1e6 for i in range(3)))
+for l in('base','head'):
+    c=[st.median(x[1] for x in v)/1e6 for k,v in d.items() if k[0]==l]; print(l,'cycles min/median/max',min(c),st.median(c),max(c))
+E
+
+# --- churn.sh base cand prev
+S=$SCRATCH; P="0 16 32 48 64 80 96 112 128 160 192 224"
+for l in "$@"; do for p in $P; do PAD=$p PATH=$PWD/bin:$PATH BORK_RUNTIME_LIB=$S/F/lib-$l.a $S/F/bork build -o c-$l-$p c.bork || exit 1; done; done
+for r in 1 2 3; do for p in $P; do for l in "$@"; do BORK_ADAPTIVE_GC=rc taskset -c 2 perf stat -r 3 -x, -e instructions:u,cycles:u,L1-dcache-load-misses:u,branch-misses:u ./c-$l-$p 2>pf >/dev/null; echo "$l $p $(awk -F, '{print $1}' pf | tr '\n' ' ')"; done; done; done > churn-layout.txt
+python3 - "$@" <<'E'
+import collections,statistics as st,sys
+d=collections.defaultdict(list)
+for l in open('churn-layout.txt'):
+    a=l.split(); d[a[0],int(a[1])].append(tuple(map(int,a[2:6])))
+b={}
+for l in sys.argv[1:]:
+    v=[[st.median(x[i] for x in d[k]) for k in sorted(d) if k[0]==l] for i in range(4)]
+    b[l]=v; r=b[sys.argv[1]]
+    print(l,'ins',round(st.median(v[0])/st.median(r[0]),4),'cyc median ratio',round(st.median(v[1])/st.median(r[1]),4),'cyc spread',round(min(v[1])/1e6,1),round(st.median(v[1])/1e6,1),round(max(v[1])/1e6,1),'brmiss',round(st.median(v[3])/st.median(r[3]),3),'per-pad ratios',[round(x/y,3) for x,y in zip(v[1],r[1])])
+E

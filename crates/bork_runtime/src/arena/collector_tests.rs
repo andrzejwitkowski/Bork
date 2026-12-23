@@ -41,6 +41,11 @@ pub(super) fn flag() -> u8 {
     bork_gc_pending.load(Relaxed)
 }
 
+/// Generations settled without an analysis.
+pub(super) fn noops() -> u64 {
+    collector::memo_stats().noops() + collector::prune_stats().noops()
+}
+
 pub(super) fn pending() -> bool {
     RUNTIME.with(|r| CyclePolicy::has_pending(&r.borrow().policy))
 }
@@ -1104,8 +1109,8 @@ impl World {
     pub(super) unsafe fn safepoint(&mut self) {
         for k in 0..4 {
             let was_up = flag() == 1;
-            let settled = || collector::stats().collections + collector::memo_stats().noops();
-            let (before, settled_before, noops_before) = (collector::stats(), settled(), collector::memo_stats().noops());
+            let settled = || collector::stats().collections + noops();
+            let (before, settled_before, noops_before) = (collector::stats(), settled(), noops());
             tracked_safepoint();
             let after = collector::stats();
             if was_up {
@@ -1113,8 +1118,8 @@ impl World {
                 assert_eq!(after.blocked, before.blocked, "poll {k}: safepoint at stable boundary must not be blocked");
                 assert_eq!(settled(), settled_before + 1, "poll {k}: pending flag must settle exactly one generation");
                 let garbage = self.sim.collect();
-                if collector::memo_stats().noops() > noops_before {
-                    assert_eq!(garbage, 0, "poll {k}: a certified no-op with garbage in the model");
+                if noops() > noops_before {
+                    assert_eq!(garbage, 0, "poll {k}: a no-op with garbage in the model");
                 } else if garbage > 0 {
                     self.reclaiming_polls += 1;
                 }
@@ -1406,7 +1411,7 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
     };
     w.tear_down(&format!("seed {seed}"));
     assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0, "seed {seed}: a collection escaped the oracle");
-    let (noops, reclaiming_polls) = (collector::memo_stats().noops(), w.reclaiming_polls);
+    let (noops, reclaiming_polls) = (noops(), w.reclaiming_polls);
     SeqRun { weak, ops, fulls, pre_gate_force_attempts, post_gate_collections, noops, reclaiming_polls }
 }
 

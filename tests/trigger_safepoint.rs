@@ -237,18 +237,26 @@ fn at(stderr: &str, prefix: &str, at: &str, name: &str) -> u64 {
 
 const WORK: &str = "bork gc work:";
 const MEMO: &str = "bork gc memo:";
+const PRUNE: &str = "bork gc prune:";
+
+/// Generations settled without an analysis: by the certificate or by pruning (#501).
+fn settled(stderr: &str, marker: &str) -> u64 {
+    at(stderr, MEMO, marker, "certified_noop") + at(stderr, PRUNE, marker, "fully_pruned_batches")
+}
 
 fn grew(stderr: &str, prefix: &str, name: &str) -> u64 {
     at(stderr, prefix, "1002", name) - at(stderr, prefix, "1001", name)
 }
 
-/// R1 and R3-R5 of the telemetry contract, on the exit records.
+/// R1, R3-R5 and R7 of the telemetry contract, on the exit records.
 fn assert_memo_relations(stderr: &str) {
     let (gc, memo) = (|n: &str| gc_field(stderr, n), |n: &str| at(stderr, MEMO, "exit", n));
     let causes = ["cause_forced", "cause_eager", "cause_active", "cause_pressure", "cause_pressure_empty"];
     assert_eq!(gc("collections"), causes.iter().map(|c| gc(c)).sum::<u64>(), "{stderr}");
     assert_eq!(memo("certified_noop"), memo("noop_active") + memo("noop_pressure") + memo("noop_pressure_empty"), "{stderr}");
-    assert_eq!(gc("counted_polls"), gc("collections") - gc("cause_forced") + memo("certified_noop") + gc("deferred"), "{stderr}");
+    assert_eq!(gc("counted_polls"), gc("collections") - gc("cause_forced") + memo("certified_noop") + at(stderr, PRUNE, "exit", "fully_pruned_batches") + gc("deferred"), "{stderr}");
+    let prune = |n: &str| at(stderr, PRUNE, "exit", n);
+    assert_eq!(prune("resolved_generations"), prune("noop_active") + prune("noop_pressure") + prune("executed_analyses"), "{stderr}");
     let missed: u64 = ["miss_none", "miss_epoch", "miss_below", "miss_overflow", "miss_legacy"].iter().map(|m| memo(m)).sum();
     assert_eq!(gc("collections") - gc("cause_forced") - gc("cause_eager"), missed, "{stderr}");
 }
@@ -271,12 +279,13 @@ fn certified_loop_work_is_independent_of_n_and_rep() {
                     let err = run_ring(bin, mode, *rep, Duration::from_secs(60));
                     let what = format!("{mode} N={n} REP={rep}:\n{err}");
                     assert_eq!(at(&err, WORK, "1001", "pending"), 0, "{what}");
-                    assert!((1..=16).contains(&at(&err, WORK, "1001", "analyses")), "{what}");
-                    assert!(at(&err, WORK, "1001", "members") > 0 && at(&err, MEMO, "1001", "certified_noop") > 0, "{what}");
+                    // Every node has a lease of the lexical `Vec`, so R may need no analysis at all (#501).
+                    assert!(at(&err, WORK, "1001", "analyses") <= 16, "{what}");
+                    assert!(settled(&err, "1001") > 0, "{what}");
                     for name in ["analyses", "members", "edges", "visited_slots"] {
                         assert_eq!(grew(&err, WORK, name), 0, "{name} {what}");
                     }
-                    assert!(grew(&err, MEMO, "certified_noop") >= u64::from(*rep), "{what}");
+                    assert!(settled(&err, "1002") - settled(&err, "1001") >= u64::from(*rep), "{what}");
                     assert_eq!(at(&err, WORK, "1002", "pending"), 0, "{what}");
                     assert_eq!(at(&err, MEMO, "exit", "miss_legacy"), 0, "{what}");
                     assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(*n), "exactly the cycle: {what}");
@@ -321,7 +330,7 @@ fn older_archive(dir: &Path, archive: &str) -> PathBuf {
     copy
 }
 
-/// Every combination of old and new compiler and runtime links and collects; only the matched pair uses the certificate.
+/// Every combination of old and new compiler and runtime links and collects; only the matched pair uses the certificate and pruning.
 #[test]
 fn only_a_matched_compiler_and_runtime_use_the_certificate() {
     let dir = scratch("poll_pairs");
@@ -333,7 +342,7 @@ fn only_a_matched_compiler_and_runtime_use_the_certificate() {
         let old_runtime = build_ring(&dir, &format!("old_runtime_{label}"), &source, debug, Some(&older_archive(&dir, archive)));
         for mode in ["rc", "rc-hybrid"] {
             let err = run_ring(&matched, mode, rep, limit);
-            assert!(at(&err, MEMO, "exit", "certified_noop") >= u64::from(rep), "{label} {mode}: the weak definition won?\n{err}");
+            assert!(settled(&err, "exit") >= u64::from(rep), "{label} {mode}: the weak definition won?\n{err}");
             assert_eq!(at(&err, MEMO, "exit", "miss_legacy"), 0, "{label} {mode}:\n{err}");
             assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(n), "{label} {mode}:\n{err}");
             assert_memo_relations(&err);
@@ -352,13 +361,18 @@ fn only_a_matched_compiler_and_runtime_use_the_certificate() {
 /// `old` never used the certificate, yet settled the same generations for the same causes and destroyed the same number.
 fn assert_ordinary(old: &str, new: &str, what: &str) {
     let memo = |e: &str, n: &str| at(e, MEMO, "exit", n);
-    assert_eq!(memo(old, "certified_noop"), 0, "{what}:\n{old}");
+    assert_eq!(settled(old, "exit"), 0, "{what}:\n{old}");
     assert_eq!(memo(old, "miss_legacy"), gc_field(old, "collections"), "{what}:\n{old}");
     for name in ["polls", "counted_polls", "skipped", "deferred", "activations", "blocked", "arenas_destroyed"] {
         assert_eq!(gc_field(old, name), gc_field(new, name), "{what}: {name}\n{old}\n{new}");
     }
-    for (cause, noop) in [("cause_active", "noop_active"), ("cause_pressure", "noop_pressure"), ("cause_pressure_empty", "noop_pressure_empty")] {
-        assert_eq!(gc_field(old, cause), gc_field(new, cause) + memo(new, noop), "{what}: {cause}\n{old}\n{new}");
+    let pruned = |n: &str| at(new, PRUNE, "exit", n);
+    for (cause, noop, pruned) in [
+        ("cause_active", "noop_active", pruned("noop_active")),
+        ("cause_pressure", "noop_pressure", pruned("noop_pressure")),
+        ("cause_pressure_empty", "noop_pressure_empty", 0),
+    ] {
+        assert_eq!(gc_field(old, cause), gc_field(new, cause) + memo(new, noop) + pruned, "{what}: {cause}\n{old}\n{new}");
     }
     assert!(gc_field(old, "collections") > gc_field(new, "collections"), "{what}");
     assert_memo_relations(old);

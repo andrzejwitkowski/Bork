@@ -1,5 +1,6 @@
 //! Liveness certificate tests (#500, RFC 0008 §9.6): the sparse baseline on its own, the poll that uses it, and its
-//! equivalence with the ordinary poll. Every R collection here also passes the `Full` oracle in `collector`.
+//! equivalence with the ordinary poll. Candidate pruning (§9.7, `prune_tests`) is off here unless stated: it would settle
+//! most of these generations before an analysis could certify anything. Every R collection here also passes the `Full` oracle in `collector`.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -13,9 +14,9 @@ use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
 use super::*;
 use crate::refs::*;
 
-const MODES: [GcMode; 2] = [GcMode::Rc, GcMode::RcHybrid];
+pub(super) const MODES: [GcMode; 2] = [GcMode::Rc, GcMode::RcHybrid];
 
-fn cfg(mode: GcMode, k: u64, work_threshold: u64) -> GcConfig {
+pub(super) fn cfg(mode: GcMode, k: u64, work_threshold: u64) -> GcConfig {
     GcConfig { mode, eager: false, k, work_threshold, timing: false }
 }
 
@@ -23,6 +24,7 @@ fn cfg(mode: GcMode, k: u64, work_threshold: u64) -> GcConfig {
 fn both(f: unsafe fn()) {
     for mode in MODES {
         collector_test(cfg(mode, 1, 0), move || {
+            tests_hooks::PRUNE_DISABLED.set(true);
             // SAFETY: each scenario uses the runtime ABI as generated code does.
             unsafe { f() };
             assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0);
@@ -31,7 +33,7 @@ fn both(f: unsafe fn()) {
     }
 }
 
-fn poll() -> Outcome {
+pub(super) fn poll() -> Outcome {
     collect_once(Entry::PollTracked)
 }
 
@@ -39,7 +41,7 @@ fn memo_state() -> (Result<GraphEpochToken, Miss>, usize, usize) {
     RUNTIME.with(|r| r.borrow_mut().policy.memo().expect("R policy").state())
 }
 
-fn certified() -> bool {
+pub(super) fn certified() -> bool {
     memo_state().0.is_ok_and(|t| t.is_current())
 }
 
@@ -59,12 +61,12 @@ fn missed(f: impl FnOnce()) -> [u64; 5] {
 fn assert_relations() {
     let (s, m) = (collector::stats(), collector::memo_stats());
     assert_eq!(s.collections, s.cause_forced + s.cause_eager + s.cause_active + s.cause_pressure + s.cause_pressure_empty, "{s:?}");
-    assert_eq!(s.counted_polls, s.collections - s.cause_forced + m.noops() + s.deferred, "{s:?} {m:?}");
+    assert_eq!(s.counted_polls, s.collections - s.cause_forced + m.noops() + collector::prune_stats().noops() + s.deferred, "{s:?} {m:?}");
     assert_eq!(s.collections - s.cause_forced - s.cause_eager, m.misses.iter().sum::<u64>(), "{s:?} {m:?}");
 }
 
 /// A net-zero lease change on `x`: publishes a candidate and changes nothing else.
-unsafe fn churn(x: *mut c_void) {
+pub(super) unsafe fn churn(x: *mut c_void) {
     bork_arena_retain_strong(x);
     bork_arena_release_strong(x);
     assert!(pending());
@@ -585,8 +587,9 @@ fn a_no_op_consumes_the_soft_cap_request_with_its_generation() {
 /// What one poll did, with a certified no-op counted as the empty collection it stands for.
 type Step = (i64, Vec<bool>, bool, u8, (u64, bool, Option<u64>, u64));
 
-/// One random program with the given poll entry: the observable state after every poll, the no-ops and the arenas destroyed.
-unsafe fn trace_of(seed: u64, entry: Entry) -> (Vec<Step>, u64, u64) {
+/// One random program with the given poll entry, with or without pruning: the observable state after every poll, the no-ops and the arenas destroyed.
+unsafe fn trace_of(seed: u64, entry: Entry, prune: bool) -> (Vec<Step>, u64, u64, u64) {
+    tests_hooks::PRUNE_DISABLED.set(!prune);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut nodes: Vec<(*mut c_void, usize)> = Vec::new(); // token, external leases we hold
     let mut slots: HashMap<usize, Vec<*mut RefHandle>> = HashMap::new();
@@ -628,7 +631,7 @@ unsafe fn trace_of(seed: u64, entry: Entry) -> (Vec<Step>, u64, u64) {
             _ => {
                 let done = match collect_once(entry) {
                     Outcome::Collected(n) => n as i64,
-                    Outcome::CertifiedNoop => 0,
+                    Outcome::CertifiedNoop | Outcome::PrunedNoop => 0,
                     Outcome::Deferred => -1,
                     Outcome::Skipped => -2,
                     Outcome::PreGate => -3,
@@ -645,32 +648,35 @@ unsafe fn trace_of(seed: u64, entry: Entry) -> (Vec<Step>, u64, u64) {
     }
     assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0);
     assert_relations();
-    (steps, collector::memo_stats().noops(), collector::stats().arenas_destroyed)
+    (steps, collector::memo_stats().noops(), collector::prune_stats().noops(), collector::stats().arenas_destroyed)
 }
 
-/// P1-P5: under every trigger configuration both polls reclaim the same arenas at the same safepoint and leave the same
+/// P1-P5: under every trigger configuration the ordinary poll, the certificate and the certificate with pruning reclaim the same arenas at the same safepoint and leave the same
 /// generation behind.
 #[test]
-fn the_certificate_changes_neither_what_is_reclaimed_nor_when() {
+fn the_certificate_and_pruning_change_neither_what_is_reclaimed_nor_when() {
     for mode in MODES {
         for (k, work) in [(1, 0), (256, 64), (3, 2), (5, 0), (DEFAULT_K, DEFAULT_WORK)] {
-            let (mut noops, mut destroyed) = (0, 0);
+            let (mut noops, mut destroyed, mut pruned) = (0, 0, 0);
             for seed in 1..=60u64 {
-                let run = |entry: Entry| {
+                let run = |entry: Entry, prune: bool| {
                     let (tx, rx) = std::sync::mpsc::channel();
                     // SAFETY: the script uses the runtime ABI as generated code does.
-                    collector_test(cfg(mode, k, work), move || tx.send(unsafe { trace_of(seed, entry) }).unwrap());
+                    collector_test(cfg(mode, k, work), move || tx.send(unsafe { trace_of(seed, entry, prune) }).unwrap());
                     rx.recv().unwrap()
                 };
-                let (ordinary, none, _) = run(Entry::Poll);
-                let (tracked, hits, freed) = run(Entry::PollTracked);
-                assert_eq!(none, 0);
+                let (ordinary, none, _, _) = run(Entry::Poll, true);
+                let (tracked, hits, no, freed) = run(Entry::PollTracked, false);
+                assert_eq!((none, no), (0, 0));
+                let (with_pruning, _, settled, _) = run(Entry::PollTracked, true);
+                assert_eq!(ordinary, with_pruning, "pruning: {mode:?} K={k} WORK={work} seed {seed}");
+                pruned += settled;
                 assert_eq!(ordinary, tracked, "{mode:?} K={k} WORK={work} seed {seed}");
                 noops += hits;
                 destroyed += freed;
             }
             // K=256 with few polls reaches a collection through pressure only, and rarely.
-            assert!((noops > 0 && destroyed > 0) || k == 256, "{mode:?} K={k} WORK={work}: noops={noops} destroyed={destroyed}");
+            assert!((noops > 0 && pruned > 0 && destroyed > 0) || k == 256, "{mode:?} K={k} WORK={work}: noops={noops} pruned={pruned} destroyed={destroyed}");
         }
     }
 }
@@ -682,6 +688,7 @@ fn a_dead_cycle_waits_exactly_k_safepoints() {
         for (k, work) in [(1, 0), (3, u64::MAX), (256, 64)] {
             for entry in [Entry::Poll, Entry::PollTracked] {
                 collector_test(cfg(mode, k, work), move || unsafe {
+                    tests_hooks::PRUNE_DISABLED.set(true);
                     let (a, b) = (dynamic(), dynamic());
                     handle(a, b);
                     handle(b, a);
@@ -723,6 +730,7 @@ fn a_no_op_has_its_own_clock_and_is_no_pause() {
     for timing in [false, true] {
         for mode in MODES {
             collector_test(GcConfig { timing, ..cfg(mode, 1, 0) }, move || unsafe {
+                tests_hooks::PRUNE_DISABLED.set(true);
                 let (_a, b) = certified_cycle();
                 let (t0, c0) = (collector::timing_summary(), collector::stats().collections);
                 collector::TIMING_PROBE.set(Some(collector::TimingProbe::new(|_| 0)));
