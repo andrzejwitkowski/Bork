@@ -879,16 +879,20 @@ fn analyze(
     let mut boundary = Vec::new();
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
-    // `ctls[i]` is looked up once, when `s.ids[i]` joins S, and judged when it is visited: nothing changes `controls` in between.
-    let mut ctls: Vec<Option<&ArenaControl>> = s.ids.iter().map(|id| controls.get(id)).collect();
+    let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
+    // The controls of the arenas after the first ones of S, looked up when an edge finds them and judged when they are visited: nothing changes
+    // `controls` in between.
+    let first = s.ids.len();
+    let mut found: Vec<Option<&ArenaControl>> = Vec::new();
     let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut scratch: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < s.ids.len() {
         let id = s.ids[i];
-        let c = ctls[i]
+        let c = if i < first { controls.get(&id) } else { found[i - first] }
             .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
             .ok_or(PolicyError::StaleMember(id.as_usize()))?;
+        ctls.push(c);
         if let Some(identity) = identity.as_mut() {
             identity.add(id);
         }
@@ -922,7 +926,7 @@ fn analyze(
                                     return None;
                                 }
                             }
-                            ctls.push(c);
+                            found.push(c);
                             let sm = s.to_mut();
                             let j = sm.ids.len();
                             sm.insert(tid);
@@ -996,7 +1000,7 @@ fn analyze(
     }
     let mut stack: Vec<u32> = Vec::new();
     let mut marked = vec![false; n];
-    for (i, c) in ctls.iter().flatten().enumerate() {
+    for (i, c) in ctls.iter().enumerate() {
         let trial = c
             .strong_count
             .checked_sub(internal[i])
@@ -1032,7 +1036,7 @@ fn analyze(
     let mut garbage = Vec::new();
     for (i, &m) in marked.iter().enumerate() {
         if !m {
-            if ctls[i].is_some_and(|c| c.mode == ArenaMode::DynamicScoped) {
+            if ctls[i].mode == ArenaMode::DynamicScoped {
                 return Err(PolicyError::ScopedGarbage(s.ids[i].as_usize()));
             }
             garbage.push(s.ids[i]);
