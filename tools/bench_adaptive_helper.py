@@ -196,7 +196,7 @@ def load_manifest(path: str) -> list[str]:
     return names
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 EPOCH_CAUSES = tuple(f"invalidations_{c}" for c in ("create", "destroy", "attribute", "register", "store", "move_drop", "callback"))
 # Cumulative within one process; `epoch`, `stable_ns` and `observed_ns` may be `none`.
 EPOCH_COUNTERS = ("invalidations", "gate_activations", *EPOCH_CAUSES, "unchanged_analyses", "comparable_analyses", "missing_tokens")
@@ -222,6 +222,8 @@ HINT_COUNTERS = tuple(f"prune_{f}" for f in ("hint_attempts", "hint_hits", "hint
 # Units of one check by its outcome, (least, most): the owner, the entries looked at (32 at most) and the slot if one was found.
 HINT_COSTS = {"hint_hits": (3, 34), "hint_miss_owner_gone": (1, 1), "hint_miss_owner_unproven": (1, 1), "hint_miss_not_found": (1, 33),
               "hint_miss_limit": (33, 33), "hint_miss_other_target": (3, 34)}
+# The same record since #502 (schema 9): targets a truncated analysis tested as a boundary, and those at which it stopped.
+BOUNDARY_COUNTERS = ("prune_boundary_tests", "prune_boundary_stops")
 PAUSE_FLAG_NS = 50_000_000
 WORK_KINDS = ("full", "incremental")
 WORK_U64_FIELDS = (
@@ -571,13 +573,13 @@ def hint_units_outside_scans(p: dict[str, int]) -> int:
 
 def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
     """`validate_memo` requires the propagation counters where the runtime has them; they are 0 only for one from before #511.
-    The hint counters (R9) are 0 likewise for one from before #512.
+    The hint counters (R9) are 0 likewise for one from before #512, the boundary counters (R11) for one from before #502.
 
     The records are sums over generations. That one generation keeps `hint + scan <= 64 + 32 * N0` cannot be read off them: a generation over its
     budget hides behind one below it. The runtime computes the scan's budget that way and its tests check every generation (`step` in
     `propagate_tests.rs`). The sums must still satisfy what follows from it: R8 for the scans alone, R9 for the checks alone, and R10 for both, where
     only the hint units that cannot have been spent beside a scan are allowed on top of the scans' budgets."""
-    p = {f.removeprefix("prune_"): v.get(f, 0) for f in (*PRUNE_COUNTERS, *PROPAGATION_COUNTERS, *HINT_COUNTERS)}
+    p = {f.removeprefix("prune_"): v.get(f, 0) for f in (*PRUNE_COUNTERS, *PROPAGATION_COUNTERS, *HINT_COUNTERS, *BOUNDARY_COUNTERS)}
     scans, scan_misses = p["propagation_generations"], p["propagation_misses"]
     budget = PROPAGATION_BASE_BUDGET * scans + PROPAGATION_BUDGET_PER_MISS * scan_misses
     checks = [(p[f], *HINT_COSTS[f]) for f in ("hint_hits", *HINT_MISSES)]
@@ -600,6 +602,9 @@ def prune_errors(v: dict[str, int], where: str, matched: bool) -> list[str]:
         (p["hint_hits"] + p["propagated_seeds"] <= p["misses"], "R9: more candidates proven than had no root"),
         (sum(n * least for n, least, _ in checks) <= p["hint_units"] <= sum(n * most for n, _, most in checks), "R9: hint_units out of range"),
         (p["scanned_units"] + p["hint_units"] <= budget + hint_units_outside_scans(p), "R10: hint and scan over their shared budget"),
+        (p["boundary_stops"] <= p["boundary_tests"], "R11: more boundary stops than tests"),
+        # Only the analysis of a tracked generation with no Full due is truncated: the population of this record.
+        (p["executed_analyses"] or not p["boundary_tests"], "R11: boundary_tests without an analysis"),
         (matched or not any(p.values()), "pruning in a mixed pair"),
     ) if not ok]
 
@@ -615,13 +620,14 @@ def validate_memo(
     pruning: bool = True,
     propagation: bool = True,
     hint: bool = True,
+    boundary: bool = True,
 ) -> list[str]:
     """The `memo_records` of ONE process, in output order (RFC 0008 §9.6), against its own `gc_st`.
 
     `matched`: compiler and runtime are both the candidate's, so every poll must be a tracked one. Otherwise the whole
     program polls the ordinary way and nothing may be certified or pruned. `pruning`: the runtime has #501;
-    `propagation`: it has #511 too; `hint`: and #512. A missing counter is an error, never a zero."""
-    fields = MEMO_COUNTERS + (PRUNE_COUNTERS if pruning else ()) + (PROPAGATION_COUNTERS if pruning and propagation else ()) + (HINT_COUNTERS if pruning and hint else ())
+    `propagation`: it has #511 too; `hint`: and #512; `boundary`: and #502. A missing counter is an error, never a zero."""
+    fields = MEMO_COUNTERS + (PRUNE_COUNTERS if pruning else ()) + (PROPAGATION_COUNTERS if pruning and propagation else ()) + (HINT_COUNTERS if pruning and hint else ()) + (BOUNDARY_COUNTERS if pruning and boundary else ())
     # The first rows of #501 have prune counters without times.
     times = MEMO_TIMES + (PRUNE_TIMES if pruning and isinstance(lines, list) and any(f in d for d in lines if isinstance(d, dict) for f in PRUNE_TIMES) else ())
     if policy not in MEMO_POLICIES:
@@ -1866,7 +1872,7 @@ def cmd_validate_accept(args: argparse.Namespace) -> int:
                 ("timing_memo", obj.get("timing_gc_stats"), True, ["exit"]),
             ):
                 errs.extend(f"{cell}: {e}" for e in validate_memo(obj.get(key), st, policy, timed, key, markers=markers, propagation=obj.get("schema_version") not in range(1, 7),
-                                                                      hint=obj.get("schema_version") not in range(1, 8)))
+                                                                      hint=obj.get("schema_version") not in range(1, 8), boundary=obj.get("schema_version") not in range(1, 9)))
             if policy != "off":
                 t_meta = obj.get("timing_meta")
                 t_gc = obj.get("timing_gc_stats")
@@ -2076,7 +2082,7 @@ def capture(binary: str, runtime_lib: str, alloc: str, policy: str, k: str | Non
             elif prefix == "bork gc epoch:":
                 errs.extend(validate_epoch(lines, parse_prefixed_kv(err, "bork gc work:"), gc, policy, timing, key))
             elif prefix == "bork gc memo:":
-                errs.extend(validate_memo(lines, gc, policy, timing, key, matched=matched, pruning=b"bork gc prune:" in library, propagation=b"propagated_seeds=" in library, hint=b"hint_attempts=" in library))
+                errs.extend(validate_memo(lines, gc, policy, timing, key, matched=matched, pruning=b"bork gc prune:" in library, propagation=b"propagated_seeds=" in library, hint=b"hint_attempts=" in library, boundary=b"boundary_tests=" in library))
             elif prefix == "bork gc timing:":
                 errs.extend(validate_timing(lines[-1], gc))
             elif prefix == "bork gc timing-work:":
@@ -2239,7 +2245,7 @@ def epoch_phases(lines: list[dict[str, str]]) -> dict:
 
 def memo_phases(lines: list[dict[str, str]]) -> dict:
     """Phase differences of validated memo records; `certified_max_ns` is no counter and stays in the raw ones."""
-    fields = (*MEMO_COUNTERS, "certified_ns", *(f for f in (*PRUNE_COUNTERS, *PROPAGATION_COUNTERS, *HINT_COUNTERS, "prune_ns") if f in lines[-1]))
+    fields = (*MEMO_COUNTERS, "certified_ns", *(f for f in (*PRUNE_COUNTERS, *PROPAGATION_COUNTERS, *HINT_COUNTERS, *BOUNDARY_COUNTERS, "prune_ns") if f in lines[-1]))
     return split_phases({d["at"]: {f: 0 if d[f] == "none" else int(d[f]) for f in fields} for d in lines})
 
 
@@ -2323,7 +2329,7 @@ def cmd_phases(args: argparse.Namespace) -> int:
         if b"bork gc memo:" not in library:
             row["memo_phases"] = "not_instrumented"
         else:
-            found = validate_memo(row["gc_memo"], row["gc_stats"], args.policy, True, markers=("1001", "1002", "exit"), matched=not args.mixed_pair, pruning=b"bork gc prune:" in library, propagation=b"propagated_seeds=" in library, hint=b"hint_attempts=" in library)
+            found = validate_memo(row["gc_memo"], row["gc_stats"], args.policy, True, markers=("1001", "1002", "exit"), matched=not args.mixed_pair, pruning=b"bork gc prune:" in library, propagation=b"propagated_seeds=" in library, hint=b"hint_attempts=" in library, boundary=b"boundary_tests=" in library)
             errs.extend(found)
             if row["gc_memo"] and not found:
                 row["memo_phases"] = memo_phases(row["gc_memo"])

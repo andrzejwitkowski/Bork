@@ -122,6 +122,12 @@ pub(super) struct Analysis {
     /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
     /// growing that struct cost cycles in the collection hot path (#498).
     pub identity: Option<SetIdentity>,
+    /// Targets tested as a boundary, and those at which the closure stopped (RFC 0008 §9.7, Theorem F). Outside `Stats` like `seeds`.
+    pub boundary_tests: usize,
+    pub boundary_stops: usize,
+    /// The arenas it stopped at, for the oracle.
+    #[cfg(any(test, feature = "debug-runtime"))]
+    pub boundary: Vec<ArenaId>,
 }
 
 /// Local work batch taken from the policy for one collection run.
@@ -130,6 +136,8 @@ pub(super) enum Batch {
     Full,
     /// Candidate buffer detached from `Trial::next` with its `pos` index intact.
     Incremental(Membership),
+    /// The same at a tracked poll: the closure may stop at arenas with a root of their own (RFC 0008 §9.7).
+    Truncated(Membership),
 }
 
 /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
@@ -149,8 +157,8 @@ pub(super) trait CyclePolicy {
     /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
     fn has_pending(&self) -> bool;
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
-    /// passed; work generated while the batch is destroyed accumulates into the next one.
-    fn take_work(&mut self, force_full: bool) -> Batch;
+    /// passed; work generated while the batch is destroyed accumulates into the next one. `tracked` allows a truncated closure; a `Full` never is.
+    fn take_work(&mut self, force_full: bool, tracked: bool) -> Batch;
     /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map).
     fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, identify: bool) -> Result<Analysis, PolicyError>;
     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
@@ -207,6 +215,14 @@ impl Membership {
     }
 }
 
+#[inline(always)]
+fn truncation_disabled() -> bool {
+    #[cfg(test)]
+    return super::tests_hooks::TRUNCATION_DISABLED.get();
+    #[cfg(not(test))]
+    false
+}
+
 fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
     controls.get(id).filter(|c| c.state == ArenaState::Alive)
 }
@@ -214,6 +230,16 @@ fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Optio
 /// Lemma W: more leases than D can hold.
 fn rooted(c: &ArenaControl) -> bool {
     c.internal_max.get().is_some_and(|bound| c.strong_count > bound)
+}
+
+/// Whether a truncated closure stops at `c`, a member of D (RFC 0008 §9.7).
+#[inline(always)]
+fn is_boundary(c: &ArenaControl) -> bool {
+    #[cfg(test)]
+    if super::tests_hooks::FALSE_BOUNDARY.get() {
+        return true;
+    }
+    rooted(c)
 }
 
 /// Whether the owner hint shows an edge from an arena with a root onto its target, a candidate in D without one (Lemmas H and H', §9.7).
@@ -766,7 +792,7 @@ impl CyclePolicy for TracingT {
             }
     }
 
-    fn take_work(&mut self, force_full: bool) -> Batch {
+    fn take_work(&mut self, force_full: bool, tracked: bool) -> Batch {
         match &mut self.state {
             PolicyState::Tracing { work } => {
                 let _ = std::mem::take(work);
@@ -779,6 +805,8 @@ impl CyclePolicy for TracingT {
                 let next = std::mem::take(&mut r.next);
                 if full {
                     Batch::Full
+                } else if tracked && !truncation_disabled() {
+                    Batch::Truncated(next)
                 } else {
                     Batch::Incremental(next)
                 }
@@ -791,9 +819,10 @@ impl CyclePolicy for TracingT {
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
         }
+        let truncate = matches!(batch, Batch::Truncated(_));
         match batch {
-            Batch::Full => analyze(Cow::Borrowed(members), None, controls, identify),
-            Batch::Incremental(mut seed) => {
+            Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify),
+            Batch::Incremental(mut seed) | Batch::Truncated(mut seed) => {
                 // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
                 for i in (0..seed.ids.len()).rev() {
                     let id = seed.ids[i];
@@ -801,7 +830,7 @@ impl CyclePolicy for TracingT {
                         seed.remove(id);
                     }
                 }
-                analyze(Cow::Owned(seed), Some(members), controls, identify)
+                analyze(Cow::Owned(seed), Some(members), truncate, controls, identify)
             }
         }
     }
@@ -831,9 +860,12 @@ impl CyclePolicy for TracingT {
     }
 }
 
+/// The garbage of S, the closure of `s` over D (`d`; without it `s` is D). With `truncate` the closure does not enter an arena with a root of its
+/// own unless it is a seed: all it reaches is live, and a lease of an owner that is not visited is not subtracted (Theorem F, RFC 0008 §9.7).
 fn analyze(
     mut s: Cow<'_, Membership>,
     d: Option<&Membership>,
+    truncate: bool,
     controls: &HashMap<ArenaId, ArenaControl>,
     identify: bool,
 ) -> Result<Analysis, PolicyError> {
@@ -842,19 +874,21 @@ fn analyze(
     let seeds = d.map_or(0, |_| s.ids.len());
     let mut stats = Stats::default();
     let mut identity = identify.then(SetIdentity::default);
+    let (mut boundary_tests, mut boundary_stops) = (0, 0);
+    #[cfg(any(test, feature = "debug-runtime"))]
+    let mut boundary = Vec::new();
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
-    let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
+    // `ctls[i]` is looked up once, when `s.ids[i]` joins S, and judged when it is visited: nothing changes `controls` in between.
+    let mut ctls: Vec<Option<&ArenaControl>> = s.ids.iter().map(|id| controls.get(id)).collect();
     let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut scratch: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < s.ids.len() {
         let id = s.ids[i];
-        let c = controls
-            .get(&id)
+        let c = ctls[i]
             .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
             .ok_or(PolicyError::StaleMember(id.as_usize()))?;
-        ctls.push(c);
         if let Some(identity) = identity.as_mut() {
             identity.add(id);
         }
@@ -878,6 +912,17 @@ fn analyze(
                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
                         let j = s.pos.get(&tid).copied().or_else(|| {
                             d.filter(|d| d.pos.contains_key(&tid))?;
+                            let c = controls.get(&tid);
+                            if truncate {
+                                boundary_tests += 1;
+                                if c.is_some_and(is_boundary) {
+                                    boundary_stops += 1;
+                                    #[cfg(any(test, feature = "debug-runtime"))]
+                                    boundary.push(tid);
+                                    return None;
+                                }
+                            }
+                            ctls.push(c);
                             let sm = s.to_mut();
                             let j = sm.ids.len();
                             sm.insert(tid);
@@ -951,7 +996,7 @@ fn analyze(
     }
     let mut stack: Vec<u32> = Vec::new();
     let mut marked = vec![false; n];
-    for (i, c) in ctls.iter().enumerate() {
+    for (i, c) in ctls.iter().flatten().enumerate() {
         let trial = c
             .strong_count
             .checked_sub(internal[i])
@@ -987,13 +1032,22 @@ fn analyze(
     let mut garbage = Vec::new();
     for (i, &m) in marked.iter().enumerate() {
         if !m {
-            if ctls[i].mode == ArenaMode::DynamicScoped {
+            if ctls[i].is_some_and(|c| c.mode == ArenaMode::DynamicScoped) {
                 return Err(PolicyError::ScopedGarbage(s.ids[i].as_usize()));
             }
             garbage.push(s.ids[i]);
         }
     }
-    Ok(Analysis { garbage, stats, seeds, identity })
+    Ok(Analysis {
+        garbage,
+        stats,
+        seeds,
+        identity,
+        boundary_tests,
+        boundary_stops,
+        #[cfg(any(test, feature = "debug-runtime"))]
+        boundary,
+    })
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.

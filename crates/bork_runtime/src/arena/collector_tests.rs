@@ -1975,6 +1975,7 @@ fn child_body() {
         case if case.starts_with("memo_") => super::memo_tests::child_case(case, announce_drop),
         case if case.starts_with("propagate_") => super::propagate_tests::child_case(case),
         case if case.starts_with("hint_") => super::hint_tests::child_case(case),
+        case if case.starts_with("truncate_") => super::truncate_tests::child_case(case),
         #[cfg(feature = "debug-runtime")]
         other => debug_cases(other),
         #[cfg(not(feature = "debug-runtime"))]

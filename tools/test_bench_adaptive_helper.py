@@ -163,7 +163,7 @@ def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, an
 def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str) -> dict[str, str]:
     """The record that goes with `gc`: every collection a miss for want of a certificate, `noops` settled as Active."""
     times = {f: "none" if gc["timing"] == "0" else "0" for f in (*helper.MEMO_TIMES, *helper.PRUNE_TIMES)}
-    d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS)}, **times}
+    d = {"at": at, **{f: "0" for f in (*helper.MEMO_COUNTERS, *helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS, *helper.BOUNDARY_COUNTERS)}, **times}
     d.update(certified_noop=str(noops), noop_active=str(noops), miss_none=gc["collections"])
     return d | over
 
@@ -1134,7 +1134,7 @@ def test_memo_validation() -> None:
     gc = lambda t: make_gc(mode="rc", timing=t)
     runs = [(0, "ok\n", "", 60_000_000, None), ok_mem(gc=gc("0")), ok_timing(gc=gc("1"))]
     rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
-    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 8, obj
+    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 9, obj
     for i, label in ((1, "gc_memo"), (2, "timing_memo")):
         text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith(("bork gc memo:", "bork gc prune:")))
         broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
@@ -1267,9 +1267,40 @@ def test_hint_records() -> None:
             assert ("prune_hint_attempts" in run_validate_accept(path).stderr) == want, schema
 
 
+def test_boundary_records() -> None:
+    gc = make_gc()
+    good = make_memo(gc) | {"prune_resolved_generations": "3", "prune_executed_analyses": "3", "prune_boundary_tests": "7", "prune_boundary_stops": "2"}
+    check = lambda rec, **kw: ";".join(helper.validate_memo([rec], gc, "rc", False, **kw))
+    assert check(good) == "", check(good)
+    assert check(good | {"prune_boundary_tests": "0", "prune_boundary_stops": "0"}) == "", "an analysis may meet no new target"
+    assert check(good | {"prune_boundary_stops": "7"}) == "", "every target may be a boundary"
+    assert "R11: more boundary stops" in check(good | {"prune_boundary_stops": "8"})
+    idle = good | {"prune_resolved_generations": "0", "prune_executed_analyses": "0"}
+    assert "R11: boundary_tests without an analysis" in check(idle)
+    assert "mixed pair" in check(good, matched=False)
+    for field in helper.BOUNDARY_COUNTERS:
+        assert field in check({k: v for k, v in good.items() if k != field}), field
+        assert field in check(good | {field: "-1"}), field
+    old = {k: v for k, v in good.items() if k not in helper.BOUNDARY_COUNTERS}
+    assert check(old, boundary=False) == "" and check(old) != ""
+    assert helper.memo_records(fmt_memo(good)) == [good]
+    back = [good | {"at": "1001"}, good | {"at": "exit", "prune_boundary_tests": "6"}]
+    assert "not monotonic: ['prune_boundary_tests']" in ";".join(helper.validate_memo(back, gc, "rc", False, markers=("1001", "exit")))
+    for schema, want in ((7, False), (8, False), (9, True), (None, True)):
+        rows = make_full_rows()
+        row = next(r for r in rows if r["policy"] == "rc" and r["workload"] not in helper.STEADY_WORKLOADS)
+        row["schema_version"] = schema
+        for key in ("gc_memo", "timing_memo"):
+            row[key] = [{k: v for k, v in d.items() if k not in helper.BOUNDARY_COUNTERS} for d in row[key]]
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "rows.jsonl")
+            write_jsonl(path, rows)
+            assert ("prune_boundary_tests" in run_validate_accept(path).stderr) == want, schema
+
+
 def test_the_hint_and_the_scan_share_one_budget() -> None:
     gc = make_gc()
-    names = [f.removeprefix("prune_") for f in (*helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS)]
+    names = [f.removeprefix("prune_") for f in (*helper.PRUNE_COUNTERS, *helper.PROPAGATION_COUNTERS, *helper.HINT_COUNTERS, *helper.BOUNDARY_COUNTERS)]
 
     def generation(n0: int, hits: int = 0, hint: str | None = None, hint_units: int = 0, scan: int | None = None, propagated: int = 0) -> dict[str, int]:
         """The counters of one generation with `n0` candidates without a root; `scan`: units of the propagation, None if none ran."""
@@ -1478,6 +1509,7 @@ def main() -> int:
     test_prune_records()
     test_propagation_records()
     test_hint_records()
+    test_boundary_records()
     test_the_hint_and_the_scan_share_one_budget()
     test_accept_checks_every_stored_memo_record()
     test_pause_flag_and_pre_gate()

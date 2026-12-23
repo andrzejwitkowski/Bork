@@ -61,6 +61,8 @@ thread_local! {
             max_ns: 0,
         })
     };
+    /// Boundary tests and stops of the truncated analyses (RFC 0008 §9.7), part of the `bork gc prune:` record.
+    static BOUNDARY: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// `MemoStats::misses`, apart so that a miss touches one counter.
     static MISSES: [Cell<u64>; 5] = const { [const { Cell::new(0) }; 5] };
 }
@@ -89,14 +91,20 @@ pub(super) fn prune_stats() -> PruneStats {
     PRUNE.get()
 }
 
+/// Targets tested as a boundary of a truncated closure, and those that were one.
+pub(super) fn boundary_stats() -> (u64, u64) {
+    BOUNDARY.get()
+}
+
 /// The `bork gc prune:` record.
 pub(super) fn prune_line(at: &str, timing: bool) -> String {
     let p = prune_stats();
     let policy::Pruned { original, checked, hits, unknown, propagated, units, propagations, propagation_misses, hint_attempts, hint_hits, hint_units, hint_misses } = p.seeds;
     let [owner_gone, owner_unproven, not_found, limit, other_target] = hint_misses;
     let pruned = hits + hint_hits + propagated;
+    let (boundary_tests, boundary_stops) = boundary_stats();
     format!(
-        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={pruned} remaining_seeds={} hits={hits} misses={} unknown={unknown} propagated_seeds={propagated} scanned_units={units} propagation_generations={propagations} propagation_misses={propagation_misses} hint_attempts={hint_attempts} hint_hits={hint_hits} hint_units={hint_units} hint_miss_owner_gone={owner_gone} hint_miss_owner_unproven={owner_unproven} hint_miss_not_found={not_found} hint_miss_limit={limit} hint_miss_other_target={other_target} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
+        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={pruned} remaining_seeds={} hits={hits} misses={} unknown={unknown} propagated_seeds={propagated} scanned_units={units} propagation_generations={propagations} propagation_misses={propagation_misses} hint_attempts={hint_attempts} hint_hits={hint_hits} hint_units={hint_units} hint_miss_owner_gone={owner_gone} hint_miss_owner_unproven={owner_unproven} hint_miss_not_found={not_found} hint_miss_limit={limit} hint_miss_other_target={other_target} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} boundary_tests={boundary_tests} boundary_stops={boundary_stops} prune_ns={} prune_max_ns={}",
         original - pruned,
         checked - hits,
         p.noops(),
@@ -1034,7 +1042,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             }
         }
         probe_event("take_work");
-        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
+        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force, tracked);
         probe_event("take_generation");
         let taken = runtime.trigger.take_generation();
         Ok((batch, taken, runtime.trigger.safepoints, miss))
@@ -1071,7 +1079,14 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         analysis.garbage.pop();
     }
     #[cfg(any(test, feature = "debug-runtime"))]
-    oracle::check(expected.as_deref(), &analysis.garbage, entry, epoch_token, "analysis");
+    {
+        oracle::check_boundary(expected.as_deref(), &analysis.boundary);
+        oracle::check(expected.as_deref(), &analysis.garbage, entry, epoch_token, "analysis");
+    }
+    if tracked {
+        let (tests, stops) = BOUNDARY.get();
+        BOUNDARY.set((tests + analysis.boundary_tests as u64, stops + analysis.boundary_stops as u64));
+    }
     probe_event("charge");
     RUNTIME.with(|runtime| {
         let policy = &mut runtime.borrow_mut().policy;
@@ -1269,6 +1284,15 @@ mod oracle {
         let wrong: Vec<usize> = ids(&before).into_iter().filter(|id| kept.binary_search(id).is_err() && expected.binary_search(id).is_ok()).collect();
         if !wrong.is_empty() {
             collector_abort(&format!("garbage oracle: pruned as live but garbage: {wrong:?}, expected={expected:?}"));
+        }
+    }
+
+    /// No arena a truncated closure stopped at may be garbage: what is behind it would leak, and another candidate may hide that here.
+    pub(super) fn check_boundary(expected: Option<&[usize]>, boundary: &[ArenaId]) {
+        let Some(expected) = expected else { return };
+        let wrong: Vec<usize> = ids(boundary).into_iter().filter(|id| expected.binary_search(id).is_ok()).collect();
+        if !wrong.is_empty() {
+            collector_abort(&format!("garbage oracle: the closure stopped at garbage: {wrong:?}, expected={expected:?}"));
         }
     }
 
