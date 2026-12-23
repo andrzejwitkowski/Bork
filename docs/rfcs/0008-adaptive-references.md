@@ -826,7 +826,7 @@ certified_max_ns=N|none`. A certified no-op is neither a collection nor an analy
 `counted_polls = collections - cause_forced + certified_noop + deferred` (plus the pruned generations of §9.7) and
 `collections - cause_forced - cause_eager = Σ miss_*`.
 
-### 9.7 Candidate pruning by a proven root (#501, #511)
+### 9.7 Candidate pruning by a proven root (#501, #511, #512)
 
 R-pure and R-hybrid only, at the tracked poll. A candidate that some lease from outside D holds is live; it needs no graph.
 
@@ -934,9 +934,10 @@ counted lease that `u` holds now, so the path from a root to `u` extends to `v`.
    which it holds. So it does not matter why a candidate left the buffer, and a dead arena is found at the safepoint where it would have been.
 4. *Direction of an error.* A missing proof costs an analysis. A wrong one would leak; it could never destroy a live arena.
 
-The scan never passes through an arena outside `B`, even a live one: that would be a search of the graph, which is what pruning avoids.
+The scan never passes through an arena outside `B`, even a live one: that would be a search of the graph, which is what pruning avoids. The one edge the owner hint names is
+looked up, not searched for.
 
-*Budget.* The scan runs only if `B` has both a rooted candidate and `N0 >= 1` others. It may spend `64 + 32 * N0` units. A unit is one registry entry looked
+*Budget.* The scan runs only if `B` has both a proven candidate (a rooted one, or the target of a hint, below) and `N0 >= 1` without a root. It may spend `64 + 32 * N0` units. A unit is one registry entry looked
 at or one slot read, empty, uncounted and useless ones included: an entry costs 1, a buffer `max(1, cap)`. The price is known and paid before the entry is
 traced. An entry that costs more than what is left is passed over for one unit. Generated `Enum` glue can neither be priced nor interrupted from
 the outside, so an `Enum` entry costs one unit and is never traced; what only an enum holds goes to the analysis.
@@ -952,12 +953,71 @@ the outside, so an `Enum` entry costs one unit and is never traced; what only an
 *Buffer.* The proven candidates are kept as a prefix of the buffer's own vector, which is also the queue of the scan, so nothing is allocated. Each identifier
 stays in it once and its index stays exact. The order of a batch has no meaning: neither does the order in which an analysis reports or destroys its set.
 
-**Poll order.** Trigger, certificate (§9.6), direct roots and propagation unless a `Full` is due, analysis of what is left. Forced, `EAGER` and
+**Owner hint (#512).** A `Vec` in a dynamic arena gives the propagation nothing to start from: the holder is live but is no candidate, and the new element has no
+root of its own once its variable is gone. The domain therefore remembers one place where an edge onto a candidate was last seen.
+
+- *Hint* `h = (u, s, v)`: owner, slot address, target. It is a guess and has **no invariant**: any value is allowed at any time. It is no root and no lease, and it is
+  independent of the key of Lemma K, whose contract does not change.
+- *VerifiedEdge*: an edge `u -> v` of E shown to exist at this safepoint.
+- *LiveWitness*: a VerifiedEdge whose owner is proven live without the hint. Only a LiveWitness prunes.
+
+*Verification*, at the stable safepoint, under the borrow of the pruning, in this order; the first failure is a miss:
+
+1. `v` is a candidate in D that is not proven yet (otherwise there is no attempt, and nothing is paid);
+2. the domain's table has `u`, `Alive` and dynamic;
+3. `S(u) > U(u)`, or `u` is already in `P`;
+4. one of the 32 newest entries of `u`'s registry *covers* `s`: a `RefSlot` whose value is `s`, or a `BufRefs` with `s = ptr + i * size_of(handle)` for some `0 <= i < cap`;
+5. only now `s` is read: it holds a counted handle whose target is `v`.
+
+**Lemma H (verified edge).** Steps 2, 4 and 5 give `u -> v ∈ E` now.
+*Proof.* (a) *The read is defined.* An entry is added by `register_glue` and removed only by `run_drops`, after its arena left `Alive`. So the covering entry describes an initialized value: the slot of a
+`RefSlot`, or a buffer whose `cap` slots were zeroed when it was allocated, before it was registered. A block with a registered slot is not freed while the entry exists (table below). (b) *The trace visits `s`*: it visits exactly the
+address of a `RefSlot` and `ptr + i` for all `i < cap` of a `BufRefs`. (c) Step 5 uses `counted_edge`, the trace's own classification. So the trace of `u` reports `(s, v)`, and by TE (§7.1) that is a counted lease
+of `u`. ∎ How `s` was written, moved, dropped or reused since the hint was recorded does not occur in the proof. A stale hint misses, or finds an edge that really exists.
+
+**Lemma H' (live witness).** With step 3, `v` is live and may join `P`.
+*Proof.* `u` is live by Lemma W or by membership in `P`. The edge of Lemma H is the inductive step of Lemma B, read under the same borrow. ∎ So consequences 1-4 above hold for the enlarged `P`: CI, the garbage set and the
+safepoint of reclamation are those of an analysis. A cycle of hints proves nothing: one step is taken, and its end must be proven by other means. `Alive`, a positive count or the hint itself are never a proof.
+
+*The logical range* of a buffer is the range the trace covers, `[ptr, ptr + cap)` of the header, not the length of the `Vec`: slots past the length are `None`, since `slotTake` and `slotDrop` clear them.
+
+*Representations.* A kind that cannot be checked is a miss without a read.
+
+| Entry | Slot memory | Hint |
+| --- | --- | --- |
+| `RefSlot` (object fields, array elements, closure captures) | in the arena, never freed before it | address compared, then read |
+| `BufRefs` (`Vec`; each segment of `SegVec`) | `buf_grow` frees only buffers without handles, which have no entry; an outgrown buffer of handles is zeroed and kept | range and alignment, then read |
+| `Enum` | live fields depend on the tag, known to generated glue only; a changed variant is a new object | miss |
+| `StrongRoot`, hidden roots | no slot; the value is an arena token, not an address | miss, never recorded |
+| `Opaque`, `Observation` | trace nothing | miss |
+
+| Change after recording | Effect |
+| --- | --- |
+| `pop`, `clear`, `move_ref`, `bork_ref_drop`, store of `None` | the slot is `None`: miss |
+| another target stored in the slot | target differs: miss |
+| `BufGrow` | the outgrown slot is `None`: miss, although the edge lives on in the new buffer |
+| one of two parallel edges dropped | the other does not matter: only `s` is read, and it is a lease of its own |
+| owner destroyed | not `Alive` or absent: miss. `ArenaId`s are never reused, so reused memory is never reached through it |
+| owner lost its last root | step 3 fails: miss |
+
+*Domain.* The hint is a field of the runtime state, which is thread-local, and is resolved in that state's own table.
+
+*Recording.* `store` of a counted handle with an owner in D records the hint, unless the target's bound is unknown (Off, `tracing`). One rule: if the hint already names the same target with an *older* owner
+(smaller `ArenaId`), it is kept. A container is usually older than the nodes that link to each other, so `p.back = cur` after `push(cur)` does not hide the container. This is a heuristic; correctness does not depend on it. The hint is
+cleared only at a safepoint, by a verification that found no edge (steps 2, 4, 5), so that a dead owner does not block newer ones. Nothing is done on release, move, drop, growth, creation or destruction.
+
+*Cost.* One unit for the owner, one per entry looked at, one for the slot: at most `34`, paid from the budget `64 + 32 * N0`, before the scan. An attempt needs `N0 >= 1`, so it is always covered, the bounds per generation and per
+event above stand, and the scan has what is left. Finding the entry takes `O(min(entries of u, 32))`: not constant in the registry, but independent of the graph. An owner with more than 32 newer entries is a miss. No allocation, no glue.
+
+*Scan without a direct root.* A LiveWitness starts the scan like a direct root does. If there is neither, nothing is scanned.
+
+*What it does not do.* It serves the *construction* of a graph in a dynamic container. A later change of links between old elements makes candidates whose last store is long past, and those are analysed.
+
+**Poll order.** Trigger, certificate (§9.6), then unless a `Full` is due: direct roots, the owner hint, propagation; analysis of what is left. Forced, `EAGER` and
 ordinary polls and `tracing` never prune. No allocation.
 
-**Limits.** A path is recognised only through candidates of the same batch and within the budget. An arena held only by an arena that is no candidate, or by
-one with too many slots, is analysed: above all a container that itself lives in D (#512). Following such a path needs a proof that its edges still exist;
-that is not part of this section. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
+**Limits.** A path is recognised only through candidates of the same batch and within the budget, plus the one edge of the hint. An arena held only by an arena that is no candidate, or by
+one with too many slots, is otherwise analysed. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
 to save at most a third where it applies; it is not implemented.
 
 **Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
