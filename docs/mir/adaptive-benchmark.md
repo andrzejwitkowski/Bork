@@ -1,5 +1,55 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## #507: a certificate that survives additive changes
+
+    DECISION: REJECTED after a census, nothing implemented
+    #394: OPEN
+
+#507 wanted the certificate of #500 to survive changes that only add edges, to make building a large graph cheap. #509 made the case it was
+opened for linear (`repeat_decrement_phased`, N=3000: 642 -> 6.6 ms). This census asks what is left for #507. Runtime 8d58c39 plus a throwaway patch;
+data, hashes and field names: `docs/mir/data/507/`. Counts, not timings, unless marked. Shared desktop.
+
+**What is left.** In the 32 workloads of the matrix (rc, K=1/WORK=0, reduced sizes) only `adaptive_fanout` still runs more than one analysis that finds
+no garbage. A graph held by a `Vec` in a dynamic arena, which the matrix does not have, is the second shape. Both are quadratic: 4.3-5.0 s at N=10,000.
+
+**What #507 would save.** The weakest sound certificate: since the last state without garbage no edge between arenas is lost, no arena has lost its last
+root, and every new arena has one. N=3000:
+
+| shape | policy, K/WORK | analyses without garbage | settled by #507 | work saved |
+|---|---|---|---|---|
+| `adaptive_fanout` | rc and rc-hybrid, 1/0 | 2999 | 0 | 0 |
+| `adaptive_fanout` | rc and rc-hybrid, 256/64 | 300 | 0 | 0 |
+| dynamic `Vec` | rc, 1/0 | 3000 | 0 | 0 |
+| dynamic `Vec` | rc-hybrid, 1/0 | 4499 | 1499 | 40% (1.7x) |
+| dynamic `Vec` | rc, 256/64 | 546 | 0 | 0 |
+| dynamic `Vec` | rc-hybrid, 256/64 | 547 | 1 | 0.4% |
+
+The gate was 10x in either shape. The 1.7x are `Full` analyses that R-hybrid's budget makes due between two insertions; the build stays quadratic.
+
+- **Why.** Building moves roots instead of only adding edges (RFC 0008 §9.6). In `fanout` every step takes the last root of the previous node.
+- **The share of additive changes is misleading.** All epoch hooks of the `fanout` build are additive (3000 of 3000 intervals), yet no certificate survives:
+  the root goes with a lexical release, which is no graph change.
+- **An unmoved base is not a way out.** It would settle all 2999 of `fanout` at 1/0 and it is unsound: `unshifted_base.bork` makes it hide a dead pair.
+  The sound variant hid none in any run.
+
+**What would help.** Following edges inside the batch: a candidate with a root proves the candidates it points to, and so on (Lemma P, §9.7, allows
+dropping them). A prototype limited to 16 slots per candidate:
+
+| shape, N=3000 | policy, K/WORK | analyses | work |
+|---|---|---|---|
+| `adaptive_fanout` | rc and rc-hybrid, 1/0 | 3000 -> 1 | 13.5 M -> 9,001 |
+| `adaptive_fanout` | rc and rc-hybrid, 256/64 | 301 -> 1 | 1.36 M -> 9,001 |
+| dynamic `Vec` | rc and rc-hybrid, 1/0 | unchanged | unchanged |
+| dynamic `Vec` | rc / rc-hybrid, 256/64 | 547 -> 269 / 548 -> 404 | 2.0x / 1.3x less |
+
+- `fanout` as a whole process: N=10,000 in about 40 ms instead of 4.4-5.0 s, N=100,000 in 0.2-0.45 s (`times.txt`, three runs with the prototype, one without).
+- It needs no new field and nothing on store, retain or release. It reads no slot unless a batch has a candidate without a root.
+- 112 runs against the `Full` oracle, half of them with the prototype: no difference. Output and destroyed arenas are equal with and without it.
+- It is a prototype: no A/B against the 3% gate, no full matrix, no test in the repository. That is left to #511.
+
+**Still open.** The dynamic `Vec` stays quadratic at the defaults: its buffer has N edges, so a bounded scan cannot use it.
+It needs a stored witness, and `ArenaControl` has no free bytes.
+
 ## M9d (#501): candidates with a proven external root
 
     RECOMMENDATION: KEEP, with two cells measured as REGRESSION: arena_baseline (code placement) and adaptive_churn / rc (real, about 2.4%)
@@ -103,8 +153,8 @@ Against M8, `adaptive_churn_noalloc` small: off 0.992 (0.975-0.999), rc 0.637, r
   quadratic. Together with `adaptive_fanout` that needs a proof along a path, which is a separate issue.
 - Handles taken out by address and enum payloads leave the bound too high; such arenas are analysed as before.
 - With more than 1024 candidates a `Full` is due first, so at K=4096/WORK=16384 `chain` and `churn_noalloc` do not gain.
-- #507 (a certificate that survives additive changes) aimed at the same build cost. It should be judged again on `adaptive_fanout` and dynamic
-  holders, the only cases measured here that remain slow.
+- #507 (a certificate that survives additive changes) aimed at the same build cost. It was judged again on `adaptive_fanout` and dynamic
+  holders, the only cases measured here that remain slow, and rejected (above).
 - The extra dynamic arena M9a could not explain is the emptied source of the `copy_into` in `vecNew`; the `Vec` buffer of these
   workloads is in a lexical arena.
 

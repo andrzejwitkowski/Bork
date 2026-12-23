@@ -1,0 +1,285 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2026-12-23 09:08:21.656123523 +0100
++++ b/Cargo.toml	2026-12-23 09:08:21.660082770 +0100
+@@ -8,3 +8,5 @@
+ 
+ [features]
+ debug-runtime = []
++
++[workspace]
+diff -ruN a/src/arena/census.rs b/src/arena/census.rs
+--- a/src/arena/census.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/src/arena/census.rs	2026-12-23 09:08:21.660606651 +0100
+@@ -0,0 +1,165 @@
++//! Census for #507, throwaway, never merged. CENSUS=1 counts; CENSUS_PROP=<slots per candidate> really prunes along edges inside a batch.
++//!
++//! For every generation of an R policy it takes an exact snapshot (D, edges between members, external leases) and asks whether a
++//! certificate that survives additive changes could have settled it. The conditions are the weakest sound ones, so the count is an
++//! upper bound: they use the set of arena pairs, not leases, and only ask that a root of the old state is still some root.
++use super::*;
++use std::cell::OnceCell;
++use std::rc::Rc;
++
++pub(super) struct Snap {
++    ids: Vec<usize>,
++    rc: Vec<usize>,
++    ext: Vec<bool>,
++    out: Vec<Vec<u32>>,
++    /// Sorted arena pairs, no multiplicity.
++    pairs: Vec<(usize, usize)>,
++}
++
++#[derive(Clone, Copy, Default, Debug)]
++struct Cond {
++    edges_kept: bool,
++    roots_kept: bool,
++    new_rooted: bool,
++    /// New arenas are rooted or reachable from the old ones (which are all live if the first two hold).
++    new_reachable: bool,
++    /// `RC >= base` as in §9.6, not moved by the added edges.
++    rc_kept: bool,
++}
++impl Cond {
++    /// [#507 with counts, #507 plus a path for new arenas, the unshifted base]
++    fn hits(self) -> [bool; 3] {
++        let old = self.edges_kept && self.roots_kept;
++        [old && self.new_rooted, old && self.new_reachable, self.edges_kept && self.rc_kept && self.new_rooted]
++    }
++}
++
++#[derive(Default)]
++struct Totals {
++    gens: u64, noop: u64, analysed: u64, empty: u64, empty_work: u64, no_ref: u64,
++    hit: [u64; 3], hit_work: [u64; 3], wrong: [u64; 3],
++    fail_edge: u64, fail_root: u64, fail_new: u64,
++    intervals: u64, changed: u64, hook_additive: u64, state_additive: u64,
++    prop_slots: u64, prop_extra: u64,
++}
++#[derive(Default)]
++struct State { t: Totals, last: Option<Rc<Snap>>, anchor: [Option<Rc<Snap>>; 3], causes: [u64; 7] }
++// No destructor: the exit report runs while thread locals are torn down.
++thread_local! { static S: std::mem::ManuallyDrop<RefCell<State>> = std::mem::ManuallyDrop::new(RefCell::default()); static ENV: OnceCell<(bool, usize)> = const { OnceCell::new() }; }
++
++fn env() -> (bool, usize) {
++    ENV.with(|e| *e.get_or_init(|| (std::env::var_os("CENSUS").is_some(), std::env::var("CENSUS_PROP").ok().map_or(0, |v| v.parse().expect("CENSUS_PROP")))))
++}
++pub(super) fn on() -> bool { env().0 }
++pub(super) fn prop_budget() -> usize { env().1 }
++pub(super) fn note_prop(slots: usize, extra: usize) { S.with(|s| { let s = &mut *s.borrow_mut(); s.t.prop_slots += slots as u64; s.t.prop_extra += extra as u64 }) }
++
++fn snap(r: &RuntimeState) -> Snap {
++    let mut ids: Vec<usize> = r.controls.iter().filter(|(_, c)| c.state == ArenaState::Alive && policy::is_dynamic(c.mode)).map(|(i, _)| i.as_usize()).collect();
++    ids.sort_unstable();
++    let n = ids.len();
++    let (mut out, mut internal, mut pairs, mut scratch) = (vec![Vec::new(); n], vec![0usize; n], Vec::new(), Vec::new());
++    let rc: Vec<usize> = ids.iter().map(|&i| r.controls[&ArenaId::new(i)].strong_count).collect();
++    for (i, &id) in ids.iter().enumerate() {
++        for e in r.controls[&ArenaId::new(id)].drops() {
++            unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| {
++                let t = match l { crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => target };
++                if let Ok(j) = ids.binary_search(&t) { out[i].push(j as u32); internal[j] += 1; pairs.push((id, t)); }
++            }) };
++        }
++    }
++    pairs.sort_unstable();
++    pairs.dedup();
++    let ext = (0..n).map(|i| rc[i].checked_sub(internal[i]).expect("I(v) <= S(v)") > 0).collect();
++    Snap { ids, rc, ext, out, pairs }
++}
++
++fn compare(a: &Snap, b: &Snap) -> Cond {
++    let mut c = Cond { edges_kept: true, roots_kept: true, new_rooted: true, new_reachable: true, rc_kept: true };
++    let mut k = 0;
++    for p in &a.pairs {
++        while k < b.pairs.len() && b.pairs[k] < *p { k += 1 }
++        if b.pairs.get(k) != Some(p) { c.edges_kept = false; break }
++    }
++    let mut old = vec![false; b.ids.len()];
++    let mut j = 0;
++    for (i, id) in a.ids.iter().enumerate() {
++        while j < b.ids.len() && b.ids[j] < *id { j += 1 }
++        if b.ids.get(j) != Some(id) { c.edges_kept = false; continue } // left D
++        old[j] = true;
++        c.roots_kept &= !a.ext[i] || b.ext[j];
++        c.rc_kept &= b.rc[j] >= a.rc[i];
++    }
++    let mut seen: Vec<bool> = (0..b.ids.len()).map(|i| old[i] || b.ext[i]).collect();
++    c.new_rooted = seen.iter().all(|&s| s);
++    let mut st: Vec<usize> = (0..seen.len()).filter(|&i| seen[i]).collect();
++    while let Some(v) = st.pop() {
++        for &t in &b.out[v] { if !std::mem::replace(&mut seen[t as usize], true) { st.push(t as usize) } }
++    }
++    c.new_reachable = seen.iter().all(|&s| s);
++    c
++}
++
++pub(super) struct Before { now: Rc<Snap>, rolling: Option<Cond>, hits: [bool; 3] }
++
++pub(super) fn before() -> Before {
++    let now = Rc::new(RUNTIME.with(|r| snap(&r.borrow())));
++    S.with(|s| { let s = &mut *s.borrow_mut();
++        let causes = epoch::causes();
++        let delta: Vec<u64> = causes.iter().zip(s.causes).map(|(a, b)| a - b).collect();
++        s.causes = causes;
++        let rolling = s.last.as_ref().map(|l| compare(l, &now));
++        if let Some(c) = rolling {
++            s.t.intervals += 1;
++            if delta.iter().any(|&d| d > 0) {
++                s.t.changed += 1;
++                // Create, Attribute, Register only: the additive hooks, Register taken in its favour.
++                s.t.hook_additive += u64::from(delta[1] + delta[4] + delta[5] + delta[6] == 0);
++                s.t.state_additive += u64::from(c.edges_kept && c.roots_kept);
++            }
++        }
++        let mut hits = rolling.map_or([false; 3], Cond::hits);
++        for v in 0..3 { if let Some(a) = &s.anchor[v] { hits[v] |= compare(a, &now).hits()[v] } }
++        Before { now, rolling, hits }
++    })
++}
++
++/// `work` is `None` for a generation settled without an analysis.
++pub(super) fn after(b: Before, garbage: usize, work: Option<u64>) {
++    let clean = if garbage == 0 { b.now } else { Rc::new(RUNTIME.with(|r| snap(&r.borrow()))) };
++    S.with(|s| { let s = &mut *s.borrow_mut();
++        let t = &mut s.t;
++        t.gens += 1;
++        match work {
++            None => t.noop += 1,
++            Some(w) => {
++                t.analysed += 1;
++                if garbage == 0 {
++                    t.empty += 1;
++                    t.empty_work += w;
++                    match b.rolling {
++                        None => t.no_ref += 1,
++                        Some(c) => {
++                            t.fail_edge += u64::from(!c.edges_kept);
++                            t.fail_root += u64::from(!c.roots_kept);
++                            t.fail_new += u64::from(!c.new_rooted);
++                        }
++                    }
++                }
++            }
++        }
++        for v in 0..3 {
++            if garbage > 0 { t.wrong[v] += u64::from(b.hits[v]) }
++            else if let Some(w) = work { if b.hits[v] { t.hit[v] += 1; t.hit_work[v] += w } }
++            if garbage > 0 || !b.hits[v] { s.anchor[v] = Some(clean.clone()) }
++        }
++        s.last = Some(clean);
++    });
++}
++
++pub(super) fn line(at: &str) -> String {
++    S.with(|s| { let s = s.borrow(); let t = &s.t; format!(
++        "bork gc census: at={at} gens={} noop={} analysed={} empty={} empty_work={} no_ref={} hit507={} hit507_work={} hitpath={} hitpath_work={} hitnaive={} wrong507={} wrongpath={} wrongnaive={} fail_edge={} fail_root={} fail_new={} intervals={} changed={} hook_additive={} state_additive={} prop_slots={} prop_extra={}",
++        t.gens, t.noop, t.analysed, t.empty, t.empty_work, t.no_ref, t.hit[0], t.hit_work[0], t.hit[1], t.hit_work[1], t.hit[2],
++        t.wrong[0], t.wrong[1], t.wrong[2], t.fail_edge, t.fail_root, t.fail_new, t.intervals, t.changed, t.hook_additive, t.state_additive, t.prop_slots, t.prop_extra) })
++}
+diff -ruN a/src/arena/collector.rs b/src/arena/collector.rs
+--- a/src/arena/collector.rs	2026-12-23 09:08:21.656496214 +0100
++++ b/src/arena/collector.rs	2026-12-23 09:08:21.660198515 +0100
+@@ -1002,6 +1002,7 @@
+     }
+     #[cfg(any(test, feature = "debug-runtime"))]
+     let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
++    let census = (settleable && super::census::on()).then(super::census::before);
+     let pause_t0 = timing_now(timing);
+     // One borrow for the certificate, the pruning and, without either, the batch.
+     let taken = RUNTIME.with(|runtime| {
+@@ -1042,6 +1043,7 @@
+                 note_certified(cause, pause_t0);
+             }
+             record_noop(taken, sp_now, pause_t0);
++            if let Some(b) = census { super::census::after(b, 0, None) }
+             std::mem::forget(guard);
+             return outcome;
+         }
+@@ -1101,6 +1103,7 @@
+         has_pending
+     });
+     let destroyed = analysis.garbage.len();
++    if let Some(b) = census { super::census::after(b, destroyed, Some((analysis.stats.members + analysis.stats.edges) as u64)) }
+     let kind = if full { WORK_FULL } else { WORK_INCREMENTAL };
+     if let (Some(p0), Some(d0), Some(d1)) = (pause_t0, destroy_t0, destroy_end) {
+         let analysis_ns = elapsed_ns(p0, d0);
+diff -ruN a/src/arena/epoch.rs b/src/arena/epoch.rs
+--- a/src/arena/epoch.rs	2026-12-23 09:08:21.657605359 +0100
++++ b/src/arena/epoch.rs	2026-12-23 09:08:21.660410468 +0100
+@@ -74,6 +74,10 @@
+     Callback,
+ }
+ 
++pub(super) fn causes() -> [u64; 7] {
++    DIAG.get().causes
++}
++
+ pub(crate) fn active() -> bool {
+     EPOCH.get() != 0
+ }
+diff -ruN a/src/arena/policy.rs b/src/arena/policy.rs
+--- a/src/arena/policy.rs	2026-12-23 09:08:21.657912789 +0100
++++ b/src/arena/policy.rs	2026-12-23 09:08:21.660476961 +0100
+@@ -426,16 +426,40 @@
+         // A candidate that died since is left to `collect`.
+         let alive = |id: &ArenaId| controls.get(id).filter(|c| c.state == ArenaState::Alive);
+         let rooted = |c: &ArenaControl| c.internal_max.get().is_some_and(|bound| c.strong_count > bound);
+-        for c in r.next.ids.iter().filter_map(alive) {
++        // Census (#507): candidates reached from a rooted candidate through candidates only.
++        let mut proven: HashMap<ArenaId, ()> = HashMap::new();
++        let mut left = super::census::prop_budget() * r.next.ids.len();
++        if left > 0 && r.next.ids.iter().any(|id| alive(id).is_some_and(|c| !rooted(c))) {
++            let (all, mut scratch) = (left, Vec::new());
++            let mut queue: Vec<ArenaId> = r.next.ids.iter().copied().filter(|id| alive(id).is_some_and(rooted)).collect();
++            while let Some(v) = queue.pop() {
++                let drops = controls[&v].drops();
++                if drops.len() > left { continue }
++                // SAFETY: a registered buffer entry points at its live header.
++                let cost: usize = drops.iter().map(|e| if e.kind == GlueKind::BufRefs { unsafe { (*e.value.cast::<crate::refs::BufHeader>()).cap.max(1) } } else { 1 }).sum();
++                if cost > left { continue }
++                left -= cost;
++                for e in drops {
++                    // SAFETY: as in `analyze`.
++                    unsafe { for_each_lease(e, &mut scratch, &mut |l| {
++                        let (Lease::Handle { target, .. } | Lease::Root { target }) = l;
++                        let id = ArenaId::new(target);
++                        if r.next.pos.contains_key(&id) && !proven.contains_key(&id) && alive(&id).is_some_and(|c| !rooted(c)) { proven.insert(id, ()); queue.push(id); }
++                    }) };
++                }
++            }
++            super::census::note_prop(all - left, proven.len());
++        }
++        for (id, c) in r.next.ids.iter().filter_map(|id| Some((id, alive(id)?))) {
+             p.checked += 1;
+-            p.hits += u64::from(rooted(c));
++            p.hits += u64::from(rooted(c) || proven.contains_key(id));
+             p.unknown += u64::from(c.internal_max == InternalMax::UNKNOWN);
+         }
+         if p.hits > 0 && !p.settles() {
+             // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
+             for i in (0..r.next.ids.len()).rev() {
+                 let id = r.next.ids[i];
+-                if alive(&id).is_some_and(rooted) {
++                if alive(&id).is_some_and(|c| rooted(c) || proven.contains_key(&id)) {
+                     r.next.remove(id);
+                 }
+             }
+diff -ruN a/src/arena.rs b/src/arena.rs
+--- a/src/arena.rs	2026-12-23 09:08:21.656193573 +0100
++++ b/src/arena.rs	2026-12-23 09:08:21.660121131 +0100
+@@ -10,6 +10,7 @@
+ // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
+ mod gc_config;
+ // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
++pub(crate) mod census;
+ mod collector;
+ #[cfg(test)]
+ mod collector_tests;
+@@ -1223,6 +1224,7 @@
+         if self.config.mode.is_r() {
+             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
+             let _ = writeln!(out, "{}", collector::prune_line(at, self.config.timing));
++            let _ = writeln!(out, "{}", census::line(at));
+         }
+         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
+         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {

@@ -803,6 +803,19 @@ analysis. Such an analysis counts as `miss_none` for the next generation.
 **Limits.** `rc >= base` is sufficient, not necessary: a graph that stays live with a lower count is analysed again and
 gets a new base. Full `ArenaId`s must stay unique for the life of a domain.
 
+**Additive changes (#507, rejected).** Adding edges makes no garbage by itself, so a certificate could survive it if every arena
+that had a root still has one and every new arena has one. With counts alone this settles almost nothing, because building a
+graph moves roots:
+
+- *A list built through one variable* (`val c = Node(prev)`, then `prev = c`). At each step the old node trades its only root for
+  an edge from the new one: `rc` is unchanged, `internal` is one higher, `external` one lower.
+- *A node put into a container that lives in D.* Its root ends with the insertion and only the container holds it.
+
+Both nodes stay live over a path. Counts cannot show that: the arenas of a dead pair have the same counts. The release of the
+old root is no change of E either, so the share of additive epoch hooks (all of them while the list grows) says nothing.
+`base` MUST move with every added edge, or an edge hides the lost root: `docs/mir/data/507/unshifted_base.bork` builds a dead
+pair whose counts never fall below an unmoved base. Measurements: `docs/mir/adaptive-benchmark.md`, #507.
+
 **Verification.** Test and `debug-runtime` builds run a `Full` analysis before every R collection: a certified no-op must
 match an empty set, a real analysis the identical set of ids, else the process aborts before anything is destroyed. The
 release archive contains none of this.

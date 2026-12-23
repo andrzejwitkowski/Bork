@@ -1,0 +1,43 @@
+class Node {
+    id: i32
+    next: Ref<Node>
+}
+fun main(): i32 {
+    // A live cycle opens the backward gate.
+    val g0: Ref<Node> = Node(100, None)
+    val g1: ArenaRef<Node> = Node(101, g0)
+    if val g = g0 {
+        g.next = g1
+    }
+    var x: ArenaRef<Node> = None
+    var y: ArenaRef<Node> = None
+    var s = 0
+    while (s < 8) {
+        if (s == 0) {
+            val a: ArenaRef<Node> = Node(1, None)
+            x = a
+            val b: ArenaRef<Node> = Node(2, None)
+            y = b
+        }
+        if (s == 2) {
+            // y -> x is added and x loses its root: its count stays 1.
+            if val b = y {
+                b.next = x
+            }
+            x = None
+        }
+        if (s == 4) {
+            // x -> y is added and y loses its root: its count stays 1, and the pair is dead.
+            if val b = y {
+                val n = b.next
+                if val a = n {
+                    a.next = y
+                }
+            }
+            y = None
+        }
+        s = s + 1
+    }
+    println(s)
+    return 0
+}
