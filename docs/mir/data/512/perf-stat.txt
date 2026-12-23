@@ -1,0 +1,24 @@
+pop rc db89c2b 10 690 722 241instructions:u( +- 2 519 871 479cycles:u( +- 
+pop rc 8d58c39 10 510 335 219instructions:u( +- 2 498 436 147cycles:u( +- 
+pop rc 8cb71ea 10 510 187 275instructions:u( +- 2 502 766 182cycles:u( +- 
+pop rc cand2 10 511 142 376instructions:u( +- 2 553 674 595cycles:u( +- 
+pop rc-hybrid db89c2b 10 691 149 664instructions:u( +- 2 574 926 040cycles:u( +- 
+pop rc-hybrid 8d58c39 10 509 380 852instructions:u( +- 2 497 978 256cycles:u( +- 
+pop rc-hybrid 8cb71ea 10 509 419 273instructions:u( +- 2 521 245 987cycles:u( +- 
+pop rc-hybrid cand2 10 509 224 213instructions:u( +- 2 516 299 844cycles:u( +- 
+upd rc db89c2b 5 756 472 043instructions:u( +- 1 415 865 062cycles:u( +- 
+upd rc 8d58c39 4 682 148 375instructions:u( +- 1 073 430 771cycles:u( +- 
+upd rc 8cb71ea 4 689 913 201instructions:u( +- 1 102 037 056cycles:u( +- 
+upd rc cand2 4 705 489 634instructions:u( +- 1 105 894 973cycles:u( +- 
+upd rc-hybrid db89c2b 5 729 875 564instructions:u( +- 1 424 382 498cycles:u( +- 
+upd rc-hybrid 8d58c39 4 683 392 167instructions:u( +- 1 087 873 042cycles:u( +- 
+upd rc-hybrid 8cb71ea 4 697 573 776instructions:u( +- 1 106 882 122cycles:u( +- 
+upd rc-hybrid cand2 4 706 641 168instructions:u( +- 1 097 175 176cycles:u( +- 
+churn rc db89c2b 271 641 086instructions:u( +- 71 422 402cycles:u( +- 
+churn rc 8d58c39 273 704 534instructions:u( +- 68 549 293cycles:u( +- 
+churn rc 8cb71ea 273 903 651instructions:u( +- 68 741 033cycles:u( +- 
+churn rc cand2 275 537 949instructions:u( +- 68 369 941cycles:u( +- 
+churn rc-hybrid db89c2b 270 791 020instructions:u( +- 67 399 396cycles:u( +- 
+churn rc-hybrid 8d58c39 271 581 631instructions:u( +- 68 755 051cycles:u( +- 
+churn rc-hybrid 8cb71ea 271 701 688instructions:u( +- 68 529 100cycles:u( +- 
+churn rc-hybrid cand2 272 851 438instructions:u( +- 67 809 324cycles:u( +- 

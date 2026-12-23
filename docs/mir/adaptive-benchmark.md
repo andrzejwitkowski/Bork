@@ -1,5 +1,70 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## #512: owner hint for dynamic containers
+
+    RECOMMENDATION: KEEP
+    FORMAL ACCEPTANCE: NOT_RUN (full smoke, calibration and accept are left to #503)
+    #394: OPEN
+
+Contract and proof: RFC 0008 §9.7 (Lemmas H and H'). Rows, hashes, commands and the study behind the choice: `docs/mir/data/512/`. Base 8cb71ea (#511), candidate 9c94444, same compiler. Shared desktop, not
+isolated, one process at a time.
+
+**What it does.** The domain remembers one place where an edge was last stored (owner, slot, target; 24 bytes). At a safepoint it proves the target live only if the owner has a root of its own, a registry entry of the owner
+covers the slot, and the slot holds the target now. Nothing keeps the hint current: a stale one misses. **It serves the construction of graphs in dynamic containers, not arbitrary later changes.**
+
+### Building a graph held by a `Vec` in a dynamic arena
+
+Time of the build phase, one run of the base and the median of 3 of the candidate. `p.back = cur` before the push; after it the numbers are the same at 1/0.
+
+| N | policy, K/WORK | base ms | candidate ms | analyses | members + edges |
+|---|---|---|---|---|---|
+| 1000 | rc, 1/0 | 34.9 | 4.2 | 999 -> 1 | 1,502,493 -> 2,998 |
+| 3000 | rc, 1/0 | 326 | 7.5 | 2999 -> 1 | 13,507,493 -> 8,998 |
+| 10,000 | rc, 1/0 | 4098 | 23.2 | 9999 -> 1 | 150,024,993 -> 29,998 |
+| 100,000 | rc, 1/0 | TIMEOUT (20 s) | 268 | 1 | 299,998 |
+| 3000 | rc-hybrid, 1/0 | 441 | 7.2 | 4498 -> 1 | 22,513,485 -> 8,998 |
+| 10,000 | rc-hybrid, 1/0 | 5675 | 23.0 | 14,998 -> 1 | 250,044,985 -> 29,998 |
+| 100,000 | rc-hybrid, 1/0 | TIMEOUT (20 s) | 279 | 1 | 299,998 |
+| 10,000 | rc, 256/64 | 393 | 20.5 | 903 -> 1 | 13,639,905 -> 29,998 |
+| 100,000 | rc, 256/64 | TIMEOUT (20 s) | 239 | 1 | 299,998 |
+
+The work is linear in N, and the check costs 3 units per element (299,997 at N=100,000). Work is not time: at N=3000 it falls 1501x and the build time 43x. Peak RSS is that of the graph (64 MB at N=100,000; at 10,000 9.6 against 10.6 MB).
+The final reclamation does not change (3.4 against 3.9 ms at N=10,000).
+
+### Changing links between old elements (100 changes, rc, 1/0)
+
+| N | base ms | candidate ms | analyses |
+|---|---|---|---|
+| 3000 | 46.2 | 46.4 | 200 -> 200 |
+| 10,000 | 182 | 182 | 200 -> 200 |
+| 100,000 | not reached | 5255 | 200 |
+
+**Not improved.** Such a candidate's last store is long past, so the hint names something else, and every change analyses the graph.
+
+### Throughput A/B (21 pairs, candidate / #511, small, gate 1.03)
+
+| workload | off | rc | rc-hybrid |
+|---|---|---|---|
+| `op_ref_update` | 1.003 | 1.008 | 1.014 |
+| `op_ref_pop` (gate closed) | 1.014 | 1.010 | 1.009 |
+| `adaptive_churn_noalloc` | 0.995 | 0.993 | 1.004 |
+| `adaptive_churn` (every check fails) | - | 1.021; again 0.994, 1.008 | 0.996 |
+| `arena_baseline` (gate closed) | - | 1.003 | - |
+| `adaptive_fanout`, N=10,000 | - | 0.920 | 0.952 |
+| `repeat_decrement_phased` (`Vec` in a lexical arena), N=10,000 | - | 1.003 | 1.001 |
+
+The candidate against itself gives 1.025 (`op_ref_update`) and 0.995 (`adaptive_churn`), so differences of 2% are within the noise of this host. Instructions: `op_ref_update` +0.3%, `adaptive_churn` +0.6% (rc) and
++0.4% (rc-hybrid), `op_ref_pop` 0.0%.
+
+- *The first implementation failed*: `adaptive_churn`/rc 1.035, 1.037, 1.076, 1.020 with +3.1% instructions. It looked arenas up four times per check. Three lookups were redundant and are gone; no parameter was changed.
+- *Cumulative.* Against #509: `op_ref_update` 1.031 (rc; again 1.003, 1.015) and 0.997, `adaptive_churn` 0.998 and 0.995, `adaptive_churn_noalloc` 1.009 and 1.002, `op_ref_pop` 1.018 and 1.078. The last is noise: three more series give 1.005, 1.002 and 1.010, and the
+  instruction counts are equal to 0.01%. Against the runtime before #509: `adaptive_churn` 1.022 and 1.008, `op_ref_update` 0.77, `adaptive_churn_noalloc` 0.72 and 0.67, `op_ref_pop` 1.00.
+
+### Correctness
+
+Every pruned candidate is checked against a `Full` analysis in tests and under `debug-runtime`. Random container sequences reclaim the same arenas at the same steps with and without the hint (3235 hits, every kind of miss). 19 mutations, all
+detected. `ArenaControl` stays at 64 bytes; no hook on release, move, drop, growth, creation or destruction.
+
 ## #511: propagation inside the batch
 
     RECOMMENDATION: KEEP
