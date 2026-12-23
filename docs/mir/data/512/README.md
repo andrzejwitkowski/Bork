@@ -5,7 +5,7 @@
 
 Base 8cb71ea (after #511). Candidate runtime 9c94444; later commits change tests, the harness and documents only. Compiler of 501-m9d on both sides (`src/` unchanged since).
 AMD Ryzen AI 9 HX 470, 24 CPUs, shared desktop, not isolated, rustc 1.97.1, small allocator. One process at a time, pinned to CPU 2. `campaign.sh` runs in a scope with `MemoryMax=4G` and
-refuses to start below 6 GiB available; the repeats and `perf stat` were pinned but ran outside that scope. No process ran out of memory.
+refuses to start below 6 GiB available (when these rows were taken it looked once, at the start; now it looks before every cell and stops with BLOCKED); the repeats and `perf stat` were pinned but ran outside that scope. No process ran out of memory.
 
 - `scale.md`: all phases, sizes, policies and both orders. `scale.jsonl.gz`: `campaign.sh scale`, the two `dynamic_vec_*phased` templates. Candidate: median of 3 runs; base: 1 run, limit 20 s.
 - `ab.jsonl.gz`: 21 alternating pairs per cell, against 8cb71ea, 8d58c39 (after #509) and db89c2b (before #509), and the candidate against itself (`aa`).

@@ -4,15 +4,22 @@
 set -u
 export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-$HOME/llvm23-prefix/usr/lib/x86_64-linux-gnu}
 H=tools/bench_adaptive_helper.py; W=tools/bench_adaptive; mkdir -p "$OUT"
-avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo); [ "$avail" -ge 6 ] || { echo "BLOCKED: $avail GiB available"; exit 2; }
+# Before every cell: a campaign outlives the memory it saw when it started. The whole campaign stops, so no later cell runs.
+guard() { # cell
+    local avail; avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
+    [ "${avail:-0}" -ge 6 ] || { echo "BLOCKED: ${avail:-unknown} GiB available, 6 needed; stopped before $1"; exit 2; }
+}
+guard "the first cell"
 R="systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 taskset -c 2"
 ab() { # id base template flag scale policy [extra]
     local id=$1 b=$2 t=$3 flag=$4 scale=$5 p=$6; shift 6
+    guard "$id $t $p"
     $R python3 $H ab --template "$W/$t.bork.in" --bork "$F/bork" --baseline-lib "$F/lib-$b.a" --candidate-lib "$F/lib-$CAND.a" "$flag" "$scale" \
         --alloc small --policy "$p" --max-series 1 --timeout-s 30 --campaign-id "$id" "$@" | tee -a "$OUT/ab.jsonl" | tail -n1 |
         python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); s=(r.get("series") or [{}])[-1]; f=lambda x: f"{x:.4f}" if x else "-"; print(r["campaign_id"], r["policy"], r["workload"], r["status"][:60], f(s.get("median_ratio")), f(s.get("ratio_ci_lo")), f(s.get("ratio_ci_hi")))'
 }
 ph() { # out lib template n rep k work policy runs timeout
+    guard "$2 $3 N=$4 $8 $6/$7"
     $R python3 $H phases --changing-loop --bork "$F/bork" --runtime-lib "$F/lib-$2.a" --template "$W/extra/$3.bork.in" --alloc small --policy "$8" --n "$4" --rep "$5" \
         --k "$6" --work "$7" --runs "$9" --timeout-s "${10}" --campaign-id "$2" | tee -a "$OUT/$1" | tail -n1 | python3 -c '
 import json,sys
