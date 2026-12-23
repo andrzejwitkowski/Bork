@@ -538,6 +538,24 @@ impl<'ctx> Codegen<'ctx> {
         self.runtime_fn(name, || self.context.void_type().fn_type(&params, false))
     }
 
+    /// The safepoint entry (RFC 0008 §8.4): calling it promises that this compiler reports every graph mutation. The weak
+    /// body is what remains with a runtime archive that does not have the symbol.
+    pub(super) fn gc_poll_tracked_fn(&self) -> Result<FunctionValue<'ctx>, inkwell::builder::BuilderError> {
+        const NAME: &str = "bork_gc_poll_tracked";
+        if let Some(f) = self.module.get_function(NAME) {
+            return Ok(f);
+        }
+        let ty = self.context.void_type().fn_type(&[], false);
+        // `WeakAny`, not `*ODR`: the definitions differ, so LLVM must not inline this one.
+        let f = self.module.add_function(NAME, ty, Some(inkwell::module::Linkage::WeakAny));
+        // A separate builder: the caller is mid-function on `self.builder`.
+        let builder = self.context.create_builder();
+        builder.position_at_end(self.context.append_basic_block(f, "entry"));
+        builder.build_call(self.runtime_fn("bork_gc_poll", || ty), &[], "")?;
+        builder.build_return(None)?;
+        Ok(f)
+    }
+
     pub(super) fn runtime_fn(
         &self,
         name: &str,

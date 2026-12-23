@@ -21,7 +21,7 @@ use super::call_abi::CallAbi;
 use super::context::{is_unsigned, Codegen};
 use super::declare::Callees;
 use super::not_yet_supported;
-use super::value_ops::CLOSURE_ENV_HEAD;
+use super::value_ops::{CLOSURE_ENV_ARENA, CLOSURE_ENV_HEAD};
 
 fn trace() -> bool {
     std::env::var_os("BORK_MIR_BACKEND_TRACE").is_some()
@@ -860,7 +860,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         }
     }
 
-    /// `{ code pointer, captures... }` of the lifted closure being lowered, from its capture parameters.
+    /// `{ code pointer, copy glue, own arena, captures... }` of the lifted closure being lowered, from its capture parameters.
     fn closure_env_type(&self) -> inkwell::types::StructType<'ctx> {
         let cx = self.cx;
         let n = self.function.env_params.unwrap_or(0);
@@ -868,8 +868,8 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         let args = self.body.locals.iter().filter(|l| l.kind == LocalKind::Arg).take(n);
         let by_ref = self.function.env_mode == crate::hir::CaptureMode::ByAddress;
         let address = fields[0];
-        // Slot 1: the copy glue (null when the environment cannot be re-homed).
-        fields.push(address);
+        // Slot 1: the copy glue (null when the environment cannot be re-homed). Slot 2: `CLOSURE_ENV_ARENA`.
+        fields.extend([address, address]);
         let args: Vec<_> = args.collect();
         fields.extend(args.iter().map(|l| if by_ref { address } else { cx.basic_type(l.ty).expect("checked capture type") }));
         // A by-reference capture that carries no arena of its own is followed by the arena of the variable it names.
@@ -944,6 +944,16 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let field = cx.builder.build_struct_gep(env_type.expect("closure environment type"), env.expect("closure environment"), (n + CLOSURE_ENV_HEAD + k) as u32, "capture.home")?;
                 let arena = cx.builder.build_load(ptr, field, "capture.arena")?.into_pointer_value();
                 self.capture_homes.insert(Local(i as u32), arena);
+            }
+        }
+        // Captures updated in place belong to the environment, not to this call.
+        if self.function.env_mode == crate::hir::CaptureMode::InPlace {
+            let n = self.function.env_params.unwrap_or(0);
+            let homed: Vec<Local> = self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(n).filter(|(_, l)| is_homed(cx, l.ty)).map(|(i, _)| Local(i as u32)).collect();
+            if !homed.is_empty() {
+                let field = cx.builder.build_struct_gep(env_type.expect("closure environment type"), env.expect("closure environment"), CLOSURE_ENV_ARENA as u32, "env.arena")?;
+                let arena = cx.builder.build_load(ptr, field, "env.home")?.into_pointer_value();
+                self.capture_homes.extend(homed.into_iter().map(|l| (l, arena)));
             }
         }
         for r in pushed_regions(self.body) {
@@ -1234,9 +1244,10 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             StmtKind::Assign(dst, Rvalue::Closure { function, captures, by_ref, owned_refs, arena }) => {
                 let (callee_fn, _) = self.callees[function.as_str()];
                 let code = callee_fn.as_global_value().as_pointer_value();
-                // Slot 1 is the copy glue, filled in below once the capture types are known.
-                let mut fields: Vec<inkwell::types::BasicTypeEnum<'ctx>> = vec![code.get_type().into(), code.get_type().into()];
-                let mut values: Vec<BasicValueEnum<'ctx>> = vec![code.into(), code.get_type().const_null().into()];
+                // Slot 1 is the copy glue, filled in below once the capture types are known; slot 2 the environment's arena.
+                let null = code.get_type().const_null();
+                let mut fields: Vec<inkwell::types::BasicTypeEnum<'ctx>> = vec![code.get_type().into(); CLOSURE_ENV_HEAD];
+                let mut values: Vec<BasicValueEnum<'ctx>> = vec![code.into(), null.into(), null.into()];
                 let mut homes = Vec::new();
                 for c in captures {
                     let ty = self.op_ty(c).expect("checked capture");
@@ -1271,13 +1282,14 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                     global.as_pointer_value()
                 } else {
                     let arena = self.arena_target_ptr(arena, stmt.region)?;
+                    values[CLOSURE_ENV_ARENA] = arena.into();
                     let size = env_ty.size_of().ok_or_else(|| not_yet_supported("unsized closure environment", None))?;
                     let align = cx.context.i64_type().const_int(8, false);
                     let raw = cx.builder.build_call(cx.arena_alloc_fn(), &[arena.into(), size.into(), align.into()], "closure.env")?;
                     let env = raw.try_as_basic_value().basic().expect("arena_alloc returns a pointer").into_pointer_value();
                     for (i, v) in values.iter().enumerate() {
                         let field = cx.builder.build_struct_gep(env_ty, env, i as u32, "env.field")?;
-                        // Slots 0 and 1 are the code and glue pointers; `owned_refs` indexes the captures.
+                        // `owned_refs` indexes the captures, after the head slots.
                         if i >= CLOSURE_ENV_HEAD && owned_refs.get(i - CLOSURE_ENV_HEAD).copied().unwrap_or(false) {
                             cx.builder.build_store(field, cx.ref_handle_type().const_zero())?;
                             let adaptive = self.op_ty(&captures[i - CLOSURE_ENV_HEAD]).is_some_and(|t| cx.tcx.is_adap_ref(t));
@@ -1361,7 +1373,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
             }
             StmtKind::CollectionSafepoint => {
-                // RFC 0008 §8.4: `if pending { bork_gc_poll() }`. Atomic load: the flag is shared with the runtime.
+                // RFC 0008 §8.4: `if pending { bork_gc_poll_tracked() }`. Atomic load: the flag is shared with the runtime.
                 let i8t = cx.context.i8_type();
                 let flag = cx.module.get_global("bork_gc_pending").unwrap_or_else(|| {
                     let g = cx.module.add_global(i8t, None, "bork_gc_pending");
@@ -1376,8 +1388,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let done = cx.context.append_basic_block(self.llvm_fn, "gc.done");
                 cx.builder.build_conditional_branch(pending, call, done)?;
                 cx.position_at_end(call);
-                let f = cx.runtime_fn("bork_gc_poll", || cx.context.void_type().fn_type(&[], false));
-                cx.builder.build_call(f, &[], "")?;
+                cx.builder.build_call(cx.gc_poll_tracked_fn()?, &[], "")?;
                 cx.builder.build_unconditional_branch(done)?;
                 cx.position_at_end(done);
             }

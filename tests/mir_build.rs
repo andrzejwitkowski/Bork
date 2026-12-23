@@ -248,6 +248,49 @@ fn a_store_through_a_borrowed_array_is_the_borrowed_store_escapes_capability() {
     }
 }
 
+/// #500: a `var` that views an object's array (a field read or a slice, not a copy) names no owner either. The store would
+/// change an edge of the object's arena under the binding's arena, which no graph hook reports.
+#[test]
+fn a_managed_store_through_a_view_of_a_field_array_is_rejected() {
+    let build = |body: &str| {
+        let source = format!("class N {{ id: i32 }}\nclass H {{ items: [ArenaRef<N>; 2] }}\nfun f(h: &H, n: ArenaRef<N>, m: ArenaRef<N>, c: bool): i32 {{\n{body}\n    return 0\n}}\nfun main(): i32 {{\n    val a: ArenaRef<N> = N(1)\n    val b: ArenaRef<N> = N(2)\n    val c: ArenaRef<N> = N(3)\n    val d: ArenaRef<N> = N(4)\n    val h = H([move a, move b])\n    return f(&h, move c, move d, false)\n}}\n");
+        let mut result = check_with(&source, false);
+        let (hir, report) = (result.hir.take().unwrap_or_else(|| panic!("{body}: {:?}", result.diagnostics)), result.report.take().unwrap());
+        let mono = bork::mono::monomorphize_unchecked(&hir, &mut result.tcx, &report).unwrap();
+        build_program(&mono, &result.tcx).map(|_| ())
+    };
+    for body in [
+        "    var a = h.items\n    a[0] = move n",
+        "    var a = h.items[0..2]\n    a[0] = move n",
+        "    var a = if (c) { h.items } else { h.items }\n    a[0] = move n",
+        "    var a = [move n, move m]\n    a = h.items\n    a[0] = None",
+        "    var a = h.items\n    val g = { -> a[0] = None }\n    g()",
+        // The view and the store in different functions: a closure and its owner, two closures, a nested closure.
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    g()\n    a[0] = None",
+        "    var a = [move n, move m]\n    a[0] = None\n    val g = { -> a = h.items }\n    g()",
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    val k = { -> a[0] = None }\n    g()\n    k()",
+        "    var a = [move n, move m]\n    val g = { ->\n        val k = { -> a = h.items }\n        k()\n    }\n    g()\n    a[0] = None",
+        "    var a = h.items\n    val g = { ->\n        val k = { -> a[0] = None }\n        k()\n    }\n    g()",
+        "    val g = { ->\n        var a = h.items\n        a[0] = None\n    }\n    g()",
+        // The view is taken after the store in source order, but before it in the next iteration.
+        "    var a = [move n, move m]\n    while (c) {\n        a[0] = None\n        a = h.items\n    }",
+    ] {
+        let err = build(body).expect_err(body);
+        assert!(matches!(&err, BuildError::Unsupported(u) if u.capability.to_string() == "borrowed-store-escapes"), "{body}: {err:?}");
+    }
+    for body in ["    var a = [move n, move m]\n    a[0] = None", "    var a = [move n, move m]\n    val g = { -> a[0] = None }\n    g()", "    val v = h.items\n    var a = move v\n    a[0] = move n", "    var a = h.items\n    println(a.length)",
+        // A closure that only reads the view, whatever else it writes; and a view nobody stores through.
+        "    val a = h.items\n    var i = 0\n    val g = { -> i = i + a.length }\n    g()",
+        "    val a = h.items\n    var i = 0\n    val g = { -> i = i + strongCount(a[0]) }\n    g()",
+        "    val a = h.items\n    var i = 0\n    val g = { ->\n        val k = { -> i = i + a.length }\n        k()\n    }\n    g()",
+        "    var a = [move n, move m]\n    val g = { -> a = h.items }\n    g()\n    println(a.length)",
+        // Stores into an owned array from both sides.
+        "    var a = [move n, move m]\n    val g = { ->\n        val k = { -> a[0] = None }\n        k()\n    }\n    g()\n    a[1] = None",
+    ] {
+        build(body).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    }
+}
+
 #[test]
 fn field_read_through_this_and_a_same_class_parameter_builds() {
     let source = "class C {\n    n: i32\n    fun twice(): i32 { return this.n + this.n }\n    fun sum(other: &C): i32 { return this.n + other.n }\n}\nfun main(): i32 {\n    val a = C(1)\n    return a.twice() + a.sum(&a)\n}\n";

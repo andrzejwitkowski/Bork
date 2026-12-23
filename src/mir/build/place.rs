@@ -3,7 +3,7 @@
 use super::expr::span_of;
 use super::{BuildError, FnBuilder, Res, SinkKey};
 use crate::ast::BinOp;
-use crate::hir::{HirExpr, HirExprKind};
+use crate::hir::{ChildMut, ClosureKind, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmt, UseKind};
 use crate::mir::body::*;
 use crate::mir::capability::Capability;
 use crate::span::Span;
@@ -155,20 +155,56 @@ impl<'a> FnBuilder<'a> {
         Ok(Operand::Copy(Place::local(dst)))
     }
 
+    /// Records that `local` was given an array it may not own: a field read or a slice still points into the array's owner.
+    pub(super) fn note_array_view(&mut self, local: Local, value: &HirExpr, span: Span) -> Res<()> {
+        if self.tcx.is_array(self.locals[local.0 as usize].ty) && views_an_array(value) {
+            self.note_view(local, span)?;
+        }
+        Ok(())
+    }
+
+    fn note_view(&mut self, local: Local, span: Span) -> Res<()> {
+        self.viewed_arrays.insert(local);
+        if self.stored_arrays.contains(&local) {
+            return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
+        }
+        Ok(())
+    }
+
+    /// Applies to `local`, captured by address, what the lifted closure `function` does with it as `name`: the variable is
+    /// the same one on both sides, so a view taken in one function and a store in another must meet here (#500).
+    pub(super) fn note_captured_array(&mut self, function: &str, name: &str, local: Local, elem: TyId, span: Span) -> Res<()> {
+        let mut uses = ArrayUses { functions: &self.mono.hir.functions, stored: false, viewed: false };
+        uses.function(function, name)?;
+        if uses.viewed {
+            self.note_view(local, span)?;
+        }
+        if uses.stored {
+            self.note_array_store(local, elem, span)?;
+        }
+        Ok(())
+    }
+
+    /// An element of type `elem` is stored through `local`. A text/array descriptor names no owner arena, so unless `local`
+    /// owns the array the store would land in this function's (dying) region.
+    pub(super) fn note_array_store(&mut self, local: Local, elem: TyId, span: Span) -> Res<()> {
+        let t = self.tcx;
+        if t.is_managed_ref(elem) || t.is_string(elem) || t.is_array(elem) {
+            self.stored_arrays.insert(local);
+            // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
+            if t.is_rw_ref(self.locals[local.0 as usize].ty) || self.viewed_arrays.contains(&local) {
+                return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
+            }
+        }
+        Ok(())
+    }
+
     /// Stores into `place[idx]` / `vec[idx]`.
     pub(super) fn assign_index(&mut self, name: &str, index: &HirExpr, value: &HirExpr, span: Span) -> Res<()> {
         let local = self.lookup(name, span)?;
         let v = self.with_sink(ArenaTarget::Home(local), |b| b.expr(value))?;
         let idx = self.bare_operand(index)?;
-        let ty = self.locals[local.0 as usize].ty;
-        // A text/array descriptor names no owner arena, so the store would land in this callee's (dying) region.
-        let t = self.tcx;
-        // Any `&rw` local, not only a parameter: `val alias: &rw [..] = &rw buf` has the same owner. shortcut: also rejects an alias of a local array, upgrade when origins are tracked.
-        if t.is_rw_ref(ty)
-            && (t.is_managed_ref(value.ty) || t.is_string(value.ty) || t.is_array(value.ty))
-        {
-            return Err(BuildError::unsupported(Capability::BorrowedStoreEscapes, span));
-        }
+        self.note_array_store(local, value.ty, span)?;
         let base = Place::local(local);
         self.bounds_guard(&base, &idx, span, value);
         let slot = Place { local, proj: vec![Proj::Index(Box::new(idx.clone()))] };
@@ -222,5 +258,62 @@ impl<'a> FnBuilder<'a> {
         let dst = self.temp(ty);
         self.stmt(StmtKind::CopyInto { dst: Place::local(dst), src, arena: arena.clone() }, span, None);
         Operand::Copy(Place::local(dst))
+    }
+}
+
+/// Whether an array valued `value` may still belong to another owner: only a literal, a call result and a `move`/`promote`
+/// are built for the binding that takes them.
+fn views_an_array(value: &HirExpr) -> bool {
+    let mut tails = Vec::new();
+    super::sinks::value_tails(value, &mut tails);
+    !tails.iter().all(|t| {
+        matches!(
+            t.kind,
+            HirExprKind::ArrayLit { .. } | HirExprKind::Call { .. } | HirExprKind::Ident { use_kind: UseKind::Move | UseKind::Promote, .. }
+        )
+    })
+}
+
+/// What a lifted closure, and the closures it builds, do with one array captured by address. A binding inside that reuses
+/// the name counts as the capture: that can only reject more.
+struct ArrayUses<'a> {
+    functions: &'a [HirFunction],
+    stored: bool,
+    viewed: bool,
+}
+
+impl ArrayUses<'_> {
+    fn function(&mut self, function: &str, name: &str) -> Res<()> {
+        let f = self.functions.iter().find(|f| f.name == function);
+        let f = f.ok_or_else(|| BuildError::Internal(format!("no lifted closure `{function}`")))?;
+        // The one walk over every HIR variant is `children_mut`.
+        self.block(&mut f.body.clone(), name)
+    }
+
+    fn block(&mut self, b: &mut HirBlock, name: &str) -> Res<()> {
+        for s in &mut b.stmts {
+            match s {
+                HirStmt::Assign { target: HirAssignTarget::Index { name: n, .. }, .. } => self.stored |= n == name,
+                HirStmt::Assign { target: HirAssignTarget::Name { name: n }, value } => self.viewed |= n == name && views_an_array(value),
+                _ => {}
+            }
+            for c in s.children_mut() {
+                self.child(c, name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn child(&mut self, c: ChildMut<'_>, name: &str) -> Res<()> {
+        let e = match c {
+            ChildMut::Block(b) => return self.block(b, name),
+            ChildMut::Expr(e) => e,
+        };
+        if let HirExprKind::MakeClosure { function, captures, kind: ClosureKind::FnMut, is_move: false } = &e.kind {
+            if captures.iter().any(|c| matches!(&c.kind, HirExprKind::Ident { name: n, .. } if n == name)) {
+                self.function(function, name)?;
+            }
+        }
+        e.children_mut().into_iter().try_for_each(|c| self.child(c, name))
     }
 }

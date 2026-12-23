@@ -91,6 +91,7 @@ impl<'a> FnBuilder<'a> {
                     owner: None,
                     index: None,
                 };
+                self.note_array_view(local, value, span)?;
                 self.stmt_with(StmtKind::Assign(Place::local(local), Rvalue::Use(v)), span, Some(value.id), Some(label));
                 self.register_ref_local(local, *ty, span);
                 self.declare(name, local);
@@ -105,6 +106,7 @@ impl<'a> FnBuilder<'a> {
                         self.stmt(StmtKind::Ref(store), span, Some(value.id));
                         return Ok(());
                     }
+                    self.note_array_view(local, value, span)?;
                     self.stmt(StmtKind::Assign(Place::local(local), Rvalue::Use(v)), span, Some(value.id));
                     Ok(())
                 }

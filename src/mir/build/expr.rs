@@ -346,7 +346,11 @@ impl<'a> FnBuilder<'a> {
                 let HirExprKind::Ident { name, .. } = &c.kind else {
                     return Err(BuildError::Internal("a closure capture is a name".into()));
                 };
-                places.push(Operand::Copy(Place::local(self.lookup(name, span_of(c))?)));
+                let local = self.lookup(name, span_of(c))?;
+                if let Some(elem) = self.tcx.array_elem(c.ty) {
+                    self.note_captured_array(function, name, local, elem, span_of(c))?;
+                }
+                places.push(Operand::Copy(Place::local(local)));
             }
             places
         } else {

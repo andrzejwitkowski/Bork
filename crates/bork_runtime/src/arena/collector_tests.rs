@@ -52,6 +52,13 @@ pub(super) fn safepoint() {
     }
 }
 
+/// The same with the entry point of a compiler that promises every graph hook (§9.6).
+pub(super) fn tracked_safepoint() {
+    if bork_gc_pending.load(Relaxed) != 0 {
+        bork_gc_poll_tracked();
+    }
+}
+
 /// Ordinary safepoints until the flag clears (bounded): what a running program does.
 pub(super) fn settle() {
     for _ in 0..8 {
@@ -934,6 +941,8 @@ pub(super) struct World {
     weak_handles: Vec<Option<(*mut RefHandle, *mut c_void)>>,
     observations: Vec<Option<(usize, RefObservation)>>,
     stats: WeakStats,
+    /// Polls that ran a real analysis while the model had garbage.
+    reclaiming_polls: u64,
     pub(super) sim: Sim,
 }
 
@@ -949,7 +958,7 @@ struct WeakStats {
 
 impl World {
     pub(super) fn new() -> Self {
-        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
+        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), reclaiming_polls: 0, sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
     }
 
     /// Drop every `World` Weak slot whose model entry is gone. The slot storage lives in the owner
@@ -1095,20 +1104,26 @@ impl World {
     pub(super) unsafe fn safepoint(&mut self) {
         for k in 0..4 {
             let was_up = flag() == 1;
-            let before = collector::stats();
-            safepoint();
+            let settled = || collector::stats().collections + collector::memo_stats().noops();
+            let (before, settled_before, noops_before) = (collector::stats(), settled(), collector::memo_stats().noops());
+            tracked_safepoint();
             let after = collector::stats();
             if was_up {
                 assert!(self.sim.gate, "the flag is never up before the gate");
                 assert_eq!(after.blocked, before.blocked, "poll {k}: safepoint at stable boundary must not be blocked");
-                assert_eq!(after.collections, before.collections + 1, "poll {k}: pending flag must execute exactly one collection");
-                self.sim.collect();
+                assert_eq!(settled(), settled_before + 1, "poll {k}: pending flag must settle exactly one generation");
+                let garbage = self.sim.collect();
+                if collector::memo_stats().noops() > noops_before {
+                    assert_eq!(garbage, 0, "poll {k}: a certified no-op with garbage in the model");
+                } else if garbage > 0 {
+                    self.reclaiming_polls += 1;
+                }
                 self.sync_weak_handles();
                 // Completeness of the executed poll and CI for the next generation. (Does not unconditionally assert
                 // `!full_requested()`: destruction may have overflowed the new generation; see Annex v6 §11.2.)
                 self.check(&format!("poll {k}"));
             } else {
-                assert_eq!(after.collections, before.collections, "poll {k}: no collection without pending flag");
+                assert_eq!(settled(), settled_before, "poll {k}: no collection without pending flag");
             }
             if flag() == 0 {
                 break;
@@ -1244,6 +1259,8 @@ struct SeqRun {
     fulls: Vec<(usize, Vec<usize>)>,
     pre_gate_force_attempts: u64,
     post_gate_collections: u64,
+    noops: u64,
+    reclaiming_polls: u64,
 }
 
 unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
@@ -1344,7 +1361,21 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
                     w.release_observation(j);
                 }
             }
-            82..=93 => w.safepoint(), // settles
+            82..=89 => w.safepoint(), // settles
+            // A net-zero visit of a settled graph: what a certificate is for.
+            90..=93 => {
+                w.safepoint();
+                let ks = w.handle_edges_from_live();
+                if !ks.is_empty() {
+                    let k = ks[rng.below(ks.len())];
+                    args.push(k);
+                    for _ in 0..2 {
+                        w.observe(k);
+                        w.release_observation(w.observations.len() - 1);
+                        w.safepoint();
+                    }
+                }
+            }
             94..=99 => {
                 let (_, executed) = w.force();
                 if executed {
@@ -1374,7 +1405,9 @@ unsafe fn run_sequence(seed: u64, steps: usize) -> SeqRun {
         ..w.stats
     };
     w.tear_down(&format!("seed {seed}"));
-    SeqRun { weak, ops, fulls, pre_gate_force_attempts, post_gate_collections }
+    assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0, "seed {seed}: a collection escaped the oracle");
+    let (noops, reclaiming_polls) = (collector::memo_stats().noops(), w.reclaiming_polls);
+    SeqRun { weak, ops, fulls, pre_gate_force_attempts, post_gate_collections, noops, reclaiming_polls }
 }
 
 fn assert_weak_coverage(label: &str, total: WeakStats) {
@@ -1401,6 +1434,8 @@ struct DiffCoverage {
     post_gate_collections: u64,
     compared_fulls: u64,
     skipped_diverged: u64,
+    noops: u64,
+    reclaiming_polls: u64,
     weak: WeakStats,
 }
 
@@ -1418,6 +1453,8 @@ fn random_operation_sequences_match_the_independent_model() {
             cov.weak.add(r.weak);
             cov.pre_gate_force_attempts += r.pre_gate_force_attempts;
             cov.post_gate_collections += r.post_gate_collections;
+            cov.noops += r.noops;
+            cov.reclaiming_polls += r.reclaiming_polls;
             for (step, r_surv) in &r.fulls {
                 if r.ops[..=*step] == t.ops[..=*step] {
                     let (_, t_surv) = t.fulls.iter().find(|(s, _)| s == step).unwrap_or_else(|| {
@@ -1440,6 +1477,10 @@ fn random_operation_sequences_match_the_independent_model() {
     assert!(hyb_cov.compared_fulls > 0, "no comparable Full for rc-hybrid: {hyb_cov:?}");
     assert!(rc_cov.post_gate_collections > 0, "no post-gate collections for rc: {rc_cov:?}");
     assert!(hyb_cov.post_gate_collections > 0, "no post-gate collections for rc-hybrid: {hyb_cov:?}");
+    for (label, cov) in [("rc", &rc_cov), ("rc-hybrid", &hyb_cov)] {
+        assert!(cov.noops > 0, "no certified no-op for {label}: {cov:?}");
+        assert!(cov.reclaiming_polls > 0, "no analysis with garbage for {label}: {cov:?}");
+    }
     eprintln!("level-B Weak coverage (tracing): {t_total:?}");
     eprintln!("level-B diff coverage (rc): {rc_cov:?}");
     eprintln!("level-B diff coverage (rc-hybrid): {hyb_cov:?}");
@@ -1629,7 +1670,7 @@ fn child(case: &str, envs: &[(&str, &str)], audit: bool) -> std::process::Output
     command.output().unwrap()
 }
 
-fn assert_aborts(case: &str, envs: &[(&str, &str)], audit: bool, markers: &[&str]) -> String {
+pub(super) fn assert_aborts(case: &str, envs: &[(&str, &str)], audit: bool, markers: &[&str]) -> String {
     let out = child(case, envs, audit);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     #[cfg(unix)]
@@ -1714,6 +1755,7 @@ fn child_body() {
             }
             eprintln!("SURVIVED");
         }),
+        case if case.starts_with("memo_") => super::memo_tests::child_case(case, announce_drop),
         #[cfg(feature = "debug-runtime")]
         other => debug_cases(other),
         #[cfg(not(feature = "debug-runtime"))]

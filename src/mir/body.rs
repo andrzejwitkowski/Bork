@@ -242,7 +242,7 @@ pub enum StmtKind {
     Intrinsic { dst: Option<Place>, op: IntrinsicOp, args: Vec<Operand>, arena: Option<ArenaTarget> },
     StorageLive(Local),
     StorageDead(Local),
-    /// RFC 0008 §8.4: the only place a collection may run (`if pending { bork_gc_poll() }`).
+    /// RFC 0008 §8.4: the only place a collection may run (`if pending { bork_gc_poll_tracked() }`).
     CollectionSafepoint,
 }
 

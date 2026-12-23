@@ -11,10 +11,12 @@
 //! reachable from them over the snapshot's edges is live, and the rest is garbage.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
 use super::collector;
+use super::epoch::GraphEpochToken;
 use super::gc_config::GcMode;
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, IN_DESTRUCTION};
 use crate::trace::{for_each_lease, Lease};
@@ -22,6 +24,14 @@ use crate::trace::{for_each_lease, Lease};
 /// Soft threshold on buffered candidates that requests a Full collection without dropping any candidate.
 /// ponytail: tune in #394.
 pub(super) const CANDIDATE_CAP: usize = 1024;
+/// Most arenas whose count may differ from the certificate's baseline (RFC 0008 §9.6).
+pub(super) const CERT_DELTA_CAP: usize = 1024;
+/// Changed arenas a certificate tracks without hashing.
+const FEW: usize = 8;
+/// After this many certificates in a row without a hit, one is taken only where it is likely to pay (`Memo::certify`).
+const UNUSED_LIMIT: u32 = 8;
+/// ... and at every such analysis regardless, so that a changed program is noticed.
+const PROBE_EVERY: u32 = 16;
 /// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
@@ -173,6 +183,136 @@ impl Membership {
     }
 }
 
+/// Why a generation could not be settled by the certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Miss {
+    /// No certificate since the last real analysis.
+    None,
+    /// The graph changed.
+    Epoch,
+    /// Some arena has fewer leases than its baseline.
+    Below,
+    /// More than `CERT_DELTA_CAP` arenas differed from their baseline.
+    Overflow,
+}
+
+/// Liveness certificate (RFC 0008 §9.6): at the token's graph all of D was live. While the graph is unchanged and no arena
+/// has fewer leases than then, Theorem C says there is still no garbage.
+#[derive(Debug)]
+pub(super) struct Memo {
+    cert: Result<GraphEpochToken, Miss>,
+    /// Counts at certification, only of the arenas whose count differs now. Meaningless without a certificate.
+    /// Up to `FEW` of them are in `few`, searched linearly: a certificate often dies within a few operations, and hashing
+    /// those showed up in `op_ref_update`. Beyond that all are in `many`; one of the two is always empty.
+    few: Vec<(ArenaId, usize)>,
+    many: HashMap<ArenaId, usize>,
+    /// Analyses that could certify since the last hit.
+    unused: u32,
+    /// The graph of the last such analysis.
+    analysed: Option<GraphEpochToken>,
+    /// Arenas in the baseline that have fewer leases than it says.
+    below: usize,
+}
+
+impl Default for Memo {
+    fn default() -> Self {
+        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), unused: 0, analysed: None, below: 0 }
+    }
+}
+
+impl Memo {
+    /// A complete real analysis that started at `token` found no garbage. Taking a certificate is optional, and tracking
+    /// one that the next change of the graph voids is pure cost: a program that keeps voiding them gets the next one once
+    /// two analyses in a row see the same graph.
+    pub(super) fn certify(&mut self, token: GraphEpochToken) {
+        let unchanged = self.analysed.replace(token) == Some(token);
+        self.unused = self.unused.saturating_add(1);
+        if self.unused > UNUSED_LIMIT && !unchanged && self.unused % PROBE_EVERY != 0 {
+            self.cert = Err(Miss::None);
+            return;
+        }
+        self.few.clear();
+        self.many.clear();
+        self.below = 0;
+        self.cert = Ok(token);
+    }
+
+    /// Drops the certificate and nothing else: no candidate, generation or requested Full is touched.
+    pub(super) fn invalidate(&mut self) {
+        self.cert = Err(Miss::None);
+    }
+
+    /// The count of `id` went from `before` to `after`. Out of line: a retain or release without a certificate must not
+    /// pay for the map code (#500).
+    #[inline(never)]
+    pub(super) fn note_rc(&mut self, id: ArenaId, before: usize, after: usize) {
+        let Ok(token) = self.cert else { return };
+        if !token.is_current() {
+            self.cert = Err(Miss::Epoch);
+            return;
+        }
+        if before == after {
+            return;
+        }
+        let base = if let Some(i) = self.few.iter().position(|e| e.0 == id) {
+            let base = self.few[i].1;
+            if after == base {
+                self.few.swap_remove(i);
+            }
+            base
+        } else if self.many.is_empty() && self.few.len() < FEW {
+            // The first change since certification: the count so far is the baseline.
+            self.few.push((id, before));
+            before
+        } else {
+            self.many.extend(self.few.drain(..));
+            let full = self.many.len() >= CERT_DELTA_CAP;
+            match self.many.entry(id) {
+                Entry::Occupied(e) => {
+                    let base = *e.get();
+                    if after == base {
+                        e.remove();
+                    }
+                    base
+                }
+                Entry::Vacant(_) if full => {
+                    self.cert = Err(Miss::Overflow);
+                    return;
+                }
+                Entry::Vacant(e) => *e.insert(before),
+            }
+        };
+        match (before < base, after < base) {
+            (false, true) => self.below += 1,
+            (true, false) => self.below -= 1,
+            _ => {}
+        }
+    }
+
+    /// `Ok` proves that D has no garbage at the stable point `token` was taken.
+    pub(super) fn check(&mut self, token: GraphEpochToken) -> Result<(), Miss> {
+        if self.cert? != token {
+            self.cert = Err(Miss::Epoch);
+            return Err(Miss::Epoch);
+        }
+        if self.below > 0 {
+            return Err(Miss::Below);
+        }
+        self.unused = 0;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn state(&self) -> (Result<GraphEpochToken, Miss>, usize, usize) {
+        (self.cert, self.few.len() + self.many.len(), self.below)
+    }
+
+    #[cfg(test)]
+    pub(super) fn baseline_capacity(&self) -> usize {
+        self.many.capacity()
+    }
+}
+
 /// Per-policy state for R-pure (`hybrid = false`) and R-hybrid (`hybrid = true`).
 #[derive(Default)]
 struct Trial {
@@ -185,6 +325,7 @@ struct Trial {
     spent: u64,
     /// Sampled heuristic budget `HYBRID_BETA * (|D| + |E_D|)` from the last executed Full (0 before the first Full).
     budget: u64,
+    memo: Memo,
 }
 
 /// Per-policy state inside `TracingT`: T counts events; R-pure / R-hybrid buffer candidates.
@@ -217,6 +358,33 @@ impl TracingT {
             GcMode::Rc | GcMode::RcHybrid => PolicyState::Trial(Trial { hybrid: mode == GcMode::RcHybrid, ..Trial::default() }),
         };
         Self { state, ..Self::default() }
+    }
+
+    /// The certificate; R policies only.
+    pub(super) fn memo(&mut self) -> Option<&mut Memo> {
+        match &mut self.state {
+            PolicyState::Tracing { .. } => None,
+            PolicyState::Trial(r) => Some(&mut r.memo),
+        }
+    }
+
+    /// A strong count changed. Every write of a count must reach this or change the graph epoch (RC-COVERAGE, §9.6).
+    #[inline]
+    pub(super) fn note_rc(&mut self, id: ArenaId, before: usize, after: usize) {
+        if let PolicyState::Trial(Trial { memo, .. }) = &mut self.state {
+            if memo.cert.is_ok() {
+                memo.note_rc(id, before, after);
+            }
+        }
+    }
+
+    /// The certificate settled the pending generation: consumes its work without charging any (§9.4: `spent` and `budget`
+    /// describe analyses that ran).
+    pub(super) fn consume_certified(&mut self) {
+        if let PolicyState::Trial(r) = &mut self.state {
+            r.next = Membership::default();
+            r.full_requested = false;
+        }
     }
 
     fn note(&mut self, id: ArenaId) -> bool {

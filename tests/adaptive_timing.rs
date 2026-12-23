@@ -1,6 +1,6 @@
 //! #447 Task 3: where a collection runs relative to a Weak observation, proved WITHOUT a per-poll trace (the runtime prints one
 //! aggregated `bork gc stats` line). Evidence: (1) the executable MIR order of root drop / observation pin / safepoints; (2) the
-//! generated LLVM, where an emission-level mutation keeps or erases chosen `bork_gc_poll` calls after MIR verification (as
+//! generated LLVM, where an emission-level mutation keeps or erases chosen `bork_gc_poll_tracked` calls after MIR verification (as
 //! `generated_safepoint.rs` does for the latch), so one program yields one controlled phase; (3) exact `polls` / `collections` /
 //! `arenas_destroyed` / `blocked` of the real executable under Off, pending-driven and EAGER. Part 3 (#448) owns consolidated
 //! exact counts; the numbers asserted here are the ones it should reuse. Public AdaptiveRef is enabled: no opt-in exists.
@@ -84,7 +84,7 @@ fn build(name: &str, keep: Keep, label: &str) -> PathBuf {
     let context = Context::create();
     let module = emit_module_from(&context, &mono, &tcx, None, bodies).expect("emit");
     let main = module.get_function("main").expect("main");
-    let poll_call = |i: &inkwell::values::InstructionValue<'_>| CallSiteValue::try_from(*i).ok().and_then(|c| c.get_called_fn_value()).is_some_and(|f| f.get_name().to_bytes() == b"bork_gc_poll");
+    let poll_call = |i: &inkwell::values::InstructionValue<'_>| CallSiteValue::try_from(*i).ok().and_then(|c| c.get_called_fn_value()).is_some_and(|f| f.get_name().to_bytes() == b"bork_gc_poll_tracked");
     let blocks = main.get_basic_blocks();
     let total: usize = blocks.iter().map(|b| b.get_instructions().filter(|i| poll_call(i)).count()).sum();
     let mut erased = 0;
@@ -465,7 +465,7 @@ fn guard_fixtures_order_the_upgrade_the_release_and_the_polls_and_name_the_colle
 /// #448: exact attribution of the two pin-phase fixtures (`pin_phases` above is unchanged). Per fixture and collector: polls of the `full`,
 /// `pinned-only` (main keeps only the pin-active latch poll) and `callee-only` (no poll of `main`) builds, and the observable outcome of each.
 ///
-/// Why the subtraction `pinned-only - callee-only` is valid: the three builds share one MIR and differ only in which `bork_gc_poll` calls of
+/// Why the subtraction `pinned-only - callee-only` is valid: the three builds share one MIR and differ only in which `bork_gc_poll_tracked` calls of
 /// `main` survive in LLVM, so the callee polls (`make`, `watch`, `spin`) are the same code in all of them; `callee-only` and `pinned-only`
 /// also end identically (same exit code, stdout, nothing destroyed, `blocked == 0`), so no later program path differs between them. The
 /// event E1 that seeds Pending work is the root drop `ref_store_adaptive _3.0 .. none` (the last counted root of the cycle is released);

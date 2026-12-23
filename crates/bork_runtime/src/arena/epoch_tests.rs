@@ -221,7 +221,7 @@ fn epoch_t16_activation() {
         let in_flight = create(b, a); // the backward lease opens the gate
         assert_eq!(current_value(), 1);
         let token = stable_token();
-        assert!(token.is_some_and(|t| t.domain >= 1 && t.value == 1));
+        assert!(token.is_some_and(|t| t.parts().0 >= 1 && t.parts().1 == 1));
         assert!(epoch_matches(token, stable_token()));
         bork_ref_drop_value(in_flight);
         oracle_catches(Hook::Create, || {
@@ -301,7 +301,7 @@ fn epoch_t18_domains_do_not_share_tokens() {
         });
     }
     let tokens = tokens.lock().unwrap();
-    assert!(tokens[1].domain > tokens[0].domain);
+    assert!(tokens[1].parts().0 > tokens[0].parts().0);
     assert!(!epoch_matches(Some(tokens[0]), Some(tokens[1])));
 }
 
@@ -497,7 +497,7 @@ fn epoch_telemetry_unchanged_analyses() {
         assert_eq!(compared(), (c0 + 3, u0 + 2));
         assert_eq!(num("missing_tokens"), 1);
         // Another domain's token is not comparable.
-        epoch::note_analysis(Some(epoch::GraphEpochToken { domain: u64::MAX, value: current_value() }));
+        epoch::note_analysis(Some(epoch::GraphEpochToken::from_parts(u64::MAX, current_value())));
         let (c1, u1) = compared();
         analyse();
         assert_eq!(compared(), (c1, u1));

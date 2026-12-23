@@ -13,7 +13,10 @@ use super::context::Codegen;
 use super::not_yet_supported;
 
 /// Leading slots of a closure environment before its captures: the code pointer and the copy glue.
-pub(super) const CLOSURE_ENV_HEAD: usize = 2;
+pub(super) const CLOSURE_ENV_HEAD: usize = 3;
+/// Head slot of the arena the environment lives in: the owner of what a `move` closure stores into its own captures (#500).
+/// Null without captures.
+pub(super) const CLOSURE_ENV_ARENA: usize = 2;
 
 impl<'ctx> Codegen<'ctx> {
     /// Literal bytes live in a private constant; the descriptor borrows them.
@@ -262,9 +265,9 @@ impl<'ctx> Codegen<'ctx> {
             let (from, to) = (self.builder.build_struct_gep(env_ty, src, i, "env.src")?, self.builder.build_struct_gep(env_ty, dst, i, "env.dst")?);
             let field = env_ty.get_field_type_at_index(i).expect("field");
             let value = self.builder.build_load(field, from, "env.field")?;
-            // The head slots (code, glue) are copied as they are.
+            // The code and glue slots are copied as they are; the copy lives in `arena`.
             let Some(k) = (i as usize).checked_sub(CLOSURE_ENV_HEAD) else {
-                self.builder.build_store(to, value)?;
+                self.builder.build_store(to, if i as usize == CLOSURE_ENV_ARENA { arena.into() } else { value })?;
                 continue;
             };
             if owned[k] {

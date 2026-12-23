@@ -3,7 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -112,5 +113,313 @@ fn pressure_before_progress_collects_at_generated_safepoints() {
         assert_eq!(gc_field(&stderr, "blocked"), 0, "{mode} pressure:\n{stderr}");
         assert_eq!(gc_field(&stderr, "activations"), 0, "{mode} pressure must not activate active drain:\n{stderr}");
         assert!(gc_field(&stderr, "cause_pressure") >= 1, "{mode} pressure cause:\n{stderr}");
+    }
+}
+
+// ---- the liveness certificate (#500, RFC 0008 §9.6) ---------------------------------------------------------------
+
+/// A cycle of `n` nodes held by a `Vec`: only its last edge goes backward, so building it analyses nothing. After 8 warm-up
+/// visits, `rep` net-zero visits run between the markers 1001 and 1002. The `Vec` then dies, and with it the cycle's root;
+/// marker 1003 follows a few safepoints later.
+fn ring_source(n: u32, rep: u32) -> String {
+    format!(
+        "class Node {{
+    id: i32
+    next: Ref<Node>
+}}
+fun main(): i32 {{
+    var r = 0
+    {{
+        val n = {n}
+        var nodes: Vec<Ref<Node>> = vecWithCapacity(n)
+        nodes.push(Node(0, None))
+        var i = 1
+        while (i < n) {{
+            nodes.push(Node(i, None))
+            val prev = nodes.get(i - 1)
+            val cur = nodes.get(i)
+            if val p = prev {{
+                p.next = move cur
+            }}
+            i = i + 1
+        }}
+        val tail = nodes.get(n - 1)
+        val head = nodes.get(0)
+        if val t = tail {{
+            t.next = move head
+        }}
+        var w = 0
+        while (w < 8) {{
+            var tmp: Ref<Node> = nodes.get(0)
+            tmp = None
+            w = w + 1
+        }}
+        println(1001)
+        while (r < {rep}) {{
+            var tmp: Ref<Node> = nodes.get(0)
+            tmp = None
+            r = r + 1
+        }}
+        println(1002)
+    }}
+    var d = 0
+    while (d < 4) {{
+        d = d + 1
+    }}
+    println(1003)
+    println(r)
+    return 0
+}}
+"
+    )
+}
+
+/// `bork build` of `source` with the archives `build.rs` compiled, or with `archive` in their place.
+fn build_ring(dir: &Path, name: &str, source: &str, debug: bool, archive: Option<&Path>) -> PathBuf {
+    let src = dir.join(format!("{name}.bork"));
+    fs::write(&src, source).unwrap();
+    let bin = dir.join(name);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bork"));
+    cmd.arg("build").args(debug.then_some("-g")).arg("-o").arg(&bin).arg(&src);
+    cmd.env_remove("BORK_RUNTIME_LIB").env_remove("BORK_RUNTIME_DEBUG_LIB");
+    if let Some(archive) = archive {
+        cmd.env(if debug { "BORK_RUNTIME_DEBUG_LIB" } else { "BORK_RUNTIME_LIB" }, archive);
+    }
+    let out = cmd.output().expect("runs bork build");
+    assert_eq!(out.status.code(), Some(0), "bork build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    bin
+}
+
+/// Runs a ring program at K=1, WORK=0 with a snapshot at every marker, killed after `limit`; returns its stderr.
+fn run_ring(bin: &Path, mode: &str, rep: u32, limit: Duration) -> String {
+    let err_path = bin.with_extension(format!("{mode}.err"));
+    let out_path = bin.with_extension(format!("{mode}.out"));
+    let mut child = Command::new(bin)
+        .env_remove("BORK_ADAPTIVE_GC_EAGER")
+        .env_remove("BORK_ADAPTIVE_GC_TIMING")
+        .env("BORK_ADAPTIVE_GC", mode)
+        .env("BORK_ADAPTIVE_GC_K", "1")
+        .env("BORK_ADAPTIVE_GC_WORK", "0")
+        .env("BORK_ARENA_STATS", "1")
+        .env("BORK_ARENA_SNAPSHOT_ON", "1001,1002,1003")
+        .stdout(Stdio::from(fs::File::create(&out_path).unwrap()))
+        .stderr(Stdio::from(fs::File::create(&err_path).unwrap()))
+        .spawn()
+        .expect("runs binary");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > limit {
+            child.kill().ok();
+            child.wait().ok();
+            panic!("{} {mode}: TIMEOUT after {limit:?}\n{}", bin.display(), fs::read_to_string(&err_path).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let stderr = fs::read_to_string(&err_path).unwrap();
+    assert_eq!(status.code(), Some(0), "{mode}:\n{stderr}");
+    assert_eq!(fs::read_to_string(&out_path).unwrap(), format!("1001\n1002\n1003\n{rep}\n"), "{mode}:\n{stderr}");
+    stderr
+}
+
+/// Sum of `name` over the records `prefix` taken at `at`; there must be one at least.
+fn at(stderr: &str, prefix: &str, at: &str, name: &str) -> u64 {
+    let values: Vec<u64> = stderr
+        .lines()
+        .filter(|l| l.starts_with(prefix) && l.split(' ').any(|kv| kv == format!("at={at}")))
+        .map(|l| l.split(' ').find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=')).unwrap_or_else(|| panic!("no {name} in {l}")).parse().unwrap())
+        .collect();
+    assert!(!values.is_empty(), "no `{prefix}` at {at}:\n{stderr}");
+    values.iter().sum()
+}
+
+const WORK: &str = "bork gc work:";
+const MEMO: &str = "bork gc memo:";
+
+fn grew(stderr: &str, prefix: &str, name: &str) -> u64 {
+    at(stderr, prefix, "1002", name) - at(stderr, prefix, "1001", name)
+}
+
+/// R1 and R3-R5 of the telemetry contract, on the exit records.
+fn assert_memo_relations(stderr: &str) {
+    let (gc, memo) = (|n: &str| gc_field(stderr, n), |n: &str| at(stderr, MEMO, "exit", n));
+    let causes = ["cause_forced", "cause_eager", "cause_active", "cause_pressure", "cause_pressure_empty"];
+    assert_eq!(gc("collections"), causes.iter().map(|c| gc(c)).sum::<u64>(), "{stderr}");
+    assert_eq!(memo("certified_noop"), memo("noop_active") + memo("noop_pressure") + memo("noop_pressure_empty"), "{stderr}");
+    assert_eq!(gc("counted_polls"), gc("collections") - gc("cause_forced") + memo("certified_noop") + gc("deferred"), "{stderr}");
+    let missed: u64 = ["miss_none", "miss_epoch", "miss_below", "miss_overflow", "miss_legacy"].iter().map(|m| memo(m)).sum();
+    assert_eq!(gc("collections") - gc("cause_forced") - gc("cause_eager"), missed, "{stderr}");
+}
+
+/// The visits of a stable live graph cost no analysis, whatever its size and their number, on the archive programs ship
+/// with. The cycle is still collected at once when its root goes.
+#[test]
+fn certified_loop_work_is_independent_of_n_and_rep() {
+    let has = |archive: &str, text: &[u8]| fs::read(archive).unwrap().windows(text.len()).any(|w| w == text);
+    assert!(!has(env!("BORK_RUNTIME_LIB"), b"garbage oracle"), "the production archive must not contain the oracle");
+    assert!(has(env!("BORK_RUNTIME_DEBUG_LIB"), b"garbage oracle"));
+    let dir = scratch("certified_loop");
+    let bins: Vec<(u32, u32, PathBuf)> = [(10_000, 1000), (10_000, 5000), (100_000, 1000), (100_000, 5000)]
+        .map(|(n, rep)| (n, rep, build_ring(&dir, &format!("ring_{n}_{rep}"), &ring_source(n, rep), false, None)))
+        .into();
+    std::thread::scope(|s| {
+        for (n, rep, bin) in &bins {
+            s.spawn(move || {
+                for mode in ["rc", "rc-hybrid"] {
+                    let err = run_ring(bin, mode, *rep, Duration::from_secs(60));
+                    let what = format!("{mode} N={n} REP={rep}:\n{err}");
+                    assert_eq!(at(&err, WORK, "1001", "pending"), 0, "{what}");
+                    assert!((1..=16).contains(&at(&err, WORK, "1001", "analyses")), "{what}");
+                    assert!(at(&err, WORK, "1001", "members") > 0 && at(&err, MEMO, "1001", "certified_noop") > 0, "{what}");
+                    for name in ["analyses", "members", "edges", "visited_slots"] {
+                        assert_eq!(grew(&err, WORK, name), 0, "{name} {what}");
+                    }
+                    assert!(grew(&err, MEMO, "certified_noop") >= u64::from(*rep), "{what}");
+                    assert_eq!(at(&err, WORK, "1002", "pending"), 0, "{what}");
+                    assert_eq!(at(&err, MEMO, "exit", "miss_legacy"), 0, "{what}");
+                    assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(*n), "exactly the cycle: {what}");
+                    assert_memo_relations(&err);
+                }
+            });
+        }
+    });
+    // Positive control: without the certificate the same loop does make the collector work.
+    let err = run_ring(&build_ring(&dir, "ring_control", &ring_source(1000, 1000), false, None), "tracing", 1000, Duration::from_secs(60));
+    assert!(grew(&err, WORK, "analyses") >= 1000 && grew(&err, WORK, "members") > 0, "{err}");
+    assert!(!err.contains(MEMO), "tracing has no certificate:\n{err}");
+}
+
+/// The program of an older compiler: the same module, its safepoints calling the ordinary poll.
+fn build_with_ordinary_polls(dir: &Path, source: &str) -> PathBuf {
+    let checked = bork::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.as_ref().unwrap(), checked.report.as_ref().unwrap());
+    let mut tcx = checked.tcx.clone();
+    let mono = bork::mono::monomorphize(hir, &mut tcx, report).expect("monomorphizes");
+    let bodies = bork::codegen::llvm::build_bodies(&mono, &tcx).expect("builds");
+    let context = inkwell::context::Context::create();
+    let module = bork::codegen::llvm::emit_module_from(&context, &mono, &tcx, None, bodies).expect("emit");
+    let tracked = module.get_function("bork_gc_poll_tracked").expect("generated safepoints");
+    assert_eq!(tracked.get_linkage(), inkwell::module::Linkage::WeakAny);
+    tracked.replace_all_uses_with(module.get_function("bork_gc_poll").unwrap());
+    // SAFETY: nothing refers to it any more.
+    unsafe { tracked.delete() };
+    let object = dir.join("older_compiler.o");
+    bork::codegen::llvm::write_object(&module, &object).expect("write object");
+    let bin = dir.join("older_compiler");
+    bork::codegen::link_executable(&object, &bin).expect("link");
+    bin
+}
+
+/// A copy of `archive` whose tracked poll is invisible to the linker, as in a runtime from before #500.
+fn older_archive(dir: &Path, archive: &str) -> PathBuf {
+    let copy = dir.join(Path::new(archive).file_name().unwrap());
+    let out = Command::new("objcopy").arg("--localize-symbol=bork_gc_poll_tracked").arg(archive).arg(&copy).output().expect("runs objcopy");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    copy
+}
+
+/// Every combination of old and new compiler and runtime links and collects; only the matched pair uses the certificate.
+#[test]
+fn only_a_matched_compiler_and_runtime_use_the_certificate() {
+    let dir = scratch("poll_pairs");
+    let (n, rep) = (50, 40);
+    let source = ring_source(n, rep);
+    let limit = Duration::from_secs(60);
+    for (label, debug, archive) in [("release", false, env!("BORK_RUNTIME_LIB")), ("debug", true, env!("BORK_RUNTIME_DEBUG_LIB"))] {
+        let matched = build_ring(&dir, &format!("matched_{label}"), &source, debug, None);
+        let old_runtime = build_ring(&dir, &format!("old_runtime_{label}"), &source, debug, Some(&older_archive(&dir, archive)));
+        for mode in ["rc", "rc-hybrid"] {
+            let err = run_ring(&matched, mode, rep, limit);
+            assert!(at(&err, MEMO, "exit", "certified_noop") >= u64::from(rep), "{label} {mode}: the weak definition won?\n{err}");
+            assert_eq!(at(&err, MEMO, "exit", "miss_legacy"), 0, "{label} {mode}:\n{err}");
+            assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(n), "{label} {mode}:\n{err}");
+            assert_memo_relations(&err);
+            let old = run_ring(&old_runtime, mode, rep, limit);
+            assert_ordinary(&old, &err, &format!("{label} {mode}: older runtime"));
+        }
+    }
+    let old_compiler = build_with_ordinary_polls(&dir, &source);
+    let matched = dir.join("matched_release");
+    for mode in ["rc", "rc-hybrid"] {
+        let (old, new) = (run_ring(&old_compiler, mode, rep, limit), run_ring(&matched, mode, rep, limit));
+        assert_ordinary(&old, &new, &format!("{mode}: older compiler"));
+    }
+}
+
+/// `old` never used the certificate, yet settled the same generations for the same causes and destroyed the same number.
+fn assert_ordinary(old: &str, new: &str, what: &str) {
+    let memo = |e: &str, n: &str| at(e, MEMO, "exit", n);
+    assert_eq!(memo(old, "certified_noop"), 0, "{what}:\n{old}");
+    assert_eq!(memo(old, "miss_legacy"), gc_field(old, "collections"), "{what}:\n{old}");
+    for name in ["polls", "counted_polls", "skipped", "deferred", "activations", "blocked", "arenas_destroyed"] {
+        assert_eq!(gc_field(old, name), gc_field(new, name), "{what}: {name}\n{old}\n{new}");
+    }
+    for (cause, noop) in [("cause_active", "noop_active"), ("cause_pressure", "noop_pressure"), ("cause_pressure_empty", "noop_pressure_empty")] {
+        assert_eq!(gc_field(old, cause), gc_field(new, cause) + memo(new, noop), "{what}: {cause}\n{old}\n{new}");
+    }
+    assert!(gc_field(old, "collections") > gc_field(new, "collections"), "{what}");
+    assert_memo_relations(old);
+}
+
+/// What a `move` closure stores into its own captures belongs to its environment's arena. Before #500 the owner was the
+/// arena of the call, which the lease ledger of the debug runtime rejects.
+#[test]
+fn stores_into_a_move_closures_captures_belong_to_its_environment() {
+    let dir = scratch("closure_owner");
+    let source = "class Node {
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+}
+fun main(): i32 {
+    var nodes: Vec<Ref<Node>> = vecWithCapacity(4)
+    nodes.push(Node(1, None, None))
+    nodes.push(Node(2, None, None))
+    val a0 = nodes.get(0)
+    val a1 = nodes.get(1)
+    val b0 = nodes.get(0)
+    val b1 = nodes.get(1)
+    if val p = a0 {
+        p.next = move a1
+    }
+    if val q = b1 {
+        q.back = move b0
+    }
+    val c0 = nodes.get(0)
+    val t = nodes.get(1)
+    val u = nodes.get(1)
+    var a = [move c0]
+    var r: Ref<Node> = nodes.get(0)
+    val f = move (a, t) { ->
+        a[0] = t
+        strongCount(t)
+    }
+    val g = move (r, u) { ->
+        r = u
+        strongCount(u)
+    }
+    var i = 0
+    while (i < 3) {
+        f()
+        g()
+        i = i + 1
+    }
+    println(i)
+    return 0
+}
+";
+    for debug in [false, true] {
+        let bin = build_ring(&dir, if debug { "owner_debug" } else { "owner" }, source, debug, None);
+        let runs: Vec<_> = [("tracing", "0"), ("rc", "0"), ("rc", "1"), ("rc-hybrid", "0"), ("rc-hybrid", "1")]
+            .map(|(mode, eager)| {
+                let out = Command::new(&bin).env("BORK_ADAPTIVE_GC", mode).env("BORK_ADAPTIVE_GC_EAGER", eager).output().unwrap();
+                assert_eq!(out.status.code(), Some(0), "{mode} eager={eager}:\n{}", String::from_utf8_lossy(&out.stderr));
+                String::from_utf8(out.stdout).unwrap()
+            })
+            .into();
+        assert!(runs.iter().all(|r| r == "3\n"), "{runs:?}");
     }
 }

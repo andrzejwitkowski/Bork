@@ -160,6 +160,18 @@ def make_epoch(at: str = "exit", timing: bool = False, epoch: int | None = 3, an
     return d
 
 
+def make_memo(gc: dict[str, str], at: str = "exit", noops: int = 0, **over: str) -> dict[str, str]:
+    """The record that goes with `gc`: every collection a miss for want of a certificate, `noops` settled as Active."""
+    times = {f: "none" if gc["timing"] == "0" else "0" for f in helper.MEMO_TIMES}
+    d = {"at": at, **{f: "0" for f in helper.MEMO_COUNTERS}, **times}
+    d.update(certified_noop=str(noops), noop_active=str(noops), miss_none=gc["collections"])
+    return d | over
+
+
+def memo_lines(gc: dict[str, str]) -> list[dict[str, str]]:
+    return [make_memo(gc)] if gc["mode"] in helper.MEMO_POLICIES else []
+
+
 def work_lines(gc: dict[str, str]) -> list[dict[str, str]]:
     return [make_work(int(gc.get("collections", "0"))), make_work(0, "incremental")]
 
@@ -244,6 +256,7 @@ def ok_mem(
     lines.append(fmt_kv("bork gc stats", gc))
     lines.extend(fmt_kv("bork gc work", d) for d in work_lines(gc))
     lines.append(fmt_kv("bork gc epoch", make_epoch(analyses=int(gc.get("collections", "0")))))
+    lines.extend(fmt_kv("bork gc memo", d) for d in memo_lines(gc))
     for s in snaps or []:
         lines.append(fmt_kv("bork arena snapshot", s))
     if extra:
@@ -268,6 +281,7 @@ def ok_timing(
         fmt_kv("bork gc stats", gc),
         fmt_kv("bork gc timing", timing if timing is not None else make_timing()),
         fmt_kv("bork gc epoch", make_epoch(timing=True, analyses=int(gc.get("collections", "0")))),
+        *(fmt_kv("bork gc memo", d) for d in memo_lines(gc)),
     ]
     if extra:
         lines.append(extra)
@@ -302,6 +316,8 @@ def make_accept_row(
         "timing_run_work": [] if policy == "off" else work_lines(t_gc),
         "gc_epoch": [] if policy == "off" else [make_epoch(analyses=int(gc["collections"]))],
         "timing_epoch": [] if policy == "off" else [make_epoch(timing=True, analyses=int(t_gc["collections"]))],
+        "gc_memo": [] if policy == "off" else memo_lines(gc),
+        "timing_memo": [] if policy == "off" else memo_lines(t_gc),
         "median_ns": 60_000_000,
         "min_ns": 55_000_000,
         "max_ns": 65_000_000,
@@ -1061,9 +1077,113 @@ def test_epoch_validation() -> None:
     loop = lambda a: {k: {"stable_loop": {"analyses": a if k == "full" else 0}} for k in helper.WORK_KINDS}
     assert helper.check_stable_epoch(phases, loop(4)) == []
     assert "vacuous" in helper.check_stable_epoch(phases, loop(0))[0]
+    settled = helper.epoch_phases([make_epoch(m) for m in ("1001", "1002", "exit")])
+    assert helper.check_stable_epoch(settled, loop(0), certified_noop=9) == [], "settled by the certificate, not vacuous"
     assert "unchanged=4" in helper.check_stable_epoch(phases, loop(5))[0]
     moved = helper.epoch_phases([lines[0], make_epoch("1002", epoch=4), make_epoch()])
     assert "phase_epoch_moved" in helper.check_stable_epoch(moved, loop(4))[0]
+
+
+def test_memo_validation() -> None:
+    for timing in (False, True):
+        for policy in helper.MEMO_POLICIES:
+            gc = make_gc(mode=policy, timing=str(int(timing))) | {"counted_polls": "12"}  # 5 collections + 7 no-ops
+            check = lambda lines, gc=gc, policy=policy, **kw: ";".join(helper.validate_memo(lines, gc, policy, timing, **kw))
+            ns = {"certified_ns": "70", "certified_max_ns": "20"} if timing else {}
+            good = make_memo(gc, noops=7, **ns)
+            assert check([good]) == ""
+            assert check(None) == check([]) == "INCOMPLETE(gc_memo_missing)"
+            assert check([good], markers=("1001", "exit")) == "INCOMPLETE(gc_memo_missing:1001)"
+            assert "markers" in check([{**good, "at": "1001"}, good])
+            for field in (*helper.MEMO_COUNTERS, *helper.MEMO_TIMES):
+                assert check([{k: v for k, v in good.items() if k != field}]) != "", f"missing {field}"
+            for bad, want in (
+                (dict(certified_noop="x"), "certified_noop"),
+                (dict(certified_noop="6"), "R3"),
+                (dict(certified_noop="8", noop_active="8"), "R4"),
+                (dict(miss_epoch="1"), "R5"),
+                (dict(miss_none="0", miss_legacy="5"), "miss_legacy=5"),
+                (dict(noop_active="6", noop_pressure_empty="1"), "noop_pressure_empty=1"),
+                (dict(noop_active="6", noop_pressure="1"), "noop_pressure=1"),
+                (dict(certified_ns="none") if timing else dict(certified_ns="7"), "certified"),
+            ):
+                assert want in check([good | bad]), (bad, check([good | bad]))
+            if timing:
+                assert "max=71" in check([good | dict(certified_max_ns="71")])
+            pressure = make_gc(mode=policy, k="256", timing=str(int(timing)), cause_pressure=5) | {"counted_polls": "12"}
+            assert "noop_active=7" in check([good], gc=pressure)
+            assert check([good | dict(noop_active="0", noop_pressure="7")], gc=pressure) == ""
+            early = make_memo(gc, "1001", noops=3)
+            assert check([early, good], markers=("1001", "exit")) == ""
+            assert "not monotonic" in check([make_memo(gc, "1001", noops=8), good], markers=("1001", "exit"))
+            # An older compiler or runtime: ordinary polls only, and never a certified one among them.
+            ordinary = make_memo(gc, miss_none="0", miss_legacy="5")
+            assert check([ordinary], gc=make_gc(mode=policy, timing=str(int(timing))), matched=False) == ""
+            assert "miss_legacy" in check([good | dict(miss_none="0", miss_legacy="5")], matched=False)
+    for policy in ("tracing", "off"):
+        assert helper.validate_memo([], None, policy, False) == []
+        assert "memo line" in helper.validate_memo([make_memo(make_gc())], make_gc(), policy, False)[0]
+    # A cell and a stored accept row both need it, from both processes.
+    gc = lambda t: make_gc(mode="rc", timing=t)
+    runs = [(0, "ok\n", "", 60_000_000, None), ok_mem(gc=gc("0")), ok_timing(gc=gc("1"))]
+    rc, obj = run_cell_mocked(base_args(policy="rc"), runs)
+    assert rc == 0 and obj["gc_memo"] and obj["timing_memo"] and obj["schema_version"] == 5, obj
+    for i, label in ((1, "gc_memo"), (2, "timing_memo")):
+        text = "\n".join(l for l in runs[i][2].splitlines() if not l.startswith("bork gc memo:"))
+        broken = [*runs[:i], (0, "ok\n", text, 60_000_000, None if i == 2 else 1000), *runs[i + 1:]]
+        assert f"INCOMPLETE({label}_missing)" in run_cell_mocked(base_args(policy="rc"), broken)[1]["status"]
+        rows = make_full_rows()
+        row = next(r for r in rows if r["policy"] == "rc-hybrid")
+        row[label] = []
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "rows.jsonl")
+            write_jsonl(path, rows)
+            assert f"INCOMPLETE({label}_missing)" in run_validate_accept(path).stderr
+
+
+def test_accept_checks_every_stored_memo_record() -> None:
+    def errors(policy: str, change: object, snapshots: list | None = None) -> str:
+        rows = make_full_rows()
+        row = next(r for r in rows if r["policy"] == policy and r["workload"] not in helper.STEADY_WORKLOADS)
+        if snapshots is not None:
+            row["snapshots"] = snapshots
+        change(row)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "rows.jsonl")
+            write_jsonl(path, rows)
+            return "\n".join(l for l in run_validate_accept(path).stderr.splitlines() if "_memo" in l)
+
+    timed = {"gc_memo": "0", "timing_memo": "1"}
+    for key, timing in timed.items():
+        gc = make_gc(mode="rc", timing=timing)
+        for policy in ("off", "tracing"):
+            assert errors(policy, lambda r: None) == ""
+            for at in ("exit", "1001"):
+                got = errors(policy, lambda r: r.update({key: [make_memo(gc, at)]}))
+                assert f"{key}: memo line in {policy} mode" in got, (key, policy, at, got)
+        for policy in helper.MEMO_POLICIES:
+            gc = make_gc(mode=policy, timing=timing)
+            assert errors(policy, lambda r: None) == ""
+            broken = make_memo(gc) | {"certified_noop": "1"}
+            assert "R3" in errors(policy, lambda r: r.update({key: [broken]}))
+            assert "R4" in errors(policy, lambda r: r.update({key: [make_memo(gc, noops=1)]}))
+            assert "R5" in errors(policy, lambda r: r.update({key: [make_memo(gc, miss_none="4")]}))
+            other = make_memo(make_gc(mode=policy, timing="1" if timing == "0" else "0"))
+            assert "certified" in errors(policy, lambda r: r.update({key: [other]})), "a record of the other process"
+            assert "INCOMPLETE" in errors(policy, lambda r: r.update({key: "not_instrumented"})), "a candidate is instrumented"
+    # Intermediate markers: as many as the row has snapshots, in order, and never decreasing.
+    gc = make_gc(mode="rc", timing="0")
+    snaps = [make_snapshot("1001"), make_snapshot("1002")]
+    at = lambda marker, miss: make_memo(gc, marker, miss_none=str(miss))
+    good = [at("1001", 2), at("1002", 4), at("exit", 5)]
+    assert errors("rc", lambda r: r.update(gc_memo=good), snaps) == ""
+    assert "missing:1001" in errors("rc", lambda r: r.update(gc_memo=good[1:]), snaps)
+    assert "not monotonic" in errors("rc", lambda r: r.update(gc_memo=[at("1001", 5), at("1002", 4), at("exit", 5)]), snaps)
+    assert "R3" in errors("rc", lambda r: r.update(gc_memo=[good[0] | {"certified_noop": "1"}, *good[1:]]), snaps), "a broken middle record"
+    assert "markers" in errors("rc", lambda r: r.update(gc_memo=good)), "a record nobody asked for"
+    # Rows of before #500 have no memo fields: fine where none may exist.
+    assert errors("tracing", lambda r: (r.pop("gc_memo"), r.pop("timing_memo"))) == ""
+    assert errors("off", lambda r: r.update(gc_memo="not_instrumented", timing_memo="not_instrumented")) == ""
 
 
 def test_pause_flag_and_pre_gate() -> None:
@@ -1182,6 +1302,8 @@ def main() -> int:
     test_paired_diff_and_retry()
     test_accept_mode_negative_cases()
     test_epoch_validation()
+    test_memo_validation()
+    test_accept_checks_every_stored_memo_record()
     test_pause_flag_and_pre_gate()
     test_ab_separate_compilers()
     test_ab_pre_gate_needs_both_sides()

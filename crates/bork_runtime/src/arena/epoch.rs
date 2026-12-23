@@ -1,6 +1,6 @@
 //! Graph Mutation Epoch (#499, RFC 0008 §9.5). The epoch changes whenever the set D of live dynamic arenas, or the
-//! multiset E of counted `(owner in D, target)` edges, may have changed. It proves topology only, never liveness, and
-//! no collection decision reads it.
+//! multiset E of counted `(owner in D, target)` edges, may have changed. It proves topology only, never liveness: the
+//! liveness certificate (`policy::Memo`, RFC 0008 §9.6), the one collection decision that reads it, adds the rest.
 //!
 //! False positives are allowed, false negatives are not: every new path that changes D or E needs a `changed` call
 //! and a regression test.
@@ -192,8 +192,26 @@ pub(super) const DIAG_BYTES: usize = std::mem::size_of::<Diag>() + std::mem::siz
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GraphEpochToken {
-    pub(crate) domain: u64,
-    pub(crate) value: u64,
+    domain: u64,
+    value: u64,
+}
+
+impl GraphEpochToken {
+    /// The graph has not changed since the token was taken. Needs no `RUNTIME` borrow and, unlike `stable_token`, says
+    /// nothing about stability. A thread has one runtime, so the token's domain is this thread's.
+    pub(super) fn is_current(self) -> bool {
+        EPOCH.get() == self.value
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_parts(domain: u64, value: u64) -> Self {
+        Self { domain, value }
+    }
+
+    #[cfg(test)]
+    pub(super) fn parts(self) -> (u64, u64) {
+        (self.domain, self.value)
+    }
 }
 
 /// `None` is never a hit, not even against `None`.
@@ -210,6 +228,13 @@ pub(crate) fn stable_token() -> Option<GraphEpochToken> {
     }
     let domain = RUNTIME.with(|r| r.try_borrow_mut().ok().and_then(|r| r.domain))?;
     Some(GraphEpochToken { domain, value })
+}
+
+/// `stable_token` for the collector, which has already ruled out a borrow, a transaction and a closed gate, and polls only
+/// in the domain it owns.
+pub(super) fn collector_token(domain: u64) -> Option<GraphEpochToken> {
+    let value = EPOCH.get();
+    (value != 0 && domain != 0).then_some(GraphEpochToken { domain, value })
 }
 
 // Test-only mutation switch: proves the oracle notices a missing hook.

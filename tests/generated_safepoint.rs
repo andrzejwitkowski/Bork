@@ -33,7 +33,7 @@ fn build_harness(dir: &Path) -> PathBuf {
     build_harness_variant(dir, false)
 }
 
-/// `mutate_latch` (mutation check only): erase the generated `bork_gc_poll` call in the loop-latch block
+/// `mutate_latch` (mutation check only): erase the generated `bork_gc_poll_tracked` call in the loop-latch block
 /// (`bb3`, the block whose terminator jumps back to the loop header) after MIR verification and lowering.
 /// MIR placement stays valid; only the LLVM emission loses the backedge poll.
 fn build_harness_variant(dir: &Path, mutate_latch: bool) -> PathBuf {
@@ -103,7 +103,7 @@ fn build_harness_variant(dir: &Path, mutate_latch: bool) -> PathBuf {
     builder.build_return(Some(&r)).expect("return");
 
     if mutate_latch {
-        // Mutation (r4890487055): erase only the LLVM `bork_gc_poll` call emitted for the loop-latch
+        // Mutation (r4890487055): erase only the LLVM `bork_gc_poll_tracked` call emitted for the loop-latch
         // safepoint. MIR placement/verification already passed in emit_module_from; only emission loses
         // the backedge poll. CollectionSafepoint lowering splits each safepoint into a guard block in the
         // home block plus a `gc.poll` block holding the call, so the latch poll lives in `gc.poll11`
@@ -116,7 +116,7 @@ fn build_harness_variant(dir: &Path, mutate_latch: bool) -> PathBuf {
                     CallSiteValue::try_from(*i)
                         .ok()
                         .and_then(|c| c.get_called_fn_value())
-                        .is_some_and(|f| f.get_name().to_bytes() == b"bork_gc_poll")
+                        .is_some_and(|f| f.get_name().to_bytes() == b"bork_gc_poll_tracked")
                 })
                 .collect()
         }
@@ -240,7 +240,7 @@ fn assert_exact_counts(bin: &Path) {
 
 #[test]
 fn removing_the_latch_poll_lowers_the_eager_count_by_exactly_the_backedges() {
-    // Mutation check (r4890487055): erase only the LLVM `bork_gc_poll` call in the latch block bb3.
+    // Mutation check (r4890487055): erase only the LLVM `bork_gc_poll_tracked` call in the latch block bb3.
     // MIR placement/verification are untouched (emit_module_from already passed); the exact EAGER
     // assertion must now fail by exactly 3 (one per loop iteration), while program output is unchanged.
     let dir = scratch("generated_safepoint_mutant");

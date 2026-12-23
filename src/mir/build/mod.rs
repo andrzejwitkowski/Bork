@@ -13,7 +13,7 @@ mod refs;
 pub(crate) mod sinks;
 mod stmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::body::*;
 use super::capability::{Capability, Unsupported};
@@ -221,6 +221,10 @@ pub(super) struct FnBuilder<'a> {
     pub(super) sink: ArenaTarget,
     /// Where each `val`/`var` initialiser was allocated, for deciding whether a `move` of an object may pass its handle.
     pub(super) decl_sinks: HashMap<Local, SinkKey>,
+    /// Array locals that may view an array they do not own, and array locals an owned element is stored through (#500).
+    /// Order-independent: a loop may take the view after the store.
+    pub(super) viewed_arrays: HashSet<Local>,
+    pub(super) stored_arrays: HashSet<Local>,
     /// Declarations whose initialiser is allocated in an outer arena (`sinks::decl_sinks`).
     pub(super) planned_sinks: HashMap<NodeId, sinks::Sink>,
     mode: Mode,
@@ -256,6 +260,8 @@ impl<'a> FnBuilder<'a> {
             bool_ty: tcx.prim_id(Prim::Bool),
             sink: ArenaTarget::Current,
             decl_sinks: HashMap::new(),
+            viewed_arrays: HashSet::new(),
+            stored_arrays: HashSet::new(),
             planned_sinks: sinks::decl_sinks(function, tcx),
             mode,
         }

@@ -429,7 +429,7 @@ Repeated cleanup of a slot in the `Released` state does not perform a release. T
 | Change | Description |
 |---|---|
 | `RefOp::{Create, Store, Rehome}` + `adaptive: bool` | from the type of the target slot. The verifier rejects a classifying `RefOp` without an explicit flag |
-| `StmtKind::CollectionSafepoint` | §8.4. Lowering: `if pending_flag { bork_gc_poll() }` |
+| `StmtKind::CollectionSafepoint` | §8.4. Lowering: `if pending_flag { bork_gc_poll_tracked() }` |
 | verifier | SP (§8.4), T1 (§5.5), O1 (§5.6) |
 
 Reclassification sites in codegen (state of `main`) get `adaptive` from the type: `lower.rs` (`RefOp`), `value_ops.rs` (closure copy, enum copy, element copies), `buf.rs`, `ref_ops.rs`, `mir/build/{own,place,refs,stmt}.rs`. **[AUDIT A1]**
@@ -441,7 +441,8 @@ Reclassification sites in codegen (state of `main`) get `adaptive` from the type
 | `bork_ref_create_adaptive(_out)`, `bork_ref_store_take_adaptive(_ptr)`, `bork_ref_rehome_adaptive(_out)` | new. They call `validate_adaptive_target` and `classify(.., adaptive = true)` |
 | `bork_ref_{clone_same_owner, move, drop, observe, equal, is_none}` | unchanged. `Back` is treated like `Strong` |
 | `bork_ref_release_observation_ptr`, observation drop | consuming (O1) |
-| `bork_gc_poll()` | safepoint (§8.4) |
+| `bork_gc_poll()` | safepoint (§8.4) of code that promises nothing about the graph hooks: never uses a certificate (§9.6) |
+| `bork_gc_poll_tracked()` | safepoint of code that emits every hook of §9.5; may use a certificate (§9.6). Optional: the compiler emits a weak definition that calls `bork_gc_poll()`, so an archive without the symbol still links |
 | `bork_force_collect()` | test harness only |
 | `RefKind::Back` | new `repr(u8)` variant |
 
@@ -555,6 +556,14 @@ Collection is **not** run inside `bork_arena_pop` or `bork_arena_reset`, because
 
 The MIR verifier is the source of truth for SP. **[AUDIT A5]**
 
+**Entry points (#500).** Generated code calls `bork_gc_poll_tracked`. Calling it is a promise that this compiler reports
+every graph mutation (§9.5, H1-H7). The compiler also emits a *weak* definition whose body only calls `bork_gc_poll`: a
+runtime archive that has the strong symbol overrides it, an older archive falls back to the ordinary poll. A program
+of an older compiler calls `bork_gc_poll` and keeps the ordinary collection on the release runtime. Under `debug-runtime`
+that holds only for compilers from 6374bfb on: an earlier one lacks the `SlotTake` hook, and the re-trace checkpoint (§9.5)
+may rightly abort its programs. Both polls MUST sit in one archive member: a weak definition never extracts one by itself. If a later runtime needs a hook this symbol
+does not promise, it MUST introduce a new symbol and stop treating this one as tracked.
+
 Hoisting a poll out of a loop is allowed only if there is no pending work before entering the loop, the pending work has been fully handled, or a periodic poll is kept inside the loop.
 
 ---
@@ -613,7 +622,7 @@ where `ResidualGarbage` is the dead arenas of D that survived RC, and `Pending` 
 5. If t dies, its drops perform `Release` for its edges and we apply steps 3–5 recursively (worklist).
 6. `MoveOut` into a protected temporary does not reduce reachability.
 7. Candidates generated during a collection go into the next generation.
-8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis.
+8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis, with one proven exception: a valid liveness certificate (§9.6) shows `ResidualGarbage = ∅`, so CI holds with an empty buffer.
 9. Resurrection through Weak upgrade (§3.5) reduces `ResidualGarbage`.
 
 **Theorem R (completeness of a single collection).** CI, TE+ and batch = whole buffer ⇒ `Garbage(S) = ResidualGarbage`.
@@ -653,9 +662,14 @@ R with a budget: when R's work since the last `Full` collection exceeds `β·(|D
 - *R-hybrid sampled budget.* R-hybrid charges `stats.members + stats.edges` once per executed collection (after `analyze` succeeds and before `destroy_set`), using checked arithmetic that fails closed via `collector_abort` on overflow. An executed `Full` sets `budget = HYBRID_BETA * (|D| + |E_D|)` (`HYBRID_BETA = 1`) and resets `spent = 0`; an executed `Incremental` adds `|S| + |E_S|` to `spent`. The denominator is explicitly **sampled** at the last executed `Full` (from pre-`destroy_set` `|D| + |E_D|`, not recomputed by scanning `D` on every `Incremental`). Starting from `spent = 0, budget = 0` with strict `spent > budget`, the first non-empty run is `Incremental` unless forced or `full_requested` is set (charging its cost), and the next unblocked poll with a candidate (or `EAGER` safepoint) runs `Full`. Blocked polls and read-only `analyze_now()` calls never alter `spent` or `budget`. Both `CANDIDATE_CAP` and `HYBRID_BETA` are implementation constants to be tuned in #394.
 - *Cost distinction.* The graph-analysis step is `O(|S| + |E_S|)`; total collection cost additionally includes real registry/trace-glue enumeration for `S` and, under `debug-runtime`, ledger and full-`D` checks. The `members + edges` budget is a heuristic, not an exact wall-clock measurement or a constant amortized-cost guarantee.
 
+- *Certificate (#500).* `full_requested` (soft cap) and `spent > budget` are cost heuristics, neither encodes a required
+  recovery: under CI an `Incremental` would find the same garbage. A certified no-op (§9.6) may therefore replace either
+  `Full`. It clears `full_requested` with the generation it belongs to and leaves `spent` and `budget` as they were, so
+  with `spent > budget` the first real analysis afterwards is still `Full`.
+
 ### 9.5 Graph Mutation Epoch (#499)
 
-Foundation for a liveness certificate (#500). No collection decision reads it.
+Foundation of the liveness certificate (§9.6), its only reader among the collection decisions.
 
 Let `D` be the set of live dynamic arenas of the domain (full `ArenaId`) and `E` the multiset of counted
 `(owner, target)` edges with `owner` in `D`, as traced from the drop registries. A token is `(domain, value)`, both
@@ -694,15 +708,104 @@ is a lower bound of recognised stability, neither the true share of unchanged to
 certificate. One line per marker and at exit, never in Off:
 `bork gc epoch: at= epoch=N|none invalidations= gate_activations= invalidations_{create,destroy,attribute,register,store,move_drop,callback}= unchanged_analyses= comparable_analyses= missing_tokens= stable_ns=N|none observed_ns=N|none`.
 `epoch == invalidations + gate_activations` and the seven causes sum to `invalidations`. None of this is read by any
-collection decision, and an unchanged analysis was **not** shown to be skippable.
+collection decision, and an unchanged analysis alone was **not** shown to be skippable.
 
-**Contract for #500.** Skipping an analysis needs at least `same epoch AND valid liveness certificate AND sufficient RC
-condition`. #500 owns: a certificate over all of `D`; proven absence of residual garbage; a valid token; RC tracking
-against a baseline, root-only acquire/release included; invalidation on graph change; overflow and missing-metadata
-handling; no lost pending work; P1-P5 preserved; fallback to the existing analysis. Before a token steers the collector
-it must come only from confirmed stable points (no arbitrary construction), an unexpectedly unstable checkpoint must
-fail loudly rather than pass, and compiler and runtime versions must match (an older compiler omits the `SlotTake`
-hook).
+An unchanged token never justifies skipping an analysis by itself: §9.6 states what else is needed.
+
+### 9.6 Liveness certificate (R-Memo, #500)
+
+R-pure and R-hybrid only. A stable, live graph need not be analysed again: a *certificate* taken from one real analysis
+settles later generations as empty collections (*certified no-op*).
+
+**Certificate.** Taken at a stable point `t0`. It holds the token `τ0` (§9.5), the fact `Garbage(D) = ∅`, and
+`base(v) = rc_0(v)` for every `v ∈ D`. `base` is stored sparsely: a map holds only arenas whose `rc` differs from it, so a
+missing entry means `rc(v) = base(v)`.
+
+**Theorem C.** Let all of D be live at `t0`, let a stable `t1` have the token `τ0`, and let `rc_1(v) >= base(v)` for every
+`v ∈ D`. Then `Garbage(D, t1) = ∅`.
+*Proof.* Live arenas are never garbage of S = D (Safety Lemma, §8.2), so D live at `t0` means `Reachable_0(D) = D`. Equal tokens mean equal D and equal E with multiplicity (§9.5), so `internal_1 = internal_0` and
+`external_1(v) = rc_1(v) - internal_1(v) >= rc_0(v) - internal_0(v) = external_0(v)`. Hence
+`BoundaryRoots_0 ⊆ BoundaryRoots_1`. Reachability over the same edges is monotone in its roots, so
+`D = Reachable_0(D) ⊆ Reachable_1(D)`. ∎
+
+Only the two stable points matter. A count that dips below its base and returns (3 → 2 → 3) does not break the premise, and
+neither does the identity of the external leases.
+
+**When it may be taken.** Only after a real analysis that found no garbage, with a stable token read before the analysis (an
+analysis changes no count and no edge), from the tracked poll (§8.4), without `EAGER`, for the causes Active, Pressure and
+PressureEmpty.
+
+- *After `Full`.* `S = D`, so `Garbage(D) = ∅` directly (Precision Lemma, §8.3).
+- *After `Incremental`.* `take_work` detaches the whole buffer, and only ids that left D are dropped from it. By CI and
+  Theorem R (§9.2) `Garbage(S) = ResidualGarbage`, so `Garbage(S) = ∅` means `ResidualGarbage = ∅`: no
+  dead arena is left in all of D although only S was visited, and `Garbage(D) = D − Live = ∅` (Precision Lemma). An empty batch is the case `S = ∅`: CI alone gives `ResidualGarbage = ∅`.
+- A batch that is cut short or pruned (#501) does not satisfy Theorem R and MUST NOT certify without a proof of its own.
+
+**Invariants.**
+
+- *RC-COVERAGE.* Every change of `strong_count` of a member of D while a certificate is valid is either noted with its
+  value before and after, or changes the token.
+- *GRAPH-COVERAGE.* Every change of D or E changes the token (§9.5). H3 and H5 judge the *owner argument* of a store while E
+  is traced from the *registry* owner, so generated code MUST pass the arena the slot is registered in; `debug-runtime`
+  checks it (TE+: `bind_handle` against `check_handles`). Compilers before #500 broke this for a `var` that views an
+  object's array (`var a = h.items` then `a[0] = r`, directly or from a closure): the edge changed under the binding's
+  lexical arena and an unchanged token. #500 rejects such a store (`borrowed-store-escapes`),
+  also when the view is taken in one function and stored through in another: what a closure does with an array it captures
+  by address is applied to the captured variable, nested closures included. No other way carries a view across a function:
+  parameters are immutable, a store through `&rw` is rejected, a returned array and a `move` capture are copies. They also gave a store of a
+  `move` closure into its own captures the arena of the call; the environment now records its arena and is the owner.
+- *DOMAIN-COMPAT.* Both hold for all code that ran in the domain since `t0`, not only for the caller of the poll.
+- `below` is exactly the number of arenas with `rc < base`. A hit needs a current token, no overflow and `below = 0`.
+- A certified no-op never moves `base`. Rebasing at 3 → 4 would turn the return to 3 into a false deficit, and taking the
+  minimum of two bases may describe a state that was never proven live.
+- Losing a certificate touches no candidate, generation, pressure or `full_requested`.
+- A certificate never selects an arena for destruction; it only replaces an analysis whose result is known to be empty.
+
+**RC-COVERAGE audit.** `strong_count` is written in three places.
+
+| Path | Write | Covered by |
+| --- | --- | --- |
+| `new_control` | initial 0 or 1 | H1 (dynamic arenas) |
+| `create_ref`, `clone_same_owner`, `observe`, raw retain, weak upgrade, `rehome` pin, hidden root | `retain_strong_internal` | noted after the increment |
+| `drop_ref_value`, slot, buffer and enum drops, `release_observation`, raw release, strong-root drop, `rehome` unpin; `RefSlot`/`BufRefs` of a lexical owner, which report no epoch | `release_strong_internal`, result > 0, target Alive | noted in the E1 block. A certificate implies an open gate and mode != Off, so E1's conditions hold whenever one exists |
+| any release to 0 | `release_strong_internal` → `destroy_control` | H2, before the call returns; a poll in between is blocked |
+| release on a `Destroying` or `Dead` target | `release_strong_internal` | the target left D: H2 |
+
+The hook does not depend on whether E1 accepted the candidate.
+
+**DOMAIN-COMPAT.** `bork build` links exactly one object, generated by one compiler, with one runtime archive, and the
+language has no foreign functions, so all code that mutates a domain comes from the compiler that emitted its polls. The
+symbol it calls therefore speaks for the whole domain. The ordinary poll never takes a certificate and drops an existing
+one; so do forced and `EAGER` collections, which always run the real analysis. Embedding a runtime with other mutating
+code is outside this model.
+
+**Consumption.** The trigger decides first and is unchanged (P1-P3). On a hit the whole buffer, `full_requested`, the
+pressure counters and the generation stamp are consumed as by an empty collection. CI is preserved because
+`ResidualGarbage = ∅`. An arena that dies later does so through a new release or a new edge, which either breaks the
+certificate or is noted, and which publishes its own event (E1/E2). P4 and P5 hold as before: destruction changes the
+token, so a generation created by `destroy_set` is never settled by an older certificate.
+
+**Bounds.** At most `CERT_DELTA_CAP = 1024` arenas may differ from their base; one more drops the certificate until the
+next real analysis (*overflow*), and a later decrease does not restore it. The check is O(1); consuming a generation costs
+the release of its buffer.
+
+**When it is worth taking.** Taking a certificate is optional, so skipping one is always sound. After 8 in a row without a
+hit, one is taken only if the graph is the one the previous analysis saw, or at every 16th analysis; a hit resets this. A
+program that changes the graph between all polls then does not pay for tracking, and one that comes to rest pays one more
+analysis. Such an analysis counts as `miss_none` for the next generation.
+
+**Limits.** `rc >= base` is sufficient, not necessary: a graph that stays live with a lower count is analysed again and
+gets a new base. Full `ArenaId`s must stay unique for the life of a domain.
+
+**Verification.** Test and `debug-runtime` builds run a `Full` analysis before every R collection: a certified no-op must
+match an empty set, a real analysis the identical set of ids, else the process aborts before anything is destroyed. The
+release archive contains none of this.
+
+**Telemetry.** One line per marker and at exit, R policies only: `bork gc memo: at= certified_noop= noop_active=
+noop_pressure= noop_pressure_empty= miss_none= miss_epoch= miss_below= miss_overflow= miss_legacy= certified_ns=N|none
+certified_max_ns=N|none`. A certified no-op is neither a collection nor an analysis, so
+`counted_polls = collections - cause_forced + certified_noop + deferred` and
+`collections - cause_forced - cause_eager = Σ miss_*`.
 
 ---
 
@@ -765,7 +868,7 @@ The metadata pin from phase 1 is an implementation mechanism. It is **not** a se
 
 *Pending-work contract (§12.1 "pending work must not be lost").* A set of arenas becomes garbage only when a lease is removed or when an external lease becomes an internal edge. The policy is told about each: **E1** a nonzero decrement of an Alive arena (`release_strong_internal`; this covers handle drops, rehome/store, buffers, enums, observation release and the drops of a collection itself); **E2** an internalization that changes no count (`register_glue` for `StrongRoot`, `RefSlot`, `BufRefs`, `Enum`: `register_strong_root`, adoption of an in-flight handle by a registered slot, registered buffers and enums); **E3** the gate flip, which in Policy T seeds one batch because the flipping lease may close a cycle among arenas that existed before it; R buffers from the flip on and needs no seed (Theorem G2, §7.2). Before the gate every event is ignored (Theorem G). `take_work` takes the whole batch with `mem::take` only after every blocking precondition passed; work generated while the garbage is destroyed accumulates into the next batch. Without E2 a transfer such as `register_strong_root(A, B)` over a settled `B -Back-> A` pair leaves an unreachable cycle that no decrement ever reports: the regression test runs it through ordinary non-EAGER safepoints and a hook-disabled twin proves it fails without the hook.
 
-*Poll.* `bork_gc_poll` returns without consuming anything when collection is off or the thread is not the owner, when `RUNTIME` is borrowed (shared or exclusive: probed with `try_borrow_mut`), before the gate, and while `IN_DESTRUCTION`, `PENDING` or `AWAITING` is set (this covers drop glue and `bork_arena_pop`/`bork_arena_reset`, which run through `destroy_control`). Otherwise: under `debug-runtime`, hard TE+ for every Alive arena (`verify_trace_all`, `verify_live_leases` inside a `HardScope`, so also under `BORK_LEASE_AUDIT=1`; `pins_outstanding` counts collector metadata pins, not observation pins, and a live observation is a valid residual root); take_work; `analyze_with(&batch)`; `charge`; `destroy_set`; republish the flag. Any failure after the batch was taken, panics included, aborts (`bork: collector aborted:`). The per-arena checkpoints in `run_drops` (`check_trace` before an arena's drops, `check_owner_empty` after) stay as they are. `force_collect` exists only under `cfg(test)` as a thin wrapper over the same pipeline; there is no public collection API.
+*Poll.* `bork_gc_poll` and `bork_gc_poll_tracked` (§9.6) return without consuming anything when collection is off or the thread is not the owner, when `RUNTIME` is borrowed (shared or exclusive: probed with `try_borrow_mut`), before the gate, and while `IN_DESTRUCTION`, `PENDING` or `AWAITING` is set (this covers drop glue and `bork_arena_pop`/`bork_arena_reset`, which run through `destroy_control`). Otherwise: under `debug-runtime`, hard TE+ for every Alive arena (`verify_trace_all`, `verify_live_leases` inside a `HardScope`, so also under `BORK_LEASE_AUDIT=1`; `pins_outstanding` counts collector metadata pins, not observation pins, and a live observation is a valid residual root); take_work; `analyze_with(&batch)`; `charge`; `destroy_set`; republish the flag. Any failure after the batch was taken, panics included, aborts (`bork: collector aborted:`). The per-arena checkpoints in `run_drops` (`check_trace` before an arena's drops, `check_owner_empty` after) stay as they are. `force_collect` exists only under `cfg(test)` as a thin wrapper over the same pipeline; there is no public collection API.
 
 *Not in M6d.* R-pure/R-hybrid (added by #392, §9.4), SmallArena (#393), the pressure/progress/active triggers (#394). *Language-level obligations:* T1 windows around a safepoint and the observation lifecycle O1 stay static verifier obligations (they cannot be checked at run time in release). Executable adaptive `Ref<T>` is public since #443/#450: the 39 level-C fixtures (#481: six Vec/SegVec growth-across-call fixtures) in `programs/build/adaptive_refs/` execute through the public build on the release and debug runtimes across Off / pending-driven `tracing` / `tracing`+EAGER (matrix report `docs/superpowers/plans/2026-12-17-481-matrix-report.md`), and the mandatory §11.3 C scenarios (unrooted cycle collected, Weak behind a loop backedge, upgrade in a guard during collection, ...) are executed by that corpus and the timing/mutation harnesses (`tests/adaptive_refs.rs`, `adaptive_timing.rs`, `adaptive_mutations.rs`, `adaptive_shapes.rs`, `executable_gate`, `generated_safepoint`, `safepoint_gate`, `mir_build`, `adaptive_publication`; obligation-to-run map: `docs/superpowers/plans/2026-12-14-450-443-acceptance-map.md`). The #403 Weak-behind-backedge run is `weak_behind_loop_backedge.bork`: the collecting loop latch is the only poll between the root drop and the observations; after the loop the same Weak is read directly through independent `Eq`, `if val` (`observe`) and `IsNone` (`?:`) observations, with executable MIR ordering asserted and a latch-poll-only LLVM mutation proof (`adaptive_timing::the_latch_poll_decides_when_the_weak_behind_the_backedge_expires`); no `Rehome`/conversion normalizes the Weak before those reads. The 10⁶-chain worklist case is covered at runtime level (`lease_oracle::long_chain_is_destroyed_without_recursion`), not as a Bork language program. Honest remaining limits: SmallArena done (#393; A6 partial), adaptive triggers (#394), no public collection API, no concurrent/thread-safe collection, no performance claim, no universal verifier completeness. The five executable-gate precision cases of #440 (field-owner facts across calls, per-iteration object identity at a repeated allocation site, transitive buffer summaries, same-index fields of different classes, nested class-field paths) are implemented, each with paired negative controls; final independent acceptance is pending review of the PR, and cases 3-5 have in-process verifier/emission evidence only (the public CLI still rejects their `unsafe` fixtures) (evidence: `docs/superpowers/plans/2026-12-14-440-evidence.md`). The representation behind them: a field storage key's alias class is its terminal declaring monomorphized class plus field index, and the exact access path is used only for revival bookkeeping (a store revives its exact single-step field; a later write drops only the revivals of the alias classes it may replace, an unknown destination drops all; nested places are never revived); the call effect summary is one fail-closed allowlist boolean per callee; `oid` is a must-fact naming the newest instance of a site on a path. Remaining conservative limits: the effect summary is per callee (a callee that writes any class field of any object, a fresh callee-owned object included, drops the caller's field-owner facts; unknown, external, closure, duplicate-name and recursive callees are impure; no per-argument precision); fields with the same terminal class and index always alias across objects and paths (no object-sensitive analysis); buffer summaries exclude recursive, duplicate-name and unknown callees; enum payload, `Some` and array-element projections keep the any-field-dead fallback; revival of nested places is deferred. Historical scope note: before #450 the capability gate was in place and none of these scenarios had been executed.
 
@@ -839,6 +942,7 @@ forced:    force_collect()
 
 - **Pending work MUST NOT be lost.** A collection takes the current generation, and after it finishes the pending state follows from `has_pending()` (including candidates generated during `destroy_set`), not from unconditional zeroing.
 - **Progress guarantee P.** If the gate is active and the graph has stabilized (no further mutations creating or removing edges to the arenas under consideration), then arenas that were dead at the moment of stabilization are reclaimed after at most `K + c` safepoints, where `c` is the number of additional collections in active drain (`c = 0` for T and for R with batch = the whole buffer, per Theorem R).
+- A certified no-op (§9.6) consumes a generation at the safepoint where the empty collection would have, so it moves no reclamation: P is unchanged.
 - The guarantee does not cover objects that legitimately became reachable again in the meantime (§3.5), nor programs that terminate earlier. The domain's memory returns when it ends.
 - A program executing infinitely many steps passes through infinitely many safepoints, because there is a safepoint on every backedge and at every return (§8.4).
 
