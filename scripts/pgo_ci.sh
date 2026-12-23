@@ -12,7 +12,8 @@ trap 'rm -rf "$work"' EXIT
 printf 'fun main() {}\n' > "$work/main.bork"
 message=$("$bork" build --layout=pgo -o "$work/main" "$work/main.bork" 2>&1)
 echo "bork build --layout=pgo: ${message:-applied}"
-mechanism='^(build\.rs|build/.*|crates/bork_runtime/pgo/.*|tools/pgo_runtime\.sh|scripts/pgo_ci\.sh|src/codegen/(link|layout/mod|layout/pgo)\.rs|tests/pgo_.*)$'
+# Everything between the command line and the linked program that `pgo` or `align,pgo` goes through, and the tests of it.
+mechanism='^(build\.rs|build/.*|crates/bork_runtime/pgo/.*|tools/pgo_runtime\.sh|scripts/pgo_ci\.sh|src/main\.rs|src/codegen/(mod|link|llvm/mod)\.rs|src/codegen/layout/.*|tests/(layout|pgo_.*)\.rs|\.github/workflows/ci\.yml)$'
 qualify=true
 if [[ $message == *"pgo (profile STALE: "* ]] && ! grep -qE "$mechanism" "$changed"; then
     qualify=false

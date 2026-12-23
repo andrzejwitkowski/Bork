@@ -5,7 +5,8 @@
 #   tools/bench_adaptive.sh \
 #       --mode smoke|calib|accept \
 #       --bork BIN \
-#       --runtime-lib LIB \
+#       [--runtime-lib LIB] \              (default: the archive of build.rs that BORK links; that is the one users get)
+#       [--layout LIST] \                  (bork build --layout, always strict; pgo excludes --runtime-lib)
 #       --runs N \
 #       [--workloads RE] \
 #       [--allocs paged,small] \
@@ -19,6 +20,7 @@ export LC_ALL=C
 mode=""
 bork=""
 runtime_lib=""
+layout=""
 timeout_s=""
 budget_s=""
 resume=""
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --mode) mode=$2; shift 2 ;;
         --bork) bork=$2; shift 2 ;;
         --runtime-lib) runtime_lib=$2; shift 2 ;;
+        --layout) layout=$2; [[ -n "$layout" ]] || { echo "--layout needs a value" >&2; exit 2; }; shift 2 ;;
         --timeout-s) timeout_s=$2; shift 2 ;;
         --budget-s) budget_s=$2; shift 2 ;;
         --resume) resume=1; shift ;;
@@ -64,7 +67,7 @@ case "$mode" in
     *) echo "invalid --mode: $mode (expected smoke|calib|accept)" >&2; exit 2 ;;
 esac
 [[ -x "$bork" ]] || { echo "compiler not executable: $bork" >&2; exit 2; }
-[[ -f "$runtime_lib" ]] || { echo "runtime lib not found: $runtime_lib" >&2; exit 2; }
+[[ -z "$runtime_lib" || -f "$runtime_lib" ]] || { echo "runtime lib not found: $runtime_lib" >&2; exit 2; }
 [[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "invalid --runs: $runs" >&2; exit 2; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -149,9 +152,16 @@ if [[ ${#all_files[@]} -eq 0 ]]; then
     exit 1
 fi
 
+# How the programs of this campaign are built. The first build shows whether the compiler can do it, and which runtime it links.
+build_args=(--bork "$bork")
+[[ -n "$runtime_lib" ]] && build_args+=(--runtime-lib "$runtime_lib")
+[[ -n "$layout" ]] && build_args+=(--layout "$layout")
+printf 'fun main() {}\n' > "$work/probe.bork"
+linked_lib=$(python3 "$helper" build-program "${build_args[@]}" --src "$work/probe.bork" --out "$work/probe") || exit 2
+
 bork_hash_pre=$(sha256sum "$bork" | awk '{print $1}')
-lib_hash_pre=$(sha256sum "$runtime_lib" | awk '{print $1}')
-header_line="# bench_adaptive mode=$mode runs=$runs bork_sha256=$bork_hash_pre lib_sha256=$lib_hash_pre"
+lib_hash_pre=$(sha256sum "$linked_lib" | awk '{print $1}')
+header_line="# bench_adaptive mode=$mode runs=$runs bork_sha256=$bork_hash_pre lib_sha256=$lib_hash_pre layout=${layout:-default}"
 echo "$header_line"
 
 results_tmp="$work/results.jsonl"
@@ -225,13 +235,12 @@ for f in "${all_files[@]}"; do
     # The compiler is not byte-reproducible and `cell_id` covers the binary, so a campaign keeps what it built:
     # resume measures the same executable. Built aside and renamed, so an interrupted build is never reused.
     if [[ -n "$out_file" ]]; then
-        key=$(printf '%s' "$(sha256sum < "$src") $bork_hash_pre $lib_hash_pre" | sha256sum | cut -c1-16)
+        key=$(printf '%s' "$(sha256sum < "$src") $bork_hash_pre $lib_hash_pre ${layout:-default}" | sha256sum | cut -c1-16)
         mkdir -p "$out_file.bin"
         bin="$out_file.bin/$name-$key"
     fi
     if [[ ! -x "$bin" ]]; then
-        BORK_RUNTIME_LIB="$runtime_lib" "$bork" build -o "$bin.tmp" "$src"
-        mv "$bin.tmp" "$bin"
+        python3 "$helper" build-program "${build_args[@]}" --src "$src" --out "$bin" > /dev/null
     fi
 
     args_base=(--mode "$mode" --workload "$name" --binary "$bin" --runs "$runs" --ops "$ops" --expect-exit "$expect_exit" --check "$check_eff" --bork-sha256 "$bork_hash_pre" --lib-sha256 "$lib_hash_pre")
@@ -271,7 +280,7 @@ if ! python3 "$helper" validate-survivors --mode "$mode" --jsonl "$results_tmp";
 fi
 
 bork_hash_post=$(sha256sum "$bork" | awk '{print $1}')
-lib_hash_post=$(sha256sum "$runtime_lib" | awk '{print $1}')
+lib_hash_post=$(sha256sum "$linked_lib" | awk '{print $1}')
 if [[ "$bork_hash_pre" != "$bork_hash_post" || "$lib_hash_pre" != "$lib_hash_post" ]]; then
     echo "ERROR: artifact hash changed during benchmark run!" >&2
     exit 1
@@ -297,8 +306,7 @@ if [[ "$mode" == "accept" ]]; then
                     --name "$pname" \
                     --op-src "$wdir/${op_name}.bork.in" \
                     --ctl-src "$wdir/${ctl_name}.bork.in" \
-                    --bork "$bork" \
-                    --runtime-lib "$runtime_lib" \
+                    "${build_args[@]}" \
                     --alloc "$alloc" \
                     --policy "$policy" \
                     --denom-mult "$dmult" \
@@ -327,6 +335,7 @@ if [[ "$mode" == "accept" ]]; then
         --expect-work "$expect_work" \
         --bork-sha256 "$bork_hash_pre" \
         --lib-sha256 "$lib_hash_pre" \
+        --layout "${layout:-default}" \
         --bork-sha256-post "$bork_hash_post" \
         --lib-sha256-post "$lib_hash_post" \
         --paired-diff-jsonl "$paired_tmp" \

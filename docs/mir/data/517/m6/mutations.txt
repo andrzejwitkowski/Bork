@@ -1,0 +1,7 @@
+program not compared with one that names the PGO runtime: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
+effective layout not compared with the requested one: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
+incomplete record accepted: test_accept_checks_the_layout_of_every_row AssertionError 
+BORK_RUNTIME_LIB of the caller leaks in: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
+historical rows pass as rows with a layout: test_accept_checks_the_layout_of_every_row AssertionError 
+changed program not noticed: test_a_program_is_built_with_the_layout_it_is_recorded_with AssertionError 
+harness builds without --layout-strict: in test_a_program_is_built_with_the_layout_it_is_recorded_with

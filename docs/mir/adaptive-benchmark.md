@@ -1,5 +1,15 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## Layouts and the measured runtime (#517, schema 10)
+
+- **Without `--runtime-lib` the harness measures the archive of `build.rs` that `bork build` links**, the one users get. `--runtime-lib` still names another one, for comparisons with older runtimes; both sides of a comparison must be built the same way.
+- `--layout align|pgo|align,pgo` (`bench_adaptive.sh`, and `ab`, `phases` and `paired-diff-retry` of the helper; `ab` also has `--baseline-layout`) builds with `--layout-strict`, always. `pgo` excludes `--runtime-lib`, because it chooses the runtime itself.
+- Every row has `layout`: requested, effective, strict, skipped with the reason, state and hash of the profile, hash and origin of the runtime, its codegen units and rustc with LLVM, target and CPU, LLVM of the compiler, linker, and the hash of the program. It is part of `cell_id`.
+- It comes from `bork build --layout-report`, which names the archive the link step used. For `pgo` that is not taken on trust: a second build that names the archive itself must give the same program to the byte. A program that has another layout than asked for is deleted and nothing is measured.
+- `validate-accept --layout` checks every row and both programs of every paired difference.
+- **Older rows** (schema 1-9) have no `layout`. That means unknown, not `none`. They validate as before, but never as rows with a layout. A compiler that cannot report still runs with `--runtime-lib` and without `--layout`; `accept` refuses such new rows, `smoke`, `calib`, `ab` and `phases` do not.
+- The final campaign (#503) needs a profile made for the final runtime (`crates/bork_runtime/pgo/README.md`). A stale one stops the runner before the first cell.
+
 ## #502: truncated closure (implemented, one gate unresolved) and local certificates (study)
 
     M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, KEEP WITH EXPLICIT EXCEPTION proposed (#517, #503). B0: REJECT. B1: REWORK, separate research issue

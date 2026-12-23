@@ -3,8 +3,8 @@
 use std::path::Path;
 
 /// `COMPATIBLE`, or why `build.rs` did not use the profile.
-const STATUS: &str = env!("BORK_RUNTIME_PGO_STATUS");
-const ARCHIVE: &str = env!("BORK_RUNTIME_PGO_LIB");
+pub(super) const STATUS: &str = env!("BORK_RUNTIME_PGO_STATUS");
+pub(super) const ARCHIVE: &str = env!("BORK_RUNTIME_PGO_LIB");
 
 pub(super) struct Pgo;
 
