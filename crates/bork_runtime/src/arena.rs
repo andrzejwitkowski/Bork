@@ -999,8 +999,26 @@ impl RuntimeState {
     ///
     /// # Safety
     /// `entry.value` is initialized for `entry.kind`.
+    #[inline]
     unsafe fn count_registered(&mut self, owner: usize, entry: &DropEntry) {
         let last = std::mem::take(&mut self.last_edge);
+        // The common case, a field that was just stored or is empty, without the generic trace.
+        if entry.kind == GlueKind::RefSlot {
+            // SAFETY: a `RefSlot` entry is an initialized handle.
+            match unsafe { crate::refs::counted_edge(entry.value.cast()) } {
+                None => return,
+                Some((slot, target)) if last == (owner, slot, target) => return,
+                Some(_) => {}
+            }
+        }
+        // SAFETY: Guaranteed by the caller.
+        unsafe { self.count_traced(owner, last, entry) }
+    }
+
+    /// # Safety
+    /// As `count_registered`.
+    #[inline(never)]
+    unsafe fn count_traced(&mut self, owner: usize, last: (usize, usize, usize), entry: &DropEntry) {
         let (mut scratch, controls) = (Vec::new(), &mut self.controls);
         // SAFETY: Guaranteed by the caller.
         unsafe {
@@ -1603,6 +1621,8 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
         if policy::is_dynamic(mode) {
             epoch::changed(epoch::Hook::Create);
         }
+        // Nobody reads the bound in the other modes, so registrations do not keep it there.
+        let internal_max = if runtime.config.mode.prunes() { InternalMax::ZERO } else { InternalMax::UNKNOWN };
         runtime.controls.insert(
             id,
             ArenaControl {
@@ -1616,7 +1636,7 @@ fn new_control(parent: ArenaId, mode: ArenaMode, strong_count: usize) -> *mut c_
                 state: ArenaState::Alive,
                 mode,
                 awaiting_children: false,
-                internal_max: InternalMax::ZERO,
+                internal_max,
             },
         );
         runtime.peak_controls = runtime.peak_controls.max(runtime.controls.len());
@@ -1955,6 +1975,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         #[cfg(feature = "debug-runtime")]
         let _mutation = debug::Mutation::begin();
         let mut runtime = runtime.borrow_mut();
+        let prunes = runtime.config.mode.prunes();
         let control = runtime
             .controls
             .get_mut(&id)
@@ -1965,7 +1986,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         if policy::is_dynamic(control.mode) && kind.internalizes() {
             epoch::changed(epoch::Hook::Register);
         }
-        let internal = policy::is_dynamic(control.mode) && kind.internalizes();
+        let internal = prunes && policy::is_dynamic(control.mode) && kind.internalizes();
         let drops = control.drops_mut();
         let cap_before = drops.capacity();
         drops.push(DropEntry {
@@ -2344,6 +2365,7 @@ pub(crate) fn retain_strong_internal(arena: *mut c_void) {
 }
 
 /// Retains `arena`; `edge` is the `(owner, slot)` the lease is stored in, if that owner is in D.
+#[inline(always)]
 pub(crate) fn retain_lease(arena: *mut c_void, edge: Option<(usize, usize)>) {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
@@ -2408,6 +2430,7 @@ pub(crate) fn release_strong_internal(arena: *mut c_void) {
 }
 
 /// Releases `arena`; `edge` only if the lease was stored in a slot, or registered as a root, of an owner in D.
+#[inline(always)]
 pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
     #[cfg(feature = "debug-runtime")]
     let _mutation = debug::Mutation::begin();
@@ -2548,11 +2571,14 @@ pub(crate) fn classify_with(source: *mut c_void, target: *mut c_void, adaptive: 
     }
 }
 
-/// I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
+/// The target is Alive, and I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
 pub(crate) fn validate_adaptive_target(target: *mut c_void) {
     let target = id_from_token(target);
     RUNTIME.with(|runtime| {
-        let mode = runtime.borrow().controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64())).mode;
+        let runtime = runtime.borrow();
+        let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
+        assert_eq!(control.state, ArenaState::Alive);
+        let mode = control.mode;
         #[cfg(feature = "debug-runtime")]
         if mode != ArenaMode::DynamicFree {
             debug::ledger::violation("I5'");

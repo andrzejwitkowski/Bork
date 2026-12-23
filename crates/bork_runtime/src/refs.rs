@@ -53,14 +53,17 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, ada
 
 /// `slot`: where the caller is about to store the handle, a slot of `source`. Also returns whether the handle is a counted
 /// lease of an owner in D. An in-flight handle (`None`) is an external lease until something stores or registers it.
+// Inlined, like the other steps of a store below: without it the owner flag costs 2-3% there (#501).
+#[inline(always)]
 fn create_in(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check_handle(target as usize, object as usize);
     assert!(!object.is_null(), "live Ref requires an object pointer");
     assert_eq!(state_of(source), ArenaState::Alive);
-    assert_eq!(state_of(target), ArenaState::Alive);
     if adaptive {
         validate_adaptive_target(target);
+    } else {
+        assert_eq!(state_of(target), ArenaState::Alive);
     }
     let kind = classify_with(source, target, adaptive);
     let mut in_d = false;
@@ -113,6 +116,7 @@ fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
 }
 
 /// `edge`: the handle was in a slot of an owner in D.
+#[inline(always)]
 fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool) {
     match reference.kind {
         RefKind::Strong | RefKind::Back => {
@@ -255,6 +259,7 @@ fn rehome(new_source: *mut c_void, reference: RefHandle, adaptive: bool) -> RefH
 }
 
 /// `slot` and the second result as in `create_in`.
+#[inline(always)]
 fn rehome_in(new_source: *mut c_void, reference: RefHandle, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
     if reference.kind == RefKind::None {
         return (RefHandle::none(), false);
