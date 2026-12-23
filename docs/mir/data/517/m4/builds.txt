@@ -1,0 +1,28 @@
+none compiler warnings A, P, S: [0, 0]
+cold 24 runs; 258 functions in the profile, 131 of them never ran in training
+newfn 24 runs; 264 functions in the profile, 137 of them never ran in training
+order 24 runs; 258 functions in the profile, 131 of them never ran in training
+cold compiler warnings A, P, S: [0, 0, 3]
+newfn compiler warnings A, P, S: [0, 0, 0]
+order compiler warnings A, P, S: [0, 0, 0]
+prev 24 runs; 257 functions in the profile, 130 of them never ran in training
+analyze 24 runs; 258 functions in the profile, 131 of them never ran in training
+prev compiler warnings A, P, S: [0, 0, 4]
+analyze compiler warnings A, P, S: [0, 0, 3]
+A-none: .text 794836, functions of the runtime 423, moved against the first 0 of 423, other offset in 64 bytes 0
+A-cold: .text 802996, functions of the runtime 428, moved against the first 421 of 421, other offset in 64 bytes 370
+A-newfn: .text 801844, functions of the runtime 429, moved against the first 313 of 423, other offset in 64 bytes 311
+A-order: .text 794836, functions of the runtime 423, moved against the first 0 of 423, other offset in 64 bytes 0
+A-analyze: .text 801940, functions of the runtime 423, moved against the first 295 of 423, other offset in 64 bytes 2
+A-prev: .text 793732, functions of the runtime 419, moved against the first 404 of 416, other offset in 64 bytes 335
+P-none: .text 849294, functions of the runtime 206, moved against the first 0 of 206, other offset in 64 bytes 0
+P-cold: .text 855886, functions of the runtime 206, moved against the first 95 of 206, other offset in 64 bytes 50
+P-newfn: .text 856174, functions of the runtime 212, moved against the first 96 of 206, other offset in 64 bytes 83
+P-order: .text 849342, functions of the runtime 206, moved against the first 65 of 206, other offset in 64 bytes 63
+P-analyze: .text 856094, functions of the runtime 206, moved against the first 66 of 206, other offset in 64 bytes 66
+P-prev: .text 847726, functions of the runtime 206, moved against the first 201 of 205, other offset in 64 bytes 178
+S-cold: .text 855918, functions of the runtime 206, moved against the first 0 of 206, other offset in 64 bytes 0
+S-newfn: .text 856302, functions of the runtime 212, moved against the first 96 of 206, other offset in 64 bytes 94
+S-order: .text 849294, functions of the runtime 206, moved against the first 96 of 206, other offset in 64 bytes 96
+S-analyze: .text 854622, functions of the runtime 207, moved against the first 198 of 206, other offset in 64 bytes 132
+S-prev: .text 847006, functions of the runtime 206, moved against the first 202 of 204, other offset in 64 bytes 131
