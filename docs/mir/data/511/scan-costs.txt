@@ -1,0 +1,22 @@
+# run 1
+all proven: a chain of 1024 | propagation=false | p50=35095 p95=35466 p99=38361 max=84566 ns | hits=1 propagated=0 units=0
+all proven: a chain of 1024 | propagation=true | p50=46787 p95=104584 p99=107149 max=165016 ns | hits=1 propagated=1023 units=2046
+nothing proven, smallest budget: 1022 wide roots, 2 held outside | propagation=false | p50=62856 p95=76291 p99=78676 max=108380 ns | hits=1022 propagated=0 units=0
+nothing proven, smallest budget: 1022 wide roots, 2 held outside | propagation=true | p50=33983 p95=53710 p99=55302 max=135040 ns | hits=1022 propagated=0 units=128
+nothing proven, half and half: 512 wide roots, 512 held outside | propagation=false | p50=24876 p95=39503 p99=41277 max=77634 ns | hits=512 propagated=0 units=0
+nothing proven, half and half: 512 wide roots, 512 held outside | propagation=true | p50=61614 p95=68386 p99=81491 max=195582 ns | hits=512 propagated=0 units=16448
+nothing proven, largest budget: 1 root with 33000 slots, 1023 held outside | propagation=false | p50=15819 p95=28934 p99=30246 max=69087 ns | hits=1 propagated=0 units=0
+nothing proven, largest budget: 1 root with 33000 slots, 1023 held outside | propagation=true | p50=78916 p95=168512 p99=176086 max=490919 ns | hits=1 propagated=0 units=32800
+nothing proven, small batch: 1 wide root, 1 held outside | propagation=false | p50=120 p95=121 p99=121 max=300 ns | hits=1 propagated=0 units=0
+nothing proven, small batch: 1 wide root, 1 held outside | propagation=true | p50=421 p95=421 p99=431 max=5040 ns | hits=1 propagated=0 units=96
+# run 2
+all proven: a chain of 1024 | propagation=false | p50=24996 p95=26469 p99=28473 max=46787 ns | hits=1 propagated=0 units=0
+all proven: a chain of 1024 | propagation=true | p50=73736 p95=76071 p99=77113 max=207524 ns | hits=1 propagated=1023 units=2046
+nothing proven, smallest budget: 1022 wide roots, 2 held outside | propagation=false | p50=33822 p95=53590 p99=55122 max=143004 ns | hits=1022 propagated=0 units=0
+nothing proven, smallest budget: 1022 wide roots, 2 held outside | propagation=true | p50=34073 p95=35205 p99=44242 max=49592 ns | hits=1022 propagated=0 units=128
+nothing proven, half and half: 512 wide roots, 512 held outside | propagation=false | p50=39223 p95=40054 p99=42819 max=94325 ns | hits=512 propagated=0 units=0
+nothing proven, half and half: 512 wide roots, 512 held outside | propagation=true | p50=61584 p95=65431 p99=76531 max=158824 ns | hits=512 propagated=0 units=16448
+nothing proven, largest budget: 1 root with 33000 slots, 1023 held outside | propagation=false | p50=25086 p95=25297 p99=27942 max=29274 ns | hits=1 propagated=0 units=0
+nothing proven, largest budget: 1 root with 33000 slots, 1023 held outside | propagation=true | p50=78916 p95=84196 p99=124821 max=273477 ns | hits=1 propagated=0 units=32800
+nothing proven, small batch: 1 wide root, 1 held outside | propagation=false | p50=270 p95=290 p99=300 max=1914 ns | hits=1 propagated=0 units=0
+nothing proven, small batch: 1 wide root, 1 held outside | propagation=true | p50=431 p95=431 p99=441 max=5070 ns | hits=1 propagated=0 units=96

@@ -1761,6 +1761,7 @@ fn child_body() {
             eprintln!("SURVIVED");
         }),
         case if case.starts_with("memo_") => super::memo_tests::child_case(case, announce_drop),
+        case if case.starts_with("propagate_") => super::propagate_tests::child_case(case),
         #[cfg(feature = "debug-runtime")]
         other => debug_cases(other),
         #[cfg(not(feature = "debug-runtime"))]

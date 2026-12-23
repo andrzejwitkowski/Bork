@@ -1,5 +1,87 @@
 # Adaptive collector triggers & benchmark report (#394 / RFC 0008 §12.1, §13)
 
+## #511: propagation inside the batch
+
+    RECOMMENDATION: KEEP
+    FORMAL ACCEPTANCE: NOT_RUN (full smoke, calibration and accept are left to #503)
+    #394: OPEN
+
+Contract and proof: RFC 0008 §9.7 (Lemma B). Specification: `docs/superpowers/plans/2026-12-23-511-batch-propagation.md`. Rows, hashes and commands:
+`docs/mir/data/511/`. Base 8d58c39 (M9d), candidate 66d06a7, same compiler. Shared desktop, not isolated. All numbers are of the production code; those
+of the prototype are in the #507 section below.
+
+**What it does.** A candidate with a root proves the candidates it points to, and so on, inside one batch. The scan may spend `64 + 32 * N0` units (registry
+entries and slots), where `N0` counts the candidates without a root of their own.
+
+### `adaptive_fanout`
+
+| N | policy, K/WORK | base ms | candidate ms | analyses | members + edges |
+|---|---|---|---|---|---|
+| 1000 | rc, 1/0 | 51 | 3.9 | 1000 -> 1 | 1,501,501 -> 3,001 |
+| 3000 | rc, 1/0 | 346 | 8.4 | 3000 -> 1 | 13,504,501 -> 9,001 |
+| 10,000 | rc, 1/0 | 4108 | 16.6 | 10,000 -> 1 | 150,015,001 -> 30,001 |
+| 10,000 | rc, 256/64 | 419 | 15.0 | 1001 -> 1 | 15,042,001 -> 30,001 |
+| 100,000 | rc, 1/0 | TIMEOUT (20 s) | 316 | 1 | 300,001 |
+| 100,000 | rc, 256/64 | TIMEOUT (20 s) | 307 | 1 | 300,001 |
+
+rc-hybrid gives the same counts and similar times (`scaling.jsonl`). The work is linear in N. From 10,000 to 100,000 nodes the time grows 19x, most of it outside the collector
+(pruning takes 31 ms of 316). The one analysis is the one that finds the dead cycle at the end. **The matrix cells that timed out in M9d are ok** in both
+allocators, both policies and at both 1/0 and 256/64: 8 of 8, 0.21-0.46 s. The base at N=100,000 and 1/0 was not run again; its TIMEOUT is that of M9d.
+
+### Width of the nodes (N=3000, rc)
+
+| handle slots per node | K/WORK | analyses | proven by propagation | units | candidate ms (base) |
+|---|---|---|---|---|---|
+| 2 | 1/0 and 256/64 | 1 | 2999 of 3001 | 11,996 and 6,598 | 8.4 and 5.4 (346 and 37) |
+| 22 | 1/0 and 256/64 | 1 | 2999 and 2997 of 3001 | 71,976 and 66,600 | 16.7 and 17.1 (1482 and 178) |
+| 64 | 1/0 | 1 | 2999 of 3001 | 197,934 | 28.6 (3578) |
+| 64 | 256/64 | 334 (fallback) | 1665 of 3001 | 117,216 | 385 (372) |
+
+64 slots at 256/64 are past the budget of 32 per candidate: about half of a batch is proven, the rest is analysed as before. The constants stay as they are.
+
+### Cost of a scan
+
+`prune` alone, p50 of 1000 calls, two runs:
+
+| batch | units | direct roots only | with propagation |
+|---|---|---|---|
+| 1 wide root, 1 held outside: nothing proven | 96 | 0.12-0.27 us | 0.42-0.43 us |
+| 1022 wide roots, 2 held outside: nothing proven | 128 | 34-63 us | 34 us |
+| 512 wide roots, 512 held outside: nothing proven | 16,448 | 25-39 us | 62 us |
+| 1 root with 33,000 slots, 1023 held outside: nothing proven | 32,800 (the maximum) | 16-25 us | 79 us (p99 125-176, max 490) |
+| a chain of 1024, all proven | 2,046 | 25-35 us | 47-74 us |
+
+*The 2x warning threshold is passed* by failed scans, up to 5x at the maximum budget. Explained: a unit costs about 2 ns, and direct pruning alone is very cheap. A
+failed scan is always followed by an analysis of at least `N0` arenas. In whole programs where the scans fail it does not show: 64-slot nodes at 256/64
+0.993 (0.974-1.010), dynamic `Vec` at 1/0 0.998 (0.994-1.004), 21 pairs each.
+
+### Throughput A/B (21 pairs, candidate / M9d, small, gate 1.03)
+
+| workload | policy | median | interval | verdict |
+|---|---|---|---|---|
+| A/A `op_ref_update` | off | 0.996 | 0.990-1.005 | (noise) |
+| `op_ref_update` | off | 1.008 | 1.004-1.018 | PASS |
+| `op_ref_pop` (pre-gate) | off / rc / rc-hybrid | 1.014 / 0.995 / 0.990 | up to 1.021 | PASS x 3 |
+| `arena_baseline` (pre-gate) | rc | 0.840 | 0.833-0.846 | PASS (code placement, as in M9d; no gain is claimed) |
+| `adaptive_churn` | rc | 0.995 | 0.982-1.006 | PASS |
+| `adaptive_churn_noalloc` | rc | 1.013 | 1.011-1.022 | PASS |
+| `op_ref_update` | rc | **1.089**, then 1.015 / 1.010 / 1.002 | 1.076-1.104, then up to 1.025 | first series REGRESSION, **not confirmed** |
+
+`op_ref_update` / rc: every candidate has a root, so no scan ever runs. The candidate executes 0.15% more instructions; cycles are 1.009, 1.006 and 0.989 of the base in
+three rounds. The cause of the first series was not found.
+
+### Correctness
+
+- Runtime suite in debug, `debug-runtime` and release: 348 / 412 / 348 passed, 0 failed. Compiled suites (7) and lease audits: 0 failed. The rest is left to CI.
+- The oracle now checks every pruned candidate against a `Full` analysis. 600 random programs, each run with the ordinary poll, the certificate, direct roots and
+  propagation: the same arenas reclaimed at the same safepoint, the same generation left behind.
+- 13 mutations, all caught (`mutations.txt`).
+
+### Limits
+
+- Only through candidates of the batch, and never through an enum. The dynamic `Vec` at 1/0 stays quadratic (#512); at 256/64 it runs half the analyses (547 -> 268, rc).
+- The budget bounds steps, not time.
+
 ## #507: a certificate that survives additive changes
 
     DECISION: REJECTED after a census, nothing implemented
@@ -45,7 +127,7 @@ dropping them). A prototype limited to 16 slots per candidate:
 - `fanout` as a whole process: N=10,000 in about 40 ms instead of 4.4-5.0 s, N=100,000 in 0.2-0.45 s (`times.txt`, three runs with the prototype, one without).
 - It needs no new field and nothing on store, retain or release. It reads no slot unless a batch has a candidate without a root.
 - 112 runs against the `Full` oracle, half of them with the prototype: no difference. Output and destroyed arenas are equal with and without it.
-- It is a prototype: no A/B against the 3% gate, no full matrix, no test in the repository. That is left to #511.
+- It is a prototype: no A/B against the 3% gate, no full matrix, no test in the repository. That is left to #511 (done, above).
 
 **Still open.** The dynamic `Vec` stays quadratic at the defaults: its buffer has N edges, so a bounded scan cannot use it.
 It needs a stored witness, and `ArenaControl` has no free bytes.

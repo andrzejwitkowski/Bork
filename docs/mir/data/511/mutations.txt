@@ -1,0 +1,13 @@
+1 start from a candidate without a root: DETECTED by 2: memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full, propagate_tests::a_buffer_is_read_only_if_the_budget_covers_all_of_it
+2 pass through arenas outside the batch: DETECTED by 2: propagate_tests::a_path_through_an_arena_outside_the_batch_proves_nothing, propagate_tests::every_entry_looked_at_is_paid
+3 add a candidate twice: DETECTED (process died) : (signal: 6, SIGABRT: process abort signal)
+4 stale index after swap: DETECTED (process died) : (signal: 6, SIGABRT: process abort signal)
+5 no limit for a wide buffer: DETECTED (process died) : (signal: 6, SIGABRT: process abort signal)
+6 entries passed over are free: DETECTED by 2: propagate_tests::a_buffer_is_read_only_if_the_budget_covers_all_of_it, propagate_tests::an_enum_is_never_traced
+6b cheap entries are free: DETECTED by 13: propagate_tests::a_candidate_that_died_is_neither_proven_nor_in_the_way, propagate_tests::a_full_that_is_due_is_not_replaced, propagate_tests::a_mixed_batch_keeps_only_what_is_dead
+7 trace before paying: DETECTED by 15: propagate_tests::a_buffer_is_read_only_if_the_budget_covers_all_of_it, propagate_tests::a_candidate_that_died_is_neither_proven_nor_in_the_way, propagate_tests::a_full_that_is_due_is_not_replaced
+7b enum glue traced for one unit: DETECTED by 1: propagate_tests::an_enum_is_never_traced
+8 settles one too early: DETECTED by 9: memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full, memo_tests::the_oracle_aborts_on_a_false_hit_and_on_a_lost_arena, propagate_tests::a_buffer_is_read_only_if_the_budget_covers_all_of_it
+9 prune although a Full is due: DETECTED by 5: memo_tests::a_no_op_leaves_the_hybrid_budget_and_the_next_analysis_is_full, propagate_tests::a_full_that_is_due_is_not_replaced, prune_tests::a_full_that_is_due_finds_garbage_outside_the_batch
+10 wrong proof, the proof check removed: DETECTED by 1: propagate_tests::the_oracle_aborts_on_a_wrong_proof_that_another_candidate_hides
+11 proven candidates stay in the batch: DETECTED by 1: propagate_tests::the_oracle_aborts_on_a_wrong_proof_that_another_candidate_hides

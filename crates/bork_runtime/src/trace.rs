@@ -66,6 +66,20 @@ pub(crate) unsafe fn for_each_lease(entry: &DropEntry, scratch: &mut Vec<(usize,
     visited.get()
 }
 
+/// What `for_each_lease` would do with `entry`, known without doing it: the slots it would look at, at least 1 for the entry itself. `None`
+/// for `Enum`: generated glue has no price and cannot be stopped.
+///
+/// # Safety
+/// As `for_each_lease`.
+pub(crate) unsafe fn scan_cost(entry: &DropEntry) -> Option<usize> {
+    match entry.kind {
+        // SAFETY: Guaranteed by the caller.
+        GlueKind::BufRefs => Some(unsafe { (*entry.value.cast::<BufHeader>()).cap }.max(1)),
+        GlueKind::Enum => None,
+        GlueKind::StrongRoot | GlueKind::RefSlot | GlueKind::Opaque | GlueKind::Observation | GlueKind::VecRefs | GlueKind::Closure => Some(1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +128,25 @@ mod tests {
         let slot = handle(RefKind::Strong, 0x50);
         assert_eq!(leases(&entry(GlueKind::RefSlot, slot_ptr(&slot))), vec![Lease::Handle { slot: (&raw const slot).addr(), target: 0x50 }]);
         assert_eq!(leases(&entry(GlueKind::StrongRoot, 0x60 as *mut c_void)), vec![Lease::Root { target: 0x60 }]);
+    }
+
+    #[test]
+    fn the_cost_of_an_entry_covers_what_the_trace_visits() {
+        let slots = [RefHandle::none(), handle(RefKind::Weak, 0x20), handle(RefKind::Strong, 0x10)];
+        for cap in 0..=slots.len() {
+            let mut header = BufHeader { ptr: slots.as_ptr().cast_mut(), cap };
+            let e = entry(GlueKind::BufRefs, std::ptr::from_mut(&mut header).cast());
+            // SAFETY: the header describes the live `slots`.
+            let (cost, visited) = unsafe { (scan_cost(&e), for_each_lease(&e, &mut Vec::new(), &mut |_| {})) };
+            assert_eq!((cost, visited), (Some(cap.max(1)), cap));
+        }
+        for kind in [GlueKind::RefSlot, GlueKind::StrongRoot, GlueKind::Opaque, GlueKind::Observation] {
+            // SAFETY: the slot is a live handle; the other kinds do not read the value.
+            let (cost, visited) = unsafe { (scan_cost(&entry(kind, slot_ptr(&slots[2]))), for_each_lease(&entry(kind, slot_ptr(&slots[2])), &mut Vec::new(), &mut |_| {})) };
+            assert!(visited <= cost.unwrap() && cost == Some(1), "{kind:?}");
+        }
+        // SAFETY: an enum is not looked into.
+        assert_eq!(unsafe { scan_cost(&entry(GlueKind::Enum, 0x70 as *mut c_void)) }, None);
     }
 
     fn slot_ptr(slot: &RefHandle) -> *mut c_void {

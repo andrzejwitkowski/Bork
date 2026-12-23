@@ -10,6 +10,7 @@ use super::gc_config::{GcConfig, GcMode};
 use super::memo_tests::{certified, cfg, churn, poll, MODES};
 use super::policy::{Pruned, CANDIDATE_CAP};
 use super::policy_tests::{alive, dynamic, object, slot_in};
+use super::propagate_tests::buffer;
 use super::*;
 use crate::refs::*;
 
@@ -247,19 +248,11 @@ fn a_growing_buffer_keeps_its_counts() {
     pure(|| unsafe {
         let (_a, b) = gated_pair();
         let t = dynamic();
-        let buffer = |cap: usize| {
-            let slots = bork_arena_alloc(b, cap * std::mem::size_of::<RefHandle>(), 8).cast::<RefHandle>();
-            std::ptr::write_bytes(slots.cast::<u8>(), 0, cap * std::mem::size_of::<RefHandle>());
-            let header = bork_arena_alloc(b, 16, 8).cast::<BufHeader>();
-            header.write(BufHeader { ptr: slots, cap });
-            bork_arena_register_glue(b, header.cast(), GlueKind::BufRefs as u32, Some(bork_buf_drop_refs), None);
-            slots
-        };
-        let old = buffer(2);
+        let old = buffer(b, 2, None);
         for i in 0..2 {
             bork_ref_store_take_adaptive(old.add(i), b, bork_ref_create_adaptive(b, t, object(t)));
         }
-        let new = buffer(4);
+        let new = buffer(b, 4, None);
         let bytes = 2 * std::mem::size_of::<RefHandle>();
         std::ptr::copy_nonoverlapping(old, new, 2);
         std::ptr::write_bytes(old.cast::<u8>(), 0, bytes);
@@ -351,7 +344,8 @@ fn a_dead_cycle_in_a_batch_with_a_large_live_graph() {
     }
 }
 
-/// A holder in D is no root: what it holds is analysed, live or dead.
+/// A holder in D is no root: what it holds is analysed, live or dead. The holder is no candidate here; one that is, and has a root,
+/// proves what it holds (`propagate_tests`).
 #[test]
 fn a_dynamic_holder_proves_nothing() {
     both(|| unsafe {
@@ -360,6 +354,7 @@ fn a_dynamic_holder_proves_nothing() {
         handle(b, a);
         handle(holder, a);
         handle(b, holder);
+        assert_eq!(poll(), Outcome::PrunedNoop); // the holder leaves the buffer
         bork_arena_release_strong(a);
         bork_arena_release_strong(b);
         assert_eq!(poll(), Outcome::Collected(0));
@@ -471,7 +466,8 @@ fn only_tracked_polls_of_r_prune() {
         collector_test(GcConfig { eager, ..cfg(mode, 1, 0) }, move || unsafe {
             let (a, b) = (dynamic(), dynamic());
             handle(b, a);
-            churn(b);
+            bork_arena_release_strong(a);
+            churn(b); // `b` has a root and would prove `a`
             assert_eq!(collect_once(entry), Outcome::Collected(0), "{mode:?} {entry:?}");
             assert_eq!(collector::prune_stats(), Default::default());
         });
@@ -483,10 +479,13 @@ fn only_tracked_polls_of_r_prune() {
 fn certificates_come_only_from_an_analysis() {
     pure(|| unsafe {
         let (a, b) = gated_pair();
-        dynamic();
-        churn(b);
-        churn(a); // held by `b` alone
+        let rooted = dynamic();
+        churn(rooted); // pruned, and it holds nothing
+        churn(a); // held by `b` alone, which is no candidate
+        let before = seeds();
         assert_eq!(poll(), Outcome::Collected(0));
+        let now = seeds();
+        assert_eq!((now.checked - before.checked, now.hits - before.hits, now.propagated), (2, 1, 0));
         assert!(certified());
         churn(a);
         assert_eq!(poll(), Outcome::CertifiedNoop);

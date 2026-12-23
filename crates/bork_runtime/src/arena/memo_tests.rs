@@ -78,7 +78,10 @@ unsafe fn certified_cycle() -> (*mut c_void, *mut c_void) {
     handle(a, b);
     handle(b, a);
     bork_arena_release_strong(a);
+    // A certificate needs an analysis, and `b` would prove `a` without one.
+    let was = tests_hooks::PROPAGATION_DISABLED.replace(true);
     assert_eq!(poll(), Outcome::Collected(0));
+    tests_hooks::PROPAGATION_DISABLED.set(was);
     assert!(certified() && !pending() && flag() == 0);
     (a, b)
 }
@@ -424,6 +427,9 @@ fn an_empty_batch_may_certify_and_be_settled() {
                 let (a, b) = (dynamic(), dynamic());
                 handle(a, b);
                 handle(b, a);
+                bork_arena_retain_strong(b);
+                bork_arena_release_strong(b);
+                assert_eq!(poll(), Outcome::PrunedNoop); // `b` leaves the buffer, so nothing proves `a` below
                 bork_arena_release_strong(a);
                 (a, b)
             };
@@ -587,9 +593,19 @@ fn a_no_op_consumes_the_soft_cap_request_with_its_generation() {
 /// What one poll did, with a certified no-op counted as the empty collection it stands for.
 type Step = (i64, Vec<bool>, bool, u8, (u64, bool, Option<u64>, u64));
 
-/// One random program with the given poll entry, with or without pruning: the observable state after every poll, the no-ops and the arenas destroyed.
-unsafe fn trace_of(seed: u64, entry: Entry, prune: bool) -> (Vec<Step>, u64, u64, u64) {
-    tests_hooks::PRUNE_DISABLED.set(!prune);
+/// How much of pruning a random program runs with.
+#[derive(Clone, Copy, PartialEq)]
+enum Prune {
+    Off,
+    DirectRoots,
+    Propagation,
+}
+
+/// One random program with the given poll entry and pruning: the observable state after every poll, the no-ops, the arenas destroyed
+/// and what pruning did.
+unsafe fn trace_of(seed: u64, entry: Entry, prune: Prune) -> (Vec<Step>, u64, collector::PruneStats, u64) {
+    tests_hooks::PRUNE_DISABLED.set(prune == Prune::Off);
+    tests_hooks::PROPAGATION_DISABLED.set(prune != Prune::Propagation);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut nodes: Vec<(*mut c_void, usize)> = Vec::new(); // token, external leases we hold
     let mut slots: HashMap<usize, Vec<*mut RefHandle>> = HashMap::new();
@@ -648,36 +664,42 @@ unsafe fn trace_of(seed: u64, entry: Entry, prune: bool) -> (Vec<Step>, u64, u64
     }
     assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0);
     assert_relations();
-    (steps, collector::memo_stats().noops(), collector::prune_stats().noops(), collector::stats().arenas_destroyed)
+    (steps, collector::memo_stats().noops(), collector::prune_stats(), collector::stats().arenas_destroyed)
 }
 
-/// P1-P5: under every trigger configuration the ordinary poll, the certificate and the certificate with pruning reclaim the same arenas at the same safepoint and leave the same
-/// generation behind.
+/// P1-P5: under every trigger configuration the ordinary poll, the certificate, pruning by direct roots and pruning with propagation reclaim the
+/// same arenas at the same safepoint and leave the same generation behind.
 #[test]
 fn the_certificate_and_pruning_change_neither_what_is_reclaimed_nor_when() {
     for mode in MODES {
+        let mut propagated = 0;
         for (k, work) in [(1, 0), (256, 64), (3, 2), (5, 0), (DEFAULT_K, DEFAULT_WORK)] {
             let (mut noops, mut destroyed, mut pruned) = (0, 0, 0);
             for seed in 1..=60u64 {
-                let run = |entry: Entry, prune: bool| {
+                let run = |entry: Entry, prune: Prune| {
                     let (tx, rx) = std::sync::mpsc::channel();
                     // SAFETY: the script uses the runtime ABI as generated code does.
                     collector_test(cfg(mode, k, work), move || tx.send(unsafe { trace_of(seed, entry, prune) }).unwrap());
                     rx.recv().unwrap()
                 };
-                let (ordinary, none, _, _) = run(Entry::Poll, true);
-                let (tracked, hits, no, freed) = run(Entry::PollTracked, false);
-                assert_eq!((none, no), (0, 0));
-                let (with_pruning, _, settled, _) = run(Entry::PollTracked, true);
-                assert_eq!(ordinary, with_pruning, "pruning: {mode:?} K={k} WORK={work} seed {seed}");
-                pruned += settled;
-                assert_eq!(ordinary, tracked, "{mode:?} K={k} WORK={work} seed {seed}");
+                let (ordinary, none, _, _) = run(Entry::Poll, Prune::Propagation);
+                let (tracked, hits, off, freed) = run(Entry::PollTracked, Prune::Off);
+                assert_eq!((none, off), (0, Default::default()));
+                let (direct, _, d, _) = run(Entry::PollTracked, Prune::DirectRoots);
+                assert_eq!((d.seeds.propagated, d.seeds.units), (0, 0));
+                let (full, _, p, _) = run(Entry::PollTracked, Prune::Propagation);
+                for (what, steps) in [("certificate", tracked), ("direct roots", direct), ("propagation", full)] {
+                    assert_eq!(ordinary, steps, "{what}: {mode:?} K={k} WORK={work} seed {seed}");
+                }
+                pruned += d.noops();
+                propagated += p.seeds.propagated;
                 noops += hits;
                 destroyed += freed;
             }
             // K=256 with few polls reaches a collection through pressure only, and rarely.
             assert!((noops > 0 && pruned > 0 && destroyed > 0) || k == 256, "{mode:?} K={k} WORK={work}: noops={noops} pruned={pruned} destroyed={destroyed}");
         }
+        assert!(propagated > 0, "{mode:?}: the programs never use the propagation");
     }
 }
 
