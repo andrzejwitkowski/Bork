@@ -1,0 +1,824 @@
+diff -ruN -x target -x Cargo.lock base/Cargo.toml rt/Cargo.toml
+--- base/Cargo.toml	2026-12-23 10:47:20.191239420 +0100
++++ rt/Cargo.toml	2026-12-23 10:47:20.192299352 +0100
+@@ -8,3 +8,5 @@
+ 
+ [features]
+ debug-runtime = []
++
++[workspace]
+diff -ruN -x target -x Cargo.lock base/src/arena/collector.rs rt/src/arena/collector.rs
+--- base/src/arena/collector.rs	2026-12-23 10:47:20.191396901 +0100
++++ rt/src/arena/collector.rs	2026-12-23 10:48:51.437502386 +0100
+@@ -1017,12 +1017,14 @@
+         #[cfg(not(test))]
+         let enabled = true;
+         if tracked && enabled && !runtime.policy.full_due() {
+-            let RuntimeState { policy, controls, .. } = &mut *runtime;
++            let RuntimeState { policy, controls, last_edge, .. } = &mut *runtime;
++            super::witness::exact_before(controls, &policy.candidates().unwrap_or_default());
+             #[cfg(any(test, feature = "debug-runtime"))]
+             let before = policy.candidates().unwrap_or_default();
+             let t0 = timing_now(timing);
+             probe_event("prune");
+-            let pruned = policy.prune(controls);
++            let pruned = policy.prune(controls, *last_edge);
++            policy.exact_after(pruned.settles());
+             let ns = t0.zip(timing_now(timing)).map_or(0, |(t0, t1)| elapsed_ns(t0, t1));
+             #[cfg(any(test, feature = "debug-runtime"))]
+             oracle::check_proofs(expected.as_deref(), before, if pruned.settles() { None } else { policy.candidates() });
+@@ -1084,6 +1086,7 @@
+             }
+         }
+     });
++    super::witness::destroyed(stats().polls, &analysis.garbage);
+     let destroy_t0 = timing_now(timing);
+     if let Some(at) = destroy_t0.filter(|_| !analysis.garbage.is_empty()) {
+         // Before the transaction, so its own `changed` finds the interval closed and reads no clock.
+diff -ruN -x target -x Cargo.lock base/src/arena/policy.rs rt/src/arena/policy.rs
+--- base/src/arena/policy.rs	2026-12-23 10:47:20.191844530 +0100
++++ rt/src/arena/policy.rs	2026-12-23 10:52:20.542956609 +0100
+@@ -181,6 +181,8 @@
+         }
+     }
+ 
++    pub(super) fn has(&self, id: ArenaId) -> bool { self.pos.contains_key(&id) }
++
+     pub(super) fn swap(&mut self, i: usize, j: usize) {
+         if i != j {
+             self.ids.swap(i, j);
+@@ -215,7 +217,7 @@
+     /// candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned at most once. Stopping
+     /// anywhere is sound: every arena in front is proven when it gets there.
+     #[inline(never)]
+-    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, p: &mut Pruned) -> usize {
++    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, p: &mut Pruned, last: (usize, usize, usize)) -> usize {
+         let mut proven = 0;
+         for i in 0..self.ids.len() {
+             if in_d(controls, &self.ids[i]).is_some_and(rooted) {
+@@ -238,6 +240,10 @@
+         if super::tests_hooks::FALSE_PROOF.get() {
+             proven += 1;
+         }
++        let witness = super::witness::on();
++        let mut own = super::witness::own_budget(misses);
++        let mut probes = if witness { super::witness::begin(); super::witness::probes(&self.ids, last) } else { Vec::new() }.into_iter();
++        loop {
+         'scan: while next < proven {
+             let entries = controls[&self.ids[next]].drops();
+             next += 1;
+@@ -269,6 +275,25 @@
+                 super::tests_hooks::PROPAGATION_TRACED.with(|t| t.set((t.get().0 + 1, t.get().1 + _visited)));
+             }
+         }
++        // Experiment (#512): one more starting point from a hint, then the scan goes on from there.
++        let mut found = false;
++        while proven < all && !found {
++            let Some(v) = probes.next() else { break };
++            let left = own.as_mut().unwrap_or(&mut left);
++            if *left == 0 { super::witness::starved(); break }
++            if !self.pos.get(&v).is_some_and(|&at| at >= proven) || in_d(controls, &v).is_none() { continue }
++            let chain = super::witness::resolve(v, controls, last, |u, c| rooted(c) || self.pos.get(&u).is_some_and(|&at| at < proven), left);
++            let from = proven;
++            for w in chain.into_iter().flatten() {
++                if let Some(&at) = self.pos.get(&w) {
++                    if at >= proven { self.swap(at, proven); proven += 1; }
++                }
++            }
++            super::witness::seeds(proven - from);
++            found = proven > from;
++        }
++        if !found { break }
++        }
+         p.propagated = proven as u64 - p.hits;
+         p.units = (budget - left) as u64;
+         p.propagations = 1;
+@@ -449,7 +474,7 @@
+ impl Pruned {
+     /// Nothing but candidates proven live and ids of arenas that are gone.
+     pub(super) fn settles(&self) -> bool {
+-        self.hits > 0 && self.hits + self.propagated == self.checked
++        self.hits + self.propagated > 0 && self.hits + self.propagated == self.checked
+     }
+ }
+ 
+@@ -507,6 +532,7 @@
+     /// describe analyses that ran).
+     pub(super) fn consume_settled(&mut self) {
+         if let PolicyState::Trial(r) = &mut self.state {
++            super::witness::consumed();
+             r.next = Membership::default();
+             r.full_requested = false;
+         }
+@@ -520,7 +546,7 @@
+     /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, and those a path of candidates
+     /// connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
+     /// `prove`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
+-    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
++    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>, last: (usize, usize, usize)) -> Pruned {
+         let mut p = Pruned::default();
+         let PolicyState::Trial(r) = &mut self.state else { return p };
+         p.original = r.next.ids.len() as u64;
+@@ -530,8 +556,8 @@
+             p.hits += u64::from(rooted(c));
+             p.unknown += u64::from(c.internal_max == InternalMax::UNKNOWN);
+         }
+-        if p.hits > 0 && !p.settles() {
+-            let proven = r.next.prove(controls, &mut p);
++        if (p.hits > 0 || (p.checked > 0 && super::witness::on())) && !p.settles() {
++            let proven = r.next.prove(controls, &mut p, last);
+             if !p.settles() {
+                 // Reverse order keeps `swap_remove` from moving a proven id into `i`.
+                 for i in (0..proven).rev() {
+@@ -583,7 +609,10 @@
+         self.members.as_mut()
+     }
+ 
+-    #[cfg(any(test, feature = "debug-runtime"))]
++    pub(super) fn exact_after(&self, settled: bool) {
++        if let PolicyState::Trial(r) = &self.state { super::witness::exact_after(&r.next, settled) }
++    }
++
+     pub(super) fn candidates(&self) -> Option<Vec<ArenaId>> {
+         match &self.state {
+             PolicyState::Tracing { .. } => None,
+@@ -674,6 +703,7 @@
+             PolicyState::Trial(r) => {
+                 // shortcut: over-budget waits for the next E1/E2 event (or EAGER safepoint) to run Full; tune in #394.
+                 let full = force_full || r.full_due();
++                super::witness::consumed();
+                 r.full_requested = false;
+                 let next = std::mem::take(&mut r.next);
+                 if full {
+diff -ruN -x target -x Cargo.lock base/src/arena/propagate_tests.rs rt/src/arena/propagate_tests.rs
+--- base/src/arena/propagate_tests.rs	2026-12-23 10:47:20.191939476 +0100
++++ rt/src/arena/propagate_tests.rs	2026-12-23 10:52:22.177796853 +0100
+@@ -580,7 +580,7 @@
+                 RUNTIME.with(|r| {
+                     let RuntimeState { policy, controls, .. } = &mut *r.borrow_mut();
+                     let t = std::time::Instant::now();
+-                    let p = policy.prune(controls);
++                    let p = policy.prune(controls, (0, 0, 0));
+                     (t.elapsed().as_nanos() as u64, p)
+                 })
+             };
+diff -ruN -x target -x Cargo.lock base/src/arena/witness.rs rt/src/arena/witness.rs
+--- base/src/arena/witness.rs	1970-01-01 01:00:00.000000000 +0100
++++ rt/src/arena/witness.rs	2026-12-23 10:52:20.543060912 +0100
+@@ -0,0 +1,355 @@
++//! Experiment for #512, throwaway, never merged. Cached owners ("hints") as extra starting points of the #511 propagation.
++//!
++//! WIT=off|a0|a1|b|c<entries>|d   where the hint `target -> (owner, slot)` is kept
++//! WIT_VALID=read|slot|target     what makes a hint a proof (all three are evaluated and compared, only this one decides)
++//! WIT_STEPS=1..                  longest chain of hints
++//! WIT_KEEP=1                     a new hint for the same target does not replace one with an older owner; a hint that fails is dropped
++//! WIT_FWD=1                      `read`: a slot in an outgrown buffer stands for the same index of the owner's newer buffers
++//! WIT_SEP=1                      hints have a budget of their own, 32 + 16 per candidate without a root, instead of what #511 left
++//! WIT_EXACT=1                    independent exact graph before each pruning: potential, and a check of every accepted hint
++//! WIT_NOGROW=1                   mutation: growth does not invalidate under `slot`
++//! WIT_ANYSLOT=1                  mutation: `read` does not look at the slot, only at its coverage
++//! The decisions never read the exact graph.
++use super::policy::{is_dynamic, Membership};
++use super::*;
++use crate::trace::{for_each_lease, Lease};
++use std::cell::OnceCell;
++use std::collections::HashSet;
++use std::mem::ManuallyDrop;
++
++/// Registry entries of the owner looked at for one hint, newest first.
++const ENTRY_CAP: usize = 32;
++
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum Var { Off, A0, A1, B, C(usize), D }
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum Valid { Read, Slot, Target }
++#[derive(Clone, Copy)]
++struct Cfg { var: Var, valid: Valid, steps: usize, exact: bool, nogrow: bool, anyslot: bool, keep: bool, fwd: bool }
++
++#[derive(Clone, Copy, Default, Debug)]
++struct Hint { owner: usize, slot: usize, target: usize, slot_ok: bool, target_ok: bool }
++
++#[derive(Clone, Copy, Debug)]
++pub(crate) enum Vacate { Drop, Move, Overwrite, Glue }
++
++#[derive(Default)]
++struct Totals {
++    // hot paths
++    records: u64, kept: u64, forwarded: u64, replaced: u64, evicted: u64, vac: [u64; 4], grow: u64, grow_scanned: u64, e1: u64, e2: u64, e1_copied: u64,
++    inv_slot: u64, inv_target: u64, inv_grow: u64,
++    // safepoint
++    gens: u64, probes: u64, found: u64, units: u64, entries: u64, max_units: u64, starved: u64,
++    owner_dead: u64, miss_cover: u64, miss_enum: u64, miss_content: u64, unresolved: u64, accepted: u64, seeds: u64, chain: [u64; 5],
++    ok: [u64; 3],
++    // against the exact graph
++    bad: [u64; 3], lost: [u64; 3], bad_owner: u64, wrong_proof: u64,
++    cand: u64, cand_rooted: u64, depth: [u64; 5], dead: u64, xgens: u64, solved: [u64; 5],
++    wdepth: [u64; 5],
++    peak: u64, chron: u64, chron_n: u64,
++}
++#[derive(Default)]
++struct State { t: Totals, one: Hint, table: Vec<Hint>, map: HashMap<usize, Hint>, cand: HashMap<usize, Hint>, live: HashMap<usize, u32>, before: Vec<usize> }
++thread_local! {
++    static S: ManuallyDrop<RefCell<State>> = ManuallyDrop::new(RefCell::default());
++    static CFG: OnceCell<Cfg> = const { OnceCell::new() };
++}
++
++fn cfg() -> Cfg {
++    CFG.with(|c| *c.get_or_init(|| {
++        let v = |n: &str| std::env::var(n).unwrap_or_default();
++        let var = match v("WIT").as_str() {
++            "" | "off" => Var::Off, "a0" => Var::A0, "a1" => Var::A1, "b" => Var::B, "d" => Var::D,
++            s => Var::C(s.strip_prefix('c').expect("WIT").parse().expect("WIT")),
++        };
++        let valid = match v("WIT_VALID").as_str() { "" | "read" => Valid::Read, "slot" => Valid::Slot, "target" => Valid::Target, _ => panic!("WIT_VALID") };
++        let steps = v("WIT_STEPS").parse().unwrap_or(1);
++        Cfg { var, valid, steps, exact: v("WIT_EXACT") == "1", nogrow: v("WIT_NOGROW") == "1", anyslot: v("WIT_ANYSLOT") == "1", keep: v("WIT_KEEP") == "1", fwd: v("WIT_FWD") == "1" }
++    }))
++}
++pub(crate) fn on() -> bool { cfg().var != Var::Off }
++fn with<R>(f: impl FnOnce(&mut State) -> R) -> R { S.with(|s| f(&mut s.borrow_mut())) }
++
++// ---- hooks --------------------------------------------------------------------------------------------------------
++
++/// `retain_lease` with an edge: a counted handle was stored in `slot` of `owner`, which is in D.
++pub(crate) fn record(owner: usize, slot: usize, target: usize) {
++    let c = cfg();
++    with(|s| {
++        s.t.records += 1;
++        let h = Hint { owner, slot, target, slot_ok: true, target_ok: true };
++        let older = |old: &Hint| c.keep && old.target == target && old.owner != 0 && old.owner < owner;
++        if older(&s.one) { s.t.kept += 1 } else { s.one = h }
++        match c.var {
++            Var::C(n) => {
++                if s.table.is_empty() { s.table = vec![Hint::default(); n] }
++                if older(&s.table[target % n]) { return }
++                let old = std::mem::replace(&mut s.table[target % n], h);
++                s.t.replaced += u64::from(old.target == target);
++                s.t.evicted += u64::from(old.target != 0 && old.target != target);
++            }
++            Var::D => {
++                if s.map.get(&target).is_some_and(older) { return }
++                s.t.replaced += u64::from(s.map.insert(target, h).is_some());
++                s.t.peak = s.t.peak.max(s.map.len() as u64);
++            }
++            _ => {}
++        }
++    });
++}
++
++/// A counted handle on `target` leaves `slot`; whose slot it is, is unknown.
++pub(crate) fn vacate(slot: usize, target: usize, kind: Vacate) {
++    let c = cfg();
++    with(|s| {
++        s.t.vac[kind as usize] += 1;
++        let State { t, one, table, map, cand, .. } = s;
++        let mut hit = |h: &mut Hint| {
++            if h.target != target { return }
++            t.inv_target += u64::from(h.target_ok);
++            h.target_ok = false;
++            if h.slot == slot {
++                t.inv_slot += u64::from(h.slot_ok);
++                h.slot_ok = false;
++            }
++        };
++        hit(one);
++        match c.var {
++            Var::C(n) if !table.is_empty() => hit(&mut table[target % n]),
++            Var::D => { map.get_mut(&target).map(&mut hit); }
++            Var::B => { cand.get_mut(&target).map(&mut hit); }
++            _ => {}
++        }
++    });
++}
++
++/// `owner` registered a buffer: handles may now move bitwise between its slots.
++pub(crate) fn grow(owner: usize) {
++    let c = cfg();
++    if c.nogrow { return }
++    with(|s| {
++        s.t.grow += 1;
++        let State { t, one, table, map, cand, .. } = s;
++        for h in std::iter::once(one).chain(table.iter_mut()).chain(map.values_mut()).chain(cand.values_mut()) {
++            t.grow_scanned += 1;
++            if h.owner == owner && h.slot_ok { h.slot_ok = false; t.inv_grow += 1 }
++        }
++    });
++}
++
++/// E1 (`e2 == false`) or E2 was accepted for `id`.
++pub(crate) fn event(id: usize, e2: bool) {
++    let c = cfg();
++    with(|s| {
++        if e2 { s.t.e2 += 1; return }
++        s.t.e1 += 1;
++        if c.var == Var::B && s.one.target == id {
++            s.t.e1_copied += 1;
++            if !s.cand.get(&id).is_some_and(|o| c.keep && o.owner < s.one.owner) { s.cand.insert(id, s.one); }
++            s.t.peak = s.t.peak.max(s.cand.len() as u64);
++        }
++    });
++}
++
++/// The candidate buffer was consumed.
++pub(crate) fn consumed() { with(|s| s.cand.clear()) }
++
++/// Arenas a collection destroys: the order of reclamation, as a hash over (poll, sorted ids).
++pub(super) fn destroyed(poll: u64, ids: &[ArenaId]) {
++    if ids.is_empty() { return }
++    let mut v: Vec<u64> = ids.iter().map(|i| i.as_u64()).collect();
++    v.sort_unstable();
++    with(|s| {
++        s.t.chron_n += 1;
++        for x in std::iter::once(poll).chain(v) { s.t.chron = (s.t.chron ^ x).wrapping_mul(0x100_0000_01b3).rotate_left(17) }
++    });
++}
++
++// ---- use at the safepoint -----------------------------------------------------------------------------------------
++
++fn alive<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: usize) -> Option<&'a ArenaControl> {
++    controls.get(&ArenaId::new(id)).filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
++}
++
++/// The candidates worth a look: the one entry for A, else all.
++pub(super) fn probes(ids: &[ArenaId], last: (usize, usize, usize)) -> Vec<ArenaId> {
++    match cfg().var {
++        Var::A0 => if last.2 != 0 { vec![ArenaId::new(last.2)] } else { vec![] },
++        Var::A1 => with(|s| if s.one.target != 0 { vec![ArenaId::new(s.one.target)] } else { vec![] }),
++        _ => ids.to_vec(),
++    }
++}
++pub(super) fn begin() { with(|s| s.t.gens += 1) }
++pub(super) fn own_budget(misses: usize) -> Option<usize> { (on() && std::env::var_os("WIT_SEP").is_some()).then_some(32 + 16 * misses) }
++pub(super) fn starved() { with(|s| s.t.starved += 1) }
++
++fn hint(s: &State, v: usize, last: (usize, usize, usize)) -> Option<Hint> {
++    let h = match cfg().var {
++        Var::Off => return None,
++        Var::A0 => { if last != (s.one.owner, s.one.slot, s.one.target) { return None } s.one }
++        Var::A1 => s.one,
++        Var::B => *s.cand.get(&v)?,
++        Var::C(n) => *s.table.get(v % n)?,
++        Var::D => *s.map.get(&v)?,
++    };
++    (h.target == v).then_some(h)
++}
++
++/// READ: an entry of the live owner's registry covers the slot, so the slot is initialized memory whose content the trace reports now.
++fn read(c: &ArenaControl, h: &Hint, t: &mut Totals, left: &mut usize, anyslot: bool, fwd: bool) -> bool {
++    const SIZE: usize = std::mem::size_of::<crate::refs::RefHandle>();
++    for e in c.drops().iter().rev().take(ENTRY_CAP) {
++        if *left == 0 { return false }
++        *left -= 1;
++        t.entries += 1;
++        let covers = match e.kind {
++            GlueKind::RefSlot => e.value.addr() == h.slot,
++            GlueKind::BufRefs => {
++                // SAFETY: a registered buffer entry points at its live header.
++                let b = unsafe { &*e.value.cast::<crate::refs::BufHeader>() };
++                h.slot.checked_sub(b.ptr.addr()).is_some_and(|d| d % SIZE == 0 && d / SIZE < b.cap)
++            }
++            GlueKind::Enum => { t.miss_enum += 1; false }
++            _ => false,
++        };
++        if covers {
++            // SAFETY: a slot of a registered entry of an Alive arena is an initialized handle.
++            let ok = anyslot || unsafe { crate::refs::counted_edge(std::ptr::with_exposed_provenance(h.slot)) }.is_some_and(|(_, target)| target == h.target);
++            if !ok && fwd && e.kind == GlueKind::BufRefs {
++                // SAFETY: as above.
++                let index = (h.slot - unsafe { &*e.value.cast::<crate::refs::BufHeader>() }.ptr.addr()) / SIZE;
++                for e in c.drops().iter().rev().take(ENTRY_CAP).filter(|e| e.kind == GlueKind::BufRefs) {
++                    if *left == 0 { return false }
++                    *left -= 1;
++                    t.entries += 1;
++                    // SAFETY: as above; every slot below `cap` is initialized.
++                    let b = unsafe { &*e.value.cast::<crate::refs::BufHeader>() };
++                    if index < b.cap && unsafe { crate::refs::counted_edge(b.ptr.add(index)) }.is_some_and(|(_, target)| target == h.target) {
++                        t.forwarded += 1;
++                        return true;
++                    }
++                }
++            }
++            t.miss_content += u64::from(!ok);
++            return ok;
++        }
++    }
++    t.miss_cover += 1;
++    false
++}
++
++/// A chain `v <- u1 <- u2 ...` of valid hints that ends in a proven arena, at most `WIT_STEPS` long: all but its end are live.
++pub(super) fn resolve(v: ArenaId, controls: &HashMap<ArenaId, ArenaControl>, last: (usize, usize, usize), proven: impl Fn(ArenaId, &ArenaControl) -> bool, left: &mut usize) -> Option<Vec<ArenaId>> {
++    let c = cfg();
++    let (mut chain, mut cur) = (vec![v], v.as_usize());
++    with(|s| {
++        s.t.probes += 1;
++        let from = *left;
++        let out = loop {
++            if *left == 0 { s.t.starved += 1; break None }
++            *left -= 1;
++            let Some(h) = hint(s, cur, last) else { break None };
++            s.t.found += 1;
++            let Some(owner) = alive(controls, h.owner) else { s.t.owner_dead += 1; break None };
++            let verdicts = [read(owner, &h, &mut s.t, left, c.anyslot, c.fwd), h.slot_ok, h.target_ok];
++            for i in 0..3 { s.t.ok[i] += u64::from(verdicts[i]) }
++            if c.exact {
++                let mut edge = false;
++                for e in owner.drops() {
++                    // SAFETY: as in `analyze`.
++                    unsafe { for_each_lease(e, &mut Vec::new(), &mut |l| { let (Lease::Handle { target, .. } | Lease::Root { target }) = l; edge |= target == h.target }) };
++                }
++                for i in 0..3 {
++                    s.t.bad[i] += u64::from(verdicts[i] && !edge);
++                    s.t.lost[i] += u64::from(!verdicts[i] && edge);
++                }
++            }
++            if !verdicts[c.valid as usize] {
++                if c.keep {
++                    match c.var {
++                        Var::A1 => s.one = Hint::default(),
++                        Var::B => { s.cand.remove(&cur); }
++                        Var::C(n) => s.table[cur % n] = Hint::default(),
++                        Var::D => { s.map.remove(&cur); }
++                        _ => {}
++                    }
++                }
++                break None;
++            }
++            let id = ArenaId::new(h.owner);
++            if proven(id, owner) {
++                if c.exact && !s.live.contains_key(&h.owner) { s.t.bad_owner += 1 }
++                break Some(());
++            }
++            if chain.len() == c.steps || chain.contains(&id) { s.t.unresolved += 1; break None }
++            chain.push(id);
++            cur = h.owner;
++        };
++        s.t.units += (from - *left) as u64;
++        s.t.max_units = s.t.max_units.max((from - *left) as u64);
++        out.map(|()| {
++            s.t.accepted += 1;
++            s.t.chain[chain.len().min(5) - 1] += 1;
++            if let Some(&d) = s.live.get(&v.as_usize()) { s.t.wdepth[(d as usize).min(4)] += 1 }
++        })
++    })?;
++    Some(chain)
++}
++pub(super) fn seeds(n: usize) { with(|s| s.t.seeds += n as u64) }
++
++// ---- the exact graph ----------------------------------------------------------------------------------------------
++
++/// Before pruning: exact depth below a real root for every live arena, and which generations a perfect hint of length k would settle.
++pub(super) fn exact_before(controls: &HashMap<ArenaId, ArenaControl>, batch: &[ArenaId]) {
++    if !cfg().exact { return }
++    let ids: Vec<usize> = { let mut v: Vec<usize> = controls.keys().map(|i| i.as_usize()).filter(|&i| alive(controls, i).is_some()).collect(); v.sort_unstable(); v };
++    let n = ids.len();
++    let at = |id: usize| ids.binary_search(&id).ok();
++    let (mut out, mut internal, mut scratch) = (vec![Vec::new(); n], vec![0usize; n], Vec::new());
++    for (i, &id) in ids.iter().enumerate() {
++        for e in alive(controls, id).unwrap().drops() {
++            // SAFETY: as in `analyze`.
++            unsafe { for_each_lease(e, &mut scratch, &mut |l| {
++                let (Lease::Handle { target, .. } | Lease::Root { target }) = l;
++                if let Some(j) = at(target) { out[i].push(j); internal[j] += 1 }
++            }) };
++        }
++    }
++    let mut depth = vec![u32::MAX; n];
++    let mut q = VecDeque::new();
++    for i in 0..n { if alive(controls, ids[i]).unwrap().strong_count > internal[i] { depth[i] = 0; q.push_back(i) } }
++    while let Some(i) = q.pop_front() { for &j in &out[i] { if depth[j] == u32::MAX { depth[j] = depth[i] + 1; q.push_back(j) } } }
++    let cands: Vec<usize> = batch.iter().filter_map(|c| at(c.as_usize())).collect();
++    let in_batch: HashSet<usize> = cands.iter().copied().collect();
++    let rooted: Vec<bool> = cands.iter().map(|&i| { let c = alive(controls, ids[i]).unwrap(); c.internal_max.get().is_some_and(|b| c.strong_count > b) }).collect();
++    with(|s| {
++        s.live = (0..n).filter(|&i| depth[i] != u32::MAX).map(|i| (ids[i], depth[i])).collect();
++        s.before = cands.iter().map(|&i| ids[i]).collect();
++        s.t.xgens += 1;
++        for (k, &i) in cands.iter().enumerate() {
++            s.t.cand += 1;
++            if rooted[k] { s.t.cand_rooted += 1 } else if depth[i] == u32::MAX { s.t.dead += 1 } else { s.t.depth[(depth[i] as usize).min(4)] += 1 }
++        }
++        // solved[0]: #511 without a budget. solved[k]: plus every candidate at depth <= k. solved[4]: any depth.
++        for k in 0..5u32 {
++            let mut p: HashSet<usize> = cands.iter().enumerate().filter(|&(x, &i)| rooted[x] || (k > 0 && depth[i] != u32::MAX && (k == 4 || depth[i] <= k))).map(|(_, &i)| i).collect();
++            let mut st: Vec<usize> = p.iter().copied().collect();
++            while let Some(i) = st.pop() { for &j in &out[i] { if in_batch.contains(&j) && p.insert(j) { st.push(j) } } }
++            s.t.solved[k as usize] += u64::from(p.len() == cands.len() && !cands.is_empty());
++        }
++    });
++}
++/// After pruning: every candidate that is gone must have been live.
++pub(super) fn exact_after(kept: &Membership, settled: bool) {
++    if !cfg().exact { return }
++    with(|s| for &id in &s.before { if (settled || !kept.has(ArenaId::new(id))) && !s.live.contains_key(&id) { s.t.wrong_proof += 1 } });
++}
++
++pub(super) fn line(at: &str) -> String {
++    let c = cfg();
++    with(|s| { let (size, State { t, map, .. }) = (std::mem::size_of::<Hint>(), &*s); format!(
++        "bork gc witness: at={at} var={:?} valid={:?} steps={} keep={} fwd={} records={} kept={} forwarded={} replaced={} evicted={} vac_drop={} vac_move={} vac_over={} vac_glue={} grow={} grow_scanned={} e1={} e2={} e1_copied={} inv_slot={} inv_target={} inv_grow={} gens={} probes={} found={} units={} entries={} max_units={} starved={} owner_dead={} miss_cover={} miss_enum={} miss_content={} unresolved={} accepted={} wseeds={} chain={:?} ok={:?} bad={:?} lost={:?} bad_owner={} wrong_proof={} cand={} cand_rooted={} depth={:?} dead={} xgens={} solved={:?} wdepth={:?} peak={} map_len={} map_cap={} hint_bytes={size} chron={:016x} chron_n={}",
++        c.var, c.valid, c.steps, u8::from(c.keep), u8::from(c.fwd), t.records, t.kept, t.forwarded, t.replaced, t.evicted, t.vac[0], t.vac[1], t.vac[2], t.vac[3], t.grow, t.grow_scanned, t.e1, t.e2, t.e1_copied, t.inv_slot, t.inv_target, t.inv_grow,
++        t.gens, t.probes, t.found, t.units, t.entries, t.max_units, t.starved, t.owner_dead, t.miss_cover, t.miss_enum, t.miss_content, t.unresolved, t.accepted, t.seeds, t.chain, t.ok, t.bad, t.lost, t.bad_owner, t.wrong_proof,
++        t.cand, t.cand_rooted, t.depth, t.dead, t.xgens, t.solved, t.wdepth, t.peak, map.len(), map.capacity(), t.chron, t.chron_n).replace(", ", ",") })
++}
+diff -ruN -x target -x Cargo.lock base/src/arena/witness_tests.rs rt/src/arena/witness_tests.rs
+--- base/src/arena/witness_tests.rs	1970-01-01 01:00:00.000000000 +0100
++++ rt/src/arena/witness_tests.rs	2026-12-23 11:03:28.550740172 +0100
+@@ -0,0 +1,203 @@
++//! #512 experiment: the dangerous cases of the plan (17.2). Every poll passes the Full oracle, which also checks each pruned candidate.
++//! Run with WIT=... in the environment; `live` cases must never destroy, `dead` cases must collect at the very next poll.
++use super::collector::{self, Outcome};
++use super::collector_tests::{collector_test, handle, pending};
++use super::memo_tests::{cfg, churn, poll, MODES};
++use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
++use super::propagate_tests::buffer;
++use super::*;
++use crate::refs::*;
++
++type Arena = *mut c_void;
++fn both(f: unsafe fn()) {
++    for mode in MODES {
++        for (k, w) in [(1, 0), (4, 8)] {
++            collector_test(cfg(mode, k, w), move || {
++                unsafe { f() };
++                assert_eq!(check_internal_max(), Ok(()));
++                assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0);
++            });
++        }
++    }
++}
++unsafe fn release(x: Arena) { bork_arena_release_strong(x) }
++unsafe fn put(slot: *mut RefHandle, owner: Arena, t: Arena) { bork_ref_store_take_adaptive(slot, owner, bork_ref_create_adaptive(owner, t, object(t))) }
++unsafe fn open() { let (a, b) = (dynamic(), dynamic()); handle(b, a); drain() }
++unsafe fn drain() { for _ in 0..600 { if pending() { poll(); } } assert!(!pending()) }
++/// What generated growth does: register the new buffer, move the handles bitwise, zero the source.
++unsafe fn grow(owner: Arena, old: *mut RefHandle, cap: usize, new_cap: usize) -> *mut RefHandle {
++    let new = buffer(owner, new_cap, None);
++    std::ptr::copy_nonoverlapping(old, new, cap);
++    std::ptr::write_bytes(old.cast::<u8>(), 0, cap * std::mem::size_of::<RefHandle>());
++    #[cfg(feature = "debug-runtime")]
++    super::debug::ledger::relocate(new.addr(), old.addr(), cap * std::mem::size_of::<RefHandle>());
++    new
++}
++/// A rooted holder with `x` in slot 0 of a buffer; `x` has a self-contained cycle partner, so without the holder it is garbage only R finds.
++unsafe fn held() -> (Arena, *mut RefHandle, Arena) {
++    open();
++    let h = dynamic();
++    let slots = buffer(h, 4, None);
++    let (x, y) = (dynamic(), dynamic());
++    handle(x, y);
++    handle(y, x);
++    release(y);
++    put(slots, h, x);
++    release(x);
++    (h, slots, x)
++}
++unsafe fn dead(xs: &[Arena]) { drain(); for &x in xs { assert!(!alive(x), "garbage kept") } }
++unsafe fn live(xs: &[Arena]) { drain(); for &x in xs { assert!(alive(x)) } }
++
++#[test]
++fn the_holder_loses_its_last_root() {
++    both(|| unsafe { let (h, _, x) = held(); live(&[h, x]); handle(x, h); release(h); dead(&[h, x]); });
++}
++#[test]
++fn the_witnessed_edge_is_dropped_moved_or_overwritten() {
++    both(|| unsafe {
++        let (h, s, x) = held(); live(&[h, x]); bork_ref_drop(s); dead(&[x]); live(&[h]);
++        let (h, s, x) = held(); live(&[h, x]); let mut t = bork_ref_move(s); live(&[x]); bork_ref_drop(&mut t); dead(&[x]); live(&[h]);
++        let (h, s, x) = held(); live(&[h, x]); let z = dynamic(); put(s, h, z); dead(&[x]); live(&[h, z]);
++        let (h, s, x) = held(); live(&[h, x]); bork_ref_store_take_adaptive(s, h, RefHandle::none()); dead(&[x]); live(&[h]);
++        // without a poll between the store and the loss
++        let (h, s, x) = held(); bork_ref_drop(s); dead(&[x]); live(&[h]);
++    });
++}
++#[test]
++fn one_of_two_parallel_edges_goes_then_the_other() {
++    both(|| unsafe {
++        for first in 0..2 {
++            let (h, s, x) = held(); put(s.add(1), h, x); live(&[h, x]);
++            bork_ref_drop(s.add(first)); live(&[h, x]);
++            bork_ref_drop(s.add(1 - first)); dead(&[x]); live(&[h]);
++        }
++    });
++}
++#[test]
++fn growth_then_a_drop_at_the_new_address() {
++    both(|| unsafe {
++        let (h, s, x) = held();
++        let n = grow(h, s, 4, 8);
++        live(&[h, x]);
++        let n = grow(h, n, 8, 16);
++        churn(x);
++        live(&[h, x]);
++        bork_ref_drop(n);
++        churn(x);
++        dead(&[x]);
++        live(&[h]);
++    });
++}
++#[test]
++fn growth_reuses_an_index_for_another_target() {
++    both(|| unsafe {
++        let (h, s, x) = held();
++        let n = grow(h, s, 4, 8);
++        let z = dynamic();
++        put(n, h, z); // x leaves, z takes its index
++        release(z);
++        dead(&[x]);
++        live(&[h, z]);
++        churn(z);
++        live(&[z]);
++    });
++}
++#[test]
++fn a_cycle_of_hints_proves_nothing() {
++    both(|| unsafe {
++        open();
++        let xs: Vec<Arena> = (0..4).map(|_| dynamic()).collect();
++        for i in 0..4 { handle(xs[i], xs[(i + 1) % 4]); }
++        for &x in &xs { release(x) }
++        dead(&xs);
++    });
++}
++#[test]
++fn owner_or_target_destroyed_before_use_and_the_block_reused() {
++    both(|| unsafe {
++        let (h, _, x) = held();
++        let keep = handle(dynamic(), x);
++        release(h); // by RC: its slots are gone and their memory is free
++        assert!(!alive(h));
++        let h2 = dynamic();
++        let s2 = buffer(h2, 4, None); // likely the same memory
++        let z = dynamic();
++        put(s2, h2, z);
++        release(z);
++        churn(x);
++        live(&[x, z]);
++        bork_ref_drop(keep);
++        dead(&[x]);
++        live(&[z]);
++    });
++}
++#[test]
++fn a_chain_of_owners_loses_its_root_or_its_middle() {
++    both(|| unsafe {
++        for middle in [false, true] {
++            open();
++            let (r, h) = (dynamic(), dynamic());
++            let link = handle(r, h);
++            let (x, y) = (dynamic(), dynamic());
++            handle(x, y); handle(y, x); release(y);
++            handle(h, x); handle(x, h); release(x); release(h);
++            churn(x); churn(h); live(&[r, h, x, y]);
++            if middle { bork_ref_drop(link) } else { release(r) }
++            dead(&[h, x, y]);
++        }
++    });
++}
++#[test]
++fn a_replaced_hint_and_a_transfer_between_owners() {
++    both(|| unsafe {
++        let (h, s, x) = held();
++        let h2 = dynamic();
++        let s2 = slot_in(h2);
++        bork_arena_register_ref_drop(h2, s2);
++        put(s2, h2, x);
++        live(&[x]);
++        bork_ref_drop(s); live(&[x]);
++        churn(x); live(&[x]);
++        put(s, h, x); bork_ref_drop(s2); live(&[x]);
++        bork_ref_drop(s); dead(&[x]); live(&[h, h2]);
++    });
++}
++/// Random stores, drops, moves, growth and root changes over containers, with a poll after most steps.
++#[test]
++fn random_containers() {
++    for mode in MODES { for (k, w) in [(1, 0), (4, 8), (256, 64)] {
++        collector_test(cfg(mode, k, w), move || unsafe {
++            for seed in 1..=25u64 {
++                let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
++                open();
++                let mut hs: Vec<(Arena, *mut RefHandle, usize)> = (0..3).map(|_| { let h = dynamic(); (h, buffer(h, 2, None), 2) }).collect();
++                let mut rooted: Vec<Arena> = hs.iter().map(|h| h.0).collect();
++                let mut slots: Vec<(Arena, *mut RefHandle)> = Vec::new();
++                for _ in 0..150 {
++                    hs.retain(|h| alive(h.0));
++                    slots.retain(|s| alive(s.0));
++                    rooted.retain(|&r| alive(r));
++                    if hs.is_empty() || rooted.is_empty() { break }
++                    let i = rng.below(hs.len());
++                    match rng.below(10) {
++                        0..=2 => { let x = dynamic(); rooted.push(x); let (h, s, cap) = hs[i]; put(s.add(rng.below(cap)), h, x); }
++                        3 => { let (h, s, cap) = hs[i]; let n = grow(h, s, cap, cap * 2); hs[i] = (h, n, cap * 2); if cap > 32 { hs.remove(i); } }
++                        4 => { let (_, s, cap) = hs[i]; bork_ref_drop(s.add(rng.below(cap))) }
++                        5 | 6 => { let (a, b) = (rooted[rng.below(rooted.len())], rooted[rng.below(rooted.len())]); if a != b { slots.push((a, handle(a, b))) } }
++                        7 if !slots.is_empty() => { let s = slots.swap_remove(rng.below(slots.len())).1; bork_ref_drop(s) }
++                        8 => { let r = rooted.swap_remove(rng.below(rooted.len())); release(r) }
++                        _ => churn(rooted[rng.below(rooted.len())]),
++                    }
++                    if rng.below(4) != 0 && pending() { poll(); }
++                }
++                for r in rooted { if alive(r) { release(r) } }
++                drain();
++            }
++            assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0);
++            let l = witness::line("t");
++            eprintln!("random {:?} {k}/{w} {} {}", mode, collector::stats().arenas_destroyed, &l[l.find("gens=").unwrap()..]);
++            let _ = Outcome::Skipped;
++        });
++    } }
++}
+diff -ruN -x target -x Cargo.lock base/src/arena.rs rt/src/arena.rs
+--- base/src/arena.rs	2026-12-23 10:47:20.191282890 +0100
++++ rt/src/arena.rs	2026-12-23 10:54:36.249147714 +0100
+@@ -12,6 +12,9 @@
+ // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
+ mod gc_config;
+ // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
++pub(crate) mod witness;
++#[cfg(test)]
++mod witness_tests;
+ mod collector;
+ #[cfg(test)]
+ mod collector_tests;
+@@ -1225,6 +1228,7 @@
+         if self.config.mode.is_r() {
+             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
+             let _ = writeln!(out, "{}", collector::prune_line(at, self.config.timing));
++            let _ = writeln!(out, "{}", witness::line(at));
+         }
+         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
+         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
+@@ -1997,6 +2001,9 @@
+         });
+         let cap_after = drops.capacity();
+         runtime.note_drop_capacity_change(cap_before, cap_after);
++        if internal && kind == GlueKind::BufRefs {
++            witness::grow(arena.addr());
++        }
+         if internal && is_r {
+             let entry = DropEntry { value, drop_fn, kind, trace };
+             // SAFETY: a registered value is initialized; the trace only reads it.
+@@ -2019,6 +2026,7 @@
+             }
+             let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id);
+             if accepted {
++                witness::event(id.as_usize(), true);
+                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                 let timing = runtime.config.timing;
+                 runtime.trigger.note_event(has_pending, timing);
+@@ -2400,6 +2408,7 @@
+         if let Some((owner, slot)) = edge {
+             control.internal_max.add();
+             *last_edge = (owner, slot, arena.addr());
++            witness::record(owner, slot, arena.addr());
+         }
+         policy.note_rc(id, before, control.strong_count);
+     });
+@@ -2473,6 +2482,7 @@
+             runtime.trigger.note_decrement();
+             let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+             if accepted {
++                witness::event(id.as_usize(), false);
+                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                 let timing = runtime.config.timing;
+                 runtime.trigger.note_event(has_pending, timing);
+diff -ruN -x target -x Cargo.lock base/src/refs.rs rt/src/refs.rs
+--- base/src/refs.rs	2026-12-23 10:47:20.192128185 +0100
++++ rt/src/refs.rs	2026-12-23 10:48:51.437383777 +0100
+@@ -2,6 +2,7 @@
+ use std::ptr;
+ 
+ use super::arena::epoch;
++use super::arena::witness::{self, Vacate};
+ use super::arena::{
+     is_dynamic_arena,
+     attribute_lease, classify_with, register_glue, release_lease, release_strong_internal, retain_lease, release_weak_internal, validate_adaptive_target,
+@@ -180,6 +181,9 @@
+     assert!(!reference.is_null(), "Ref drop place must not be null");
+     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
+     let old = std::mem::replace(unsafe { &mut *reference }, RefHandle::none());
++    if counted(old.kind) {
++        witness::vacate(reference.addr(), old.control.addr(), if edge { Vacate::Glue } else { Vacate::Drop });
++    }
+     drop_stored(old, Some(reference.addr()), edge);
+     counted(old.kind)
+ }
+@@ -229,6 +233,7 @@
+         #[cfg(feature = "debug-runtime")]
+         super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
+         epoch::changed(epoch::Hook::MoveDrop);
++        witness::vacate((reference as *mut RefHandle).addr(), reference.control.addr(), Vacate::Move);
+     }
+     std::mem::replace(reference, RefHandle::none())
+ }
+@@ -315,6 +320,9 @@
+ fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: RefHandle, adaptive: bool) {
+     // Retain/rebase first: self-assignment and old-last-owner stores stay live.
+     let slot = (destination as *mut RefHandle).addr();
++    if counted(destination.kind) {
++        witness::vacate(slot, destination.control.addr(), Vacate::Overwrite);
++    }
+     let (new_value, mut in_d) = rehome_in(destination_owner, incoming, adaptive, Some(slot));
+     let old = std::mem::replace(destination, new_value);
+     // A counted edge replaced by nothing counted. Counted by counted is reported by `attribute_lease`.
