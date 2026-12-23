@@ -501,6 +501,86 @@ fn a_graph_built_in_a_dynamic_container_needs_no_analysis_per_element() {
     }
 }
 
+/// A linked graph in a `SegVec` of a dynamic arena (#512). Growth registers one more segment and moves nothing. At 1001 the graph is built, at 1002 an
+/// element of the first segment has been replaced, and at 1003 the container, the last root, is gone.
+fn segvec_source(n: u32) -> String {
+    format!(
+        "class Node {{
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+}}
+class Holder {{
+    nodes: SegVec<Ref<Node>>
+}}
+fun build(h: &rw Holder, n: i32) {{
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {{
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        if val p = prev {{ p.back = cur }}
+        h.nodes.push(cur)
+        i = i + 1
+    }}
+}}
+fun replace(h: &rw Holder, at: i32) {{
+    val fresh: ArenaRef<Node> = Node(at, None, None)
+    h.nodes.set(at, fresh)
+}}
+fun main(): i32 {{
+    {{
+        var h = Holder(segVecNew())
+        build(&rw h, {n})
+        println(1001)
+        replace(&rw h, 1)
+        println(1002)
+    }}
+    var d = 0
+    while (d < 4) {{
+        d = d + 1
+    }}
+    println(1003)
+    println({n})
+    return 0
+}}
+"
+    )
+}
+
+#[test]
+fn a_graph_in_a_segvec_uses_the_hint_in_every_segment_and_dies_with_its_last_root() {
+    let dir = scratch("segvec_hint");
+    let n = 100; // segments of 4, 8, 16, 32 and 64 slots
+    let live = |err: &str, marker: &str| {
+        let line = err.lines().find(|l| l.starts_with("bork arena snapshot:") && l.contains(&format!(" marker={marker} "))).unwrap_or_else(|| panic!("no snapshot {marker}:\n{err}"));
+        line.split(' ').find_map(|kv| kv.strip_prefix("live_dynamic_arenas=")).unwrap().parse::<u64>().unwrap()
+    };
+    for debug in [false, true] {
+        // The debug run also has the lease ledger and the `Full` oracle, which checks every proof.
+        let bin = build_ring(&dir, if debug { "segvec_debug" } else { "segvec" }, &segvec_source(n), debug, None);
+        for mode in ["rc", "rc-hybrid"] {
+            let err = run_ring(&bin, mode, n, Duration::from_secs(60));
+            let what = format!("debug={debug} {mode}:\n{err}");
+            let prune = |marker, name| at(&err, PRUNE, marker, name);
+            let n = u64::from(n);
+            assert!(at(&err, WORK, "1001", "analyses") <= 4, "{what}");
+            assert!(prune("1001", "hint_hits") >= n - 4, "elements of every segment: {what}");
+            assert!(prune("1001", "propagated_seeds") >= n - 4, "each proves the one before: {what}");
+            // The replaced element is in the oldest of five entries: the owner, five entries and the slot.
+            assert_eq!(prune("1002", "hint_hits") - prune("1001", "hint_hits"), 1, "{what}");
+            assert_eq!(prune("1002", "hint_units") - prune("1001", "hint_units"), 7, "{what}");
+            // Nothing live was reclaimed. The replaced element is still held by its neighbours, so there is one node more.
+            assert!(live(&err, "1001") > n, "the nodes and their holder: {what}");
+            assert_eq!(live(&err, "1002"), live(&err, "1001") + 1, "{what}");
+            assert_eq!(live(&err, "1003"), 0, "{what}");
+            assert!(gc_field(&err, "arenas_destroyed") >= n - 1, "the graph is a cycle only the collector frees: {what}");
+            assert_memo_relations(&err);
+        }
+    }
+}
+
 /// The program of an older compiler: the same module, its safepoints calling the ordinary poll.
 fn build_with_ordinary_polls(dir: &Path, source: &str) -> PathBuf {
     let checked = bork::frontend::check(source);
