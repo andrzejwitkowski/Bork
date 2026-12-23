@@ -598,14 +598,14 @@ type Step = (i64, Vec<bool>, bool, u8, (u64, bool, Option<u64>, u64));
 enum Prune {
     Off,
     DirectRoots,
-    Full,
+    Propagation,
 }
 
 /// One random program with the given poll entry and pruning: the observable state after every poll, the no-ops, the arenas destroyed
 /// and what pruning did.
 unsafe fn trace_of(seed: u64, entry: Entry, prune: Prune) -> (Vec<Step>, u64, collector::PruneStats, u64) {
     tests_hooks::PRUNE_DISABLED.set(prune == Prune::Off);
-    tests_hooks::PROPAGATION_DISABLED.set(prune != Prune::Full);
+    tests_hooks::PROPAGATION_DISABLED.set(prune != Prune::Propagation);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut nodes: Vec<(*mut c_void, usize)> = Vec::new(); // token, external leases we hold
     let mut slots: HashMap<usize, Vec<*mut RefHandle>> = HashMap::new();
@@ -682,12 +682,12 @@ fn the_certificate_and_pruning_change_neither_what_is_reclaimed_nor_when() {
                     collector_test(cfg(mode, k, work), move || tx.send(unsafe { trace_of(seed, entry, prune) }).unwrap());
                     rx.recv().unwrap()
                 };
-                let (ordinary, none, _, _) = run(Entry::Poll, Prune::Full);
+                let (ordinary, none, _, _) = run(Entry::Poll, Prune::Propagation);
                 let (tracked, hits, off, freed) = run(Entry::PollTracked, Prune::Off);
                 assert_eq!((none, off), (0, Default::default()));
                 let (direct, _, d, _) = run(Entry::PollTracked, Prune::DirectRoots);
                 assert_eq!((d.seeds.propagated, d.seeds.units), (0, 0));
-                let (full, _, p, _) = run(Entry::PollTracked, Prune::Full);
+                let (full, _, p, _) = run(Entry::PollTracked, Prune::Propagation);
                 for (what, steps) in [("certificate", tracked), ("direct roots", direct), ("propagation", full)] {
                     assert_eq!(ordinary, steps, "{what}: {mode:?} K={k} WORK={work} seed {seed}");
                 }

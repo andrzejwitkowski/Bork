@@ -519,7 +519,7 @@ impl TracingT {
 
     /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, and those a path of candidates
     /// connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
-    /// `propagate`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
+    /// `prove`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
     pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
         let mut p = Pruned::default();
         let PolicyState::Trial(r) = &mut self.state else { return p };

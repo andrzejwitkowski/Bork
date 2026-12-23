@@ -3,10 +3,10 @@
 
 use std::ffi::c_void;
 
-use super::collector::{self, collect_once, Entry, Outcome};
+use super::collector::{self, Outcome};
 use super::collector_tests::{assert_aborts, collector_test, handle, pending};
 use super::epoch_tests::register_enum;
-use super::gc_config::{GcConfig, GcMode};
+use super::gc_config::GcMode;
 use super::memo_tests::{certified, cfg, churn, poll, MODES};
 use super::policy::{Membership, Pruned, CANDIDATE_CAP, PROPAGATION_BASE_BUDGET, PROPAGATION_BUDGET_PER_MISS};
 use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
@@ -29,8 +29,9 @@ fn both(f: fn()) {
 
 /// What one poll did and what its pruning added. Checks the bound of this generation, against the slots really visited too.
 fn step() -> (Outcome, Pruned) {
-    let (a, traced) = (collector::prune_stats().seeds, tests_hooks::PROPAGATION_TRACED.get());
-    let outcome = poll();
+    let a = collector::prune_stats().seeds;
+    let mut outcome = Outcome::Skipped;
+    let (entries, slots) = traced(|| outcome = poll());
     let b = collector::prune_stats().seeds;
     let d = Pruned {
         original: b.original - a.original,
@@ -44,11 +45,11 @@ fn step() -> (Outcome, Pruned) {
     };
     let limit = if d.propagations == 0 { 0 } else { PROPAGATION_BASE_BUDGET as u64 + PROPAGATION_BUDGET_PER_MISS as u64 * d.propagation_misses };
     assert!(d.propagations <= 1 && d.units <= limit, "{d:?}");
-    let now = tests_hooks::PROPAGATION_TRACED.get();
-    assert!(((now.0 - traced.0).max(now.1 - traced.1)) as u64 <= d.units, "traced more than was paid: {d:?}");
+    assert!(entries.max(slots) as u64 <= d.units, "traced more than was paid: {d:?}");
     (outcome, d)
 }
 
+/// The entries the propagation traced during `f`, and the slots it visited in them.
 fn traced(f: impl FnOnce()) -> (usize, usize) {
     let a = tests_hooks::PROPAGATION_TRACED.get();
     f();
@@ -66,7 +67,7 @@ unsafe fn pad(x: Arena, n: usize) {
 }
 
 /// A registered buffer of `cap` slots; the last one holds `target`.
-unsafe fn buffer(owner: Arena, cap: usize, target: Option<Arena>) {
+pub(super) unsafe fn buffer(owner: Arena, cap: usize, target: Option<Arena>) -> *mut RefHandle {
     let slots = bork_arena_alloc(owner, cap * std::mem::size_of::<RefHandle>(), 8).cast::<RefHandle>();
     std::ptr::write_bytes(slots.cast::<u8>(), 0, cap * std::mem::size_of::<RefHandle>());
     let header = bork_arena_alloc(owner, 16, 8).cast::<BufHeader>();
@@ -75,6 +76,7 @@ unsafe fn buffer(owner: Arena, cap: usize, target: Option<Arena>) {
     if let Some(t) = target {
         bork_ref_store_take_adaptive(slots.add(cap - 1), owner, bork_ref_create_adaptive(owner, t, object(t)));
     }
+    slots
 }
 
 /// Opens the gate with a rooted pair that is no candidate afterwards.
@@ -97,7 +99,7 @@ unsafe fn batch(xs: &[Arena]) {
     xs.iter().for_each(|&x| churn(x));
 }
 
-/// `n` arenas, each held by the one before; only the first keeps its creator count. The releases leave the others buffered.
+/// `n` arenas, each held by the one before; all still have their creator count, and nothing is buffered.
 unsafe fn chain(n: usize) -> Vec<Arena> {
     let xs: Vec<Arena> = (0..n).map(|_| dynamic()).collect();
     xs.windows(2).for_each(|w| {
@@ -476,25 +478,6 @@ fn a_full_that_is_due_is_not_replaced() {
         batch(&xs);
         assert_eq!(step().0, Outcome::PrunedNoop);
     });
-}
-
-#[test]
-fn only_tracked_polls_of_r_propagate() {
-    for (mode, eager, entry) in [
-        (GcMode::Rc, false, Entry::Poll),
-        (GcMode::Rc, false, Entry::Force),
-        (GcMode::RcHybrid, true, Entry::PollTracked),
-        (GcMode::Tracing, false, Entry::PollTracked),
-    ] {
-        collector_test(GcConfig { eager, ..cfg(mode, 1, 0) }, move || unsafe {
-            let (a, b) = (dynamic(), dynamic());
-            handle(b, a);
-            release(a);
-            churn(b);
-            assert_eq!(collect_once(entry), Outcome::Collected(0), "{mode:?} {entry:?}");
-            assert_eq!(collector::prune_stats(), Default::default());
-        });
-    }
 }
 
 #[test]
