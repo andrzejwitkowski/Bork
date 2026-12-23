@@ -1,0 +1,6 @@
+cases 630818, smaller 266408, with garbage 394516, with a seed in L 357302: same set, same order
+cut at a dead arena: {'leaks': 31496}
+leases of unvisited owners subtracted: {'destroys a live arena': 103632}
+edge to a live seed not recorded: never wrong
+a seed lost (CI broken): {'leaks': 191179}
+a live seed in the cut set dropped as well (Lemma P): never wrong
