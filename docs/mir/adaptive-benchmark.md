@@ -45,7 +45,7 @@ dropping them). A prototype limited to 16 slots per candidate:
 - `fanout` as a whole process: N=10,000 in about 40 ms instead of 4.4-5.0 s, N=100,000 in 0.2-0.45 s (`times.txt`, three runs with the prototype, one without).
 - It needs no new field and nothing on store, retain or release. It reads no slot unless a batch has a candidate without a root.
 - 112 runs against the `Full` oracle, half of them with the prototype: no difference. Output and destroyed arenas are equal with and without it.
-- It is a prototype: no A/B against the 3% gate, no full matrix, no test in the repository. Its own issue has to do that.
+- It is a prototype: no A/B against the 3% gate, no full matrix, no test in the repository. That is left to #511.
 
 **Still open.** The dynamic `Vec` stays quadratic at the defaults: its buffer has N edges, so a bounded scan cannot use it.
 It needs a stored witness, and `ArenaControl` has no free bytes.
