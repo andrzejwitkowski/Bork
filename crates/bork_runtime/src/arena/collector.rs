@@ -53,7 +53,7 @@ thread_local! {
     static MEMO: RefCell<MemoStats> = const { RefCell::new(MemoStats::ZERO) };
     static PRUNE: Cell<PruneStats> = const {
         Cell::new(PruneStats {
-            seeds: policy::Pruned { original: 0, checked: 0, hits: 0, unknown: 0, propagated: 0, units: 0, propagations: 0, propagation_misses: 0 },
+            seeds: policy::Pruned { original: 0, checked: 0, hits: 0, unknown: 0, propagated: 0, units: 0, propagations: 0, propagation_misses: 0, hint_attempts: 0, hint_hits: 0, hint_units: 0, hint_misses: [0; 5] },
             noop_active: 0,
             noop_pressure: 0,
             analyses: 0,
@@ -92,10 +92,11 @@ pub(super) fn prune_stats() -> PruneStats {
 /// The `bork gc prune:` record.
 pub(super) fn prune_line(at: &str, timing: bool) -> String {
     let p = prune_stats();
-    let policy::Pruned { original, checked, hits, unknown, propagated, units, propagations, propagation_misses } = p.seeds;
-    let pruned = hits + propagated;
+    let policy::Pruned { original, checked, hits, unknown, propagated, units, propagations, propagation_misses, hint_attempts, hint_hits, hint_units, hint_misses } = p.seeds;
+    let [owner_gone, owner_unproven, not_found, limit, other_target] = hint_misses;
+    let pruned = hits + hint_hits + propagated;
     format!(
-        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={pruned} remaining_seeds={} hits={hits} misses={} unknown={unknown} propagated_seeds={propagated} scanned_units={units} propagation_generations={propagations} propagation_misses={propagation_misses} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
+        "bork gc prune: at={at} original_seeds={original} checked_seeds={checked} pruned_seeds={pruned} remaining_seeds={} hits={hits} misses={} unknown={unknown} propagated_seeds={propagated} scanned_units={units} propagation_generations={propagations} propagation_misses={propagation_misses} hint_attempts={hint_attempts} hint_hits={hint_hits} hint_units={hint_units} hint_miss_owner_gone={owner_gone} hint_miss_owner_unproven={owner_unproven} hint_miss_not_found={not_found} hint_miss_limit={limit} hint_miss_other_target={other_target} fully_pruned_batches={} noop_active={} noop_pressure={} resolved_generations={} executed_analyses={} prune_ns={} prune_max_ns={}",
         original - pruned,
         checked - hits,
         p.noops(),
@@ -1017,12 +1018,12 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         #[cfg(not(test))]
         let enabled = true;
         if tracked && enabled && !runtime.policy.full_due() {
-            let RuntimeState { policy, controls, .. } = &mut *runtime;
+            let RuntimeState { policy, controls, owner_hint, .. } = &mut *runtime;
             #[cfg(any(test, feature = "debug-runtime"))]
             let before = policy.candidates().unwrap_or_default();
             let t0 = timing_now(timing);
             probe_event("prune");
-            let pruned = policy.prune(controls);
+            let pruned = policy.prune(controls, owner_hint);
             let ns = t0.zip(timing_now(timing)).map_or(0, |(t0, t1)| elapsed_ns(t0, t1));
             #[cfg(any(test, feature = "debug-runtime"))]
             oracle::check_proofs(expected.as_deref(), before, if pruned.settles() { None } else { policy.candidates() });
@@ -1191,6 +1192,12 @@ fn note_pruned(cause: Cause, pruned: policy::Pruned, ns: u64) {
     p.seeds.units += pruned.units;
     p.seeds.propagations += pruned.propagations;
     p.seeds.propagation_misses += pruned.propagation_misses;
+    p.seeds.hint_attempts += pruned.hint_attempts;
+    p.seeds.hint_hits += pruned.hint_hits;
+    p.seeds.hint_units += pruned.hint_units;
+    for (total, n) in p.seeds.hint_misses.iter_mut().zip(pruned.hint_misses) {
+        *total += n;
+    }
     match cause {
         _ if !pruned.settles() => p.analyses += 1,
         Cause::Active => p.noop_active += 1,

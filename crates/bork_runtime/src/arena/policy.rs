@@ -19,7 +19,8 @@ use super::collector;
 use super::epoch::GraphEpochToken;
 use super::gc_config::GcMode;
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
-use crate::trace::{for_each_lease, scan_cost, Lease};
+use crate::refs::counted_edge;
+use crate::trace::{covered_slot, for_each_lease, scan_cost, Lease};
 
 /// Soft threshold on buffered candidates that requests a Full collection without dropping any candidate.
 /// ponytail: tune in #394.
@@ -36,6 +37,11 @@ const PROBE_EVERY: u32 = 16;
 /// A unit is a registry entry looked at or a slot read. Empirical (#511).
 pub(super) const PROPAGATION_BASE_BUDGET: usize = 64;
 pub(super) const PROPAGATION_BUDGET_PER_MISS: usize = 32;
+/// Registry entries of the owner that one check of the owner hint looks at, newest first (§9.7, #512).
+pub(super) const HINT_ENTRY_CAP: usize = 32;
+/// The most units one check costs: the owner, the entries and the slot.
+#[cfg(test)]
+pub(super) const HINT_MAX_UNITS: usize = HINT_ENTRY_CAP + 2;
 /// Heuristic multiplier for R-hybrid's sampled budget (`budget = HYBRID_BETA * (|D| + |E_D|)` at last Full).
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
@@ -211,11 +217,60 @@ fn rooted(c: &ArenaControl) -> bool {
 }
 
 impl Membership {
-    /// Moves the candidates proven live to the front and returns their number: first those with a root, then what they reach through
-    /// candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned at most once. Stopping
+    /// Whether the owner hint shows an edge from a proven arena onto a candidate that has no proof yet (Lemmas H and H', §9.7); returns that
+    /// candidate's index. The slot is read only once an entry of the live owner covers it, so whatever the hint says is harmless. A hint
+    /// without an edge is dropped.
+    fn check_hint(&self, controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint, proven: usize, p: &mut Pruned) -> Option<usize> {
+        let target = NonZeroUsize::new(hint.target).map(ArenaId)?;
+        let at = *self.pos.get(&target).filter(|&&at| at >= proven)?;
+        in_d(controls, &target)?;
+        #[cfg(test)]
+        if super::tests_hooks::HINT_DISABLED.get() {
+            return None;
+        } else if super::tests_hooks::FALSE_HINT.get() {
+            (p.hint_attempts, p.hint_hits) = (1, 1);
+            return Some(at);
+        }
+        p.hint_attempts = 1;
+        p.hint_units = 1;
+        let owner = NonZeroUsize::new(hint.owner).map(ArenaId);
+        let miss = match owner.and_then(|id| Some((id, in_d(controls, &id).filter(|c| is_dynamic(c.mode))?))) {
+            None => HintMiss::OwnerGone,
+            Some((id, c)) if !rooted(c) && self.pos.get(&id).is_none_or(|&at| at >= proven) => HintMiss::OwnerUnproven,
+            Some((_, c)) => {
+                let entries = c.drops();
+                let slot = entries.iter().rev().take(HINT_ENTRY_CAP).find_map(|e| {
+                    p.hint_units += 1;
+                    // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.
+                    unsafe { covered_slot(e, hint.slot) }
+                });
+                match slot {
+                    None if entries.len() > HINT_ENTRY_CAP => HintMiss::Limit,
+                    None => HintMiss::NotFound,
+                    Some(slot) => {
+                        p.hint_units += 1;
+                        // SAFETY: a covered slot is an initialized handle.
+                        if unsafe { counted_edge(slot) }.is_some_and(|(_, t)| t == hint.target) {
+                            p.hint_hits = 1;
+                            return Some(at);
+                        }
+                        HintMiss::OtherTarget
+                    }
+                }
+            }
+        };
+        p.hint_misses[miss as usize] = 1;
+        if miss != HintMiss::OwnerUnproven {
+            *hint = OwnerHint::default();
+        }
+        None
+    }
+
+    /// Moves the candidates proven live to the front and returns their number: first those with a root, then the one of the owner hint, then
+    /// what they reach through candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned at most once. Stopping
     /// anywhere is sound: every arena in front is proven when it gets there.
     #[inline(never)]
-    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, p: &mut Pruned) -> usize {
+    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint, p: &mut Pruned) -> usize {
         let mut proven = 0;
         for i in 0..self.ids.len() {
             if in_d(controls, &self.ids[i]).is_some_and(rooted) {
@@ -228,8 +283,16 @@ impl Membership {
             return proven;
         }
         let (all, misses) = (p.checked as usize, (p.checked - p.hits) as usize);
-        // A batch has at most `CANDIDATE_CAP` ids here: above it a `Full` is due.
-        let budget = PROPAGATION_BASE_BUDGET + PROPAGATION_BUDGET_PER_MISS * misses;
+        if let Some(at) = self.check_hint(controls, hint, proven, p) {
+            self.swap(at, proven);
+            proven += 1;
+        }
+        // Nothing to start from, or nothing left to prove.
+        if proven == 0 || proven == all {
+            return proven;
+        }
+        // A batch has at most `CANDIDATE_CAP` ids here: above it a `Full` is due. The hint has spent `HINT_MAX_UNITS` at most.
+        let budget = PROPAGATION_BASE_BUDGET + PROPAGATION_BUDGET_PER_MISS * misses - p.hint_units as usize;
         let mut left = budget;
         // Only `Enum` glue writes to it, and that is never traced here.
         let mut scratch = Vec::new();
@@ -269,7 +332,7 @@ impl Membership {
                 super::tests_hooks::PROPAGATION_TRACED.with(|t| t.set((t.get().0 + 1, t.get().1 + _visited)));
             }
         }
-        p.propagated = proven as u64 - p.hits;
+        p.propagated = proven as u64 - p.hits - p.hint_hits;
         p.units = (budget - left) as u64;
         p.propagations = 1;
         p.propagation_misses = misses as u64;
@@ -428,6 +491,40 @@ impl Trial {
     }
 }
 
+/// Where the domain last saw an edge onto `target` being stored: slot `slot` of arena `owner` (RFC 0008 §9.7). Target 0 is none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct OwnerHint {
+    pub owner: usize,
+    pub slot: usize,
+    pub target: usize,
+}
+
+impl OwnerHint {
+    /// A counted handle on `target` was stored. An older owner of the same target stays: a container is usually older than the nodes that link to
+    /// each other. Only a heuristic, no proof depends on it.
+    #[inline(always)]
+    pub(super) fn record(&mut self, owner: usize, slot: usize, target: usize) {
+        if self.target != target || self.owner >= owner {
+            *self = Self { owner, slot, target };
+        }
+    }
+}
+
+/// Why a hint proved nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HintMiss {
+    /// The owner is not a live arena of D.
+    OwnerGone,
+    /// The owner is not proven live.
+    OwnerUnproven,
+    /// No entry of the owner covers the slot.
+    NotFound,
+    /// None of the newest `HINT_ENTRY_CAP` entries covers it.
+    Limit,
+    /// The slot holds no counted handle on the target.
+    OtherTarget,
+}
+
 /// What `prune` saw in one batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Pruned {
@@ -444,12 +541,18 @@ pub(super) struct Pruned {
     pub units: u64,
     pub propagations: u64,
     pub propagation_misses: u64,
+    /// Whether the owner hint was checked, and what it cost; a hit proves one candidate, counted neither in `hits` nor in `propagated`.
+    pub hint_attempts: u64,
+    pub hint_hits: u64,
+    pub hint_units: u64,
+    /// Indexed by `HintMiss`.
+    pub hint_misses: [u64; 5],
 }
 
 impl Pruned {
     /// Nothing but candidates proven live and ids of arenas that are gone.
     pub(super) fn settles(&self) -> bool {
-        self.hits > 0 && self.hits + self.propagated == self.checked
+        self.checked > 0 && self.hits + self.hint_hits + self.propagated == self.checked
     }
 }
 
@@ -517,10 +620,10 @@ impl TracingT {
         matches!(&self.state, PolicyState::Trial(r) if r.full_due())
     }
 
-    /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, and those a path of candidates
-    /// connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
+    /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, the one an edge found by the owner
+    /// hint proves, and those a path of candidates connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
     /// `prove`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
-    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> Pruned {
+    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint) -> Pruned {
         let mut p = Pruned::default();
         let PolicyState::Trial(r) = &mut self.state else { return p };
         p.original = r.next.ids.len() as u64;
@@ -530,8 +633,8 @@ impl TracingT {
             p.hits += u64::from(rooted(c));
             p.unknown += u64::from(c.internal_max == InternalMax::UNKNOWN);
         }
-        if p.hits > 0 && !p.settles() {
-            let proven = r.next.prove(controls, &mut p);
+        if p.hits < p.checked && (p.hits > 0 || hint.target != 0) {
+            let proven = r.next.prove(controls, hint, &mut p);
             if !p.settles() {
                 // Reverse order keeps `swap_remove` from moving a proven id into `i`.
                 for i in (0..proven).rev() {

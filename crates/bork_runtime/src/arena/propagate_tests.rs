@@ -8,14 +8,14 @@ use super::collector_tests::{assert_aborts, collector_test, handle, pending};
 use super::epoch_tests::register_enum;
 use super::gc_config::GcMode;
 use super::memo_tests::{certified, cfg, churn, poll, MODES};
-use super::policy::{Membership, Pruned, CANDIDATE_CAP, PROPAGATION_BASE_BUDGET, PROPAGATION_BUDGET_PER_MISS};
+use super::policy::{Membership, Pruned, CANDIDATE_CAP, HINT_MAX_UNITS, PROPAGATION_BASE_BUDGET, PROPAGATION_BUDGET_PER_MISS};
 use super::policy_tests::{alive, dynamic, object, slot_in, Rng};
 use super::*;
 use crate::refs::*;
 
 type Arena = *mut c_void;
 
-fn run(mode: GcMode, f: impl FnOnce() + Send + 'static) {
+pub(super) fn run(mode: GcMode, f: impl FnOnce() + Send + 'static) {
     collector_test(cfg(mode, 1, 0), move || {
         f();
         assert_eq!(check_internal_max(), Ok(()));
@@ -23,12 +23,12 @@ fn run(mode: GcMode, f: impl FnOnce() + Send + 'static) {
     });
 }
 
-fn both(f: fn()) {
+pub(super) fn both(f: fn()) {
     MODES.into_iter().for_each(|mode| run(mode, f));
 }
 
 /// What one poll did and what its pruning added. Checks the bound of this generation, against the slots really visited too.
-fn step() -> (Outcome, Pruned) {
+pub(super) fn step() -> (Outcome, Pruned) {
     let a = collector::prune_stats().seeds;
     let mut outcome = Outcome::Skipped;
     let (entries, slots) = traced(|| outcome = poll());
@@ -42,7 +42,15 @@ fn step() -> (Outcome, Pruned) {
         units: b.units - a.units,
         propagations: b.propagations - a.propagations,
         propagation_misses: b.propagation_misses - a.propagation_misses,
+        hint_attempts: b.hint_attempts - a.hint_attempts,
+        hint_hits: b.hint_hits - a.hint_hits,
+        hint_units: b.hint_units - a.hint_units,
+        hint_misses: std::array::from_fn(|i| b.hint_misses[i] - a.hint_misses[i]),
     };
+    // The hint and the scan share one budget (#512).
+    let unproven = d.checked - d.hits;
+    assert!(d.hint_units + d.units <= if unproven == 0 { 0 } else { PROPAGATION_BASE_BUDGET as u64 + PROPAGATION_BUDGET_PER_MISS as u64 * unproven }, "{d:?}");
+    assert!(d.hint_attempts == d.hint_hits + d.hint_misses.iter().sum::<u64>() && d.hint_units <= HINT_MAX_UNITS as u64 * d.hint_attempts, "{d:?}");
     let limit = if d.propagations == 0 { 0 } else { PROPAGATION_BASE_BUDGET as u64 + PROPAGATION_BUDGET_PER_MISS as u64 * d.propagation_misses };
     assert!(d.propagations <= 1 && d.units <= limit, "{d:?}");
     assert!(entries.max(slots) as u64 <= d.units, "traced more than was paid: {d:?}");
@@ -50,19 +58,19 @@ fn step() -> (Outcome, Pruned) {
 }
 
 /// The entries the propagation traced during `f`, and the slots it visited in them.
-fn traced(f: impl FnOnce()) -> (usize, usize) {
+pub(super) fn traced(f: impl FnOnce()) -> (usize, usize) {
     let a = tests_hooks::PROPAGATION_TRACED.get();
     f();
     let b = tests_hooks::PROPAGATION_TRACED.get();
     (b.0 - a.0, b.1 - a.1)
 }
 
-unsafe fn release(x: Arena) {
+pub(super) unsafe fn release(x: Arena) {
     bork_arena_release_strong(x);
 }
 
 /// `n` empty registered slots.
-unsafe fn pad(x: Arena, n: usize) {
+pub(super) unsafe fn pad(x: Arena, n: usize) {
     (0..n).for_each(|_| bork_arena_register_ref_drop(x, slot_in(x)));
 }
 
@@ -80,27 +88,33 @@ pub(super) unsafe fn buffer(owner: Arena, cap: usize, target: Option<Arena>) -> 
 }
 
 /// Opens the gate with a rooted pair that is no candidate afterwards.
-unsafe fn open() {
+pub(super) unsafe fn open() {
     let (a, b) = (dynamic(), dynamic());
     handle(b, a);
     assert_eq!(poll(), Outcome::PrunedNoop);
 }
 
 /// Settles what building left behind while everything still has its creator count, so the next batch is what the test makes it.
-unsafe fn settle() {
+pub(super) unsafe fn settle() {
     if pending() {
         assert_eq!(poll(), Outcome::PrunedNoop);
     }
 }
 
+/// Points the owner hint (#512) at an edge between two rooted arenas, by a real store, so that what follows is about the scan alone.
+pub(super) unsafe fn decoy() {
+    handle(dynamic(), dynamic());
+    settle();
+}
+
 /// Buffers exactly `xs`, in this order.
-unsafe fn batch(xs: &[Arena]) {
+pub(super) unsafe fn batch(xs: &[Arena]) {
     assert!(!pending());
     xs.iter().for_each(|&x| churn(x));
 }
 
 /// `n` arenas, each held by the one before; all still have their creator count, and nothing is buffered.
-unsafe fn chain(n: usize) -> Vec<Arena> {
+pub(super) unsafe fn chain(n: usize) -> Vec<Arena> {
     let xs: Vec<Arena> = (0..n).map(|_| dynamic()).collect();
     xs.windows(2).for_each(|w| {
         handle(w[0], w[1]);
@@ -219,6 +233,7 @@ fn a_path_through_an_arena_outside_the_batch_proves_nothing() {
     both(|| unsafe {
         open();
         let xs = chain(3);
+        decoy();
         release(xs[2]);
         churn(xs[0]);
         // `xs[1]` keeps its own root, but it is no candidate.
@@ -234,6 +249,7 @@ fn a_candidate_that_died_is_neither_proven_nor_in_the_way() {
             run(mode, move || unsafe {
                 open();
                 let xs = chain(2);
+                decoy();
                 let gone = dynamic();
                 if first {
                     churn(gone);
@@ -266,6 +282,7 @@ fn a_buffer_is_read_only_if_the_budget_covers_all_of_it() {
                 let (r, v) = (dynamic(), dynamic());
                 buffer(r, cap, Some(v));
                 settle();
+                decoy();
                 release(v);
                 churn(r);
                 let seen = traced(|| {
@@ -299,6 +316,7 @@ fn every_entry_looked_at_is_paid() {
                     }
                     handle(r, v);
                     settle();
+                    decoy();
                     release(v);
                     churn(r);
                     churn(q);
@@ -324,6 +342,7 @@ fn many_wide_candidates_share_one_budget() {
         let outside = dynamic();
         handle(outside, v);
         settle();
+        decoy();
         release(v);
         wide.iter().for_each(|&w| churn(w));
         let seen = traced(|| {
@@ -363,6 +382,7 @@ fn a_scan_cut_short_keeps_what_it_proved() {
             handle(w[0], w[1]);
         }
         settle();
+        decoy();
         xs[1..].iter().for_each(|&x| release(x));
         churn(xs[0]);
         // 64 + 3 * 32 = 160 units: two arenas of 61 entries, then the third runs out.
@@ -384,6 +404,7 @@ fn the_largest_batch_below_the_soft_cap() {
         handle(a, b);
         handle(b, a);
         settle();
+        decoy();
         release(a);
         release(b);
         live.iter().for_each(|&x| churn(x));
@@ -439,6 +460,7 @@ fn garbage_next_to_a_proven_chain_does_not_wait() {
         handle(a, b);
         handle(b, a);
         settle();
+        decoy();
         xs[1..].iter().for_each(|&x| release(x));
         churn(xs[0]);
         release(a);
@@ -469,6 +491,7 @@ fn a_full_that_is_due_is_not_replaced() {
     run(GcMode::RcHybrid, || unsafe {
         open();
         let xs = chain(2);
+        decoy();
         release(xs[1]);
         assert_eq!(step().0, Outcome::Collected(0));
         dynamic();
@@ -489,6 +512,7 @@ fn certificates_go_first_and_come_only_from_an_analysis() {
         handle(r, v);
         handle(outside, u);
         settle();
+        decoy();
         release(v);
         release(u);
         churn(r);
@@ -578,9 +602,9 @@ fn propagation_costs() {
                 xs.iter().for_each(|&x| churn(x));
                 tests_hooks::PROPAGATION_DISABLED.set(!propagate);
                 RUNTIME.with(|r| {
-                    let RuntimeState { policy, controls, .. } = &mut *r.borrow_mut();
+                    let RuntimeState { policy, controls, owner_hint, .. } = &mut *r.borrow_mut();
                     let t = std::time::Instant::now();
-                    let p = policy.prune(controls);
+                    let p = policy.prune(controls, owner_hint);
                     (t.elapsed().as_nanos() as u64, p)
                 })
             };

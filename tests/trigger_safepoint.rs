@@ -300,28 +300,34 @@ fn certified_loop_work_is_independent_of_n_and_rep() {
     assert!(!err.contains(MEMO), "tracing has no certificate:\n{err}");
 }
 
-/// A list built through one variable (#511): each node holds the one before and the shared parent, and takes over its only root. At 1001 the list is
-/// built, at 1002 its last edge has closed a cycle through the parent, and at 1003 every root is gone.
+/// Two lists, each built through one variable (#511): a node holds the one before and the shared parent, and takes over its only root. Two of them lose
+/// theirs between safepoints, so the owner hint (#512) proves one and the scan the other. At 1001 the lists are built, at 1002 their last edges have
+/// closed cycles through the parent, and at 1003 every root is gone.
 fn list_source(n: u32) -> String {
     format!(
         "class Node {{
     id: i32
     parent: Ref<Node>
     prev: Ref<Node>
+    other: Ref<Node>
 }}
 fun main(): i32 {{
     {{
-        val p: Ref<Node> = Node(0, None, None)
-        var prev: ArenaRef<Node> = None
+        val p: Ref<Node> = Node(0, None, None, None)
+        var a: ArenaRef<Node> = None
+        var b: ArenaRef<Node> = None
         var i = 0
         while (i < {n}) {{
-            val c: ArenaRef<Node> = Node(i + 1, p, prev)
-            prev = c
-            i = i + 1
+            val c: ArenaRef<Node> = Node(i + 1, p, a, None)
+            a = c
+            val d: ArenaRef<Node> = Node(i + 2, p, b, None)
+            b = d
+            i = i + 2
         }}
         println(1001)
         if val pr = p {{
-            pr.prev = prev
+            pr.prev = a
+            pr.other = b
         }}
         println(1002)
     }}
@@ -349,8 +355,9 @@ fn a_list_built_through_one_variable_needs_no_analysis_per_node() {
                     let what = format!("{mode} N={n}:\n{err}");
                     let prune = |name| at(&err, PRUNE, "1001", name);
                     assert!(at(&err, WORK, "1001", "analyses") <= 4, "{what}");
-                    assert!(prune("propagated_seeds") >= u64::from(*n) - 4, "every node loses its root to the next: {what}");
-                    assert_eq!(prune("pruned_seeds"), prune("hits") + prune("propagated_seeds"), "{what}");
+                    assert!(prune("propagated_seeds") + prune("hint_hits") >= u64::from(*n) - 4, "every node loses its root to the next: {what}");
+                    assert!(prune("propagated_seeds") >= u64::from(*n) / 2 - 4, "one of each two is left to the scan: {what}");
+                    assert_eq!(prune("pruned_seeds"), prune("hits") + prune("hint_hits") + prune("propagated_seeds"), "{what}");
                     assert!(prune("scanned_units") <= 64 * prune("propagation_generations") + 32 * prune("propagation_misses"), "{what}");
                     assert_eq!(gc_field(&err, "arenas_destroyed"), u64::from(*n) + 1, "the whole cycle: {what}");
                     assert_memo_relations(&err);
@@ -360,8 +367,138 @@ fn a_list_built_through_one_variable_needs_no_analysis_per_node() {
     });
     // Under the lease ledger and the `Full` oracle, which checks every proof.
     let err = run_ring(&build_ring(&dir, "list_debug", &list_source(200), true, None), "rc", 200, Duration::from_secs(60));
-    assert!(at(&err, PRUNE, "1001", "propagated_seeds") >= 196, "{err}");
+    assert!(at(&err, PRUNE, "1001", "propagated_seeds") >= 96, "{err}");
     assert_eq!(gc_field(&err, "arenas_destroyed"), 201, "{err}");
+}
+
+/// Graphs built inside a container that lives in a dynamic arena (#512). At 1001 the graph is built and its last element has lost its variable.
+const DYNAMIC_CONTAINERS: [(&str, &str); 5] = [
+    ("back_link_then_push", "
+class Holder { nodes: Vec<Ref<Node>> }
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        if val p = prev { p.back = cur }
+        h.nodes.push(cur)
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    var h = Holder(vecNew())
+    build(&rw h, @N@)
+"),
+    ("push_then_back_link", "
+class Holder { nodes: Vec<Ref<Node>> }
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        h.nodes.push(cur)
+        if val p = prev { p.back = cur }
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    var h = Holder(vecNew())
+    build(&rw h, @N@)
+"),
+    ("segvec", "
+class Holder { nodes: SegVec<Ref<Node>> }
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None)
+        if val p = prev { p.back = cur }
+        h.nodes.push(cur)
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    var h = Holder(segVecNew())
+    build(&rw h, @N@)
+"),
+    ("two_containers", "
+class Holder { nodes: Vec<Ref<Node>> }
+fun add(h: &rw Holder, i: i32) {
+    val len = h.nodes.len()
+    var prev: Ref<Node> = None
+    if (len > 0) { prev = h.nodes.get(len - 1) }
+    val cur: ArenaRef<Node> = Node(i, prev, None)
+    h.nodes.push(cur)
+    if val p = prev { p.back = cur }
+}
+fun main(): i32 {
+    var a = Holder(vecNew())
+    var b = Holder(vecNew())
+    var i = 0
+    while (i < @N@) {
+        add(&rw a, i)
+        add(&rw b, i + 1)
+        i = i + 2
+    }
+"),
+    ("enum_holder", "
+enum Slot { Empty, Held(node: Ref<Node>) }
+class Holder { s: Slot }
+fun main(): i32 {
+    val r: Ref<Node> = Node(0, None, None)
+    val q: ArenaRef<Node> = Node(0, r, None)
+    if val x = r { x.back = q }
+    var h = Holder(Slot.Empty)
+    var i = 0
+    while (i < @N@) {
+        val cur: Ref<Node> = Node(i, None, None)
+        h.s = Slot.Held(cur)
+        h.s = Slot.Empty
+        h.s = Slot.Held(cur)
+        i = i + 1
+    }
+"),
+];
+
+fn container_source(body: &str, n: u32) -> String {
+    format!("class Node {{\n    id: i32\n    next: Ref<Node>\n    back: Ref<Node>\n}}{}    println(1001)\n    println(1002)\n    println(1003)\n    println({n})\n    return 0\n}}\n", body.replace("@N@", &n.to_string()))
+}
+
+#[test]
+fn a_graph_built_in_a_dynamic_container_needs_no_analysis_per_element() {
+    let dir = scratch("owner_hint");
+    for (name, body) in &DYNAMIC_CONTAINERS[..4] {
+        for n in [1_000, 10_000] {
+            let bin = build_ring(&dir, &format!("{name}_{n}"), &container_source(body, n), false, None);
+            for mode in ["rc", "rc-hybrid"] {
+                let err = run_ring(&bin, mode, n, Duration::from_secs(60));
+                let what = format!("{name} {mode} N={n}:\n{err}");
+                let prune = |field| at(&err, PRUNE, "1001", field);
+                assert!(at(&err, WORK, "1001", "analyses") <= 4, "{what}");
+                assert!(prune("hint_hits") >= u64::from(n) - 8, "{what}");
+                assert_eq!(prune("pruned_seeds"), prune("hits") + prune("hint_hits") + prune("propagated_seeds"), "{what}");
+                assert!(prune("hint_units") <= 34 * prune("hint_attempts"), "{what}");
+                assert!(gc_field(&err, "arenas_destroyed") <= u64::from(n), "{what}");
+                assert_memo_relations(&err);
+            }
+        }
+    }
+    // Under the lease ledger and the `Full` oracle, which checks every proof. An enum payload is no slot a hint can use.
+    for (name, body) in &DYNAMIC_CONTAINERS {
+        let bin = build_ring(&dir, &format!("{name}_debug"), &container_source(body, 100), true, None);
+        for mode in ["rc", "rc-hybrid"] {
+            let err = run_ring(&bin, mode, 100, Duration::from_secs(60));
+            if *name != "enum_holder" {
+                assert!(at(&err, PRUNE, "exit", "hint_hits") >= 90, "{name} {mode}:\n{err}");
+            }
+        }
+    }
 }
 
 /// The program of an older compiler: the same module, its safepoints calling the ordinary poll.

@@ -13,8 +13,10 @@ use std::sync::Mutex;
 
 use super::collector::{self, domain_view};
 use super::gc_config::{with_config, GcConfig, GcMode};
+use super::hint_tests::grow;
 use super::policy::CyclePolicy;
 use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
+use super::propagate_tests::{buffer, pad};
 use super::*;
 use crate::refs::*;
 
@@ -1492,6 +1494,216 @@ fn random_operation_sequences_match_the_independent_model() {
 }
 
 
+// ---- level B with containers: the owner hint (#512) -------------------------------------------------------------------
+
+/// A registered buffer of `owner`; `edges[i]` is the model edge in slot `i`, possibly gone since.
+struct Container {
+    owner: usize,
+    ptr: *mut RefHandle,
+    edges: Vec<Option<usize>>,
+}
+
+impl World {
+    /// Books a counted edge the runtime has already stored in `slot`.
+    fn book(&mut self, from: usize, to: usize, slot: *mut RefHandle, obj: *mut c_void) -> usize {
+        self.sim.edges.push(Some((from, to, false)));
+        self.slots.push(Some(slot));
+        self.objects.push(obj);
+        self.weak_handles.push(None);
+        self.sim.weaks.push(None);
+        self.sim.gate |= from > to;
+        self.sim.edges.len() - 1
+    }
+
+    unsafe fn new_container(&mut self, owner: usize, cap: usize) -> Container {
+        let ptr = buffer(self.nodes[owner], cap, None);
+        self.check("new_container");
+        Container { owner, ptr, edges: vec![None; cap] }
+    }
+
+    /// `slotStore`: over whatever the slot holds.
+    unsafe fn store_at(&mut self, c: &mut Container, i: usize, to: usize) {
+        let (a, t, slot) = (self.nodes[c.owner], self.nodes[to], c.ptr.add(i));
+        let obj = object(t);
+        bork_ref_store_take_adaptive(slot, a, bork_ref_create_adaptive(a, t, obj));
+        let new = self.book(c.owner, to, slot, obj);
+        self.forget(c.edges[i].replace(new));
+        self.check("store_at");
+    }
+
+    /// `slotTake` and the end of the taken value, or `slotDrop`, or a store of `None`.
+    unsafe fn clear_at(&mut self, c: &mut Container, i: usize, how: usize) {
+        let slot = c.ptr.add(i);
+        match how {
+            0 => {
+                let mut taken = bork_ref_move(slot);
+                bork_ref_drop(&mut taken);
+            }
+            1 => bork_ref_drop(slot),
+            _ => bork_ref_store_take_adaptive(slot, self.nodes[c.owner], RefHandle::none()),
+        }
+        self.forget(c.edges[i].take());
+        self.check("clear_at");
+    }
+
+    /// The model edge `k`, if it is still there, was released.
+    fn forget(&mut self, k: Option<usize>) {
+        if let Some((_, to, _)) = k.and_then(|k| self.sim.edges[k].take()) {
+            self.sim.cascade(to);
+            self.sync_weak_handles();
+        }
+    }
+
+    unsafe fn grow(&mut self, c: &mut Container) {
+        let cap = c.edges.len();
+        c.ptr = grow(self.nodes[c.owner], c.ptr, cap, 2 * cap);
+        for (i, k) in c.edges.iter().enumerate() {
+            if let Some(k) = *k {
+                self.slots[k] = Some(c.ptr.add(i));
+            }
+        }
+        c.edges.resize(2 * cap, None);
+        self.check("grow");
+    }
+
+    /// An enum object whose payload is a handle.
+    unsafe fn add_enum(&mut self, from: usize, to: usize) {
+        let (a, t) = (self.nodes[from], self.nodes[to]);
+        let (obj, field) = (object(t), slot_in(a));
+        bork_ref_store_take_adaptive(field, a, bork_ref_create_adaptive(a, t, obj));
+        super::epoch_tests::register_enum(a, field);
+        self.book(from, to, field, obj);
+        self.check("add_enum");
+    }
+}
+
+/// What a run did, step by step: the arenas alive, the flag, the generations settled and the arenas collected.
+type Chronology = Vec<(Vec<usize>, u8, u64, u64)>;
+
+unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, super::policy::Pruned) {
+    tests_hooks::HINT_DISABLED.set(!hint);
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut w = World::new();
+    let mut cs: Vec<Container> = Vec::new();
+    let mut log = Vec::with_capacity(steps);
+    for step in 0..steps {
+        let live = w.live_vec();
+        cs.retain(|c| live.contains(&c.owner));
+        let some = |rng: &mut Rng| live[rng.below(live.len())];
+        match rng.below(100) {
+            _ if live.len() < 3 => w.new_node(),
+            0..=5 if cs.len() < 4 => {
+                let owner = some(&mut rng);
+                cs.push(w.new_container(owner, 2));
+            }
+            // Append a new element and let its variable go: the construction of a graph in a container.
+            6..=39 if !cs.is_empty() => {
+                let c = rng.below(cs.len());
+                let to = w.nodes.len();
+                w.new_node();
+                let i = rng.below(cs[c].edges.len());
+                w.store_at(&mut cs[c], i, to);
+                let other = some(&mut rng); // the store may have taken its last lease
+                match rng.below(4) {
+                    0 if w.sim.exists[other] => w.add_handle(to, other), // cur.next
+                    1 if w.sim.exists[other] => w.add_handle(other, to), // p.back
+                    _ => {}
+                }
+                w.release_creator(to);
+            }
+            40..=47 if !cs.is_empty() => {
+                let (c, to) = (rng.below(cs.len()), some(&mut rng));
+                let i = rng.below(cs[c].edges.len());
+                if cs[c].owner != to {
+                    w.store_at(&mut cs[c], i, to);
+                }
+            }
+            48..=57 if !cs.is_empty() => {
+                let c = rng.below(cs.len());
+                let full: Vec<usize> = (0..cs[c].edges.len()).filter(|&i| cs[c].edges[i].is_some_and(|k| w.sim.edges[k].is_some())).collect();
+                if !full.is_empty() {
+                    let (i, how) = (full[rng.below(full.len())], rng.below(3));
+                    w.clear_at(&mut cs[c], i, how);
+                }
+            }
+            58..=63 if !cs.is_empty() => {
+                let c = rng.below(cs.len());
+                if cs[c].edges.len() < 64 {
+                    w.grow(&mut cs[c]);
+                }
+            }
+            64..=70 => {
+                let (a, b) = (some(&mut rng), some(&mut rng));
+                if a != b {
+                    w.add_handle(a, b);
+                }
+            }
+            71..=73 => {
+                let (a, b) = (some(&mut rng), some(&mut rng));
+                if a != b {
+                    w.add_enum(a, b);
+                    if w.sim.creator[b] {
+                        w.release_creator(b);
+                    }
+                }
+            }
+            74 => pad(w.nodes[some(&mut rng)], 40),
+            75..=82 => {
+                let i = some(&mut rng);
+                if w.sim.creator[i] {
+                    w.release_creator(i);
+                }
+            }
+            83..=88 => {
+                let ks = w.handle_edges_from_live();
+                if !ks.is_empty() {
+                    w.drop_slot(ks[rng.below(ks.len())]);
+                }
+            }
+            89 => {
+                w.force();
+            }
+            _ => {}
+        }
+        if rng.below(10) < 7 {
+            w.safepoint();
+        }
+        w.check(&format!("seed {seed} step {step}"));
+        log.push((w.runtime_live(), flag(), collector::stats().collections + noops(), collector::stats().arenas_destroyed));
+    }
+    let seeds = collector::prune_stats().seeds;
+    w.tear_down(&format!("seed {seed}"));
+    assert_eq!(check_internal_max(), Ok(()));
+    assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0, "seed {seed}: a collection escaped the oracle");
+    (log, seeds)
+}
+
+/// The model decides what is garbage, the `Full` oracle checks every proof, and the run without the hint must reclaim the same arenas at the
+/// same steps. The totals show that the hint was really used, and failed in every way it can.
+#[test]
+fn container_sequences_match_the_model_and_a_run_without_the_hint() {
+    let _lock = lock();
+    for (label, cfg) in [("rc", RC), ("rc-hybrid", RC_HYBRID)] {
+        let (mut hits, mut misses, mut propagated, mut destroyed) = (0, [0; 5], 0, 0);
+        for seed in 1..=150u64 {
+            let (with, p) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, true) }));
+            let (without, q) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, false) }));
+            assert_eq!(q.hint_attempts, 0);
+            if let Some(step) = (0..with.len()).find(|&i| with[i] != without[i]) {
+                panic!("{label} seed {seed} step {step}: with {:?}, without {:?}", with[step], without[step]);
+            }
+            assert_eq!(p.hint_attempts, p.hint_hits + p.hint_misses.iter().sum::<u64>());
+            hits += p.hint_hits;
+            propagated += p.propagated;
+            std::iter::zip(&mut misses, p.hint_misses).for_each(|(a, b)| *a += b);
+            destroyed += with.last().unwrap().3;
+        }
+        eprintln!("containers {label}: hits={hits} misses={misses:?} propagated={propagated} destroyed={destroyed}");
+        assert!(hits >= 1000 && propagated > 0 && destroyed >= 100, "{label}: hits={hits} propagated={propagated} destroyed={destroyed}");
+        assert!(misses.iter().all(|&m| m >= 5), "{label}: some kind of miss never happened: {misses:?}");
+    }
+}
+
 /// 4h: Deterministic shared Full collection with a dead cycle beside a rooted component matches T exactly.
 #[test]
 fn forced_full_survivors_match_t_dead_cycle_beside_rooted_component() {
@@ -1762,6 +1974,7 @@ fn child_body() {
         }),
         case if case.starts_with("memo_") => super::memo_tests::child_case(case, announce_drop),
         case if case.starts_with("propagate_") => super::propagate_tests::child_case(case),
+        case if case.starts_with("hint_") => super::hint_tests::child_case(case),
         #[cfg(feature = "debug-runtime")]
         other => debug_cases(other),
         #[cfg(not(feature = "debug-runtime"))]
