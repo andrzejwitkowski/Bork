@@ -416,8 +416,8 @@ fn a_certificate_from_a_truncated_analysis_covers_what_it_did_not_visit() {
 // ---- equivalence ----------------------------------------------------------------------------------------------------
 
 /// The arenas of a batch in the order an analysis of it reports them dead.
-fn garbage(batch: Batch) -> (Vec<usize>, usize) {
-    let a = policy::analyze_with(batch).unwrap();
+fn garbage(batch: Batch, truncate: bool) -> (Vec<usize>, usize) {
+    let a = policy::analyze_batch(batch, truncate).unwrap();
     (a.garbage.iter().map(|g| g.as_usize()).collect(), a.stats.members + a.stats.edges)
 }
 
@@ -448,7 +448,7 @@ fn a_truncated_analysis_equals_the_whole_closure_on_random_graphs() {
             });
             let live: Vec<Arena> = xs.iter().copied().filter(|&x| alive(x)).collect();
             let full = {
-                let mut g = garbage(Batch::Full).0;
+                let mut g = garbage(Batch::Full, false).0;
                 g.sort_unstable();
                 g
             };
@@ -467,14 +467,14 @@ fn a_truncated_analysis_equals_the_whole_closure_on_random_graphs() {
                 if let Some(at) = ids.iter().position(|&x| full.contains(&x.addr())) {
                     let mut fewer = ids.clone();
                     fewer.remove(at);
-                    let mut g = garbage(Batch::Incremental(seeds(&fewer))).0;
+                    let mut g = garbage(Batch::Incremental(seeds(&fewer)), false).0;
                     g.sort_unstable();
                     if g == full {
                         ids = fewer;
                     }
                 }
-                let (whole, work) = garbage(Batch::Incremental(seeds(&ids)));
-                let (cut, less) = garbage(Batch::Truncated(seeds(&ids)));
+                let (whole, work) = garbage(Batch::Incremental(seeds(&ids)), false);
+                let (cut, less) = garbage(Batch::Incremental(seeds(&ids)), true);
                 assert_eq!(whole, cut, "seed {seed}");
                 let mut sorted = cut.clone();
                 sorted.sort_unstable();
@@ -639,8 +639,7 @@ fn a_dead_cycle_waits_no_longer_when_fewer_fulls_run() {
 
 // ---- the oracle notices ---------------------------------------------------------------------------------------------
 
-/// The closure stops at an arena without a root. In `reached` another seed covers it, so the set destroyed would be right and only the check
-/// of the boundary itself can tell.
+/// The closure stops at an arena without a root: the dead pair would leak. The check of the boundary itself runs before that of the result.
 #[test]
 fn the_oracle_aborts_on_a_false_boundary() {
     for policy in ["rc", "rc-hybrid"] {

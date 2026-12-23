@@ -96,6 +96,12 @@ pub(super) fn boundary_stats() -> (u64, u64) {
     BOUNDARY.get()
 }
 
+/// Noted by the analysis itself: `Analysis` and `Batch` keep their size, so a poll that never analyses is the code it was (#502).
+pub(super) fn note_boundary(tests: usize, stops: usize) {
+    let (t, s) = BOUNDARY.get();
+    BOUNDARY.set((t + tests as u64, s + stops as u64));
+}
+
 /// The `bork gc prune:` record.
 pub(super) fn prune_line(at: &str, timing: bool) -> String {
     let p = prune_stats();
@@ -1042,7 +1048,7 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
             }
         }
         probe_event("take_work");
-        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force, tracked);
+        let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
         probe_event("take_generation");
         let taken = runtime.trigger.take_generation();
         Ok((batch, taken, runtime.trigger.safepoints, miss))
@@ -1069,8 +1075,13 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
         panic!("test: panic after the work batch was taken");
     }
     probe_event("analyze_with");
+    // Only code that reports every edge with its owner keeps the bounds that prove a boundary (GRAPH-COVERAGE, RFC 0008 §9.6).
+    #[cfg(test)]
+    let truncate = tracked && !tests_hooks::TRUNCATION_DISABLED.get();
+    #[cfg(not(test))]
+    let truncate = tracked;
     #[cfg_attr(not(test), allow(unused_mut))]
-    let mut analysis = match policy::analyze_with(batch) {
+    let mut analysis = match policy::analyze_batch(batch, truncate) {
         Ok(analysis) => analysis,
         Err(e) => collector_abort(&format!("{e:?}")),
     };
@@ -1082,10 +1093,6 @@ pub(super) fn collect_once(entry: Entry) -> Outcome {
     {
         oracle::check_boundary(expected.as_deref(), &analysis.boundary);
         oracle::check(expected.as_deref(), &analysis.garbage, entry, epoch_token, "analysis");
-    }
-    if tracked {
-        let (tests, stops) = BOUNDARY.get();
-        BOUNDARY.set((tests + analysis.boundary_tests as u64, stops + analysis.boundary_stops as u64));
     }
     probe_event("charge");
     RUNTIME.with(|runtime| {

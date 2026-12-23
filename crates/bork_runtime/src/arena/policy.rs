@@ -122,10 +122,7 @@ pub(super) struct Analysis {
     /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
     /// growing that struct cost cycles in the collection hot path (#498).
     pub identity: Option<SetIdentity>,
-    /// Targets tested as a boundary, and those at which the closure stopped (RFC 0008 §9.7, Theorem F). Outside `Stats` like `seeds`.
-    pub boundary_tests: usize,
-    pub boundary_stops: usize,
-    /// The arenas it stopped at, for the oracle.
+    /// The arenas a truncated closure stopped at (RFC 0008 §9.7, Theorem F), for the oracle.
     #[cfg(any(test, feature = "debug-runtime"))]
     pub boundary: Vec<ArenaId>,
 }
@@ -136,8 +133,6 @@ pub(super) enum Batch {
     Full,
     /// Candidate buffer detached from `Trial::next` with its `pos` index intact.
     Incremental(Membership),
-    /// The same at a tracked poll: the closure may stop at arenas with a root of their own (RFC 0008 §9.7).
-    Truncated(Membership),
 }
 
 /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
@@ -157,10 +152,11 @@ pub(super) trait CyclePolicy {
     /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
     fn has_pending(&self) -> bool;
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
-    /// passed; work generated while the batch is destroyed accumulates into the next one. `tracked` allows a truncated closure; a `Full` never is.
-    fn take_work(&mut self, force_full: bool, tracked: bool) -> Batch;
-    /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map).
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, identify: bool) -> Result<Analysis, PolicyError>;
+    /// passed; work generated while the batch is destroyed accumulates into the next one.
+    fn take_work(&mut self, force_full: bool) -> Batch;
+    /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map). `truncate`: an `Incremental` may stop at
+    /// arenas with a root of their own (RFC 0008 §9.7); a `Full` never does.
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError>;
     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
     fn charge(&mut self, full: bool, stats: Stats);
 }
@@ -213,14 +209,6 @@ impl Membership {
     pub(super) fn ids(&self) -> &[ArenaId] {
         &self.ids
     }
-}
-
-#[inline(always)]
-fn truncation_disabled() -> bool {
-    #[cfg(test)]
-    return super::tests_hooks::TRUNCATION_DISABLED.get();
-    #[cfg(not(test))]
-    false
 }
 
 fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
@@ -792,7 +780,7 @@ impl CyclePolicy for TracingT {
             }
     }
 
-    fn take_work(&mut self, force_full: bool, tracked: bool) -> Batch {
+    fn take_work(&mut self, force_full: bool) -> Batch {
         match &mut self.state {
             PolicyState::Tracing { work } => {
                 let _ = std::mem::take(work);
@@ -805,8 +793,6 @@ impl CyclePolicy for TracingT {
                 let next = std::mem::take(&mut r.next);
                 if full {
                     Batch::Full
-                } else if tracked && !truncation_disabled() {
-                    Batch::Truncated(next)
                 } else {
                     Batch::Incremental(next)
                 }
@@ -814,15 +800,14 @@ impl CyclePolicy for TracingT {
         }
     }
 
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, identify: bool) -> Result<Analysis, PolicyError> {
+    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError> {
         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
         }
-        let truncate = matches!(batch, Batch::Truncated(_));
         match batch {
             Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify),
-            Batch::Incremental(mut seed) | Batch::Truncated(mut seed) => {
+            Batch::Incremental(mut seed) => {
                 // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
                 for i in (0..seed.ids.len()).rev() {
                     let id = seed.ids[i];
@@ -956,6 +941,10 @@ fn analyze(
         }
         i += 1;
     }
+    // Targets tested as a boundary, and those at which the closure stopped.
+    if truncate {
+        collector::note_boundary(boundary_tests, boundary_stops);
+    }
     let n = s.ids.len();
     stats.members = n;
     stats.edges = edges.len();
@@ -1047,19 +1036,23 @@ fn analyze(
         stats,
         seeds,
         identity,
-        boundary_tests,
-        boundary_stops,
         #[cfg(any(test, feature = "debug-runtime"))]
         boundary,
     })
 }
 
 /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
-pub(super) fn analyze_with(batch: Batch) -> Result<Analysis, PolicyError> {
+pub(super) fn analyze_batch(batch: Batch, truncate: bool) -> Result<Analysis, PolicyError> {
     super::RUNTIME.with(|r| {
         let r = r.borrow();
-        CyclePolicy::collect(&r.policy, &r.controls, batch, r.config.timing)
+        CyclePolicy::collect(&r.policy, &r.controls, batch, truncate, r.config.timing)
     })
+}
+
+/// The same over the whole closure.
+#[cfg(any(test, feature = "debug-runtime"))]
+pub(super) fn analyze_with(batch: Batch) -> Result<Analysis, PolicyError> {
+    analyze_batch(batch, false)
 }
 
 /// Runs a full read-only analysis on the thread's runtime without charging policy accounting.
