@@ -86,7 +86,7 @@ The gains are slightly less than additive: (D/C)/(B/A) = 1.012. Without the two 
 | `adaptive_churn_noalloc` | 116.1 | 109.5 | 108.7-110.5 | 108.7-126.1 |
 | `op_ref_update` rc | 122.4 | 115.5 | 114.9-115.5 | 114.6-116.5 |
 
-A copy of a slow file is usually fast, and a copy of a median file can be slow. A slow one has many more L1I misses. Where the file lies in physical memory is the likely reason; it was not measured. So "layout" in the tables means *one order in one file*, and the two are not separated there.
+A copy of a slow file is usually fast, and a copy of a median file can be slow. A slow one has many more L1I misses. The experiment shows that identical copies differ in speed; it does not show why. Placement in physical memory is an **unconfirmed** hypothesis. So "layout" in the tables means *one order in one file*, and the two are not separated there.
 It also happens without any shuffle: with GNU ld and only the program moved, the spread of D is 5.9% (`adaptive_churn`, A 1.9%), 8.8% (`noalloc`, A 3.0%) and 4.2% (`scc`, A 2.6%), and a plain LLD link of D ran `noalloc` at 1.004 of B with 14 M misses, that is, without any of the gain (`l_std` in `tables.md`).
 The PGO archives are more prone to it: more than 5% over the median of the cell were 0 of 399 cell-file pairs with A, 1 with B, 26 with C and 9 with D (cells share files, so these are not independent).
 Seen from today's runtime the damage is small: of 399 cell-file pairs D is more than 3% slower than the mean of A in 1 (`repeat_decrement_phased`, 1.11), C in 8, B in 26. In the mean D beats A in every runtime cell in all these experiments.
@@ -137,7 +137,7 @@ Profiles from the training programs only. Against CGU=1 without PGO, then agains
 - iTLB misses were close to zero everywhere and explain nothing.
 - Function names in the hot list are led by the hashing of `ArenaId`, which fits the hypothesis of plan section 17. Its share was not measured.
 
-## 7. Decisions for the owner
+## 7. Decisions for the owner (all accepted on 2026-12-23; RSS gate: max(1 MiB, 5% of the base))
 
 1. M1: `align` for the loops of the program only, through metadata?
 2. M2: PGO with CGU=1, although it does not stabilise the runtime?

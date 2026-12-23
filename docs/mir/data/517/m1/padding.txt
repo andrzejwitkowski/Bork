@@ -1,0 +1,6 @@
+loops4 base: .text 329737 bytes, padding 2553, loop starts 3, of them at a multiple of 64: 0
+loops4 align: .text 329833 bytes, padding 2649, loop starts 3, of them at a multiple of 64: 1
+loops16 base: .text 982689 bytes, padding 56597, loop starts 535, of them at a multiple of 64: 124
+loops16 align: .text 1098993 bytes, padding 172901, loop starts 535, of them at a multiple of 64: 478
+loops64 base: .text 188153 bytes, padding 14748, loop starts 1437, of them at a multiple of 64: 338
+loops64 align: .text 234009 bytes, padding 60492, loop starts 1437, of them at a multiple of 64: 1429

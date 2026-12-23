@@ -7,7 +7,7 @@ use std::process;
 
 fn usage(status: i32) -> ! {
     let msg =
-        "Usage: bork [--dump-arenas] <file.bork>\n       bork build [-g] [-o <path>] <file.bork>\n       bork build --emit-mir [-o <path>] <file.bork>";
+        "Usage: bork [--dump-arenas] <file.bork>\n       bork build [-g] [--layout=<list>] [--layout-strict] [-o <path>] <file.bork>\n       bork build --emit-mir [-o <path>] <file.bork>";
     if status == 0 {
         println!("{msg}");
     } else {
@@ -67,6 +67,8 @@ fn main() {
 fn build_command(args: Vec<String>) -> ! {
     let mut debug = false;
     let mut emit_mir = false;
+    let mut layout = "default".to_string();
+    let mut strict = false;
     let mut output: Option<PathBuf> = None;
     let mut file: Option<String> = None;
 
@@ -75,6 +77,8 @@ fn build_command(args: Vec<String>) -> ! {
         match arg.as_str() {
             "-g" => debug = true,
             "--emit-mir" => emit_mir = true,
+            "--layout-strict" => strict = true,
+            other if other.starts_with("--layout=") => layout = other["--layout=".len()..].to_string(),
             "-o" => match args.next() {
                 Some(path) => output = Some(PathBuf::from(path)),
                 None => {
@@ -108,7 +112,7 @@ fn build_command(args: Vec<String>) -> ! {
         eprintln!("error: output path would overwrite input file");
         process::exit(2);
     }
-    run_build(&path, &output, debug)
+    run_build(&path, &output, debug, &layout, strict)
 }
 
 /// Prints the MIR of `path` to stdout, or to `output` when given. Needs no LLVM.
@@ -141,8 +145,13 @@ fn run_emit_mir(path: &str, output: Option<&std::path::Path>) -> ! {
 }
 
 #[cfg(feature = "codegen")]
-fn run_build(path: &str, output: &std::path::Path, debug: bool) -> ! {
-    use bork::codegen::{build_with_options, BuildError, BuildOptions, SourceContext};
+fn run_build(path: &str, output: &std::path::Path, debug: bool, layout: &str, strict: bool) -> ! {
+    use bork::codegen::{build_with_options, layout::Request, BuildError, BuildOptions, SourceContext};
+
+    let layout = Request::parse(layout, strict).unwrap_or_else(|message| {
+        eprintln!("error: {message}");
+        process::exit(2);
+    });
 
     let source = read_source(path);
     let result = frontend::check(&source);
@@ -150,13 +159,18 @@ fn run_build(path: &str, output: &std::path::Path, debug: bool) -> ! {
     match build_with_options(
         &result,
         output,
-        BuildOptions { debug },
+        BuildOptions { debug, layout },
         Some(SourceContext {
             path: std::path::Path::new(path),
             text: &source,
         }),
     ) {
-        Ok(()) => process::exit(0),
+        Ok(plan) => {
+            if let Some(warning) = plan.warning() {
+                eprintln!("warning: {warning}");
+            }
+            process::exit(0)
+        }
         Err(BuildError::Diagnostics(diagnostics)) => {
             print_diagnostics(path, &source, &diagnostics);
             process::exit(1);
@@ -169,7 +183,7 @@ fn run_build(path: &str, output: &std::path::Path, debug: bool) -> ! {
 }
 
 #[cfg(not(feature = "codegen"))]
-fn run_build(_path: &str, _output: &std::path::Path, _debug: bool) -> ! {
+fn run_build(_path: &str, _output: &std::path::Path, _debug: bool, _layout: &str, _strict: bool) -> ! {
     eprintln!("error: `bork build` requires bork to be compiled with the `codegen` feature");
     process::exit(2);
 }
