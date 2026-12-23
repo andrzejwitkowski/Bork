@@ -1,0 +1,15 @@
+#511 measurements of the production code (not of the prototype in ../507). Shared desktop, not isolated: AMD Ryzen AI 9 HX 470, 24 CPUs, rustc 1.97.1.
+base runtime 8d58c39 (the same crates/ as ffa4245); candidate runtime 66d06a7; compiler of 501-m9d on both sides (src/ unchanged since).
+26934889fc362b82cdbbc2aa63d59b19d05afb02a362ea5bb4b9ebd4f906d522  bork
+b163f5d4422ecef41160ab0577ebade4dd0c0644cd0bcafa1f31050a85cb3833  lib-base.a
+d09868c7f4d66567809105877459792cb2cca33e6dbd04f011cfac5c5caff751  lib-cand.a
+Later commits change tests, the harness and documents, not the runtime.
+
+heads*.jsonl.gz   tools/bench_adaptive.sh --mode smoke --runs 1 --timeout-s 20 --policies rc,rc-hybrid --workloads '^adaptive_fanout$' [--k 256 --work 64], N=100,000
+scaling.jsonl     adaptive_fanout with N in place of 100000 (fan-w<slots per node>-<N>), holder = ../501-m9d/holder_dynamic-2000.bork at N=3000; whole
+                  processes in ms, base once, candidate three times, three processes in parallel on pinned CPUs; counters from one more run with timing on
+ab.jsonl.gz       bench_adaptive_helper.py ab, 21 pairs, small allocator, pinned to CPU 2; aa = candidate against itself
+ab-repeat.jsonl.gz, upd-cycles.txt   op_ref_update / rc again (perf stat -r 9, user mode)
+scan-costs.txt    cargo test --release -p bork_runtime --lib propagation_costs -- --ignored --nocapture; prune alone, 1000 times each
+failed-scan-pairs.jsonl   21 alternating pairs of whole processes in which the scan mostly fails
+mutations.txt     13 mutations of 66d06a7 and the tests that caught them

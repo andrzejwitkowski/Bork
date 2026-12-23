@@ -367,7 +367,7 @@ fn a_scan_cut_short_keeps_what_it_proved() {
         let (outcome, d) = step();
         assert_eq!((outcome, d.propagated, d.units), (Outcome::Collected(0), 2, 160));
         assert!(xs.iter().all(|&x| alive(x)));
-        assert_eq!(certified(), true, "what is left was analysed, so it certifies");
+        assert!(certified(), "what is left was analysed, so it certifies");
     });
 }
 
@@ -548,4 +548,69 @@ pub(super) fn child_case(case: &str) {
         poll();
         eprintln!("SURVIVED");
     });
+}
+
+// ---- cost (run with --release --ignored --nocapture) -------------------------------------------------------------------
+
+/// `prune` alone, without the oracle that `collect_once` adds in a test build, on the largest batches that no `Full` takes over.
+#[test]
+#[ignore = "measurement, not a check"]
+fn propagation_costs() {
+    type Build = unsafe fn() -> Vec<Arena>;
+    unsafe fn rooted(n: usize, width: usize) -> Vec<Arena> {
+        let xs: Vec<Arena> = (0..n).map(|_| dynamic()).collect();
+        xs.iter().for_each(|&x| pad(x, width));
+        xs
+    }
+    /// `n` arenas that only an arena outside the batch holds.
+    unsafe fn held(n: usize) -> Vec<Arena> {
+        let (holder, xs) = (dynamic(), (0..n).map(|_| dynamic()).collect::<Vec<_>>());
+        for &x in &xs {
+            handle(holder, x);
+            release(x);
+        }
+        xs
+    }
+    let cases: [(&str, Build); 5] = [
+        ("all proven: a chain of 1024", || unsafe {
+            let xs = rooted(CANDIDATE_CAP, 1);
+            for w in xs.windows(2) {
+                handle(w[0], w[1]);
+                release(w[1]);
+            }
+            xs
+        }),
+        ("nothing proven, smallest budget: 1022 wide roots, 2 held outside", || unsafe { [rooted(CANDIDATE_CAP - 2, 40), held(2)].concat() }),
+        ("nothing proven, half and half: 512 wide roots, 512 held outside", || unsafe { [rooted(CANDIDATE_CAP / 2, 40), held(CANDIDATE_CAP / 2)].concat() }),
+        ("nothing proven, largest budget: 1 root with 33000 slots, 1023 held outside", || unsafe { [rooted(1, 33_000), held(CANDIDATE_CAP - 1)].concat() }),
+        ("nothing proven, small batch: 1 wide root, 1 held outside", || unsafe { [rooted(1, 100), held(1)].concat() }),
+    ];
+    for (what, build) in cases {
+        collector_test(cfg(GcMode::Rc, u64::MAX, u64::MAX), move || unsafe {
+            let (a, b) = (dynamic(), dynamic());
+            handle(b, a);
+            let xs = build();
+            let prune = |propagate: bool| {
+                RUNTIME.with(|r| r.borrow_mut().policy.consume_settled());
+                xs.iter().for_each(|&x| churn(x));
+                tests_hooks::PROPAGATION_DISABLED.set(!propagate);
+                RUNTIME.with(|r| {
+                    let RuntimeState { policy, controls, .. } = &mut *r.borrow_mut();
+                    let t = std::time::Instant::now();
+                    let p = policy.prune(controls);
+                    (t.elapsed().as_nanos() as u64, p)
+                })
+            };
+            for propagate in [false, true] {
+                let (mut ns, mut last): (Vec<u64>, Pruned) = Default::default();
+                for _ in 0..1000 {
+                    let (t, p) = prune(propagate);
+                    ns.push(t);
+                    last = p;
+                }
+                ns.sort_unstable();
+                println!("{what} | propagation={propagate} | p50={} p95={} p99={} max={} ns | hits={} propagated={} units={}", ns[500], ns[950], ns[990], ns[999], last.hits, last.propagated, last.units);
+            }
+        });
+    }
 }

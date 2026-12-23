@@ -1,0 +1,2 @@
+{"program": "fan-w64-3000", "k": "256", "work": "64", "policy": "rc", "pairs": 21, "median": 0.9927, "lo": 0.9739, "hi": 1.01}
+{"program": "holder", "k": "1", "work": "0", "policy": "rc", "pairs": 21, "median": 0.9975, "lo": 0.994, "hi": 1.0037}
