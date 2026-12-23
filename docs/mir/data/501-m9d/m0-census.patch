@@ -1,0 +1,244 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml	2026-12-23 07:10:12.481417201 +0100
++++ b/Cargo.toml	2026-12-23 07:10:12.486530866 +0100
+@@ -8,3 +8,4 @@
+ 
+ [features]
+ debug-runtime = []
++[workspace]
+diff -ruN a/src/arena/census.rs b/src/arena/census.rs
+--- a/src/arena/census.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/src/arena/census.rs	2026-12-23 07:10:12.486370339 +0100
+@@ -0,0 +1,123 @@
++//! M0 census (#501), throwaway: exact external leases of each candidate at each analysed R generation.
++use super::*;
++use std::collections::HashMap;
++#[derive(Clone, Copy, Default)]
++pub(super) struct C { pub gens: u64, pub full: u64, pub seeds: u64, pub rooted: u64, pub hop1: u64, pub live_deep: u64, pub dead: u64,
++    pub gens_all: u64, pub work: u64, pub work_seed: u64, pub work_cut: u64, pub full_all: u64 }
++thread_local! { static T: Cell<C> = const { Cell::new(C { gens:0, full:0, seeds:0, rooted:0, hop1:0, live_deep:0, dead:0, gens_all:0, work:0, work_seed:0, work_cut:0, full_all:0 }) }; }
++pub(super) fn line(at: &str) -> String {
++    let c = T.get();
++    format!("bork gc census: at={at} generations={} full={} full_all_rooted={} seeds={} rooted={} hop1={} live_deep={} dead={} all_rooted={} work={} work_seed={} work_cut={} settled={} u_naive={} u_key={} u_below={} u_underflow={}",
++        c.gens, c.full, c.full_all, c.seeds, c.rooted, c.hop1, c.live_deep, c.dead, c.gens_all, c.work, c.work_seed, c.work_cut, SETTLED.get(), UF.get()[0], UF.get()[1], UF.get()[2], UF.get()[3])
++}
++pub(super) fn measure(seeds: &[ArenaId], full: bool) {
++    RUNTIME.with(|r| {
++        let r = r.borrow();
++        let ids: Vec<ArenaId> = r.controls.iter().filter(|(_, c)| c.state == ArenaState::Alive && policy::is_dynamic(c.mode)).map(|(&i, _)| i).collect();
++        let pos: HashMap<usize, usize> = ids.iter().enumerate().map(|(i, d)| (d.as_usize(), i)).collect();
++        let n = ids.len();
++        let (mut out, mut internal, mut scratch) = (vec![Vec::new(); n], vec![0usize; n], Vec::new());
++        for (i, id) in ids.iter().enumerate() {
++            for e in r.controls[id].drops() {
++                unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| {
++                    let t = match l { crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => target };
++                    if let Some(&j) = pos.get(&t) { out[i].push(j); internal[j] += 1; }
++                }) };
++            }
++        }
++        let ext: Vec<bool> = (0..n).map(|i| r.controls[&ids[i]].strong_count.checked_sub(internal[i]).expect("I(v) <= S(v)") > 0).collect();
++        // closure(start, cut): visited members + edges between them; `cut` never enters a rooted arena.
++        let closure = |start: Vec<usize>, cut: bool| -> (Vec<bool>, u64) {
++            let mut seen = vec![false; n];
++            let mut st = Vec::new();
++            for s in start { if !std::mem::replace(&mut seen[s], true) { st.push(s) } }
++            let mut w = 0u64;
++            while let Some(v) = st.pop() {
++                w += 1;
++                for &t in &out[v] {
++                    if cut && ext[t] { continue }
++                    w += 1;
++                    if !std::mem::replace(&mut seen[t], true) { st.push(t) }
++                }
++            }
++            (seen, w)
++        };
++        let (live, _) = closure((0..n).filter(|&i| ext[i]).collect(), false);
++        let mut hop = vec![false; n];
++        for i in 0..n { if ext[i] { for &t in &out[i] { hop[t] = true } } }
++        let s: Vec<usize> = seeds.iter().filter_map(|i| pos.get(&i.as_usize()).copied()).collect();
++        check_u(&ids, &internal, &|i| r.controls[&ids[i]].strong_count, &s);
++        let rest: Vec<usize> = s.iter().copied().filter(|&i| !ext[i]).collect();
++        let mut c = T.get();
++        c.gens += 1;
++        c.full += u64::from(full);
++        c.seeds += s.len() as u64;
++        c.rooted += (s.len() - rest.len()) as u64;
++        for &i in &rest { if hop[i] { c.hop1 += 1 } else if live[i] { c.live_deep += 1 } else { c.dead += 1 } }
++        let all = rest.is_empty() && !s.is_empty();
++        c.gens_all += u64::from(all);
++        c.full_all += u64::from(all && full);
++        let everything = n as u64 + out.iter().map(|o| o.len() as u64).sum::<u64>();
++        c.work += if full { everything } else { closure(s, false).1 };
++        // A due Full is kept (specification 9.3), so pruning saves nothing there.
++        c.work_seed += if full { everything } else { closure(rest.clone(), false).1 };
++        c.work_cut += if full { everything } else { closure(rest, true).1 };
++        T.set(c);
++    });
++}
++
++thread_local! { pub(super) static PRUNE: bool = std::env::var_os("CENSUS_PRUNE").is_some(); static SETTLED: Cell<u64> = const { Cell::new(0) }; }
++pub(super) fn settled() { SETTLED.set(SETTLED.get() + 1) }
++/// Candidates still in D without an exact external lease.
++pub(super) fn unrooted(r: &RuntimeState, seeds: &[ArenaId]) -> Vec<ArenaId> {
++    let mut internal: HashMap<usize, usize> = seeds.iter().map(|i| (i.as_usize(), 0)).collect();
++    let mut scratch = Vec::new();
++    for c in r.controls.values().filter(|c| c.state == ArenaState::Alive && policy::is_dynamic(c.mode)) {
++        for e in c.drops() {
++            unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| {
++                let t = match l { crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => target };
++                if let Some(n) = internal.get_mut(&t) { *n += 1 }
++            }) };
++        }
++    }
++    seeds.iter().copied().filter(|i| r.controls.get(i).is_some_and(|c| c.state == ArenaState::Alive && c.strong_count == internal[&i.as_usize()])).collect()
++}
++
++thread_local! {
++    /// target -> (U naive, U with the one-entry store/register key)
++    static U: RefCell<HashMap<usize, (i64, i64)>> = RefCell::new(HashMap::new());
++    static LAST: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
++    static UF: Cell<[u64; 4]> = const { Cell::new([0; 4]) }; // naive rooted, key rooted, violations U<I, underflows
++}
++fn add(t: usize, naive: i64, key: i64) {
++    let _ = U.try_with(|u| { let mut u = u.borrow_mut(); let e = u.entry(t).or_default(); e.0 += naive; e.1 += key;
++        if e.0 < 0 || e.1 < 0 { let mut f = UF.get(); f[3] += 1; UF.set(f) } });
++}
++pub(crate) fn on_store(owner: usize, slot: usize, new: Option<usize>, old: Option<usize>) {
++    if let Some(t) = new { add(t, 1, 1); LAST.set((owner, slot, t)) }
++    if let Some(t) = old { add(t, -1, -1) }
++}
++pub(crate) fn on_register(owner: usize, e: &DropEntry) {
++    let mut scratch = Vec::new();
++    unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| match l {
++        crate::trace::Lease::Root { target } => add(target, 1, 1),
++        crate::trace::Lease::Handle { slot, target } => add(target, 1, i64::from(LAST.get() != (owner, slot, target))),
++    }) };
++    LAST.set((0, 0, 0));
++}
++pub(crate) fn on_owner_dead(drops: &[DropEntry]) {
++    let mut scratch = Vec::new();
++    for e in drops.iter().filter(|e| matches!(e.kind, GlueKind::RefSlot | GlueKind::BufRefs | GlueKind::StrongRoot)) {
++        unsafe { crate::trace::for_each_lease(e, &mut scratch, &mut |l| {
++            let t = match l { crate::trace::Lease::Handle { target, .. } | crate::trace::Lease::Root { target } => target };
++            add(t, -1, -1)
++        }) };
++    }
++}
++fn check_u(ids: &[ArenaId], internal: &[usize], rc: &dyn Fn(usize) -> usize, seeds: &[usize]) {
++    U.with(|u| { let u = u.borrow(); let mut f = UF.get();
++        let get = |i: usize| u.get(&ids[i].as_usize()).copied().unwrap_or_default();
++        for i in 0..ids.len() { let (a, b) = get(i); if a < internal[i] as i64 || b < internal[i] as i64 { f[2] += 1 } }
++        for &i in seeds { let (a, b) = get(i); f[0] += u64::from(rc(i) as i64 > a); f[1] += u64::from(rc(i) as i64 > b) }
++        UF.set(f) });
++}
+diff -ruN a/src/arena/collector.rs b/src/arena/collector.rs
+--- a/src/arena/collector.rs	2026-12-23 07:10:12.481583609 +0100
++++ b/src/arena/collector.rs	2026-12-23 07:10:12.485970970 +0100
+@@ -953,13 +953,26 @@
+             Some(Err(miss)) => Some(miss as usize),
+             None => settleable.then_some(MISS_LEGACY),
+         };
++        let seeds = runtime.policy.seeds();
++        if settleable && super::census::PRUNE.with(|p| *p) && !runtime.policy.full_due() {
++            let unrooted = super::census::unrooted(&runtime, &seeds);
++            if unrooted.is_empty() && !seeds.is_empty() {
++                runtime.policy.consume_certified();
++                let taken = runtime.trigger.take_generation();
++                runtime.trigger.after_collection(false, timing);
++                sync_pending_of(&runtime);
++                super::census::settled();
++                return Err((taken, runtime.trigger.safepoints));
++            }
++            runtime.policy.keep(unrooted);
++        }
+         probe_event("take_work");
+         let batch = CyclePolicy::take_work(&mut runtime.policy, entry == Entry::Force);
+         probe_event("take_generation");
+         let taken = runtime.trigger.take_generation();
+-        Ok((batch, taken, runtime.trigger.safepoints, miss))
++        Ok((batch, taken, runtime.trigger.safepoints, miss, seeds))
+     });
+-    let (batch, taken, sp_now, miss) = match taken {
++    let (batch, taken, sp_now, miss, seeds) = match taken {
+         Ok(work) => work,
+         Err((taken, sp_now)) => {
+             #[cfg(any(test, feature = "debug-runtime"))]
+@@ -973,6 +986,7 @@
+         MISSES.with(|m| m[miss].set(m[miss].get() + 1));
+     }
+     let full = matches!(batch, policy::Batch::Full);
++    if trial { super::census::measure(&seeds, full); }
+     #[cfg(test)]
+     if PANIC_AFTER_TAKE.get() {
+         panic!("test: panic after the work batch was taken");
+diff -ruN a/src/arena/policy.rs b/src/arena/policy.rs
+--- a/src/arena/policy.rs	2026-12-23 07:10:12.482040535 +0100
++++ b/src/arena/policy.rs	2026-12-23 07:10:12.486252601 +0100
+@@ -360,6 +360,16 @@
+         Self { state, ..Self::default() }
+     }
+ 
++    pub(super) fn full_due(&self) -> bool {
++        matches!(&self.state, PolicyState::Trial(r) if r.full_requested || (r.hybrid && r.spent > r.budget))
++    }
++    pub(super) fn keep(&mut self, ids: Vec<ArenaId>) {
++        if let PolicyState::Trial(r) = &mut self.state { r.next = Membership::default(); for i in ids { r.next.insert(i) } }
++    }
++    pub(super) fn seeds(&self) -> Vec<ArenaId> {
++        match &self.state { PolicyState::Trial(r) => r.next.ids.clone(), _ => Vec::new() }
++    }
++
+     /// The certificate; R policies only.
+     pub(super) fn memo(&mut self) -> Option<&mut Memo> {
+         match &mut self.state {
+diff -ruN a/src/arena.rs b/src/arena.rs
+--- a/src/arena.rs	2026-12-23 07:10:12.481472614 +0100
++++ b/src/arena.rs	2026-12-23 07:10:12.485888888 +0100
+@@ -8,6 +8,7 @@
+ // Collector configuration (BORK_ADAPTIVE_GC, BORK_ADAPTIVE_GC_EAGER), read once per process (#438).
+ mod gc_config;
+ // Collector activation: domain ownership, pending publication, the poll pipeline (#438).
++pub(crate) mod census;
+ mod collector;
+ #[cfg(test)]
+ mod collector_tests;
+@@ -1150,6 +1151,7 @@
+         let _ = writeln!(out, "{}", epoch::report_line(at));
+         if matches!(self.config.mode, gc_config::GcMode::Rc | gc_config::GcMode::RcHybrid) {
+             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
++            let _ = writeln!(out, "{}", census::line(at));
+         }
+         let pending = u8::from(policy::CyclePolicy::has_pending(&self.policy));
+         for (kind, w) in collector::WORK_KINDS.iter().zip(collector::work_totals()) {
+@@ -1752,6 +1754,7 @@
+     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
+     #[cfg(feature = "debug-runtime")]
+     check_trace(id.as_usize(), &drops, true);
++    if in_d { census::on_owner_dead(&drops); }
+     while let Some(entry) = drops.pop() {
+         #[cfg(feature = "debug-runtime")]
+         if entry.kind == GlueKind::StrongRoot {
+@@ -1855,6 +1858,7 @@
+     assert!(kind != GlueKind::Enum || trace.is_some(), "an Enum entry needs its trace glue");
+     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
+     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
++    if is_dynamic_arena(arena) { census::on_register(arena.addr(), &DropEntry { value, drop_fn, kind, trace }); }
+     let id = id_from_token(arena);
+     RUNTIME.with(|runtime| {
+         #[cfg(feature = "debug-runtime")]
+diff -ruN a/src/refs.rs b/src/refs.rs
+--- a/src/refs.rs	2026-12-23 07:10:12.482276061 +0100
++++ b/src/refs.rs	2026-12-23 07:10:12.486404472 +0100
+@@ -296,6 +296,10 @@
+     if epoch::active() && counted(old.kind) && !counted(new_value.kind) && is_dynamic_arena(destination_owner) {
+         epoch::changed(epoch::Hook::Store);
+     }
++    if is_dynamic_arena(destination_owner) {
++        let t = |h: &RefHandle| counted(h.kind).then(|| h.control.addr());
++        crate::arena::census::on_store(destination_owner.addr(), slot, t(&new_value), t(&old));
++    }
+     drop_ref_value(old, Some(slot));
+     // The new handle's in-flight lease is stored in `destination`, owned by `destination_owner`.
+     #[cfg(feature = "debug-runtime")]
