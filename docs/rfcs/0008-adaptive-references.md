@@ -622,7 +622,7 @@ where `ResidualGarbage` is the dead arenas of D that survived RC, and `Pending` 
 5. If t dies, its drops perform `Release` for its edges and we apply steps 3–5 recursively (worklist).
 6. `MoveOut` into a protected temporary does not reduce reachability.
 7. Candidates generated during a collection go into the next generation.
-8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis, with two proven exceptions: a valid liveness certificate (§9.6) shows `ResidualGarbage = ∅`, so CI holds with an empty buffer; and a candidate with a proven external root may leave the buffer (Lemma P, §9.7).
+8. Entries removed from the buffer concern only destroyed arenas (checked with the full token). A live candidate is not removed without analysis, with two proven exceptions: a valid liveness certificate (§9.6) shows `ResidualGarbage = ∅`, so CI holds with an empty buffer; and a candidate proven live, by an external root of its own or by a path from another candidate, may leave the buffer (Lemma P and Lemma B, §9.7).
 9. Resurrection through Weak upgrade (§3.5) reduces `ResidualGarbage`.
 
 **Theorem R (completeness of a single collection).** CI, TE+ and batch = whole buffer ⇒ `Garbage(S) = ResidualGarbage`.
@@ -826,7 +826,7 @@ certified_max_ns=N|none`. A certified no-op is neither a collection nor an analy
 `counted_polls = collections - cause_forced + certified_noop + deferred` (plus the pruned generations of §9.7) and
 `collections - cause_forced - cause_eager = Σ miss_*`.
 
-### 9.7 Candidate pruning by a direct external root (#501)
+### 9.7 Candidate pruning by a proven root (#501, #511)
 
 R-pure and R-hybrid only, at the tracked poll. A candidate that some lease from outside D holds is live; it needs no graph.
 
@@ -913,21 +913,64 @@ is emitted:
 
 The order of store and registration is no assumption: it only decides how often the key helps.
 
-**Poll order.** Trigger, certificate (§9.6), pruning unless a `Full` is due, analysis of what is left. Forced, `EAGER` and
-ordinary polls and `tracing` never prune. Cost: O(batch), no allocation.
+**Propagation inside the batch (#511).** A list built through one variable gives each old node up to the next one: the old node is live
+only through the new one, and both are candidates. Edges out of a proven candidate therefore prove more of the batch.
 
-**Limits.** Only a direct root is recognised. An arena held only by another arena of D, live or not, is analysed: a list whose
-only root is its head, or a container that itself lives in D. Following such a path needs a proof that its edges still exist;
-that is not part of #501. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
+Let `B` be the candidates still in D and `R = { v ∈ B | S(v) > U(v) }`. `P` starts as `R`. While the scan runs, `v ∈ B` joins `P` if some
+`u ∈ P` has a traced edge `u → v`. An arena in state `Alive` is not thereby live: it may be residual garbage. Only membership in `P` is a proof.
+
+**Lemma B (propagation).** Every arena of `P` is live.
+*Proof*, by induction on the order of joining. An arena of `R` is live by Lemma W. If `u` is live and `u → v` is traced, then by TE (§7.1) it is a
+counted lease that `u` holds now, so the path from a root to `u` extends to `v`. Counts and edges are read under one borrow at a stable safepoint
+(§8.4), and tracing changes neither, so no edge used in the proof is gone when the proof is used. ∎
+
+*Consequences.*
+
+1. *Stopping early.* The induction holds for every prefix of the scan. Running out of budget or passing over an entry can only make `P` smaller.
+2. *Same garbage.* By Lemma P, applied to all of `P`, CI holds for `B − P`, and by Theorem R its analysis finds all residual garbage. The analysis
+   itself, its internal counts and its boundary roots are unchanged. If `B − P = ∅`, then `ResidualGarbage = ∅` and the generation is consumed as an
+   empty collection. It takes no certificate, as no analysis ran; a partly pruned batch may certify as before (§9.6).
+3. *Losing a root later.* The proof is not kept, and no arena is marked live. After pruning CI holds, and steps 2-7 of §9.2 preserve it from any state in
+   which it holds. So it does not matter why a candidate left the buffer, and a dead arena is found at the safepoint where it would have been.
+4. *Direction of an error.* A missing proof costs an analysis. A wrong one would leak; it could never destroy a live arena.
+
+The scan never passes through an arena outside `B`, even a live one: that would be a search of the graph, which is what pruning avoids.
+
+*Budget.* The scan runs only if `B` has both a rooted candidate and `N0 >= 1` others. It may spend `64 + 32 * N0` units. A unit is one registry entry looked
+at or one slot read, empty, uncounted and useless ones included: an entry costs 1, a buffer `max(1, cap)`. The price is known and paid before the entry is
+traced. An entry that costs more than what is left is passed over for one unit. Generated `Enum` glue can neither be priced nor interrupted from
+the outside, so an `Enum` entry costs one unit and is never traced; what only an enum holds goes to the analysis.
+
+- *Per generation.* Each arena is proven and scanned at most once, so the additional structural work is at most `64 + 32 * N0` units and `|B|` moves, with
+  the direct pruning `O(|B| + 64 + 32 * N0)` expected (hash lookups). A batch above the soft cap is `Full`, so `N0 <= 1023` and no scan exceeds 32,800 units.
+- *Against the analysis.* The analysis it tries to avoid visits at least the `N0` arenas.
+- *Amortized.* `64 + 32 * N0 <= 96 * N0`. A candidate enters the buffer only by an E1 or E2 event, further events of a buffered candidate add nothing, and
+  pruning is always followed by the consumption of the whole buffer. A deferred or blocked poll does not prune, and events of a destruction go to the next
+  buffer. So each entry is counted in one `N0`, and all scans of a program cost at most 96 units per accepted event, whatever the size of the graph.
+- This bounds steps, not time: cache misses and lookups are measured, not proven. The constants are empirical (`docs/mir/adaptive-benchmark.md`).
+
+*Buffer.* The proven candidates are kept as a prefix of the buffer's own vector, which is also the queue of the scan, so nothing is allocated. Each identifier
+stays in it once and its index stays exact. The order of a batch has no meaning: neither does the order in which an analysis reports or destroys its set.
+
+**Poll order.** Trigger, certificate (§9.6), direct roots and propagation unless a `Full` is due, analysis of what is left. Forced, `EAGER` and
+ordinary polls and `tracing` never prune. No allocation.
+
+**Limits.** A path is recognised only through candidates of the same batch and within the budget. An arena held only by an arena that is no candidate, or by
+one with too many slots, is analysed: above all a container that itself lives in D (#512). Following such a path needs a proof that its edges still exist;
+that is not part of this section. Stopping the closure at a proven live arena is sound by the same argument as Lemma P and was measured
 to save at most a third where it applies; it is not implemented.
 
 **Verification.** Test and `debug-runtime` builds compare every bound with I before each R or T collection, counted from the ledger or, without one,
-from the registries. The `Full` oracle of §9.6 covers pruned generations.
+from the registries. The `Full` oracle of §9.6 covers pruned generations. It also requires that no pruned candidate is in the set `Full` would destroy: the
+comparison of the results alone would miss a wrong proof if another candidate reaches the same arena.
 
-**Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown=
+**Telemetry.** `bork gc prune: at= original_seeds= checked_seeds= pruned_seeds= remaining_seeds= hits= misses= unknown= propagated_seeds=
+scanned_units= propagation_generations= propagation_misses=
 fully_pruned_batches= noop_active= noop_pressure= resolved_generations= executed_analyses= prune_ns=N|none prune_max_ns=N|none`, R policies only. Population:
 generations at a tracked poll without a certificate and without a due `Full`. `checked` leaves out candidates that died since
-they were buffered; a batch is fully pruned if all checked ones were. The two times exist only with
+they were buffered; a batch is fully pruned if all checked ones were. `hits` are direct roots only, `pruned = hits + propagated`, and
+`propagation_misses` sums `N0` over the scans that ran, so `scanned_units <= 64 * propagation_generations + 32 * propagation_misses`. The bound itself
+holds per generation; the sums only follow from it. The two times exist only with
 timing on. They cover the walk over the batch alone, for settled and for analysed batches. In an analysed batch that time is
 also part of `analysis_ns` and of the pause, so it must not be added to them; a settled one is no pause. A pruned generation is no certificate miss, so
 `counted_polls = collections - cause_forced + certified_noop + fully_pruned_batches + deferred`.
