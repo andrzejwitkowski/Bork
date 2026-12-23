@@ -1,0 +1,96 @@
+// HTTP-like (#502), not part of the 32-workload matrix: half of the requests, then the same, and every node points back at the holder, so no count falls to zero, and the other half use a new cache (both are built after 1001)
+// To 1001: a cache of N linked nodes is built. To 1002: REP requests.
+// expect-off-stdout: 1001\n1002\n@REP@\n
+class Node {
+    id: i32
+    next: Ref<Node>
+    back: Ref<Node>
+    home: Ref<Holder>
+}
+class Holder {
+    nodes: Vec<Ref<Node>>
+}
+
+fun build(h: &rw Holder, n: i32) {
+    val first: Ref<Node> = Node(0, None, None, None)
+    h.nodes.push(first)
+    var i = 1
+    while (i < n) {
+        val prev = h.nodes.get(i - 1)
+        val cur: ArenaRef<Node> = Node(i, prev, None, None)
+        if val p = prev {
+            p.back = cur
+        }
+        h.nodes.push(cur)
+        i = i + 1
+    }
+}
+fun request(r: i32, e: Ref<Node>) {
+    val a: ArenaRef<Node> = Node(r, e, None, None)
+    val b: ArenaRef<Node> = Node(r, a, None, None)
+    if val x = a {
+        x.back = b
+    }
+}
+fun cached(keep: Ref<Holder>, at: i32): Ref<Node> {
+    if val h = keep {
+        return h.nodes.get(at)
+    }
+    return None
+}
+fun serve(n: i32, reqs: i32) {
+    var o = Holder(vecNew())
+    build(&rw o, n)
+    val keep: Ref<Holder> = move o
+    if val h = keep {
+        var i = 0
+        while (i < n) {
+            val x = h.nodes.get(i)
+            if val p = x {
+                val own: Ref<Holder> = keep
+                p.home = move own
+            }
+            i = i + 1
+        }
+    }
+    var r = 0
+    var at = 0
+    while (r < reqs) {
+        val e = cached(keep, at)
+        request(r, e)
+        at = at + 7
+        if (at >= n) {
+            at = at - n
+        }
+        r = r + 1
+    }
+}
+
+fun main(): i32 {
+    val n = @N@
+    var d = 0
+    while (d < 8192) {
+        d = d + 1
+    }
+    var r = 0
+    var at = 0
+    var seen = 0
+    var w = 0
+    println(1001)
+    while (r < @REP@) {
+        if (r == 0) {
+            serve(n, @REP@ / 2)
+        }
+        if (r == @REP@ / 2) {
+            serve(n, @REP@ / 2)
+        }
+        at = at + 7
+        if (at >= n) {
+            at = at - n
+        }
+        r = r + 1
+    }
+    println(1002)
+    println(r)
+    return 0
+}

@@ -1,0 +1,13 @@
+--- a/crates/bork_runtime/src/arena/policy.rs	2026-12-23 12:41:23.384279401 +0100
++++ b/crates/bork_runtime/src/arena/policy.rs	2026-12-23 13:07:26.104447672 +0100
+@@ -878,6 +878,10 @@
+                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
+                         let j = s.pos.get(&tid).copied().or_else(|| {
+                             d.filter(|d| d.pos.contains_key(&tid))?;
++                            // #502 variant A: all that a proven root reaches is live, so nothing behind it needs a visit.
++                            if rooted(&controls[&tid]) {
++                                return None;
++                            }
+                             let sm = s.to_mut();
+                             let j = sm.ids.len();
+                             sm.insert(tid);

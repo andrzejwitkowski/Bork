@@ -1,0 +1,832 @@
+--- a/crates/bork_runtime/src/arena/collector.rs	2026-12-23 12:41:23.383179649 +0100
++++ b/crates/bork_runtime/src/arena/collector.rs	2026-12-23 13:12:50.252714201 +0100
+@@ -1004,6 +1004,9 @@
+     }
+     #[cfg(any(test, feature = "debug-runtime"))]
+     let expected = if trial && entry != Entry::Force { oracle::full_garbage() } else { None };
++    super::m0::safepoint(tracked && !RUNTIME.with(|r| r.borrow().policy.full_due()));
++    #[cfg(feature = "debug-runtime")]
++    super::m0::audit(expected.as_deref());
+     let pause_t0 = timing_now(timing);
+     // One borrow for the certificate, the pruning and, without either, the batch.
+     let taken = RUNTIME.with(|runtime| {
+@@ -1061,7 +1064,6 @@
+         panic!("test: panic after the work batch was taken");
+     }
+     probe_event("analyze_with");
+-    #[cfg_attr(not(test), allow(unused_mut))]
+     let mut analysis = match policy::analyze_with(batch) {
+         Ok(analysis) => analysis,
+         Err(e) => collector_abort(&format!("{e:?}")),
+@@ -1079,12 +1081,14 @@
+         // The batch was the whole buffer, so no garbage in it means none in D (Theorem R, §9.6). Every other real
+         // analysis leaves no certificate behind.
+         if let Some(memo) = policy.memo() {
+-            match epoch_token.filter(|_| tracked && analysis.garbage.is_empty()) {
++            match epoch_token.filter(|_| tracked && analysis.garbage.is_empty() && super::m0::may_certify_globally()) {
+                 Some(token) => memo.certify(token),
+                 None => memo.invalidate(),
+             }
+         }
+     });
++    let m0_seen = if full { None } else { analysis.m0.take() };
++    super::m0::destroyed(stats().polls, &analysis.garbage);
+     let destroy_t0 = timing_now(timing);
+     if let Some(at) = destroy_t0.filter(|_| !analysis.garbage.is_empty()) {
+         // Before the transaction, so its own `changed` finds the interval closed and reads no clock.
+@@ -1094,6 +1098,11 @@
+         Ok(r) => r,
+         Err(e) => collector_abort(&format!("destroy_set rejected the collector's own garbage set: {e:?}")),
+     };
++    // Before the stamp: an attempt is part of the pause.
++    if let Some((witness, with_root)) = m0_seen.filter(|_| tracked) {
++        let s = analysis.stats;
++        super::m0::analysed((s.members + s.edges + s.registry_entries + s.visited_slots) as u64, s.members, s.members - analysis.garbage.len(), witness, with_root);
++    }
+     let destroy_end = timing_now(timing);
+     if let Some(at) = destroy_end {
+         super::epoch::open_stable(at);
+--- a/crates/bork_runtime/src/arena/destroy_set.rs	2026-12-23 12:41:23.384060300 +0100
++++ b/crates/bork_runtime/src/arena/destroy_set.rs	2026-12-23 12:49:08.759269172 +0100
+@@ -140,6 +140,7 @@
+         with_control_mut(id.token(), |c| {
+             c.weak_count = c.weak_count.checked_add(1).expect("arena weak_count overflow");
+             c.state = ArenaState::Destroying;
++            m0::died(c.m0_group);
+         });
+         #[cfg(feature = "debug-runtime")]
+         debug::ledger::pin(id.as_usize());
+--- a/crates/bork_runtime/src/arena/m0.rs	1970-01-01 01:00:00.000000000 +0100
++++ b/crates/bork_runtime/src/arena/m0.rs	2026-12-23 13:04:33.927776317 +0100
+@@ -0,0 +1,485 @@
++//! THROWAWAY prototype for #502 M0. `M0_VARIANT` = base | a | b0 | b1 | a+b0 | a+b1 | ideal.
++//! `known` is the one predicate: an arena it accepts is proven live at this safepoint. It prunes seeds and stops the closure of an `Incremental`.
++//! Switches: M0_NOCERT=1 (a cut analysis takes no global certificate), M0_STACK=1 (a dropped slot on the stack is no edge),
++//! M0_MUT=noinv|noroot|reuse (mutations the oracle must catch), M0_ROOTS (roots of B0), M0_CAP (cap on one attempt, units), M0_IDS (group ids, at most 255), M0_TRACE.
++use std::cell::{Cell, RefCell};
++use std::collections::{HashMap, HashSet};
++use std::num::NonZeroUsize;
++use std::time::Instant;
++
++use super::{policy, ArenaControl, ArenaId, ArenaState, RUNTIME};
++use crate::trace::{for_each_lease, Lease};
++
++/// `release_lease` owner: the lease was in no slot of an arena in D / in a slot of somebody unknown.
++pub(crate) const NO_EDGE: usize = 0;
++pub(crate) const UNKNOWN: usize = usize::MAX;
++
++const MIN_CREDIT: u64 = 256;
++
++#[derive(Default, Clone)]
++struct Cert {
++    root: usize,
++    valid: bool,
++    members: u64,
++    /// Safepoint `ok` was computed at.
++    at: u64,
++    ok: bool,
++}
++
++#[derive(Default, Debug, Clone)]
++struct Stats {
++    bchecks: u64, cuts_a: u64, cuts_b: u64, seeds_b: u64, cchecks: u64,
++    attempts: u64, issued: u64, fail_budget: u64, fail_witness: u64, fail_ids: u64, issue_units: u64, fail_units: u64, max_attempt: u64,
++    attempt_ns: u64, max_attempt_ns: u64, mwrites: u64, mfrees: u64,
++    inv_seen: u64, inv_reached: u64, inv_known: u64, inv_unknown: u64, inv_stack: u64, inv_callback: u64, root_miss: u64,
++    groups_peak: u64, certified: u64, analyses_with_root: u64, analyses: u64, max_analysis: u64, chron: u64, chron_n: u64,
++}
++
++#[derive(Default)]
++struct State {
++    a: bool, b0: bool, b1: bool, ideal: bool, nocert: bool, stack: bool, noinv: bool, noroot: bool, reuse: bool,
++    max_roots: usize, max_ids: usize, cap: u64,
++    /// B1: indexed by the group byte of `ArenaControl`; 0 is unused.
++    certs: Vec<Cert>,
++    /// B0: every member of D up to `max` hangs from `roots`.
++    max: usize, valid0: bool, roots: Vec<usize>, at0: u64, ok0: bool,
++    now: u64,
++    credit: u64, need: u64, streak: u32, hits: u64, last_hits: u64,
++    /// Ideal: what a `Full` would destroy.
++    garbage: HashSet<ArenaId>,
++    s: Stats,
++}
++
++thread_local! {
++    /// Without a destructor: it is used while `RUNTIME` is torn down.
++    static ST: RefCell<std::mem::ManuallyDrop<State>> = RefCell::new(std::mem::ManuallyDrop::new(State::new()));
++    /// 0 off, 1 some certificate is valid: the removal hooks look no further otherwise.
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
++    static CUT: Cell<bool> = const { Cell::new(false) };
++    static STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
++}
++
++impl State {
++    fn new() -> Self {
++        let v = std::env::var("M0_VARIANT").unwrap_or_default();
++        let on = |n: &str| std::env::var_os(n).is_some();
++        let mutation = std::env::var("M0_MUT").unwrap_or_default();
++        let num = |n: &str, d: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++        let has = |p: &str| v.split('+').any(|x| x == p);
++        assert!(["", "base", "a", "b0", "b1", "a+b0", "a+b1", "ideal"].contains(&v.as_str()), "M0_VARIANT={v}");
++        Self {
++            a: has("a"), b0: has("b0"), b1: has("b1"), ideal: has("ideal"), nocert: on("M0_NOCERT"), stack: on("M0_STACK"),
++            noinv: mutation == "noinv", noroot: mutation == "noroot", reuse: mutation == "reuse",
++            max_roots: num("M0_ROOTS", 4) as usize, max_ids: num("M0_IDS", 255) as usize, cap: num("M0_CAP", u64::MAX), certs: vec![Cert::default()], now: 1, ..Self::default()
++        }
++    }
++
++    fn sync_active(&self) {
++        ACTIVE.set(self.valid0 || self.certs.iter().any(|c| c.valid));
++    }
++
++    fn rooted_now(&mut self, controls: &HashMap<ArenaId, ArenaControl>, root: usize) -> bool {
++        self.s.cchecks += 1;
++        self.noroot || NonZeroUsize::new(root).and_then(|id| controls.get(&ArenaId(id))).is_some_and(|c| c.state == ArenaState::Alive && policy::rooted(c))
++    }
++
++    /// The certificate that covers `c`, if any: `Some(true)` if it proves `c` live now.
++    fn certified(&mut self, controls: &HashMap<ArenaId, ArenaControl>, c: &ArenaControl) -> bool {
++        if self.b1 {
++            let g = c.m0_group as usize;
++            if g == 0 || !self.certs[g].valid {
++                return false;
++            }
++            if self.certs[g].at != self.now {
++                let root = self.certs[g].root;
++                let ok = self.rooted_now(controls, root);
++                self.s.root_miss += u64::from(!ok);
++                self.certs[g].at = self.now;
++                self.certs[g].ok = ok;
++                self.hits += u64::from(ok);
++            }
++            return self.certs[g].ok;
++        }
++        if !self.b0 || !self.valid0 || c.arena_id.as_usize() > self.max {
++            return false;
++        }
++        if self.at0 != self.now {
++            self.at0 = self.now;
++            self.ok0 = self.roots.clone().into_iter().all(|r| self.rooted_now(controls, r));
++            self.s.root_miss += u64::from(!self.ok0);
++            self.hits += u64::from(self.ok0);
++        }
++        self.ok0
++    }
++}
++
++/// A new safepoint: what was proven at the last one says nothing now.
++pub(super) fn safepoint(tracked: bool) {
++    CUT.set(false);
++    let ideal = ST.with_borrow_mut(|s| {
++        s.now += 1;
++        s.ideal
++    });
++    if ideal && tracked {
++        let g = policy::analyze_with(policy::Batch::Full).expect("full analysis").garbage;
++        ST.with_borrow_mut(|s| s.garbage = g.into_iter().collect());
++    }
++    CUT.set(tracked);
++}
++
++/// Pruning: whether `c`, a candidate without a root of its own, is proven live.
++pub(super) fn seed(controls: &HashMap<ArenaId, ArenaControl>, c: &ArenaControl) -> bool {
++    ST.with_borrow_mut(|s| {
++        let hit = if s.ideal { !s.garbage.contains(&c.arena_id) } else { s.certified(controls, c) };
++        s.s.seeds_b += u64::from(hit);
++        hit
++    })
++}
++
++/// Closure: whether `c`, reached by an edge, is proven live, so that nothing behind it needs a visit.
++pub(super) fn cut(controls: &HashMap<ArenaId, ArenaControl>, c: &ArenaControl) -> bool {
++    if !CUT.get() {
++        return false;
++    }
++    ST.with_borrow_mut(|s| {
++        if s.ideal {
++            return !s.garbage.contains(&c.arena_id);
++        }
++        if !(s.a || s.b0 || s.b1) {
++            return false;
++        }
++        s.s.bchecks += 1;
++        if s.a && policy::rooted(c) {
++            s.s.cuts_a += 1;
++            return true;
++        }
++        let hit = s.certified(controls, c);
++        s.s.cuts_b += u64::from(hit);
++        hit
++    })
++}
++
++pub(super) fn may_certify_globally() -> bool {
++    ST.with_borrow(|s| !s.nocert)
++}
++
++fn on_stack(slot: usize) -> bool {
++    extern "C" {
++        fn pthread_self() -> usize;
++        fn pthread_getattr_np(t: usize, attr: *mut [u64; 16]) -> i32;
++        fn pthread_attr_getstack(attr: *const [u64; 16], base: *mut usize, size: *mut usize) -> i32;
++        fn pthread_attr_destroy(attr: *mut [u64; 16]) -> i32;
++    }
++    let (mut lo, mut hi) = STACK.get();
++    if hi == 0 {
++        let (mut attr, mut size) = ([0u64; 16], 0);
++        // SAFETY: plain glibc calls; the buffer is larger than pthread_attr_t.
++        unsafe {
++            assert_eq!(pthread_getattr_np(pthread_self(), &mut attr), 0);
++            assert_eq!(pthread_attr_getstack(&attr, &mut lo, &mut size), 0);
++            pthread_attr_destroy(&mut attr);
++        }
++        hi = lo + size;
++        STACK.set((lo, hi));
++    }
++    (lo..hi).contains(&slot)
++}
++
++/// An edge `owner -> target` may have gone and `target` is still alive.
++#[inline(always)]
++pub(super) fn removed(controls: &HashMap<ArenaId, ArenaControl>, target: usize, group: u8, owner: usize, slot: usize) {
++    if owner != NO_EDGE && ACTIVE.get() {
++        removed_slow(controls, target, group, owner, slot);
++    }
++}
++
++#[inline(never)]
++fn removed_slow(controls: &HashMap<ArenaId, ArenaControl>, target: usize, group: u8, owner: usize, slot: usize) {
++    ST.with_borrow_mut(|s| {
++        s.s.inv_seen += 1;
++        let covered = if s.b1 { group != 0 && s.certs[group as usize].valid } else { target <= s.max };
++        if !covered {
++            return;
++        }
++        s.s.inv_reached += 1;
++        if owner == UNKNOWN {
++            if on_stack(slot) {
++                s.s.inv_stack += 1;
++                if s.stack {
++                    return;
++                }
++            }
++            s.s.inv_unknown += 1;
++        } else {
++            let inside = if s.b1 {
++                s.s.inv_seen += 1;
++                NonZeroUsize::new(owner).and_then(|o| controls.get(&ArenaId(o))).is_some_and(|c| c.m0_group == group)
++            } else {
++                owner <= s.max
++            };
++            if !inside {
++                return;
++            }
++            s.s.inv_known += 1;
++        }
++        if s.noinv {
++            return;
++        }
++        if s.b1 {
++            s.certs[group as usize].valid = false;
++        } else {
++            s.valid0 = false;
++        }
++        s.sync_active();
++    });
++}
++
++/// `move_ref`: a handle leaves its slot, the target stays alive, nothing else looks at its control.
++pub(crate) fn moved(target: usize, slot: usize) {
++    if ACTIVE.get() {
++        RUNTIME.with_borrow(|r| {
++            if let Some(c) = NonZeroUsize::new(target).and_then(|t| r.controls.get(&ArenaId(t))) {
++                removed(&r.controls, target, c.m0_group, UNKNOWN, slot);
++            }
++        });
++    }
++}
++
++/// Opaque code of an owner outside D may rewrite any slot.
++pub(super) fn callback() {
++    if ACTIVE.get() {
++        ST.with_borrow_mut(|s| {
++            s.s.inv_callback += 1;
++            s.valid0 = false;
++            s.certs.iter_mut().for_each(|c| c.valid = false);
++            s.sync_active();
++        });
++    }
++}
++
++/// An arena leaves D. Its group byte stays readable until the control block goes, for its own outgoing edges.
++pub(super) fn died(group: u8) {
++    if group != 0 {
++        ST.with_borrow_mut(|s| {
++            s.s.mfrees += 1;
++            s.certs[group as usize].members -= 1;
++        });
++    }
++}
++
++/// An analysis ran and its garbage is gone. `units` = its work, `live` = its live members, `witness` = the oldest one of them.
++pub(super) fn analysed(units: u64, members: usize, live: usize, witness: Option<ArenaId>, with_root: bool) {
++    ST.with_borrow_mut(|s| {
++        s.s.analyses += 1;
++        s.s.analyses_with_root += u64::from(with_root);
++        s.s.max_analysis = s.s.max_analysis.max(units);
++        if !(s.b0 || s.b1) || members == 0 {
++            return;
++        }
++        s.credit += (u128::from(units) * live as u128 / members as u128) as u64;
++        if let Some(w) = witness.filter(|_| s.credit >= s.need.max(MIN_CREDIT).max(2 * units)) {
++            let t0 = Instant::now();
++            RUNTIME.with_borrow_mut(|r| {
++                // Attempts that fail, and certificates that die before they pay for themselves, are made more and more rarely.
++                if s.s.issued > 0 && s.hits < s.last_hits + 2 {
++                    s.streak = (s.streak + 1).min(6);
++                } else if s.hits > s.last_hits {
++                    s.streak = 0;
++                }
++                s.last_hits = s.hits;
++                let budget = (s.credit >> s.streak).min(s.cap);
++                s.s.attempts += 1;
++                let mut left = budget;
++                let ok = if s.b1 { s.issue_group(r, w, &mut left) } else { s.issue_prefix(r, w, &mut left) };
++                let spent = budget - left;
++                s.s.max_attempt = s.s.max_attempt.max(spent);
++                if ok {
++                    s.s.issued += 1;
++                    s.s.issue_units += spent;
++                    s.need = (2 * spent) << s.streak;
++                } else {
++                    s.s.fail_units += spent;
++                    s.streak = (s.streak + 1).min(6);
++                    s.need = (2 * spent.max(units)) << s.streak;
++                }
++                s.credit = 0;
++            });
++            let ns = t0.elapsed().as_nanos() as u64;
++            s.s.attempt_ns += ns;
++            s.s.max_attempt_ns = s.s.max_attempt_ns.max(ns);
++            let groups = s.certs.iter().filter(|c| c.members > 0).count() as u64 + u64::from(s.valid0);
++            s.s.groups_peak = s.s.groups_peak.max(groups);
++            s.sync_active();
++        }
++    });
++}
++
++impl State {
++    /// Adds to `seen` what `root` reaches in D without entering `skip`; `false` when the budget ends first.
++    fn reach(r: &super::RuntimeState, root: ArenaId, seen: &mut HashSet<ArenaId>, skip: &dyn Fn(&ArenaControl) -> bool, left: &mut u64) -> bool {
++        let (mut stack, mut scratch) = (vec![root], Vec::new());
++        seen.insert(root);
++        while let Some(id) = stack.pop() {
++            let mut cost = 1u64;
++            for e in r.controls[&id].drops() {
++                cost += 1;
++                // SAFETY: an Alive arena's registry entries point at initialized values that live as long as the entry.
++                cost += unsafe {
++                    for_each_lease(e, &mut scratch, &mut |lease| {
++                        let (Lease::Handle { target, .. } | Lease::Root { target }) = lease;
++                        let Some(t) = NonZeroUsize::new(target).map(ArenaId) else { return };
++                        cost += 1;
++                        if !seen.contains(&t) && r.controls.get(&t).is_some_and(|c| c.state == ArenaState::Alive && policy::is_dynamic(c.mode) && !skip(c)) {
++                            seen.insert(t);
++                            stack.push(t);
++                        }
++                    })
++                } as u64;
++            }
++            // An arena is scanned whole, so an attempt may pass its budget by one arena.
++            if cost > *left {
++                *left = 0;
++                return false;
++            }
++            *left -= cost;
++        }
++        true
++    }
++
++    /// B1: the group of the first old rooted arena that reaches `witness`.
++    fn issue_group(&mut self, r: &mut super::RuntimeState, witness: ArenaId, left: &mut u64) -> bool {
++        let Some(g) = (1..=self.max_ids).find(|&g| g >= self.certs.len() || self.certs[g].members == 0 || (self.reuse && !self.certs[g].valid)) else {
++            self.s.fail_ids += 1;
++            return false;
++        };
++        // The oldest root first: a cache outlives the requests, whose references are roots too. Only a heuristic, any root will do.
++        // Looking for it costs a pass over D (`swap_remove` breaks the order of age).
++        let members = r.policy.m0_members();
++        if *left < members.len() as u64 {
++            self.s.fail_budget += 1;
++            return false;
++        }
++        *left -= members.len() as u64;
++        let mut roots: Vec<ArenaId> = members.iter().copied().filter(|id| policy::rooted(&r.controls[id])).collect();
++        roots.sort_unstable();
++        if std::env::var_os("M0_TRACE").is_some() {
++            let mut all: Vec<_> = members.iter().map(|id| (id.as_u64(), r.controls[id].strong_count, r.controls[id].internal_max)).collect();
++            all.sort_unstable_by_key(|x| x.0);
++            eprintln!("m0trace witness={witness:?} next={} roots={roots:?} oldest={:?}", r.next_arena_id, &all[..all.len().min(6)]);
++        }
++        for root in roots {
++            let (certs, mut seen) = (&self.certs, HashSet::new());
++            // Another valid group is not entered, unless it hangs from the same root and is replaced.
++            let skip = |c: &ArenaControl| c.m0_group != 0 && certs[c.m0_group as usize].valid && certs[c.m0_group as usize].root != root.as_usize();
++            if skip(&r.controls[&root]) {
++                continue;
++            }
++            if !Self::reach(r, root, &mut seen, &skip, left) {
++                self.s.fail_budget += 1;
++                return false;
++            }
++            if !seen.contains(&witness) {
++                continue;
++            }
++            if g >= self.certs.len() {
++                self.certs.push(Cert::default());
++            }
++            self.certs[g] = Cert { root: root.as_usize(), valid: true, members: seen.len() as u64, ..Cert::default() };
++            for id in &seen {
++                let c = r.controls.get_mut(id).expect("member of D");
++                let old = std::mem::replace(&mut c.m0_group, g as u8) as usize;
++                if old != 0 && old != g {
++                    // It loses a member that may carry its paths.
++                    self.certs[old].valid = false;
++                    self.certs[old].members -= 1;
++                }
++            }
++            self.s.mwrites += seen.len() as u64;
++            self.s.certified = seen.len() as u64;
++            return true;
++        }
++        self.s.fail_witness += 1;
++        false
++    }
++
++    /// B0: the longest prefix of D that hangs from at most `max_roots` arenas.
++    fn issue_prefix(&mut self, r: &super::RuntimeState, witness: ArenaId, left: &mut u64) -> bool {
++        let (mut seen, mut roots) = (HashSet::new(), Vec::new());
++        let max = loop {
++            let members = r.policy.m0_members();
++            if *left < members.len() as u64 {
++                self.s.fail_budget += 1;
++                return false;
++            }
++            *left -= members.len() as u64;
++            let Some(first) = members.iter().copied().filter(|id| !seen.contains(id)).min() else { break r.next_arena_id - 1 };
++            if roots.len() == self.max_roots || !policy::rooted(&r.controls[&first]) {
++                break first.as_usize() - 1;
++            }
++            roots.push(first.as_usize());
++            if !Self::reach(r, first, &mut seen, &|_| false, left) {
++                self.s.fail_budget += 1;
++                return false;
++            }
++        };
++        if witness.as_usize() > max {
++            self.s.fail_witness += 1;
++            return false;
++        }
++        (self.max, self.roots, self.valid0) = (max, roots, true);
++        self.s.certified = seen.iter().filter(|id| id.as_usize() <= max).count() as u64;
++        true
++    }
++}
++
++/// Order-dependent hash of what each safepoint destroyed.
++pub(super) fn destroyed(poll: u64, ids: &[ArenaId]) {
++    if !ids.is_empty() {
++        let mut ids: Vec<u64> = ids.iter().map(|id| id.as_u64()).collect();
++        ids.sort_unstable();
++        ST.with_borrow_mut(|s| {
++            for v in std::iter::once(poll).chain(ids) {
++                s.s.chron = (s.s.chron ^ v).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(17);
++            }
++            s.s.chron_n += 1;
++        });
++    }
++}
++
++pub(super) fn line(at: &str) -> String {
++    ST.with_borrow(|s| format!("m0 at={at} {} active={}", format!("{:?}", s.s).replace("Stats {", "").replace([',', '}'], "").replace(": ", "="), s.certs.iter().filter(|c| c.valid).count() + usize::from(s.valid0)))
++}
++
++/// Every usable certificate holds only live arenas, and each hangs from the root over arenas of its own group.
++#[cfg(feature = "debug-runtime")]
++pub(super) fn audit(garbage: Option<&[usize]>) {
++    ST.with_borrow_mut(|s| {
++        RUNTIME.with_borrow(|r| {
++            let saved = (s.s.clone(), s.noroot);
++            s.noroot = false;
++            for g in 0..s.certs.len() {
++                let (roots, inside): (Vec<usize>, Box<dyn Fn(&ArenaControl) -> bool>) = if g == 0 {
++                    let max = s.max;
++                    if !s.valid0 { continue }
++                    (s.roots.clone(), Box::new(move |c| c.arena_id.as_usize() <= max))
++                } else {
++                    if !s.certs[g].valid { continue }
++                    (vec![s.certs[g].root], Box::new(move |c| c.m0_group as usize == g))
++                };
++                if !roots.iter().all(|&root| s.rooted_now(&r.controls, root)) { continue }
++                let mut seen = HashSet::new();
++                for &root in &roots {
++                    State::reach(r, ArenaId(NonZeroUsize::new(root).unwrap()), &mut seen, &|c| !inside(c), &mut u64::MAX.clone());
++                }
++                for id in r.policy.m0_members() {
++                    if inside(&r.controls[id]) {
++                        if !seen.contains(id) || garbage.is_some_and(|g| g.contains(&id.as_usize())) {
++                            super::collector::collector_abort(&format!("m0 audit: certificate {g} covers arena {} without a path", id.as_u64()));
++                        }
++                    }
++                }
++            }
++            (s.s, s.noroot) = saved;
++        });
++    });
++}
+--- a/crates/bork_runtime/src/arena/policy.rs	2026-12-23 12:41:23.384279401 +0100
++++ b/crates/bork_runtime/src/arena/policy.rs	2026-12-23 12:49:08.760006266 +0100
+@@ -122,6 +122,8 @@
+     /// Fingerprint of S, computed only when timing is on (telemetry, never a decision input). Kept out of `Stats`:
+     /// growing that struct cost cycles in the collection hot path (#498).
+     pub identity: Option<SetIdentity>,
++    /// M0: the oldest live member without a root of its own, and whether any member has one.
++    pub m0: Option<(Option<ArenaId>, bool)>,
+ }
+ 
+ /// Local work batch taken from the policy for one collection run.
+@@ -212,7 +214,7 @@
+ }
+ 
+ /// Lemma W: more leases than D can hold.
+-fn rooted(c: &ArenaControl) -> bool {
++pub(super) fn rooted(c: &ArenaControl) -> bool {
+     c.internal_max.get().is_some_and(|bound| c.strong_count > bound)
+ }
+ 
+@@ -273,7 +275,7 @@
+             proven = 1;
+         }
+         for i in proven..self.ids.len() {
+-            if in_d(controls, &self.ids[i]).is_some_and(rooted) {
++            if in_d(controls, &self.ids[i]).is_some_and(|c| rooted(c) || super::m0::seed(controls, c)) {
+                 self.swap(i, proven);
+                 proven += 1;
+             }
+@@ -580,6 +582,10 @@
+         Self { state, ..Self::default() }
+     }
+ 
++    pub(super) fn m0_members(&self) -> &[ArenaId] {
++        self.members.as_ref().map_or(&[], |m| &m.ids)
++    }
++
+     /// The certificate; R policies only.
+     pub(super) fn memo(&mut self) -> Option<&mut Memo> {
+         match &mut self.state {
+@@ -623,7 +629,7 @@
+         let mut target = None;
+         for (i, c) in r.next.ids.iter().enumerate().filter_map(|(i, id)| Some((i, in_d(controls, id)?))) {
+             p.checked += 1;
+-            if rooted(c) {
++            if rooted(c) || super::m0::seed(controls, c) {
+                 p.hits += 1;
+             } else if c.arena_id.as_usize() == hint.target {
+                 target = Some(i);
+@@ -878,6 +884,9 @@
+                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
+                         let j = s.pos.get(&tid).copied().or_else(|| {
+                             d.filter(|d| d.pos.contains_key(&tid))?;
++                            if super::m0::cut(controls, &controls[&tid]) {
++                                return None;
++                            }
+                             let sm = s.to_mut();
+                             let j = sm.ids.len();
+                             sm.insert(tid);
+@@ -993,7 +1002,11 @@
+             garbage.push(s.ids[i]);
+         }
+     }
+-    Ok(Analysis { garbage, stats, seeds, identity })
++    let m0 = Some((
++        (0..n).filter(|&i| marked[i] && !rooted(ctls[i])).map(|i| s.ids[i]).min(),
++        ctls.iter().any(|c| rooted(c)),
++    ));
++    Ok(Analysis { garbage, stats, seeds, identity, m0 })
+ }
+ 
+ /// Runs an analysis on the thread's runtime with the given `Batch`, without charging policy accounting.
+--- a/crates/bork_runtime/src/arena.rs	2026-12-23 12:41:23.382411216 +0100
++++ b/crates/bork_runtime/src/arena.rs	2026-12-23 13:07:26.105363477 +0100
+@@ -25,6 +25,7 @@
+ mod destroy_tests;
+ // Graph Mutation Epoch (#499): tells whether the dynamic arena graph may have changed.
+ pub(crate) mod epoch;
++pub(crate) mod m0;
+ #[cfg(test)]
+ mod epoch_tests;
+ #[cfg(test)]
+@@ -194,7 +195,7 @@
+     pub(crate) trace: Option<TraceFn>,
+ }
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+ struct ArenaId(NonZeroUsize);
+ 
+ impl ArenaId {
+@@ -458,6 +459,8 @@
+     /// Upper bound on the counted leases from D onto this arena (RFC 0008 §9.7). Too high only costs a pruned candidate;
+     /// too low would leak a dead cycle.
+     internal_max: InternalMax,
++    /// M0: certified group, 0 = none.
++    m0_group: u8,
+ }
+ 
+ /// `u32::MAX` means "unknown" and is never left again: a count that was lost once cannot be rebuilt from later changes.
+@@ -1226,6 +1229,7 @@
+             return;
+         }
+         let _ = writeln!(out, "{}", epoch::report_line(at));
++        let _ = writeln!(out, "{}", m0::line(at));
+         if self.config.mode.is_r() {
+             let _ = writeln!(out, "{}", collector::memo_line(at, self.config.timing));
+             let _ = writeln!(out, "{}", collector::prune_line(at, self.config.timing));
+@@ -1397,6 +1401,7 @@
+                 mode: ArenaMode::DomainRoot,
+                 awaiting_children: false,
+                 internal_max: InternalMax::ZERO,
++                m0_group: 0,
+             },
+         );
+         let initial_cap = controls.capacity();
+@@ -1644,6 +1649,7 @@
+                 mode,
+                 awaiting_children: false,
+                 internal_max,
++                m0_group: 0,
+             },
+         );
+         runtime.peak_controls = runtime.peak_controls.max(runtime.controls.len());
+@@ -1720,6 +1726,7 @@
+     let mode = with_control_mut(id.token(), |control| {
+         assert_eq!(control.state, ArenaState::Alive, "arena is not Alive");
+         control.state = ArenaState::Destroying;
++        m0::died(control.m0_group);
+         control.mode
+     });
+     if policy::is_dynamic(mode) {
+@@ -1866,6 +1873,7 @@
+     // An owner in D was already reported by its destruction.
+     if !in_d && epoch::active() && drops.iter().any(|e| matches!(e.kind, GlueKind::Enum | GlueKind::Opaque)) {
+         epoch::changed(epoch::Hook::Callback);
++        m0::callback();
+     }
+     // Enum(id) is what the registry traces; it must equal the ledger (RFC 0008 §11.1, TE+).
+     #[cfg(feature = "debug-runtime")]
+@@ -1881,7 +1889,7 @@
+             // Destroying a dynamic target is still reported by `destroy_control`.
+             // An owner in D does release edges: its runtime glue takes them off `internal_max`; generated glue does not
+             // know the owner and leaves the bound too high.
+-            if !crate::refs::drop_leases(entry.kind, entry.value, in_d) {
++            if !crate::refs::drop_leases(entry.kind, entry.value, if in_d { id.as_usize() } else { m0::NO_EDGE }) {
+                 (entry.drop_fn)(entry.value);
+             }
+         }
+@@ -2445,12 +2453,12 @@
+ }
+ 
+ pub(crate) fn release_strong_internal(arena: *mut c_void) {
+-    release_lease(arena, false);
++    release_lease(arena, false, m0::NO_EDGE, 0);
+ }
+ 
+ /// Releases `arena`; `edge` only if the lease was stored in a slot, or registered as a root, of an owner in D.
+ #[inline(always)]
+-pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
++pub(crate) fn release_lease(arena: *mut c_void, edge: bool, owner: usize, slot: usize) {
+     #[cfg(feature = "debug-runtime")]
+     let _mutation = debug::Mutation::begin();
+     let id = id_from_token(arena);
+@@ -2472,6 +2480,7 @@
+         }
+         let alive = control.state == ArenaState::Alive;
+         let destroy = control.strong_count == 0 && alive;
++        let group = control.m0_group;
+         if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
+             // A certificate exists only under these same conditions, so it sees every decrement of a member of D; a
+             // release to zero changes the graph epoch instead (`destroy_control`).
+@@ -2491,6 +2500,7 @@
+                 runtime.trigger.note_event(has_pending, timing);
+             }
+             collector::sync_pending_of(runtime);
++            m0::removed(&runtime.controls, arena.addr(), group, owner, slot);
+         }
+         destroy
+     });
+@@ -3335,3 +3345,5 @@
+         assert!(!debug::test_arenas().iter().any(|a| a.id == arena.addr()));
+     }
+ }
++
++const _: () = assert!(std::mem::size_of::<ArenaControl>() == 64);
+--- a/crates/bork_runtime/src/refs.rs	2026-12-23 12:41:23.386279355 +0100
++++ b/crates/bork_runtime/src/refs.rs	2026-12-23 12:49:08.759128441 +0100
+@@ -2,6 +2,7 @@
+ use std::ptr;
+ 
+ use super::arena::epoch;
++use super::arena::m0;
+ use super::arena::{
+     is_dynamic_arena,
+     attribute_lease, classify_with, register_glue, release_lease, release_strong_internal, retain_lease, release_weak_internal, validate_adaptive_target,
+@@ -112,19 +113,19 @@
+ 
+ /// Releases the handle `reference`; `slot` is where it was stored when the caller knows (exact ledger release).
+ fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
+-    drop_stored(reference, slot, false);
++    drop_stored(reference, slot, false, m0::NO_EDGE);
+ }
+ 
+ /// `edge`: the handle was in a slot of an owner in D.
+ #[inline(always)]
+-fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool) {
++fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool, owner: usize) {
+     match reference.kind {
+         RefKind::Strong | RefKind::Back => {
+             #[cfg(feature = "debug-runtime")]
+             super::arena::debug::ledger::release_handle(slot, reference.control.addr());
+             #[cfg(not(feature = "debug-runtime"))]
+             let _ = slot;
+-            release_lease(reference.control, edge)
++            release_lease(reference.control, edge, owner, slot.unwrap_or(0))
+         }
+         RefKind::Weak => release_weak_internal(reference.control),
+         RefKind::None | RefKind::Arena | RefKind::Borrow => {}
+@@ -139,7 +140,7 @@
+ pub unsafe extern "C" fn bork_ref_drop(reference: *mut RefHandle) {
+     // The slot's owner is unknown here, so any counted release is reported (conservative).
+     // SAFETY: Guaranteed by the caller.
+-    if unsafe { release_slot(reference, false) } {
++    if unsafe { release_slot(reference, false, m0::UNKNOWN) } {
+         epoch::changed(epoch::Hook::MoveDrop);
+     }
+ }
+@@ -150,10 +151,11 @@
+ ///
+ /// # Safety
+ /// `value` is the registered, initialized value of an entry of `kind`.
+-pub(crate) unsafe fn drop_leases(kind: GlueKind, value: *mut c_void, edge: bool) -> bool {
++pub(crate) unsafe fn drop_leases(kind: GlueKind, value: *mut c_void, owner: usize) -> bool {
++    let edge = owner != m0::NO_EDGE;
+     let drop_one = |slot: *mut RefHandle| {
+         // SAFETY: Guaranteed by the caller.
+-        if unsafe { release_slot(slot, edge) } && edge {
++        if unsafe { release_slot(slot, edge, owner) } && edge {
+             epoch::changed(epoch::Hook::MoveDrop);
+         }
+     };
+@@ -164,7 +166,7 @@
+                 drop_one(value.cast());
+             }
+             GlueKind::BufRefs => for_each_buf_slot(value, drop_one),
+-            GlueKind::StrongRoot => release_lease(value, edge),
++            GlueKind::StrongRoot => release_lease(value, edge, owner, 0),
+             _ => return false,
+         }
+     }
+@@ -172,7 +174,7 @@
+ }
+ 
+ /// Releases the handle in `reference` and leaves `None`; `true` if it was a counted one.
+-unsafe fn release_slot(reference: *mut RefHandle, edge: bool) -> bool {
++unsafe fn release_slot(reference: *mut RefHandle, edge: bool, owner: usize) -> bool {
+     #[cfg(feature = "debug-runtime")]
+     super::arena::debug::diag::check(reference as usize, std::mem::size_of::<RefHandle>(), true);
+     #[cfg(feature = "debug-runtime")]
+@@ -180,7 +182,7 @@
+     assert!(!reference.is_null(), "Ref drop place must not be null");
+     // SAFETY: Caller gives exclusive access to one initialized Ref slot.
+     let old = std::mem::replace(unsafe { &mut *reference }, RefHandle::none());
+-    drop_stored(old, Some(reference.addr()), edge);
++    drop_stored(old, Some(reference.addr()), edge, owner);
+     counted(old.kind)
+ }
+ 
+@@ -229,6 +231,7 @@
+         #[cfg(feature = "debug-runtime")]
+         super::arena::debug::ledger::unbind_slot((reference as *mut RefHandle).addr());
+         epoch::changed(epoch::Hook::MoveDrop);
++        m0::moved(reference.control.addr(), (reference as *mut RefHandle).addr());
+     }
+     std::mem::replace(reference, RefHandle::none())
+ }
+@@ -323,7 +326,7 @@
+         in_d = true;
+     }
+     // Before the gate an uncounted `new_value` leaves the owner unlooked-up: the old lease then stays in the bound.
+-    drop_stored(old, Some(slot), in_d);
++    drop_stored(old, Some(slot), in_d, if in_d { destination_owner.addr() } else { m0::NO_EDGE });
+     // The new handle's in-flight lease is stored in `destination`, owned by `destination_owner`.
+     #[cfg(feature = "debug-runtime")]
+     if matches!(new_value.kind, RefKind::Strong | RefKind::Back) {
