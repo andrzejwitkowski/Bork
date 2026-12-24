@@ -1,0 +1,38 @@
+== measured programs: 11 programs, 34 rehomes
+   15  goes elsewhere
+   14  QUALIFIES for M1a
+    4  not adjacent
+    1  not adjacent, and more than allocations between
+       arena.bork: M1a 0, any source 0, not adjacent too 0, into a store 0, all 0
+       churn.bork: M1a 1, any source 1, not adjacent too 1, into a store 1, all 1
+       fanout.bork: M1a 1, any source 1, not adjacent too 1, into a store 2, all 2
+       hcycle.bork: M1a 2, any source 2, not adjacent too 3, into a store 3, all 5
+       hlex.bork: M1a 2, any source 2, not adjacent too 3, into a store 3, all 5
+       noalloc.bork: M1a 1, any source 1, not adjacent too 2, into a store 2, all 5
+       phased.bork: M1a 1, any source 1, not adjacent too 1, into a store 1, all 3
+       pop.bork: M1a 0, any source 0, not adjacent too 0, into a store 0, all 4
+       pre.bork: M1a 2, any source 2, not adjacent too 2, into a store 2, all 2
+       upd.bork: M1a 3, any source 3, not adjacent too 4, into a store 4, all 4
+       vec.bork: M1a 1, any source 1, not adjacent too 1, into a store 1, all 3
+== programs/build: 473 programs, 154 rehomes
+  136  goes elsewhere
+   14  source is not a local of a lexical arena
+    2  QUALIFIES for M1a
+    1  source is not a local of a lexical arena; not adjacent
+    1  plain class; t1 is no ArenaRef; source is not a local of a lexical arena
+       container_in_unreachable_graph.bork main: source is not a local of a lexical arena
+       enum_payload_ref_cycle.bork main: source is not a local of a lexical arena; not adjacent
+       rooted_cycle_abc.bork main: source is not a local of a lexical arena
+       rooted_cycle_abc.bork backOf: plain class; t1 is no ArenaRef; source is not a local of a lexical arena
+       two_observations_independent.bork main: source is not a local of a lexical arena
+       two_observations_independent.bork main: source is not a local of a lexical arena
+       two_observations_independent.bork main: source is not a local of a lexical arena
+       two_observations_same_cycle.bork main: source is not a local of a lexical arena
+       weak_behind_loop_backedge.bork main: source is not a local of a lexical arena
+       weak_eq_witnesses.bork main: source is not a local of a lexical arena
+       weak_eq_witnesses.bork main: source is not a local of a lexical arena
+       weak_live_to_ref.bork main: source is not a local of a lexical arena
+       weak_pin_protects_cycle.bork main: source is not a local of a lexical arena
+       weak_resurrected_then_released.bork main: source is not a local of a lexical arena
+       weak_upgrade_in_guard_rooted.bork main: source is not a local of a lexical arena
+       weak_upgrade_in_guard_unrooted.bork main: source is not a local of a lexical arena

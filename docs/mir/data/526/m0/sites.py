@@ -10,8 +10,8 @@ def functions(path):
     out = f'target/mir526/{str(path).replace("/", "_")}.mir'; os.makedirs('target/mir526', exist_ok=True); subprocess.run(['timeout', '20', 'target/release/bork', 'build', '--emit-mir', '-o', out, path], check=True, capture_output=True)
     for part in re.split(r'(?m)^(?=fn )', open(out).read())[1:]: yield part.split('(')[0][3:].strip(), [re.sub(r'\s*//.*', '', l).strip() for l in part.splitlines()[1:]]
 def lexical(L, ty, local, seen=()):
-    """Every definition of the bare local makes its handle for a lexical arena, or is a clone or move of one that does."""
-    if '[Param' in ty.get(local, '') or local in seen: return False
+    """The local is no parameter and no capture (both are `Arg`), and every definition makes its handle for a lexical arena, or is a clone or move of one that does."""
+    if '[Arg' in ty.get(local, '') or local in seen: return False
     defs = [l for l in L if re.match(rf'{re.escape(local)} = |ref_store\w* {re.escape(local)} ', l)] + [l for l in L if re.search(rf'\) = observe|dest={re.escape(local)}\b', l) and re.search(word(local), l.split('=')[0])]
     home = lambda l: (lambda m: bool(m) and bool(re.search(r'\[(Var|Val)', ty.get(m[1], ''))) and 'Ref<' in ty[m[1]])(re.search(r'(?:source|owner)=home\((_\d+)\) ', l))  # a named Ref local of this body: its region's arena
     ok = lambda l: l.endswith(' = none') or bool(re.match(r'\S+ = ref_(create|rehome)\w* (source|owner)=(current|r\d+) ', l)) or bool(re.match(r'\S+ = ref_(create|rehome)|ref_store', l)) and home(l) or (lambda m: bool(m) and lexical(L, ty, m[1], (*seen, local)))(re.match(r'\S+ = (?:move|ref_move_out|ref_clone copy) (_\d+)$', l))
