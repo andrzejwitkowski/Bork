@@ -28,10 +28,12 @@ mod buf_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod scale_tests;
+#[cfg(test)]
 mod storage_laws;
 #[cfg(test)]
 mod storage_model;
-use calls::{BufEffects, BufResult, OwnerReq};
+use calls::{BufEffects, BufResult, Contracts, OwnerReq};
 use storage::{Bufs, Fact, Store};
 use crate::ty::{TyCtx, TyData, TyId};
 
@@ -822,7 +824,7 @@ pub struct Summaries {
     /// which is not an empty contract: its calls get the conservative treatment and its requirements stay local errors.
     effects: BTreeMap<String, BufEffects>,
     /// #530: `BufEffects::adapts` of each verified body. Absent = any arena of the caller.
-    adapts: BTreeMap<String, BTreeSet<Option<usize>>>,
+    adapts: Contracts,
     /// #530: no closure body of the program adapts, and none can write a handle its creator holds: no `CallClosure` adapts.
     closures_keep: bool,
     /// #530: the parameter types and the return type of each uniquely named body (`verify::check_flows`).
@@ -956,20 +958,26 @@ impl Summaries {
                 // #530: a recursive component is first analysed as if no member adapted. The first operation to break that premise would
                 // show in the analysis of the member it is in; if one does, they are all analysed again without the premise.
                 for premise in if is_rec { [true, false].as_slice() } else { [false].as_slice() } {
+                    count!(members, scc.len());
                     if *premise {
-                        effect_only.adapts.extend(scc.iter().map(|m| (m.clone(), BTreeSet::new())));
+                        for m in scc {
+                            effect_only.adapts.insert(m, BTreeSet::new());
+                        }
                     }
                     runs = scc.iter().map(|m| run_with_audit(unique[m.as_str()], tcx, None, &effect_only, !is_rec && !closure_bodies.contains(m.as_str()), true)).collect();
                     if !*premise || runs.iter().all(|r| r.0.is_empty() && r.4.adapts.is_empty()) {
                         break;
                     }
-                    effect_only.adapts.retain(|m, _| !scc.contains(m));
+                    count!(reruns, 1);
+                    for m in scc {
+                        effect_only.adapts.remove(m);
+                    }
                 }
                 for (m, (found, rets, refs, caps, fx, audit)) in scc.iter().zip(runs) {
                     let body = unique[m.as_str()];
                     let is_closure = closure_bodies.contains(m.as_str());
                     if found.is_empty() && !is_rec {
-                        effect_only.adapts.insert(m.clone(), fx.adapts.clone());
+                        effect_only.adapts.insert(m, fx.adapts.clone());
                     }
                     let mut had_unproven = false;
                     let can_publish = found.is_empty() && !is_rec && (fx.requires.is_empty() || (!rets.is_empty() && !refs.is_empty() && !is_closure));
@@ -1055,11 +1063,13 @@ fn build_final_summaries(
         ..Summaries::default()
     };
     let mut all_verified = true;
-    let can_reuse = |calls: &[&str], cur_sums: &Summaries, ((found, _, _, _, fx), had_unproven): &(Run, bool)| -> bool {
+    let can_reuse = |body: &Body, calls: &[&str], cur_sums: &Summaries, ((found, _, _, _, fx), had_unproven): &(Run, bool)| -> bool {
+        let calls_closure = || body.blocks.iter().any(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. })));
         found.is_empty()
             && !had_unproven
-            // #530: Phase B took every `CallClosure` for one that adapts; what a body adapts is known better now.
-            && fx.adapts.is_empty()
+            // #530: what the body adapts may be known better now, if a callee has another contract or it calls a closure, which Phase B always took
+            // for one that adapts. No contract is better than an empty one.
+            && (fx.adapts.is_empty() || !calls_closure() && calls.iter().all(|c| cur_sums.adapts.get(c) == effect_only.adapts.get(c)))
             && calls.iter().all(|c| {
                 !cur_sums.buf.contains_key(*c)
                     && !cur_sums.ref_results.contains_key(*c)
@@ -1082,16 +1092,19 @@ fn build_final_summaries(
                     sums.field_effects.insert(m.clone(), scc_fx.clone());
                 }
             }
+            let reuse = |m: &String, sums: &Summaries| {
+                let m_calls = if m == name { first_calls.clone() } else { calls_in_body(unique[m.as_str()]) };
+                phase_b.and_then(|pb| pb.get(m)).filter(|run| can_reuse(unique[m.as_str()], &m_calls, sums, run))
+            };
             // Whether every member verifies, and whether none adapts (#530), under the same premise as in Phase B.
             let verify_scc = |sums: &Summaries| {
+                count!(members, scc.len());
                 let mut keeps = true;
                 for m in scc {
-                    let body = unique[m.as_str()];
-                    let m_calls = if m == name { first_calls.clone() } else { calls_in_body(body) };
-                    let (found, none) = match phase_b.and_then(|pb| pb.get(m)) {
-                        Some(run) if can_reuse(&m_calls, sums, run) => (Found::new(), true),
-                        _ => {
-                            let run = run_with(body, tcx, None, sums, false);
+                    let (found, none) = match reuse(m, sums) {
+                        Some(run) => (Found::new(), run.0 .4.adapts.is_empty()),
+                        None => {
+                            let run = run_with(unique[m.as_str()], tcx, None, sums, false);
                             (run.0, run.4.adapts.is_empty())
                         }
                     };
@@ -1102,10 +1115,21 @@ fn build_final_summaries(
                 }
                 (true, keeps)
             };
-            sums.adapts.extend(scc.iter().map(|m| (m.clone(), BTreeSet::new())));
-            let (mut ok, keeps) = verify_scc(&sums);
+            // Phase B dropped the premise and nothing it did not know has come up: its result stands.
+            let dropped = scc.iter().all(|m| effect_only.adapts.get(m).is_none() && reuse(m, &sums).is_some());
+            let (mut ok, keeps) = if dropped {
+                (true, true)
+            } else {
+                for m in scc {
+                    sums.adapts.insert(m, BTreeSet::new());
+                }
+                verify_scc(&sums)
+            };
             if !keeps {
-                sums.adapts.retain(|m, _| !scc.contains(m));
+                count!(reruns, 1);
+                for m in scc {
+                    sums.adapts.remove(m);
+                }
                 ok = ok && verify_scc(&sums).0;
             }
             if !ok {
@@ -1127,7 +1151,7 @@ fn build_final_summaries(
         sums.field_effects.insert(name.to_string(), fx_fields);
         let is_closure = closure_bodies.contains(name);
         let (found, rets, refs, caps, fx) = match phase_b.and_then(|pb| pb.get(name)) {
-            Some(run) if can_reuse(&first_calls, &sums, run) => run.0.clone(),
+            Some(run) if can_reuse(body, &first_calls, &sums, run) => run.0.clone(),
             _ => run_with(body, tcx, None, &sums, !is_closure),
         };
         let exportable = !rets.is_empty() && !refs.is_empty() && !is_closure;
@@ -1142,7 +1166,7 @@ fn build_final_summaries(
             }
             continue;
         }
-        sums.adapts.insert(name.to_string(), fx.adapts.clone());
+        sums.adapts.insert(name, fx.adapts.clone());
         if let Some(r) = buf_result(body, tcx, &sums, &rets) {
             sums.buf.insert(name.to_string(), r);
         }
@@ -1889,15 +1913,8 @@ fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>,
     (found, rets, refs, caps, fx)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Bodies analysed (`run_with_audit`).
-    static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Option<FieldAudit>) {
-    #[cfg(test)]
-    RUNS.set(RUNS.get() + 1);
+    count!(bodies, 1);
     let mut cx = make_ctx(body, tcx, sp, sums);
     if collect_audit {
         cx.audit = Some(std::cell::RefCell::new(FieldAudit::default()));
@@ -2102,6 +2119,7 @@ pub(super) fn may_hold(body: &Body, tcx: &TyCtx, ty: TyId, wanted: impl Fn(&TyCt
         if !seen.insert(t) {
             continue;
         }
+        count!(types, 1);
         if wanted(tcx, t) {
             return true;
         }
@@ -3664,6 +3682,7 @@ impl Ctx<'_> {
 
     fn block_body(&self, bi: usize, st: &mut S, rep: &mut Report) {
         let block = &self.body.blocks[bi];
+        count!(stmts, block.stmts.len());
         for (si, s) in block.stmts.iter().enumerate() {
             self.stmt(st, s, self.site_base[bi] + si as u32, si, rep);
         }
@@ -5822,7 +5841,7 @@ mod tests {
 
     /// `f(k, r, a)` with an adaptive `r`, an `ArenaRef` `a` and one scoped arena, `Dyn(_9)`.
     fn with_refs<R>(f: impl FnOnce(&Ctx, Local, Local) -> R) -> R {
-        let src = "class N { id: i32 }\nfun f(r: Ref<N>, a: ArenaRef<N>): i32 {\n    return if val x = r { x.id } else { 0 }\n}\nfun main(): i32 { return f(None, None) }\n";
+        let src = "class N {\n    id: i32\n    peer: Ref<N>\n}\nfun f(r: Ref<N>, a: ArenaRef<N>): i32 {\n    return if val x = r { x.id } else { 0 }\n}\nfun main(): i32 { return f(None, None) }\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -5849,7 +5868,10 @@ mod tests {
             // Once the state is open, what was found before holds for a value in a local of the body's own, and for nothing that others can write.
             let (value, other) = (Local(cx.body.locals.iter().position(|d| d.kind == LocalKind::Temp && cx.tcx.is_adap_ref(d.ty)).unwrap() as u32), S { adap_open: true, refs: [(r, not_scoped.clone())].into(), ..s() });
             let kept = S { refs: [(value, not_scoped.clone())].into(), ..other.clone() };
-            assert_eq!((at(&kept, value), at(&other, r)), (not_scoped, unknown()), "`r` is a parameter: in the body of a closure it may be a variable outside");
+            assert_eq!((at(&kept, value), at(&other, r)), (not_scoped.clone(), unknown()), "`r` is a parameter: in the body of a closure it may be a variable outside");
+            let object = Local(cx.body.locals.iter().position(|d| cx.is_class_value(d.ty)).unwrap() as u32);
+            let field = |adap_open| cx.place_targets(&S { adap_open, pts: [(object, [7].into())].into(), frefs: [((7, 1), not_scoped.clone())].into(), ..s() }, &Place { local: object, proj: vec![Proj::Deref, Proj::Field(1)] });
+            assert_eq!((field(false), field(true)), (not_scoped.clone(), unknown()));
             // Only the unknown part of a set is narrowed: a scoped arena that was tracked stays.
             let known = S { refs: BTreeMap::from([(r, BTreeSet::from([Own::Dyn(SCOPED), Own::AnyScoped]))]), ..s() };
             assert_eq!(at(&known, r), BTreeSet::from([Own::Dyn(SCOPED), Own::NotScoped]));
@@ -5933,34 +5955,6 @@ mod tests {
                 }
             }
         });
-    }
-
-    /// The work #530 adds is counted, not timed (as in `rehome.rs`): every body is analysed a bounded number of times however long the
-    /// call chain or the recursive component is, and every statement is compared once.
-    #[test]
-    fn the_summaries_analyse_each_body_a_bounded_number_of_times() {
-        for (shape, last) in [("chain", "return a"), ("recursion", "return f0(a, i)"), ("recursion that adapts", "return if (i > 0) { f0(a, i - 1) } else { a }")] {
-            for n in [10, 50, 200] {
-                let source: String = (0..n)
-                    .map(|k| {
-                        let (ty, rest) = (if shape == "recursion that adapts" { "ArenaRef" } else { "Ref" }, if k + 1 < n { format!("return f{}(a, i)", k + 1) } else { last.to_string() });
-                        format!("fun f{k}(a: {ty}<N>, i: i32): Ref<N> {{ {rest} }}\n")
-                    })
-                    .chain(["class N { id: i32 }\nfun main(): i32 { return if (f0(None, 1) == None) { 0 } else { 1 } }\n".to_string()])
-                    .collect();
-                let mut checked = crate::frontend::check(&source);
-                assert!(checked.is_ok(), "{:?}", checked.diagnostics);
-                let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
-                let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
-                let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
-                RUNS.set(0);
-                let sums = Summaries::of(&bodies, &checked.tcx);
-                let runs = RUNS.get();
-                eprintln!("{shape} {n}: {} bodies, {runs} analyses", bodies.len());
-                assert!(runs <= 4 * bodies.len(), "{shape} {n}: {runs} analyses of {} bodies", bodies.len());
-                assert_eq!(sums.adapts.get("f0").is_some_and(BTreeSet::is_empty), shape != "recursion that adapts", "{shape} {n}");
-            }
-        }
     }
 
     #[test]

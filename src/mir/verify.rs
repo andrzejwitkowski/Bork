@@ -55,12 +55,6 @@ enum Event {
     Define,
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Flows compared (`check_flows`).
-    pub(super) static FLOWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// What flows where, and the types of the destination and the source (`None`: not a typed place).
 type Flow = (&'static str, Option<TyId>, Option<TyId>);
 
@@ -534,14 +528,16 @@ impl Verifier<'_> {
     fn check_flows(&mut self, b: BlockId, s: Option<usize>, flows: Vec<Flow>) {
         let tcx = self.tcx;
         for (what, dst, src) in flows {
-            #[cfg(test)]
-            FLOWS.set(FLOWS.get() + 1);
+            count!(flows, 1);
             let same = |a: TyId, c: TyId| {
                 let (a, c) = (tcx.deref_ty(a), tcx.deref_ty(c));
                 a == c || tcx.func_sig(tcx.base(a)).is_some_and(|sig| tcx.func_sig(tcx.base(c)) == Some(sig))
             };
             // A buffer has no layout to look into, so any may hold one.
-            let handles = |t: TyId| super::lease::may_hold(self.body, tcx, t, |c, t| c.is_managed_ref(t) || c.is_callable(t) || c.any_buf_elem(t).is_some());
+            let handles = |t: TyId| super::lease::may_hold(self.body, tcx, t, |c, t| {
+                count!(flow_types, 1);
+                c.is_managed_ref(t) || c.is_callable(t) || c.any_buf_elem(t).is_some()
+            });
             let bad = match (dst, src) {
                 (Some(a), Some(c)) => !same(a, c) && (handles(a) || handles(c)),
                 (Some(t), None) | (None, Some(t)) => handles(t),

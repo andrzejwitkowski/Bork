@@ -2480,20 +2480,6 @@ fn a_join_of_two_clones_with_different_targets_keeps_both() {
     assert!(!conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(12, 10)], None)));
 }
 
-/// #530: every flow of a body is compared once.
-#[test]
-fn the_type_check_of_the_flows_is_linear_in_the_body() {
-    let e = env();
-    for n in [100, 1000, 10_000] {
-        let mut stmts = vec![StmtKind::RegionEnter(RegionId(0)), set(0, 0)];
-        stmts.extend((0..n).map(|_| StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(0))))));
-        stmts.push(StmtKind::RegionExit(RegionId(0)));
-        super::verify::FLOWS.set(0);
-        assert_eq!(messages(&e, &body(&e, stmts, TermKind::Return)), Vec::<String>::new());
-        assert_eq!(super::verify::FLOWS.get(), n, "{n}");
-    }
-}
-
 /// #530, preservation (RFC 0008 §17.1): every operation that copies, moves or hands on a value compares the two types. Each pair is the
 /// same operation with an array of `ArenaRef` where one of `Ref` belongs, and with matching types.
 #[test]

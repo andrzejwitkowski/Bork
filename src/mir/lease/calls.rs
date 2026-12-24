@@ -57,6 +57,34 @@ pub(super) struct BufEffects {
     pub(super) adapts: BTreeSet<Option<usize>>,
 }
 
+/// #530: `BufEffects::adapts` by the name of the body. No entry: nothing is known, so the body may adapt any arena of its caller.
+/// There is no way to walk it. One walk for every recursive component would be quadratic in the size of the program (#536).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Contracts(BTreeMap<String, BTreeSet<Option<usize>>>);
+
+impl Contracts {
+    pub(super) fn get(&self, body: &str) -> Option<&BTreeSet<Option<usize>>> {
+        self.touch(1);
+        self.0.get(body)
+    }
+
+    pub(super) fn insert(&mut self, body: &str, adapts: BTreeSet<Option<usize>>) {
+        self.touch(1);
+        self.0.insert(body.to_string(), adapts);
+    }
+
+    pub(super) fn remove(&mut self, body: &str) {
+        self.touch(1);
+        self.0.remove(body);
+    }
+
+    /// One operation that looks at `_entries` entries.
+    fn touch(&self, _entries: usize) {
+        count!(contract_ops, 1);
+        count!(contract_entries, _entries);
+    }
+}
+
 impl BufEffects {
     /// Joins `other` into `self`: the stronger requirement per key, every relocation, the stronger growth.
     pub(super) fn join(&mut self, other: &BufEffects) {

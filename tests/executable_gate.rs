@@ -1204,6 +1204,20 @@ fn a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured() {
     assert!(f.len() == 1 && f[0].starts_with("fn main") && f[0].contains("Conf: a Ref that may point into scoped arena") && f[0].contains("passed to a call"), "{f:#?}");
 }
 
+/// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
+#[test]
+fn a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does() {
+    let source = "class Node {\n    id: i32\n    peer: Ref<Node>\n}\nclass Other { id: i32 }\n\
+fun again(g: (i32) -> i32, i: i32): i32 {\n    if (i > 0) { return again(g, i - 1) }\n    return g(1)\n}\n\
+fun wrap(g: (i32) -> i32): i32 { return again(g, 2) }\n\
+fun f(a: Ref<Node>, t: Ref<Node>): i32 {\n    val o: ArenaRef<Other> = Other(1)\n    val n = wrap({ x -> x + 1 })\n    if val (ar = a, tr = t) { tr.peer = ar.peer }\n    return n\n}\n\
+fun main(): i32 { return f(None, None) }\n";
+    assert_clean(source);
+    // One closure that makes a `Ref` out of what it is given is enough to end that.
+    let adapting = source.replace("fun main(): i32 { return f(None, None) }", "fun main(): i32 {\n    val k = { p -> widen(p) }\n    val r: Ref<Node> = k(None)\n    return f(None, None)\n}\nfun widen(p: ArenaRef<Node>): Ref<Node> { return p }");
+    assert_rejected(&adapting, "fn f: ");
+}
+
 /// A conversion in the body itself: a target it knows to be scoped breaks I5' there; one it cannot name is not an error by itself, but
 /// from then on no adaptive target is narrowed.
 #[test]

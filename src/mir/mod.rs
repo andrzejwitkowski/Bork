@@ -1,6 +1,41 @@
 //! Mono MIR (RFC 0006). Steps so far: [`layout`] (M1) and the data types, printer and verifier (M2a).
 //! Consumed by the default backend (`codegen/llvm/lower.rs`) and the plan analyses.
 
+/// Counts work for the tests that bound it (#530): work, not time, so a needless scan is found on any machine. In the compiler it is nothing.
+macro_rules! count {
+    ($what:ident, $n:expr) => {
+        #[cfg(test)]
+        {
+            let mut work = crate::mir::WORK.get();
+            work.$what += $n;
+            crate::mir::WORK.set(work);
+        }
+    };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug)]
+struct Work {
+    /// Bodies the lease pass analysed, and statements it stepped over.
+    bodies: usize,
+    stmts: usize,
+    /// Members of recursive components taken up in Phases B and C, and components analysed again without their premise.
+    members: usize,
+    reruns: usize,
+    /// Operations on the map of contracts, and entries of it they looked at.
+    contract_ops: usize,
+    contract_entries: usize,
+    /// Flows compared, types looked into for them, and types looked into by the whole lease pass.
+    flows: usize,
+    flow_types: usize,
+    types: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work { bodies: 0, stmts: 0, members: 0, reruns: 0, contract_ops: 0, contract_entries: 0, flows: 0, flow_types: 0, types: 0 }) };
+}
+
 pub mod body;
 pub mod borrows;
 pub mod build;
