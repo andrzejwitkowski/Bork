@@ -26,6 +26,7 @@ M = [
     ('correctness', '', 'the certificate does not see the count', A, '    policy.note_rc(id, before, control.strong_count);\n}', '}'),
     ('correctness', 'D', 'the ledger takes a backward edge for an ordered one', A, 'LeaseOrigin::Back) => debug::ledger::LeaseClass::AdaptiveBackward', 'LeaseOrigin::Back) => debug::ledger::LeaseClass::Ordered'),
     ('correctness', 'D', 'the ledger is not told of the lease', R, '    if let Some((class, _)) = lease {', '    if let Some((class, true)) = lease {'),
+    ('correctness', 'D', 'the audit does not count a handle that escapes its scope', A, 'debug::ledger::bump(|c| c.scoped_escape += 1);', 'debug::ledger::bump(|_| ());'),
     ('correctness', 'D', 'the audit does not name I5\'', A, "    if mode != ArenaMode::DynamicFree {\n        debug::ledger::violation(\"I5'\");\n    }\n    assert!(mode == ArenaMode::DynamicFree, \"I5': an adaptive", "    assert!(mode == ArenaMode::DynamicFree, \"I5': an adaptive"),
 ]
 work, src = sys.argv[1], 'crates/bork_runtime'; idle = queue.Queue()
