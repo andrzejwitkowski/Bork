@@ -1,10 +1,12 @@
 # #518 M2: a hash made for `ArenaId`
 
-    KEEP PROPOSED. 0.762 (0.756-0.769) of the time of the finished M1; 3% were asked for. Every cell but `arena_baseline` PASS against M1 and against bb07167, on copies and on placements
+    KEEP, accepted by the owner in direction; the merge waits for the review. 0.762 (0.756-0.769) of the time of the finished M1; 3% were asked for. Every cell but `arena_baseline` PASS against M1 and against bb07167, on copies and on placements
     THE WHOLE OF #518: 0.598 (0.592-0.603) of the time of bb07167
     IT IS THE HASH: the same source without it (`Dplain`) takes 0.995-1.012 of M1; the production code takes 0.998-1.008 of the prototype
-    ONE GATE FAILED AS WRITTEN: D, the candidates and S alone, without the controls. The cause is the test archive, not the maps; see "Map by map". The owner decides
-    UNRESOLVED: `arena_baseline`, as before; the six cells of the marginal cost of M1c keep their status. PGO: see below, NOT VALIDATED until a profile is committed
+    ONE GATE FAILED: D, the candidates and S alone, without the controls, 1.163-1.358 in three programs. It stays a FAIL. The owner made an exception for this
+    experimental archive, not for M2: M2 is one step, all maps keyed by `ArenaId` at once, and no measured cell of it regresses
+    PGO, limited control: the gain is there with a profile too, 0.416-0.597 of bb07167. NOT VALIDATED until a profile is committed
+    UNRESOLVED until #503: `arena_baseline`; the six cells of the marginal cost of M1c
 
 Gates, cells and archives: `GATES.md`, committed before the first timed run. All cells: `tables.md`. 22 of 30 minutes, nothing cut off.
 
@@ -77,9 +79,20 @@ D, the candidates and S are one type, so they change together. Placements, rc:
 | `http_cycle_dynamic` | 0.942 | 0.894 | 0.856 | 0.813 | 0.997 |
 | `dynamic_vec_phased` | 0.943 | 0.898 | 0.855 | 0.814 | 0.999 |
 
-**The FAIL.** The gate asked that the group alone must not FAIL. It does in three cells, one of which, `op_ref_pop`, never touches those maps and still executes 24% more instructions. So it was not the maps.
-In M1 only the maps use SipHash, and the compiler builds it into their one hash function. In this archive the seed of the new maps is drawn with SipHash too. With two users the compiler keeps `DefaultHasher::write` out of line, and every SipHash of the controls pays for the call. M2 has no such maps left: there SipHash runs once per thread.
-To check that, the same two archives were built once more with the seed drawn through the hash function of the maps, which then has one user again. This was done **after** the campaign, 21 placements x 3. It explains the FAIL and does not take it back:
+**The FAIL** is of the archive in which only this group has the new hash: 1.222 (1.207-1.236), 1.358 (1.347-1.373) and 1.163 (1.151-1.175). The gate asked that the group alone must not FAIL.
+One of the three, `op_ref_pop`, never touches these maps and still executes 24% more instructions. So the maps are not the cause. The machine code and the decisions of the compiler show it (`inline.md`, made by `inline.py`):
+
+| archive | who uses SipHash | `DefaultHasher::write` in the hash of an `ArenaId` | `hash_one` + `write`, instructions |
+|---|---|---|---|
+| M1 | the maps | inlined: cost -14,500, limit 325 | 90 |
+| controls alone; D, candidates, S alone | the other maps, **and the seed of the new ones** | **not inlined**: cost 510, limit 325 | 95 + 132, with a call |
+| the same two, the seed drawn through the hash function of the maps | the maps | inlined: cost -14,500 | 90 |
+| M2 | the seed, once per thread | not there | - |
+
+LLVM takes 15,000 off the cost of a function with a single caller, because its only copy goes away. The seed of the new maps is made with SipHash, so in a mixed archive `write` has a second caller, loses that and stays a function of its own.
+Compiled for any length of input, it costs every hash of an id 60 more instructions (`op_ref_pop`: 83 hashes and 5,026 instructions more per iteration). All lookups of the controls pay that.
+
+As a check both archives were built once more without the second caller. This was done **after** the campaign, 21 placements x 3. **It explains the FAIL and does not turn it into a PASS:**
 
 | | controls alone | D, candidates, S alone |
 |---|---|---|
@@ -89,7 +102,7 @@ To check that, the same two archives were built once more with the seed drawn th
 | `http_cycle_dynamic` | 0.898 (0.894-0.901) | 0.831 (0.827-0.835) |
 | `dynamic_vec_phased` | 0.898 (0.895-0.901) | 0.837 (0.834-0.841) |
 
-Both groups then PASS everywhere and gain where they are used. It also says that M2 is not to be taken apart: a runtime with some of these maps on SipHash is slower than either.
+**What follows from it:** M2 is not to be taken apart. All maps keyed by `ArenaId` change together, and one that went back to SipHash would bring the second caller back.
 
 **`many` and `seen`** have no program that uses them much, so `rare.c` does, in ns per arena over 21 placements:
 
@@ -101,7 +114,7 @@ Both groups then PASS everywhere and gain where they are used. It also says that
 | `seen`, 100 | 170.3 | 124.1 | 116.6 | 0.939 (0.934-0.945) |
 | `seen`, 14 | 180.9 | 135.7 | 130.0 | 0.958 (0.950-0.966) |
 
-Gate: upper bound below 1. Both keep the hash. Part of this gain is the same effect: they are the last users of SipHash.
+Gate: upper bound below 1. Both keep the hash. Part of this gain is the effect described above: without them the archive is a mixed one too.
 
 ## Distribution, scalability, seeds, memory
 
@@ -121,6 +134,41 @@ Gate: upper bound below 1. Both keep the hash. Part of this gain is the same eff
 - **Peak RSS** against M1, seven cells: between -68 and +64 KB. PASS.
 - **Pauses**, p50: `http_cycle_dynamic` 155 -> 118 us, `dynamic_vec_phased` 164 -> 127, `repeat_decrement_phased` 11.3 -> 8.3 ms. The longest of `http_cycle_dynamic` 0.65 -> 0.46 ms. That of `adaptive_churn`, 11 -> 21 us, is one of 100,000, and it was 21 us for M1 too in the campaign of M1.
 
+## Placement of the code
+
+M2 depends more on where its code lies than M1 does, in the small programs. Spread over 21 placements (standard deviation; the slowest against the median):
+
+| | M1 | M2 |
+|---|---|---|
+| `op_ref_update` rc | 1.3%; 1.027 | 3.0%; 1.096 (in the PGO control 3.6%; 1.124) |
+| `op_ref_update` off | 0.9%; 1.027 | 1.7%; 1.064 |
+| `op_ref_pop` rc | 0.9%; 1.024 | 1.5%; 1.034 |
+| `adaptive_churn` rc | 1.3%; 1.035 | 1.7%; 1.045 |
+| `http_cycle_lexical` rc | 1.0%; 1.027 | 1.8%; 1.061 |
+| `http_cycle_dynamic`, `dynamic_vec_phased` rc | 0.7%, 0.5% | 0.7%, 0.7% |
+| `adaptive_fanout` rc | 2.8%; 1.116 | 1.1%; 1.020 |
+
+The gain does not hang on it: the slowest placement of M2 takes 0.67 to 0.83 of the time of the *fastest* of M1. The reason was not looked for. It belongs to #517, which has the layout of the runtime.
+
+## PGO, a limited control
+
+bb07167, M1 and M2, each as `none` and as `pgo` with a temporary profile of its own that was **not committed**; `pgo.sh`, 21 placements x 3, five programs, none of them in the training set. It decides nothing about KEEP.
+
+| rc | M2 / bb07167, `none` | M2 / bb07167, both `pgo` | M2 / M1, both `pgo` | M1 / bb07167, both `pgo` | `pgo` / `none`: bb07167, M1, M2 |
+|---|---|---|---|---|---|
+| `op_ref_update` | 0.560 | 0.416 (0.408-0.428) | 0.553 (0.535-0.572) | 0.753 | 0.868, 0.835, 0.646 |
+| `op_ref_pop` | 0.574 | 0.461 (0.459-0.464) | 0.603 (0.596-0.609) | 0.764 | 0.784, 0.749, 0.630 |
+| `adaptive_churn` | 0.626 | 0.540 (0.533-0.548) | 0.688 (0.678-0.698) | 0.785 | 0.853, 0.798, 0.736 |
+| `http_cycle_dynamic` | 0.577 | 0.556 (0.554-0.558) | 0.761 (0.758-0.764) | 0.730 | 0.912, 0.882, 0.878 |
+| `dynamic_vec_phased` | 0.611 | 0.597 (0.595-0.599) | 0.774 (0.771-0.776) | 0.772 | 0.913, 0.881, 0.892 |
+
+- **M1 and M2 still gain with PGO, and the gains add up.** In the small programs M2 gains more with a profile than without.
+- **PGO still works on the new runtime,** and does more for it than for the old one, except in `dynamic_vec_phased` against M1 (0.892, 0.881).
+- **The spread** over placements is larger with a profile in `op_ref_update`: 6.6% for M1, 5.9% for M2 (bb07167 1.7%), the slowest of M1 1.298 of its median and of M2 1.213. In the others at most 2.8%. The random orders also undo the order PGO chose, so this is harsher than what a user gets.
+- **What was linked** (`pgo-check.txt`): a compiler built with the temporary profile links, with `--layout=pgo --layout-strict`, exactly the archive that was measured, and as `none` exactly the measured M2.
+- **A stale profile is refused.** The one in the repository belongs to an older runtime. With `--layout-strict` the build ends with exit 2, `profile STALE`, and writes neither a program nor a report. Without it there is a warning, the report says `effective = none`, and the ordinary archive is linked. `tests/layout.rs` and `tests/pgo_profile.rs`: 11 + 5 pass.
+- **PGO NOT VALIDATED** for users: until #517 or #503 makes and commits a profile, `pgo` is off with this runtime.
+
 ## Behaviour
 
 | check | result |
@@ -139,4 +187,4 @@ Gate: upper bound below 1. Both keep the hash. Part of this gain is the same eff
 
 ## Not measured
 
-The `paged` allocator, another processor, `rc-hybrid` with other K/WORK. The hash does not withstand chosen keys, and need not: the runtime gives out the ids. The full campaign is #503.
+The `paged` allocator, another processor, `rc-hybrid` with other K/WORK, PGO in other programs and policies. The hash does not withstand chosen keys, and need not: the runtime gives out the ids. The full campaign is #503.

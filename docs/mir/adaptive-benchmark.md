@@ -19,24 +19,34 @@
     M1b (#523): KEEP. Membership in D is read from the control
     M1c (#524): KEEP. Room for D at the gate, one hash for a new member of S, bounded growth of S
     M1 AS A WHOLE: KEEP. 0.786 (0.780-0.791) of the time of bb07167; rc-hybrid alone 0.794 (0.787-0.800)
-    M2: to be started. A throwaway cheap hash gives the finished M1 another 0.758 (0.752-0.765); 3% were asked for
+    M2: KEEP, in review. The maps keyed by `ArenaId` hash with splitmix64 and a random seed of their own: 0.762 (0.756-0.769) of the finished M1
+    ALL OF #518: 0.598 (0.592-0.603) of the time of bb07167
     FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
 
-Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, and `m1/` for the sum. Every step was a limited comparison with its own parent on the archive of `build.rs`; `m1/` compares the finished M1 with bb07167 and M1c with M1a + M1b.
+Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, `m1/` for the sum, and `m2/`. Every step was a limited comparison with its own parent on the archive of `build.rs`; `m1/` compares the finished M1 with bb07167 and M1c with M1a + M1b.
 
 **The targeted qualification of M1**
 
 - Every cell of M1 against bb07167 PASSes, on copies and on placements. The `Full`s are the only one that gains nothing (1.004 over placements). In M1c they keep both verdicts, UNRESOLVED over copies and PASS over placements; here they PASS on both.
-- M1c against M1a + M1b: no FAIL, all 15 placed cells PASS. `adaptive_fanout` rc, UNRESOLVED in M1c (1.021, 0.991-1.054, copies only), is decided: 0.999 (0.995-1.003) over 42 placements. Six cells stay UNRESOLVED on copies and are listed in the report; one of them has a PASS on its placements.
+- M1c against M1a + M1b: no FAIL, all 15 placed cells PASS. `adaptive_fanout` rc, UNRESOLVED in M1c (1.021, 0.991-1.054, copies only), is decided: 0.999 (0.995-1.003) over 42 placements. Six cells stay UNRESOLVED on copies, accepted as such by the owner, and are listed in the report; one of them has a PASS on its placements.
 - `rc-hybrid` was timed in all ten families. In six it does exactly the work of `rc`; the four where it does not PASS as well.
+
+**M2**
+
+- Every measured cell PASSes against M1 and against bb07167, but for `arena_baseline`, UNRESOLVED as before. The same source without the new hash is level with M1, so the gain is the hash.
+- One gate **FAILed** and stays so: D, the candidates and S alone, with the controls left on SipHash, 1.163-1.358 in three programs. In such a mixed archive SipHash has a second caller and LLVM stops inlining it (`m2/inline.md`). The owner made an exception for that experimental archive only. M2 is one step: all maps keyed by `ArenaId` change together.
+- In small programs M2 depends more on the placement of the code (`op_ref_update` 3.0% against 1.3%). The slowest placement is still 0.83 of the fastest of M1 or better. For #517.
+- The same arenas die at the same safepoints: the output of all measured programs and 10,512 counters of the collector are equal (but for one page of memory in two runs, which varies without M2 too), and the tests with the ledger and the `Full` oracle pass.
+
+**After #518:** a rehome followed by a store classifies the same edge twice: #526.
 
 **Still owed by #518**
 
-- Profiled `pgo` archives of the finished runtime. Until then **PGO NOT VALIDATED**.
+- A committed profile for the finished runtime (#517, #503). Until then **PGO NOT VALIDATED**, and a build with `--layout-strict` refuses the stale one. A limited control with temporary profiles shows that the gain of M1 and M2 is there with PGO as well: 0.416-0.597 of bb07167 in five programs.
 
 **For #503**
 
-- **The pause of a `Full` over a large D.** A million live arenas: one `Full` of 1.2 s, by far the longest pause of the program (requests then take 1 us). It is the cost of visiting all of D, it was there before #518, and neither M1b (1,202 -> 1,206 ms) nor M1c (1,209 -> 1,214 ms) changes it. A program made of small `Full`s pays 0.4% for M1b and nothing measurable for M1c. 30,000 arenas take 11 ms, 3,000 take 0.65 ms.
+- **The pause of a `Full` over a large D.** A million live arenas: one `Full` of 1.2 s, by far the longest pause of the program (requests then take 1 us). It is the cost of visiting all of D, it was there before #518, and neither M1b (1,202 -> 1,206 ms) nor M1c (1,209 -> 1,214 ms) changes it; M2 makes it 0.9 s (1,198 -> 894 ms). A program made of small `Full`s pays 0.4% for M1b and nothing measurable for M1c. 30,000 arenas take 11 ms, 3,000 take 0.65 ms.
   When a `Full` runs, and whether 1.2 s is acceptable, is a question of policy and calibration (`docs/mir/data/518/m1b/million.py`).
 - `arena_baseline`: **UNRESOLVED** in every step (1.00, with an interval of 5% on either side). Its own loops move by up to 18% with their placement.
 
