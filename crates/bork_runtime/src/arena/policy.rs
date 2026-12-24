@@ -46,7 +46,9 @@ pub(super) const HINT_MAX_UNITS: usize = HINT_ENTRY_CAP + 2;
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
 
-/// Members up to which a step of four may take the table of S: 65,536 places. The room that a table which doubles would not have stays under 1 MiB (#518).
+/// Members up to which a step of four may take the table of S: 65,536 places. So S has at most 32,768 places of 17 bytes (544 KiB) more than a table that
+/// doubles (#518). That bounds the capacity, not the memory of the process: while a table moves, the old and the new one exist side by side, as they do when it
+/// doubles, and the allocator may keep what is given back.
 const FOURFOLD_UP_TO: usize = 65_536 / 8 * 7;
 
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
@@ -212,7 +214,7 @@ impl Membership {
     #[inline]
     pub(super) fn make_room(&mut self) {
         let len = self.ids.len();
-        if len == self.pos.capacity() && 4 * len <= FOURFOLD_UP_TO {
+        if len == self.pos.capacity() && len <= FOURFOLD_UP_TO / 4 {
             self.pos.reserve(3 * len);
         }
     }
@@ -780,16 +782,18 @@ impl CyclePolicy for TracingT {
         if self.members.is_some() {
             return false;
         }
+        // The list first. It says how many of the controls belong to D, so the table is made once and for no more than that: a table that grows while it is
+        // filled hashes every arena two or three times, and one for all controls can be a hundred times too large.
         let mut m = Membership::default();
-        // Room for all of them at once: a table that grows while it is filled hashes every arena two or three times. The root is never in D.
-        m.pos.reserve(controls.len() - 1);
         for (&id, c) in controls {
             if c.state == ArenaState::Alive && is_dynamic(c.mode) {
-                m.insert(id);
+                m.ids.push(id);
             }
         }
-        // D stays, so its table gives back the room of the arenas outside it. Nothing is moved if there were only a few.
-        m.pos.shrink_to_fit();
+        m.pos.reserve(m.ids.len());
+        for (i, &id) in m.ids.iter().enumerate() {
+            m.pos.insert(id, i);
+        }
         self.members = Some(m);
         // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
         if let PolicyState::Tracing { work } = &mut self.state {

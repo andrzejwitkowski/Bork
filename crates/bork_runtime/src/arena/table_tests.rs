@@ -35,26 +35,38 @@ fn the_gate_hashes_every_arena_once() {
     }
 }
 
-/// D lives as long as the domain, so it does not keep room for the arenas outside it: lexical ones, and dead ones whose controls weak leases hold.
+/// Only some of the controls belong to D; the others are lexical arenas and dead ones whose controls weak leases hold. The table is made once, for D and not for
+/// all controls: too large a one, even if it is given back, would be hashed again or keep its room.
 #[test]
-fn the_gate_keeps_no_room_for_arenas_outside_d() {
-    collector_test(RC, || unsafe {
-        let scope = bork_arena_push();
-        for _ in 0..2000 {
-            bork_arena_push_child(scope);
-        }
-        let dead: Vec<_> = (0..2000).map(|_| dynamic()).collect();
-        for &x in &dead {
-            bork_arena_retain_weak(x);
-            bork_arena_release_strong(x);
-        }
-        let _gate = gated_pair();
-        let capacity = RUNTIME.with(|r| r.borrow().policy.membership().unwrap().capacity());
-        assert_eq!(capacity, 3, "the smallest table, for two arenas");
-        for x in dead {
-            bork_arena_release_weak(x);
-        }
-    });
+fn the_gate_makes_room_for_d_and_not_for_all_controls() {
+    let controls = 2000;
+    for (share, lexical) in [(100, false), (50, false), (50, true), (10, false), (10, true), (1, false), (1, true)] {
+        collector_test(RC, move || unsafe {
+            let (mut in_d, mut weak) = (Vec::new(), Vec::new());
+            for i in 0..controls {
+                if i * share / 100 != (i + 1) * share / 100 {
+                    in_d.push(dynamic());
+                } else if lexical {
+                    bork_arena_push();
+                } else {
+                    let dead = dynamic();
+                    bork_arena_retain_weak(dead);
+                    bork_arena_release_strong(dead);
+                    weak.push(dead);
+                }
+            }
+            let (oldest, newest) = (in_d[0], in_d[in_d.len() - 1]);
+            let object = object(oldest);
+            let count = hashes(|| drop_stored(create_in(newest, oldest, object, true, None).0, None, false));
+            let what = format!("{share}% of the controls, the rest lexical: {lexical}");
+            assert_eq!(count, in_d.len() + 3 + 2, "{what}: every arena of D once, and what the edge and its release take");
+            let capacity = RUNTIME.with(|r| r.borrow().policy.membership().unwrap().capacity());
+            assert_eq!(capacity, HashMap::<ArenaId, usize>::with_capacity(in_d.len()).capacity(), "{what}: the smallest table for D");
+            for x in weak {
+                bork_arena_release_weak(x);
+            }
+        });
+    }
 }
 
 /// A chain of `n` arenas, each held only by the one before it. Returns the first, whose creator still holds it.
