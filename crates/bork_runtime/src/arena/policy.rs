@@ -46,6 +46,9 @@ pub(super) const HINT_MAX_UNITS: usize = HINT_ENTRY_CAP + 2;
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
 
+/// Members up to which a step of four may take the table of S: 65,536 places. The room that a table which doubles would not have stays under 1 MiB (#518).
+const FOURFOLD_UP_TO: usize = 65_536 / 8 * 7;
+
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // the ledger variants are built only under debug-runtime
@@ -202,6 +205,16 @@ impl Membership {
     #[cfg(test)]
     pub(super) fn capacity(&self) -> usize {
         self.pos.capacity()
+    }
+
+    /// Room for one more member of S. Nothing says how large S will get, so its table grows, but in steps of four: that moves the members a third as often as
+    /// the steps of two the map takes by itself, which it still does beyond `FOURFOLD_UP_TO`.
+    #[inline]
+    pub(super) fn make_room(&mut self) {
+        let len = self.ids.len();
+        if len == self.pos.capacity() && 4 * len <= FOURFOLD_UP_TO {
+            self.pos.reserve(3 * len);
+        }
     }
 
     /// Every id once, at the index the map gives.
@@ -947,25 +960,37 @@ fn analyze<'c>(
                         } else {
                             let s = s.to_mut();
                             let next = s.ids.len();
-                            // One hash finds the target or the place where it goes.
-                            match s.pos.entry(tid) {
-                                Entry::Occupied(member) => Some(*member.get()),
-                                Entry::Vacant(place) => in_d(controls, &tid)
-                                    .filter(|c| {
-                                        let stop = truncate && is_boundary(c);
-                                        boundary_tests += usize::from(truncate);
-                                        boundary_stops += usize::from(stop);
-                                        #[cfg(any(test, feature = "debug-runtime"))]
-                                        if stop {
-                                            boundary.push(tid);
-                                        }
-                                        !stop
-                                    })
-                                    .map(|c| {
+                            // The control of a target that is new to S, if it is to join.
+                            let mut admit = || {
+                                in_d(controls, &tid).filter(|c| {
+                                    let stop = truncate && is_boundary(c);
+                                    boundary_tests += usize::from(truncate);
+                                    boundary_stops += usize::from(stop);
+                                    #[cfg(any(test, feature = "debug-runtime"))]
+                                    if stop {
+                                        boundary.push(tid);
+                                    }
+                                    !stop
+                                })
+                            };
+                            if next < s.pos.capacity() {
+                                // One hash finds the target or the place where it goes.
+                                match s.pos.entry(tid) {
+                                    Entry::Occupied(member) => Some(*member.get()),
+                                    Entry::Vacant(place) => admit().map(|c| {
                                         ctls.push(c);
                                         s.ids.push(tid);
                                         *place.insert(next)
                                     }),
+                                }
+                            } else {
+                                // `entry` makes room in a full table before anyone knows that the target will join.
+                                s.pos.get(&tid).copied().or_else(|| {
+                                    ctls.push(admit()?);
+                                    s.make_room();
+                                    s.insert(tid);
+                                    Some(next)
+                                })
                             }
                         };
                         if let Some(j) = j {
