@@ -1,0 +1,243 @@
+// WHAT THIS TESTS (#530, public executable path)
+// The same as `unrelated_scoped_arena.bork` (an object in a scoped arena, `o`, must not decide whether a `Ref<Node>` may be stored, passed or
+// returned), for the other ways such a `Ref` travels: `o` declared after the operation, in one branch or in a loop; copies; a closure capture and a
+// closure call before the operation; an enum payload, a generic field, a `SegVec` element; a call result, also one that outlives the block of `o`; a variable of a block around the one of `o`; a result and an element that wait as
+// arguments while a block with `o` runs; a callee that calls a closure; recursion;
+// and a callee that itself makes a `Ref` out of its parameter (`adopt`, `widen`), which says something about that argument only.
+// The graph is a -> b -> c, acyclic: nothing is left behind.
+// EXPECTED: stdout "2\n4\n2\n2\n2\n2\n2\n2\n2\n2\n3\n3\n3\n4\n2\n6\n2\n2\n", exit 47, in every configuration.
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class Other {
+    id: i32
+}
+class Cell<T> {
+    value: T
+}
+enum Slot {
+    Empty,
+    Held(node: Ref<Node>),
+}
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun chain(): Ref<Node> {
+    val c: Ref<Node> = Node(3, None)
+    val b: Ref<Node> = Node(2, c)
+    val a: Ref<Node> = Node(1, b)
+    return a
+}
+fun peerOf(a: Ref<Node>): Ref<Node> {
+    return if val x = a { x.peer } else { None }
+}
+fun afterOther(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    if val (ar = a, tr = t) {
+        tr.peer = ar.peer
+        val o: ArenaRef<Other> = Other(1)
+        tr.peer = ar.peer
+    }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun branchOther(a: Ref<Node>, flag: bool): i32 {
+    val t: Ref<Node> = Node(9, None)
+    if (flag) {
+        val o: ArenaRef<Other> = Other(1)
+        if val (ar = a, tr = t) { tr.peer = ar.peer }
+    } else {
+        if val (ar = a, tr = t) { tr.peer = ar.peer }
+    }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun loopOther(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    var i = 0
+    while (i < 3) {
+        val o: ArenaRef<Other> = Other(i)
+        if val (ar = a, tr = t) { tr.peer = ar.peer }
+        i = i + 1
+    }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun copies(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    var last: Ref<Node> = None
+    if val ar = a {
+        val x: Ref<Node> = ar.peer
+        val y: Ref<Node> = ar.peer
+        last = if (ar.id == 1) { move x } else { move y }
+    }
+    if val tr = t { tr.peer = move last }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun captured(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val ar = a {
+        val c: Ref<Node> = ar.peer
+        val f = move (c) { -> idOf(c) }
+        return f()
+    }
+    return 0
+}
+fun afterClosureCall(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    val f: (i32) -> i32 = { x -> x + 1 }
+    val n = f(1)
+    if val (ar = a, tr = t) { tr.peer = ar.peer }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun enumPayload(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val ar = a {
+        val s = Slot.Held(ar.peer)
+        return when s {
+            Slot.Held(n) => { idOf(n) }
+            Slot.Empty => { 0 }
+        }
+    }
+    return 0
+}
+fun genericCell(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val ar = a {
+        val c = Cell(ar.peer)
+        return idOf(c.value)
+    }
+    return 0
+}
+fun segvec(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    var v = SegVec::<Ref<Node>>()
+    if val ar = a { v.push(ar.peer) }
+    if val tr = t { tr.peer = v.get(0) }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun result(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    if val tr = t { tr.peer = peerOf(a) }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun innerBlock(a: Ref<Node>): i32 {
+    var other = 0
+    if val ar = a {
+        val x: Ref<Node> = ar.peer
+        {
+            val o: ArenaRef<Other> = Other(1)
+            other = if val r = o { r.id } else { 0 }
+        }
+        return idOf(x) + other
+    }
+    return 0
+}
+fun plus(r: Ref<Node>, n: i32): i32 {
+    return idOf(r) + n
+}
+fun liveResult(a: Ref<Node>): i32 {
+    return plus(peerOf(a), if (idOf(a) == 1) {
+        val o: ArenaRef<Other> = Other(1)
+        if val x = o { x.id } else { 0 }
+    } else { 0 })
+}
+fun liveElement(a: Ref<Node>): i32 {
+    var v = Vec::<Ref<Node>>()
+    v.push(peerOf(a))
+    return plus(v[0], if (idOf(a) == 1) {
+        val o: ArenaRef<Other> = Other(1)
+        if val x = o { x.id } else { 0 }
+    } else { 0 })
+}
+fun apply(g: (i32) -> i32): i32 {
+    return g(1)
+}
+fun afterApply(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    val n = apply({ x -> x + 1 })
+    if val (ar = a, tr = t) { tr.peer = ar.peer }
+    return if val tr = t { idOf(tr.peer) + n } else { 0 }
+}
+fun outlives(a: Ref<Node>): i32 {
+    var kept: Ref<Node> = None
+    {
+        val o: ArenaRef<Other> = Other(1)
+        kept = peerOf(a)
+    }
+    {
+        val o: ArenaRef<Other> = Other(1)
+        if val ar = a { kept = ar.peer }
+    }
+    return idOf(move kept)
+}
+fun visit(a: Ref<Node>, left: i32): i32 {
+    val o: ArenaRef<Other> = Other(left)
+    if val ar = a { return ar.id + visit(ar.peer, left - 1) }
+    return 0
+}
+fun adopt(t: Ref<Node>, n: Node) {
+    if val tr = t { tr.peer = move n }
+}
+fun afterAdopt(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    val fresh = Node(5, None)
+    adopt(t, move fresh)
+    if val (ar = a, tr = t) { tr.peer = ar.peer }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun widen(a: ArenaRef<Node>): Ref<Node> {
+    return a
+}
+fun afterWiden(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    val plain: ArenaRef<Node> = Node(6, None)
+    val w = widen(plain)
+    if val (ar = a, tr = t) { tr.peer = ar.peer }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun main(): i32 {
+    val a = chain()
+    val r1 = afterOther(a)
+    val r2 = branchOther(a, true) + branchOther(a, false)
+    val r3 = loopOther(a)
+    val r4 = copies(a)
+    val r5 = captured(a)
+    val r6 = afterClosureCall(a)
+    val r7 = enumPayload(a)
+    val r8 = genericCell(a)
+    val r9 = segvec(a)
+    val r10 = result(a)
+    val r11 = innerBlock(a)
+    val r12 = liveResult(a)
+    val r13 = liveElement(a)
+    val r14 = afterApply(a)
+    val r15 = outlives(a)
+    val r16 = visit(a, 3)
+    val r17 = afterAdopt(a)
+    val r18 = afterWiden(a)
+    println(r1)
+    println(r2)
+    println(r3)
+    println(r4)
+    println(r5)
+    println(r6)
+    println(r7)
+    println(r8)
+    println(r9)
+    println(r10)
+    println(r11)
+    println(r12)
+    println(r13)
+    println(r14)
+    println(r15)
+    println(r16)
+    println(r17)
+    println(r18)
+    return r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17 + r18
+}

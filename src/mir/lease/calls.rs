@@ -83,7 +83,7 @@ pub(super) enum OwnerReqFailure {
     OwnerMismatch,
 }
 
-/// An owner that identifies one arena. `Fresh`, `RefArg` and `AnyScoped` are not (two of them may be two arenas), `Empty` is the
+/// An owner that identifies one arena. `Fresh`, `RefArg`, `AnyScoped` and `NotScoped` are not (two of them may be two arenas), `Empty` is the
 /// absence of storage and handled through the alternatives, never as an identity.
 fn identity(o: Option<Own>) -> Option<Own> {
     o.filter(|o| matches!(o, Own::Lex(_) | Own::Dyn(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)))

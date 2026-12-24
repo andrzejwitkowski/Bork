@@ -179,7 +179,7 @@ pub(super) struct Source {
 ///   every arena that existed at entry (`Root`, `Sink`, `CallerParent`, `Param`, `RefArg`, `Fresh`).
 /// - `Lex(r)` is the arena of a region pushed here: distinct from every other pushed region and every arena that existed at
 ///   entry.
-/// Everything else (two `Param`, `Param` vs `Sink`/`CallerParent`/`Root`, `AnyScoped`, equal owners) may be one arena.
+/// Everything else (two `Param`, `Param` vs `Sink`/`CallerParent`/`Root`, `AnyScoped`, `NotScoped`, equal owners) may be one arena.
 pub(super) fn provably_disjoint(a: Own, b: Own) -> bool {
     use Own::*;
     let created_here = |o: Own| matches!(o, Dyn(_) | Lex(_));

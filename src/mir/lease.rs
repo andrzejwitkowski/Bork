@@ -6,7 +6,8 @@
 //!   equality must be *proven* (buffer grow and store). A join keeps a fact only when both sides agree.
 //! - **May-target** (`refs`, `carrier`, the targets of live temporaries and observations): the set of arenas a `Ref` may
 //!   point into. A join is the union. A local with no entry, or an entry holding [`Own::AnyScoped`], is *unknown and may
-//!   be scoped*; every consumer treats it as every `DynamicScoped` arena of the body. Unknown is never safe.
+//!   be scoped*; every consumer treats it as every `DynamicScoped` arena of the body. Unknown is never safe. An unknown target of an
+//!   adaptive `Ref` is [`Own::NotScoped`] while no such `Ref` can have been made into one of them (`adap_open`, #530).
 //! - **Arena order** (`created`, `older`, `maybe`): which arena's *current instance* certainly existed before which, dropped
 //!   for an arena the moment it is created again.
 //!
@@ -96,6 +97,9 @@ enum Own {
     Fresh,
     /// Unknown, and possibly any `DynamicScoped` arena of this body.
     AnyScoped,
+    /// #530: unknown, and proven not to be a `DynamicScoped` arena of this body (RFC 0008 §17.1): what an adaptive `Ref` targets while
+    /// `S::adap_open` is false. It names no arena, so it proves no owner, no protection and no freshness.
+    NotScoped,
 }
 
 /// The arenas a `Ref` may point into. Empty is a definitely absent reference.
@@ -424,7 +428,7 @@ struct S {
     alloc_seen: BTreeSet<u32>,
     repeated: BTreeSet<u32>,
     /// #530: an adaptive `Ref` into a scoped arena of this body may exist (may-fact: OR at joins, never cleared). While it is false
-    /// none does (RFC 0008 §17.1).
+    /// none does (RFC 0008 §17.1), which is what `place_targets` narrows an unknown adaptive target with.
     adap_open: bool,
     /// #530: the objects that are in the arena `f` names (must-fact): a parameter, an allocation of this body, a result its callee built. A
     /// callee may also hand on an object of a caller's, and `f` then says where it was told to allocate.
@@ -3384,7 +3388,18 @@ impl Ctx<'_> {
         op.place().map_or_else(Tg::new, |p| self.place_targets(st, p))
     }
 
+    /// The arenas a `Ref` read from `p` may point into. #530, narrowing (RFC 0008 §17.1): an unknown target of an *adaptive* `Ref` is no
+    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere.
     fn place_targets(&self, st: &S, p: &Place) -> Tg {
+        let mut tg = self.tracked_targets(st, p);
+        if !st.adap_open && tg.contains(&Own::AnyScoped) && self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) {
+            tg.remove(&Own::AnyScoped);
+            tg.insert(Own::NotScoped);
+        }
+        tg
+    }
+
+    fn tracked_targets(&self, st: &S, p: &Place) -> Tg {
         if p.is_bare() && self.is_ref_local(p.local) {
             return st.refs.get(&p.local).cloned().unwrap_or_else(unknown);
         }
@@ -3436,8 +3451,8 @@ impl Ctx<'_> {
                 Own::Param(l) => adapts.insert(self.arg_pos(*l)),
                 Own::RefArg(i) => adapts.insert(Some(*i)),
                 Own::Sink | Own::CallerParent | Own::AnyScoped => adapts.insert(None),
-                // An arena of this body's own, or a free one of a callee.
-                Own::Empty | Own::Lex(_) | Own::Dyn(_) | Own::Root | Own::Fresh => false,
+                // An arena of this body's own, or one an adaptive `Ref` or a callee's free arena already stood for.
+                Own::Empty | Own::Lex(_) | Own::Dyn(_) | Own::Root | Own::Fresh | Own::NotScoped => false,
             };
         }
     }
@@ -3480,7 +3495,7 @@ impl Ctx<'_> {
         match c {
             Own::Lex(x) => self.nested(region, x),
             Own::Dyn(_) => self.scoped_parent(c).is_some_and(|q| self.nested(region, q)),
-            Own::AnyScoped => false,
+            Own::AnyScoped | Own::NotScoped => false,
             _ => true,
         }
     }
@@ -4005,7 +4020,7 @@ impl Ctx<'_> {
             self.set_ref_pv(st, *d, pairs);
         }
         for d in tdef {
-            let target = st.refs.get(&d).filter(|_| self.is_ref_local(d)).cloned().unwrap_or_else(unknown);
+            let target = self.place_targets(st, &Place::local(d));
             st.live.insert(d, Lease { target, carrier: Tg::new(), clone_targets: Tg::new() });
         }
         // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
@@ -4226,7 +4241,7 @@ impl Ctx<'_> {
         }
         match *st.rooted.get(&n)? {
             Own::Dyn(m) => Self::chain(st, m, seen),
-            // Only arenas a collection never frees end a chain; an owner this body cannot name (`RefArg`, `Fresh`, `AnyScoped`, `Empty`)
+            // Only arenas a collection never frees end a chain; an owner this body cannot name (`RefArg`, `Fresh`, `AnyScoped`, `NotScoped`, `Empty`)
             // proves nothing.
             o @ (Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)) => Some(BTreeSet::from([o])),
             _ => None,
@@ -4252,7 +4267,7 @@ impl Ctx<'_> {
     ///   arena and no earlier instance of it (a pin protects the payload of the instance it was taken on);
     /// - a dynamic arena that is an earlier or unproven instance (`old`): `Root::Old(None)`. No root of the current instance
     ///   protects it, no pin is inherited, and `Conf` still reads its scope;
-    /// - an owner that proves nothing (`Empty`, `Fresh`, `RefArg`, `AnyScoped`): `None`, `derive`'s result stands.
+    /// - an owner that proves nothing (`Empty`, `Fresh`, `RefArg`, `AnyScoped`, `NotScoped`): `None`, `derive`'s result stands.
     fn field_read_pv(st: &S, prev: &Snap, holder: Local, owner: Own, old: bool) -> Option<Pv> {
         let alt = |pairs: BTreeMap<Local, Root>, obs: BTreeSet<Pin>| Alt { pairs: Some(pairs), obs, poison: false };
         match owner {
@@ -4269,7 +4284,7 @@ impl Ctx<'_> {
                     Some(v) => v.iter().map(|h| alt(BTreeMap::from([(n, root.clone())]), if same_instance(h) { h.obs.iter().filter(|Pin::Obs(o)| st.obs.get(o).is_some_and(|x| x.target == BTreeSet::from([Own::Dyn(n)]))).copied().collect() } else { BTreeSet::new() })).collect(),
                 })
             }
-            Own::Empty | Own::Fresh | Own::RefArg(_) | Own::AnyScoped => None,
+            Own::Empty | Own::Fresh | Own::RefArg(_) | Own::AnyScoped | Own::NotScoped => None,
         }
     }
 
@@ -5044,7 +5059,7 @@ impl Ctx<'_> {
                 // #434: observing a reference whose object site is proven names that same object.
                 g.oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                 // The object's arena is known only when the target is exactly one arena.
-                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::RefArg(_) | Own::Fresh));
+                g.own = (target.len() == 1).then(|| target.iter().next().copied()).flatten().filter(|o| !matches!(o, Own::AnyScoped | Own::NotScoped | Own::RefArg(_) | Own::Fresh));
                 gens.push(g);
                 after = Some((*obs, Obs { born, target, st: BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin]) }));
                 flag = Some((*absent, *obs));
@@ -5524,7 +5539,7 @@ impl Ctx<'_> {
             st.created.insert(o);
         }
         for d in tdef {
-            let target = st.refs.get(&d).cloned().unwrap_or_else(unknown);
+            let target = self.place_targets(st, &Place::local(d));
             let clone_targets = if matches!(s.kind, StmtKind::Ref(RefOp::Clone { .. })) { target.clone() } else if matches!(s.kind, StmtKind::Assign(_, Rvalue::Use(Operand::Move(_))) | StmtKind::Move { .. }) { from_clone.clone() } else { Tg::new() };
             st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default(), clone_targets });
         }
@@ -5809,6 +5824,46 @@ mod tests {
     const SCOPED: Local = Local(9);
 
     #[test]
+    fn an_unknown_target_is_narrowed_for_an_adaptive_ref_and_only_while_the_state_is_closed() {
+        with_refs(|cx, r, a| {
+            let (closed, open) = (s(), S { adap_open: true, ..s() });
+            let at = |st: &S, l: Local| cx.place_targets(st, &Place::local(l));
+            assert_eq!(at(&closed, r), BTreeSet::from([Own::NotScoped]));
+            assert_eq!(at(&open, r), unknown());
+            assert_eq!((at(&closed, a), at(&open, a)), (unknown(), unknown()), "an ArenaRef may point anywhere");
+            assert_eq!((cx.expand(&at(&closed, r)), cx.expand(&at(&open, r))), (vec![], vec![Own::Dyn(SCOPED)]));
+            // Only the unknown part of a set is narrowed: a scoped arena that was tracked stays.
+            let known = S { refs: BTreeMap::from([(r, BTreeSet::from([Own::Dyn(SCOPED), Own::AnyScoped]))]), ..s() };
+            assert_eq!(at(&known, r), BTreeSet::from([Own::Dyn(SCOPED), Own::NotScoped]));
+        });
+    }
+
+    #[test]
+    fn a_join_keeps_only_what_every_path_proves_about_an_adaptive_target() {
+        with_refs(|cx, r, _| {
+            let with = |tg: Option<Tg>, adap_open| S { refs: tg.into_iter().map(|t| (r, t)).collect(), adap_open, ..s() };
+            let not_scoped = || Some(BTreeSet::from([Own::NotScoped]));
+            let may = |st: &S| !cx.expand(&cx.place_targets(st, &Place::local(r))).is_empty();
+            // (one path, the other, whether the target may be scoped after the join)
+            for (x, y, want) in [
+                (with(not_scoped(), false), with(not_scoped(), false), false),
+                (with(None, false), with(not_scoped(), false), false),
+                (with(not_scoped(), false), with(Some(unknown()), true), true),
+                (with(not_scoped(), false), with(None, true), true),
+                (with(not_scoped(), false), with(Some(BTreeSet::from([Own::Dyn(SCOPED)])), false), true),
+                // Read before anything was converted on either path: a later conversion does not move the target.
+                (with(not_scoped(), false), with(not_scoped(), true), false),
+            ] {
+                let (xy, yx) = (join(&x, &y), join(&y, &x));
+                assert!(xy == yx && join(&x, &x) == x, "symmetric and idempotent");
+                assert_eq!(xy.adap_open, x.adap_open || y.adap_open, "an open path is never closed again");
+                assert_eq!(may(&xy), want, "{:?} {} with {:?} {}", x.refs, x.adap_open, y.refs, y.adap_open);
+                assert!(may(&xy) || !(may(&x) || may(&y)), "the join proves nothing a path does not");
+            }
+        });
+    }
+
+    #[test]
     fn an_object_is_placed_only_if_every_path_placed_the_value_it_has_now() {
         with_refs(|cx, r, _| {
             let placed = || S { placed: BTreeSet::from([r]), ..s() };
@@ -5817,6 +5872,26 @@ mod tests {
             let mut st = placed();
             cx.kill(&mut st, r);
             assert!(st.placed.is_empty(), "a new value has to be placed again");
+        });
+    }
+
+    #[test]
+    fn a_target_that_is_only_not_scoped_proves_no_owner_no_protection_and_no_freshness() {
+        with_refs(|cx, r, _| {
+            let st = S { refs: BTreeMap::from([(r, BTreeSet::from([Own::NotScoped]))]), ..s() };
+            assert_eq!(cx.target_pairs(&st, Some(r), st.refs.get(&r)), None, "SP");
+            assert_eq!((cx.ref_target_of(&st, Own::NotScoped), cx.cap_target_of(Own::NotScoped)), (None, None), "freshness of a result");
+            assert!(!cx.outlives_holder(Own::NotScoped, RegionId(0)), "lifetime");
+            assert!(Ctx::chain(&S { rooted: BTreeMap::from([(SCOPED, Own::NotScoped)]), ..s() }, SCOPED, &mut BTreeSet::new()).is_none(), "root");
+            // What an observation of it yields is an object in no arena this body can name.
+            let (b, observe) = cx.body.blocks.iter().flat_map(|b| &b.stmts).enumerate().find(|(_, s)| matches!(s.kind, StmtKind::Observe { .. })).unwrap();
+            let StmtKind::Observe { obs, object, absent, .. } = observe.kind.clone() else { unreachable!() };
+            let observe = Statement { kind: StmtKind::Observe { obs, object, absent, value: Operand::Copy(Place::local(r)) }, ..observe.clone() };
+            let mut after = S { refs: BTreeMap::new(), ..s() };
+            assert_eq!((run_stmt(cx, &mut after, &observe), b > 0), (vec![], true));
+            assert_eq!(after.obs[&obs].target, BTreeSet::from([Own::NotScoped]));
+            assert!(!after.f.contains_key(&object), "owner");
+            assert!(after.pv[&object].iter().all(|a| a.pairs.is_none()), "protection");
         });
     }
 
@@ -5884,6 +5959,7 @@ mod tests {
                 (Own::Lex(RegionId(0)), false, none(), false),
                 (Own::Root, false, none(), false),
                 (Own::Fresh, false, none(), false),
+                (Own::NotScoped, false, none(), false),
             ] {
                 *cx.fx.cur.borrow_mut() = BufEffects::default();
                 let (mut st, mut found) = (s(), Vec::new());
@@ -6292,7 +6368,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             run_stmt(cx, &mut st, load);
             assert_eq!((st.pv.get(&x), st.fv.get(&x)), (Some(&BTreeSet::from([unproven()])), None));
             // An owner that proves nothing gives no new provenance either.
-            for o in [Own::Empty, Own::Fresh, Own::RefArg(0), Own::AnyScoped] {
+            for o in [Own::Empty, Own::Fresh, Own::RefArg(0), Own::AnyScoped, Own::NotScoped] {
                 assert_eq!(Ctx::field_read_pv(&st, &Snap::default(), holder, o, false), None, "{o:?}");
             }
             // An arena a collection never frees needs no dynamic arena; it is not an unknown owner.

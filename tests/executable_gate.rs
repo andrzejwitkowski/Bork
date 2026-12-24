@@ -1104,6 +1104,27 @@ fn the_ordinary_pipeline_lends_the_handle_read_from_a_field_to_create() {
 
 // --- #530: what an adaptive `Ref` may target (RFC 0008 §17.1) ---
 
+const UNRELATED: &str = include_str!("../programs/build/adaptive_refs/unrelated_scoped_arena.bork");
+const UNRELATED_VALUES: &str = include_str!("../programs/build/adaptive_refs/unrelated_scoped_arena_values.bork");
+
+/// Every function of the two fixtures holds an object in a scoped arena that no `Ref<Node>` can point at.
+#[test]
+fn a_ref_read_from_a_field_or_a_container_does_not_target_an_unrelated_scoped_arena() {
+    for source in [UNRELATED, UNRELATED_VALUES] {
+        let (_, bodies) = bodies_with(source, |_| {});
+        let scoped = bodies.iter().filter(|b| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(s.kind, bork::mir::StmtKind::ArenaCreateDynamic { scoped: true, .. }))).count();
+        assert!(scoped >= 8, "only {scoped} functions have a scoped arena, so the fixture proves nothing");
+        assert_clean(source);
+    }
+    // A handle loaded from a raw buffer has no tracked target at all; it waits as an argument while the block with the scoped arena runs.
+    let buffer = "class N { id: i32 }\nclass O { id: i32 }\nfun plus(r: Ref<N>, n: i32): i32 { return n }\n\
+unsafe fun f(b: &Buf<Ref<N>>, c: bool): i32 {\n    return plus(slotLoad(&b, 0), if (c) {\n        val o: ArenaRef<O> = O(1)\n        if val x = o { x.id } else { 0 }\n    } else { 0 })\n}\n\
+class H {\n    n: i32\n    unsafe fun fresh(): Buf<Ref<N>> { return bufAlloc::<Ref<N>>(arenaOf(this), 1) }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val b = h.fresh()\n        return f(&b, true)\n    }\n}\n";
+    assert!(gate_fixtures::body_names(buffer).iter().any(|n| n == "f"));
+    assert_clean(buffer);
+}
+
 /// Makes the arena `main` allocates its first `class` in a scoped one, as if the planner had not published it.
 fn scope_class(class: &'static str) -> impl Fn(&mut bork::mir::Body) {
     move |b| {
@@ -1162,6 +1183,68 @@ fn a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused() {
         let f = findings_with(&source, scope_class("N"));
         assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: Store: counted lease") && m.contains("scoped arena")), "{what}: {f:#?}");
     }
+}
+
+/// A conversion in the body itself: a target it knows to be scoped breaks I5' there; one it cannot name is not an error by itself, but
+/// from then on no adaptive target is narrowed.
+#[test]
+fn a_conversion_into_a_scoped_arena_breaks_i5_and_an_unknown_one_ends_the_narrowing() {
+    let create = adapting("", "        val n = N(1)\n        val r: Ref<N> = move n");
+    assert_clean(&create);
+    assert!(findings_with(&create, scope_class("N")).iter().any(|m| m.contains("I5': Create: an adaptive Ref is made into scoped arena")));
+    let rehome = adapting("", "        val n: ArenaRef<N> = N(1)\n        val r: Ref<N> = n");
+    assert_clean(&rehome);
+    assert!(findings_with(&rehome, scope_class("N")).iter().any(|m| m.contains("I5': Rehome: an adaptive Ref is made into scoped arena")));
+    // `h.link` is an `ArenaRef` nobody can place, read out of the parameter: `r` may be anything.
+    let source = "class N { id: i32 }\nclass O { id: i32 }\nclass H { link: ArenaRef<N> }\nclass K { peer: Ref<N> }\n\
+fun f(h: Ref<H>, k: Ref<K>, j: Ref<K>) {\n    val o: ArenaRef<O> = O(1)\n    var t: Ref<N> = None\n    if val hh = h { t = hh.link }\n    if val (kk = k, jj = j) { kk.peer = jj.peer }\n}\n\
+fun main(): i32 {\n    f(None, None, None)\n    return 0\n}\n";
+    assert_rejected(source, "fn f: bb8[2]: Conf: Store");
+    assert_clean(&source.replace("t = hh.link", "t = None"));
+}
+
+/// The state is a may-fact: a conversion nobody can place counts at a join with a path that has none, and at the head of a loop whose
+/// end makes it, for a read that comes before it in the text.
+#[test]
+fn an_unknown_conversion_on_one_path_or_later_in_the_loop_ends_the_narrowing() {
+    let program = |body: &str| {
+        format!(
+            "class N {{ id: i32 }}\nclass O {{ id: i32 }}\nclass H {{ link: ArenaRef<N> }}\nclass K {{ peer: Ref<N> }}\n\
+fun f(h: Ref<H>, k: Ref<K>, j: Ref<K>, c: bool) {{\n    val o: ArenaRef<O> = O(1)\n    var t: Ref<N> = None\n    var i = 0\n{body}\n}}\n\
+fun main(): i32 {{\n    f(None, None, None, true)\n    return 0\n}}\n"
+        )
+    };
+    let store = "if val (kk = k, jj = j) { kk.peer = jj.peer }";
+    let convert = "if val hh = h { t = hh.link }";
+    // The conversion has findings of its own (`h.link` is an `ArenaRef` that may point into the arena of `o`); the store adds one.
+    for (what, body, narrowed) in [
+        ("one arm of a branch", format!("    if (c) {{ {convert} }}\n    {store}"), false),
+        ("the end of a loop", format!("    while (i < 2) {{\n        {store}\n        {convert}\n        i = i + 1\n    }}"), false),
+        ("straight after it", format!("    {store}\n    {convert}"), true),
+    ] {
+        let source = program(&body);
+        let (both, alone) = (findings(&source), findings(&source.replace(store, "")));
+        assert_eq!(both.len(), alone.len() + usize::from(!narrowed), "{what}: {both:#?}\nwithout the store: {alone:#?}");
+        assert!(both.iter().all(|m| m.starts_with("fn f") && m.contains("a counted lease into scoped arena")), "{what}: {both:#?}");
+        assert_clean(&source.replace("t = hh.link", "t = None"));
+    }
+}
+
+/// #530 narrows what an adaptive `Ref` targets and nothing else: an `ArenaRef` read from a field may still point into any scoped arena,
+/// and the payload behind a narrowed `Ref` is as unprotected as before once its observation is gone.
+#[test]
+fn an_arena_ref_is_not_narrowed_and_a_narrowed_ref_protects_nothing() {
+    let plain = "class N { id: i32 }\nclass O { id: i32 }\nclass K { peer: ArenaRef<N> }\n\
+fun f(k: Ref<K>, j: Ref<K>) {\n    val o: ArenaRef<O> = O(1)\n    if val (kk = k, jj = j) { kk.peer = jj.peer }\n}\n\
+fun main(): i32 {\n    f(None, None)\n    return 0\n}\n";
+    assert_rejected(plain, "Conf: Store: the owner of a counted lease into scoped arena");
+    assert_clean(&plain.replace("peer: ArenaRef<N>", "peer: Ref<N>"));
+    assert_unprotected_after_release(
+        "class Node {\n    id: i32\n    peer: Ref<Node>\n}\nclass Other { id: i32 }\n\
+fun peerOf(r: Ref<Node>): Ref<Node> { return if val x = r { x.peer } else { None } }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val a: Ref<Node> = Node(1, None)\n    val o: ArenaRef<Other> = Other(1)\n    val y = peerOf(a)\n    return if val n = y { show(&n) } else { 0 }\n}\n",
+    );
 }
 
 /// The local `name` of `b`.
