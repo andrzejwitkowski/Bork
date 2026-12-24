@@ -146,6 +146,7 @@ programs/build/closures/closure_param_from_earlier_projection.bork	exit 0	exit 0
 programs/build/closures/closure_ref_loop_and_late_caps.bork	exit 0	exit 0	same code
 programs/build/closures/closure_ref_passed_to_call.bork	exit 0	exit 0	same code
 programs/build/closures/closure_ref_with_object.bork	exit 0	exit 0	same code
+programs/build/closures/closure_type_argument.bork	exit 0	exit 0	same code
 programs/build/closures/doc_example.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork	exit 0	exit 0	same code

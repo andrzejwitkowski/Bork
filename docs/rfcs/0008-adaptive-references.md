@@ -1676,7 +1676,7 @@ have adapted anything. The contract covers everything the callee calls; a recurs
 
 *Preservation.* Everything else copies a `Ref<T>` that exists. `verify.rs` (`check_flows`) compares the types at both ends of every flow: `Assign`, `Move`, `Borrow`, `CopyInto`, `Promote`, `Slice`,
 `Store`, `SlotStore`, slot reads and views, buffer growth, `Observe`, `match` bindings, captures, the arguments and results of calls and closure calls, and a closure against the function it names. They are equal up to a borrow, and two callables
-if their signatures are; a difference is an error if either type may hold a handle. So a slot of type `Ref<T>` is filled only from a `Ref<T>` or by the two operations above.
+if their signatures are, also inside a type argument (`Cell<closure>` is `Cell<() -> i32>`, as for the type checker); a difference is an error if either type may hold a handle. So a slot of type `Ref<T>` is filled only from a `Ref<T>` or by the two operations above.
 
 *Narrowing.* `place_targets` replaces the unknown part (`AnyScoped`) of the targets of an adaptive place by `NotScoped`, if `adap_open` is false. `expand` leaves out exactly the scoped arenas of this body for it. Tracked targets stay, and an `ArenaRef` is never narrowed.
 
@@ -1688,6 +1688,7 @@ component is discharged the same way, by its first violation. ∎
 
 *Joins.* `adap_open` is a may-fact: OR at a join, never cleared, so a path that lost the proof is not outvoted and a loop reaches the state its back edge brings. What was found before the state opened still holds for a value in a local of the body's own, because a
 conversion does not move it. It does not hold for memory: a field, a variable a closure has the address of, and what a closure keeps may have been written since, so there `NotScoped` reads as unknown again.
+An `ArenaRef` made from a `Ref` has the fact only as such a value. Writing an `ArenaRef` makes no `Ref` and opens nothing, so a field or a closure that takes the `ArenaRef` takes it as unknown from the start.
 
 *Conf and SP.* Narrowing removes only targets that cannot occur, so a violation it hides would need one that can. `NotScoped` is no owner (`Observe`, `prove_owner`), it is disjoint from no arena, `target_pairs` and the root chain treat it as unknown, and it makes no result `FreshFree`. SP asks for the
 same proofs as before.
