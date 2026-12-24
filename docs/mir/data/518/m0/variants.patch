@@ -1,0 +1,967 @@
+diff --git a/crates/bork_runtime/src/arena.rs b/crates/bork_runtime/src/arena.rs
+index 5db5bac..20b743a 100644
+--- a/crates/bork_runtime/src/arena.rs
++++ b/crates/bork_runtime/src/arena.rs
+@@ -27,6 +27,7 @@ mod destroy_set;
+ mod destroy_tests;
+ // Graph Mutation Epoch (#499): tells whether the dynamic arena graph may have changed.
+ pub(crate) mod epoch;
++mod amap;
+ #[cfg(test)]
+ mod epoch_tests;
+ #[cfg(test)]
+@@ -38,7 +39,9 @@ mod trigger_tests;
+ 
+ use std::alloc::Layout;
+ use std::cell::{Cell, RefCell};
+-use std::collections::{HashMap, VecDeque};
++use std::collections::VecDeque;
++#[cfg(any(test, feature = "debug-runtime"))]
++use std::collections::HashMap;
+ use std::ffi::c_void;
+ use std::num::NonZeroUsize;
+ 
+@@ -973,7 +976,7 @@ fn arena_dynamic_meta(a: &Arena) -> usize {
+ struct RuntimeState {
+     pool: ArenaPool,
+     next_arena_id: usize,
+-    controls: HashMap<ArenaId, ArenaControl>,
++    controls: amap::Map<ArenaControl>,
+     peak_controls: usize,
+     peak_controls_capacity: usize,
+     live_payloads: usize,
+@@ -1049,7 +1052,7 @@ impl RuntimeState {
+             if self.domain.is_some() {
+                 epoch::activate(self.count_work, self.config.timing);
+             }
+-            let accepted = policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
++            let accepted = !(cfg!(xoff) && self.config.mode == gc_config::GcMode::Off) && policy::CyclePolicy::on_gate_open(&mut self.policy, &self.controls);
+             if accepted && self.config.mode != gc_config::GcMode::Off {
+                 let has_pending = policy::CyclePolicy::has_pending(&self.policy);
+                 self.trigger.note_event(has_pending, self.config.timing);
+@@ -1384,7 +1387,7 @@ impl Drop for RuntimeState {
+ impl RuntimeState {
+     fn new() -> Self {
+         let root_id = ArenaId::new(1);
+-        let mut controls = HashMap::new();
++        let mut controls: amap::Map<ArenaControl> = amap::tag(amap::Map::default(), amap::CONTROLS);
+         controls.insert(
+             root_id,
+             ArenaControl {
+@@ -1450,7 +1453,10 @@ impl RuntimeState {
+ }
+ 
+ thread_local! {
++    #[cfg(not(count))]
+     static RUNTIME: RefCell<RuntimeState> = RefCell::new(RuntimeState::new());
++    #[cfg(count)]
++    static RUNTIME: amap::Borrows<RuntimeState> = amap::Borrows(RefCell::new(RuntimeState::new()));
+ }
+ 
+ fn id_from_token(token: *mut c_void) -> ArenaId {
+@@ -1729,7 +1735,9 @@ fn destroy_control(id: ArenaId) {
+     }
+     // Leaves D at Alive -> Destroying. Its drops have not run yet, so its leases still count on other members; that is
+     // why `collect` refuses to run while `IN_DESTRUCTION`.
+-    RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
++    if !cfg!(m1b) || policy::is_dynamic(mode) {
++        RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
++    }
+     PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
+     // A nested release only enqueues; the outermost call drains before returning.
+     if !IN_DESTRUCTION.replace(true) {
+@@ -1978,7 +1986,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
+     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
+     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
+     let id = id_from_token(arena);
+-    RUNTIME.with(|runtime| {
++    let in_d = RUNTIME.with(|runtime| {
+         #[cfg(feature = "debug-runtime")]
+         let _mutation = debug::Mutation::begin();
+         let mut runtime = runtime.borrow_mut();
+@@ -1990,7 +1998,8 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
+         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
+         // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
+         // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
+-        let internal = policy::is_dynamic(control.mode) && kind.internalizes();
++        let in_d = policy::is_dynamic(control.mode);
++        let internal = in_d && kind.internalizes();
+         if internal {
+             epoch::changed(epoch::Hook::Register);
+         }
+@@ -2009,6 +2018,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
+             // SAFETY: a registered value is initialized; the trace only reads it.
+             unsafe { runtime.count_registered(arena.addr(), &entry) };
+         }
++        in_d
+     });
+     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
+     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
+@@ -2024,7 +2034,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
+             if runtime.config.mode == gc_config::GcMode::Off || !runtime.backward_seen {
+                 return;
+             }
+-            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id);
++            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id, in_d);
+             if accepted {
+                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                 let timing = runtime.config.timing;
+@@ -2477,6 +2487,7 @@ pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
+             }
+         }
+         let alive = control.state == ArenaState::Alive;
++        let in_d = policy::is_dynamic(control.mode);
+         let destroy = control.strong_count == 0 && alive;
+         if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
+             // A certificate exists only under these same conditions, so it sees every decrement of a member of D; a
+@@ -2490,7 +2501,7 @@ pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
+             }
+             // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
+             runtime.trigger.note_decrement();
+-            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
++            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id, in_d);
+             if accepted {
+                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
+                 let timing = runtime.config.timing;
+@@ -2544,6 +2555,88 @@ pub unsafe extern "C" fn bork_arena_weak_upgrade(arena: *mut c_void) -> bool {
+     upgraded
+ }
+ 
++/// The steps of `create_in` in one borrow: checks, class, attribution and retain in their old order. Two lookups, unless the parent chain has to be
++/// walked, the target is scoped, or this edge opens the gate (once).
++#[cfg(all(m1a, not(feature = "debug-runtime")))]
++#[inline(always)]
++pub(crate) fn create_lease(source: *mut c_void, target: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefKind, bool) {
++    let (source, target) = (id_from_token(source), id_from_token(target));
++    RUNTIME.with(|runtime| {
++        let mut runtime = runtime.borrow_mut();
++        let runtime = &mut *runtime;
++        let unknown = |id: ArenaId| -> ! { panic!("unknown arena handle {}", id.as_u64()) };
++        let s = runtime.controls.get(&source).unwrap_or_else(|| unknown(source));
++        assert_eq!(s.state, ArenaState::Alive);
++        let (s_mode, s_depth, s_parent) = (s.mode, s.depth, s.parent);
++        let mut t = runtime.controls.get_mut(&target).unwrap_or_else(|| unknown(target));
++        assert_eq!(t.state, ArenaState::Alive);
++        if adaptive {
++            let mode = t.mode;
++            assert!(mode == ArenaMode::DynamicFree, "I5': an adaptive Ref must target a free dynamic arena, found {mode:?}");
++        }
++        if source == target {
++            return (RefKind::Arena, false);
++        }
++        let (t_mode, t_depth, t_parent) = (t.mode, t.depth, t.parent);
++        if t_depth < s_depth {
++            // One lookup per level.
++            let (mut at, mut depth) = (s_parent.expect("broken arena parent chain"), s_depth - 1);
++            while depth > t_depth {
++                at = runtime.controls.get(&at).unwrap_or_else(|| unknown(at)).parent.expect("broken arena parent chain");
++                depth -= 1;
++            }
++            if at == target {
++                return (RefKind::Borrow, false);
++            }
++            t = runtime.controls.get_mut(&target).unwrap_or_else(|| unknown(target));
++        }
++        let forward = source.as_u64() < target.as_u64();
++        let kind = match (forward, adaptive) {
++            (true, _) => RefKind::Strong,
++            (false, true) => RefKind::Back,
++            (false, false) => {
++                assert!(policy::is_dynamic(t_mode), "weak reference target must be dynamic");
++                t.weak_count = t.weak_count.checked_add(1).expect("arena weak_count overflow");
++                return (RefKind::Weak, false);
++            }
++        };
++        let in_d = policy::is_dynamic(s_mode);
++        if in_d {
++            epoch::changed(epoch::Hook::Attribute);
++            if !forward {
++                assert!(t_mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
++                if !runtime.backward_seen {
++                    runtime.open_gate();
++                    // E3 (Policy T): publish the work the gate seeded.
++                    collector::sync_pending_of(runtime);
++                    t = runtime.controls.get_mut(&target).unwrap_or_else(|| unknown(target));
++                }
++                runtime.adaptive_backward = runtime.adaptive_backward.checked_add(1).expect("adaptive_backward overflow");
++            }
++        }
++        if t_mode == ArenaMode::DynamicScoped {
++            let owner = lease_owner(runtime, source);
++            if !owner_is_confined_to(runtime, owner, t_parent.expect("scoped arena has a parent")) {
++                panic!("Conf: counted lease escapes scoped arena (planner bug)");
++            }
++            t = runtime.controls.get_mut(&target).unwrap_or_else(|| unknown(target));
++        }
++        assert!(policy::is_dynamic(t_mode), "strong reference target must be dynamic");
++        let before = t.strong_count;
++        assert!(before > 0, "cannot resurrect an arena");
++        t.strong_count = before.checked_add(1).expect("arena strong_count overflow");
++        if let Some(slot) = slot.filter(|_| in_d) {
++            t.internal_max.add();
++            runtime.last_edge = (source.as_usize(), slot, target.as_usize());
++            if t.internal_max != InternalMax::UNKNOWN {
++                runtime.owner_hint.record(source.as_usize(), slot, target.as_usize());
++            }
++        }
++        runtime.policy.note_rc(target, before, before + 1);
++        (kind, in_d)
++    })
++}
++
+ fn is_ancestor(runtime: &RuntimeState, ancestor: ArenaId, source: ArenaId) -> bool {
+     let ancestor_depth = runtime
+         .controls
+@@ -2617,7 +2710,7 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
+     classify_internal(source, target)
+ }
+ 
+-fn alive_payload(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
++fn alive_payload(controls: &mut amap::Map<ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
+     let control = controls
+         .get_mut(&id)
+         .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
+diff --git a/crates/bork_runtime/src/arena/amap.rs b/crates/bork_runtime/src/arena/amap.rs
+new file mode 100644
+index 0000000..29e8f3c
+--- /dev/null
++++ b/crates/bork_runtime/src/arena/amap.rs
+@@ -0,0 +1,290 @@
++//! #518 M0, throwaway: the maps keyed by `ArenaId`, with a cheap hasher (`--cfg cheap="..."`) and/or counters (`--cfg count`).
++#![allow(dead_code)]
++use super::ArenaId;
++use std::hash::{BuildHasher, Hasher};
++
++pub(in crate::arena) const CONTROLS: u8 = 0;
++pub(in crate::arena) const D: u8 = 1;
++pub(in crate::arena) const CAND: u8 = 2;
++pub(in crate::arena) const S: u8 = 3;
++pub(in crate::arena) const MANY: u8 = 4;
++pub(in crate::arena) const SEEN: u8 = 5;
++
++#[cfg(not(cheap))]
++type Base = std::collections::hash_map::RandomState;
++#[cfg(cheap)]
++type Base = Seeded;
++
++/// One random seed per thread, so per domain, from the generator the standard maps use. `--cfg mapseed`: another one for every map.
++#[derive(Clone)]
++#[allow(dead_code)]
++pub(in crate::arena) struct Seeded(u64);
++impl Default for Seeded {
++    #[inline]
++    fn default() -> Self {
++        thread_local!(static SEED: std::cell::Cell<u64> = std::cell::Cell::new(std::hash::RandomState::new().hash_one(0u64)));
++        SEED.with(|s| {
++            let v = s.get();
++            if cfg!(mapseed) {
++                s.set(v.wrapping_add(0x9e37_79b9_7f4a_7c15));
++            }
++            Self(v)
++        })
++    }
++}
++impl BuildHasher for Seeded {
++    type Hasher = One;
++    #[inline]
++    fn build_hasher(&self) -> One {
++        One(self.0)
++    }
++}
++#[allow(dead_code)]
++pub(in crate::arena) struct One(u64);
++impl Hasher for One {
++    #[inline]
++    fn write_usize(&mut self, x: usize) {
++        self.0 = mix(self.0, x as u64);
++    }
++    fn write(&mut self, _: &[u8]) {
++        unreachable!("only ArenaId is hashed");
++    }
++    #[inline]
++    fn finish(&self) -> u64 {
++        self.0
++    }
++}
++/// The bucket comes from the low bits and the tag from the top seven, so both ends have to be mixed.
++#[inline]
++#[allow(unreachable_code)]
++fn mix(seed: u64, x: u64) -> u64 {
++    // A 64 x 64 -> 128 multiplication with both halves folded together.
++    #[cfg(cheap = "fold")]
++    {
++        let p = u128::from(x ^ seed) * 0x9e37_79b9_7f4a_7c15_u128;
++        return (p as u64) ^ ((p >> 64) as u64);
++    }
++    // The same with the seed in the multiplier as well.
++    #[cfg(cheap = "fold2")]
++    {
++        let p = u128::from(x ^ seed) * u128::from(seed.rotate_left(32) | 1);
++        return (p as u64) ^ ((p >> 64) as u64);
++    }
++    // The splitmix64 finalizer, as in `SetIdentity`.
++    #[cfg(cheap = "split")]
++    {
++        let mut x = x ^ seed;
++        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++        return x ^ (x >> 31);
++    }
++    // Controls, not candidates: a plain multiplication and none at all.
++    #[cfg(cheap = "mul")]
++    return (x ^ seed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++    #[cfg(cheap = "id")]
++    return x;
++    let _ = (seed, x);
++    unreachable!()
++}
++
++#[cfg(not(count))]
++mod imp {
++    use super::*;
++    pub(in crate::arena) type Map<V> = std::collections::HashMap<ArenaId, V, Base>;
++    pub(in crate::arena) type Set = std::collections::HashSet<ArenaId, Base>;
++    #[inline(always)]
++    pub(in crate::arena) fn tag<V>(m: Map<V>, _: u8) -> Map<V> {
++        m
++    }
++}
++
++#[cfg(count)]
++mod imp {
++    use super::*;
++    use std::collections::{hash_map::Entry, BTreeMap, HashMap};
++    use std::panic::Location;
++    use std::sync::{atomic::{AtomicU64, Ordering::Relaxed}, Mutex, Once};
++
++    static HASHES: AtomicU64 = AtomicU64::new(0);
++    /// (map, operation, file, line) -> calls, hits, hashes, capacity changes.
++    static SITES: Mutex<BTreeMap<(u8, &'static str, &'static str, u32), [u64; 4]>> = Mutex::new(BTreeMap::new());
++    static SIZES: Mutex<BTreeMap<(&'static str, usize), u64>> = Mutex::new(BTreeMap::new());
++
++    extern "C" fn report() {
++        for ((map, op, file, line), [calls, hits, hashes, grows]) in &*SITES.lock().unwrap() {
++            let name = ["controls", "D", "candidates", "S", "many", "seen", "RUNTIME"][*map as usize];
++            eprintln!("m518 {name} {op} {}:{line} {calls} {hits} {hashes} {grows}", file.rsplit('/').next().unwrap());
++        }
++        for ((what, size), n) in &*SIZES.lock().unwrap() {
++            eprintln!("m518size {what} {size} {n}");
++        }
++    }
++    pub(in crate::arena) fn note(map: u8, op: &'static str, at: &'static Location<'static>, hit: bool, hashes: u64, grew: bool) {
++        static INIT: Once = Once::new();
++        extern "C" {
++            fn atexit(f: extern "C" fn()) -> i32;
++        }
++        INIT.call_once(|| unsafe {
++            atexit(report);
++        });
++        let mut sites = SITES.lock().unwrap();
++        let e = sites.entry((map, op, at.file(), at.line())).or_default();
++        for (a, b) in e.iter_mut().zip([1, u64::from(hit), hashes, u64::from(grew)]) {
++            *a += b;
++        }
++    }
++    pub(in crate::arena) fn size(what: &'static str, n: usize) {
++        *SIZES.lock().unwrap().entry((what, n)).or_default() += 1;
++    }
++
++    #[derive(Clone, Default)]
++    pub(in crate::arena) struct Counted(Base);
++    impl BuildHasher for Counted {
++        type Hasher = <Base as BuildHasher>::Hasher;
++        fn build_hasher(&self) -> Self::Hasher {
++            HASHES.fetch_add(1, Relaxed);
++            self.0.build_hasher()
++        }
++    }
++
++    #[derive(Clone, Debug)]
++    pub(in crate::arena) struct Map<V> {
++        map: HashMap<ArenaId, V, Counted>,
++        tag: u8,
++    }
++    impl std::fmt::Debug for Counted {
++        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++            Ok(())
++        }
++    }
++    impl<V> Default for Map<V> {
++        fn default() -> Self {
++            Self { map: HashMap::default(), tag: 0 }
++        }
++    }
++    pub(in crate::arena) fn tag<V>(mut m: Map<V>, tag: u8) -> Map<V> {
++        m.tag = tag;
++        m
++    }
++    macro_rules! counted {
++        ($self:ident, $op:literal, $hit:expr, $e:expr) => {{
++            let (tag, h0, c0) = ($self.tag, HASHES.load(Relaxed), $self.map.capacity());
++            let at = Location::caller();
++            let r = $e;
++            #[allow(clippy::redundant_closure_call)]
++            let hit = $hit(&r);
++            // The capacity is read again only where the borrow allows it; growth of an entry is seen in the hashes.
++            note(tag, $op, at, hit, HASHES.load(Relaxed) - h0, false);
++            let _ = c0;
++            r
++        }};
++    }
++    impl<V> Map<V> {
++        #[track_caller]
++        pub(in crate::arena) fn get(&self, id: &ArenaId) -> Option<&V> {
++            counted!(self, "get", |r: &Option<&V>| r.is_some(), self.map.get(id))
++        }
++        #[track_caller]
++        pub(in crate::arena) fn contains_key(&self, id: &ArenaId) -> bool {
++            counted!(self, "contains", |r: &bool| *r, self.map.contains_key(id))
++        }
++        #[track_caller]
++        pub(in crate::arena) fn get_mut(&mut self, id: &ArenaId) -> Option<&mut V> {
++            counted!(self, "get_mut", |r: &Option<&mut V>| r.is_some(), self.map.get_mut(id))
++        }
++        #[track_caller]
++        pub(in crate::arena) fn remove(&mut self, id: &ArenaId) -> Option<V> {
++            counted!(self, "remove", |r: &Option<V>| r.is_some(), self.map.remove(id))
++        }
++        #[track_caller]
++        pub(in crate::arena) fn insert(&mut self, id: ArenaId, v: V) -> Option<V> {
++            let (h0, c0, at) = (HASHES.load(Relaxed), self.map.capacity(), Location::caller());
++            let r = self.map.insert(id, v);
++            note(self.tag, "insert", at, r.is_some(), HASHES.load(Relaxed) - h0, self.map.capacity() != c0);
++            r
++        }
++        #[track_caller]
++        pub(in crate::arena) fn entry(&mut self, id: ArenaId) -> Entry<'_, ArenaId, V> {
++            counted!(self, "entry", |r: &Entry<'_, ArenaId, V>| matches!(r, Entry::Occupied(_)), self.map.entry(id))
++        }
++        #[allow(dead_code)]
++        pub(in crate::arena) fn reserve(&mut self, n: usize) {
++            let (h0, c0, at) = (HASHES.load(Relaxed), self.map.capacity(), Location::caller());
++            self.map.reserve(n);
++            note(self.tag, "reserve", at, false, HASHES.load(Relaxed) - h0, self.map.capacity() != c0);
++        }
++        pub(in crate::arena) fn extend(&mut self, it: impl Iterator<Item = (ArenaId, V)>) {
++            for (k, v) in it {
++                self.insert(k, v);
++            }
++        }
++        pub(in crate::arena) fn clear(&mut self) {
++            self.map.clear()
++        }
++        pub(in crate::arena) fn is_empty(&self) -> bool {
++            self.map.is_empty()
++        }
++        pub(in crate::arena) fn len(&self) -> usize {
++            self.map.len()
++        }
++        pub(in crate::arena) fn capacity(&self) -> usize {
++            self.map.capacity()
++        }
++        pub(in crate::arena) fn iter(&self) -> std::collections::hash_map::Iter<'_, ArenaId, V> {
++            self.map.iter()
++        }
++        pub(in crate::arena) fn values(&self) -> std::collections::hash_map::Values<'_, ArenaId, V> {
++            self.map.values()
++        }
++    }
++    impl<V> std::ops::Index<&ArenaId> for Map<V> {
++        type Output = V;
++        #[track_caller]
++        fn index(&self, id: &ArenaId) -> &V {
++            self.get(id).expect("no entry found for key")
++        }
++    }
++    impl<'a, V> IntoIterator for &'a Map<V> {
++        type Item = (&'a ArenaId, &'a V);
++        type IntoIter = std::collections::hash_map::Iter<'a, ArenaId, V>;
++        fn into_iter(self) -> Self::IntoIter {
++            self.map.iter()
++        }
++    }
++
++    #[derive(Default)]
++    pub(in crate::arena) struct Set(std::collections::HashSet<ArenaId, Counted>);
++    impl Set {
++        #[track_caller]
++        pub(in crate::arena) fn insert(&mut self, id: ArenaId) -> bool {
++            let (h0, c0, at) = (HASHES.load(Relaxed), self.0.capacity(), Location::caller());
++            let r = self.0.insert(id);
++            note(SEEN, "insert", at, !r, HASHES.load(Relaxed) - h0, self.0.capacity() != c0);
++            r
++        }
++    }
++
++    /// `RUNTIME` with its borrows counted.
++    pub(in crate::arena) struct Borrows<T>(pub std::cell::RefCell<T>);
++    impl<T> Borrows<T> {
++        #[track_caller]
++        pub(in crate::arena) fn borrow(&self) -> std::cell::Ref<'_, T> {
++            note(6, "borrow", Location::caller(), true, 0, false);
++            self.0.borrow()
++        }
++        #[track_caller]
++        pub(in crate::arena) fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
++            note(6, "borrow_mut", Location::caller(), true, 0, false);
++            self.0.borrow_mut()
++        }
++        pub(in crate::arena) fn try_borrow(&self) -> Result<std::cell::Ref<'_, T>, std::cell::BorrowError> {
++            self.0.try_borrow()
++        }
++        #[track_caller]
++        pub(in crate::arena) fn try_borrow_mut(&self) -> Result<std::cell::RefMut<'_, T>, std::cell::BorrowMutError> {
++            note(6, "try_borrow_mut", Location::caller(), true, 0, false);
++            self.0.try_borrow_mut()
++        }
++    }
++}
++pub(in crate::arena) use imp::*;
+diff --git a/crates/bork_runtime/src/arena/destroy_set.rs b/crates/bork_runtime/src/arena/destroy_set.rs
+index f81fe84..0a16847 100644
+--- a/crates/bork_runtime/src/arena/destroy_set.rs
++++ b/crates/bork_runtime/src/arena/destroy_set.rs
+@@ -8,8 +8,6 @@
+ //! 2 run all drops; 3 verify; 4 recycle payloads (control blocks survive on the pins); 5 unpin, then drain the external
+ //! work the drops queued through the existing RC worklist. Failure never resumes normal execution: see `TransactionGuard`.
+ 
+-use std::collections::HashSet;
+-
+ use super::*;
+ 
+ /// Printed before aborting on a violated entry precondition.
+@@ -64,7 +62,7 @@ impl Drop for TransactionGuard {
+ fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
+     RUNTIME.with(|runtime| {
+         let runtime = runtime.borrow();
+-        let mut seen = HashSet::new();
++        let mut seen = amap::Set::default();
+         for &id in g {
+             let n = id.as_usize();
+             if !seen.insert(id) {
+diff --git a/crates/bork_runtime/src/arena/policy.rs b/crates/bork_runtime/src/arena/policy.rs
+index 2a94894..cd3cf62 100644
+--- a/crates/bork_runtime/src/arena/policy.rs
++++ b/crates/bork_runtime/src/arena/policy.rs
+@@ -12,13 +12,12 @@
+ 
+ use std::borrow::Cow;
+ use std::collections::hash_map::Entry;
+-use std::collections::HashMap;
+ use std::num::NonZeroUsize;
+ 
+ use super::collector;
+ use super::epoch::GraphEpochToken;
+ use super::gc_config::GcMode;
+-use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
++use super::{amap, ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
+ use crate::refs::counted_edge;
+ use crate::trace::{covered_slot, for_each_lease, scan_cost, Lease};
+ 
+@@ -138,17 +137,17 @@ pub(super) enum Batch {
+ /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
+ pub(super) trait CyclePolicy {
+     /// The backward gate just opened: collect the arenas that already exist. Returns whether work was seeded.
+-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool;
++    fn on_gate_open(&mut self, controls: &amap::Map<ArenaControl>) -> bool;
+     fn on_create(&mut self, id: ArenaId, mode: ArenaMode);
+     /// `id` leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
+     fn on_destroy(&mut self, id: ArenaId);
+     /// A counted lease on `id` was released and `id` is still Alive: some arena may have become unreachable (event E1).
+     /// Returns whether the policy accepted the event into the current generation.
+-    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool;
++    fn on_decrement_nonzero(&mut self, id: ArenaId, in_d: bool) -> bool;
+     /// An external lease became an internal edge of `owner` without any count changing: a creator count consumed by
+     /// `register_strong_root`, an in-flight handle adopted by a registered slot, a registered `Buf`/`Enum` (event E2).
+     /// Returns whether the policy accepted the event into the current generation.
+-    fn on_internalize(&mut self, owner: ArenaId) -> bool;
++    fn on_internalize(&mut self, owner: ArenaId, in_d: bool) -> bool;
+     /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
+     fn has_pending(&self) -> bool;
+     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
+@@ -156,7 +155,7 @@ pub(super) trait CyclePolicy {
+     fn take_work(&mut self, force_full: bool) -> Batch;
+     /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map). `truncate`: an `Incremental` may stop at
+     /// arenas with a root of their own (RFC 0008 §9.7); a `Full` never does.
+-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError>;
++    fn collect(&self, controls: &amap::Map<ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError>;
+     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
+     fn charge(&mut self, full: bool, stats: Stats);
+ }
+@@ -173,16 +172,56 @@ pub(super) fn is_dynamic(mode: ArenaMode) -> bool {
+ #[derive(Default, Clone, Debug)]
+ pub(super) struct Membership {
+     ids: Vec<ArenaId>,
+-    pos: HashMap<ArenaId, usize>,
++    pos: amap::Map<usize>,
+ }
+ 
+ impl Membership {
++    fn tagged(tag: u8) -> Self {
++        Self { ids: Vec::new(), pos: amap::tag(amap::Map::default(), tag) }
++    }
++
+     pub(super) fn insert(&mut self, id: ArenaId) {
+         let fresh = self.pos.insert(id, self.ids.len()).is_none();
+         assert!(fresh, "arena {} is already a member", id.as_u64());
+         self.ids.push(id);
+     }
+ 
++    /// M1c: room for the next member of S.
++    #[inline(always)]
++    fn room(&mut self) {
++        #[cfg(m1c)]
++        if self.ids.len() == self.pos.capacity() {
++            self.grow();
++        }
++    }
++
++    #[cfg(m1c)]
++    #[cold]
++    fn grow(&mut self) {
++        let len = self.ids.len();
++        #[cfg(m1c = "fix28")]
++        let more = 28;
++        // Four times the size instead of twice: a third of the moves, at most four times the memory of S.
++        #[cfg(m1c = "x4")]
++        let more = 28.max(3 * len);
++        // The size of the last S; what it costs has been paid for by that analysis.
++        #[cfg(m1c = "last")]
++        let more = 28.max(LAST_S.get().saturating_sub(len));
++        self.pos.reserve(more);
++        self.ids.reserve(more);
++    }
++
++    /// The index of `id`, which becomes a member if it is none: one hash instead of two.
++    #[cfg_attr(not(xentry), allow(dead_code))]
++    fn index(&mut self, id: ArenaId) -> usize {
++        let next = self.ids.len();
++        let at = *self.pos.entry(id).or_insert(next);
++        if at == next {
++            self.ids.push(id);
++        }
++        at
++    }
++
+     pub(super) fn remove(&mut self, id: ArenaId) {
+         let Some(i) = self.pos.remove(&id) else { return };
+         self.ids.swap_remove(i);
+@@ -211,7 +250,13 @@ impl Membership {
+     }
+ }
+ 
+-fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
++#[cfg(any(test, feature = "debug-runtime"))]
++thread_local!(static DESYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
++
++#[cfg(m1c = "last")]
++thread_local!(static LAST_S: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
++
++fn in_d<'a>(controls: &'a amap::Map<ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
+     controls.get(id).filter(|c| c.state == ArenaState::Alive)
+ }
+ 
+@@ -232,7 +277,7 @@ fn is_boundary(c: &ArenaControl) -> bool {
+ 
+ /// Whether the owner hint shows an edge from an arena with a root onto its target, a candidate in D without one (Lemmas H and H', §9.7).
+ /// The slot is read only once an entry of the live owner covers it, so whatever the hint says is harmless. A hint without an edge is dropped.
+-fn check_hint(controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint, p: &mut Pruned) -> bool {
++fn check_hint(controls: &amap::Map<ArenaControl>, hint: &mut OwnerHint, p: &mut Pruned) -> bool {
+     #[cfg(test)]
+     if super::tests_hooks::HINT_DISABLED.get() || super::tests_hooks::PROPAGATION_DISABLED.get() {
+         return false;
+@@ -280,7 +325,7 @@ impl Membership {
+     /// with a root, then what they reach through candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned
+     /// at most once. Stopping anywhere is sound: every arena in front is proven when it gets there.
+     #[inline(never)]
+-    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hinted: Option<usize>, p: &mut Pruned) -> usize {
++    fn prove(&mut self, controls: &amap::Map<ArenaControl>, hinted: Option<usize>, p: &mut Pruned) -> usize {
+         let mut proven = 0;
+         if let Some(i) = hinted {
+             self.swap(i, 0);
+@@ -368,7 +413,7 @@ pub(super) struct Memo {
+     /// Up to `FEW` of them are in `few`, searched linearly: a certificate often dies within a few operations, and hashing
+     /// those showed up in `op_ref_update`. Beyond that all are in `many`; one of the two is always empty.
+     few: Vec<(ArenaId, usize)>,
+-    many: HashMap<ArenaId, usize>,
++    many: amap::Map<usize>,
+     /// Analyses that could certify since the last hit.
+     unused: u32,
+     /// The graph of the last such analysis.
+@@ -379,7 +424,7 @@ pub(super) struct Memo {
+ 
+ impl Default for Memo {
+     fn default() -> Self {
+-        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), unused: 0, analysed: None, below: 0 }
++        Self { cert: Err(Miss::None), few: Vec::new(), many: amap::tag(amap::Map::default(), amap::MANY), unused: 0, analysed: None, below: 0 }
+     }
+ }
+ 
+@@ -589,7 +634,7 @@ impl TracingT {
+     pub(super) fn new(mode: GcMode) -> Self {
+         let state = match mode {
+             GcMode::Off | GcMode::Tracing => PolicyState::Tracing { work: 0 },
+-            GcMode::Rc | GcMode::RcHybrid => PolicyState::Trial(Trial { hybrid: mode == GcMode::RcHybrid, ..Trial::default() }),
++            GcMode::Rc | GcMode::RcHybrid => PolicyState::Trial(Trial { hybrid: mode == GcMode::RcHybrid, next: Membership::tagged(amap::CAND), ..Trial::default() }),
+         };
+         Self { state, ..Self::default() }
+     }
+@@ -616,7 +661,7 @@ impl TracingT {
+     /// describe analyses that ran).
+     pub(super) fn consume_settled(&mut self) {
+         if let PolicyState::Trial(r) = &mut self.state {
+-            r.next = Membership::default();
++            r.next = Membership::tagged(amap::CAND);
+             r.full_requested = false;
+         }
+     }
+@@ -629,7 +674,7 @@ impl TracingT {
+     /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, the one an edge found by the owner
+     /// hint proves, and those a path of candidates connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
+     /// `prove`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
+-    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint) -> Pruned {
++    pub(super) fn prune(&mut self, controls: &amap::Map<ArenaControl>, hint: &mut OwnerHint) -> Pruned {
+         let mut p = Pruned::default();
+         let PolicyState::Trial(r) = &mut self.state else { return p };
+         p.original = r.next.ids.len() as u64;
+@@ -657,7 +702,8 @@ impl TracingT {
+         p
+     }
+ 
+-    fn note(&mut self, id: ArenaId) -> bool {
++    /// `in_d`: the arena is Alive and dynamic, read from its control by the caller in the same borrow.
++    fn note(&mut self, id: ArenaId, in_d: bool) -> bool {
+         let Some(members) = self.members.as_ref() else { return false };
+         match &mut self.state {
+             PolicyState::Tracing { work } => {
+@@ -666,10 +712,14 @@ impl TracingT {
+                 true
+             }
+             PolicyState::Trial(rc) => {
+-                if !members.pos.contains_key(&id) {
++                #[cfg(any(test, feature = "debug-runtime"))]
++                assert!(DESYNC.get() || members.pos.contains_key(&id) == in_d, "M1b: D and the control of arena {} disagree", id.as_u64());
++                if !(if cfg!(m1b) { in_d } else { members.pos.contains_key(&id) }) {
+                     return false;
+                 }
+-                if !rc.next.pos.contains_key(&id) {
++                if cfg!(xentry) {
++                    rc.next.index(id);
++                } else if !rc.next.pos.contains_key(&id) {
+                     rc.next.insert(id);
+                 }
+                 if rc.next.ids.len() > CANDIDATE_CAP {
+@@ -695,6 +745,7 @@ impl TracingT {
+ 
+     #[cfg(test)]
+     pub(super) fn membership_mut(&mut self) -> Option<&mut Membership> {
++        DESYNC.set(true);
+         self.members.as_mut()
+     }
+ 
+@@ -732,11 +783,16 @@ impl TracingT {
+ }
+ 
+ impl CyclePolicy for TracingT {
+-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool {
++    fn on_gate_open(&mut self, controls: &amap::Map<ArenaControl>) -> bool {
+         if self.members.is_some() {
+             return false;
+         }
+-        let mut m = Membership::default();
++        let mut m = Membership::tagged(amap::D);
++        #[cfg(gateres)]
++        {
++            m.pos.reserve(controls.len());
++            m.ids.reserve(controls.len());
++        }
+         for (&id, c) in controls {
+             if c.state == ArenaState::Alive && is_dynamic(c.mode) {
+                 m.insert(id);
+@@ -764,12 +820,12 @@ impl CyclePolicy for TracingT {
+         }
+     }
+ 
+-    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool {
+-        self.note(id)
++    fn on_decrement_nonzero(&mut self, id: ArenaId, in_d: bool) -> bool {
++        self.note(id, in_d)
+     }
+ 
+-    fn on_internalize(&mut self, owner: ArenaId) -> bool {
+-        self.note(owner)
++    fn on_internalize(&mut self, owner: ArenaId, in_d: bool) -> bool {
++        self.note(owner, in_d)
+     }
+ 
+     fn has_pending(&self) -> bool {
+@@ -790,7 +846,7 @@ impl CyclePolicy for TracingT {
+                 // shortcut: over-budget waits for the next E1/E2 event (or EAGER safepoint) to run Full; tune in #394.
+                 let full = force_full || r.full_due();
+                 r.full_requested = false;
+-                let next = std::mem::take(&mut r.next);
++                let next = std::mem::replace(&mut r.next, Membership::tagged(amap::CAND));
+                 if full {
+                     Batch::Full
+                 } else {
+@@ -800,14 +856,29 @@ impl CyclePolicy for TracingT {
+         }
+     }
+ 
+-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError> {
++    fn collect(&self, controls: &amap::Map<ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError> {
+         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
+         if IN_DESTRUCTION.get() {
+             return Err(PolicyError::InDestruction);
+         }
+         match batch {
+-            Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify),
++            Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify, Vec::new()),
+             Batch::Incremental(mut seed) => {
++                seed.pos = amap::tag(seed.pos, amap::S);
++                #[cfg(m1b)]
++                {
++                    // The controls looked up here are those `analyze` needs.
++                    let mut found = Vec::with_capacity(seed.ids.len());
++                    while let Some(id) = seed.ids.get(found.len()) {
++                        match in_d(controls, id).filter(|c| is_dynamic(c.mode)) {
++                            Some(c) => found.push(Some(c)),
++                            None => seed.remove(*id),
++                        }
++                    }
++                    return analyze(Cow::Owned(seed), Some(members), truncate, controls, identify, found);
++                }
++                #[cfg(not(m1b))]
++                {
+                 // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
+                 for i in (0..seed.ids.len()).rev() {
+                     let id = seed.ids[i];
+@@ -815,7 +886,8 @@ impl CyclePolicy for TracingT {
+                         seed.remove(id);
+                     }
+                 }
+-                analyze(Cow::Owned(seed), Some(members), truncate, controls, identify)
++                analyze(Cow::Owned(seed), Some(members), truncate, controls, identify, Vec::new())
++                }
+             }
+         }
+     }
+@@ -847,12 +919,14 @@ impl CyclePolicy for TracingT {
+ 
+ /// The garbage of S, the closure of `s` over D (`d`; without it `s` is D). With `truncate` the closure does not enter an arena with a root of its
+ /// own unless it is a seed: all it reaches is live, and a lease of an owner that is not visited is not subtracted (Theorem F, RFC 0008 §9.7).
+-fn analyze(
++fn analyze<'c>(
+     mut s: Cow<'_, Membership>,
+     d: Option<&Membership>,
+     truncate: bool,
+-    controls: &HashMap<ArenaId, ArenaControl>,
++    controls: &'c amap::Map<ArenaControl>,
+     identify: bool,
++    // The controls of the first arenas of S, if the caller has them.
++    mut found: Vec<Option<&'c ArenaControl>>,
+ ) -> Result<Analysis, PolicyError> {
+     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
+     u32::try_from(d.map_or(s.ids.len(), |d| d.ids.len())).map_err(|_| PolicyError::IndexOverflow)?;
+@@ -867,8 +941,7 @@ fn analyze(
+     let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
+     // The controls of the arenas after the first ones of S, looked up when an edge finds them and judged when they are visited: nothing changes
+     // `controls` in between.
+-    let first = s.ids.len();
+-    let mut found: Vec<Option<&ArenaControl>> = Vec::new();
++    let first = s.ids.len() - found.len();
+     let mut edges: Vec<(u32, u32)> = Vec::new();
+     let mut scratch: Vec<(usize, usize)> = Vec::new();
+     let mut i = 0;
+@@ -899,9 +972,18 @@ fn analyze(
+                         traced.push((_slot, target, kind));
+                     }
+                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
+-                        let j = s.pos.get(&tid).copied().or_else(|| {
++                        let mut admit = || {
++                            #[cfg(any(test, feature = "debug-runtime"))]
++                            if let Some(d) = d {
++                                assert!(DESYNC.get() || d.pos.contains_key(&tid) == in_d(controls, &tid).is_some_and(|c| is_dynamic(c.mode)), "M1b: D and the control of a target disagree");
++                            }
++                            #[cfg(not(m1b))]
+                             d.filter(|d| d.pos.contains_key(&tid))?;
++                            #[cfg(m1b)]
++                            d?;
+                             let c = controls.get(&tid);
++                            #[cfg(m1b)]
++                            let c = Some(c.filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))?);
+                             if truncate {
+                                 boundary_tests += 1;
+                                 if c.is_some_and(is_boundary) {
+@@ -912,11 +994,33 @@ fn analyze(
+                                 }
+                             }
+                             found.push(c);
++                            Some(())
++                        };
++                        #[cfg(not(xentry))]
++                        let j = s.pos.get(&tid).copied().or_else(|| {
++                            admit()?;
+                             let sm = s.to_mut();
+                             let j = sm.ids.len();
++                            sm.room();
+                             sm.insert(tid);
+                             Some(j)
+                         });
++                        #[cfg(xentry)]
++                        let j = if d.is_none() {
++                            s.pos.get(&tid).copied()
++                        } else {
++                            let sm = s.to_mut();
++                            sm.room();
++                            let next = sm.ids.len();
++                            match sm.pos.entry(tid) {
++                                Entry::Occupied(e) => Some(*e.get()),
++                                Entry::Vacant(e) => admit().map(|()| {
++                                    e.insert(next);
++                                    sm.ids.push(tid);
++                                    next
++                                }),
++                            }
++                        };
+                         if let Some(j) = j {
+                             edges.push((i as u32, j as u32));
+                         }
+@@ -946,6 +1050,14 @@ fn analyze(
+         collector::note_boundary(boundary_tests, boundary_stops);
+     }
+     let n = s.ids.len();
++    #[cfg(m1c = "last")]
++    if d.is_some() {
++        LAST_S.set(n);
++    }
++    #[cfg(count)]
++    amap::size(if d.is_some() { "S" } else { "full" }, n);
++    #[cfg(count)]
++    amap::size("seeds", seeds);
+     stats.members = n;
+     stats.edges = edges.len();
+     // Debug-only completeness verification of D for both Full and Incremental (O(|controls| + |D|)), outside the
+diff --git a/crates/bork_runtime/src/refs.rs b/crates/bork_runtime/src/refs.rs
+index 18eee88..ab89925 100644
+--- a/crates/bork_runtime/src/refs.rs
++++ b/crates/bork_runtime/src/refs.rs
+@@ -59,6 +59,18 @@ fn create_in(source: *mut c_void, target: *mut c_void, object: *mut c_void, adap
+     #[cfg(feature = "debug-runtime")]
+     super::arena::debug::diag::check_handle(target as usize, object as usize);
+     assert!(!object.is_null(), "live Ref requires an object pointer");
++    #[cfg(all(m1a, not(feature = "debug-runtime")))]
++    {
++        let (kind, in_d) = super::arena::create_lease(source, target, adaptive, slot);
++        return (RefHandle { control: target, object, kind }, in_d);
++    }
++    #[cfg(not(all(m1a, not(feature = "debug-runtime"))))]
++    create_steps(source, target, object, adaptive, slot)
++}
++
++#[inline(always)]
++#[cfg_attr(all(m1a, not(feature = "debug-runtime")), allow(dead_code))]
++fn create_steps(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
+     assert_eq!(state_of(source), ArenaState::Alive);
+     if adaptive {
+         validate_adaptive_target(target);
