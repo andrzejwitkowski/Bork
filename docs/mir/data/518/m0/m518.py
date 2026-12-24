@@ -108,6 +108,7 @@ def rss(cells, libs, n=7):
             print(f'| {c} | {l} | {s.median(v):.0f} | {next((k[x] for k in z[:1] for x in k if x in ("pause_n",)), "-")} | {q("pause_p50_ns")} | {q("pause_p99_ns")} | {q("pause_max_ns")} |', flush=True)
 FAMILY = {'update': ['upd/off', 'upd/rc', 'upd/rc-hybrid'], 'pre-gate': ['pre/off', 'pre/rc'], 'pop': ['pop/off', 'pop/rc'], 'churn': ['churn/off', 'churn/rc', 'churn/rc-hybrid'], 'noalloc': ['noalloc/off', 'noalloc/rc'],
           'dynamic cache': ['hcycle/rc'], 'lexical cache': ['hlex/rc'], 'dynamic Vec': ['vec/rc'], 'phased': ['phased/rc'], 'fanout': ['fanout/rc']}
+HYBRID = {k: [v[0].split('/')[0]+'/rc-hybrid'] for k, v in FAMILY.items()}
 def interval(f, n=2000):
     rng = random.Random(1); b = sorted(f(rng) for _ in range(n)); return b[int(.025*n)], b[int(.975*n)-1]
 def table(out, kind, pairs):
@@ -130,10 +131,10 @@ def table(out, kind, pairs):
                 lo, hi = interval(lambda r: s.fmean(r.choices(X, k=len(X)))-s.fmean(r.choices(Y, k=len(Y)))); worst = max(X)-s.median(Y)
             q = sorted(v[0] for v in y.values()); sp = (q[int(.9*(len(q)-1))]-q[int(.1*(len(q)-1))])/s.median(q); f = lambda k: f'{exp(t[k]):.3f}'
             print(f'| {c} | {len(ids)} | {exp(t[0]):.3f} ({exp(lo):.3f}-{exp(hi):.3f}) | {verdict(exp(lo), exp(hi))} | {exp(worst):.3f} | {f(1)} | {f(2)} | {exp(t[2]-t[1]):.3f} | {f(3)} | {f(5)} | {s.median(q)/1e6:.1f}, {100*sp:.1f}% |')
-        fam = {k: v for k, v in FAMILY.items() if all(c in logs for c in v)}
-        if len(fam) == len(FAMILY):
+        for name, fam in ('Aggregate', FAMILY), ('Aggregate of rc-hybrid alone', HYBRID):
+            if not all(c in logs for v in fam.values() for c in v): continue
             agg = lambda pick: exp(s.fmean(s.fmean(s.fmean(pick(logs[c])) for c in v) for v in fam.values()))
-            lo, hi = interval(lambda r: agg(lambda x: r.choices(x, k=len(x)))); print(f'\n**Aggregate {a} / {b}: {agg(lambda x: x):.4f} ({lo:.4f}-{hi:.4f})**')
+            lo, hi = interval(lambda r: agg(lambda x: r.choices(x, k=len(x)))); print(f'\n**{name} {a} / {b}: {agg(lambda x: x):.4f} ({lo:.4f}-{hi:.4f})**')
             print('by family: '+', '.join(f'{k} {exp(s.fmean(s.fmean(logs[c]) for c in v)):.3f}' for k, v in fam.items()))
 if __name__ == '__main__':
     a = sys.argv
