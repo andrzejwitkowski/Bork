@@ -1204,6 +1204,34 @@ fn a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured() {
     assert!(f.len() == 1 && f[0].starts_with("fn main") && f[0].contains("Conf: a Ref that may point into scoped arena") && f[0].contains("passed to a call"), "{f:#?}");
 }
 
+/// An `ArenaRef` made from such a `Ref` may be written without a new `Ref`, so nothing opens the state. What a closure keeps is judged as unknown then,
+/// however the `ArenaRef` came to be there.
+#[test]
+fn an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref() {
+    let functions = "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }\nfun narrow(r: Ref<N>): ArenaRef<N> { return r }\n\
+fun hold(r: Ref<N>): FnMut(&H) -> i32 {\n    var c: ArenaRef<N> = r\n    return move (c) { hh ->\n        c = hh.link\n        1\n    }\n}\n\
+class Task { go: FnMut(&H) -> i32 }\nfun wrap(r: Ref<N>): Task { return Task(hold(r)) }\nfun use(t: &Task): i32 { return 0 }";
+    let writes = |what: &str, place: &str| format!("        var f: FnMut(&H) -> i32 = move ({what}) {{ hh ->\n            {place} = hh.link\n            1\n        }}\n        val a = f(&h)\n        val b = run(move f)\n");
+    for (what, body) in [
+        ("converted here", format!("        var c: ArenaRef<N> = g.strong\n{}", writes("c", "c"))),
+        ("converted by a callee", format!("        var c: ArenaRef<N> = narrow(g.strong)\n{}", writes("c", "c"))),
+        ("in a field of an object the closure keeps", format!("        val c: ArenaRef<N> = g.strong\n        var w = H(c, None)\n{}", writes("w", "w.link"))),
+        ("kept by a closure a callee made", "        var f = hold(g.strong)\n        val a = f(&h)\n        val b = run(move f)\n".to_string()),
+        ("kept by a closure in an object a callee made", "        var t = wrap(g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n".to_string()),
+    ] {
+        let source = adapting(functions, &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n{body}        val r: Ref<N> = None"));
+        assert_clean(&source);
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: a Ref that may point into scoped arena") && m.contains("passed to a call")), "{what}: {f:#?}");
+    }
+}
+
+/// The type checker takes `Cell<closure>` for `Cell<() -> i32>`, and so does the comparison of the flows.
+#[test]
+fn a_closure_type_as_a_type_argument_is_the_function_type_of_its_signature() {
+    assert_clean(include_str!("../programs/build/closures/closure_type_argument.bork"));
+}
+
 /// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
 #[test]
 fn a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does() {

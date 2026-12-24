@@ -111,6 +111,14 @@ fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
 }
 
+/// #530: `tg` for a place that someone else may write. That the value there was `NotScoped` says nothing about the next one.
+fn rewritable(mut tg: Tg) -> Tg {
+    if tg.remove(&Own::NotScoped) {
+        tg.insert(Own::AnyScoped);
+    }
+    tg
+}
+
 /// #426.1a: where a callee's `Ref` result may come from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum RefTarget {
@@ -2932,7 +2940,8 @@ impl Ctx<'_> {
                 }
             }
         }
-        Some(out)
+        // Whether the closure holds a `Ref` or an `ArenaRef` there is not known.
+        Some(rewritable(out))
     }
 
     /// #482 (D): marks `seeds` and all object sites transitively reachable from them via `fobjs` as escaped.
@@ -3412,18 +3421,15 @@ impl Ctx<'_> {
     }
 
     /// The arenas a `Ref` read from `p` may point into. #530, narrowing (RFC 0008 §17.1): an unknown target of an *adaptive* `Ref` is no
-    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere. After that the
-    /// fact still holds for a value in a local, but a field, or a variable a closure has the address of, may have another value by now.
+    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere. After that a
+    /// `NotScoped` found before still holds for a value in a local, but a field, or a variable a closure has the address of, may have another now.
     fn place_targets(&self, st: &S, p: &Place) -> Tg {
         let mut tg = self.tracked_targets(st, p);
         let held = || p.is_bare() && !self.by_address.contains(&p.local) && self.body.local(p.local).is_some_and(|d| d.kind != LocalKind::Arg);
         if st.adap_open {
-            if tg.contains(&Own::NotScoped) && !held() {
-                tg.remove(&Own::NotScoped);
-                tg.insert(Own::AnyScoped);
-            }
-        } else if tg.contains(&Own::AnyScoped) && self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) {
-            tg.remove(&Own::AnyScoped);
+            return if held() { tg } else { rewritable(tg) };
+        }
+        if self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) && tg.remove(&Own::AnyScoped) {
             tg.insert(Own::NotScoped);
         }
         tg
@@ -3998,7 +4004,8 @@ impl Ctx<'_> {
             } else {
                 if self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty) && (self.may_hold_callable(l.ty) || self.may_hold_ref(l.ty))) {
                     if !call_obj_caps.is_empty() {
-                        st.caps.insert(*d, call_obj_caps.clone());
+                        let closure = self.body.local(*d).is_some_and(|l| self.may_hold_callable(l.ty));
+                        st.caps.insert(*d, if closure { rewritable(call_obj_caps.clone()) } else { call_obj_caps.clone() });
                     }
                     if call_obj_local_opq {
                         st.caps_opaque.insert(*d);
@@ -4999,8 +5006,10 @@ impl Ctx<'_> {
                     }
                     let is_ref = c.place().is_some_and(|p| p.is_bare() && self.is_ref_local(p.local));
                     if is_ref {
-                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference.
-                        caps.extend(self.op_targets(st, c));
+                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference. The closure may write an `ArenaRef`
+                        // there without making a `Ref`, so `adap_open` would not tell.
+                        let (tg, adaptive) = (self.op_targets(st, c), c.place().and_then(|p| self.place_ty(p)).is_some_and(|t| self.tcx.is_adap_ref(t)));
+                        caps.extend(if adaptive { tg } else { rewritable(tg) });
                     } else if let Some(p) = c.place().filter(|p| p.is_bare()) {
                         // A captured closure or holder carries what it captured (nested closures/holders).
                         let (hc, ho) = self.holder_caps_full(st, p.local);
@@ -5708,6 +5717,8 @@ impl Ctx<'_> {
                 if slot.is_bare() {
                     gens.push(Gen { local: slot.local, tg: Some(t), carrier: Some(owners(owner)), ..Gen::default() });
                 } else if let Some((base, k)) = Self::class_field(slot) {
+                    // So may anyone write an `ArenaRef` into the field.
+                    let t = if *adaptive { t } else { rewritable(t) };
                     if let Some(pts) = tracked_pts(st, base) {
                         for s in pts.clone() {
                             st.frefs.entry((s, k)).or_default().extend(t.iter().copied());
