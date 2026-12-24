@@ -1,2 +1,6 @@
-$ differ.py BASE NEW   (programs/build and seven of the measured programs, one runtime, WORK = 0)
-{'programs': 481, 'with fewer calls': 9} x 7 modes; calls left out: 28 rehomes and 28 drops, stores and clones as before
+runtime 8d3125519ec181f4, K=1 WORK=0, 7 modes
+corpus 474: BASE builds 474, NEW builds 474, same 474, FAIL 0, missing 0; 17 rehomes with their drops left out in 3 programs
+exit 0
+runtime 8d3125519ec181f4, K=1 WORK=0, 7 modes
+corpus 7: BASE builds 7, NEW builds 7, same 7, FAIL 0, missing 0; 11 rehomes with their drops left out in 6 programs
+exit 0

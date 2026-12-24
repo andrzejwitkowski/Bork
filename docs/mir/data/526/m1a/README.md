@@ -10,7 +10,7 @@ Gates: `../m0/GATES.md`, unchanged. Plan of the campaign: `campaign.sh`, committ
 
 ## What changed
 
-- `src/mir/rehome.rs` (new, 140 lines without its tests): reads a verified body and returns the places. Seven conditions, a closed list. What it does not know counts against the place.
+- `src/mir/rehome.rs` (new, about 220 lines without its tests): reads a verified body and returns the places. Seven conditions, a closed list. What it does not know counts against the place.
 - **The slot has to be a place in an object.** The first form of the pass also took `x = a` with a variable `x: Ref`. The proof covers that, the agreed scope does not, so it was taken out after the campaign. The machine code of the ten measured programs is the same with and without it, so the measurement stands.
 - `src/codegen/llvm/lower.rs`: at such a place the value of the rehome is handed on as it is. The store after it is emitted as before.
 
@@ -47,7 +47,7 @@ The pass runs after `verify_executable_with`. T1, Conf and the safepoint rules s
 - Over the placements the aggregate is 0.953 (0.951-0.955), computed afterwards, with `op_ref_pop` set to 1. The gate stays on the copies.
 - **The gain is where a program mostly assigns converted locals.** Update and pre-gate give nearly all of it, `adaptive_churn` a little. The other seven families are level, 0.98-1.01.
 - Spread over the placements: `op_ref_update` off 1.3% -> 2.6%, rc 2.7% -> 2.8%; the others within 1-2%, as before.
-- Peak RSS between -28 and +100 KB (gate 1 MiB or 5%). Pauses as before. Compile time unchanged for seven small programs (0.605 s of user time, both); the pass costs the size of a function for every place in it that comes into question, and large functions were not timed. The machine code of the measured programs is 0-22% smaller.
+- Peak RSS between -28 and +100 KB (gate 1 MiB or 5%). Pauses as before. Compile time: see below. The machine code of the measured programs is 0-22% smaller.
 - `hcycle` and `fanout` rc, UNRESOLVED on copies in M0, PASS here. Those verdicts belong to M0 and stay there.
 
 **The prototype and the compiler.** M0 had taken the calls out of the LLVM IR by hand. The compiler now emits the same machine code, byte for byte, in all ten programs (`objects.py`). The numbers above are nevertheless a new measurement of the compiler's own objects and not those of M0.
@@ -69,17 +69,38 @@ The pass runs after `verify_executable_with`. T1, Conf and the safepoint rules s
 
 Cycles over the placements: `op_ref_update` 0.821-0.856, `op_ref_pregate` 0.792-0.794, `adaptive_churn` 0.956-0.976, the others 0.976-1.005 (`tables.md`). An assignment whose target owns the slot has one lookup less to save, since that handle holds no lease.
 
+## The cost of the pass
+
+The first form searched the whole body for every place, and followed a chain of copied locals recursively. In review the owner asked how that scales. It did not:
+
+| one function with | statements | first form: visits, time | now: visits, time |
+|---|---|---|---|
+| 100 assignments of one local | 356 | 141,335, 3.1 ms | 1,151, 0.04 ms |
+| 1,000 | 3,056 | 12.2 million, 140 ms | 10,151, 0.27 ms |
+| 10,000 | 30,056 | not run | 100,151, 3.1 ms |
+| a chain of 100 copied locals, each assigned | 656 | 6.8 million, 100 ms | 2,251, 0.06 ms |
+| 1,000 | 6,056 | **6,079 million, 53 s** | 21,151, 0.58 ms |
+| 10,000 | 60,056 | not run | 210,151, 3.4 ms |
+| 10,000 assignments from a field: none qualifies | 30,056 | not run | 90,148, 1.3 ms |
+| 10,000 stores without a conversion, and one with | 20,056 | not run | 70,151, 0.6 ms |
+
+A visit is one look at a statement; the pass alone, release build, one run each.
+
+- **Now:** one look for the shape. Only if it is there, two passes over the body note for every local how often it is mentioned, what speaks against it and which other local it depends on; then the good news goes from local to local. No search per place, **no recursion** (it was as deep as the chain), no budget: the work is at most four visits for each statement and local, and `the_work_is_linear_in_the_body` counts them for 100, 1,000 and 10,000.
+- Locals that depend on each other in a circle never qualify, as before. Nothing else changed: both forms give the same LLVM IR for all 474 programs, up to the order in which any two runs of any `bork` differ.
+- **The whole compiler**, one run each: 1,000 assignments of one local 1.9 s before #526, 0.9 s now; a chain of 1,000 locals 5.6 s and 2.9 s (over 40 s with the first form); 1,000 assignments without a conversion 0.75 and 0.73 s. It is faster than before, as LLVM has fewer calls to work on.
+
 ## The same behaviour
 
 | check | result |
 |---|---|
-| **two compilers, one runtime, 481 programs** (all of `programs/build` and seven measured ones) under `off`, `tracing`, `rc`, `rc-hybrid` and EAGER (`differ.py`) | the same exit, output and collector totals. Only the four counters that M0 predicted differ: the epoch, its invalidations, those by an attribution, and `adaptive_backward`. Not compared: the capacity of the tables and `meta_bytes`, which depend on the seed of the maps, and times. All of it at WORK = 0; for WORK > 0 stand the runtime tests of M0 |
+| **two compilers, one runtime, 481 programs** (all 474 of `programs/build` and seven measured ones) under `off`, `tracing`, `rc`, `rc-hybrid` and EAGER, K = 1 and WORK = 0 set by the script (`differ.py`, `differ-corpus.tsv`, `differ-measured.tsv`) | **both compilers build all 481, 481 the same, 0 FAIL.** The same exit, output and collector totals. Only the four counters that M0 predicted may be lower, and are: the epoch, its invalidations, those by an attribution, and `adaptive_backward`. Not compared: the capacity of the tables and `meta_bytes`, which depend on the seed of the maps, and times. For WORK > 0 stand the runtime tests of M0. Anything else is a FAIL and exit 1: a program that only one of them builds, or neither, a time out, another counter, a missing program. 21 tests with fake compilers, one fault each (`test_differ.py`) |
 | the new program `conversion_store.bork`: older and newer locals, the same target again, the owner as its own target, a variable, `None`, a target that is gone, a chain that dies with the old value, cycles | its expected output was written by the old compiler. 15 of its 16 rehomes go; the one that converts for a local stays |
 | LLVM IR, 75 programs with references: rehome calls against the places the pass names | exactly those are gone |
 | programs through `bork build` in both runtimes, with `BORK_LEASE_AUDIT`, EAGER, `-g` | 176 pass |
 | `mir` and code generator, with the tests of the pass | 479 pass |
 | golden files | only the lines of the new program are new |
-| mutations of the seven conditions (`mutations.txt`) | 25 of 25 caught |
+| mutations of the seven conditions (`mutations.txt`) | 32 of 32 caught |
 | the counterexamples of M0 (plain class, field as the source, WORK = 0) | permanent tests of the runtime |
 
 **With WORK > 0** a collection may come later, as accepted: `../m0/README.md`.
