@@ -153,7 +153,7 @@ fn fingerprint() -> Fingerprint {
 }
 
 /// D equals an independent scan of the registry (Alive dynamic arenas), with no duplicates.
-fn assert_membership_matches_scan() {
+pub(super) fn assert_membership_matches_scan() {
     RUNTIME.with(|r| {
         let r = r.borrow();
         let scan: BTreeSet<usize> =
@@ -763,7 +763,7 @@ fn hidden_backward_ownership_is_an_internal_edge() {
 
 // ---- D completeness and Incremental analysis (#392, Annex v6 §9.3) ------------------------------------------------
 
-fn inc(ids: &[ArenaId]) -> Batch {
+pub(super) fn inc(ids: &[ArenaId]) -> Batch {
     let mut m = Membership::default();
     for &id in ids {
         m.insert(id);

@@ -140,15 +140,15 @@ pub(super) trait CyclePolicy {
     /// The backward gate just opened: collect the arenas that already exist. Returns whether work was seeded.
     fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool;
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode);
-    /// `id` leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
+    /// `id`, a member of D, leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
     fn on_destroy(&mut self, id: ArenaId);
-    /// A counted lease on `id` was released and `id` is still Alive: some arena may have become unreachable (event E1).
+    /// A counted lease on `id` was released and `id`, an arena of this `mode`, is still Alive: some arena may have become unreachable (event E1).
     /// Returns whether the policy accepted the event into the current generation.
-    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool;
+    fn on_decrement_nonzero(&mut self, id: ArenaId, mode: ArenaMode) -> bool;
     /// An external lease became an internal edge of `owner` without any count changing: a creator count consumed by
     /// `register_strong_root`, an in-flight handle adopted by a registered slot, a registered `Buf`/`Enum` (event E2).
-    /// Returns whether the policy accepted the event into the current generation.
-    fn on_internalize(&mut self, owner: ArenaId) -> bool;
+    /// `owner` is Alive and of this `mode`. Returns whether the policy accepted the event into the current generation.
+    fn on_internalize(&mut self, owner: ArenaId, mode: ArenaMode) -> bool;
     /// Whether a collection has anything to look at. Before the gate opens this is `false`: the graph is acyclic.
     fn has_pending(&self) -> bool;
     /// Takes the current batch of pending work. The collector calls this only after every blocking precondition has
@@ -211,8 +211,15 @@ impl Membership {
     }
 }
 
+/// The control of `id` if the arena is in D: Alive and dynamic.
+///
+/// **`members` holds the same arenas** once the gate is open; whether it is open only `members` itself says. The gate fills it from the controls, in one
+/// borrow. A new arena joins in the borrow that inserts its control. The mode never changes, and an arena leaves in the step that ends its life:
+/// `destroy_control` marks it Destroying and then takes it out, `destroy_set` the other way round, and between the two nothing asks. So membership is read
+/// from a control that is at hand, not looked up in D. D itself stays for `Full`, which needs its order and index. The debug runtime compares the two at
+/// every event and end of an arena (`check_member`) and, at every analysis, for all of D.
 fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
-    controls.get(id).filter(|c| c.state == ArenaState::Alive)
+    controls.get(id).filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
 }
 
 /// Lemma W: more leases than D can hold.
@@ -242,7 +249,7 @@ fn check_hint(controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint, p
     }
     p.hint_attempts = 1;
     p.hint_units = 1;
-    let owner = NonZeroUsize::new(hint.owner).and_then(|id| in_d(controls, &ArenaId(id))).filter(|c| is_dynamic(c.mode));
+    let owner = NonZeroUsize::new(hint.owner).and_then(|id| in_d(controls, &ArenaId(id)));
     let miss = match owner {
         None => HintMiss::OwnerGone,
         Some(c) if !rooted(c) => HintMiss::OwnerUnproven,
@@ -658,8 +665,26 @@ impl TracingT {
         p
     }
 
-    fn note(&mut self, id: ArenaId) -> bool {
-        let Some(members) = self.members.as_ref() else { return false };
+    /// The control of `id` puts it in D (`member`) or outside: D must say the same.
+    #[cfg(any(test, feature = "debug-runtime"))]
+    pub(super) fn check_member(&self, id: ArenaId, member: bool) {
+        let Some(d) = &self.members else { return };
+        #[cfg(test)]
+        let hashes = super::tests_hooks::HASHES.get();
+        assert_eq!(d.pos.contains_key(&id), member, "D and the control of arena {} disagree", id.as_u64());
+        // Not a lookup of the runtime the tests count.
+        #[cfg(test)]
+        super::tests_hooks::HASHES.set(hashes);
+    }
+
+    /// `id` is Alive, so its mode says whether it is in D.
+    fn note(&mut self, id: ArenaId, mode: ArenaMode) -> bool {
+        if self.members.is_none() {
+            return false;
+        }
+        let member = is_dynamic(mode);
+        #[cfg(any(test, feature = "debug-runtime"))]
+        self.check_member(id, member);
         match &mut self.state {
             PolicyState::Tracing { work } => {
                 // No saturating arithmetic: a lost event would be a lost candidate. 2^64 events cannot happen in practice.
@@ -667,7 +692,7 @@ impl TracingT {
                 true
             }
             PolicyState::Trial(rc) => {
-                if !members.pos.contains_key(&id) {
+                if !member {
                     return false;
                 }
                 if !rc.next.pos.contains_key(&id) {
@@ -760,17 +785,19 @@ impl CyclePolicy for TracingT {
     }
 
     fn on_destroy(&mut self, id: ArenaId) {
+        #[cfg(any(test, feature = "debug-runtime"))]
+        self.check_member(id, true);
         if let Some(m) = self.members.as_mut() {
             m.remove(id);
         }
     }
 
-    fn on_decrement_nonzero(&mut self, id: ArenaId) -> bool {
-        self.note(id)
+    fn on_decrement_nonzero(&mut self, id: ArenaId, mode: ArenaMode) -> bool {
+        self.note(id, mode)
     }
 
-    fn on_internalize(&mut self, owner: ArenaId) -> bool {
-        self.note(owner)
+    fn on_internalize(&mut self, owner: ArenaId, mode: ArenaMode) -> bool {
+        self.note(owner, mode)
     }
 
     fn has_pending(&self) -> bool {
@@ -807,16 +834,19 @@ impl CyclePolicy for TracingT {
             return Err(PolicyError::InDestruction);
         }
         match batch {
-            Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify),
+            Batch::Full => analyze(Cow::Borrowed(members), Vec::with_capacity(members.ids.len()), None, false, controls, identify),
             Batch::Incremental(mut seed) => {
+                // The one lookup says which candidates are still in D and gives the analysis their controls.
+                let mut ctls: Vec<_> = seed.ids.iter().map(|id| in_d(controls, id)).collect();
                 // Reverse order keeps `swap_remove` from moving an unvisited id into `i`.
-                for i in (0..seed.ids.len()).rev() {
-                    let id = seed.ids[i];
-                    if !members.pos.contains_key(&id) {
-                        seed.remove(id);
+                for i in (0..ctls.len()).rev() {
+                    if ctls[i].is_none() {
+                        seed.remove(seed.ids[i]);
+                        ctls.swap_remove(i);
                     }
                 }
-                analyze(Cow::Owned(seed), Some(members), truncate, controls, identify)
+                let ctls = ctls.into_iter().flatten().collect();
+                analyze(Cow::Owned(seed), ctls, Some(members), truncate, controls, identify)
             }
         }
     }
@@ -846,13 +876,15 @@ impl CyclePolicy for TracingT {
     }
 }
 
-/// The garbage of S, the closure of `s` over D (`d`; without it `s` is D). With `truncate` the closure does not enter an arena with a root of its
-/// own unless it is a seed: all it reaches is live, and a lease of an owner that is not visited is not subtracted (Theorem F, RFC 0008 §9.7).
-fn analyze(
+/// The garbage of S, the closure of `s` over D (`d`; without it `s` is D). `ctls` are the controls of the arenas of `s`, in its order, or none yet.
+/// With `truncate` the closure does not enter an arena with a root of its own unless it is a seed: all it reaches is live, and a lease of an owner that is
+/// not visited is not subtracted (Theorem F, RFC 0008 §9.7).
+fn analyze<'c>(
     mut s: Cow<'_, Membership>,
+    mut ctls: Vec<&'c ArenaControl>,
     d: Option<&Membership>,
     truncate: bool,
-    controls: &HashMap<ArenaId, ArenaControl>,
+    controls: &'c HashMap<ArenaId, ArenaControl>,
     identify: bool,
 ) -> Result<Analysis, PolicyError> {
     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.
@@ -865,20 +897,20 @@ fn analyze(
     let mut boundary = Vec::new();
     // One pass over S (growing via `d` when Incremental): targets outside S (lexical, root, dead, destroying, or
     // not in D) are not internal edges; their leases are simply not subtracted from anything.
-    let mut ctls: Vec<&ArenaControl> = Vec::with_capacity(s.ids.len());
-    // The controls of the arenas after the first ones of S, looked up when an edge finds them and judged when they are visited: nothing changes
-    // `controls` in between.
-    let first = s.ids.len();
-    let mut found: Vec<Option<&ArenaControl>> = Vec::new();
     let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut scratch: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < s.ids.len() {
         let id = s.ids[i];
-        let c = if i < first { controls.get(&id) } else { found[i - first] }
-            .filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
-            .ok_or(PolicyError::StaleMember(id.as_usize()))?;
-        ctls.push(c);
+        // A `Full` looks an arena up right before it traces it: a pass of its own over the controls costs cache misses in a large D.
+        let c = match ctls.get(i) {
+            Some(&c) => c,
+            None => {
+                let c = in_d(controls, &id).ok_or(PolicyError::StaleMember(id.as_usize()))?;
+                ctls.push(c);
+                c
+            }
+        };
         if let Some(identity) = identity.as_mut() {
             identity.add(id);
         }
@@ -901,18 +933,19 @@ fn analyze(
                     }
                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
                         let j = s.pos.get(&tid).copied().or_else(|| {
-                            d.filter(|d| d.pos.contains_key(&tid))?;
-                            let c = controls.get(&tid);
+                            // Without `d` S is all of D: a target outside S is outside D.
+                            d?;
+                            let c = in_d(controls, &tid)?;
                             if truncate {
                                 boundary_tests += 1;
-                                if c.is_some_and(is_boundary) {
+                                if is_boundary(c) {
                                     boundary_stops += 1;
                                     #[cfg(any(test, feature = "debug-runtime"))]
                                     boundary.push(tid);
                                     return None;
                                 }
                             }
-                            found.push(c);
+                            ctls.push(c);
                             let sm = s.to_mut();
                             let j = sm.ids.len();
                             sm.insert(tid);

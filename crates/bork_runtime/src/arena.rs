@@ -37,6 +37,8 @@ mod small_tests;
 mod trigger_tests;
 #[cfg(test)]
 mod create_tests;
+#[cfg(test)]
+mod membership_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -1742,10 +1744,13 @@ fn destroy_control(id: ArenaId) {
     });
     if policy::is_dynamic(mode) {
         epoch::changed(epoch::Hook::Destroy);
+        // Leaves D at Alive -> Destroying. Its drops have not run yet, so its leases still count on other members; that is
+        // why `collect` refuses to run while `IN_DESTRUCTION`.
+        RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
+    } else {
+        #[cfg(any(test, feature = "debug-runtime"))]
+        RUNTIME.with(|runtime| runtime.borrow().policy.check_member(id, false));
     }
-    // Leaves D at Alive -> Destroying. Its drops have not run yet, so its leases still count on other members; that is
-    // why `collect` refuses to run while `IN_DESTRUCTION`.
-    RUNTIME.with(|runtime| policy::CyclePolicy::on_destroy(&mut runtime.borrow_mut().policy, id));
     PENDING.with(|q| q.borrow_mut().push_back(Task::RunDrops(id, release_site)));
     // A nested release only enqueues; the outermost call drains before returning.
     if !IN_DESTRUCTION.replace(true) {
@@ -1994,7 +1999,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
     // The release procedure follows the kind, like `trace`: the runtime's drop replaces whatever the caller passed.
     let drop_fn = crate::refs::canonical_drop(kind).unwrap_or(drop_fn);
     let id = id_from_token(arena);
-    RUNTIME.with(|runtime| {
+    let mode = RUNTIME.with(|runtime| {
         #[cfg(feature = "debug-runtime")]
         let _mutation = debug::Mutation::begin();
         let mut runtime = runtime.borrow_mut();
@@ -2006,7 +2011,8 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
         assert_eq!(control.state, ArenaState::Alive, "drop owner is not Alive");
         // These kinds can make an existing lease an edge of E without changing any count. `BufGrow`/`SegGrow` register
         // before moving handles; no safepoint or checkpoint can fall inside that one MIR operation.
-        let internal = policy::is_dynamic(control.mode) && kind.internalizes();
+        let mode = control.mode;
+        let internal = policy::is_dynamic(mode) && kind.internalizes();
         if internal {
             epoch::changed(epoch::Hook::Register);
         }
@@ -2025,6 +2031,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             // SAFETY: a registered value is initialized; the trace only reads it.
             unsafe { runtime.count_registered(arena.addr(), &entry) };
         }
+        mode
     });
     // E2: these kinds make a counted lease an internal edge of `arena` without changing any count (a creator count
     // consumed by `register_strong_root`, an in-flight handle adopted by a slot, a registered buffer or enum).
@@ -2040,7 +2047,7 @@ pub(crate) fn register_glue(arena: *mut c_void, value: *mut c_void, kind: GlueKi
             if runtime.config.mode == gc_config::GcMode::Off || !runtime.backward_seen {
                 return;
             }
-            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id);
+            let accepted = policy::CyclePolicy::on_internalize(&mut runtime.policy, id, mode);
             if accepted {
                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
                 let timing = runtime.config.timing;
@@ -2559,7 +2566,7 @@ pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
                 runtime.last_edge = (0, 0, 0);
             }
         }
-        let alive = control.state == ArenaState::Alive;
+        let (alive, mode) = (control.state == ArenaState::Alive, control.mode);
         let destroy = control.strong_count == 0 && alive;
         if control.strong_count > 0 && alive && runtime.config.mode != gc_config::GcMode::Off && runtime.backward_seen {
             // A certificate exists only under these same conditions, so it sees every decrement of a member of D; a
@@ -2573,7 +2580,7 @@ pub(crate) fn release_lease(arena: *mut c_void, edge: bool) {
             }
             // E1: an Alive arena lost a lease but stays held; something it kept alive may now be unreachable.
             runtime.trigger.note_decrement();
-            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id);
+            let accepted = policy::CyclePolicy::on_decrement_nonzero(&mut runtime.policy, id, mode);
             if accepted {
                 let has_pending = policy::CyclePolicy::has_pending(&runtime.policy);
                 let timing = runtime.config.timing;
