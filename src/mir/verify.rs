@@ -55,6 +55,21 @@ enum Event {
     Define,
 }
 
+/// The relation of the type checker's unifier on types without variables: a closure is the function type of its signature, also as a type
+/// argument (`Cell<closure>` for `Cell<() -> i32>`).
+fn same_type(tcx: &TyCtx, a: TyId, b: TyId) -> bool {
+    use crate::ty::TyData::*;
+    let all = |x: &[TyId], y: &[TyId]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_type(tcx, *x, *y));
+    a == b
+        || match (tcx.data(a), tcx.data(b)) {
+            (Func { params: p, ret: r, .. } | Closure { params: p, ret: r, .. }, Func { params: q, ret: s, .. } | Closure { params: q, ret: s, .. }) => all(p, q) && same_type(tcx, *r, *s),
+            (Class(d, x), Class(e, y)) | (Enum(d, x), Enum(e, y)) => d == e && all(x, y),
+            (Array { elem: x, len: m }, Array { elem: y, len: n }) => m == n && same_type(tcx, *x, *y),
+            (Ref(x, _), Ref(y, _)) | (ArenaRef(x), ArenaRef(y)) | (AdapRef(x), AdapRef(y)) => same_type(tcx, *x, *y),
+            _ => false,
+        }
+}
+
 /// What flows where, and the types of the destination and the source (`None`: not a typed place).
 type Flow = (&'static str, Option<TyId>, Option<TyId>);
 
@@ -523,16 +538,13 @@ impl Verifier<'_> {
     }
 
     /// RFC 0008 §17.1 (#530), preservation: a value keeps its type wherever it flows, so a slot of type `Ref<T>` is written only
-    /// from a `Ref<T>` or by the operations that make one (`Create`, `Rehome`). Borrows are the value they borrow, and callables
-    /// are the same type when their signatures are. A difference matters only if one of the two types may hold a handle.
+    /// from a `Ref<T>` or by the operations that make one (`Create`, `Rehome`). Borrows are the value they borrow (`same_type` for the
+    /// rest). A difference matters only if one of the two types may hold a handle.
     fn check_flows(&mut self, b: BlockId, s: Option<usize>, flows: Vec<Flow>) {
         let tcx = self.tcx;
         for (what, dst, src) in flows {
             count!(flows, 1);
-            let same = |a: TyId, c: TyId| {
-                let (a, c) = (tcx.deref_ty(a), tcx.deref_ty(c));
-                a == c || tcx.func_sig(tcx.base(a)).is_some_and(|sig| tcx.func_sig(tcx.base(c)) == Some(sig))
-            };
+            let same = |a: TyId, c: TyId| same_type(tcx, tcx.deref_ty(a), tcx.deref_ty(c));
             // A buffer has no layout to look into, so any may hold one.
             let handles = |t: TyId| super::lease::may_hold(self.body, tcx, t, |c, t| {
                 count!(flow_types, 1);
