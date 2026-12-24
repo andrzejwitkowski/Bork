@@ -6,12 +6,13 @@ COMPILER = '#!/bin/bash\n# build -o OUT SOURCE\nout=$3; src=$4\n{build}\nprintf 
 IR = lambda rehomes, drops, stores=2, clones=2: ''.join(n*f'call void @{c}(\\n' for n, c in ((rehomes, 'bork_ref_rehome_adaptive_out'), (drops, 'bork_ref_drop_value_ptr'), (stores, 'bork_ref_store_take_adaptive_ptr'), (clones, 'bork_ref_clone_same_owner_out')))
 PROGRAM = 'echo hello; echo "bork gc stats: polls=5 collections=3 epoch=40 table_capacity=$RANDOM pause_ns=$RANDOM" >&2; exit 7'
 class Differ(unittest.TestCase):
-    def go(self, files=('one.bork', 'two.bork'), base=None, env=None, **new):
+    def go(self, files=('one.bork', 'two.bork'), base=None, env=None, git=False, **new):
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t); (t/'rt.a').write_text('runtime'); parts = {'build': '', 'ir': IR(3, 4), 'program': PROGRAM}
             for name, change in ('base', base or {}), ('new', {'ir': IR(1, 2), **new}):
                 p = t/name; p.write_text(COMPILER.format(**{**parts, **change})); p.chmod(p.stat().st_mode | stat.S_IXUSR)
             for f in files: (t/f).write_text('')
+            if git: subprocess.run(['git', 'init', '-q', t], check=True)
             r = subprocess.run([sys.executable, DIFFER, t/'base', t/'new', t/'out.tsv', *files], capture_output=True, text=True, cwd=t, env={**os.environ, 'BORK_RUNTIME_LIB': str(t/'rt.a'), 'DIFFER_LIMIT': '1', **(env or {})})
             return r.returncode, r.stdout+r.stderr, (t/'out.tsv').read_text() if (t/'out.tsv').exists() else ''
     def fails(self, says, **k):
@@ -33,6 +34,8 @@ class Differ(unittest.TestCase):
     def test_a_lower_counter_that_is_not_in_the_list(self): self.fails('collections: 3 and 2', program=PROGRAM.replace('collections=3', 'collections=2'))
     def test_a_counter_that_is_gone(self): self.fails('lines on stderr', program=PROGRAM.replace('collections=3 ', ''))
     def test_another_line_on_stderr(self): self.fails('lines on stderr', program='echo oops >&2; '+PROGRAM)
+    def test_other_words_after_a_value(self): self.fails('lines on stderr', base={'program': 'echo "error: item=7 original message" >&2'}, program='echo "error: item=7 changed message" >&2')
+    def test_a_key_twice_in_a_line(self): self.fails('n: 1 and 2', base={'program': 'echo "n=1 n=3" >&2'}, program='echo "n=2 n=3" >&2')
     def test_only_in_one_mode(self): self.fails('rc/1: stdout', program='[[ $BORK_ADAPTIVE_GC$BORK_ADAPTIVE_GC_EAGER == rc1 ]] && echo x; '+PROGRAM)
     def test_a_time_out_of_both(self): self.fails('BASE and NEW', files=('one.bork',), base={'program': 'sleep 5'}, program='sleep 5')
     def test_a_drop_without_its_rehome(self): self.fails('calls less in NEW', ir=IR(1, 1))
@@ -42,6 +45,6 @@ class Differ(unittest.TestCase):
         show = 'echo "$BORK_ADAPTIVE_GC_K/$BORK_ADAPTIVE_GC_WORK/$BORK_ADAPTIVE_GC_TIMING"; [[ $BORK_ADAPTIVE_GC_K/$BORK_ADAPTIVE_GC_WORK == 1/0 ]] || echo $RANDOM$RANDOM'
         self.assertEqual(self.go(base={'program': show}, program=show, env={'BORK_ADAPTIVE_GC_K': '256', 'BORK_ADAPTIVE_GC_WORK': '64'})[0], 0)
     def test_no_corpus(self):
-        code, out, _ = self.go(files=()); self.assertNotEqual(code, 0, out)
-    def test_a_program_twice(self): self.assertNotEqual(self.go(files=('one.bork', 'one.bork'))[0], 0)
+        self.fails('FAIL: no corpus', files=(), git=True)
+    def test_a_program_twice(self): self.fails('or a program twice', files=('one.bork', 'one.bork'))
 if __name__ == '__main__': unittest.main()

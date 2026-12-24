@@ -7,5 +7,6 @@ REST=upd/off,upd/rc,upd/rc-hybrid,pre/off,pre/rc,churn/off,churn/rc,churn/rc-hyb
 BESIDE=hcycle/rc-hybrid,hlex/rc-hybrid,vec/rc-hybrid,upd/tracing,upd/rc/256/64,churn/rc/256/64,churn/rc/4096/16384; ALL=$REST,pop/off,pop/rc
 if [ "$1" = link ]; then rm -f $M/x/*; m rounds /dev/null $ALL,$BESIDE $L 0; m orders /dev/null $REST,$BESIDE $L 1-21 -1; ls $M/x | wc -l; exit; fi
 if [ "$1" = timed ]; then date; m orders $M/v-orders.jsonl $REST,$BESIDE $L 1-21 3; date; m rounds $M/v-main.jsonl $ALL,$BESIDE $L 30; date; echo TIMED DONE; exit; fi
-rm -f $M/v-*.jsonl; timeout 1200 "$0" timed || { e=$?; [ $e = 124 ] || exit $e; echo "CUT OFF: cells without a line above are NOT_RUN"; }
+# Budget: 15 minutes (GATES.md). A run that is cut off ends here with an error: its raw files stay as they are, and no table is made of them.
+rm -f $M/v-main.jsonl $M/v-orders.jsonl; timeout 900 "$0" timed || { e=$?; [ $e = 124 ] && echo "INCOMPLETE: cut off after 15 minutes. Cells without a line above are NOT_RUN, the last one is short of samples"; exit $e; }
 sed -i 's/"M2:/"/' $M/v-main.jsonl $M/v-orders.jsonl; m rss upd/rc,churn/rc,hcycle/rc,hlex/rc,vec/rc,phased/rc,fanout/rc $L > $M/v-rss.md; echo DONE

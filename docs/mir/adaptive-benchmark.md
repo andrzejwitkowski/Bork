@@ -22,7 +22,7 @@
 An `ArenaRef` local assigned to a `Ref` field was converted twice, once by a rehome and once by the store. The compiler now leaves the rehome out where the proof holds: adaptive class, a local as the source, adjacent statements. The runtime did not change. Reports, proof and counterexamples: `docs/mir/data/526/`.
 
 - The gain is where a program mostly assigns: `op_ref_update` 0.822 and `op_ref_pregate` 0.775 of the time, `adaptive_churn` 0.967, the others level. Three cells are UNRESOLVED on copies and PASS on placements.
-- One decrement fewer counts towards WORK for each such assignment, so **K and WORK are to be calibrated after this change**. With WORK = 0 the collections are the same, and K has no effect there.
+- Such an assignment counts one decrement less towards WORK if the slot takes a counted lease and the backward gate is open, and otherwise none less (`None`, the owner itself as the target, before the gate). So **K and WORK are to be calibrated after this change**. With WORK = 0 the collections are the same, and K has no effect there.
 
 ## #518: lookups and hashing of `ArenaId` (closed: 40.2% less time)
 

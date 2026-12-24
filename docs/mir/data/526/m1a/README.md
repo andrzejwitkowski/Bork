@@ -6,7 +6,7 @@
     The runtime, the ABI and the verified MIR are as they were. No golden file of an existing program changed
     M1b, fields, calls, plain class: REJECTED or out of scope, they keep their rehome
 
-Gates: `../m0/GATES.md`, unchanged. Plan of the campaign: `campaign.sh`, committed before its first run. Proof: `../m0/PROOF.md`; counterexamples: `../m0/COUNTEREXAMPLES.md`. 9.5 of 20 minutes, nothing cut off.
+Gates: `../m0/GATES.md`, unchanged. Plan of the campaign: `campaign.sh`, committed before its first run. Proof: `../m0/PROOF.md`; counterexamples: `../m0/COUNTEREXAMPLES.md`. 9.5 of the 15 minutes of `GATES.md`, nothing cut off. (The script allowed 20 when it ran, by mistake. It now stops at 15, and a run that is cut off ends with an error and makes no table.)
 
 ## What changed
 
@@ -44,6 +44,7 @@ The pass runs after `verify_executable_with`. T1, Conf and the safepoint rules s
 | `op_ref_update` rc 256/64 | 0.854 (0.822-0.891) | 0.843 (0.837-0.849) | 0.849 |
 | `adaptive_churn` rc 256/64, 4096/16384 | 0.958, 0.964 | 0.961, 0.967 | 0.958, 0.954 |
 
+- Samples: 30 copies and 63 runs over 21 placements for each cell and compiler. Runs beside a busy sibling thread were repeated and dropped after four tries, as in #518. That took 5 of 4,212: `op_ref_update` off has 29 copies of the base and 62 + 62 runs over placements, `dynamic_vec_phased` rc-hybrid 61 of the base. No cell or placement is missing.
 - Over the placements the aggregate is 0.953 (0.951-0.955), computed afterwards, with `op_ref_pop` set to 1. The gate stays on the copies.
 - **The gain is where a program mostly assigns converted locals.** Update and pre-gate give nearly all of it, `adaptive_churn` a little. The other seven families are level, 0.98-1.01.
 - Spread over the placements: `op_ref_update` off 1.3% -> 2.6%, rc 2.7% -> 2.8%; the others within 1-2%, as before.
@@ -94,11 +95,11 @@ A visit is one look at a statement; the pass alone, release build, one run each.
 
 | check | result |
 |---|---|
-| **two compilers, one runtime, 481 programs** (all 474 of `programs/build` and seven measured ones) under `off`, `tracing`, `rc`, `rc-hybrid` and EAGER, K = 1 and WORK = 0 set by the script (`differ.py`, `differ-corpus.tsv`, `differ-measured.tsv`) | **both compilers build all 481, 481 the same, 0 FAIL.** The same exit, output and collector totals. Only the four counters that M0 predicted may be lower, and are: the epoch, its invalidations, those by an attribution, and `adaptive_backward`. Not compared: the capacity of the tables and `meta_bytes`, which depend on the seed of the maps, and times. For WORK > 0 stand the runtime tests of M0. Anything else is a FAIL and exit 1: a program that only one of them builds, or neither, a time out, another counter, a missing program. 21 tests with fake compilers, one fault each (`test_differ.py`) |
+| **two compilers, one runtime, 481 programs** (all 474 of `programs/build` and seven measured ones) under `off`, `tracing`, `rc`, `rc-hybrid` and EAGER, K = 1 and WORK = 0 set by the script (`differ.py`, `differ-corpus.tsv`, `differ-measured.tsv`) | **both compilers build all 481, 481 the same, 0 FAIL.** The same exit, output, words on stderr and collector totals. Only the four counters that M0 predicted may be lower, and are: the epoch, its invalidations, those by an attribution, and `adaptive_backward`. Not compared: the capacity of the tables and `meta_bytes`, which depend on the seed of the maps, and times. For WORK > 0 stand the runtime tests of M0. Anything else is a FAIL and exit 1: a program that only one of them builds, or neither, a time out, another counter, a missing program. 23 tests with fake compilers, one fault each (`test_differ.py`) |
 | the new program `conversion_store.bork`: older and newer locals, the same target again, the owner as its own target, a variable, `None`, a target that is gone, a chain that dies with the old value, cycles | its expected output was written by the old compiler. 15 of its 16 rehomes go; the one that converts for a local stays |
 | LLVM IR, 75 programs with references: rehome calls against the places the pass names | exactly those are gone |
 | programs through `bork build` in both runtimes, with `BORK_LEASE_AUDIT`, EAGER, `-g` | 176 pass |
-| `mir` and code generator, with the tests of the pass | 479 pass |
+| `mir` and code generator, with the tests of the pass | 480 pass |
 | golden files | only the lines of the new program are new |
 | mutations of the seven conditions (`mutations.txt`) | 32 of 32 caught |
 | the counterexamples of M0 (plain class, field as the source, WORK = 0) | permanent tests of the runtime |

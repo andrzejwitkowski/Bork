@@ -4,6 +4,7 @@ Every program of the corpus (programs/build from git, or FILES) is built by both
 A program is `same` only if both build it, every run ends in time with the same exit, output and counters, and the IR has one drop less for every rehome less and as many stores and clones.
 ANYTHING else is a FAIL: BASE builds and NEW does not, the other way round, neither builds (then it was not compared), a time out, a missing program. Exit 1 if there is one, 0 if there is none.
   may be lower in NEW, never higher   the epoch, its invalidations, those by an attribution, adaptive_backward (../m0/PROOF.md)
+  everything else on stderr           the same, word for word
   not compared                        capacities and meta_bytes, which depend on the random seed of the maps, and times
 OUT.tsv: one line for every program with the status of both builds."""
 import collections, concurrent.futures as cf, hashlib, os, re, subprocess, sys, tempfile
@@ -26,7 +27,7 @@ def run(program, policy, eager):
     except subprocess.TimeoutExpired: return None
     counters, text, at = {}, [], collections.Counter()
     for line in r.stderr.splitlines():
-        head = re.sub(r'\s*\S+=.*', '', line); at[head] += 1; pairs = re.findall(r'(\w+)=(\S*)', line); text.append((head, [k for k, _ in pairs])); counters.update({(head, at[head], k): v for k, v in pairs})
+        shape = re.sub(r'(\w+)=\S*', r'\1=', line); at[shape] += 1; text.append(shape); counters.update({(shape, at[shape], k, i): v for i, (k, v) in enumerate(re.findall(r'(\w+)=(\S*)', line))})
     return r.returncode, r.stdout, text, counters
 
 def differences(a, b):
@@ -35,7 +36,7 @@ def differences(a, b):
     for key in a[3].keys() | b[3].keys():
         x, y, name = a[3].get(key), b[3].get(key), key[2]
         if x == y or SKIP.search(name): continue
-        if not (name in LOWER and x and y and x.isdigit() and y.isdigit() and int(y) < int(x)): out.append(f'{key[0]} {name}: {x} and {y}')
+        if not (name in LOWER and x and y and x.isdigit() and y.isdigit() and int(y) < int(x)): out.append(f'{key[0].split("=")[0]}: {name}: {x} and {y}')
     return out
 
 def compare(base, new, source):
