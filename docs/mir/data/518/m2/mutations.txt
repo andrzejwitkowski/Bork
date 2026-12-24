@@ -10,4 +10,6 @@ the low bit of the id is lost: caught by equal_ids_hash_alike, ids_spread_like_r
 a copy of a map gets another seed: caught by the_seed_belongs_to_the_map
 every hash draws a seed: caught by equal_ids_hash_alike
 D takes the seed of the controls: caught by the_maps_of_a_domain_have_different_seeds
-12 of 12 caught
+some seeds let the work wait: caught by the_seeds_of_the_maps_change_no_collection
+some seeds let the owner hint pass unchecked: caught by an abort
+14 of 14 caught

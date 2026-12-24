@@ -5,7 +5,8 @@ use std::hash::BuildHasher;
 
 use super::collector_tests::{collector_test, gated_pair, RC};
 use super::id_map::{mix, IdHash, IdMap, NEXT_SEED};
-use super::policy_tests::dynamic;
+use super::destroy_tests::{log, ring};
+use super::policy_tests::run;
 use super::*;
 
 /// A table as the standard map has it: the place comes from the low bits of the hash, the tag from the top seven, 16 places are looked at together, the next
@@ -210,23 +211,21 @@ fn the_maps_of_a_domain_have_different_seeds() {
     });
 }
 
-/// With the same first seed a run repeats exactly, down to the order of D and of the drops; with others that order changes.
+/// With the same first seed a run repeats exactly, down to the order of D and of the drops in one garbage set; with another one both orders change.
 #[test]
 fn the_same_seed_replays_a_run() {
-    fn order(seed: u64) -> Vec<usize> {
-        std::thread::spawn(move || {
+    let orders = |seed: u64| {
+        run(move || unsafe {
             NEXT_SEED.set(seed); // before the first map of the thread, the one of the controls
-            let arenas: Vec<_> = (0..200).map(|_| unsafe { dynamic() }).collect();
-            RUNTIME.with(|r| {
-                let r = &mut *r.borrow_mut();
-                policy::CyclePolicy::on_gate_open(&mut r.policy, &r.controls);
-                assert_eq!(r.policy.membership().unwrap().ids().len(), arenas.len());
-                r.policy.membership().unwrap().ids().iter().map(|id| id.as_usize()).collect()
-            })
+            let nodes = ring(50); // its last edge opens the gate, which lists D in the order of the controls
+            let d: Vec<_> = RUNTIME.with(|r| r.borrow().policy.membership().unwrap().ids().iter().map(|id| id.as_usize()).collect());
+            assert_eq!(collector::force_collect(), nodes.len() as i64);
+            assert_eq!(log().len(), nodes.len());
+            (d, log())
         })
-        .join()
-        .unwrap()
-    }
-    assert_eq!(order(1), order(1));
-    assert_ne!(order(1), order(2));
+    };
+    let ((d, drops), (other_d, other_drops)) = (orders(1), orders(2));
+    assert_eq!(orders(1), (d.clone(), drops.clone()));
+    assert_ne!(d, other_d);
+    assert_ne!(drops, other_drops);
 }

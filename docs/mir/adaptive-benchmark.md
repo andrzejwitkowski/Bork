@@ -19,7 +19,7 @@
     M1b (#523): KEEP. Membership in D is read from the control
     M1c (#524): KEEP. Room for D at the gate, one hash for a new member of S, bounded growth of S
     M1 AS A WHOLE: KEEP. 0.786 (0.780-0.791) of the time of bb07167; rc-hybrid alone 0.794 (0.787-0.800)
-    M2: KEEP, in review. The maps keyed by `ArenaId` hash with splitmix64 and a random seed of their own: 0.762 (0.756-0.769) of the finished M1
+    M2 (#527): KEEP. The maps keyed by `ArenaId` hash with splitmix64, each map made anew with another seed: 0.762 (0.756-0.769) of the finished M1
     ALL OF #518: 0.598 (0.592-0.603) of the time of bb07167
     FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
 
@@ -36,7 +36,7 @@ Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, `m1/` for the sum, and
 - Every measured cell PASSes against M1 and against bb07167, but for `arena_baseline`, UNRESOLVED as before. The same source without the new hash is level with M1, so the gain is the hash.
 - One gate **FAILed** and stays so: D, the candidates and S alone, with the controls left on SipHash, 1.163-1.358 in three programs. In such a mixed archive SipHash has a second caller and LLVM stops inlining it (`m2/inline.md`). The owner made an exception for that experimental archive only. M2 is one step: all maps keyed by `ArenaId` change together.
 - In small programs M2 depends more on the placement of the code (`op_ref_update` 3.0% against 1.3%). The slowest placement is still 0.83 of the fastest of M1 or better. For #517.
-- Behaviour: the output of all measured programs and the totals of the collector (10,512 counters) are equal with M1 and M2, but for one page of memory in two runs, which varies without M2 too. The sets that are reclaimed are checked against a `Full` in the tests with the oracle, which pass.
+- Behaviour: the output of all measured programs and the totals of the collector (10,512 counters) are equal with M1 and M2, but for one page of memory in two runs, which varies without M2 too. The sets that are reclaimed are checked against a `Full` in the tests with the oracle, and random programs reclaim the same sets at the same steps whatever the seeds of the maps are.
 
 **After #518:** a rehome followed by a store classifies the same edge twice: #526.
 

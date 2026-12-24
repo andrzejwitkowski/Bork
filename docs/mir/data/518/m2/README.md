@@ -1,6 +1,6 @@
 # #518 M2: a hash made for `ArenaId`
 
-    KEEP, accepted by the owner in direction; the merge waits for the review. 0.762 (0.756-0.769) of the time of the finished M1; 3% were asked for. Every cell but `arena_baseline` PASS against M1 and against bb07167, on copies and on placements
+    KEEP, accepted by the owner. 0.762 (0.756-0.769) of the time of the finished M1; 3% were asked for. Every cell but `arena_baseline` PASS against M1 and against bb07167, on copies and on placements
     THE WHOLE OF #518: 0.598 (0.592-0.603) of the time of bb07167
     IT IS THE HASH: the same source without it (`Dplain`) takes 0.995-1.012 of M1; the production code takes 0.998-1.008 of the prototype
     ONE GATE FAILED: D, the candidates and S alone, without the controls, 1.163-1.358 in three programs. It stays a FAIL. The owner made an exception for this
@@ -15,7 +15,13 @@ Gates, cells and archives: `GATES.md`, committed before the first timed run. All
 `arena/id_map.rs`: `IdMap<V>` and `IdSet` are the standard map and set with `ArenaId` for a key and the splitmix64 finalizer for a hash. The controls, D, the candidates, S, `Memo::many` and `destroy_set::seen` use them; nothing else does.
 Maps with other keys, those of the ledger and the registry included, keep SipHash.
 
-- **A seed per map.** Drawn when the map is made, from a counter of the thread that starts at random (the generator of the standard maps) and goes on in steps of the golden ratio, as splitmix64 itself does. It stays with the map: growth, rebuild in place, shrinking, `clone` and `mem::take` keep it. No hash draws anything.
+- **The seeds.**
+  - Maps that are made independently get different seeds. Each takes the next value of a counter that belongs to the thread.
+  - That counter starts at random (the generator of the standard maps) and goes on in fixed steps, those of splitmix64. So only the start is random: the seeds are distinct, **not independent draws**.
+  - A move and `mem::take` carry the seed with the map. The empty map `mem::take` leaves behind is a new one and gets the next seed.
+  - `clone` keeps the seed, as it copies the table. A map and its clone are the only two that share one. Production makes no clone, and none may be filled from its original.
+  - Growth, a rebuild in place and shrinking keep it. No hash draws anything.
+- **Not cryptographic.** The splitmix64 finalizer spreads the ids. It keeps nothing secret and does not withstand chosen keys, so it is for the runtime's own `ArenaId`s only.
 - **`Hash` and `Eq` of `ArenaId`.** Equal ids are equal numbers. `Hash` writes this one number and `IdHasher` takes nothing else. The mixer is a permutation, so two ids of a map never have the same 64 bits.
 - `SetIdentity` had the same mixer; both use one function now.
 
@@ -23,12 +29,12 @@ Maps with other keys, those of the ledger and the registry included, keep SipHas
 
 | place | reads | writes | |
 |---|---|---|---|
-| the gate, `on_gate_open` | the controls, in their order | D | **the only one in production.** The table is made for all of D first, so it does not grow meanwhile. With a seed per map it could |
+| the gate, `on_gate_open` | the controls, in their order | D | **the only one in production.** The table is made for all of D first, so it does not grow meanwhile. The two maps are made independently, so it could |
 | `take_work` | - | - | the candidates become S as they are, `mem::take`: no copy, the seed goes along, the empty map left behind draws one |
 | `Memo::note_rc` | a `Vec` of at most 8 | `many` | not in the order of any map |
 | `analyze` under `debug-runtime`, `check_internal_max`, `snapshot`, statistics | the controls | no map with this hash | |
 
-Nothing in production clones a `Membership`; `Cow` only could.
+Nothing in production clones a `Membership`: `Cow::to_mut` is called for an incremental analysis only, and that one owns its S.
 
 ## Time
 
@@ -173,17 +179,18 @@ bb07167, M1 and M2, each as `none` and as `pgo` with a temporary profile of its 
 
 | check | result |
 |---|---|
-| runtime, ordinary and release | 421 + 15 pass in each |
-| runtime with the ledger: lease audit, the `Full` oracle at every analysis, registry, diagnostics | 484 + 25 pass |
+| runtime, ordinary and release | 422 + 15 pass in each |
+| runtime with the ledger: lease audit, the `Full` oracle at every analysis, registry, diagnostics | 485 + 25 pass |
 | programs through `bork build`: `trigger_safepoint`, `adaptive_publication`, `adaptive_refs`, `adaptive_analyses`, `adaptive_shapes`, `adaptive_timing`, `store_registration`, `debug_build`, and the corpus of `programs` in both runtimes, with `BORK_LEASE_AUDIT` and EAGER | 176 pass |
 | the measured programs, M1 against M2, four policies (`repeat_decrement_phased` and `adaptive_fanout` not under tracing), three K/WORK: output and 10,512 totals of the collector at exit (`effects.py`). It compares numbers and not the sets; those the oracle checks | the same, but for one page of 4 KiB in two runs of `repeat_decrement_phased`; M1 alone varies between the same two values |
 | exact numbers of hashes (`create_tests`, `membership_tests`, `table_tests`) | unchanged |
-| mutations (`mutations.txt`) | 12 of 12 caught |
+| the seeds and the collector (`the_seeds_of_the_maps_change_no_collection`): 50 random container programs of 120 steps, each with four first seeds, under `rc` and `rc-hybrid` | the same arenas gone after every step, the same generations settled. D was in another order in 141 of 150 comparisons, so the test does see the seeds. Every step agrees with the model, every collection with a `Full`, and the oracle left none out |
+| mutations (`mutations.txt`) | 14 of 14 caught, among them a collector whose schedule, and one whose proofs, depend on the seed of a map |
 | left to CI | goldens, `mir_*`, `parser`, `layout`, `executable_gate*`, the rest of the workspace |
 
 **What stays as it is.** When the collector runs and what it reclaims: no decision of it reads a hash. The order inside one garbage set depended on a random seed before and does now; RFC 0008 promises none. No ABI, no field of `ArenaControl`, no default changed, no `unsafe`, no dependency.
 
-**Replaying a test.** The order of the maps now depends on one number per thread. A failed test prints it, and with `BORK_TEST_MAP_SEED=<number>` it repeats. With SipHash that was not possible. The variable exists in test builds only.
+**Replaying a test.** The order of the maps now depends on one number per thread. A failed test prints it, and with `BORK_TEST_MAP_SEED=<number>` it repeats. With one first seed the order of D and of the drops in a garbage set is the same again; with another both change (`the_same_seed_replays_a_run`). With SipHash that was not possible. The variable exists in test builds only.
 
 ## Not measured
 
