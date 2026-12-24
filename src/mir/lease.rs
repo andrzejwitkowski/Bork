@@ -649,6 +649,8 @@ struct Ctx<'a> {
     scoped: BTreeMap<Local, Option<RegionId>>,
     /// #426.1a: the dynamic arenas some `ArenaCreateDynamic { scoped: false }` of this body defines.
     unscoped: BTreeSet<Local>,
+    /// #530: the variables some closure of this body captures by address. (Those a closure body itself has by address are its `Arg`s.)
+    by_address: BTreeSet<Local>,
     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
     /// long block could overflow).
     site_base: Vec<u32>,
@@ -1854,7 +1856,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
             }
         }
     }
-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
             let lexical = match cx.resolve(parent, s.region, &S::default()) {
@@ -1865,6 +1867,9 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
         }
         if let StmtKind::ArenaCreateDynamic { dst, scoped: false, .. } = &s.kind {
             cx.unscoped.insert(*dst);
+        }
+        if let StmtKind::Assign(_, Rvalue::Closure { by_ref: true, captures, .. }) = &s.kind {
+            cx.by_address.extend(captures.iter().filter_map(Operand::place).map(|p| p.local));
         }
     }
     cx
@@ -3389,10 +3394,17 @@ impl Ctx<'_> {
     }
 
     /// The arenas a `Ref` read from `p` may point into. #530, narrowing (RFC 0008 §17.1): an unknown target of an *adaptive* `Ref` is no
-    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere.
+    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere. After that the
+    /// fact still holds for a value in a local, but a field, or a variable a closure has the address of, may have another value by now.
     fn place_targets(&self, st: &S, p: &Place) -> Tg {
         let mut tg = self.tracked_targets(st, p);
-        if !st.adap_open && tg.contains(&Own::AnyScoped) && self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) {
+        let held = || p.is_bare() && !self.by_address.contains(&p.local) && self.body.local(p.local).is_some_and(|d| d.kind != LocalKind::Arg);
+        if st.adap_open {
+            if tg.contains(&Own::NotScoped) && !held() {
+                tg.remove(&Own::NotScoped);
+                tg.insert(Own::AnyScoped);
+            }
+        } else if tg.contains(&Own::AnyScoped) && self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) {
             tg.remove(&Own::AnyScoped);
             tg.insert(Own::NotScoped);
         }
@@ -4569,7 +4581,8 @@ impl Ctx<'_> {
         } else {
             let (mut c, opq) = if p.is_bare() { self.holder_caps_full(st, p.local) } else { self.place_caps_full(st, p) };
             // `caps_opaque` tracks unknown targets that may originate in this body (param opacity lives in `caps_param_opaque`).
-            if opq && ty.is_none_or(|t| self.may_hold_callable(t)) {
+            // A closure may have written its environment since it captured a target that was only `NotScoped` (`place_targets`).
+            if opq && ty.is_none_or(|t| self.may_hold_callable(t)) || st.adap_open && c.contains(&Own::NotScoped) {
                 c.extend(unknown());
             }
             c
@@ -5828,10 +5841,15 @@ mod tests {
         with_refs(|cx, r, a| {
             let (closed, open) = (s(), S { adap_open: true, ..s() });
             let at = |st: &S, l: Local| cx.place_targets(st, &Place::local(l));
-            assert_eq!(at(&closed, r), BTreeSet::from([Own::NotScoped]));
+            let not_scoped = BTreeSet::from([Own::NotScoped]);
+            assert_eq!(at(&closed, r), not_scoped);
             assert_eq!(at(&open, r), unknown());
             assert_eq!((at(&closed, a), at(&open, a)), (unknown(), unknown()), "an ArenaRef may point anywhere");
             assert_eq!((cx.expand(&at(&closed, r)), cx.expand(&at(&open, r))), (vec![], vec![Own::Dyn(SCOPED)]));
+            // Once the state is open, what was found before holds for a value in a local of the body's own, and for nothing that others can write.
+            let (value, other) = (Local(cx.body.locals.iter().position(|d| d.kind == LocalKind::Temp && cx.tcx.is_adap_ref(d.ty)).unwrap() as u32), S { adap_open: true, refs: [(r, not_scoped.clone())].into(), ..s() });
+            let kept = S { refs: [(value, not_scoped.clone())].into(), ..other.clone() };
+            assert_eq!((at(&kept, value), at(&other, r)), (not_scoped, unknown()), "`r` is a parameter: in the body of a closure it may be a variable outside");
             // Only the unknown part of a set is narrowed: a scoped arena that was tracked stays.
             let known = S { refs: BTreeMap::from([(r, BTreeSet::from([Own::Dyn(SCOPED), Own::AnyScoped]))]), ..s() };
             assert_eq!(at(&known, r), BTreeSet::from([Own::Dyn(SCOPED), Own::NotScoped]));
@@ -5840,7 +5858,8 @@ mod tests {
 
     #[test]
     fn a_join_keeps_only_what_every_path_proves_about_an_adaptive_target() {
-        with_refs(|cx, r, _| {
+        with_refs(|cx, _, _| {
+            let r = Local(cx.body.locals.iter().position(|d| d.kind == LocalKind::Temp && cx.tcx.is_adap_ref(d.ty)).unwrap() as u32);
             let with = |tg: Option<Tg>, adap_open| S { refs: tg.into_iter().map(|t| (r, t)).collect(), adap_open, ..s() };
             let not_scoped = || Some(BTreeSet::from([Own::NotScoped]));
             let may = |st: &S| !cx.expand(&cx.place_targets(st, &Place::local(r))).is_empty();
@@ -6016,7 +6035,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
             _ => None,
         });
         let slot = slot.expect("a Ref payload store into a variant");
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
@@ -6100,7 +6119,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
                 }
             }
         }
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
@@ -6181,7 +6200,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
         let n = Local(2);
@@ -6214,7 +6233,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
         // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.
@@ -6258,7 +6277,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (holder, x) = (local_of("Parent"), local_of("Child"));
         let field = Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] };
@@ -6493,7 +6512,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
         // A real `Ref` local: the stored value's targets are read from `refs`, never unknown.
         let value = Local(body.locals.iter().position(|l| checked.tcx.is_managed_ref(l.ty)).expect("a Ref local") as u32);
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let read = Local(5);
         let kind = if store {
             StmtKind::Ref(RefOp::Store { slot: Place { local: Local(1), proj: vec![Proj::Field(0)] }, owner: ArenaTarget::ObjectArena(read), value: Operand::Copy(Place::local(value)), fresh: false, adaptive: false })
@@ -6810,7 +6829,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let alloc = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap();
         let mut st = s();
         st.fo_poison.insert((7, 0));
@@ -7163,7 +7182,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             region: RegionId(0),
         };
         main.blocks = vec![Block { stmts: vec![], term: Some(call_term) }];
-        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let mut st = protected_holder(holder, &[7]);
         st.fo.insert((7, 0), Own::Dyn(Local(A)));
         cx.block_body(0, &mut st, &mut |_, _| {});
@@ -7309,7 +7328,7 @@ fun main(): i32 {
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         let mut sums = Summaries::default();
         sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let load = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap();
         let (holder, x) = match &load.kind {
             StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) => (src.local, dst.local),
@@ -7540,7 +7559,7 @@ fun main(): i32 {
             debug: None,
             region: RegionId(0),
         };
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         // Case 1: poisoned field -> copy keeps `poison: true` (and `claims_unproven` stays true).
         let mut st = protected_holder(holder, &[7]);
         st.fo_poison.insert((7, 0));
@@ -7735,7 +7754,7 @@ fun main(): i32 {
         let reset_r1 = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(1), dst: Local(0) }, debug: None, region: RegionId(1) };
         let mut sums = Summaries::default();
         sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
 
         // Case 1: dynamic holder rooted by `r1` loses its root at `RegionReset(r1)`; subsequent read via `contained_fields`
         // inherits `Root::Unrooted` (NOT a root!) and SP rejects it.
@@ -7849,7 +7868,7 @@ fun main(): i32 {
             debug: None,
             region: RegionId(0),
         };
-        let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let mut st = s();
         run_stmt(&cx, &mut st, &bare_copy);
         assert!(st.pv[&dst].iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);

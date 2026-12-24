@@ -1171,6 +1171,9 @@ fn a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused() {
         ("through a field another callee wrote", "fun set(h: &rw H, a: ArenaRef<N>) { h.link = a }\nfun make(a: ArenaRef<N>): Ref<N> {\n    var h = H(None, None)\n    set(&rw h, a)\n    return h.link\n}\nfun get(h: &H): Ref<N> { return make(h.link) }", format!("{linked}        val r: Ref<N> = get(&h)")),
         // The closure writes `a`, whose own facts still say `None` (#533).
         ("through a variable captured by address", "", "        val n: ArenaRef<N> = N(1)\n        var a: ArenaRef<N> = None\n        val f = { -> a = n }\n        f()\n        val s: Ref<K> = K(a)\n        val r: Ref<N> = if val ss = s { ss.peer } else { None }".to_string()),
+        // `s` holds what an earlier read found, that it targets no scoped arena of `main`; then the closure writes it.
+        ("over a variable captured by address", "fun seed(): H { return H(None, None) }", "        val h = seed()\n        var s: Ref<N> = h.strong\n        val n: ArenaRef<N> = N(1)\n        val f = { -> s = n }\n        f()\n        val r: Ref<N> = move s".to_string()),
+        ("over a field that was read before", "fun seed(): H { return H(None, None) }\nfun up(h: &rw H) { h.strong = h.link }", format!("{linked}        val g = seed()\n        h.strong = g.strong\n        up(&rw h)\n        val r: Ref<N> = h.strong")),
         // `id` hands on an object of `main`. For `stash` it is a result that lives where `id` was told to allocate: in its own region.
         ("an object handed on", stash("    val a: Ref<N> = id(move n)\n    if val kk = k { kk.peer = move a }"), stashed.clone()),
         ("an object handed on, through a local", stash("    val m = id(move n)\n    val a: Ref<N> = move m\n    if val kk = k { kk.peer = move a }"), stashed.clone()),
@@ -1183,6 +1186,22 @@ fn a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused() {
         let f = findings_with(&source, scope_class("N"));
         assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: Store: counted lease") && m.contains("scoped arena")), "{what}: {f:#?}");
     }
+}
+
+/// The closure keeps `c`, which targeted no scoped arena when it was captured, and writes it when it is called: after that it may not leave.
+#[test]
+fn a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured() {
+    let source = |call: &str| {
+        adapting(
+            "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }",
+            &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n        var c: Ref<N> = g.strong\n        var f: FnMut(&H) -> i32 = move (c) {{ hh ->\n            c = hh.link\n            1\n        }}\n{call}        val b = run(move f)\n        val r: Ref<N> = None"),
+        )
+    };
+    let called = source("        val a = f(&h)\n");
+    assert_clean(&called);
+    assert_eq!(findings_with(&source(""), scope_class("N")), Vec::<String>::new(), "not called yet");
+    let f = findings_with(&called, scope_class("N"));
+    assert!(f.len() == 1 && f[0].starts_with("fn main") && f[0].contains("Conf: a Ref that may point into scoped arena") && f[0].contains("passed to a call"), "{f:#?}");
 }
 
 /// A conversion in the body itself: a target it knows to be scoped breaks I5' there; one it cannot name is not an error by itself, but
