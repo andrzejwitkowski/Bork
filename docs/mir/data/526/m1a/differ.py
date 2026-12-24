@@ -4,11 +4,12 @@ Every program of the corpus (programs/build from git, or FILES) is built by both
 A program is `same` only if both build it, every run ends in time with the same exit, output and counters, and the IR has one drop less for every rehome less and as many stores and clones.
 ANYTHING else is a FAIL: BASE builds and NEW does not, the other way round, neither builds (then it was not compared), a time out, a missing program. Exit 1 if there is one, 0 if there is none.
   may be lower in NEW, never higher   the epoch, its invalidations, those by an attribution, adaptive_backward (../m0/PROOF.md)
-  everything else on stderr           the same, word for word
+  the rest of stderr                  the same, word for word. The two exceptions hold only for values in the lines of the runtime, `bork arena ...:` and `bork gc ...:`
   not compared                        capacities and meta_bytes, which depend on the random seed of the maps, and times
 OUT.tsv: one line for every program with the status of both builds."""
 import collections, concurrent.futures as cf, hashlib, os, re, subprocess, sys, tempfile
 LOWER = {'epoch', 'invalidations', 'invalidations_attribute', 'adaptive_backward'}; SKIP = re.compile(r'capacity|_ns$|^meta_bytes$')
+STATISTICS = re.compile(r'bork (arena|gc) \w+: ')
 MODES = [('off', '0')]+[(p, e) for p in ('tracing', 'rc', 'rc-hybrid') for e in ('0', '1')]; LIMIT = int(os.environ.get('DIFFER_LIMIT', '20'))
 CALLS = {'rehome': r'bork_ref_rehome\w*', 'drop': r'bork_ref_drop_value_ptr', 'store': r'bork_ref_store_take\w*', 'clone': r'bork_ref_clone_same_owner_out'}
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_')}
@@ -27,6 +28,7 @@ def run(program, policy, eager):
     except subprocess.TimeoutExpired: return None
     counters, text, at = {}, [], collections.Counter()
     for line in r.stderr.splitlines():
+        if not STATISTICS.match(line): text.append(line); continue
         shape = re.sub(r'(\w+)=\S*', r'\1=', line); at[shape] += 1; text.append(shape); counters.update({(shape, at[shape], k, i): v for i, (k, v) in enumerate(re.findall(r'(\w+)=(\S*)', line))})
     return r.returncode, r.stdout, text, counters
 

@@ -35,7 +35,9 @@ class Differ(unittest.TestCase):
     def test_a_counter_that_is_gone(self): self.fails('lines on stderr', program=PROGRAM.replace('collections=3 ', ''))
     def test_another_line_on_stderr(self): self.fails('lines on stderr', program='echo oops >&2; '+PROGRAM)
     def test_other_words_after_a_value(self): self.fails('lines on stderr', base={'program': 'echo "error: item=7 original message" >&2'}, program='echo "error: item=7 changed message" >&2')
-    def test_a_key_twice_in_a_line(self): self.fails('n: 1 and 2', base={'program': 'echo "n=1 n=3" >&2'}, program='echo "n=2 n=3" >&2')
+    def test_a_key_twice_in_a_line(self): self.fails('n: 1 and 2', base={'program': 'echo "bork gc stats: n=1 n=3" >&2'}, program='echo "bork gc stats: n=2 n=3" >&2')
+    def test_only_statistics_have_values_that_do_not_count(self):
+        for name in 'table_capacity', 'epoch': self.fails('lines on stderr', files=('one.bork',), base={'program': f'echo "error: {name}=2" >&2'}, program=f'echo "error: {name}=1" >&2')
     def test_only_in_one_mode(self): self.fails('rc/1: stdout', program='[[ $BORK_ADAPTIVE_GC$BORK_ADAPTIVE_GC_EAGER == rc1 ]] && echo x; '+PROGRAM)
     def test_a_time_out_of_both(self): self.fails('BASE and NEW', files=('one.bork',), base={'program': 'sleep 5'}, program='sleep 5')
     def test_a_drop_without_its_rehome(self): self.fails('calls less in NEW', ir=IR(1, 1))
