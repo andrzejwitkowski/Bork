@@ -15,128 +15,207 @@
 //! 6. `r` is a local of this body, and each of its values was made for a lexical arena. Then it is `Strong`, `Weak` or `None`. A field may hold a handle without a
 //!    lease (`Arena`), whose assignment would no longer start a generation.
 //! 7. The slot is a `Ref`, `t1` an `ArenaRef`. The other way the slot may be left with an expired `Weak`.
+//!
+//! The cost is linear in the body: one look for the shape, and only if it is there, two passes that note for every local what the conditions ask.
 
 use std::collections::HashSet;
 
 use super::body::*;
 use crate::ty::TyCtx;
 
+#[cfg(test)]
+thread_local! {
+    /// Statements and terminators looked at, and locals settled.
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline(always)]
+fn visit() {
+    #[cfg(test)]
+    VISITS.set(VISITS.get() + 1);
+}
+
 /// `(block, statement)` of every rehome that meets all conditions.
 pub fn redundant(body: &Body, tcx: &TyCtx) -> HashSet<(usize, usize)> {
-    let mut found = HashSet::new();
+    let mut places = Vec::new();
     for (b, block) in body.blocks.iter().enumerate() {
         for (i, three) in block.stmts.windows(3).enumerate() {
-            if repeats_the_store(body, tcx, &three[0], &three[1], &three[2]) {
-                found.insert((b, i + 1));
+            visit();
+            if let Some(locals) = repeats_the_store(body, tcx, &three[0], &three[1], &three[2]) {
+                places.push(((b, i + 1), locals));
             }
         }
     }
-    found
+    if places.is_empty() {
+        return HashSet::new();
+    }
+    let facts = Facts::of(body, tcx);
+    // A temporary is mentioned where it is written and where it is moved on, and nowhere else.
+    places.into_iter().filter(|(_, (source, t1, t2))| facts.mentions(*t1) == 2 && facts.mentions(*t2) == 2 && facts.lexical[source.0 as usize]).map(|(at, _)| at).collect()
 }
 
-fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statement, store: &Statement) -> bool {
-    let StmtKind::Ref(RefOp::Rehome { dst: t2, owner, value: Operand::Move(t1), adaptive: true }) = &rehome.kind else { return false };
-    let StmtKind::Ref(RefOp::Store { slot, owner: slot_owner, value: Operand::Move(stored), adaptive: true, .. }) = &store.kind else { return false };
+/// What the three statements show by themselves: `(r, t1, t2)`.
+fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statement, store: &Statement) -> Option<(Local, Local, Local)> {
+    let StmtKind::Ref(RefOp::Rehome { dst: t2, owner, value: Operand::Move(t1), adaptive: true }) = &rehome.kind else { return None };
+    let StmtKind::Ref(RefOp::Store { slot, owner: slot_owner, value: Operand::Move(stored), adaptive: true, .. }) = &store.kind else { return None };
     let source = match &take.kind {
         StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) } | RefOp::MoveOut { dst, src }) if dst == t1 => src,
-        _ => return false,
+        _ => return None,
     };
-    // Mentioned where it is written and where it is moved on, nowhere else.
-    let passes = |p: &Place| p.is_bare() && body.local(p.local).is_some_and(|l| l.kind == LocalKind::Temp) && mentions(body, p.local) == 2;
-    stored == t2
-        && passes(t2)
-        && passes(t1)
+    let temp = |p: &Place| p.is_bare() && body.local(p.local).is_some_and(|l| l.kind == LocalKind::Temp);
+    let holds = stored == t2
+        && temp(t2)
+        && temp(t1)
         && !slot.is_bare()
         // `Current` is the arena of the statement's region.
         && owner == slot_owner
         && rehome.region == store.region
         && body.local(t1.local).is_some_and(|l| tcx.is_managed_ref(l.ty) && !tcx.is_adap_ref(l.ty))
-        && source.is_bare()
-        && made_for_lexical_arenas(body, tcx, source.local, &mut HashSet::new())
+        && source.is_bare();
+    holds.then_some((source.local, t1.local, t2.local))
 }
 
-/// Every handle the named local `l` ever holds was made for a lexical arena, or is `None`. Anything that is not known to be harmless counts against it.
-fn made_for_lexical_arenas(body: &Body, tcx: &TyCtx, l: Local, seen: &mut HashSet<Local>) -> bool {
-    // Parameters and captures are `Arg`: their first value comes from outside.
-    if !is_named_ref(body, tcx, l) || !seen.insert(l) {
-        return false;
+struct Facts {
+    mentions: Vec<u32>,
+    /// Named reference locals of this body of which every handle they ever hold was made for a lexical arena, or is `None`, and the temporaries that fill them.
+    /// Anything that is not known to be harmless counts against a local.
+    lexical: Vec<bool>,
+}
+
+/// What one statement says about a local that it reads or writes.
+enum Says {
+    Harmless,
+    /// Harmless if the other local is `lexical`.
+    As(Local),
+    Unknown,
+}
+
+impl Facts {
+    fn of(body: &Body, tcx: &TyCtx) -> Facts {
+        let n = body.locals.len();
+        // Parameters and captures are `Arg`: their first value comes from outside.
+        let named: Vec<bool> = body.locals.iter().map(|d| matches!(d.kind, LocalKind::Val | LocalKind::Var) && tcx.is_managed_ref(d.ty)).collect();
+        let (mut mentions, mut assigned) = (vec![0; n], vec![false; n]);
+        for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+            visit();
+            s.kind.walk(&mut |u| locals_of(&u, &mut |l| mentions[l.0 as usize] += 1));
+            if let StmtKind::Assign(p, _) = &s.kind {
+                assigned[p.local.0 as usize] |= p.is_bare();
+            }
+        }
+        // `Current` and a region are arenas of this body's regions, or the caller's `Current`. The home of a named reference local is the arena of the region it
+        // is assigned in (`lower::ref_homes`).
+        let is_lexical = |arena: &ArenaTarget| match arena {
+            ArenaTarget::Current | ArenaTarget::Region(_) => true,
+            ArenaTarget::Home(x) => named[x.0 as usize] && assigned[x.0 as usize],
+            _ => false,
+        };
+        // Per local: is something against it, how many others does it wait for, who waits for it. A named local needs no definition, a temporary does.
+        let (mut against, mut waits, mut waiting) = (vec![false; n], vec![0u32; n], vec![Vec::new(); n]);
+        let mut made = named.clone();
+        for b in &body.blocks {
+            for s in &b.stmts {
+                visit();
+                s.kind.walk(&mut |u| {
+                    let writes = matches!(u, Use::Def(_) | Use::Local(_));
+                    if matches!(u, Use::Arena(ArenaTarget::Home(_))) {
+                        return; // Naming its home neither reads nor writes a local.
+                    }
+                    locals_of(&u, &mut |l| {
+                        let i = l.0 as usize;
+                        let says = if named[i] {
+                            of_named(&s.kind, l, &is_lexical)
+                        } else if writes {
+                            made[i] = true;
+                            of_temporary(&s.kind, &is_lexical)
+                        } else {
+                            Says::Harmless
+                        };
+                        match says {
+                            Says::Harmless => {}
+                            // A named local is filled from a temporary, a temporary from a named local.
+                            Says::As(other) if named[other.0 as usize] != named[i] => {
+                                waits[i] += 1;
+                                waiting[other.0 as usize].push(l);
+                            }
+                            Says::As(_) | Says::Unknown => against[i] = true,
+                        }
+                    });
+                });
+            }
+            if let Some(t) = &b.term {
+                visit();
+                t.kind.walk(&mut |u| {
+                    let writes = matches!(u, Use::Def(_) | Use::Local(_));
+                    let home = matches!(u, Use::Arena(ArenaTarget::Home(_)));
+                    locals_of(&u, &mut |l| {
+                        mentions[l.0 as usize] += 1;
+                        against[l.0 as usize] |= !home && (named[l.0 as usize] || writes);
+                    });
+                });
+            }
+        }
+        // From the locals that wait for nobody to those that wait for them. Who waits in a circle is never reached.
+        let mut lexical = vec![false; n];
+        let mut ready: Vec<usize> = (0..n).filter(|&i| made[i] && !against[i] && waits[i] == 0).collect();
+        while let Some(i) = ready.pop() {
+            visit();
+            lexical[i] = true;
+            for l in std::mem::take(&mut waiting[i]) {
+                let w = l.0 as usize;
+                waits[w] -= 1;
+                if waits[w] == 0 && !against[w] {
+                    ready.push(w);
+                }
+            }
+        }
+        Facts { mentions, lexical }
     }
+
+    fn mentions(&self, l: Local) -> u32 {
+        self.mentions[l.0 as usize]
+    }
+}
+
+fn of_named(s: &StmtKind, l: Local, is_lexical: &impl Fn(&ArenaTarget) -> bool) -> Says {
     let is_l = |p: &Place| p.is_bare() && p.local == l;
-    let harmless = |s: &StmtKind| match s {
+    let harmless = match s {
+        StmtKind::Assign(dst, Rvalue::Use(Operand::Move(t))) if is_l(dst) && t.is_bare() && t.local != l => return Says::As(t.local),
         StmtKind::Assign(dst, Rvalue::Use(Operand::Const(Const::None))) => is_l(dst),
-        StmtKind::Assign(dst, Rvalue::Use(Operand::Move(t))) => is_l(dst) && t.is_bare() && temp_made_for_lexical_arena(body, tcx, t.local, &mut seen.clone()),
         // The store makes the handle for the owner it names, whatever is stored.
-        StmtKind::Ref(RefOp::Store { slot, owner, .. }) => is_l(slot) && is_lexical(body, tcx, owner),
+        StmtKind::Ref(RefOp::Store { slot, owner, .. }) => is_l(slot) && is_lexical(owner),
         StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) } | RefOp::MoveOut { dst, src }) => is_l(src) && !is_l(dst),
         StmtKind::RegisterDrop { place, .. } => is_l(place),
         _ => false,
     };
-    body.blocks.iter().all(|b| b.stmts.iter().all(|s| !holds(|f| s.kind.walk(f), l) || harmless(&s.kind)) && b.term.as_ref().is_none_or(|t| !holds(|f| t.kind.walk(f), l)))
+    if harmless { Says::Harmless } else { Says::Unknown }
 }
 
-fn temp_made_for_lexical_arena(body: &Body, tcx: &TyCtx, t: Local, seen: &mut HashSet<Local>) -> bool {
-    let mut made = 0;
-    let all = body.blocks.iter().flat_map(|b| &b.stmts).filter(|s| writes(|f| s.kind.walk(f), t)).all(|s| {
-        made += 1;
-        match &s.kind {
-            StmtKind::Ref(RefOp::Create { source: owner, .. } | RefOp::Rehome { owner, .. }) => is_lexical(body, tcx, owner),
-            StmtKind::Ref(RefOp::Clone { src: Operand::Copy(src), .. } | RefOp::MoveOut { src, .. }) => src.is_bare() && made_for_lexical_arenas(body, tcx, src.local, seen),
-            _ => false,
+fn of_temporary(s: &StmtKind, is_lexical: &impl Fn(&ArenaTarget) -> bool) -> Says {
+    match s {
+        StmtKind::Ref(RefOp::Create { source: owner, .. } | RefOp::Rehome { owner, .. }) if is_lexical(owner) => Says::Harmless,
+        StmtKind::Ref(RefOp::Clone { src: Operand::Copy(src), .. } | RefOp::MoveOut { src, .. }) if src.is_bare() => Says::As(src.local),
+        _ => Says::Unknown,
+    }
+}
+
+/// Every local that `u` names, those in an index included.
+fn locals_of(u: &Use, f: &mut dyn FnMut(Local)) {
+    fn in_place(p: &Place, f: &mut dyn FnMut(Local)) {
+        f(p.local);
+        for x in &p.proj {
+            if let Proj::Index(i) = x {
+                i.place().into_iter().for_each(|p| in_place(p, f));
+            }
         }
-    });
-    all && made > 0 && body.blocks.iter().all(|b| b.term.as_ref().is_none_or(|x| !writes(|f| x.kind.walk(f), t)))
-}
-
-/// `Current` and a region are arenas of this body's regions, or the caller's `Current`. The home of a named reference local is the arena of the region it is
-/// assigned in (`lower::ref_homes`).
-fn is_lexical(body: &Body, tcx: &TyCtx, arena: &ArenaTarget) -> bool {
-    match arena {
-        ArenaTarget::Current | ArenaTarget::Region(_) => true,
-        ArenaTarget::Home(x) => is_named_ref(body, tcx, *x) && body.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.is_bare() && p.local == *x)),
-        _ => false,
     }
-}
-
-fn is_named_ref(body: &Body, tcx: &TyCtx, l: Local) -> bool {
-    body.local(l).is_some_and(|d| matches!(d.kind, LocalKind::Val | LocalKind::Var) && tcx.is_managed_ref(d.ty))
-}
-
-fn in_place(p: &Place, l: Local) -> usize {
-    usize::from(p.local == l) + p.proj.iter().map(|x| if let Proj::Index(i) = x { i.place().map_or(0, |p| in_place(p, l)) } else { 0 }).sum::<usize>()
-}
-
-fn in_use(u: &Use, l: Local) -> usize {
     match u {
-        Use::Def(p) | Use::Read(p) | Use::Consume(p) => in_place(p, l),
-        Use::Op(o) => o.place().map_or(0, |p| in_place(p, l)),
-        Use::Arena(ArenaTarget::Home(x) | ArenaTarget::ObjectArena(x)) | Use::Local(x) => usize::from(*x == l),
-        Use::Arena(ArenaTarget::Fresh(n)) => usize::from(*n == l.0),
-        Use::Arena(_) | Use::Region(_) => 0,
+        Use::Def(p) | Use::Read(p) | Use::Consume(p) => in_place(p, f),
+        Use::Op(o) => o.place().into_iter().for_each(|p| in_place(p, f)),
+        Use::Arena(ArenaTarget::Home(x) | ArenaTarget::ObjectArena(x)) | Use::Local(x) => f(*x),
+        Use::Arena(ArenaTarget::Fresh(n)) => f(Local(*n)),
+        Use::Arena(_) | Use::Region(_) => {}
     }
-}
-
-type Walk<'a, 'b> = &'b mut dyn FnMut(Use<'a>);
-
-fn mentions(body: &Body, l: Local) -> usize {
-    let mut n = 0;
-    for b in &body.blocks {
-        b.stmts.iter().for_each(|s| s.kind.walk(&mut |u| n += in_use(&u, l)));
-        b.term.iter().for_each(|t| t.kind.walk(&mut |u| n += in_use(&u, l)));
-    }
-    n
-}
-
-/// The value of `l` is read or written. Naming its home does neither.
-fn holds<'a>(walk: impl FnOnce(Walk<'a, '_>), l: Local) -> bool {
-    let mut found = false;
-    walk(&mut |u| found |= !matches!(u, Use::Arena(ArenaTarget::Home(_))) && in_use(&u, l) > 0);
-    found
-}
-
-fn writes<'a>(walk: impl FnOnce(Walk<'a, '_>), l: Local) -> bool {
-    let mut found = false;
-    walk(&mut |u| found |= matches!(u, Use::Def(p) if p.local == l) || matches!(u, Use::Local(x) if x == l));
-    found
 }
 
 #[cfg(test)]
@@ -299,5 +378,71 @@ mod tests {
             assert!(redundant(&broken, &tcx).is_empty(), "{what}: the rehome would go");
         }
         assert!(matches!(owner, ArenaTarget::ObjectArena(_)), "{owner:?}");
+    }
+
+    /// `n` more assignments in the block of the first one. `chain`: each has a local of its own, copied from the one before it. `field`: the source is a field, so
+    /// none qualifies. `stores`: no conversion at all.
+    fn scaled(n: usize, shape: &str) -> (Body, TyCtx) {
+        let (mut body, tcx) = main_with(ASSIGN);
+        let &(b, i) = redundant(&body, &tcx).iter().next().unwrap();
+        let three: Vec<Statement> = body.blocks[b].stmts[i - 1..=i + 1].to_vec();
+        let StmtKind::Ref(RefOp::Clone { dst: t1, src: Operand::Copy(source) }) = three[0].kind.clone() else { panic!() };
+        let StmtKind::Ref(RefOp::Rehome { dst: t2, .. }) = three[1].kind.clone() else { panic!() };
+        let fresh = |body: &mut Body, like: Local| {
+            body.locals.push(body.locals[like.0 as usize].clone());
+            Place::local(Local(body.locals.len() as u32 - 1))
+        };
+        let (mut more, mut from) = (Vec::with_capacity(6 * n), source.clone());
+        for _ in 0..n {
+            let mut push = |kind| more.push(Statement { kind, ..three[0].clone() });
+            if shape == "chain" {
+                let (t, c) = (fresh(&mut body, t1.local), fresh(&mut body, source.local));
+                push(StmtKind::Ref(RefOp::Clone { dst: t.clone(), src: Operand::Copy(from) }));
+                push(StmtKind::Assign(c.clone(), Rvalue::Use(Operand::Move(t))));
+                push(StmtKind::RegisterDrop { arena: ArenaTarget::Current, place: c.clone(), glue: DropGlue::RefSlot });
+                from = c;
+            }
+            let (x, y) = (fresh(&mut body, t1.local), fresh(&mut body, t2.local));
+            let mut src = from.clone();
+            if shape == "field" {
+                src.proj.push(Proj::Field(2));
+            }
+            push(StmtKind::Ref(RefOp::Clone { dst: x.clone(), src: Operand::Copy(src) }));
+            let StmtKind::Ref(RefOp::Rehome { owner, adaptive, .. }) = three[1].kind.clone() else { panic!() };
+            let StmtKind::Ref(RefOp::Store { slot, fresh, .. }) = three[2].kind.clone() else { panic!() };
+            let stored = if shape == "stores" { x } else {
+                push(StmtKind::Ref(RefOp::Rehome { dst: y.clone(), owner: owner.clone(), value: Operand::Move(x), adaptive }));
+                y
+            };
+            push(StmtKind::Ref(RefOp::Store { slot, owner, value: Operand::Move(stored), fresh, adaptive }));
+        }
+        let at = i + 2;
+        body.blocks[b].stmts.splice(at..at, more);
+        (body, tcx)
+    }
+
+    /// The work is counted, not timed. A search of the whole body for every place took 53 seconds for a chain of 1000 locals.
+    #[test]
+    fn the_work_is_linear_in_the_body() {
+        for (shape, places) in [("one source", true), ("chain", true), ("field", false), ("stores", true)] {
+            for n in [100, 1000, 10_000] {
+                let (body, tcx) = scaled(n, shape);
+                let size: usize = body.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() + body.locals.len();
+                VISITS.set(0);
+                let time = std::time::Instant::now();
+                let found = redundant(&body, &tcx).len();
+                let (time, visits) = (time.elapsed(), VISITS.get());
+                eprintln!("{shape} {n}: {size} statements and locals, {found} places, {visits} visits, {time:?}");
+                // The first assignment always qualifies, unless a field of its source is read.
+                assert_eq!(found, usize::from(places) + if matches!(shape, "one source" | "chain") { n } else { 0 }, "{shape} {n}");
+                assert!(visits <= 4 * size, "{shape} {n}: {visits} visits for {size} statements and locals");
+            }
+        }
+        // Without a rehome before a store the facts are not even gathered.
+        let (mut body, tcx) = scaled(1000, "stores");
+        body.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !matches!(s.kind, StmtKind::Ref(RefOp::Rehome { .. }))));
+        VISITS.set(0);
+        assert!(redundant(&body, &tcx).is_empty());
+        assert!(VISITS.get() <= body.blocks.iter().map(|b| b.stmts.len()).sum());
     }
 }

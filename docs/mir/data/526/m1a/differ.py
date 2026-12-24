@@ -1,24 +1,63 @@
-"""differ.py BASE NEW [FILES] : two compilers over every program of programs/build that runs, one runtime. Compares exit, output and the totals of the collector under off, tracing, rc, rc-hybrid
-and EAGER (WORK = 0). Repo root. The runtime both link is given by BORK_RUNTIME_LIB. Allowed to differ: the counts of leases taken for nothing, and the number of the
-graph epoch, which moves with them and is only compared for equality."""
-import collections, concurrent.futures as cf, os, re, subprocess, sys
-base, new = sys.argv[1:3]; T = 'target/differ'; os.makedirs(T, exist_ok=True)
-FREE = re.compile(r'\b(\w*(?:capacity|_ns)\w*|meta_bytes|adaptive_backward|epoch|invalidations|invalidations_attribute)=\S+')
-MODES = [(p, e) for p in ('off', 'tracing', 'rc', 'rc-hybrid') for e in ('0', '1') if p != 'off' or e == '0']
-def one(f):
-    n = f.replace('/', '_'); calls = []; runs = []
-    for who, c in ('a', base), ('b', new):
-        x = f'{T}/{n}.{who}'; r = subprocess.run([c, 'build', '-o', x, f], capture_output=True, text=True, env={**os.environ, 'BORK_DUMP_IR': x+'.ll'})
-        if r.returncode: return f, None, 'does not build', r.stderr[:80]
-        ir = open(x+'.ll').read(); calls.append([len(re.findall(rf'call void @{s}', ir)) for s in (r'bork_ref_rehome\w*\(', r'bork_ref_drop_value_ptr\(', r'bork_ref_store_take\w*\(', r'bork_ref_clone_same_owner_out\(')]); out = []
-        for p, e in MODES:
-            q = subprocess.run(['timeout', '20', x], capture_output=True, text=True, errors='replace', env={**os.environ, 'BORK_ADAPTIVE_GC': p, 'BORK_ADAPTIVE_GC_EAGER': e, 'BORK_ARENA_STATS': '1'}); assert q.returncode != 124, ('no result in 20 s', f, p, e); out.append((q.returncode, q.stdout, FREE.sub('', q.stderr)))
-        runs.append(out); [os.remove(y) for y in (x, x+'.ll')]
-    return f, calls, [f'{m}: {next(((p, q) for p, q in zip(str(a).split(), str(b).split()) if p != q), None)}' for m, a, b in zip(MODES, *runs) if a != b], ''
-files = sys.argv[3:] or subprocess.run(['git', 'ls-files', 'programs/build/*.bork'], capture_output=True, text=True).stdout.split(); c = collections.Counter(); left = [0]*4
-with cf.ThreadPoolExecutor(4) as ex:
-    for f, calls, bad, why in ex.map(one, files):
-        if calls is None: c['not built by both'] += 1; continue
-        d = [a-b for a, b in zip(*calls)]; assert d[0] == d[1] and d[2] == d[3] == 0, (f, d); left = [x+y for x, y in zip(left, d)]; c['programs'] += 1; c['with fewer calls'] += d[0] > 0
-        if bad: c['DIFFER'] += 1; print('DIFFERS', f, bad)
-print(dict(c), f'x {len(MODES)} modes; calls left out: {left[0]} rehomes and {left[1]} drops, stores and clones as before')
+"""differ.py BASE NEW OUT.tsv [FILES] : do two compilers make the same programs? Repo root. BORK_RUNTIME_LIB names the one runtime both link.
+
+Every program of the corpus (programs/build from git, or FILES) is built by both and run under off, tracing, rc, rc-hybrid and EAGER at K = 1, WORK = 0, whatever the caller's environment says.
+A program is `same` only if both build it, every run ends in time with the same exit, output and counters, and the IR has one drop less for every rehome less and as many stores and clones.
+ANYTHING else is a FAIL: BASE builds and NEW does not, the other way round, neither builds (then it was not compared), a time out, a missing program. Exit 1 if there is one, 0 if there is none.
+  may be lower in NEW, never higher   the epoch, its invalidations, those by an attribution, adaptive_backward (../m0/PROOF.md)
+  not compared                        capacities and meta_bytes, which depend on the random seed of the maps, and times
+OUT.tsv: one line for every program with the status of both builds."""
+import collections, concurrent.futures as cf, hashlib, os, re, subprocess, sys, tempfile
+LOWER = {'epoch', 'invalidations', 'invalidations_attribute', 'adaptive_backward'}; SKIP = re.compile(r'capacity|_ns$|^meta_bytes$')
+MODES = [('off', '0')]+[(p, e) for p in ('tracing', 'rc', 'rc-hybrid') for e in ('0', '1')]; LIMIT = int(os.environ.get('DIFFER_LIMIT', '20'))
+CALLS = {'rehome': r'bork_ref_rehome\w*', 'drop': r'bork_ref_drop_value_ptr', 'store': r'bork_ref_store_take\w*', 'clone': r'bork_ref_clone_same_owner_out'}
+CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_')}
+
+def build(compiler, source, out):
+    """The number of calls of each kind in the IR, or why there is no program."""
+    env = {**CLEAN, 'BORK_RUNTIME_LIB': os.environ['BORK_RUNTIME_LIB'], 'BORK_DUMP_IR': out+'.ll'}
+    try: r = subprocess.run([compiler, 'build', '-o', out, source], capture_output=True, text=True, errors='replace', env=env, timeout=120)
+    except subprocess.TimeoutExpired: return None, 'timed out'
+    if r.returncode or not os.path.exists(out): return None, f'exit {r.returncode}: '+' '.join(r.stderr.split())[:120]
+    ir = open(out+'.ll').read(); return {k: len(re.findall(rf'call void @{v}\(', ir)) for k, v in CALLS.items()}, 'ok'
+
+def run(program, policy, eager):
+    env = {**CLEAN, 'BORK_ADAPTIVE_GC': policy, 'BORK_ADAPTIVE_GC_EAGER': eager, 'BORK_ADAPTIVE_GC_K': '1', 'BORK_ADAPTIVE_GC_WORK': '0', 'BORK_ARENA_STATS': '1'}
+    try: r = subprocess.run([program], capture_output=True, text=True, errors='replace', env=env, timeout=LIMIT)
+    except subprocess.TimeoutExpired: return None
+    counters, text, at = {}, [], collections.Counter()
+    for line in r.stderr.splitlines():
+        head = re.sub(r'\s*\S+=.*', '', line); at[head] += 1; pairs = re.findall(r'(\w+)=(\S*)', line); text.append((head, [k for k, _ in pairs])); counters.update({(head, at[head], k): v for k, v in pairs})
+    return r.returncode, r.stdout, text, counters
+
+def differences(a, b):
+    if a is None or b is None: return [f'no result in {LIMIT} s: '+' and '.join(n for n, x in (('BASE', a), ('NEW', b)) if x is None)]
+    out = [f'{what}: {str(x)[:60]!r} and {str(y)[:60]!r}' for what, x, y in zip(('exit', 'stdout', 'lines on stderr'), a, b) if x != y]
+    for key in a[3].keys() | b[3].keys():
+        x, y, name = a[3].get(key), b[3].get(key), key[2]
+        if x == y or SKIP.search(name): continue
+        if not (name in LOWER and x and y and x.isdigit() and y.isdigit() and int(y) < int(x)): out.append(f'{key[0]} {name}: {x} and {y}')
+    return out
+
+def compare(base, new, source):
+    """(source, status of BASE, status of NEW, calls left out, what differs)."""
+    with tempfile.TemporaryDirectory() as t:
+        (a, sa), (b, sb) = build(base, source, t+'/a'), build(new, source, t+'/b')
+        if a is None or b is None: return source, sa, sb, None, ['only one of them builds it' if (a is None) != (b is None) else 'neither builds it, so nothing was compared']
+        less = {k: a[k]-b[k] for k in CALLS}; bad = []
+        if less['rehome'] != less['drop'] or less['rehome'] < 0 or less['store'] or less['clone']: bad.append(f'calls less in NEW: {less}')
+        for m in MODES: bad += [f'{"/".join(m)}: {d}' for d in differences(run(t+'/a', *m), run(t+'/b', *m))]
+        return source, sa, sb, less, bad
+
+def main(base, new, out, files):
+    corpus = files or [f for f in subprocess.run(['git', 'ls-files', 'programs/build'], capture_output=True, text=True, check=True).stdout.split('\n') if f.endswith('.bork')]
+    if not corpus or len(set(corpus)) != len(corpus): sys.exit('FAIL: no corpus, or a program twice')
+    with cf.ThreadPoolExecutor(4) as ex: rows = list(ex.map(lambda f: compare(base, new, f), corpus))
+    failed = [r for r in rows if r[4]]; missing = set(corpus)-{r[0] for r in rows}; changed = [r for r in rows if r[3] and r[3]['rehome']]
+    with open(out, 'w') as o:
+        o.write('program\tBASE\tNEW\trehomes and drops left out\tresult\n'); o.writelines(f'{s}\t{a}\t{b}\t{less["rehome"] if less else "-"}\t{"FAIL: "+"; ".join(bad) if bad else "same"}\n' for s, a, b, less, bad in rows)
+    for r in failed: print('FAIL', r[0], '| BASE', r[1], '| NEW', r[2], '|', '; '.join(r[4])[:400])
+    print(f'runtime {hashlib.sha256(open(os.environ["BORK_RUNTIME_LIB"], "rb").read()).hexdigest()[:16]}, K=1 WORK=0, {len(MODES)} modes')
+    print(f'corpus {len(corpus)}: BASE builds {sum(r[1] == "ok" for r in rows)}, NEW builds {sum(r[2] == "ok" for r in rows)}, same {len(rows)-len(failed)}, FAIL {len(failed)}, missing {len(missing)}; {sum(r[3]["rehome"] for r in changed)} rehomes with their drops left out in {len(changed)} programs')
+    return 1 if failed or missing or len(rows) != len(corpus) else 0
+
+if __name__ == '__main__': sys.exit(main(*sys.argv[1:4], sys.argv[4:]))
