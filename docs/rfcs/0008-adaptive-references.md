@@ -1501,7 +1501,8 @@ lowering does (`arena_of`: nearest pushed region).
 **Conservative** (rejects programs it cannot prove; none is silently accepted):
 
 - Facts do not cross a call, with two exceptions: buffer results (#434, #467: `FreshIn` and `Forwarded`) and the owner requirements and effects of a verified callee (#467, below). A call with no verified contract that may reach a buffer is assumed to relocate every buffer it is handed and every field's storage. A `Buf` argument has no owner and a call result has one only through a summary; it is rejected where an owner is needed. A
-  `Ref` read through a field or a buffer slot, or returned by a call, is unknown and so possibly scoped.
+  reference read through a field or a buffer slot, or returned by a call, is unknown and so possibly scoped; for an adaptive
+  `Ref` see "What an adaptive `Ref` may target" below.
 - A path through a second class field (`x.a.b`) has no known arena.
 - A `Ref` into a scoped arena may not leave the body at all (P3 is expected to keep such groups out of those flows).
 - Order facts are dropped for any site in a loop, even where the order would hold.
@@ -1645,6 +1646,57 @@ lowering does (`arena_of`: nearest pushed region).
   **Remaining precision limits:** bodies verified in isolation (`Summaries::default()`), programs with external or
   unverified calls, duplicate names, cross-dynamic-arena writes, and unproven writes get empty `contained_fields` and fail
   closed; no generational arena identity exists; `#482` and Policy R remain out of scope.
+
+**What an adaptive `Ref` may target (#530).** A `Ref<T>` read out of a field, an element or a call result has no tracked target. Taken for "any scoped arena
+of the body" it was refused beside every scoped object, also one it can never point at. The type says more, but not by itself: a callee can turn an `ArenaRef`
+it reached through an argument into a `Ref`, and the arena behind it may be a scoped one of its caller. So the type is used only under a condition the verifier establishes.
+
+*Invariant.* Take one activation of a body and a point of it. **While `adap_open` is false there, no `Ref<T>` that exists, wherever it is stored, targets a
+`DynamicScoped` arena this activation made.** Nothing else is claimed. The target may be unknown, a lexical arena, an arena of another activation, a free one of any age; the
+invariant names no owner, no lifetime and no protection, and it is weaker than I5′ (which says `D_free`): the assertion of the runtime (§6.3) stays for the rest.
+
+*Establishment.* Only two operations make a `Ref<T>` out of something else: an adaptive `Create`, and an adaptive `Rehome` of an `ArenaRef`. Their target is read from the
+arena facts or from the tracked target of the `ArenaRef`, never from the type of the result:
+
+| target | in this body | in its contract (`BufEffects::adapts`) |
+|---|---|---|
+| a scoped arena of this body | error `I5'`, and `adap_open` | |
+| not proven (`AnyScoped`) | `adap_open`; no error | an arena it cannot name |
+| the arena of a parameter object, the target of a parameter reference | | that argument |
+| the result sink, the caller's parent arena | | an arena it cannot name |
+| an arena of its own that is not scoped, a lexical one, the root, `Fresh`, `NotScoped` | | |
+
+Two facts are not taken at their word. (1) The owner fact `f` of a call result names the arena the callee was told to allocate in, but the callee may have handed on an object of a caller. `placed` holds the objects that
+are where `f` says: a parameter, an allocation of this body, a result with `RetOrigin::Fresh`, and a copy of one of them. A handle made from any other object, adaptive or not, counts as not proven. (2) The facts of a variable a closure
+captured by address do not follow what a call of the closure writes (#533). If any closure of the program captures a reference or an object by address, every `CallClosure` counts as not proven.
+
+*Boundaries.* A call may do what its callee's contract says: each argument in it is judged as a target of the caller, with the same table. A callee without a verified summary may
+have adapted anything. The contract covers everything the callee calls; a recursive component is analysed as if none of its members adapted, and again without that premise if one does. A
+`CallClosure` adapts nothing only if no closure body of the program does and none captures a reference or an object by address.
+
+*Preservation.* Everything else copies a `Ref<T>` that exists. `verify.rs` (`check_flows`) compares the types at both ends of every flow: `Assign`, `Move`, `Borrow`, `CopyInto`, `Promote`, `Slice`,
+`Store`, `SlotStore`, slot reads and views, buffer growth, `Observe`, `match` bindings, captures, the arguments and results of calls and closure calls, and a closure against the function it names. They are equal up to a borrow, and two callables
+if their signatures are; a difference is an error if either type may hold a handle. So a slot of type `Ref<T>` is filled only from a `Ref<T>` or by the two operations above.
+
+*Narrowing.* `place_targets` replaces the unknown part (`AnyScoped`) of the targets of an adaptive place by `NotScoped`, if `adap_open` is false. `expand` leaves out exactly the scoped arenas of this body for it. Tracked targets stay, and an `ArenaRef` is never narrowed.
+
+*Proof.* By induction over the steps of the program, for all activations on the stack at once. An activation starts with no scoped arena of its own, so the invariant holds. A step of the
+running body that makes a `Ref` into a scoped arena of its own opens the state or is an error. If the arena belongs to an activation further down, the target came through that activation's pending call. If the
+running body read it from a `Ref`, the invariant below was broken by an earlier step; otherwise it is a row of the table with an entry in the contract, which the contracts of the bodies in between
+pass on, and the state of that activation is open when its call returns. Every other step keeps the set of targets of all existing `Ref`s, by preservation. The check of a step uses only facts about earlier steps, so nothing is assumed that it proves; the premise of a recursive
+component is discharged the same way, by its first violation. ∎
+
+*Joins.* `adap_open` is a may-fact: OR at a join, never cleared, so a path that lost the proof is not outvoted and a loop reaches the state its back edge brings. A target read before the state opened keeps its fact: a conversion does not move it.
+
+*Conf and SP.* Narrowing removes only targets that cannot occur, so a violation it hides would need one that can. `NotScoped` is no owner (`Observe`, `prove_owner`), it is disjoint from no arena, `target_pairs` and the root chain treat it as unknown, and it makes no result `FreshFree`. SP asks for the
+same proofs as before.
+
+*If the narrowing were wrong*, the damage would not be a leak only: Conf would accept a counted lease that outlives a scoped arena, whose `pop` then finds a count it does not own (S2), and the runtime aborts or destroys it under a live reference. Hence the fallback: whatever is not proven opens the state, which is the behaviour before #530.
+
+*Trusted.* The class table (`Body::classes`) is one for the whole program, built by the builder from the monomorphized classes; `RetOrigin::Fresh` comes from the planner, as everywhere in this pass; the copy glue of closures, enums and elements keeps the type
+(`value_ops.rs`, the flag comes from the element type, §17.0); and the type checker allows no assignment to a borrowed variable, so a callee cannot rebind one of its caller's. *Limits.* An `ArenaRef` read from a field stays unknown, so converting one beside a scoped arena is still refused (#532).
+What a `CallClosure` may do is one answer for the program: one closure that captures a handle by address, or whose body converts something it was given or calls a closure itself, makes every `CallClosure` count as not proven. A recursive component that adapts has no contract, so its calls count as not proven too. In these cases a function behaves as before #530.
+The audit of every source, the counterexamples to the type alone, and the mutations are in `docs/mir/data/530/`.
 
 **Not here, by design**: planner rule P3 and `AdaptivePublication` (#387) choose placement; this verifier checks the result.
 `RefKind::Back` (#388) changes which leases are counted; the `Weak` exemption above assumes today's classification. The
