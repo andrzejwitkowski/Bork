@@ -850,6 +850,10 @@ programs/build/closures/closure_ref_passed_to_call.bork::read(f: ()->i32) -> i32
 programs/build/closures/closure_ref_passed_to_call.bork::main() -> i32
 programs/build/closures/closure_ref_with_object.bork::read(f: ()->i32) -> i32
 programs/build/closures/closure_ref_with_object.bork::main() -> i32
+programs/build/closures/closure_type_argument.bork::call(c: &Cell<()->i32>) -> i32
+programs/build/closures/closure_type_argument.bork::inner(c: &Cell<Cell<()->i32>>) -> i32
+programs/build/closures/closure_type_argument.bork::add(c: &Cell<(i32)->i32>, n: i32) -> i32
+programs/build/closures/closure_type_argument.bork::main() -> i32
 programs/build/closures/doc_example.bork::apply(v: i32, f: T0) -> i32
 programs/build/closures/doc_example.bork::main() -> i32
 programs/build/closures/fnmut_assigns_fresh_string.bork::run(f: T0) -> i32

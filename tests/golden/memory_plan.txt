@@ -525,6 +525,10 @@ programs/build/closures/closure_ref_with_object.bork: 338..342 Node Dynamic Prog
 programs/build/closures/closure_ref_with_object.bork: 359..360 P Lexical LexicalScope(1)
 programs/build/closures/closure_ref_with_object.bork: 495..499 Node Dynamic Program
 programs/build/closures/closure_ref_with_object.bork: 516..517 P Dynamic LexicalScope(1)
+programs/build/closures/closure_type_argument.bork: 570..574 Cell<closure#0()->i32> Lexical LexicalScope(3)
+programs/build/closures/closure_type_argument.bork: 602..606 Cell<Cell<closure#1()->i32>> Lexical LexicalScope(3)
+programs/build/closures/closure_type_argument.bork: 607..611 Cell<closure#1()->i32> Lexical LexicalScope(3)
+programs/build/closures/closure_type_argument.bork: 638..642 Cell<closure#2(i32)->i32> Lexical LexicalScope(3)
 programs/build/closures/fnonce_moves_object.bork: 295..299 Node Lexical LexicalScope(2)
 programs/build/closures/fnonce_ref_released_once.bork: 580..584 Node Dynamic Program
 programs/build/closures/move_assigned_to_outer_var.bork: 3685..3688 Vec<i32> Lexical LexicalScope(4)

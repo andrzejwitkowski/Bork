@@ -5776,6 +5776,23 @@ Arenas
     └── Closure (move)
         ├── k2 [Moved ← fun main]
         └── p2 [Moved ← fun main]
+== programs/build/closures/closure_type_argument.bork
+Arenas
+├── fun call
+│   └── c [Borrow ← call site]
+├── fun inner
+│   └── c [Borrow ← call site]
+├── fun add
+│   ├── c [Borrow ← call site]
+│   └── n [Local]
+└── fun main
+    ├── one [Local]
+    ├── nested [Local]
+    ├── more [Local]
+    ├── Closure
+    ├── Closure
+    └── Closure
+        └── x [Local]
 == programs/build/closures/doc_example.bork
 Arenas
 ├── fun apply
