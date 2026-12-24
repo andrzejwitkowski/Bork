@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use super::collector::{self, collect_once, nearest_rank_percentile, Entry, Outcome, TimingState, BYTES_PER_WORK};
 use super::gc_config::{GcConfig, GcMode};
 use super::policy::CANDIDATE_CAP;
-use super::policy_tests::{alive, dynamic};
+use super::policy_tests::{alive, dynamic, slot_in};
 use super::collector_tests::{collector_test, flag, handle, pending, safepoint};
 use super::*;
 
@@ -251,6 +251,8 @@ fn force_collect_pre_gate_blocked_and_does_not_activate_drain() {
     });
 }
 
+/// An event for an arena that is Alive and dynamic but missing from D. The policy trusts the control (#518) and would accept it; `check_member` stops the
+/// event before that, so the broken D is noticed and the policy has done nothing. The ordinary runtime, without the check, queues the arena.
 #[test]
 fn rejected_event_outside_d_counts_pressure_without_creating_generation() {
     collector_test(cfg(GcMode::Rc, false, 5, 100, true), || unsafe {
@@ -261,7 +263,11 @@ fn rejected_event_outside_d_counts_pressure_without_creating_generation() {
         bork_arena_retain_strong(outside);
         RUNTIME.with(|r| r.borrow_mut().policy.membership_mut().unwrap().remove(out_id));
         let before = trigger_snap();
-        bork_arena_release_strong(outside); // E1 on outside-D arena: rejected by R
+        #[cfg(feature = "debug-runtime")]
+        debug::ledger::release_raw(outside.addr());
+        // E1 on outside-D arena, through the function behind the ABI: that one aborts on a panic.
+        let panic = std::panic::catch_unwind(|| release_strong_internal(outside)).expect_err("a D that lost a live arena must be noticed");
+        assert!(panic.downcast_ref::<String>().is_some_and(|m| m.contains("D and the control of arena")), "{panic:?}");
         let after = trigger_snap();
         assert_eq!(after.0, before.0 + 1, "rejected E1 still counts toward pressure decrements");
         assert_eq!(after.3, before.3, "rejected E1 must not increment gen_events");
@@ -275,6 +281,24 @@ fn rejected_event_outside_d_counts_pressure_without_creating_generation() {
         let _ = collector::force_collect();
         assert!(!alive(a) && !alive(b));
     });
+}
+
+/// The rejection that a program can reach: E2 of an owner outside D, a lexical arena.
+#[test]
+fn an_internalization_outside_d_creates_no_generation() {
+    for mode in [GcMode::Rc, GcMode::RcHybrid] {
+        collector_test(cfg(mode, false, 5, 100, true), || unsafe {
+            let (_a, b) = drained_live_cycle();
+            let lexical = bork_arena_push();
+            let slot = slot_in(lexical);
+            let before = trigger_snap();
+            crate::refs::bork_arena_register_ref_drop(lexical, slot);
+            assert_eq!(trigger_snap(), before, "no pressure, no event, no stamp");
+            assert!(!pending() && flag() == 0);
+            bork_arena_pop(lexical);
+            bork_arena_release_strong(b);
+        });
+    }
 }
 
 // ---- B2: generation preservation & pressure before progress -------------------------------------------------------

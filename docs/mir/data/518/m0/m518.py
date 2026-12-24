@@ -16,7 +16,8 @@ Q = {
     'upd': (W+'op_ref_update.bork.in', 'L', 250000, 1000, 2000), 'pre': ('docs/mir/data/518/m0/op_ref_pregate.bork.in', 'L', 300000, 1000, 2000),
     'pop': (E+'op_ref_pop.bork.in', 'L', 100000, 1000, 2000), 'churn': (W+'adaptive_churn.bork.in', 'REP', 100000, 1000, 2000),
     'noalloc': (W+'adaptive_churn_noalloc.bork.in', 'REP', 80000, 1000, 2000), 'phased': (E+'repeat_decrement_phased.bork.in', 'REP', 5000, 100, 200, {'N': 30000}),
-    'vec': (E+'dynamic_vec_phased.bork.in', 'REP', 100, 50, 100, {'N': 3000}), 'hcycle': (E+'http_cycle_dynamic.bork.in', 'REP', 300, 100, 200, {'N': 3000}),
+    'vec': (E+'dynamic_vec_phased.bork.in', 'REP', 100, 50, 100, {'N': 3000}), 'vect': (E+'dynamic_vec_phased.bork.in', 'REP', 100, 50, 100, {'N': 1000}),  # for tracing, which is quadratic in N
+    'hcycle': (E+'http_cycle_dynamic.bork.in', 'REP', 300, 100, 200, {'N': 3000}),
     'hlex': (E+'http_cycle_lexical.bork.in', 'REP', 100000, 1000, 2000, {'N': 3000}), 'fanout': (W+'adaptive_fanout.bork.in',), 'arena': (W+'arena_baseline.bork.in', 'REP', 900, 1, 2),
 }
 P.clear()

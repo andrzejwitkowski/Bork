@@ -13,6 +13,26 @@
 - A compiler that cannot report still runs with `--runtime-lib` and without `--layout`. `accept` refuses such new rows, `smoke`, `calib`, `ab` and `phases` do not.
 - The final campaign (#503) needs a profile made for the final runtime (`crates/bork_runtime/pgo/README.md`). A stale one stops the runner before the first cell.
 
+## #518: lookups and hashing of `ArenaId` (in progress)
+
+    M1a (#522): KEEP. A new handle looks each arena up once
+    M1b (#523): KEEP proposed. Membership in D is read from the control
+    M1c, M2: not finished; M2 depends on its gain over the finished M1
+    FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
+
+Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`. Every step was a limited comparison with its own parent on the archive of `build.rs`. None of them qualifies the sum.
+
+**Owed by the final, targeted qualification of #518**
+
+- `rc-hybrid` is mandatory. It was timed only on the throwaway variants of M0; for M1a and M1b there are counts and tests, no times.
+- Profiled `pgo` archives of the finished runtime. Until then **PGO NOT VALIDATED**.
+
+**For #503**
+
+- **The pause of a `Full` over a large D.** A million live arenas: one `Full` of 1.2 s, by far the longest pause of the program (requests then take 1 us). It is the cost of visiting all of D, it was there before #518, and M1b does not change it: 1,202 ms (1,197-1,264) before, 1,206 ms (1,198-1,236) after. 30,000 arenas take 11 ms, 3,000 take 0.65 ms.
+  When a `Full` runs, and whether 1.2 s is acceptable, is a question of policy and calibration (`docs/mir/data/518/m1b/million.py`).
+- `arena_baseline`: **UNRESOLVED** in every step (1.00, with an interval of 5% on either side). Its own loops move by up to 18% with their placement.
+
 ## #502: truncated closure (implemented, one gate unresolved) and local certificates (study)
 
     M0: PARTIAL CONTINUE. A: proven (RFC 0008 §9.7, Theorem F) and implemented; `op_ref_update` rc and rc-hybrid UNRESOLVED at the 3% gate, KEEP WITH EXPLICIT EXCEPTION proposed (#517, #503). B0: REJECT. B1: REWORK, separate research issue

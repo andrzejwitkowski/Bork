@@ -1,0 +1,25 @@
+control | ordinary | (no mutation) | passes
+performance | ordinary | an event looks D up again | caught by an_event_does_not_look_d_up, an_event_notices_a_d_that_disagrees_with_the_control
+performance | ordinary | a target is looked up in D and in the controls | caught by an_analysis_looks_each_arena_up_once
+performance | ordinary | a candidate is looked up in D and in the controls | caught by an_analysis_looks_each_arena_up_once
+correctness | ordinary | a dead arena counts as a member | caught by candidates_keep_their_controls_when_others_are_gone_and_s_grows
+correctness | ordinary | a lexical arena counts as a member | caught by an_event_notices_a_d_that_disagrees_with_the_control
+correctness | ordinary | a scoped arena does not count as a member | caught by an abort of the test process
+correctness | ordinary | an event of a lexical owner is accepted | caught by an_event_notices_a_d_that_disagrees_with_the_control
+correctness | ordinary | an event of a scoped arena is lost | caught by an abort of the test process
+correctness | ordinary | E1 comes with the mode of another arena | caught by an abort of the test process
+correctness | ordinary | a new scoped arena does not join D | caught by an abort of the test process
+correctness | ordinary | the gate forgets the scoped arenas | caught by d_is_a_scan_of_the_controls_after_every_step
+correctness | ordinary | the gate takes dead arenas in | caught by d_is_a_scan_of_the_controls_after_every_step
+correctness | ordinary | an arena that dies by its count stays in D | caught by an abort of the test process
+correctness | ordinary | collected arenas stay in D | caught by a_poll_reclaims_the_right_arenas_when_other_candidates_are_gone
+correctness | ordinary | a Full skips a member it cannot find | caught by a_dying_arena_that_stays_in_d_is_noticed, an_event_notices_a_d_that_disagrees_with_the_control
+correctness | ordinary | the controls get out of step with S when a candidate is gone | caught by an abort of the test process
+correctness | ordinary | only the last candidate that is gone is taken out | caught by an abort of the test process
+correctness | ordinary | a candidate that is gone leaves the batch but not the controls | caught by an abort of the test process
+correctness | ordinary | the controls get out of step with S when a target is found | caught by an abort of the test process
+correctness | ordinary | nobody compares D with the control | caught by an_event_notices_a_d_that_disagrees_with_the_control
+correctness | ordinary | the end of a lexical arena is not compared | caught by an_event_notices_a_d_that_disagrees_with_the_control
+correctness | ordinary | the end of a member is not compared | caught by an_event_notices_a_d_that_disagrees_with_the_control
+correctness | debug | the analysis does not compare D with the controls | caught by an_analysis_notices_a_d_that_disagrees_with_the_control
+survived: 0 of 23
