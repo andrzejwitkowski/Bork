@@ -11,6 +11,7 @@ M = [
     ('t1 is not what was taken', "if dst == t1 => src,", "if dst == t1 || dst.is_bare() => src,"),
     ('another owner', "        && owner == slot_owner\n", "        && (owner == slot_owner || *slot_owner == ArenaTarget::Root)\n"),
     ('another region', "        && rehome.region == store.region\n", ""),
+    ('a variable is a slot', "        && !slot.is_bare()\n", ""),
     ('the plain rehome too', "value: Operand::Move(t1), adaptive: true }", "value: Operand::Move(t1), .. }"),
     ('the plain store too', "value: Operand::Move(stored), adaptive: true, .. }", "value: Operand::Move(stored), .. }"),
     ('t1 may be a `Ref`', "tcx.is_managed_ref(l.ty) && !tcx.is_adap_ref(l.ty)", "tcx.is_managed_ref(l.ty)"),

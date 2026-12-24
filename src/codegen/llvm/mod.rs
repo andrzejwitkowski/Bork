@@ -266,8 +266,8 @@ mod tests {
         assert!(!body("narrow").contains("@bork_ref_rehome_adaptive_out("), "{}", body("narrow"));
     }
 
-    /// #526: a rehome that repeats the store after it is not emitted, and neither is the drop of what it was given. Every other call stays: over the programs of
-    /// `programs/build` that use references, each function has exactly as many fewer of these two calls as `mir::rehome` names places, and as many of all others.
+    /// #526: over the programs of `programs/build` that use references, each program calls a rehome exactly as often as its MIR has one, less the places that
+    /// `mir::rehome` names. That the drop of what it was given goes too and nothing else is the next test, and `docs/mir/data/526/m1a/differ.py` for all programs.
     #[test]
     fn exactly_the_redundant_rehomes_are_left_out() {
         let calls = |ir: &str, name: &str| ir.matches(&format!("call void @{name}(")).count();

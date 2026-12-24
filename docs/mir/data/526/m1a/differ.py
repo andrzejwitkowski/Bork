@@ -12,7 +12,7 @@ def one(f):
         if r.returncode: return f, None, 'does not build', r.stderr[:80]
         ir = open(x+'.ll').read(); calls.append([len(re.findall(rf'call void @{s}', ir)) for s in (r'bork_ref_rehome\w*\(', r'bork_ref_drop_value_ptr\(', r'bork_ref_store_take\w*\(', r'bork_ref_clone_same_owner_out\(')]); out = []
         for p, e in MODES:
-            q = subprocess.run(['timeout', '20', x], capture_output=True, text=True, errors='replace', env={**os.environ, 'BORK_ADAPTIVE_GC': p, 'BORK_ADAPTIVE_GC_EAGER': e, 'BORK_ARENA_STATS': '1'}); out.append((q.returncode, q.stdout, FREE.sub('', q.stderr)))
+            q = subprocess.run(['timeout', '20', x], capture_output=True, text=True, errors='replace', env={**os.environ, 'BORK_ADAPTIVE_GC': p, 'BORK_ADAPTIVE_GC_EAGER': e, 'BORK_ARENA_STATS': '1'}); assert q.returncode != 124, ('no result in 20 s', f, p, e); out.append((q.returncode, q.stdout, FREE.sub('', q.stderr)))
         runs.append(out); [os.remove(y) for y in (x, x+'.ll')]
     return f, calls, [f'{m}: {next(((p, q) for p, q in zip(str(a).split(), str(b).split()) if p != q), None)}' for m, a, b in zip(MODES, *runs) if a != b], ''
 files = sys.argv[3:] or subprocess.run(['git', 'ls-files', 'programs/build/*.bork'], capture_output=True, text=True).stdout.split(); c = collections.Counter(); left = [0]*4

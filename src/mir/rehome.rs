@@ -11,7 +11,7 @@
 //! 2. `t2` is a temporary that nothing else mentions.
 //! 3. So is `t1`, and it is a clone of `r` or moved out of it: its lease belongs to the sequence.
 //! 4. Both owners are the same arena.
-//! 5. The slot is not in `t1` or `t2` (follows from 2 and 3).
+//! 5. The slot is a place in an object, and not in `t1` or `t2` (that follows from 2 and 3). A variable as the slot was left out on purpose; the proof would hold.
 //! 6. `r` is a local of this body, and each of its values was made for a lexical arena. Then it is `Strong`, `Weak` or `None`. A field may hold a handle without a
 //!    lease (`Arena`), whose assignment would no longer start a generation.
 //! 7. The slot is a `Ref`, `t1` an `ArenaRef`. The other way the slot may be left with an expired `Weak`.
@@ -36,7 +36,7 @@ pub fn redundant(body: &Body, tcx: &TyCtx) -> HashSet<(usize, usize)> {
 
 fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statement, store: &Statement) -> bool {
     let StmtKind::Ref(RefOp::Rehome { dst: t2, owner, value: Operand::Move(t1), adaptive: true }) = &rehome.kind else { return false };
-    let StmtKind::Ref(RefOp::Store { owner: slot_owner, value: Operand::Move(stored), adaptive: true, .. }) = &store.kind else { return false };
+    let StmtKind::Ref(RefOp::Store { slot, owner: slot_owner, value: Operand::Move(stored), adaptive: true, .. }) = &store.kind else { return false };
     let source = match &take.kind {
         StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) } | RefOp::MoveOut { dst, src }) if dst == t1 => src,
         _ => return false,
@@ -46,6 +46,7 @@ fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statem
     stored == t2
         && passes(t2)
         && passes(t1)
+        && !slot.is_bare()
         // `Current` is the arena of the statement's region.
         && owner == slot_owner
         && rehome.region == store.region
@@ -216,11 +217,13 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_class_and_what_is_not_adjacent_keep_their_rehome() {
+    fn the_plain_class_a_variable_and_what_is_not_adjacent_keep_their_rehome() {
         // `Ref` -> `ArenaRef`: the slot may get a `Weak`, and the last lease goes elsewhere.
         assert_eq!(in_main("br.plain = b"), (0, 1));
         // The new object is allocated between the rehome and the store.
         assert_eq!(in_main("val c: Ref<Node> = Node(3, a, None)"), (0, 1));
+        // A variable is the slot, not a place in an object: out of scope.
+        assert_eq!(in_main("var x: Ref<Node> = None\n x = a"), (0, 1));
         // No conversion, no rehome.
         assert_eq!(in_main("val c: Ref<Node> = Node(3, None, None)\n br.peer = move c"), (0, 0));
     }
@@ -272,6 +275,7 @@ mod tests {
             ("t1 is not taken from a local", Box::new(move |x| x.blocks[b].stmts[i - 1].kind = StmtKind::Assign(Place::local(t1), Rvalue::Use(Operand::Const(Const::None))))),
             ("another owner", store(|op, _, _| if let RefOp::Store { owner, .. } = op { *owner = ArenaTarget::Root })),
             ("`current` of another region", Box::new(move |x| { x.blocks[b].stmts[i + 1].region = other_region })),
+            ("the slot is a variable", store(|op, _, _| if let RefOp::Store { slot, .. } = op { slot.proj.clear() })),
             ("the slot is in t1", store(|op, t1, _| if let RefOp::Store { slot, .. } = op { slot.local = t1 })),
             ("the slot is in t2", store(|op, _, t2| if let RefOp::Store { slot, .. } = op { slot.local = t2 })),
             ("a plain rehome", rehome(|op| if let RefOp::Rehome { adaptive, .. } = op { *adaptive = false })),
@@ -294,6 +298,6 @@ mod tests {
             assert!(broken != body, "{what}: nothing changed");
             assert!(redundant(&broken, &tcx).is_empty(), "{what}: the rehome would go");
         }
-        assert_eq!(owner, ArenaTarget::ObjectArena(match owner { ArenaTarget::ObjectArena(l) => l, _ => panic!("{owner:?}") }));
+        assert!(matches!(owner, ArenaTarget::ObjectArena(_)), "{owner:?}");
     }
 }
