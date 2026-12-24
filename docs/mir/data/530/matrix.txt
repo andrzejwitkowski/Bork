@@ -1,0 +1,29 @@
+unrelated_scoped_arena.bork | release | off | ok | 
+unrelated_scoped_arena.bork | release | tracing | ok | collections=58
+unrelated_scoped_arena.bork | release | tracing/eager | ok | collections=65
+unrelated_scoped_arena.bork | release | rc | ok | collections=1
+unrelated_scoped_arena.bork | release | rc/eager | ok | collections=65
+unrelated_scoped_arena.bork | release | rc-hybrid | ok | collections=1
+unrelated_scoped_arena.bork | release | rc-hybrid/eager | ok | collections=65
+unrelated_scoped_arena.bork | debug-runtime + audit | off | ok | 
+unrelated_scoped_arena.bork | debug-runtime + audit | tracing | ok | collections=58
+unrelated_scoped_arena.bork | debug-runtime + audit | tracing/eager | ok | collections=65
+unrelated_scoped_arena.bork | debug-runtime + audit | rc | ok | collections=1
+unrelated_scoped_arena.bork | debug-runtime + audit | rc/eager | ok | collections=65
+unrelated_scoped_arena.bork | debug-runtime + audit | rc-hybrid | ok | collections=1
+unrelated_scoped_arena.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=65
+unrelated_scoped_arena_values.bork | release | off | ok | 
+unrelated_scoped_arena_values.bork | release | tracing | ok | collections=140
+unrelated_scoped_arena_values.bork | release | tracing/eager | ok | collections=165
+unrelated_scoped_arena_values.bork | release | rc | ok | collections=10
+unrelated_scoped_arena_values.bork | release | rc/eager | ok | collections=165
+unrelated_scoped_arena_values.bork | release | rc-hybrid | ok | collections=10
+unrelated_scoped_arena_values.bork | release | rc-hybrid/eager | ok | collections=165
+unrelated_scoped_arena_values.bork | debug-runtime + audit | off | ok | 
+unrelated_scoped_arena_values.bork | debug-runtime + audit | tracing | ok | collections=140
+unrelated_scoped_arena_values.bork | debug-runtime + audit | tracing/eager | ok | collections=165
+unrelated_scoped_arena_values.bork | debug-runtime + audit | rc | ok | collections=10
+unrelated_scoped_arena_values.bork | debug-runtime + audit | rc/eager | ok | collections=165
+unrelated_scoped_arena_values.bork | debug-runtime + audit | rc-hybrid | ok | collections=10
+unrelated_scoped_arena_values.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=165
+28 runs, 0 FAIL
