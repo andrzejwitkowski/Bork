@@ -46,6 +46,11 @@ pub(super) const HINT_MAX_UNITS: usize = HINT_ENTRY_CAP + 2;
 /// ponytail: tune in #394.
 const HYBRID_BETA: u64 = 1;
 
+/// Members up to which a step of four may take the table of S: 65,536 places. So S has at most 32,768 places of 17 bytes (544 KiB) more than a table that
+/// doubles (#518). That bounds the capacity, not the memory of the process: while a table moves, the old and the new one exist side by side, as they do when it
+/// doubles, and the allocator may keep what is given back.
+const FOURFOLD_UP_TO: usize = 65_536 / 8 * 7;
+
 /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // the ledger variants are built only under debug-runtime
@@ -196,6 +201,21 @@ impl Membership {
             self.ids.swap(i, j);
             self.pos.insert(self.ids[i], i);
             self.pos.insert(self.ids[j], j);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.pos.capacity()
+    }
+
+    /// Room for one more member of S. Nothing says how large S will get, so its table grows, but in steps of four: that moves the members a third as often as
+    /// the steps of two the map takes by itself, which it still does beyond `FOURFOLD_UP_TO`.
+    #[inline]
+    pub(super) fn make_room(&mut self) {
+        let len = self.ids.len();
+        if len == self.pos.capacity() && len <= FOURFOLD_UP_TO / 4 {
+            self.pos.reserve(3 * len);
         }
     }
 
@@ -762,11 +782,17 @@ impl CyclePolicy for TracingT {
         if self.members.is_some() {
             return false;
         }
+        // The list first. It says how many of the controls belong to D, so the table is made once and for no more than that: a table that grows while it is
+        // filled hashes every arena two or three times, and one for all controls can be a hundred times too large.
         let mut m = Membership::default();
         for (&id, c) in controls {
             if c.state == ArenaState::Alive && is_dynamic(c.mode) {
-                m.insert(id);
+                m.ids.push(id);
             }
+        }
+        m.pos.reserve(m.ids.len());
+        for (i, &id) in m.ids.iter().enumerate() {
+            m.pos.insert(id, i);
         }
         self.members = Some(m);
         // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
@@ -932,25 +958,45 @@ fn analyze<'c>(
                         traced.push((_slot, target, kind));
                     }
                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
-                        let j = s.pos.get(&tid).copied().or_else(|| {
-                            // Without `d` S is all of D: a target outside S is outside D.
-                            d?;
-                            let c = in_d(controls, &tid)?;
-                            if truncate {
-                                boundary_tests += 1;
-                                if is_boundary(c) {
-                                    boundary_stops += 1;
+                        let j = if d.is_none() {
+                            // S is all of D: a target outside S is outside D.
+                            s.pos.get(&tid).copied()
+                        } else {
+                            let s = s.to_mut();
+                            let next = s.ids.len();
+                            // The control of a target that is new to S, if it is to join.
+                            let mut admit = || {
+                                in_d(controls, &tid).filter(|c| {
+                                    let stop = truncate && is_boundary(c);
+                                    boundary_tests += usize::from(truncate);
+                                    boundary_stops += usize::from(stop);
                                     #[cfg(any(test, feature = "debug-runtime"))]
-                                    boundary.push(tid);
-                                    return None;
+                                    if stop {
+                                        boundary.push(tid);
+                                    }
+                                    !stop
+                                })
+                            };
+                            if next < s.pos.capacity() {
+                                // One hash finds the target or the place where it goes.
+                                match s.pos.entry(tid) {
+                                    Entry::Occupied(member) => Some(*member.get()),
+                                    Entry::Vacant(place) => admit().map(|c| {
+                                        ctls.push(c);
+                                        s.ids.push(tid);
+                                        *place.insert(next)
+                                    }),
                                 }
+                            } else {
+                                // `entry` makes room in a full table before anyone knows that the target will join.
+                                s.pos.get(&tid).copied().or_else(|| {
+                                    ctls.push(admit()?);
+                                    s.make_room();
+                                    s.insert(tid);
+                                    Some(next)
+                                })
                             }
-                            ctls.push(c);
-                            let sm = s.to_mut();
-                            let j = sm.ids.len();
-                            sm.insert(tid);
-                            Some(j)
-                        });
+                        };
                         if let Some(j) = j {
                             edges.push((i as u32, j as u32));
                         }
@@ -980,6 +1026,8 @@ fn analyze<'c>(
         collector::note_boundary(boundary_tests, boundary_stops);
     }
     let n = s.ids.len();
+    #[cfg(test)]
+    super::tests_hooks::S_ROOM.set(s.pos.capacity());
     stats.members = n;
     stats.edges = edges.len();
     // Debug-only completeness verification of D for both Full and Incremental (O(|controls| + |D|)), outside the
