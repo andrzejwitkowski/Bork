@@ -285,6 +285,80 @@ Arenas
 └── fun main
     ├── e [Local]
     └── w [Local]
+== programs/build/adaptive_refs/conversion_store.bork
+Arenas
+├── fun idOf
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
+├── fun peerOf
+│   ├── r [Local]
+│   └── IfValSome
+│       └── n [Borrow ← presence guard]
+└── fun main
+    ├── hub [Local]
+    ├── a [Local]
+    ├── b [Local]
+    ├── w [Local]
+    ├── i [Local]
+    ├── IfValSome
+    │   ├── h [Borrow ← presence guard]
+    │   ├── a [Shared ← fun main]
+    │   ├── hub [Shared ← fun main]
+    │   └── b [Shared ← fun main]
+    ├── IfValSome
+    │   ├── n [Borrow ← presence guard]
+    │   └── a [Shared ← fun main]
+    ├── Block
+    │   ├── late [Local]
+    │   ├── a [Shared ← fun main]
+    │   ├── hub [Shared ← fun main]
+    │   └── IfValSome
+    │       ├── h [Borrow ← presence guard]
+    │       └── late [Shared ← Block]
+    ├── IfValSome
+    │   ├── h [Borrow ← presence guard]
+    │   └── w [Shared ← fun main]
+    ├── Block
+    │   ├── short [Local]
+    │   ├── hub [Shared ← fun main]
+    │   ├── IfValSome
+    │   │   ├── h [Borrow ← presence guard]
+    │   │   └── w [Shared ← fun main]
+    │   └── IfValSome
+    │       └── h [Borrow ← presence guard]
+    ├── IfValSome
+    │   ├── h [Borrow ← presence guard]
+    │   └── w [Shared ← fun main]
+    ├── IfValSome
+    │   ├── h [Borrow ← presence guard]
+    │   └── gone [Local]
+    ├── Block
+    │   ├── c [Local]
+    │   ├── d [Local]
+    │   ├── hub [Shared ← fun main]
+    │   ├── IfValSome
+    │   │   ├── n [Borrow ← presence guard]
+    │   │   └── d [Shared ← Block]
+    │   ├── IfValSome
+    │   │   ├── n [Borrow ← presence guard]
+    │   │   └── a [Shared ← fun main]
+    │   └── IfValSome
+    │       ├── h [Borrow ← presence guard]
+    │       └── c [Shared ← Block]
+    ├── IfValSome
+    │   ├── h [Borrow ← presence guard]
+    │   └── a [Shared ← fun main]
+    └── WhileLoop
+        ├── x [Local]
+        ├── y [Local]
+        ├── i [Copy]
+        ├── IfValSome
+        │   ├── n [Borrow ← presence guard]
+        │   └── y [Shared ← WhileLoop]
+        └── IfValSome
+            ├── n [Borrow ← presence guard]
+            └── x [Shared ← WhileLoop]
 == programs/build/adaptive_refs/elvis_ref.bork
 Arenas
 ├── fun pick

@@ -337,6 +337,8 @@ mod cli {
         row("elvis_ref.bork", 0, "1\n1\n7\n102\n7\n104\n", false),
         row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
         row("repeated_conversions.bork", 0, "600\n", false),
+        // #526: the store alone converts the local; `Off` keeps the three cycles at the end.
+        Row { retained_off: true, min_collections: (1, 1), min_destroyed: (6, 6), ..row("conversion_store.bork", 0, "2\n3\n3\n2\n3\n3\n4\n2\n0\n2\n4\n4\n4\n0\n3\n3\n2\n2\n", true) },
         // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
         Row { retained_off: true, min_collections: (1, 1), ..row("s34a_holder_keeps_parent.bork", 1, "1\n", true) },
         row("s34c_plain_no_adoption.bork", 0, "0\n", false),
@@ -393,11 +395,11 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
-        assert_eq!(ROWS.len(), 40, "the public adaptive corpus has 40 fixtures");
+        assert_eq!(ROWS.len(), 41, "the public adaptive corpus has 41 fixtures");
     }
 
     /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
-    /// which rows detect it. 40 fixtures × 2 runtimes × 3 collector configurations = 240 unique configuration keys.
+    /// which rows detect it. 41 fixtures × 2 runtimes × 3 collector configurations = 246 unique configuration keys.
     #[test]
     fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
@@ -424,7 +426,7 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
-        assert_eq!(seen.len(), 240, "the complete adaptive matrix is exactly 240 unique configurations");
+        assert_eq!(seen.len(), 246, "the complete adaptive matrix is exactly 246 unique configurations");
         // Durable evidence of a fully successful matrix: only written when every configuration passed and
         // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
         if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {

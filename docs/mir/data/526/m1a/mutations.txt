@@ -1,0 +1,33 @@
+statements are not adjacent: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+t2 is used again: caught by every_condition_is_needed
+t1 is used again: caught by every_condition_is_needed
+a mention in a terminator does not count: caught by every_condition_is_needed
+t2 need not be a temporary: caught by every_condition_is_needed
+t1 need not be a temporary: caught by every_condition_is_needed
+what is stored is not what was rehomed: caught by every_condition_is_needed
+t1 is not what was taken: caught by every_condition_is_needed
+another owner: caught by every_condition_is_needed
+another region: caught by every_condition_is_needed
+a variable is a slot: caught by every_condition_is_needed, the_plain_class_a_variable_and_what_is_not_adjacent_keep_their_rehome
+the plain rehome too: caught by every_condition_is_needed
+the plain store too: caught by every_condition_is_needed
+t1 may be a `Ref`: caught by every_condition_is_needed
+t1 may be anything: caught by every_condition_is_needed
+a field is a source: caught by the_work_is_linear_in_the_body
+any local is a source: caught by every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+a temporary behind a local is a source: caught by every_condition_is_needed
+a parameter is a source: caught by every_condition_is_needed, other_sources_keep_their_rehome
+a temporary is a source: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+an unknown use of the source is harmless: caught by every_condition_is_needed
+a local filled from a field: caught by other_sources_keep_their_rehome
+nothing writes the temporary: caught by every_condition_is_needed
+a call that writes the temporary: caught by every_condition_is_needed
+a call that writes the source: caught by every_condition_is_needed
+made for any arena: caught by every_condition_is_needed
+nobody waits: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+one good reason is enough: caught by every_condition_is_needed
+what is against a local is forgotten: caught by every_condition_is_needed, the_work_is_linear_in_the_body
+every place searches the body: caught by the_work_is_linear_in_the_body
+nothing is found: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+the statement before: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome, the_work_is_linear_in_the_body
+32 of 32 caught

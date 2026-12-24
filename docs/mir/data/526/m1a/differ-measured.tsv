@@ -1,0 +1,8 @@
+program	BASE	NEW	rehomes and drops left out	result
+target/m518/o/upd.1.bork	ok	ok	3	same
+target/m518/o/pre.1.bork	ok	ok	2	same
+target/m518/o/pop.1.bork	ok	ok	0	same
+target/m518/o/churn.1.bork	ok	ok	1	same
+target/m518/o/noalloc.1.bork	ok	ok	1	same
+target/m518/o/hcycle.1.bork	ok	ok	2	same
+target/m518/o/hlex.1.bork	ok	ok	2	same

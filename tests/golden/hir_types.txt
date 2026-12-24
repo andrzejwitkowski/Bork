@@ -42,6 +42,9 @@ programs/build/adaptive_refs/conversion_none_and_returned_live.bork::idOf(r: Ref
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork::absent() -> ArenaRef<Node>
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork::live() -> ArenaRef<Node>
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork::main() -> i32
+programs/build/adaptive_refs/conversion_store.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/conversion_store.bork::peerOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/conversion_store.bork::main() -> i32
 programs/build/adaptive_refs/elvis_ref.bork::pick(r: Ref<Node>) -> i32
 programs/build/adaptive_refs/elvis_ref.bork::src(c: Counter, r: Ref<Node>) -> Ref<Node>
 programs/build/adaptive_refs/elvis_ref.bork::fb(c: Counter, spare: Ref<Node>) -> Ref<Node>

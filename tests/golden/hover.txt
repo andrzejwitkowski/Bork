@@ -4,6 +4,7 @@ programs/build/adaptive_refs/closure_captures_ref_cycle.bork: hits=139 hash=8ee8
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: hits=171 hash=679834ec0803dc79
 programs/build/adaptive_refs/conversion_matrix.bork: hits=69 hash=ea9997b47f52d030
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: hits=14 hash=7a549cdde489e59c
+programs/build/adaptive_refs/conversion_store.bork: hits=416 hash=e13b49278c07eaa1
 programs/build/adaptive_refs/elvis_ref.bork: hits=116 hash=66f9f72606fa2740
 programs/build/adaptive_refs/enum_payload_ref_cycle.bork: hits=99 hash=964ba0b99e39a75f
 programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: hits=158 hash=86a82c219faa9058

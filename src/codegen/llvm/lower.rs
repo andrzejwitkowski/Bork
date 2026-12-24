@@ -733,11 +733,16 @@ pub(super) fn lower_function<'ctx>(
         lower.blocks.push(block);
     }
     cx.builder.build_unconditional_branch(lower.blocks[0])?;
+    let redundant = crate::mir::rehome::redundant(body, &cx.tcx);
     for (i, block) in body.blocks.iter().enumerate() {
         cx.position_at_end(lower.blocks[i]);
-        for s in &block.stmts {
+        for (j, s) in block.stmts.iter().enumerate() {
             lower.locate(s.region, s.span);
-            lower.stmt(s)?;
+            match &s.kind {
+                // The store that follows makes the handle for the same owner and releases what it is given (#526).
+                StmtKind::Ref(RefOp::Rehome { dst, value, .. }) if redundant.contains(&(i, j)) => lower.store(dst, lower.ref_operand(value)?)?,
+                _ => lower.stmt(s)?,
+            }
             // Arguments are declared once the function's own region exists: a `Ref` argument registers its slot in it.
             if matches!(s.kind, StmtKind::RegionEnter(RegionId(0))) {
                 lower.declare_arguments()?;
@@ -1823,5 +1828,70 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use inkwell::context::Context;
+
+    use super::super::{build_bodies, emit_module_from};
+    use crate::frontend::check;
+
+    /// The program as `bork build` sees it.
+    fn monomorphized(checked: &crate::frontend::CheckResult) -> (crate::mono::Mono, crate::ty::TyCtx) {
+        let mut tcx = checked.tcx.clone();
+        let mono = crate::mono::monomorphize_every_function(checked.hir.as_ref().unwrap(), &mut tcx, checked.report.as_ref().unwrap()).expect("monomorphize");
+        (mono, tcx)
+    }
+
+    fn planner_ir(source: &str) -> String {
+        let checked = check(source);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let bodies = crate::mir::build::build_program_for_planner(&mono, &tcx).expect("planner MIR").into_iter().map(Ok).collect();
+        emit_module_from(&Context::create(), &mono, &tcx, None, bodies).expect("emit").print_to_string().to_string()
+    }
+
+    /// #526: over the programs of `programs/build` that use references, each program calls a rehome exactly as often as its MIR has one, less the places that
+    /// `mir::rehome` names. That the drop of what it was given goes too and nothing else is the next test, and `docs/mir/data/526/m1a/differ.py` for all programs.
+    #[test]
+    fn exactly_the_redundant_rehomes_are_left_out() {
+        let calls = |ir: &str, name: &str| ir.matches(&format!("call void @{name}(")).count();
+        let (mut left_out, mut kept) = (0, 0);
+        for dir in ["adaptive_refs", "arena_refs"] {
+            let mut files: Vec<_> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build").join(dir)).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|x| x == "bork")).collect();
+            files.sort();
+            for file in files {
+                let checked = check(&std::fs::read_to_string(&file).unwrap());
+                let (mono, tcx) = monomorphized(&checked);
+                let bodies = build_bodies(&mono, &tcx).unwrap();
+                let places: usize = bodies.iter().flatten().map(|b| crate::mir::rehome::redundant(b, &tcx).len()).sum();
+                let stmts = bodies.iter().flatten().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts);
+                let rehomes = stmts.filter(|s| matches!(s.kind, crate::mir::StmtKind::Ref(crate::mir::RefOp::Rehome { .. }))).count();
+                let context = Context::create();
+                let ir = emit_module_from(&context, &mono, &tcx, None, bodies).unwrap().print_to_string().to_string();
+                assert_eq!(calls(&ir, "bork_ref_rehome_out") + calls(&ir, "bork_ref_rehome_adaptive_out"), rehomes - places, "{}", file.display());
+                (left_out, kept) = (left_out + places, kept + rehomes - places);
+            }
+        }
+        assert!(left_out >= 3 && kept >= 30, "{left_out} left out, {kept} kept");
+    }
+
+    #[test]
+    fn a_converting_assignment_is_a_clone_and_a_store() {
+        let program = |value: &str| format!("class Node {{ id: i32\n peer: Ref<Node>\n plain: ArenaRef<Node> }}\nfun set(x: Ref<Node>, y: Ref<Node>) {{\n if val xr = x {{\n val a: ArenaRef<Node> = y\n xr.peer = {value}\n }}\n}}\nfun main() {{\n val n: Ref<Node> = Node(1, None, None)\n val m: Ref<Node> = Node(2, None, None)\n set(n, m)\n}}\n");
+        let of_set = |value: &str| {
+            let ir = planner_ir(&program(value));
+            let start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains("set"))).expect("the function");
+            let body = ir[start..][..ir[start..].find("\n}\n").unwrap()].to_owned();
+            ["bork_ref_clone_same_owner_out", "bork_ref_rehome_adaptive_out", "bork_ref_drop_value_ptr", "bork_ref_store_take_adaptive_ptr"].map(|name| body.matches(&format!("@{name}(")).count())
+        };
+        // The same type needs no conversion: the sequence a conversion is reduced to.
+        let (converted, field, same) = (of_set("a"), of_set("xr.plain"), of_set("xr.peer"));
+        assert_eq!(converted, same, "clone, rehome, drop, store");
+        assert_eq!(field, [same[0], same[1] + 1, same[2] + 1, same[3]], "a field as the source keeps its rehome");
     }
 }
