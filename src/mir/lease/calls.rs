@@ -52,6 +52,9 @@ pub(super) struct BufEffects {
     /// Buffer arguments whose storage the call may relocate.
     pub(super) relocates: BTreeSet<usize>,
     pub(super) fields: FieldGrowth,
+    /// #530: the arenas of its caller the body, with everything it calls, may make an adaptive `Ref` into (`Ctx::adapt`): the arena of
+    /// the argument at a position, or (`None`) one it cannot name.
+    pub(super) adapts: BTreeSet<Option<usize>>,
 }
 
 impl BufEffects {
@@ -63,6 +66,7 @@ impl BufEffects {
         }
         self.relocates.extend(other.relocates.iter().copied());
         self.fields = self.fields.max(other.fields);
+        self.adapts.extend(&other.adapts);
     }
 }
 

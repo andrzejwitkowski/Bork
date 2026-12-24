@@ -14,7 +14,7 @@ fn field(class: u32) -> Store {
 }
 
 fn effects(requires: &[((usize, usize), OwnerReq)], relocates: &[usize], fields: FieldGrowth) -> BufEffects {
-    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields }
+    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields, adapts: BTreeSet::new() }
 }
 
 fn joined(a: &BufEffects, b: &BufEffects) -> BufEffects {
