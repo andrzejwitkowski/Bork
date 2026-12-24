@@ -1,0 +1,3 @@
+A   bb07167 bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e
+M1a 7306830 5f6a027ff6fcf91c1363c9f6f5e35ea02649da4ed3b4c7a66e3c6e844e69ecf8
+program objects, tools and host as ../m0/MANIFEST.txt

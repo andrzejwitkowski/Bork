@@ -1,0 +1,26 @@
+control | ordinary | (no mutation) | passes
+performance | ordinary | a redundant lookup of the source comes back | caught by a_new_handle_looks_each_arena_up_once
+performance | ordinary | the target is always looked up again | caught by a_new_handle_looks_each_arena_up_once
+performance | ordinary | one level of parents is walked through the table | caught by a_new_handle_looks_each_arena_up_once
+correctness | ordinary | owner == target is counted as a lease | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | owner == target skips I5' | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the lease is not counted | caught by an abort of the test process
+correctness | ordinary | the weak lease is not counted | caught by a_new_handle_looks_each_arena_up_once, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | a dying source is accepted | caught by a_drop_may_make_handles_but_not_with_the_dying_arena, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | a dying target is accepted | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | an adaptive target is not checked | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the walk goes one level too far | caught by a_new_handle_looks_each_arena_up_once, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the walk stops one level early | caught by a_new_handle_looks_each_arena_up_once, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the parent is not taken for an ancestor | caught by a_new_handle_looks_each_arena_up_once, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | a backward edge does not open the gate | caught by a_new_handle_looks_each_arena_up_once, random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off ...
+correctness | ordinary | the work the gate seeds is not published | caught by the_edge_that_opens_the_gate_publishes_the_seeded_work
+correctness | ordinary | a backward edge is not counted | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | Conf is not checked | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | a lexical owner raises the bound on internal leases | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the edge of an owner in D is not noted | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | ordinary | the epoch does not see a new edge | caught by epoch_t19_random_mutations_never_keep_the_epoch, epoch_t4_t10_retarget_and_store_none, epoch_t5_t8_t9_payload_store_adoption_and_enum_registration ... (other tests)
+correctness | ordinary | the certificate does not see the count | caught by a_certificate_comes_only_from_the_analysis_of_the_rest, a_blocked_poll_consumes_nothing_and_keeps_the_certificate, a_dead_cycle_beside_a_large_live_graph_is_collected_alone ... (other tests)
+correctness | debug | the ledger takes a backward edge for an ordered one | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | debug | the ledger is not told of the lease | caught by random_handles_follow_the_rules_under_rc, random_handles_follow_the_rules_with_collection_off
+correctness | debug | the audit does not name I5' | caught by adaptive_target_violation_is_visible_before_the_abort (other tests)
+survived: 0 of 24

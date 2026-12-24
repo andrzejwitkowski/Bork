@@ -35,6 +35,8 @@ mod memo_tests;
 mod small_tests;
 #[cfg(test)]
 mod trigger_tests;
+#[cfg(test)]
+mod create_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
@@ -196,8 +198,18 @@ pub(crate) struct DropEntry {
     pub(crate) trace: Option<TraceFn>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), derive(Hash))]
 struct ArenaId(NonZeroUsize);
+
+/// The derived hash, counted: a lookup in any map keyed by an arena hashes the key once, wherever it is written.
+#[cfg(test)]
+impl std::hash::Hash for ArenaId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        tests_hooks::HASHES.set(tests_hooks::HASHES.get() + 1);
+        self.0.hash(state);
+    }
+}
 
 impl ArenaId {
     fn new(raw: usize) -> Self {
@@ -1042,7 +1054,8 @@ impl RuntimeState {
         }
     }
 
-    /// Sets `backward_seen` and, on the first flip, backfills the policy's membership with the arenas that already exist.
+    /// Sets `backward_seen` and, on the first flip, backfills the policy's membership with the arenas that already exist and publishes the work this seeds
+    /// (E3, Policy T).
     fn open_gate(&mut self) {
         if !self.backward_seen {
             self.backward_seen = true;
@@ -1054,6 +1067,7 @@ impl RuntimeState {
                 let has_pending = policy::CyclePolicy::has_pending(&self.policy);
                 self.trigger.note_event(has_pending, self.config.timing);
             }
+            collector::sync_pending_of(self);
         }
     }
 
@@ -1457,6 +1471,14 @@ fn id_from_token(token: *mut c_void) -> ArenaId {
     ArenaId::from_token(token)
 }
 
+fn control(controls: &HashMap<ArenaId, ArenaControl>, id: ArenaId) -> &ArenaControl {
+    controls.get(&id).unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()))
+}
+
+fn control_mut(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> &mut ArenaControl {
+    controls.get_mut(&id).unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()))
+}
+
 fn with_control<R>(token: *mut c_void, f: impl FnOnce(&ArenaControl) -> R) -> R {
     let id = id_from_token(token);
     RUNTIME.with(|runtime| {
@@ -1504,30 +1526,24 @@ pub(crate) fn weak_count_of(arena: *mut c_void) -> usize {
     with_control(arena, |control| control.weak_count)
 }
 
+fn add_weak(control: &mut ArenaControl) {
+    control.weak_count = control
+        .weak_count
+        .checked_add(1)
+        .expect("arena weak_count overflow");
+}
+
+fn add_weak_target(control: &mut ArenaControl) {
+    assert!(policy::is_dynamic(control.mode), "weak reference target must be dynamic");
+    assert_eq!(control.state, ArenaState::Alive);
+    add_weak(control);
+}
+
 pub(crate) fn retain_weak_internal(arena: *mut c_void) {
     if arena.is_null() {
         return;
     }
-    with_control_mut(arena, |control| {
-        control.weak_count = control
-            .weak_count
-            .checked_add(1)
-            .expect("arena weak_count overflow");
-    });
-}
-
-pub(crate) fn retain_weak_target_internal(arena: *mut c_void) {
-    with_control(arena, |control| {
-        assert!(
-            matches!(
-                control.mode,
-                ArenaMode::DynamicFree | ArenaMode::DynamicScoped
-            ),
-            "weak reference target must be dynamic"
-        );
-        assert_eq!(control.state, ArenaState::Alive);
-    });
-    retain_weak_internal(arena);
+    with_control_mut(arena, add_weak);
 }
 
 fn free_control(id: ArenaId) {
@@ -1667,7 +1683,7 @@ enum Task {
 }
 
 /// RFC 0008 §8.4: generated code loads this at every `CollectionSafepoint` and calls `bork_gc_poll` when set.
-/// Written only by the one domain that owns collection (`collector::sync_pending`); stays 0 while collection is off.
+/// Written only by the one domain that owns collection (`collector::sync_pending_of`); stays 0 while collection is off.
 #[no_mangle]
 pub static bork_gc_pending: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -2063,6 +2079,8 @@ pub(crate) mod tests_hooks {
         pub(crate) static FALSE_PROOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Entries the propagation really traced, and the slots it visited in them.
         pub(crate) static PROPAGATION_TRACED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        /// Hashes of an `ArenaId` so far.
+        pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Collections the oracle did not check because of `CI_BROKEN`.
         pub(crate) static ORACLE_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
@@ -2122,8 +2140,8 @@ pub(crate) enum LeaseOrigin {
     HiddenRoot,
 }
 
-fn lease_owner(runtime: &RuntimeState, owner: ArenaId) -> LeaseOwner {
-    match runtime.controls.get(&owner).unwrap_or_else(|| panic!("unknown arena handle {}", owner.as_u64())).mode {
+fn lease_owner(owner: ArenaId, mode: ArenaMode) -> LeaseOwner {
+    match mode {
         ArenaMode::DomainRoot => LeaseOwner::ExternalRoot,
         ArenaMode::Lexical => LeaseOwner::Lexical(owner),
         ArenaMode::DynamicFree | ArenaMode::DynamicScoped => LeaseOwner::Dynamic(owner),
@@ -2150,96 +2168,157 @@ pub(crate) type Class = debug::ledger::LeaseClass;
 #[cfg(not(feature = "debug-runtime"))]
 pub(crate) type Class = ();
 
-/// Single attribution point for a counted lease `owner -> target` (RFC 0008 §5.1-5.5, §7.2). Asserts
-/// L0 and I1/I5' (only for a `DynamicOwner`) and Conf (for every owner), and sets `backward_seen` for a
-/// backward edge. A lexical or external owner with a newer id is an external root, not a graph edge.
-/// Returns the ledger's class and whether the owner is in D.
-pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) -> (Class, bool) {
-    let target = id_from_token(target);
-    let owner = id_from_token(owner);
-    // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
+/// The rules for a counted lease `owner -> target` that need no more than the two arenas (RFC 0008 §5.1-5.5, §7.2): asserts L0 and I1/I5' (only for a
+/// `DynamicOwner`) and reports the new edge to the epoch. A lexical or external owner with a newer id is an external root, not a graph edge.
+/// Returns the ledger's class and whether the lease is a backward edge, which the caller counts and opens the gate for.
+#[inline(always)]
+fn judge_lease(owner: LeaseOwner, target: ArenaId, mode: ArenaMode, origin: LeaseOrigin) -> (Class, bool) {
     #[cfg(feature = "debug-runtime")]
-    let audit = debug::ledger::audit_reports();
+    let external = debug::ledger::LeaseClass::External;
+    #[cfg(not(feature = "debug-runtime"))]
+    let external = ();
+    let LeaseOwner::Dynamic(o) = owner else { return (external, false) };
+    // Before the gate can activate the epoch: the first epoch is 1.
+    epoch::changed(epoch::Hook::Attribute);
+    if o == target {
+        // BORK_LEASE_AUDIT: L0 and Conf are counted instead of aborting (RFC 0008 §11.2); the lease is still created.
+        #[cfg(feature = "debug-runtime")]
+        if debug::ledger::audit_reports() {
+            debug::ledger::bump(|c| c.self_lease += 1);
+            return (debug::ledger::LeaseClass::Ordered, false);
+        }
+        panic!("L0: a counted lease must not target its own owner arena");
+    }
+    let backward = o.as_u64() > target.as_u64();
+    if backward {
+        #[cfg(feature = "debug-runtime")]
+        if !matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back) {
+            debug::ledger::violation("I1");
+        }
+        #[cfg(feature = "debug-runtime")]
+        if mode != ArenaMode::DynamicFree {
+            debug::ledger::violation("I5'");
+        }
+        assert!(
+            matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back),
+            "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
+        );
+        assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
+    }
     #[cfg(feature = "debug-runtime")]
-    let mut class = debug::ledger::LeaseClass::External;
-    let in_d = RUNTIME.with(|runtime| {
-        let mut runtime = runtime.borrow_mut();
-        let owner = lease_owner(&runtime, owner);
-        let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
-        let (mode, parent) = (control.mode, control.parent);
-        if let LeaseOwner::Dynamic(o) = owner {
-            // Before the gate below can activate the epoch: the first epoch is 1.
-            epoch::changed(epoch::Hook::Attribute);
-            #[cfg(feature = "debug-runtime")]
-            {
-                class = debug::ledger::LeaseClass::Ordered;
-            }
-            if o == target {
-                #[cfg(feature = "debug-runtime")]
-                if audit {
-                    debug::ledger::bump(|c| c.self_lease += 1);
-                }
-                #[cfg(feature = "debug-runtime")]
-                assert!(audit, "L0: a counted lease must not target its own owner arena");
-                #[cfg(not(feature = "debug-runtime"))]
-                panic!("L0: a counted lease must not target its own owner arena");
-            }
-            if o.as_u64() > target.as_u64() {
-                #[cfg(feature = "debug-runtime")]
-                if !matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back) {
-                    debug::ledger::violation("I1");
-                }
-                #[cfg(feature = "debug-runtime")]
-                if mode != ArenaMode::DynamicFree {
-                    debug::ledger::violation("I5'");
-                }
-                assert!(
-                    matches!(origin, LeaseOrigin::HiddenRoot | LeaseOrigin::Back),
-                    "I1: a Strong or RegisterStrongRoot lease from a dynamic owner must go to a newer arena"
-                );
-                assert!(mode == ArenaMode::DynamicFree, "I5': a backward lease must target a free dynamic arena");
-                runtime.open_gate();
-                if origin == LeaseOrigin::Back {
-                    runtime.adaptive_backward = runtime
-                        .adaptive_backward
-                        .checked_add(1)
-                        .expect("adaptive_backward overflow");
-                } else {
-                    runtime.hidden_backward = runtime
-                        .hidden_backward
-                        .checked_add(1)
-                        .expect("hidden_backward overflow");
-                }
-                #[cfg(feature = "debug-runtime")]
-                {
-                    class = if origin == LeaseOrigin::Back {
-                        debug::ledger::LeaseClass::AdaptiveBackward
-                    } else {
-                        debug::ledger::LeaseClass::HiddenBackward
-                    };
-                }
-            }
-        }
-        if mode == ArenaMode::DynamicScoped {
-            let scope = parent.expect("scoped arena has a parent");
-            if !owner_is_confined_to(&runtime, owner, scope) {
-                #[cfg(feature = "debug-runtime")]
-                if audit {
-                    debug::ledger::bump(|c| c.scoped_escape += 1);
-                } else {
-                    panic!("Conf: counted lease escapes scoped arena (planner bug)");
-                }
-                #[cfg(not(feature = "debug-runtime"))]
-                panic!("Conf: counted lease escapes scoped arena (planner bug)");
-            }
-        }
-        matches!(owner, LeaseOwner::Dynamic(_))
-    });
-    // E3 (Policy T): the lease that flipped the gate seeded the policy's work inside the closure; publish it (no borrow is held).
-    collector::sync_pending();
+    let class = match (backward, origin) {
+        (false, _) => debug::ledger::LeaseClass::Ordered,
+        (true, LeaseOrigin::Back) => debug::ledger::LeaseClass::AdaptiveBackward,
+        (true, _) => debug::ledger::LeaseClass::HiddenBackward,
+    };
     #[cfg(not(feature = "debug-runtime"))]
     let class = ();
-    (class, in_d)
+    (class, backward)
+}
+
+/// Conf (for every owner): a counted lease on a scoped arena stays inside the scope `parent`.
+fn check_confined(runtime: &RuntimeState, owner: LeaseOwner, parent: Option<ArenaId>) {
+    if !owner_is_confined_to(runtime, owner, parent.expect("scoped arena has a parent")) {
+        #[cfg(feature = "debug-runtime")]
+        if debug::ledger::audit_reports() {
+            debug::ledger::bump(|c| c.scoped_escape += 1);
+            return;
+        }
+        panic!("Conf: counted lease escapes scoped arena (planner bug)");
+    }
+}
+
+/// Attribution of a root lease `owner -> target` (`StrongRoot`, `HiddenRoot`); handles go through `create_lease`.
+/// Returns the ledger's class.
+pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: LeaseOrigin) -> Class {
+    let target = id_from_token(target);
+    let owner = id_from_token(owner);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let owner = lease_owner(owner, control(&runtime.controls, owner).mode);
+        let ArenaControl { mode, parent, .. } = *control(&runtime.controls, target);
+        let (class, backward) = judge_lease(owner, target, mode, origin);
+        if backward {
+            runtime.open_gate();
+            runtime.hidden_backward = runtime
+                .hidden_backward
+                .checked_add(1)
+                .expect("hidden_backward overflow");
+        }
+        if mode == ArenaMode::DynamicScoped {
+            check_confined(&runtime, owner, parent);
+        }
+        class
+    })
+}
+
+/// A new handle `source -> target`, all its steps in one borrow and in this order: both arenas are Alive, an adaptive target is free (I5'), the kind,
+/// the attribution of a counted lease, its count. Each arena is looked up once; the target again only after a step that needs the whole table: more than
+/// one level of parents, a scoped target, or the edge that opens the gate.
+///
+/// `slot` as in `refs::create_in`. Returns the kind and, for a counted lease, the ledger's class and whether its owner is in D.
+// No callback, drop glue or generated code runs in here, so nothing re-enters `RUNTIME`.
+#[inline(always)]
+pub(crate) fn create_lease(source: *mut c_void, target: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefKind, Option<(Class, bool)>) {
+    #[cfg(feature = "debug-runtime")]
+    let _mutation = debug::Mutation::begin();
+    let source = id_from_token(source);
+    RUNTIME.with(|runtime| {
+        let mut runtime = runtime.borrow_mut();
+        let runtime = &mut *runtime;
+        let from = control(&runtime.controls, source);
+        assert_eq!(from.state, ArenaState::Alive);
+        let (owner, depth, above) = (lease_owner(source, from.mode), from.depth, from.parent);
+        let target = id_from_token(target);
+        if source == target {
+            if adaptive {
+                check_adaptive_target(from.mode);
+            }
+            return (RefKind::Arena, None);
+        }
+        let mut to = control_mut(&mut runtime.controls, target);
+        assert_eq!(to.state, ArenaState::Alive);
+        if adaptive {
+            check_adaptive_target(to.mode);
+        }
+        let ArenaControl { mode, parent, depth: target_depth, .. } = *to;
+        if depth > target_depth + 1 {
+            if ancestor_at(&runtime.controls, above, depth - 1, target_depth) == Some(target) {
+                return (RefKind::Borrow, None);
+            }
+            to = control_mut(&mut runtime.controls, target);
+        } else if depth > target_depth && above == Some(target) {
+            return (RefKind::Borrow, None);
+        }
+        let kind = kind_by_age(source, target, adaptive);
+        let origin = match kind {
+            RefKind::Strong => LeaseOrigin::Strong,
+            RefKind::Back => LeaseOrigin::Back,
+            _ => {
+                add_weak_target(to);
+                return (kind, None);
+            }
+        };
+        let (class, backward) = judge_lease(owner, target, mode, origin);
+        if backward {
+            if !runtime.backward_seen {
+                runtime.open_gate();
+                to = control_mut(&mut runtime.controls, target);
+            }
+            runtime.adaptive_backward = runtime
+                .adaptive_backward
+                .checked_add(1)
+                .expect("adaptive_backward overflow");
+        }
+        if mode == ArenaMode::DynamicScoped {
+            check_confined(runtime, owner, parent);
+            to = control_mut(&mut runtime.controls, target);
+        }
+        let in_d = matches!(owner, LeaseOwner::Dynamic(_));
+        let edge = slot.filter(|_| in_d).map(|slot| (source.as_usize(), slot));
+        add_strong(to, &mut runtime.policy, &mut runtime.last_edge, &mut runtime.owner_hint, edge);
+        (kind, Some((class, in_d)))
+    })
 }
 
 #[cfg(test)]
@@ -2253,7 +2332,8 @@ unsafe extern "C" fn drop_strong_root(value: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void) {
-    let (_class, _) = attribute_lease(owner, target, LeaseOrigin::StrongRoot);
+    #[allow(clippy::let_unit_value)] // `Class` is `()` without the ledger
+    let _class = attribute_lease(owner, target, LeaseOrigin::StrongRoot);
     // The creator's initial count becomes the owner's lease; no retain happens here.
     #[cfg(feature = "debug-runtime")]
     debug::ledger::root_from_initial(owner.addr(), target.addr(), _class);
@@ -2394,34 +2474,32 @@ pub(crate) fn retain_lease(arena: *mut c_void, edge: Option<(usize, usize)>) {
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let RuntimeState { controls, policy, last_edge, owner_hint, .. } = &mut *runtime;
-        let control = controls
-            .get_mut(&id)
-            .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));
-        assert!(
-            matches!(
-                control.mode,
-                ArenaMode::DynamicFree | ArenaMode::DynamicScoped
-            ),
-            "strong reference target must be dynamic"
-        );
-        assert_eq!(
-            control.state,
-            ArenaState::Alive,
-            "strong target is not Alive"
-        );
-        let before = control.strong_count;
-        assert!(before > 0, "cannot resurrect an arena");
-        control.strong_count = before.checked_add(1).expect("arena strong_count overflow");
-        if let Some((owner, slot)) = edge {
-            control.internal_max.add();
-            *last_edge = (owner, slot, arena.addr());
-            // Off and `tracing` keep every bound unknown and never ask the hint.
-            if control.internal_max != InternalMax::UNKNOWN {
-                owner_hint.record(owner, slot, arena.addr());
-            }
-        }
-        policy.note_rc(id, before, control.strong_count);
+        add_strong(control_mut(controls, id), policy, last_edge, owner_hint, edge);
     });
+}
+
+/// Counts a lease on `control`; `edge` as in `retain_lease`.
+#[inline(always)]
+fn add_strong(control: &mut ArenaControl, policy: &mut policy::ActivePolicy, last_edge: &mut (usize, usize, usize), owner_hint: &mut policy::OwnerHint, edge: Option<(usize, usize)>) {
+    assert!(policy::is_dynamic(control.mode), "strong reference target must be dynamic");
+    assert_eq!(
+        control.state,
+        ArenaState::Alive,
+        "strong target is not Alive"
+    );
+    let before = control.strong_count;
+    assert!(before > 0, "cannot resurrect an arena");
+    control.strong_count = before.checked_add(1).expect("arena strong_count overflow");
+    let id = control.arena_id;
+    if let Some((owner, slot)) = edge {
+        control.internal_max.add();
+        *last_edge = (owner, slot, id.as_usize());
+        // Off and `tracing` keep every bound unknown and never ask the hint.
+        if control.internal_max != InternalMax::UNKNOWN {
+            owner_hint.record(owner, slot, id.as_usize());
+        }
+    }
+    policy.note_rc(id, before, control.strong_count);
 }
 
 /// Keeps `target` alive for as long as `owner` lives, if `target` is a live dynamic arena; any other arena
@@ -2435,7 +2513,8 @@ pub unsafe extern "C" fn bork_arena_root_strong_if_dynamic(owner: *mut c_void, t
             c.state == ArenaState::Alive && matches!(c.mode, ArenaMode::DynamicFree | ArenaMode::DynamicScoped)
         });
     if dynamic {
-        let (_class, _) = attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
+        #[allow(clippy::let_unit_value)] // as above
+        let _class = attribute_lease(owner, target, LeaseOrigin::HiddenRoot);
         retain_strong_internal(target);
         #[cfg(feature = "debug-runtime")]
         debug::ledger::acquire(debug::ledger::Kind::Root, Some(owner.addr()), target.addr(), Some(_class));
@@ -2514,7 +2593,7 @@ pub unsafe extern "C" fn bork_arena_release_strong(arena: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn bork_arena_retain_weak(arena: *mut c_void) {
-    retain_weak_target_internal(arena);
+    with_control_mut(arena, add_weak_target);
 }
 
 #[no_mangle]
@@ -2544,43 +2623,32 @@ pub unsafe extern "C" fn bork_arena_weak_upgrade(arena: *mut c_void) -> bool {
     upgraded
 }
 
+/// The ancestor at depth `to` of an arena at depth `from`, `at`. A child is one level below its parent and keeps the control of its parent, so the chain
+/// has exactly that length.
+fn ancestor_at(controls: &HashMap<ArenaId, ArenaControl>, mut at: Option<ArenaId>, from: usize, to: usize) -> Option<ArenaId> {
+    for _ in to..from {
+        at = control(controls, at.expect("broken arena parent chain")).parent;
+    }
+    at
+}
+
 fn is_ancestor(runtime: &RuntimeState, ancestor: ArenaId, source: ArenaId) -> bool {
-    let ancestor_depth = runtime
-        .controls
-        .get(&ancestor)
-        .unwrap_or_else(|| panic!("unknown arena handle {}", ancestor.as_u64()))
-        .depth;
-    let mut current = source;
-    let source_depth = runtime
-        .controls
-        .get(&source)
-        .unwrap_or_else(|| panic!("unknown arena handle {}", source.as_u64()))
-        .depth;
-    if ancestor_depth >= source_depth {
-        return false;
+    let ancestor_depth = control(&runtime.controls, ancestor).depth;
+    let source = control(&runtime.controls, source);
+    source.depth > ancestor_depth && ancestor_at(&runtime.controls, source.parent, source.depth - 1, ancestor_depth) == Some(ancestor)
+}
+
+/// The kind of a handle whose target is neither its source nor an ancestor of it. `adaptive` (RFC 0008 §5.2): a handle from a newer owner is a counted
+/// `Back` instead of a `Weak`.
+fn kind_by_age(source: ArenaId, target: ArenaId, adaptive: bool) -> RefKind {
+    match (source.as_u64() < target.as_u64(), adaptive) {
+        (true, _) => RefKind::Strong,
+        (false, true) => RefKind::Back,
+        (false, false) => RefKind::Weak,
     }
-    while runtime
-        .controls
-        .get(&current)
-        .unwrap_or_else(|| panic!("unknown arena handle {}", current.as_u64()))
-        .depth
-        > ancestor_depth
-    {
-        current = runtime
-            .controls
-            .get(&current)
-            .and_then(|control| control.parent)
-            .expect("broken arena parent chain");
-    }
-    current == ancestor
 }
 
 pub(crate) fn classify_internal(source: *mut c_void, target: *mut c_void) -> RefKind {
-    classify_with(source, target, false)
-}
-
-/// `adaptive` (RFC 0008 §5.2): a handle from a newer owner is a counted `Back` instead of a `Weak`.
-pub(crate) fn classify_with(source: *mut c_void, target: *mut c_void, adaptive: bool) -> RefKind {
     let source = id_from_token(source);
     let target = id_from_token(target);
     if source == target {
@@ -2589,27 +2657,16 @@ pub(crate) fn classify_with(source: *mut c_void, target: *mut c_void, adaptive: 
     if RUNTIME.with(|runtime| is_ancestor(&runtime.borrow(), target, source)) {
         return RefKind::Borrow;
     }
-    match (source.as_u64() < target.as_u64(), adaptive) {
-        (true, _) => RefKind::Strong,
-        (false, true) => RefKind::Back,
-        (false, false) => RefKind::Weak,
-    }
+    kind_by_age(source, target, false)
 }
 
-/// The target is Alive, and I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
-pub(crate) fn validate_adaptive_target(target: *mut c_void) {
-    let target = id_from_token(target);
-    RUNTIME.with(|runtime| {
-        let runtime = runtime.borrow();
-        let control = runtime.controls.get(&target).unwrap_or_else(|| panic!("unknown arena handle {}", target.as_u64()));
-        assert_eq!(control.state, ArenaState::Alive);
-        let mode = control.mode;
-        #[cfg(feature = "debug-runtime")]
-        if mode != ArenaMode::DynamicFree {
-            debug::ledger::violation("I5'");
-        }
-        assert!(mode == ArenaMode::DynamicFree, "I5': an adaptive Ref must target a free dynamic arena, found {mode:?}");
-    });
+/// I5' (RFC 0008 §6.3): every live adaptive target, whatever the resulting kind, is a free dynamic arena.
+fn check_adaptive_target(mode: ArenaMode) {
+    #[cfg(feature = "debug-runtime")]
+    if mode != ArenaMode::DynamicFree {
+        debug::ledger::violation("I5'");
+    }
+    assert!(mode == ArenaMode::DynamicFree, "I5': an adaptive Ref must target a free dynamic arena, found {mode:?}");
 }
 
 #[no_mangle]
@@ -3263,7 +3320,7 @@ mod tests {
     #[should_panic(expected = "weak reference target must be dynamic")]
     fn weak_reference_target_must_be_dynamic() {
         let lexical = bork_arena_push();
-        retain_weak_target_internal(lexical);
+        with_control_mut(lexical, add_weak_target);
     }
 }
 

@@ -831,14 +831,7 @@ pub(super) fn current_owner() -> u64 {
 
 /// Publishes whether the owner domain has work: the ONLY writer of `bork_gc_pending` besides `release_domain`.
 /// A domain that is not the owner does nothing, so it can never clear another domain's flag.
-/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()` or `pressure_due`.
-pub(super) fn sync_pending() {
-    if DOMAIN_MIRROR.get() == 0 {
-        return;
-    }
-    RUNTIME.with(|runtime| sync_pending_of(&runtime.borrow()));
-}
-
+/// Call it after anything that can change `has_pending()` or `pressure_due`.
 pub(super) fn sync_pending_of(state: &RuntimeState) {
     if state.domain.is_none() {
         return;

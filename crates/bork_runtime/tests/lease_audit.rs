@@ -10,8 +10,11 @@ extern "C" {
     fn bork_arena_register_strong_root(owner: *mut c_void, target: *mut c_void);
     fn bork_arena_push() -> *mut c_void;
     fn bork_arena_pop(arena: *mut c_void);
+    fn bork_arena_strong_count(arena: *mut c_void) -> usize;
     fn bork_ref_create_adaptive_out(output: *mut [usize; 3], source: *mut c_void, target: *mut c_void, object: *mut c_void);
+    fn bork_ref_create_out(output: *mut [usize; 3], source: *mut c_void, target: *mut c_void, object: *mut c_void);
     fn bork_ref_drop(reference: *mut [usize; 3]);
+    fn bork_arena_alloc(arena: *mut c_void, size: usize, align: usize) -> *mut c_void;
 }
 
 fn child(case: &str) -> std::process::Output {
@@ -64,6 +67,19 @@ fn audit_child() {
                     bork_arena_release_strong(a);
                 }
             }
+            // Conf: a handle of a free dynamic owner to a scoped arena is reported, and the lease is still created and counted.
+            "conf_handle" => {
+                let parent = bork_arena_push();
+                let scoped = bork_arena_create_dynamic(parent, 1);
+                let mut handle = [0usize; 3];
+                bork_ref_create_out(&mut handle, older, scoped, bork_arena_alloc(scoped, 8, 8));
+                assert_eq!(bork_arena_strong_count(scoped), 2);
+                bork_ref_drop(&mut handle);
+                for a in [scoped, newer, older, free] {
+                    bork_arena_release_strong(a);
+                }
+                bork_arena_pop(parent);
+            }
             _ => unreachable!(),
         }
     }
@@ -112,4 +128,16 @@ fn adaptive_target_violation_is_visible_before_the_abort() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "I5' must still abort:\n{stderr}");
     assert!(stderr.contains("BORK_LEASE_AUDIT violation I5'"), "{stderr}");
+}
+
+/// RFC 0008 §11.2: under the audit an escape from a scope is counted instead of aborting, for a handle as for a root, and the ledger stays balanced.
+#[test]
+fn a_handle_that_escapes_its_scope_is_counted_and_balanced() {
+    let out = child("conf_handle");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the audit must not abort:\n{stderr}");
+    assert!(
+        stderr.contains("BORK_LEASE_AUDIT ordered_leases=1 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=1 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0"),
+        "{stderr}"
+    );
 }
