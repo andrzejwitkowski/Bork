@@ -18,6 +18,7 @@ use super::id_map::{mix, NEXT_SEED};
 use super::policy::CyclePolicy;
 use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
 use super::propagate_tests::{buffer, pad};
+use super::rehome_store_tests::{assign, Sequence};
 use super::*;
 use crate::refs::*;
 
@@ -30,7 +31,7 @@ const EAGER: GcConfig = GcConfig::with_mode(GcMode::Tracing, true);
 pub(super) const RC: GcConfig = GcConfig::with_mode(GcMode::Rc, false);
 pub(super) const RC_HYBRID: GcConfig = GcConfig::with_mode(GcMode::RcHybrid, false);
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn lock() -> std::sync::MutexGuard<'static, ()> {
     COLLECTOR_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -951,6 +952,8 @@ pub(super) struct World {
     stats: WeakStats,
     /// Polls that ran a real analysis while the model had garbage.
     reclaiming_polls: u64,
+    /// How `store_at` assigns: as the conversion of a local `ArenaRef` (#526), or a new handle straight into the slot.
+    conversion: Option<Sequence>,
     pub(super) sim: Sim,
 }
 
@@ -966,7 +969,7 @@ struct WeakStats {
 
 impl World {
     pub(super) fn new() -> Self {
-        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), reclaiming_polls: 0, sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
+        Self { nodes: Vec::new(), slots: Vec::new(), objects: Vec::new(), weak_handles: Vec::new(), observations: Vec::new(), stats: WeakStats::default(), reclaiming_polls: 0, conversion: None, sim: Sim { exists: vec![], creator: vec![], obs: vec![], edges: vec![], weaks: vec![], rc_owner_weaks_lost: 0, collected_owner_weaks_lost: 0, gate: false } }
     }
 
     /// Drop every `World` Weak slot whose model entry is gone. The slot storage lives in the owner
@@ -1137,6 +1140,18 @@ impl World {
                 break;
             }
         }
+    }
+
+    /// One safepoint under any K and WORK: the model collects when the runtime settled a generation.
+    unsafe fn poll(&mut self) {
+        let settled = || collector::stats().collections + noops();
+        let before = settled();
+        tracked_safepoint();
+        if settled() > before {
+            self.sim.collect();
+            self.sync_weak_handles();
+        }
+        self.check("poll");
     }
 
     unsafe fn force(&mut self) -> (i64, bool) {
@@ -1526,7 +1541,14 @@ impl World {
     unsafe fn store_at(&mut self, c: &mut Container, i: usize, to: usize) {
         let (a, t, slot) = (self.nodes[c.owner], self.nodes[to], c.ptr.add(i));
         let obj = object(t);
-        bork_ref_store_take_adaptive(slot, a, bork_ref_create_adaptive(a, t, obj));
+        match self.conversion {
+            None => bork_ref_store_take_adaptive(slot, a, bork_ref_create_adaptive(a, t, obj)),
+            Some(how) => {
+                // The local is older or newer than its target, by turns. It holds no lease of its own that could hide a missing event.
+                let kind = if self.sim.edges.len() % 2 == 0 { RefKind::Strong } else { RefKind::Weak };
+                assign(how, slot, a, bork_ref_clone_same_owner(RefHandle { control: t, object: obj, kind }), true);
+            }
+        }
         let new = self.book(c.owner, to, slot, obj);
         self.forget(c.edges[i].replace(new));
         self.check("store_at");
@@ -1582,10 +1604,11 @@ impl World {
 type Chronology = Vec<(Vec<usize>, u8, u64, u64)>;
 
 /// The last result is a fingerprint of the order of D after every step, which depends on the seeds of the maps.
-unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, super::policy::Pruned, u64) {
+unsafe fn run_containers(seed: u64, steps: usize, hint: bool, conversion: Option<Sequence>) -> (Chronology, super::policy::Pruned, u64) {
     tests_hooks::HINT_DISABLED.set(!hint);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let mut w = World::new();
+    let mut w = World { conversion, ..World::new() };
+    let every_safepoint = RUNTIME.with(|r| r.borrow().config.work_threshold == 0);
     let mut cs: Vec<Container> = Vec::new();
     let (mut log, mut order) = (Vec::with_capacity(steps), 0);
     for step in 0..steps {
@@ -1668,7 +1691,11 @@ unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, su
             _ => {}
         }
         if rng.below(10) < 7 {
-            w.safepoint();
+            if every_safepoint {
+                w.safepoint();
+            } else {
+                w.poll();
+            }
         }
         w.check(&format!("seed {seed} step {step}"));
         log.push((w.runtime_live(), flag(), collector::stats().collections + noops(), collector::stats().arenas_destroyed));
@@ -1689,8 +1716,8 @@ fn container_sequences_match_the_model_and_a_run_without_the_hint() {
     for (label, cfg) in [("rc", RC), ("rc-hybrid", RC_HYBRID)] {
         let (mut hits, mut misses, mut propagated, mut destroyed) = (0, [0; 5], 0, 0);
         for seed in 1..=150u64 {
-            let (with, p, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, true) }));
-            let (without, q, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, false) }));
+            let (with, p, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, true, None) }));
+            let (without, q, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, false, None) }));
             assert_eq!(q.hint_attempts, 0);
             if let Some(step) = (0..with.len()).find(|&i| with[i] != without[i]) {
                 panic!("{label} seed {seed} step {step}: with {:?}, without {:?}", with[step], without[step]);
@@ -1719,7 +1746,7 @@ fn the_seeds_of_the_maps_change_no_collection() {
             let with_maps = |first: u64| {
                 run(move || {
                     NEXT_SEED.set(first);
-                    with_config(cfg, || unsafe { run_containers(seed, 120, true) })
+                    with_config(cfg, || unsafe { run_containers(seed, 120, true, None) })
                 })
             };
             let (log, _, order) = with_maps(1);
@@ -1734,6 +1761,41 @@ fn the_seeds_of_the_maps_change_no_collection() {
         }
         eprintln!("map seeds {label}: destroyed={destroyed} reordered={reordered} of 150");
         assert!(destroyed >= 30 && reordered >= 75, "{label}: destroyed={destroyed}, D in another order in {reordered} of 150 runs");
+    }
+}
+
+/// #526: the conversion of a local, with its rehome and without. With WORK = 0 the same arenas go at the same steps, under every policy and EAGER (`off` has no
+/// steps to compare: `a_conversion_store_needs_no_rehome`). The same holds when only the age of a generation (K) decides. With both triggers
+/// at work the pressure may come later, so there every step is compared with the model alone: all garbage is covered and published, every collection takes all
+/// of it (the oracle), and nothing is left at the end.
+#[test]
+fn conversions_without_the_rehome_collect_the_same() {
+    /// A pressure that is never reached: only the age of a generation decides.
+    const NEVER: u64 = 1 << 40;
+    let _lock = lock();
+    let at = |cfg: GcConfig, k, work_threshold| GcConfig { k, work_threshold, ..cfg };
+    let mut configs = vec![("tracing eager", EAGER), ("rc eager", GcConfig { eager: true, ..RC }), ("rc-hybrid eager", GcConfig { eager: true, ..RC_HYBRID })];
+    for (label, cfg) in [("tracing", TRACING), ("rc", RC), ("rc-hybrid", RC_HYBRID)] {
+        configs.extend([(label, cfg), (label, at(cfg, 5, 0)), (label, at(cfg, 6, NEVER)), (label, at(cfg, 6, 12))]);
+    }
+    for (label, cfg) in configs {
+        let label = format!("{label} {}/{}", cfg.k, cfg.work_threshold);
+        let (mut destroyed, mut moved, mut progress, mut pressure) = (0, 0, 0, 0);
+        for seed in 1..=20u64 {
+            let go = |how| run(move || with_config(cfg, || unsafe { (run_containers(seed, 120, true, Some(how)).0, collector::stats()) }));
+            let ((today, stats), (new, _)) = (go(Sequence::Today), go(Sequence::WithoutRehome));
+            let first = (0..today.len()).find(|&i| today[i] != new[i]);
+            if matches!(cfg.work_threshold, 0 | NEVER) {
+                assert_eq!(first, None, "{label} seed {seed}: today {:?}, without the rehome {:?}", first.map(|i| &today[i]), first.map(|i| &new[i]));
+            }
+            moved += u64::from(first.is_some());
+            destroyed += stats.arenas_destroyed;
+            progress += stats.cause_active;
+            pressure += stats.cause_pressure;
+        }
+        eprintln!("conversions {label}: destroyed={destroyed} moved={moved} of 20, progress={progress} pressure={pressure}");
+        assert!(destroyed >= 20, "{label}: destroyed={destroyed}");
+        assert!(matches!(cfg.work_threshold, 0 | NEVER) || (progress > 0 && pressure > 0 && moved > 0), "{label}: progress={progress} pressure={pressure} moved={moved}");
     }
 }
 
