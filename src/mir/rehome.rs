@@ -70,15 +70,15 @@ fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statem
         // `Current` is the arena of the statement's region.
         && owner == slot_owner
         && rehome.region == store.region
-        && body.local(t1.local).is_some_and(|l| tcx.is_managed_ref(l.ty) && !tcx.is_adap_ref(l.ty))
-        && source.is_bare();
+        && body.local(t1.local).is_some_and(|l| tcx.is_managed_ref(l.ty) && !tcx.is_adap_ref(l.ty));
+    // If the source is a field, `Facts` has that read against the local.
     holds.then_some((source.local, t1.local, t2.local))
 }
 
 struct Facts {
     mentions: Vec<u32>,
-    /// Named reference locals of this body of which every handle they ever hold was made for a lexical arena, or is `None`, and the temporaries that fill them.
-    /// Anything that is not known to be harmless counts against a local.
+    /// Named reference locals of this body of which every handle they ever hold was made for a lexical arena, or is `None`. Anything that is not known to be harmless
+    /// counts against a local.
     lexical: Vec<bool>,
 }
 
@@ -155,12 +155,12 @@ impl Facts {
                 });
             }
         }
-        // From the locals that wait for nobody to those that wait for them. Who waits in a circle is never reached.
+        // From the locals and temporaries that wait for nobody to those that wait for them. Who waits in a circle is never reached.
         let mut lexical = vec![false; n];
         let mut ready: Vec<usize> = (0..n).filter(|&i| made[i] && !against[i] && waits[i] == 0).collect();
         while let Some(i) = ready.pop() {
             visit();
-            lexical[i] = true;
+            lexical[i] = named[i];
             for l in std::mem::take(&mut waiting[i]) {
                 let w = l.0 as usize;
                 waits[w] -= 1;
@@ -332,6 +332,7 @@ mod tests {
             ("a safepoint between", add(i + 1, StmtKind::CollectionSafepoint)),
             ("anything between the clone and the rehome", add(i, StmtKind::StorageLive(Local(0)))),
             ("t2 is read again", add(end, reads(t2))),
+            ("t2 is read by the terminator", Box::new(move |x| if let Some(t) = &mut x.blocks[b].term { t.kind = TermKind::Switch { value: Operand::Copy(Place::local(t2)), cases: vec![], otherwise: BlockId(0) } })),
             ("t2 is written before", add(0, StmtKind::Assign(Place::local(t2), Rvalue::Use(Operand::Const(Const::None))))),
             ("t2 is no temporary", Box::new(move |x| x.locals[t2.0 as usize].kind = LocalKind::Val)),
             ("something else is stored", store(|op, t1, _| if let RefOp::Store { value, .. } = op { *value = Operand::Move(Place::local(t1)) })),
@@ -362,10 +363,19 @@ mod tests {
             ("t1 is adaptive itself", Box::new(move |x| x.locals[t1.0 as usize].ty = x.locals[t2.0 as usize].ty)),
             ("t1 is no reference", Box::new(move |x| x.locals[t1.0 as usize].ty = int)),
             ("the source is a parameter", Box::new(move |x| x.locals[source.0 as usize].kind = LocalKind::Arg)),
+            ("the source is the temporary that a local was filled from", Box::new(move |x| if let StmtKind::Ref(RefOp::Clone { src, .. }) = &mut x.blocks[b].stmts[i - 1].kind { *src = Operand::Copy(Place::local(behind)) })),
             ("the source is a temporary", Box::new(move |x| x.locals[source.0 as usize].kind = LocalKind::Temp)),
             ("the source is borrowed", add(0, StmtKind::Borrow { dst: Place::local(Local(0)), src: Place::local(source), rw: true })),
             ("the source is captured", add(0, StmtKind::Assign(Place::local(Local(0)), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(Place::local(source))], by_ref: true, owned_refs: vec![false], arena: ArenaTarget::Current }))),
             ("the source is written by a call", call(source)),
+            ("one of two values of the source is unknown", Box::new(move |x| {
+                let (t3, unknown) = (Local(x.locals.len() as u32), Local(x.locals.len() as u32 + 1));
+                x.locals.extend([x.locals[t1.0 as usize].clone(), LocalDecl { kind: LocalKind::Arg, ..x.locals[source.0 as usize].clone() }]);
+                for kind in [StmtKind::Assign(Place::local(source), Rvalue::Use(Operand::Move(Place::local(t3)))), StmtKind::Ref(RefOp::Clone { dst: Place::local(t3), src: Operand::Copy(Place::local(unknown)) })] {
+                    let s = like(x, kind);
+                    x.blocks[0].stmts.insert(0, s);
+                }
+            })),
             ("what the source is filled from is written by a call too", call(behind)),
             ("nothing says what the source is filled from", Box::new(move |x| for s in x.blocks.iter_mut().flat_map(|k| &mut k.stmts) { if matches!(&s.kind, StmtKind::Ref(RefOp::Create { dst, .. }) if dst.local == behind) { s.kind = StmtKind::CollectionSafepoint } })),
             ("the source is made for an object's arena", Box::new(move |x| for s in x.blocks.iter_mut().flat_map(|k| &mut k.stmts) { if let StmtKind::Ref(RefOp::Create { source, .. }) = &mut s.kind { *source = ArenaTarget::ObjectArena(t1) } })),
