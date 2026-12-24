@@ -143,6 +143,10 @@ fn a_map_can_be_copied_into_another() {
 fn the_seed_belongs_to_the_map() {
     let seeds: HashSet<u64> = (0..1000).map(|_| IdMap::<usize>::default().hasher().seed).collect();
     assert_eq!(seeds.len(), 1000, "two maps with one seed");
+    if std::env::var_os("BORK_TEST_MAP_SEED").is_none() {
+        let first = || std::thread::spawn(|| IdHash::default().seed).join().unwrap();
+        assert_ne!(first(), first(), "every thread starts at random");
+    }
 
     let mut map = IdMap::<usize>::default();
     let (seed, next) = (map.hasher().seed, NEXT_SEED.get());

@@ -1,6 +1,6 @@
-"""seed.py measure OUT | table OUT : does the speed depend on the random keys of the hash maps? One file per archive; 16 seeds x 3 runs, and as the noise 16 groups x 3 runs of one seed."""
+"""seed.py measure OUT [LIBS] | table OUT [LIBS] : does the speed depend on the random keys of the hash maps? One file per archive; 16 seeds x 3 runs, and as the noise 16 groups x 3 runs of one seed."""
 import sys; sys.path.insert(0, 'docs/mir/data/518/m0'); from m518 import *
-CELLS_, LIBS_, N = ['upd/rc', 'churn/rc', 'hcycle/rc', 'vec/rc'], ['A', 'B', 'D'], 16
+CELLS_, LIBS_, N = ['upd/rc', 'churn/rc', 'hcycle/rc', 'vec/rc'], (sys.argv[3] if sys.argv[3:] else 'A,B,D').split(','), 16
 if sys.argv[1] == 'measure':
     rng = random.Random(518); link('gnu', sorted({c.split('/')[0] for c in CELLS_}), LIBS_, [0]); os.environ['LD_PRELOAD'] = str(M/'seed.so')
     with open(sys.argv[2], 'w') as o:
