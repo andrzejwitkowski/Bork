@@ -228,16 +228,19 @@ mod tests {
     /// Breaks one condition of a place that qualifies.
     #[test]
     fn every_condition_is_needed() {
+        type Edit<'a> = Box<dyn Fn(&mut Body) + 'a>;
         let (body, tcx) = main_with(ASSIGN);
         let &(b, i) = redundant(&body, &tcx).iter().next().expect("the unchanged body has a place");
         let StmtKind::Ref(RefOp::Rehome { dst, owner, value: Operand::Move(taken), .. }) = body.blocks[b].stmts[i].kind.clone() else { panic!() };
         let source = match &body.blocks[b].stmts[i - 1].kind { StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) => p.local, other => panic!("{other:?}") };
         let (t1, t2) = (taken.local, dst.local);
+        // What the source was filled from.
+        let behind = body.blocks.iter().flat_map(|k| &k.stmts).find_map(|s| match &s.kind { StmtKind::Assign(d, Rvalue::Use(Operand::Move(t))) if d.local == source => Some(t.local), _ => None }).unwrap();
+        let call = |dest: Local| -> Edit { Box::new(move |x: &mut Body| if let Some(Terminator { kind, .. }) = &mut x.blocks[b].term { *kind = TermKind::Call { callee: "f".into(), args: vec![], hidden: vec![], dest: Place::local(dest), target: None, ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown } }) };
         let like = |body: &Body, kind| Statement { kind, ..body.blocks[b].stmts[i].clone() };
         let int = body.locals[0].ty;
         let other_region = RegionId(0);
         assert_ne!(body.blocks[b].stmts[i].region, other_region);
-        type Edit<'a> = Box<dyn Fn(&mut Body) + 'a>;
         let add = |at: usize, kind: StmtKind| -> Edit { Box::new(move |x: &mut Body| { let s = like(x, kind.clone()); x.blocks[b].stmts.insert(at, s) }) };
         let store = |f: fn(&mut RefOp, Local, Local)| -> Edit { Box::new(move |x: &mut Body| { let StmtKind::Ref(op) = &mut x.blocks[b].stmts[i + 1].kind else { panic!() }; f(op, t1, t2) }) };
         let rehome = |f: fn(&mut RefOp)| -> Edit { Box::new(move |x: &mut Body| { let StmtKind::Ref(op) = &mut x.blocks[b].stmts[i].kind else { panic!() }; f(op) }) };
@@ -250,6 +253,18 @@ mod tests {
             ("t2 is written before", add(0, StmtKind::Assign(Place::local(t2), Rvalue::Use(Operand::Const(Const::None))))),
             ("t2 is no temporary", Box::new(move |x| x.locals[t2.0 as usize].kind = LocalKind::Val)),
             ("something else is stored", store(|op, t1, _| if let RefOp::Store { value, .. } = op { *value = Operand::Move(Place::local(t1)) })),
+            ("another value is stored, t2 is read later", Box::new(move |x| {
+                let StmtKind::Ref(RefOp::Store { value, .. }) = &mut x.blocks[b].stmts[i + 1].kind else { panic!() };
+                *value = Operand::Move(Place::local(Local(0)));
+                let s = like(x, reads(t2));
+                x.blocks[b].stmts.push(s);
+            })),
+            ("another value was taken, t1 is older", Box::new(move |x| {
+                let StmtKind::Ref(RefOp::Clone { dst, .. }) = &mut x.blocks[b].stmts[i - 1].kind else { panic!() };
+                *dst = Place::local(Local(0));
+                let s = like(x, StmtKind::Assign(Place::local(t1), Rvalue::Use(Operand::Const(Const::None))));
+                x.blocks[0].stmts.insert(0, s);
+            })),
             ("t2 is copied into the store", store(|op, _, t2| if let RefOp::Store { value, .. } = op { *value = Operand::Copy(Place::local(t2)) })),
             ("t1 is read again", add(end, reads(t1))),
             ("t1 is no temporary", Box::new(move |x| x.locals[t1.0 as usize].kind = LocalKind::Var)),
@@ -267,7 +282,9 @@ mod tests {
             ("the source is a temporary", Box::new(move |x| x.locals[source.0 as usize].kind = LocalKind::Temp)),
             ("the source is borrowed", add(0, StmtKind::Borrow { dst: Place::local(Local(0)), src: Place::local(source), rw: true })),
             ("the source is captured", add(0, StmtKind::Assign(Place::local(Local(0)), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(Place::local(source))], by_ref: true, owned_refs: vec![false], arena: ArenaTarget::Current }))),
-            ("the source is the result of a call", Box::new(move |x| if let Some(Terminator { kind, .. }) = &mut x.blocks[b].term { *kind = TermKind::Call { callee: "f".into(), args: vec![], hidden: vec![], dest: Place::local(source), target: None, ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown } })),
+            ("the source is written by a call", call(source)),
+            ("what the source is filled from is written by a call too", call(behind)),
+            ("nothing says what the source is filled from", Box::new(move |x| for s in x.blocks.iter_mut().flat_map(|k| &mut k.stmts) { if matches!(&s.kind, StmtKind::Ref(RefOp::Create { dst, .. }) if dst.local == behind) { s.kind = StmtKind::CollectionSafepoint } })),
             ("the source is made for an object's arena", Box::new(move |x| for s in x.blocks.iter_mut().flat_map(|k| &mut k.stmts) { if let StmtKind::Ref(RefOp::Create { source, .. }) = &mut s.kind { *source = ArenaTarget::ObjectArena(t1) } })),
             ("the source is made for the result", Box::new(move |x| for s in x.blocks.iter_mut().flat_map(|k| &mut k.stmts) { if let StmtKind::Ref(RefOp::Create { source, .. }) = &mut s.kind { *source = ArenaTarget::ResultSink } })),
         ];

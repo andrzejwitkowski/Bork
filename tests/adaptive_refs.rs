@@ -395,11 +395,11 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
-        assert_eq!(ROWS.len(), 40, "the public adaptive corpus has 40 fixtures");
+        assert_eq!(ROWS.len(), 41, "the public adaptive corpus has 41 fixtures");
     }
 
     /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
-    /// which rows detect it. 40 fixtures × 2 runtimes × 3 collector configurations = 240 unique configuration keys.
+    /// which rows detect it. 41 fixtures × 2 runtimes × 3 collector configurations = 246 unique configuration keys.
     #[test]
     fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
@@ -426,7 +426,7 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
-        assert_eq!(seen.len(), 240, "the complete adaptive matrix is exactly 240 unique configurations");
+        assert_eq!(seen.len(), 246, "the complete adaptive matrix is exactly 246 unique configurations");
         // Durable evidence of a fully successful matrix: only written when every configuration passed and
         // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
         if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {

@@ -1,0 +1,25 @@
+statements are not adjacent: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome
+t2 is used again: caught by every_condition_is_needed
+t1 is used again: caught by every_condition_is_needed
+t1 and t2 need not be temporaries: caught by every_condition_is_needed
+what is stored is not what was rehomed: caught by every_condition_is_needed
+t1 is not what was taken: caught by every_condition_is_needed
+another owner: caught by every_condition_is_needed
+another region: caught by every_condition_is_needed
+the plain rehome too: caught by every_condition_is_needed
+the plain store too: caught by every_condition_is_needed
+t1 may be a `Ref`: caught by every_condition_is_needed
+t1 may be anything: caught by every_condition_is_needed
+a field is a source: caught by other_sources_keep_their_rehome
+any local is a source: caught by every_condition_is_needed, other_sources_keep_their_rehome
+a parameter is a source: caught by every_condition_is_needed, other_sources_keep_their_rehome
+a temporary is a source: caught by every_condition_is_needed
+an unknown use of the source is harmless: caught by every_condition_is_needed
+a local filled from a field: caught by other_sources_keep_their_rehome
+nothing writes the temporary: caught by every_condition_is_needed
+a call that writes the temporary: caught by every_condition_is_needed
+a call that writes the source: caught by every_condition_is_needed
+made for any arena: caught by every_condition_is_needed
+nothing is found: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome
+the statement before: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome
+24 of 24 caught
