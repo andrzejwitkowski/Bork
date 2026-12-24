@@ -199,6 +199,11 @@ impl Membership {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.pos.capacity()
+    }
+
     /// Every id once, at the index the map gives.
     #[cfg(test)]
     pub(super) fn is_exact(&self) -> bool {
@@ -763,11 +768,15 @@ impl CyclePolicy for TracingT {
             return false;
         }
         let mut m = Membership::default();
+        // Room for all of them at once: a table that grows while it is filled hashes every arena two or three times. The root is never in D.
+        m.pos.reserve(controls.len() - 1);
         for (&id, c) in controls {
             if c.state == ArenaState::Alive && is_dynamic(c.mode) {
                 m.insert(id);
             }
         }
+        // D stays, so its table gives back the room of the arenas outside it. Nothing is moved if there were only a few.
+        m.pos.shrink_to_fit();
         self.members = Some(m);
         // Policy T: seeds one batch; R relies on Theorem G2 (§7.2).
         if let PolicyState::Tracing { work } = &mut self.state {

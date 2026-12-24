@@ -39,6 +39,8 @@ mod trigger_tests;
 mod create_tests;
 #[cfg(test)]
 mod membership_tests;
+#[cfg(test)]
+mod table_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
