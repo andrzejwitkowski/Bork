@@ -1,0 +1,4 @@
+A   bb07167 bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e
+M1a archive of the runtime in this pull request a5f10bac693d3aed0d68849b6e834f9a8cd944cca236355ac3d5076242be1133
+program objects, tools and host as ../m0/MANIFEST.txt
+after the review: 6fe3e63c2c1a83630bd80a114c7465cd16698dd5a5a55bc17efcfddbeb2cf7e7, other line numbers, same instructions in three linked programs

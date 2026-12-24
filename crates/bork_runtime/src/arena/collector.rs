@@ -831,14 +831,17 @@ pub(super) fn current_owner() -> u64 {
 
 /// Publishes whether the owner domain has work: the ONLY writer of `bork_gc_pending` besides `release_domain`.
 /// A domain that is not the owner does nothing, so it can never clear another domain's flag.
-/// Call it with no `RUNTIME` borrow held, after anything that can change `has_pending()` or `pressure_due`.
-pub(super) fn sync_pending() {
-    if DOMAIN_MIRROR.get() == 0 {
-        return;
-    }
-    RUNTIME.with(|runtime| sync_pending_of(&runtime.borrow()));
-}
-
+///
+/// **Publication invariant:** outside a running collection the flag is what this function would write, because whoever changes one of its inputs calls it:
+/// - the configuration and the owner are fixed for the life of a domain;
+/// - the gate, the start of D and the work Policy T seeds (E3): `open_gate` (who joins or leaves D later is no input);
+/// - the work of Policy T, the candidates and a requested Full: `note`, from `release_lease` (E1) and `register_glue` (E2);
+/// - the pressure: `note_decrement` from `release_lease`, `note_alloc` from `with_payload_charged`;
+/// - a consumed generation: the collection, at its end. Until then the flag may still announce the batch that is being destroyed; a poll is turned away.
+///
+/// Attributing and counting a lease (`judge_lease`, `add_strong`) is not in the list. It moves the epoch, `strong_count`, `internal_max`, the owner hint
+/// and, through `note_rc`, the certificate. None of them is an input: `note_rc` neither queues work nor changes `pressure_due`, and the certificate is
+/// asked only after a poll has decided to collect. So a new lease publishes nothing unless it opens the gate (`check_published`).
 pub(super) fn sync_pending_of(state: &RuntimeState) {
     if state.domain.is_none() {
         return;
@@ -849,6 +852,16 @@ pub(super) fn sync_pending_of(state: &RuntimeState) {
             || CyclePolicy::has_pending(&state.policy)
             || state.trigger.pressure_due(state.config.work_threshold));
     super::bork_gc_pending.store(u8::from(pending), Ordering::Relaxed);
+}
+
+/// The publication invariant, asserted before every attribution.
+#[cfg(any(test, feature = "debug-runtime"))]
+pub(super) fn check_published(state: &RuntimeState) {
+    if state.domain.is_some() && !super::IN_DESTRUCTION.get() {
+        let published = super::bork_gc_pending.load(Ordering::Relaxed);
+        sync_pending_of(state);
+        assert_eq!(published, super::bork_gc_pending.load(Ordering::Relaxed), "bork_gc_pending is stale: a change of its inputs was not published");
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

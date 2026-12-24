@@ -1,0 +1,34 @@
+base bb071673fb2fa16f47bc59511b21984c9e55e21e tree ec35cb09372d8bf7e2dd58c8b9c2ebd6e2a4a114
+rustc 1.97.1 (8bab26f4f 2026-07-14);binary: rustc;commit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452;commit-date: 2026-07-14;host: x86_64-unknown-linux-gnu;release: 1.97.1;LLVM version: 22.1.6;
+Bork LLVM 23; Ubuntu clang version 21.1.8 (6ubuntu1); GNU ld (GNU Binutils for Ubuntu) 2.46; perf version 7.0.14
+7.0.0-44-generic
+Model name:                              AMD Ryzen AI 9 HX 470 w/ Radeon 890M
+governor powersave, CPU 2, sibling 14
+59a6392b6700f43ae8a598f77d914cf0eaf7241349831919d05b417c24cf0a59  bork
+bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e  lib/A/libbork_runtime.a
+00c07f62ba14c746747b8916b17116b771dec534cb75b0f8b6d2b981fa8027b0  lib/T/libbork_runtime.a
+6d8504853dd08a1ede4fe2130caa7f1b654c91048c6c571e11311f7302c5e2e8  lib/B1/libbork_runtime.a
+ab03399bcd81dbee677104e912b6bb4c8fbcf59cb4c14b8eb81d73e5c20f681b  lib/B2/libbork_runtime.a
+14f6c4a4992e4387d4249c1c61e69eea0f541144b82cfd17d1401446c50b7c96  lib/B3/libbork_runtime.a
+b8c2781db4063c664ae860984931b5847d85a2dcbd4af9320f7e9bd64e1b7bdf  lib/B/libbork_runtime.a
+dc88c0c749c5121c4ca0f4f5aab5b2b3c2630ea830f67d92503769ed898e8c98  lib/BX/libbork_runtime.a
+a8747d2ce680986d2aa734f0596165797ab031c6f82687fbe45181164cb342db  lib/C/libbork_runtime.a
+3e2e35f57a65d6dcd0a8f7db118392aafc3273fdc180d12035963699e5827ea6  lib/D/libbork_runtime.a
+023e55f55f5ba96c6a971cb6b48046ccb6bf7a8550a683dcf64014152de3d1b9  lib/DX/libbork_runtime.a
+b12a5a81cccfb24dc9586e17d383e746a50af235661e57d002e7cb5c05ebe2ae  lib/Ares/libbork_runtime.a
+6891307357752d07cb0966f3019b81280840d6c02939270cbbc3e5a587468de9  lib/Csplit/libbork_runtime.a
+9d0c79d3bc0708dd179ae7c25834b6486650d6509478f6e02a9a8283ea241452  lib/Csplitres/libbork_runtime.a
+a8747d2ce680986d2aa734f0596165797ab031c6f82687fbe45181164cb342db  lib/Csplitmap/libbork_runtime.a
+37deee5f2d7201588035db1ec45f3140069dbae771fbc7b6011e68f5df7cd452  o/upd.base.o
+bcb46cc591735982296c9447b686a5eaeebde61219e1c1c2ae67109fd4200690  o/pre.base.o
+5bbc94f6d2a2cf95fba301fcf23b6d977c14f06be1d96711736d7429cfb25eee  o/pop.base.o
+0e2cb30bd7e269a6c8cbbaa7a17663f63eb402fa78d1c2216042c0053aa7e75b  o/churn.base.o
+ae14da443bacdf4278043e7f671b8718d19ee0e7ab3fe9c88e6f2489e8ee8eeb  o/noalloc.base.o
+09ed890aed4165050d67475a74a3089aeb4a8c6f4872362b11bc8d04df5f6b97  o/phased.base.o
+6cf15db8667ee9ceb7d3285b524e9409316c5c4552518acbdb53001d3e6041bb  o/vec.base.o
+b6d86bbc2f872cbaf770c32f1f25df04602e2de38c6cbfb0b08771479a79ab82  o/hcycle.base.o
+5876d95740a6aa6792f82f973454cfdea769975020074abb35defb940d7ce1b8  o/hlex.base.o
+0e702a43b95a17b030ab25deb136944afbdf013b73b6c98a831a0fbe42494de3  o/fanout.base.o
+ef3d7a6a6947a269224a17aa491d0b02c002e365a9bdbfb7f400ce09064c2529  o/arena.base.o
+3c3c279a7aa6e6b6421d0bb7d40bfc56bac8f5cab8bd6542e4a03a27a5de3e6d  o/gate.base.o
+a361380549062f605c021193d2827a9a6b7fad3cd303325c3066e041e9d5b245  o/million.base.o

@@ -1,0 +1,43 @@
+śr., 23 gru 2026, 23:23:13 CET
+upd/off 19s {'sibling': 3}
+upd/rc 45s {'sibling': 7}
+upd/rc-hybrid 71s {'sibling': 9}
+upd/tracing 100s {'sibling': 13}
+pre/off 126s {'sibling': 18}
+pre/rc 153s {'sibling': 18}
+pop/off 178s {'sibling': 20}
+pop/rc 203s {'sibling': 22}
+churn/off 237s {'sibling': 25}
+churn/rc 263s {'sibling': 26}
+churn/rc-hybrid 290s {'sibling': 31, 'dropped after 4 tries': 1}
+noalloc/off 308s {'sibling': 31, 'dropped after 4 tries': 1}
+noalloc/rc 335s {'sibling': 31, 'dropped after 4 tries': 1}
+hcycle/rc 351s {'sibling': 32, 'dropped after 4 tries': 1}
+hlex/rc 406s {'sibling': 32, 'dropped after 4 tries': 1}
+vec/rc 418s {'sibling': 53, 'dropped after 4 tries': 5}
+phased/rc 436s {'sibling': 53, 'dropped after 4 tries': 5}
+fanout/rc 474s {'sibling': 54, 'dropped after 4 tries': 5}
+churn/rc/256/64 500s {'sibling': 54, 'dropped after 4 tries': 5}
+hcycle/rc/256/64 510s {'sibling': 57, 'dropped after 4 tries': 5}
+vec/rc/256/64 517s {'sibling': 59, 'dropped after 4 tries': 5}
+churn/rc/4096/16384 543s {'sibling': 59, 'dropped after 4 tries': 5}
+hcycle/rc/4096/16384 552s {'sibling': 64, 'dropped after 4 tries': 5}
+upd/off 27s {'sibling': 4}
+upd/rc 65s {'sibling': 13}
+pop/rc 101s {'sibling': 18}
+churn/rc 139s {'sibling': 18}
+noalloc/rc 177s {'sibling': 19}
+hcycle/rc 200s {'sibling': 24}
+arena/rc 10s {'sibling': 3}
+upd/off 12s {'sibling': 7, 'dropped after 4 tries': 1}
+pre/off 28s {'sibling': 8, 'dropped after 4 tries': 1}
+pop/rc 42s {'sibling': 8, 'dropped after 4 tries': 1}
+noalloc/rc 23s {'sibling': 1}
+hlex/rc 74s {'sibling': 4}
+upd/rc 43s {'sibling': 4}
+churn/rc 87s {'sibling': 7}
+hcycle/rc 26s {'sibling': 4}
+vec/rc 44s {'sibling': 18, 'dropped after 4 tries': 1}
+churn/off 34s {'sibling': 2}
+śr., 23 gru 2026, 23:40:36 CET
+CAMPAIGN DONE

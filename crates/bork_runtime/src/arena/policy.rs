@@ -603,6 +603,7 @@ impl TracingT {
     }
 
     /// A strong count changed. Every write of a count must reach this or change the graph epoch (RC-COVERAGE, §9.6).
+    /// Touches the certificate only: no work is queued, so there is nothing to publish (`collector::sync_pending_of`).
     #[inline]
     pub(super) fn note_rc(&mut self, id: ArenaId, before: usize, after: usize) {
         if let PolicyState::Trial(Trial { memo, .. }) = &mut self.state {

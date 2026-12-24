@@ -1,0 +1,23 @@
+--- crates/bork_runtime/src/arena/policy.rs
++++ crates/bork_runtime/src/arena/policy.rs
+@@ -251,6 +251,8 @@
+ }
+ 
+ #[cfg(any(test, feature = "debug-runtime"))]
++thread_local!(static SEEDS_GONE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
++#[cfg(any(test, feature = "debug-runtime"))]
+ thread_local!(static DESYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+ 
+ #[cfg(m1c = "last")]
+@@ -865,6 +867,11 @@
+             Batch::Full => analyze(Cow::Borrowed(members), None, false, controls, identify, Vec::new()),
+             Batch::Incremental(mut seed) => {
+                 seed.pos = amap::tag(seed.pos, amap::S);
++                #[cfg(any(test, feature = "debug-runtime"))]
++                for id in &seed.ids {
++                    assert!(DESYNC.get() || members.pos.contains_key(id) == in_d(controls, id).is_some_and(|c| is_dynamic(c.mode)), "M1b: D and the control of a candidate disagree");
++                    if !members.pos.contains_key(id) { SEEDS_GONE.set(SEEDS_GONE.get() + 1); eprintln!("m1b-gone"); }
++                }
+                 #[cfg(m1b)]
+                 {
+                     // The controls looked up here are those `analyze` needs.

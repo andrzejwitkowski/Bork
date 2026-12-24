@@ -217,7 +217,7 @@ mod cli {
     }
 
     /// One fixture's expectations. `expected` turns it into the outcome for one (runtime, collector) configuration; the
-    /// lease classes are separate because the gate opens on either (`attribute_lease`), so a row that only says "backward" cannot
+    /// lease classes are separate because the gate opens on either (`create_lease`, `attribute_lease`), so a row that only says "backward" cannot
     /// tell an adaptive lease from a hidden-root one.
     struct Row {
         fixture: &'static str,

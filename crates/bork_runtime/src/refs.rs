@@ -4,9 +4,8 @@ use std::ptr;
 use super::arena::epoch;
 use super::arena::{
     is_dynamic_arena,
-    attribute_lease, classify_with, register_glue, release_lease, release_strong_internal, retain_lease, release_weak_internal, validate_adaptive_target,
-    retain_strong_internal, retain_weak_internal, retain_weak_target_internal, state_of,
-    weak_upgrade_internal, ArenaState, GlueKind, LeaseOrigin, RefKind,
+    create_lease, register_glue, release_lease, release_strong_internal, release_weak_internal, retain_strong_internal, retain_weak_internal, state_of,
+    weak_upgrade_internal, ArenaState, GlueKind, RefKind,
 };
 
 #[repr(C)]
@@ -55,32 +54,16 @@ fn create_ref(source: *mut c_void, target: *mut c_void, object: *mut c_void, ada
 /// lease of an owner in D. An in-flight handle (`None`) is an external lease until something stores or registers it.
 // Inlined, like the other steps of a store below: without it the owner flag costs 2-3% there (#501).
 #[inline(always)]
-fn create_in(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
+pub(crate) fn create_in(source: *mut c_void, target: *mut c_void, object: *mut c_void, adaptive: bool, slot: Option<usize>) -> (RefHandle, bool) {
     #[cfg(feature = "debug-runtime")]
     super::arena::debug::diag::check_handle(target as usize, object as usize);
     assert!(!object.is_null(), "live Ref requires an object pointer");
-    assert_eq!(state_of(source), ArenaState::Alive);
-    if adaptive {
-        validate_adaptive_target(target);
-    } else {
-        assert_eq!(state_of(target), ArenaState::Alive);
+    let (kind, lease) = create_lease(source, target, adaptive, slot);
+    #[cfg(feature = "debug-runtime")]
+    if let Some((class, _)) = lease {
+        super::arena::debug::ledger::acquire(Kind::Handle, None, target.addr(), Some(class));
     }
-    let kind = classify_with(source, target, adaptive);
-    let mut in_d = false;
-    match kind {
-        RefKind::Strong | RefKind::Back => {
-            let origin = if kind == RefKind::Back { LeaseOrigin::Back } else { LeaseOrigin::Strong };
-            let (_class, dynamic) = attribute_lease(source, target, origin);
-            in_d = dynamic;
-            retain_lease(target, slot.filter(|_| in_d).map(|slot| (source.addr(), slot)));
-            #[cfg(feature = "debug-runtime")]
-            super::arena::debug::ledger::acquire(Kind::Handle, None, target.addr(), Some(_class));
-        }
-        RefKind::Weak => retain_weak_target_internal(target),
-        RefKind::Arena | RefKind::Borrow => {}
-        RefKind::None => unreachable!("live arenas never classify as None"),
-    }
-    (RefHandle { control: target, object, kind }, in_d)
+    (RefHandle { control: target, object, kind }, lease.is_some_and(|(_, in_d)| in_d))
 }
 
 #[no_mangle]
@@ -117,7 +100,7 @@ fn drop_ref_value(reference: RefHandle, slot: Option<usize>) {
 
 /// `edge`: the handle was in a slot of an owner in D.
 #[inline(always)]
-fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool) {
+pub(crate) fn drop_stored(reference: RefHandle, slot: Option<usize>, edge: bool) {
     match reference.kind {
         RefKind::Strong | RefKind::Back => {
             #[cfg(feature = "debug-runtime")]
@@ -317,7 +300,7 @@ fn store(destination: &mut RefHandle, destination_owner: *mut c_void, incoming: 
     let slot = (destination as *mut RefHandle).addr();
     let (new_value, mut in_d) = rehome_in(destination_owner, incoming, adaptive, Some(slot));
     let old = std::mem::replace(destination, new_value);
-    // A counted edge replaced by nothing counted. Counted by counted is reported by `attribute_lease`.
+    // A counted edge replaced by nothing counted. Counted by counted is reported by `create_lease`.
     if epoch::active() && counted(old.kind) && !counted(new_value.kind) && is_dynamic_arena(destination_owner) {
         epoch::changed(epoch::Hook::Store);
         in_d = true;
