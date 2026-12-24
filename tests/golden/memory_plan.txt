@@ -16,6 +16,14 @@ programs/build/adaptive_refs/container_in_unreachable_graph.bork: 3685..3688 Vec
 programs/build/adaptive_refs/conversion_matrix.bork: 668..672 Node Dynamic Program
 programs/build/adaptive_refs/conversion_matrix.bork: 764..770 Holder Lexical LexicalScope(6)
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: 491..495 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 495..499 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 537..541 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 579..583 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 1651..1655 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 2343..2347 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 2389..2393 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 2806..2810 Node Dynamic Program
+programs/build/adaptive_refs/conversion_store.bork: 2852..2856 Node Dynamic Program
 programs/build/adaptive_refs/elvis_ref.bork: 859..866 Counter Lexical LexicalScope(4)
 programs/build/adaptive_refs/elvis_ref.bork: 897..901 Node Dynamic Program
 programs/build/adaptive_refs/elvis_ref.bork: 917..923 Holder Lexical LexicalScope(4)

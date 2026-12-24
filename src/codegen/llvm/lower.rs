@@ -733,11 +733,16 @@ pub(super) fn lower_function<'ctx>(
         lower.blocks.push(block);
     }
     cx.builder.build_unconditional_branch(lower.blocks[0])?;
+    let redundant = crate::mir::rehome::redundant(body, &cx.tcx);
     for (i, block) in body.blocks.iter().enumerate() {
         cx.position_at_end(lower.blocks[i]);
-        for s in &block.stmts {
+        for (j, s) in block.stmts.iter().enumerate() {
             lower.locate(s.region, s.span);
-            lower.stmt(s)?;
+            match &s.kind {
+                // The store that follows makes the handle for the same owner and releases what it is given (#526).
+                StmtKind::Ref(RefOp::Rehome { dst, value, .. }) if redundant.contains(&(i, j)) => lower.store(dst, lower.ref_operand(value)?)?,
+                _ => lower.stmt(s)?,
+            }
             // Arguments are declared once the function's own region exists: a `Ref` argument registers its slot in it.
             if matches!(s.kind, StmtKind::RegionEnter(RegionId(0))) {
                 lower.declare_arguments()?;

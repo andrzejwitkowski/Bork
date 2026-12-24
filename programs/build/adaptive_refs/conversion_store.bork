@@ -1,0 +1,120 @@
+// exit: 0
+// stdout: 2\n3\n3\n2\n3\n3\n4\n2\n0\n2\n4\n4\n4\n0\n3\n3\n2\n2\n
+// An `ArenaRef` local assigned to a `Ref` field (#526). The store alone converts the handle; every way the lease can go is here once.
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+
+fun idOf(r: Ref<Node>): i32 {
+    if val n = r {
+        return n.id
+    }
+    return 0
+}
+
+fun peerOf(r: Ref<Node>): i32 {
+    if val n = r {
+        return idOf(n.peer)
+    }
+    return 0
+}
+
+fun main(): i32 {
+    val hub: Ref<Node> = Node(1, None)
+    val a: ArenaRef<Node> = Node(2, None)
+    val b: ArenaRef<Node> = Node(3, None)
+    if val h = hub {
+        // The local is older than its target, so it holds a lease of its own.
+        h.peer = a
+        println(peerOf(hub))
+        println(strongCount(a))
+        // The same target again, then another one.
+        h.peer = a
+        println(strongCount(a))
+        h.peer = b
+        println(strongCount(a))
+        println(strongCount(b))
+    }
+    // The owner is the target: no lease, before and after.
+    if val n = a {
+        n.peer = a
+        println(strongCount(a))
+        n.peer = None
+    }
+    {
+        // This local is newer than its target: it holds none, the field does.
+        val late: ArenaRef<Node> = a
+        if val h = hub {
+            h.peer = late
+        }
+        println(strongCount(a))
+    }
+    println(peerOf(hub))
+    // A variable that is empty and then filled. It is older than what it gets, so that outlives its block.
+    var w: ArenaRef<Node> = None
+    if val h = hub {
+        h.peer = w
+    }
+    println(peerOf(hub))
+    println(strongCount(a))
+    {
+        val short: ArenaRef<Node> = Node(4, None)
+        w = short
+        if val h = hub {
+            h.peer = w
+        }
+        println(peerOf(hub))
+        if val h = hub {
+            h.peer = None
+        }
+    }
+    if val h = hub {
+        h.peer = w
+    }
+    println(peerOf(hub))
+    // The field holds the last lease. A newer local holds none, so its target goes with the field, and the conversion finds nothing.
+    w = None
+    if val h = hub {
+        val gone: ArenaRef<Node> = h.peer
+        println(idOf(h.peer))
+        h.peer = None
+        h.peer = gone
+        println(idOf(h.peer))
+    }
+    // The field held the last lease of a chain that ends at the new target.
+    {
+        val c: ArenaRef<Node> = Node(5, None)
+        val d: ArenaRef<Node> = Node(6, None)
+        if val n = c {
+            n.peer = d
+        }
+        if val n = d {
+            n.peer = a
+        }
+        if val h = hub {
+            h.peer = c
+        }
+    }
+    println(strongCount(a))
+    if val h = hub {
+        h.peer = a
+    }
+    println(strongCount(a))
+    println(peerOf(hub))
+    // Cycles, for the collector.
+    var i = 0
+    while (i < 3) {
+        val x: ArenaRef<Node> = Node(7, None)
+        val y: ArenaRef<Node> = Node(8, None)
+        if val n = x {
+            n.peer = y
+        }
+        if val n = y {
+            n.peer = x
+        }
+        i = i + 1
+    }
+    println(peerOf(hub))
+    return 0
+}

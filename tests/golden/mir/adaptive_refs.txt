@@ -1917,6 +1917,753 @@ fn idOf (parent=true, sink=false) {
     goto bb1
 }
 
+== adaptive_refs/conversion_store.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Node [Temp]
+  let _4: Ref<Node> [Temp]
+  let _5: Ref<Node> [Val] hub
+  let _6: unit [Hidden(DynamicArena)]
+  let _7: Node [Temp]
+  let _8: ArenaRef<Node> [Temp]
+  let _9: ArenaRef<Node> [Val] a
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: Node [Temp]
+  let _12: ArenaRef<Node> [Temp]
+  let _13: ArenaRef<Node> [Val] b
+  let _14: Ref<Node> [Temp]
+  let _15: unit [Temp]
+  let _16: &Node [Val]
+  let _17: bool [Temp]
+  let _18: unit [Hidden(DebugScope)]
+  let _19: ArenaRef<Node> [Temp]
+  let _20: Ref<Node> [Temp]
+  let _21: Ref<Node> [Temp]
+  let _22: i32 [Temp]
+  let _23: ArenaRef<Node> [Temp]
+  let _24: i32 [Temp]
+  let _25: ArenaRef<Node> [Temp]
+  let _26: Ref<Node> [Temp]
+  let _27: ArenaRef<Node> [Temp]
+  let _28: i32 [Temp]
+  let _29: ArenaRef<Node> [Temp]
+  let _30: Ref<Node> [Temp]
+  let _31: ArenaRef<Node> [Temp]
+  let _32: i32 [Temp]
+  let _33: ArenaRef<Node> [Temp]
+  let _34: i32 [Temp]
+  let _35: ArenaRef<Node> [Temp]
+  let _36: unit [Temp]
+  let _37: &Node [Val]
+  let _38: bool [Temp]
+  let _39: unit [Hidden(DebugScope)]
+  let _40: ArenaRef<Node> [Temp]
+  let _41: Ref<Node> [Temp]
+  let _42: ArenaRef<Node> [Temp]
+  let _43: i32 [Temp]
+  let _44: unit [Hidden(DebugScope)]
+  let _45: ArenaRef<Node> [Temp]
+  let _46: ArenaRef<Node> [Val] late
+  let _47: Ref<Node> [Temp]
+  let _48: unit [Temp]
+  let _49: &Node [Val]
+  let _50: bool [Temp]
+  let _51: unit [Hidden(DebugScope)]
+  let _52: ArenaRef<Node> [Temp]
+  let _53: Ref<Node> [Temp]
+  let _54: ArenaRef<Node> [Temp]
+  let _55: i32 [Temp]
+  let _56: Ref<Node> [Temp]
+  let _57: i32 [Temp]
+  let _58: ArenaRef<Node> [Var] w
+  let _59: Ref<Node> [Temp]
+  let _60: unit [Temp]
+  let _61: &Node [Val]
+  let _62: bool [Temp]
+  let _63: unit [Hidden(DebugScope)]
+  let _64: ArenaRef<Node> [Temp]
+  let _65: Ref<Node> [Temp]
+  let _66: Ref<Node> [Temp]
+  let _67: i32 [Temp]
+  let _68: ArenaRef<Node> [Temp]
+  let _69: i32 [Temp]
+  let _70: unit [Hidden(DebugScope)]
+  let _71: unit [Hidden(DynamicArena)]
+  let _72: Node [Temp]
+  let _73: ArenaRef<Node> [Temp]
+  let _74: ArenaRef<Node> [Val] short
+  let _75: ArenaRef<Node> [Temp]
+  let _76: Ref<Node> [Temp]
+  let _77: unit [Temp]
+  let _78: &Node [Val]
+  let _79: bool [Temp]
+  let _80: unit [Hidden(DebugScope)]
+  let _81: ArenaRef<Node> [Temp]
+  let _82: Ref<Node> [Temp]
+  let _83: Ref<Node> [Temp]
+  let _84: i32 [Temp]
+  let _85: Ref<Node> [Temp]
+  let _86: unit [Temp]
+  let _87: &Node [Val]
+  let _88: bool [Temp]
+  let _89: unit [Hidden(DebugScope)]
+  let _90: Ref<Node> [Temp]
+  let _91: unit [Temp]
+  let _92: &Node [Val]
+  let _93: bool [Temp]
+  let _94: unit [Hidden(DebugScope)]
+  let _95: ArenaRef<Node> [Temp]
+  let _96: Ref<Node> [Temp]
+  let _97: Ref<Node> [Temp]
+  let _98: i32 [Temp]
+  let _99: Ref<Node> [Temp]
+  let _100: unit [Temp]
+  let _101: &Node [Val]
+  let _102: bool [Temp]
+  let _103: unit [Hidden(DebugScope)]
+  let _104: Ref<Node> [Temp]
+  let _105: ArenaRef<Node> [Temp]
+  let _106: ArenaRef<Node> [Val] gone
+  let _107: Ref<Node> [Temp]
+  let _108: i32 [Temp]
+  let _109: ArenaRef<Node> [Temp]
+  let _110: Ref<Node> [Temp]
+  let _111: Ref<Node> [Temp]
+  let _112: i32 [Temp]
+  let _113: unit [Hidden(DebugScope)]
+  let _114: unit [Hidden(DynamicArena)]
+  let _115: Node [Temp]
+  let _116: ArenaRef<Node> [Temp]
+  let _117: ArenaRef<Node> [Val] c
+  let _118: unit [Hidden(DynamicArena)]
+  let _119: Node [Temp]
+  let _120: ArenaRef<Node> [Temp]
+  let _121: ArenaRef<Node> [Val] d
+  let _122: ArenaRef<Node> [Temp]
+  let _123: unit [Temp]
+  let _124: &Node [Val]
+  let _125: bool [Temp]
+  let _126: unit [Hidden(DebugScope)]
+  let _127: ArenaRef<Node> [Temp]
+  let _128: Ref<Node> [Temp]
+  let _129: ArenaRef<Node> [Temp]
+  let _130: unit [Temp]
+  let _131: &Node [Val]
+  let _132: bool [Temp]
+  let _133: unit [Hidden(DebugScope)]
+  let _134: ArenaRef<Node> [Temp]
+  let _135: Ref<Node> [Temp]
+  let _136: Ref<Node> [Temp]
+  let _137: unit [Temp]
+  let _138: &Node [Val]
+  let _139: bool [Temp]
+  let _140: unit [Hidden(DebugScope)]
+  let _141: ArenaRef<Node> [Temp]
+  let _142: Ref<Node> [Temp]
+  let _143: ArenaRef<Node> [Temp]
+  let _144: i32 [Temp]
+  let _145: Ref<Node> [Temp]
+  let _146: unit [Temp]
+  let _147: &Node [Val]
+  let _148: bool [Temp]
+  let _149: unit [Hidden(DebugScope)]
+  let _150: ArenaRef<Node> [Temp]
+  let _151: Ref<Node> [Temp]
+  let _152: ArenaRef<Node> [Temp]
+  let _153: i32 [Temp]
+  let _154: Ref<Node> [Temp]
+  let _155: i32 [Temp]
+  let _156: i32 [Var] i
+  let _157: bool [Temp]
+  let _158: unit [Hidden(DebugScope)]
+  let _159: unit [Hidden(RegionArena)]
+  let _160: unit [Hidden(DebugScope)]
+  let _161: unit [Hidden(DynamicArena)]
+  let _162: Node [Temp]
+  let _163: ArenaRef<Node> [Temp]
+  let _164: ArenaRef<Node> [Val] x
+  let _165: unit [Hidden(DynamicArena)]
+  let _166: Node [Temp]
+  let _167: ArenaRef<Node> [Temp]
+  let _168: ArenaRef<Node> [Val] y
+  let _169: ArenaRef<Node> [Temp]
+  let _170: unit [Temp]
+  let _171: &Node [Val]
+  let _172: bool [Temp]
+  let _173: unit [Hidden(DebugScope)]
+  let _174: ArenaRef<Node> [Temp]
+  let _175: Ref<Node> [Temp]
+  let _176: ArenaRef<Node> [Temp]
+  let _177: unit [Temp]
+  let _178: &Node [Val]
+  let _179: bool [Temp]
+  let _180: unit [Hidden(DebugScope)]
+  let _181: ArenaRef<Node> [Temp]
+  let _182: Ref<Node> [Temp]
+  let _183: i32 [Temp]
+  let _184: Ref<Node> [Temp]
+  let _185: i32 [Temp]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceSome in r0
+  region r3 Block in r0
+  region r4 PresenceSome in r3
+  region r5 PresenceSome in r0
+  region r6 Block in r0
+  region r7 PresenceSome in r6
+  region r8 PresenceSome in r6
+  region r9 PresenceSome in r0
+  region r10 PresenceSome in r0
+  region r11 Block in r0
+  region r12 PresenceSome in r11
+  region r13 PresenceSome in r11
+  region r14 PresenceSome in r11
+  region r15 PresenceSome in r0
+  region r16 While in r0
+  region r17 PresenceSome in r16
+  region r18 PresenceSome in r16
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+    _3.0 = 1  // label "Node.id": i32 decl owner=fresh2
+    ref_store_fresh_adaptive _3.1 owner=fresh2 none  // label "Node.peer": Ref<Node> decl owner=fresh2
+    register_drop fresh2 _3.1 RefSlot
+    _4 = ref_create_adaptive source=current target=object_arena(_3) copy _3
+    _5 = move _4  // label "hub": Ref<Node> decl
+    register_drop current _5 RefSlot
+    _6 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _6
+    _7 = alloc Object { class: "Node" } in fresh6  // label "Node": Node
+    _7.0 = 2  // label "Node.id": i32 decl owner=fresh6
+    ref_store_fresh_adaptive _7.1 owner=fresh6 none  // label "Node.peer": Ref<Node> decl owner=fresh6
+    register_drop fresh6 _7.1 RefSlot
+    _8 = ref_create source=current target=object_arena(_7) copy _7
+    _9 = move _8  // label "a": ArenaRef<Node> decl
+    register_drop current _9 RefSlot
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _10
+    _11 = alloc Object { class: "Node" } in fresh10  // label "Node": Node
+    _11.0 = 3  // label "Node.id": i32 decl owner=fresh10
+    ref_store_fresh_adaptive _11.1 owner=fresh10 none  // label "Node.peer": Ref<Node> decl owner=fresh10
+    register_drop fresh10 _11.1 RefSlot
+    _12 = ref_create source=current target=object_arena(_11) copy _11
+    _13 = move _12  // label "b": ArenaRef<Node> decl
+    register_drop current _13 RefSlot
+    _14 = ref_clone copy _5
+    (_15, _16, _17) = observe copy _14
+    ref_drop move _14
+    switch copy _17 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _35 = ref_clone copy _9
+    (_36, _37, _38) = observe copy _35
+    ref_drop move _35
+    switch copy _38 [ 1 -> bb6, else -> bb7]
+  bb2:
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _18
+    observation_register current _15
+    _19 = ref_clone copy _9
+    _20 = ref_rehome_adaptive owner=object_arena(_16) move _19
+    ref_store_adaptive _16.1 owner=object_arena(_16) move _20
+    _21 = ref_clone copy _5
+    _22 = call peerOf(move _21) +current -> bb4
+  bb4:
+    intrinsic PrintlnInt(copy _22)
+    _23 = ref_clone copy _9
+    _24 = ref_count move _23
+    intrinsic PrintlnInt(copy _24)
+    _25 = ref_clone copy _9
+    _26 = ref_rehome_adaptive owner=object_arena(_16) move _25
+    ref_store_adaptive _16.1 owner=object_arena(_16) move _26
+    _27 = ref_clone copy _9
+    _28 = ref_count move _27
+    intrinsic PrintlnInt(copy _28)
+    _29 = ref_clone copy _13
+    _30 = ref_rehome_adaptive owner=object_arena(_16) move _29
+    ref_store_adaptive _16.1 owner=object_arena(_16) move _30
+    _31 = ref_clone copy _9
+    _32 = ref_count move _31
+    intrinsic PrintlnInt(copy _32)
+    _33 = ref_clone copy _13
+    _34 = ref_count move _33
+    intrinsic PrintlnInt(copy _34)
+    storage_dead _18
+    region_exit r1
+    collection_safepoint
+    goto bb1
+  bb5:
+    region_enter r3
+    storage_live _44
+    _45 = ref_clone copy _9
+    _46 = move _45  // label "late": ArenaRef<Node> decl
+    register_drop current _46 RefSlot
+    _47 = ref_clone copy _5
+    (_48, _49, _50) = observe copy _47
+    ref_drop move _47
+    switch copy _50 [ 1 -> bb9, else -> bb10]
+  bb6:
+    goto bb5
+  bb7:
+    region_enter r2
+    storage_live _39
+    observation_register current _36
+    _40 = ref_clone copy _9
+    _41 = ref_rehome_adaptive owner=object_arena(_37) move _40
+    ref_store_adaptive _37.1 owner=object_arena(_37) move _41
+    _42 = ref_clone copy _9
+    _43 = ref_count move _42
+    intrinsic PrintlnInt(copy _43)
+    ref_store_adaptive _37.1 owner=object_arena(_37) none
+    storage_dead _39
+    region_exit r2
+    collection_safepoint
+    goto bb5
+  bb8:
+    _54 = ref_clone copy _9
+    _55 = ref_count move _54
+    intrinsic PrintlnInt(copy _55)
+    storage_dead _44
+    region_exit r3
+    collection_safepoint
+    _56 = ref_clone copy _5
+    _57 = call peerOf(move _56) +current -> bb11
+  bb9:
+    goto bb8
+  bb10:
+    region_enter r4
+    storage_live _51
+    observation_register current _48
+    _52 = ref_clone copy _46
+    _53 = ref_rehome_adaptive owner=object_arena(_49) move _52
+    ref_store_adaptive _49.1 owner=object_arena(_49) move _53
+    storage_dead _51
+    region_exit r4
+    collection_safepoint
+    goto bb8
+  bb11:
+    intrinsic PrintlnInt(copy _57)
+    _58 = none  // label "w": ArenaRef<Node> decl
+    register_drop current _58 RefSlot
+    _59 = ref_clone copy _5
+    (_60, _61, _62) = observe copy _59
+    ref_drop move _59
+    switch copy _62 [ 1 -> bb13, else -> bb14]
+  bb12:
+    _66 = ref_clone copy _5
+    _67 = call peerOf(move _66) +current -> bb15
+  bb13:
+    goto bb12
+  bb14:
+    region_enter r5
+    storage_live _63
+    observation_register current _60
+    _64 = ref_clone copy _58
+    _65 = ref_rehome_adaptive owner=object_arena(_61) move _64
+    ref_store_adaptive _61.1 owner=object_arena(_61) move _65
+    storage_dead _63
+    region_exit r5
+    collection_safepoint
+    goto bb12
+  bb15:
+    intrinsic PrintlnInt(copy _67)
+    _68 = ref_clone copy _9
+    _69 = ref_count move _68
+    intrinsic PrintlnInt(copy _69)
+    region_enter r6
+    storage_live _70
+    _71 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _71
+    _72 = alloc Object { class: "Node" } in fresh71  // label "Node": Node
+    _72.0 = 4  // label "Node.id": i32 decl owner=fresh71
+    ref_store_fresh_adaptive _72.1 owner=fresh71 none  // label "Node.peer": Ref<Node> decl owner=fresh71
+    register_drop fresh71 _72.1 RefSlot
+    _73 = ref_create source=current target=object_arena(_72) copy _72
+    _74 = move _73  // label "short": ArenaRef<Node> decl
+    register_drop current _74 RefSlot
+    _75 = ref_clone copy _74
+    ref_store _58 owner=home(_58) move _75
+    _76 = ref_clone copy _5
+    (_77, _78, _79) = observe copy _76
+    ref_drop move _76
+    switch copy _79 [ 1 -> bb17, else -> bb18]
+  bb16:
+    _83 = ref_clone copy _5
+    _84 = call peerOf(move _83) +current -> bb19
+  bb17:
+    goto bb16
+  bb18:
+    region_enter r7
+    storage_live _80
+    observation_register current _77
+    _81 = ref_clone copy _58
+    _82 = ref_rehome_adaptive owner=object_arena(_78) move _81
+    ref_store_adaptive _78.1 owner=object_arena(_78) move _82
+    storage_dead _80
+    region_exit r7
+    collection_safepoint
+    goto bb16
+  bb19:
+    intrinsic PrintlnInt(copy _84)
+    _85 = ref_clone copy _5
+    (_86, _87, _88) = observe copy _85
+    ref_drop move _85
+    switch copy _88 [ 1 -> bb21, else -> bb22]
+  bb20:
+    storage_dead _70
+    region_exit r6
+    collection_safepoint
+    _90 = ref_clone copy _5
+    (_91, _92, _93) = observe copy _90
+    ref_drop move _90
+    switch copy _93 [ 1 -> bb24, else -> bb25]
+  bb21:
+    goto bb20
+  bb22:
+    region_enter r8
+    storage_live _89
+    observation_register current _86
+    ref_store_adaptive _87.1 owner=object_arena(_87) none
+    storage_dead _89
+    region_exit r8
+    collection_safepoint
+    goto bb20
+  bb23:
+    _97 = ref_clone copy _5
+    _98 = call peerOf(move _97) +current -> bb26
+  bb24:
+    goto bb23
+  bb25:
+    region_enter r9
+    storage_live _94
+    observation_register current _91
+    _95 = ref_clone copy _58
+    _96 = ref_rehome_adaptive owner=object_arena(_92) move _95
+    ref_store_adaptive _92.1 owner=object_arena(_92) move _96
+    storage_dead _94
+    region_exit r9
+    collection_safepoint
+    goto bb23
+  bb26:
+    intrinsic PrintlnInt(copy _98)
+    ref_store _58 owner=home(_58) none
+    _99 = ref_clone copy _5
+    (_100, _101, _102) = observe copy _99
+    ref_drop move _99
+    switch copy _102 [ 1 -> bb28, else -> bb29]
+  bb27:
+    region_enter r11
+    storage_live _113
+    _114 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _114
+    _115 = alloc Object { class: "Node" } in fresh114  // label "Node": Node
+    _115.0 = 5  // label "Node.id": i32 decl owner=fresh114
+    ref_store_fresh_adaptive _115.1 owner=fresh114 none  // label "Node.peer": Ref<Node> decl owner=fresh114
+    register_drop fresh114 _115.1 RefSlot
+    _116 = ref_create source=current target=object_arena(_115) copy _115
+    _117 = move _116  // label "c": ArenaRef<Node> decl
+    register_drop current _117 RefSlot
+    _118 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _118
+    _119 = alloc Object { class: "Node" } in fresh118  // label "Node": Node
+    _119.0 = 6  // label "Node.id": i32 decl owner=fresh118
+    ref_store_fresh_adaptive _119.1 owner=fresh118 none  // label "Node.peer": Ref<Node> decl owner=fresh118
+    register_drop fresh118 _119.1 RefSlot
+    _120 = ref_create source=current target=object_arena(_119) copy _119
+    _121 = move _120  // label "d": ArenaRef<Node> decl
+    register_drop current _121 RefSlot
+    _122 = ref_clone copy _117
+    (_123, _124, _125) = observe copy _122
+    ref_drop move _122
+    switch copy _125 [ 1 -> bb33, else -> bb34]
+  bb28:
+    goto bb27
+  bb29:
+    region_enter r10
+    storage_live _103
+    observation_register current _100
+    _104 = ref_clone copy _101.1
+    _105 = ref_rehome owner=current move _104
+    _106 = move _105  // label "gone": ArenaRef<Node> decl
+    register_drop current _106 RefSlot
+    _107 = ref_clone copy _101.1
+    _108 = call idOf(move _107) +current -> bb30
+  bb30:
+    intrinsic PrintlnInt(copy _108)
+    ref_store_adaptive _101.1 owner=object_arena(_101) none
+    _109 = ref_clone copy _106
+    _110 = ref_rehome_adaptive owner=object_arena(_101) move _109
+    ref_store_adaptive _101.1 owner=object_arena(_101) move _110
+    _111 = ref_clone copy _101.1
+    _112 = call idOf(move _111) +current -> bb31
+  bb31:
+    intrinsic PrintlnInt(copy _112)
+    storage_dead _103
+    region_exit r10
+    collection_safepoint
+    goto bb27
+  bb32:
+    _129 = ref_clone copy _121
+    (_130, _131, _132) = observe copy _129
+    ref_drop move _129
+    switch copy _132 [ 1 -> bb36, else -> bb37]
+  bb33:
+    goto bb32
+  bb34:
+    region_enter r12
+    storage_live _126
+    observation_register current _123
+    _127 = ref_clone copy _121
+    _128 = ref_rehome_adaptive owner=object_arena(_124) move _127
+    ref_store_adaptive _124.1 owner=object_arena(_124) move _128
+    storage_dead _126
+    region_exit r12
+    collection_safepoint
+    goto bb32
+  bb35:
+    _136 = ref_clone copy _5
+    (_137, _138, _139) = observe copy _136
+    ref_drop move _136
+    switch copy _139 [ 1 -> bb39, else -> bb40]
+  bb36:
+    goto bb35
+  bb37:
+    region_enter r13
+    storage_live _133
+    observation_register current _130
+    _134 = ref_clone copy _9
+    _135 = ref_rehome_adaptive owner=object_arena(_131) move _134
+    ref_store_adaptive _131.1 owner=object_arena(_131) move _135
+    storage_dead _133
+    region_exit r13
+    collection_safepoint
+    goto bb35
+  bb38:
+    storage_dead _113
+    region_exit r11
+    collection_safepoint
+    _143 = ref_clone copy _9
+    _144 = ref_count move _143
+    intrinsic PrintlnInt(copy _144)
+    _145 = ref_clone copy _5
+    (_146, _147, _148) = observe copy _145
+    ref_drop move _145
+    switch copy _148 [ 1 -> bb42, else -> bb43]
+  bb39:
+    goto bb38
+  bb40:
+    region_enter r14
+    storage_live _140
+    observation_register current _137
+    _141 = ref_clone copy _117
+    _142 = ref_rehome_adaptive owner=object_arena(_138) move _141
+    ref_store_adaptive _138.1 owner=object_arena(_138) move _142
+    storage_dead _140
+    region_exit r14
+    collection_safepoint
+    goto bb38
+  bb41:
+    _152 = ref_clone copy _9
+    _153 = ref_count move _152
+    intrinsic PrintlnInt(copy _153)
+    _154 = ref_clone copy _5
+    _155 = call peerOf(move _154) +current -> bb44
+  bb42:
+    goto bb41
+  bb43:
+    region_enter r15
+    storage_live _149
+    observation_register current _146
+    _150 = ref_clone copy _9
+    _151 = ref_rehome_adaptive owner=object_arena(_147) move _150
+    ref_store_adaptive _147.1 owner=object_arena(_147) move _151
+    storage_dead _149
+    region_exit r15
+    collection_safepoint
+    goto bb41
+  bb44:
+    intrinsic PrintlnInt(copy _155)
+    _156 = 0  // label "i": i32 decl
+    region_enter r16
+    storage_live _158
+    goto bb45
+  bb45:
+    _157 = lt(copy _156, 3)
+    switch copy _157 [ 1 -> bb46, else -> bb48]
+  bb46:
+    storage_live _160
+    _161 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _161
+    _162 = alloc Object { class: "Node" } in fresh161  // label "Node": Node
+    _162.0 = 7  // label "Node.id": i32 decl owner=fresh161
+    ref_store_fresh_adaptive _162.1 owner=fresh161 none  // label "Node.peer": Ref<Node> decl owner=fresh161
+    register_drop fresh161 _162.1 RefSlot
+    _163 = ref_create source=current target=object_arena(_162) copy _162
+    _164 = move _163  // label "x": ArenaRef<Node> decl
+    register_drop current _164 RefSlot
+    _165 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _165
+    _166 = alloc Object { class: "Node" } in fresh165  // label "Node": Node
+    _166.0 = 8  // label "Node.id": i32 decl owner=fresh165
+    ref_store_fresh_adaptive _166.1 owner=fresh165 none  // label "Node.peer": Ref<Node> decl owner=fresh165
+    register_drop fresh165 _166.1 RefSlot
+    _167 = ref_create source=current target=object_arena(_166) copy _166
+    _168 = move _167  // label "y": ArenaRef<Node> decl
+    register_drop current _168 RefSlot
+    _169 = ref_clone copy _164
+    (_170, _171, _172) = observe copy _169
+    ref_drop move _169
+    switch copy _172 [ 1 -> bb50, else -> bb51]
+  bb47:
+    _159 = region_reset r16
+    collection_safepoint
+    goto bb45
+  bb48:
+    storage_dead _158
+    region_exit r16
+    collection_safepoint
+    _184 = ref_clone copy _5
+    _185 = call peerOf(move _184) +current -> bb55
+  bb49:
+    _176 = ref_clone copy _168
+    (_177, _178, _179) = observe copy _176
+    ref_drop move _176
+    switch copy _179 [ 1 -> bb53, else -> bb54]
+  bb50:
+    goto bb49
+  bb51:
+    region_enter r17
+    storage_live _173
+    observation_register current _170
+    _174 = ref_clone copy _168
+    _175 = ref_rehome_adaptive owner=object_arena(_171) move _174
+    ref_store_adaptive _171.1 owner=object_arena(_171) move _175
+    storage_dead _173
+    region_exit r17
+    collection_safepoint
+    goto bb49
+  bb52:
+    _183 = add(copy _156, 1)
+    _156 = copy _183
+    storage_dead _160
+    goto bb47
+  bb53:
+    goto bb52
+  bb54:
+    region_enter r18
+    storage_live _180
+    observation_register current _177
+    _181 = ref_clone copy _164
+    _182 = ref_rehome_adaptive owner=object_arena(_178) move _181
+    ref_store_adaptive _178.1 owner=object_arena(_178) move _182
+    storage_dead _180
+    region_exit r18
+    collection_safepoint
+    goto bb52
+  bb55:
+    intrinsic PrintlnInt(copy _185)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn peerOf (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Ref<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Ref<Node> [Temp]
+  let _4: unit [Temp]
+  let _5: &Node [Val]
+  let _6: bool [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: Ref<Node> [Temp]
+  let _9: i32 [Temp]
+  region r0 Block
+  region r1 PresenceSome in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    register_drop current _1 RefSlot
+    _3 = ref_clone copy _1
+    (_4, _5, _6) = observe copy _3
+    ref_drop move _3
+    switch copy _6 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = 0
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _7
+    observation_register current _4
+    _8 = ref_clone copy _5.1
+    _9 = call idOf(move _8) +current -> bb4
+  bb4:
+    _0 = copy _9
+    storage_dead _7
+    storage_dead _2
+    region_exit r1
+    collection_safepoint
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn idOf (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Ref<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Ref<Node> [Temp]
+  let _4: unit [Temp]
+  let _5: &Node [Val]
+  let _6: bool [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _3 = ref_clone copy _1
+    (_4, _5, _6) = observe copy _3
+    ref_drop move _3
+    switch copy _6 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = 0
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _7
+    observation_register current _4
+    _0 = copy _5.0
+    storage_dead _7
+    storage_dead _2
+    region_exit r1
+    collection_safepoint
+    region_exit r0
+    collection_safepoint
+    return
+}
+
 == adaptive_refs/elvis_ref.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

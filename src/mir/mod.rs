@@ -11,6 +11,7 @@ pub mod layout;
 mod lease;
 pub mod plan;
 pub mod ref_expiry;
+pub mod rehome;
 pub mod print;
 pub mod safepoint;
 pub mod verify;

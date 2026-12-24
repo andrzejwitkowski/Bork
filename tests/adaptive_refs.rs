@@ -337,6 +337,8 @@ mod cli {
         row("elvis_ref.bork", 0, "1\n1\n7\n102\n7\n104\n", false),
         row("ref_to_arenaref_shortens_life.bork", 10, "1\n0\n", true),
         row("repeated_conversions.bork", 0, "600\n", false),
+        // #526: the store alone converts the local; `Off` keeps the three cycles at the end.
+        Row { retained_off: true, min_collections: (1, 1), min_destroyed: (6, 6), ..row("conversion_store.bork", 0, "2\n3\n3\n2\n3\n3\n4\n2\n0\n2\n4\n4\n4\n0\n3\n3\n2\n2\n", true) },
         // Task 2: paired adoption / plain control and the forward / structural / none no-gate controls.
         Row { retained_off: true, min_collections: (1, 1), ..row("s34a_holder_keeps_parent.bork", 1, "1\n", true) },
         row("s34c_plain_no_adoption.bork", 0, "0\n", false),

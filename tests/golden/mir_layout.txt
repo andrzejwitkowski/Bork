@@ -16,6 +16,8 @@ class Node size=4 align=4 fields=[0]
 class Holder size=24 align=8 fields=[0]
 == programs/build/adaptive_refs/conversion_none_and_returned_live.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/conversion_store.bork
+class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/elvis_ref.bork
 class Node size=4 align=4 fields=[0]
 class Counter size=4 align=4 fields=[0]
