@@ -25,6 +25,10 @@ mod policy_r_tests;
 mod destroy_set;
 #[cfg(test)]
 mod destroy_tests;
+// The maps keyed by an arena, and their hash (#518).
+mod id_map;
+#[cfg(test)]
+mod id_map_tests;
 // Graph Mutation Epoch (#499): tells whether the dynamic arena graph may have changed.
 pub(crate) mod epoch;
 #[cfg(test)]
@@ -44,9 +48,13 @@ mod table_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+#[cfg(any(test, feature = "debug-runtime"))]
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::num::NonZeroUsize;
+
+use id_map::IdMap;
 
 const PAGE_SIZE: usize = 4096;
 // Larger requests get their own system block; smaller ones live in pages.
@@ -203,15 +211,16 @@ pub(crate) struct DropEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), derive(Hash))]
 struct ArenaId(NonZeroUsize);
 
-/// The derived hash, counted: a lookup in any map keyed by an arena hashes the key once, wherever it is written.
-#[cfg(test)]
+/// One `write_usize` and nothing else, which is all that `IdHasher` takes. Equal ids are equal numbers, so they hash alike.
 impl std::hash::Hash for ArenaId {
+    #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // A lookup in any map keyed by an arena hashes the key once, wherever it is written.
+        #[cfg(test)]
         tests_hooks::HASHES.set(tests_hooks::HASHES.get() + 1);
-        self.0.hash(state);
+        state.write_usize(self.as_usize());
     }
 }
 
@@ -989,7 +998,7 @@ fn arena_dynamic_meta(a: &Arena) -> usize {
 struct RuntimeState {
     pool: ArenaPool,
     next_arena_id: usize,
-    controls: HashMap<ArenaId, ArenaControl>,
+    controls: IdMap<ArenaControl>,
     peak_controls: usize,
     peak_controls_capacity: usize,
     live_payloads: usize,
@@ -1402,7 +1411,7 @@ impl Drop for RuntimeState {
 impl RuntimeState {
     fn new() -> Self {
         let root_id = ArenaId::new(1);
-        let mut controls = HashMap::new();
+        let mut controls = IdMap::default();
         controls.insert(
             root_id,
             ArenaControl {
@@ -1475,11 +1484,11 @@ fn id_from_token(token: *mut c_void) -> ArenaId {
     ArenaId::from_token(token)
 }
 
-fn control(controls: &HashMap<ArenaId, ArenaControl>, id: ArenaId) -> &ArenaControl {
+fn control(controls: &IdMap<ArenaControl>, id: ArenaId) -> &ArenaControl {
     controls.get(&id).unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()))
 }
 
-fn control_mut(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> &mut ArenaControl {
+fn control_mut(controls: &mut IdMap<ArenaControl>, id: ArenaId) -> &mut ArenaControl {
     controls.get_mut(&id).unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()))
 }
 
@@ -2640,7 +2649,7 @@ pub unsafe extern "C" fn bork_arena_weak_upgrade(arena: *mut c_void) -> bool {
 
 /// The ancestor at depth `to` of an arena at depth `from`, `at`. A child is one level below its parent and keeps the control of its parent, so the chain
 /// has exactly that length.
-fn ancestor_at(controls: &HashMap<ArenaId, ArenaControl>, mut at: Option<ArenaId>, from: usize, to: usize) -> Option<ArenaId> {
+fn ancestor_at(controls: &IdMap<ArenaControl>, mut at: Option<ArenaId>, from: usize, to: usize) -> Option<ArenaId> {
     for _ in to..from {
         at = control(controls, at.expect("broken arena parent chain")).parent;
     }
@@ -2689,7 +2698,7 @@ pub unsafe extern "C" fn bork_arena_classify(source: *mut c_void, target: *mut c
     classify_internal(source, target)
 }
 
-fn alive_payload(controls: &mut HashMap<ArenaId, ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
+fn alive_payload(controls: &mut IdMap<ArenaControl>, id: ArenaId) -> (&mut Payload, ArenaMode) {
     let control = controls
         .get_mut(&id)
         .unwrap_or_else(|| panic!("unknown arena handle {}", id.as_u64()));

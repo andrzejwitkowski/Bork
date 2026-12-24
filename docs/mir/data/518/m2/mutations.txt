@@ -1,0 +1,15 @@
+all maps of a thread share a seed: caught by a_map_can_be_copied_into_another, the_maps_of_a_domain_have_different_seeds, the_seed_belongs_to_the_map
+the seed is drawn and not used: caught by a_map_can_be_copied_into_another, ids_spread_like_random_numbers, the_same_seed_replays_a_run
+the seed is not random: caught by the_seed_belongs_to_the_map
+the id is not hashed: caught by a_map_can_be_copied_into_another, ids_spread_like_random_numbers, tags_are_spread_too
+a plain multiplication: caught by ids_spread_like_random_numbers
+the last step of the mixer is missing: caught by ids_spread_like_random_numbers
+one multiplication of the mixer is missing: caught by ids_spread_like_random_numbers
+only the low half of the id is hashed: caught by equal_ids_hash_alike, ids_spread_like_random_numbers, tags_are_spread_too
+the low bit of the id is lost: caught by equal_ids_hash_alike, ids_spread_like_random_numbers
+a copy of a map gets another seed: caught by the_seed_belongs_to_the_map
+every hash draws a seed: caught by equal_ids_hash_alike
+D takes the seed of the controls: caught by the_maps_of_a_domain_have_different_seeds
+some seeds let the work wait: caught by the_seeds_of_the_maps_change_no_collection
+some seeds let the owner hint pass unchecked: caught by an abort
+14 of 14 caught

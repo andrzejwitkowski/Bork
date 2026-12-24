@@ -12,12 +12,12 @@
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
 use super::collector;
 use super::epoch::GraphEpochToken;
 use super::gc_config::GcMode;
+use super::id_map::{mix, IdMap};
 use super::{ArenaControl, ArenaId, ArenaMode, ArenaState, GlueKind, InternalMax, IN_DESTRUCTION};
 use crate::refs::counted_edge;
 use crate::trace::{covered_slot, for_each_lease, scan_cost, Lease};
@@ -104,12 +104,7 @@ pub(super) struct SetIdentity {
 
 impl SetIdentity {
     fn add(&mut self, id: ArenaId) {
-        // splitmix64 finalizer with two unrelated offsets.
-        fn mix(mut x: u64) -> u64 {
-            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            x ^ (x >> 31)
-        }
+        // Two unrelated offsets.
         self.members += 1;
         self.hash_lo = self.hash_lo.wrapping_add(mix(id.as_u64().wrapping_add(0x9e37_79b9_7f4a_7c15)));
         self.hash_hi = self.hash_hi.wrapping_add(mix(id.as_u64().wrapping_add(0x6a09_e667_f3bc_c909)));
@@ -143,7 +138,7 @@ pub(super) enum Batch {
 /// RFC 0008 §9.1: shared contract implemented by Policy T, R-pure and R-hybrid (#392).
 pub(super) trait CyclePolicy {
     /// The backward gate just opened: collect the arenas that already exist. Returns whether work was seeded.
-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool;
+    fn on_gate_open(&mut self, controls: &IdMap<ArenaControl>) -> bool;
     fn on_create(&mut self, id: ArenaId, mode: ArenaMode);
     /// `id`, a member of D, leaves Alive. Called at the Alive -> Destroying transition, not when the control block is freed.
     fn on_destroy(&mut self, id: ArenaId);
@@ -161,7 +156,7 @@ pub(super) trait CyclePolicy {
     fn take_work(&mut self, force_full: bool) -> Batch;
     /// Read-only analysis of the frozen snapshot (consumes `batch` so Incremental reuses its `pos` map). `truncate`: an `Incremental` may stop at
     /// arenas with a root of their own (RFC 0008 §9.7); a `Full` never does.
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError>;
+    fn collect(&self, controls: &IdMap<ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError>;
     /// Updates policy accounting once after a successful analysis, before `destroy_set`.
     fn charge(&mut self, full: bool, stats: Stats);
 }
@@ -178,7 +173,7 @@ pub(super) fn is_dynamic(mode: ArenaMode) -> bool {
 #[derive(Default, Clone, Debug)]
 pub(super) struct Membership {
     ids: Vec<ArenaId>,
-    pos: HashMap<ArenaId, usize>,
+    pos: IdMap<usize>,
 }
 
 impl Membership {
@@ -226,6 +221,11 @@ impl Membership {
     }
 
     #[cfg(test)]
+    pub(super) fn seed(&self) -> u64 {
+        self.pos.hasher().seed
+    }
+
+    #[cfg(test)]
     pub(super) fn ids(&self) -> &[ArenaId] {
         &self.ids
     }
@@ -238,7 +238,7 @@ impl Membership {
 /// `destroy_control` marks it Destroying and then takes it out, `destroy_set` the other way round, and between the two nothing asks. So membership is read
 /// from a control that is at hand, not looked up in D. D itself stays for `Full`, which needs its order and index. The debug runtime compares the two at
 /// every event and end of an arena (`check_member`) and, at every analysis, for all of D.
-fn in_d<'a>(controls: &'a HashMap<ArenaId, ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
+fn in_d<'a>(controls: &'a IdMap<ArenaControl>, id: &ArenaId) -> Option<&'a ArenaControl> {
     controls.get(id).filter(|c| c.state == ArenaState::Alive && is_dynamic(c.mode))
 }
 
@@ -259,7 +259,7 @@ fn is_boundary(c: &ArenaControl) -> bool {
 
 /// Whether the owner hint shows an edge from an arena with a root onto its target, a candidate in D without one (Lemmas H and H', §9.7).
 /// The slot is read only once an entry of the live owner covers it, so whatever the hint says is harmless. A hint without an edge is dropped.
-fn check_hint(controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint, p: &mut Pruned) -> bool {
+fn check_hint(controls: &IdMap<ArenaControl>, hint: &mut OwnerHint, p: &mut Pruned) -> bool {
     #[cfg(test)]
     if super::tests_hooks::HINT_DISABLED.get() || super::tests_hooks::PROPAGATION_DISABLED.get() {
         return false;
@@ -307,7 +307,7 @@ impl Membership {
     /// with a root, then what they reach through candidates (Lemma B). The front is also the queue, so nothing is allocated and each arena is scanned
     /// at most once. Stopping anywhere is sound: every arena in front is proven when it gets there.
     #[inline(never)]
-    fn prove(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hinted: Option<usize>, p: &mut Pruned) -> usize {
+    fn prove(&mut self, controls: &IdMap<ArenaControl>, hinted: Option<usize>, p: &mut Pruned) -> usize {
         let mut proven = 0;
         if let Some(i) = hinted {
             self.swap(i, 0);
@@ -395,7 +395,7 @@ pub(super) struct Memo {
     /// Up to `FEW` of them are in `few`, searched linearly: a certificate often dies within a few operations, and hashing
     /// those showed up in `op_ref_update`. Beyond that all are in `many`; one of the two is always empty.
     few: Vec<(ArenaId, usize)>,
-    many: HashMap<ArenaId, usize>,
+    many: IdMap<usize>,
     /// Analyses that could certify since the last hit.
     unused: u32,
     /// The graph of the last such analysis.
@@ -406,7 +406,7 @@ pub(super) struct Memo {
 
 impl Default for Memo {
     fn default() -> Self {
-        Self { cert: Err(Miss::None), few: Vec::new(), many: HashMap::new(), unused: 0, analysed: None, below: 0 }
+        Self { cert: Err(Miss::None), few: Vec::new(), many: IdMap::default(), unused: 0, analysed: None, below: 0 }
     }
 }
 
@@ -657,7 +657,7 @@ impl TracingT {
     /// Drops the candidates that are provably live (RFC 0008 §9.7): those with a lease from outside D, the one an edge found by the owner
     /// hint proves, and those a path of candidates connects to one. All that a live arena reaches is live, so the others still cover every dead arena. O(batch) and the budget of
     /// `prove`. Call it only at a stable safepoint. If no candidate in D is left, the caller consumes the batch (`Pruned::settles`).
-    pub(super) fn prune(&mut self, controls: &HashMap<ArenaId, ArenaControl>, hint: &mut OwnerHint) -> Pruned {
+    pub(super) fn prune(&mut self, controls: &IdMap<ArenaControl>, hint: &mut OwnerHint) -> Pruned {
         let mut p = Pruned::default();
         let PolicyState::Trial(r) = &mut self.state else { return p };
         p.original = r.next.ids.len() as u64;
@@ -744,6 +744,14 @@ impl TracingT {
         self.members.as_mut()
     }
 
+    #[cfg(test)]
+    pub(super) fn candidate_seed(&self) -> Option<u64> {
+        match &self.state {
+            PolicyState::Tracing { .. } => None,
+            PolicyState::Trial(r) => Some(r.next.seed()),
+        }
+    }
+
     #[cfg(any(test, feature = "debug-runtime"))]
     pub(super) fn candidates(&self) -> Option<Vec<ArenaId>> {
         match &self.state {
@@ -778,7 +786,7 @@ impl TracingT {
 }
 
 impl CyclePolicy for TracingT {
-    fn on_gate_open(&mut self, controls: &HashMap<ArenaId, ArenaControl>) -> bool {
+    fn on_gate_open(&mut self, controls: &IdMap<ArenaControl>) -> bool {
         if self.members.is_some() {
             return false;
         }
@@ -854,7 +862,7 @@ impl CyclePolicy for TracingT {
         }
     }
 
-    fn collect(&self, controls: &HashMap<ArenaId, ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError> {
+    fn collect(&self, controls: &IdMap<ArenaControl>, batch: Batch, truncate: bool, identify: bool) -> Result<Analysis, PolicyError> {
         let members = self.members.as_ref().ok_or(PolicyError::NotInitialized)?;
         if IN_DESTRUCTION.get() {
             return Err(PolicyError::InDestruction);
@@ -910,7 +918,7 @@ fn analyze<'c>(
     mut ctls: Vec<&'c ArenaControl>,
     d: Option<&Membership>,
     truncate: bool,
-    controls: &'c HashMap<ArenaId, ArenaControl>,
+    controls: &'c IdMap<ArenaControl>,
     identify: bool,
 ) -> Result<Analysis, PolicyError> {
     // Every dense index below is `< |D|` (and `S ⊆ D`), so this one check makes the later `as u32` casts lossless.

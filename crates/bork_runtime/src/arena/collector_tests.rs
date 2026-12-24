@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use super::collector::{self, domain_view};
 use super::gc_config::{with_config, GcConfig, GcMode};
 use super::hint_tests::grow;
+use super::id_map::{mix, NEXT_SEED};
 use super::policy::CyclePolicy;
 use super::policy_tests::{alive, dynamic, object, run, slot_in, Rng};
 use super::propagate_tests::{buffer, pad};
@@ -1580,12 +1581,13 @@ impl World {
 /// What a run did, step by step: the arenas alive, the flag, the generations settled and the arenas collected.
 type Chronology = Vec<(Vec<usize>, u8, u64, u64)>;
 
-unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, super::policy::Pruned) {
+/// The last result is a fingerprint of the order of D after every step, which depends on the seeds of the maps.
+unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, super::policy::Pruned, u64) {
     tests_hooks::HINT_DISABLED.set(!hint);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut w = World::new();
     let mut cs: Vec<Container> = Vec::new();
-    let mut log = Vec::with_capacity(steps);
+    let (mut log, mut order) = (Vec::with_capacity(steps), 0);
     for step in 0..steps {
         let live = w.live_vec();
         cs.retain(|c| live.contains(&c.owner));
@@ -1670,12 +1672,13 @@ unsafe fn run_containers(seed: u64, steps: usize, hint: bool) -> (Chronology, su
         }
         w.check(&format!("seed {seed} step {step}"));
         log.push((w.runtime_live(), flag(), collector::stats().collections + noops(), collector::stats().arenas_destroyed));
+        order = RUNTIME.with(|r| r.borrow().policy.membership().map_or(order, |d| d.ids().iter().fold(order, |h, id| mix(h ^ id.as_u64()))));
     }
     let seeds = collector::prune_stats().seeds;
     w.tear_down(&format!("seed {seed}"));
     assert_eq!(check_internal_max(), Ok(()));
     assert_eq!(tests_hooks::ORACLE_SKIPPED.get(), 0, "seed {seed}: a collection escaped the oracle");
-    (log, seeds)
+    (log, seeds, order)
 }
 
 /// The model decides what is garbage, the `Full` oracle checks every proof, and the run without the hint must reclaim the same arenas at the
@@ -1686,8 +1689,8 @@ fn container_sequences_match_the_model_and_a_run_without_the_hint() {
     for (label, cfg) in [("rc", RC), ("rc-hybrid", RC_HYBRID)] {
         let (mut hits, mut misses, mut propagated, mut destroyed) = (0, [0; 5], 0, 0);
         for seed in 1..=150u64 {
-            let (with, p) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, true) }));
-            let (without, q) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, false) }));
+            let (with, p, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, true) }));
+            let (without, q, _) = run(move || with_config(cfg, || unsafe { run_containers(seed, 120, false) }));
             assert_eq!(q.hint_attempts, 0);
             if let Some(step) = (0..with.len()).find(|&i| with[i] != without[i]) {
                 panic!("{label} seed {seed} step {step}: with {:?}, without {:?}", with[step], without[step]);
@@ -1701,6 +1704,36 @@ fn container_sequences_match_the_model_and_a_run_without_the_hint() {
         eprintln!("containers {label}: hits={hits} misses={misses:?} propagated={propagated} destroyed={destroyed}");
         assert!(hits >= 1000 && propagated > 0 && destroyed >= 100, "{label}: hits={hits} propagated={propagated} destroyed={destroyed}");
         assert!(misses.iter().all(|&m| m >= 5), "{label}: some kind of miss never happened: {misses:?}");
+    }
+}
+
+/// The seeds of the maps decide in which order D lists its arenas, and so in which order the drops of one garbage set run. They decide nothing else: whatever they
+/// are, the same arenas go at the same steps. `run_containers` compares every step with the model and every collection with a `Full`, and none may escape that oracle.
+#[test]
+fn the_seeds_of_the_maps_change_no_collection() {
+    let _lock = lock();
+    for (label, cfg) in [("rc", RC), ("rc-hybrid", RC_HYBRID)] {
+        let (mut destroyed, mut reordered) = (0, 0);
+        for seed in 1..=50u64 {
+            // Set before the first map of the thread, the one of the controls.
+            let with_maps = |first: u64| {
+                run(move || {
+                    NEXT_SEED.set(first);
+                    with_config(cfg, || unsafe { run_containers(seed, 120, true) })
+                })
+            };
+            let (log, _, order) = with_maps(1);
+            for first in [2, 0x5555_5555_5555_5555, u64::MAX] {
+                let (other, _, other_order) = with_maps(first);
+                if let Some(step) = (0..log.len()).find(|&i| log[i] != other[i]) {
+                    panic!("{label} seed {seed} step {step}: maps from 1 {:?}, from {first:#x} {:?}", log[step], other[step]);
+                }
+                reordered += usize::from(other_order != order);
+            }
+            destroyed += log.last().unwrap().3;
+        }
+        eprintln!("map seeds {label}: destroyed={destroyed} reordered={reordered} of 150");
+        assert!(destroyed >= 30 && reordered >= 75, "{label}: destroyed={destroyed}, D in another order in {reordered} of 150 runs");
     }
 }
 

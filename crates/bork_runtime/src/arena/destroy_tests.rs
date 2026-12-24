@@ -50,7 +50,7 @@ fn set_hook(hook: impl FnMut(usize) + 'static) {
     HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
 }
 
-fn log() -> Vec<usize> {
+pub(super) fn log() -> Vec<usize> {
     LOG.with(|l| l.borrow().clone())
 }
 
@@ -85,7 +85,7 @@ unsafe fn handle_edge(from: *mut c_void, to: *mut c_void) {
 }
 
 /// `n >= 2` logging nodes, each holding the next (the last holds a Back handle to the first). Held by nothing else.
-unsafe fn ring(n: usize) -> Vec<*mut c_void> {
+pub(super) unsafe fn ring(n: usize) -> Vec<*mut c_void> {
     let nodes: Vec<_> = (0..n).map(|_| node()).collect();
     for i in 0..n {
         handle_edge(nodes[i], nodes[(i + 1) % n]);

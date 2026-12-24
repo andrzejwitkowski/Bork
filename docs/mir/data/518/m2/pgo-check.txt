@@ -1,0 +1,37 @@
+The compiler of this change, built twice. Archives measured: M2 8d3125519ec181f4, M2pgo 76c0577bcde221c5.
+
+(1 was run first, before the second build removed its archive; 1b, 2 and 3 after it.)
+
+== 1. built with the temporary profile of M2: bork build --layout=pgo --layout-strict
+exit 0
+requested = pgo
+effective = pgo
+strict = true
+skipped = none
+pgo_profile_status = COMPATIBLE
+pgo_profile_sha3_256 = a4b82874e6a32284f7177e752f875a8047035e683f4bcc1f8e7a6a12c7081653
+runtime_origin = build.rs, pgo
+runtime_codegen_units = 1
+linked archive 76c0577bcde221c53c87b6a19e1678cbea8ed95c0678e642f3d05c04150a9a99
+
+== 1b. the same compiler after the second build had removed that archive
+error: --layout-strict: pgo (no archive at target/release/build/bork-0aa3fccd07c13b05/out/pgo/libbork_runtime.a)
+exit 2
+
+== 2. built with the profile in the repository, made for an older runtime: the same command
+error: --layout-strict: pgo (profile STALE: the runtime sources changed since the profile was made, run tools/pgo_runtime.sh)
+exit 2
+no program and no report were written
+
+== 3. the same without --layout-strict
+warning: effective layout: none; skipped: pgo (profile STALE: the runtime sources changed since the profile was made, run tools/pgo_runtime.sh)
+exit 0
+requested = pgo
+effective = none
+strict = false
+skipped = pgo (profile STALE: the runtime sources changed since the profile was made, run tools/pgo_runtime.sh)
+pgo_profile_status = STALE: the runtime sources changed since the profile was made, run tools/pgo_runtime.sh
+pgo_profile_sha3_256 = 8970428fbf81bcbd04f0503156da5788ddd85243dda842e8051c5f7a30604595
+runtime_origin = build.rs
+runtime_codegen_units = default
+linked archive 8d3125519ec181f4cfcd9b86f4b9464639b8fe41dd0e4a6d40599cdc23b12a79

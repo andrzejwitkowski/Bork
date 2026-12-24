@@ -1,0 +1,4 @@
+$ effects.py M1 M2
+DIFFERS phased.1 rc ('256', '64') ('peak_footprint_bytes=2695168', 'peak_footprint_bytes=2691072') ('class_reserved_bytes=1957888', 'class_reserved_bytes=1953792')
+DIFFERS phased.1 rc ('4096', '16384') ('peak_footprint_bytes=2691072', 'peak_footprint_bytes=2695168') ('class_reserved_bytes=1953792', 'class_reserved_bytes=1957888')
+138 runs of each, 10512 counters compared, 2 runs differ

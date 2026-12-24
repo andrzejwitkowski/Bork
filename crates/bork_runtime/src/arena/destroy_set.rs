@@ -8,8 +8,7 @@
 //! 2 run all drops; 3 verify; 4 recycle payloads (control blocks survive on the pins); 5 unpin, then drain the external
 //! work the drops queued through the existing RC worklist. Failure never resumes normal execution: see `TransactionGuard`.
 
-use std::collections::HashSet;
-
+use super::id_map::IdSet;
 use super::*;
 
 /// Printed before aborting on a violated entry precondition.
@@ -64,7 +63,7 @@ impl Drop for TransactionGuard {
 fn validate(g: &[ArenaId]) -> Result<(), DestroySetError> {
     RUNTIME.with(|runtime| {
         let runtime = runtime.borrow();
-        let mut seen = HashSet::new();
+        let mut seen = IdSet::default();
         for &id in g {
             let n = id.as_usize();
             if !seen.insert(id) {
