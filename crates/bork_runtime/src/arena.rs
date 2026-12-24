@@ -45,6 +45,8 @@ mod create_tests;
 mod membership_tests;
 #[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod rehome_store_tests;
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
