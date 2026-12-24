@@ -1,0 +1,25 @@
+// Not a hole: `genericCell` of `unrelated_scoped_arena_values.bork` without the unrelated object. The arena of the `Cell` may be a scoped one, because what
+// the `Ref` points at is the `Node`, in another arena. `ce23a72` refuses the edited program, for the reason of #530: a scoped arena exists, so any `Ref` might
+// point into it. The run says it is right (`flip_run.rs`).
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class Cell<T> {
+    value: T
+}
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun genericCell(a: Ref<Node>): i32 {
+    if val ar = a {
+        val c = Cell(ar.peer)
+        return idOf(c.value)
+    }
+    return 0
+}
+fun main(): i32 {
+    val b: Ref<Node> = Node(2, None)
+    val a: Ref<Node> = Node(1, b)
+    return genericCell(a)
+}

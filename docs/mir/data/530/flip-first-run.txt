@@ -1,3 +1,4 @@
+# HISTORICAL, and not complete: the first run (127e6c4) named a program by its file name, so 32 arenas of programs with one name hid each other. See flip-ce23a72.txt.
 flip.py ce23a72 final, on programs/ and holes/
 385 arenas: 43 accepted by BASE and accepted by NEW, 5 accepted by BASE and refused by NEW, 1 refused by BASE and accepted by NEW, 336 refused by BASE and refused by NEW
 address.bork	main	_2	K	accepted -> refused	main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
