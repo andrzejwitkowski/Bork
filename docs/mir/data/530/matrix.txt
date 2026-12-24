@@ -40,4 +40,18 @@ closure_type_argument_flows.bork | debug-runtime + audit | rc | ok | collections
 closure_type_argument_flows.bork | debug-runtime + audit | rc/eager | ok | collections=44
 closure_type_argument_flows.bork | debug-runtime + audit | rc-hybrid | ok | collections=1
 closure_type_argument_flows.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=44
-42 runs, 0 FAIL
+closure_of_a_callee_keeps_a_ref.bork | release | off | ok | 
+closure_of_a_callee_keeps_a_ref.bork | release | tracing | ok | collections=22
+closure_of_a_callee_keeps_a_ref.bork | release | tracing/eager | ok | collections=36
+closure_of_a_callee_keeps_a_ref.bork | release | rc | ok | collections=2
+closure_of_a_callee_keeps_a_ref.bork | release | rc/eager | ok | collections=36
+closure_of_a_callee_keeps_a_ref.bork | release | rc-hybrid | ok | collections=2
+closure_of_a_callee_keeps_a_ref.bork | release | rc-hybrid/eager | ok | collections=36
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | off | ok | 
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | tracing | ok | collections=22
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | tracing/eager | ok | collections=36
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | rc | ok | collections=2
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | rc/eager | ok | collections=36
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | rc-hybrid | ok | collections=2
+closure_of_a_callee_keeps_a_ref.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=36
+56 runs, 0 FAIL

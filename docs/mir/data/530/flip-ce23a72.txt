@@ -1,7 +1,7 @@
 flip.py ce23a72 HEAD flip-ce23a72.expected
-544 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 182 every free arena edited
-544 programs as they are: 541 accepted -> accepted, 0 accepted -> refused, 3 refused -> accepted, 0 refused -> refused
-427 edited arenas: 47 accepted -> accepted, 5 accepted -> refused, 6 refused -> accepted, 369 refused -> refused
+545 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 183 every free arena edited
+545 programs as they are: 541 accepted -> accepted, 0 accepted -> refused, 4 refused -> accepted, 0 refused -> refused
+431 edited arenas: 47 accepted -> accepted, 5 accepted -> refused, 6 refused -> accepted, 373 refused -> refused
 
 docs/mir/data/530/holes/address.bork main _2 K: accepted -> refused
   because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
@@ -18,6 +18,16 @@ docs/mir/data/530/holes/field.bork main _2 K: accepted -> refused
 docs/mir/data/530/holes/object.bork main _2 K: accepted -> refused
   because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
   NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork - unedited -: refused -> accepted
+  because: #530: a scoped arena exists, so every `Ref` might point into it, says BASE. The program is valid, its EXPECTED line and matrix.txt say what it does
+  BASE: handedOn: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: handedOn: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: inObject: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: inObject: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: outlives: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(5)) is passed to a call
+  BASE: outlives: bb6[4]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(5)) is not proven
+  BASE: outlives: bb7: Conf: a Ref that may point into scoped arena Dyn(Local(5)) is passed to a call
 
 programs/build/adaptive_refs/repeated_conversions.bork main _2 Node: accepted -> refused
   because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
@@ -115,4 +125,4 @@ programs/build/closures/closure_type_argument_flows.bork main _77 Node: refused 
   because: the object goes into a closure and into `take(n: Node)`, which makes no `Ref` of it; it is dead before the block ends. What BASE says is about the unedited program; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
   BASE refuses the program without the edit too: 1 findings, 0 of them not after the edit
 
-14 differences, 0 problems
+15 differences, 0 problems
