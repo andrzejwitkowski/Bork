@@ -1,0 +1,53 @@
+== measured programs, 11 programs
+    60  stores
+    34  rehomes
+    19  into a store, the same owner, the same class
+    19     of those: the source is a clone made just before
+    14     of those: statements between: 0
+     8  into a call of Vec
+     7  into a move into a local or the result
+     4     of those: statements between: 2
+     1     of those: statements between: 4
+        arena.bork: 0 rehomes, 0 into a store
+        churn.bork: 1 rehomes, 1 into a store
+        fanout.bork: 2 rehomes, 2 into a store
+        hcycle.bork: 5 rehomes, 3 into a store
+        hlex.bork: 5 rehomes, 3 into a store
+        noalloc.bork: 5 rehomes, 2 into a store
+        phased.bork: 3 rehomes, 1 into a store
+        pop.bork: 4 rehomes, 0 into a store
+        pre.bork: 2 rehomes, 2 into a store
+        upd.bork: 4 rehomes, 4 into a store
+        vec.bork: 3 rehomes, 1 into a store
+== programs/build, 473 programs
+   458  stores
+   154  rehomes
+   108  into a move into a local or the result
+    18  into a store, the same owner, the same class
+    18     of those: the source is a clone made just before
+    17     of those: statements between: 0
+    11  into a call of Vec
+     9  into a call of SegVec
+     6  into a call of watch
+     2  into a call of Stack
+     1     of those: statements between: 1
+
+upd rehome 500002 store_take 500003 clone 750003 drop_value 750003
+pre rehome 600000 store_take 600003 clone 900000 drop_value 900000
+churn rehome 100000 store_take 300000 clone 100000 drop_value 100000
+fanout rehome 100001 store_take 200003 clone 300002 drop_value 100002
+noalloc rehome 244000 store_take 165000 clone 327000 drop_value 325000
+hcycle rehome 9897 store_take 13499 clone 19796 drop_value 13196
+hlex rehome 308997 store_take 511999 clone 617996 drop_value 411996
+vec rehome 9197 store_take 12099 clone 18296 drop_value 12296
+phased rehome 95001 store_take 125001 clone 185002 drop_value 125002
+pop rehome 400000 store_take 400000 clone 500000 drop_value 500000
+time, cycles and instructions without the rehome / with it
+upd off 0.879 0.878 0.850
+upd rc 0.936 0.935 0.882
+pre off 0.862 0.862 0.815
+pre rc 0.869 0.867 0.816
+churn off 0.986 0.983 0.952
+churn rc 0.963 0.964 0.964
+fanout off 0.954 0.945 0.941
+fanout rc 1.084 1.081 0.954
