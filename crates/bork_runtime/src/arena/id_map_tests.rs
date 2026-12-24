@@ -123,7 +123,7 @@ fn copy(n: usize, places: usize, from: u64, to: u64) -> f64 {
     groups as f64 / n as f64
 }
 
-/// Reading one map in its order while another grows is what makes a shared seed quadratic: all that comes next belongs to the same part of the smaller table.
+/// Reading one map in its order while another grows is what makes a shared seed expensive, the more so the larger the maps: all that comes next belongs to the same part of the smaller table.
 /// The gate copies the controls into D that way; today it makes room first, but nothing should depend on that.
 #[test]
 fn a_map_can_be_copied_into_another() {

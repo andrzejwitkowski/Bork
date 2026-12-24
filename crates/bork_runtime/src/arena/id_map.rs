@@ -6,7 +6,7 @@
 //!
 //! **Every map has a random seed of its own**, drawn when the map is made and kept as long as it lives; it moves and is cloned with the map. Two maps must not
 //! share one: whoever copies a map into another reads the ids in the order of their hashes, and for a growing map with the same seed that is the order in which
-//! they collide. The opening of the gate got quadratic that way.
+//! they collide. A prototype whose table of D grew while the gate opened got superlinear that way.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

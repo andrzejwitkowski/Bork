@@ -1,5 +1,7 @@
 The compiler of this change, built twice. Archives measured: M2 8d3125519ec181f4, M2pgo 76c0577bcde221c5.
 
+(1 was run first, before the second build removed its archive; 1b, 2 and 3 after it.)
+
 == 1. built with the temporary profile of M2: bork build --layout=pgo --layout-strict
 exit 0
 requested = pgo

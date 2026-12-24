@@ -36,7 +36,7 @@ Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, `m1/` for the sum, and
 - Every measured cell PASSes against M1 and against bb07167, but for `arena_baseline`, UNRESOLVED as before. The same source without the new hash is level with M1, so the gain is the hash.
 - One gate **FAILed** and stays so: D, the candidates and S alone, with the controls left on SipHash, 1.163-1.358 in three programs. In such a mixed archive SipHash has a second caller and LLVM stops inlining it (`m2/inline.md`). The owner made an exception for that experimental archive only. M2 is one step: all maps keyed by `ArenaId` change together.
 - In small programs M2 depends more on the placement of the code (`op_ref_update` 3.0% against 1.3%). The slowest placement is still 0.83 of the fastest of M1 or better. For #517.
-- The same arenas die at the same safepoints: the output of all measured programs and 10,512 counters of the collector are equal (but for one page of memory in two runs, which varies without M2 too), and the tests with the ledger and the `Full` oracle pass.
+- Behaviour: the output of all measured programs and the totals of the collector (10,512 counters) are equal with M1 and M2, but for one page of memory in two runs, which varies without M2 too. The sets that are reclaimed are checked against a `Full` in the tests with the oracle, which pass.
 
 **After #518:** a rehome followed by a store classifies the same edge twice: #526.
 

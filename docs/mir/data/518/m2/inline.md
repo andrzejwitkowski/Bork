@@ -15,6 +15,7 @@ Decisions about `<DefaultHasher as Hasher>::write`, the body of SipHash:
 | Mm | `write_u32`, for the seed | **not inlined**, cost=510, threshold=325 |
 | Mm | `i32::hash`, for the seed | **not inlined**, cost=510, threshold=325 |
 | Mm | `hash_one` of the seed | **not inlined**, cost=395, threshold=325 |
+| Mcs | `write_usize`, for an `ArenaId` | inlined, cost=-14500, threshold=325 |
 | Mms | `write_usize`, for an `ArenaId` | inlined, cost=-14500, threshold=325 |
 | M2 | `write_u32`, for the seed | inlined, cost=-14650, threshold=325 |
 
@@ -25,5 +26,6 @@ In `op_ref_pop`, linked with the measured archive:
 | M1 | 90 | - | 0 | 69 |
 | Mc | 95 | 132 | 2 | 20 |
 | Mm | 95 | 132 | 2 | 59 |
+| Mcs | 90 | - | 0 | 22 |
 | Mms | 90 | - | 0 | 61 |
 | M2 | - | - | 0 | 0 |

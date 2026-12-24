@@ -82,7 +82,7 @@ D, the candidates and S are one type, so they change together. Placements, rc:
 **The FAIL** is of the archive in which only this group has the new hash: 1.222 (1.207-1.236), 1.358 (1.347-1.373) and 1.163 (1.151-1.175). The gate asked that the group alone must not FAIL.
 One of the three, `op_ref_pop`, never touches these maps and still executes 24% more instructions. So the maps are not the cause. The machine code and the decisions of the compiler show it (`inline.md`, made by `inline.py`):
 
-| archive | who uses SipHash | `DefaultHasher::write` in the hash of an `ArenaId` | `hash_one` + `write`, instructions |
+| archive | who uses SipHash | `DefaultHasher::write` in the hash of an `ArenaId` | `hash_one` + `write`, instructions in the code |
 |---|---|---|---|
 | M1 | the maps | inlined: cost -14,500, limit 325 | 90 |
 | controls alone; D, candidates, S alone | the other maps, **and the seed of the new ones** | **not inlined**: cost 510, limit 325 | 95 + 132, with a call |
@@ -90,7 +90,7 @@ One of the three, `op_ref_pop`, never touches these maps and still executes 24% 
 | M2 | the seed, once per thread | not there | - |
 
 LLVM takes 15,000 off the cost of a function with a single caller, because its only copy goes away. The seed of the new maps is made with SipHash, so in a mixed archive `write` has a second caller, loses that and stays a function of its own.
-Compiled for any length of input, it costs every hash of an id 60 more instructions (`op_ref_pop`: 83 hashes and 5,026 instructions more per iteration). All lookups of the controls pay that.
+There it is compiled for inputs of any length, and every hash of an id executes 60 instructions more (`op_ref_pop`: 83 hashes and 5,026 instructions more per iteration). All lookups of the controls pay that.
 
 As a check both archives were built once more without the second caller. This was done **after** the campaign, 21 placements x 3. **It explains the FAIL and does not turn it into a PASS:**
 
@@ -176,12 +176,12 @@ bb07167, M1 and M2, each as `none` and as `pgo` with a temporary profile of its 
 | runtime, ordinary and release | 421 + 15 pass in each |
 | runtime with the ledger: lease audit, the `Full` oracle at every analysis, registry, diagnostics | 484 + 25 pass |
 | programs through `bork build`: `trigger_safepoint`, `adaptive_publication`, `adaptive_refs`, `adaptive_analyses`, `adaptive_shapes`, `adaptive_timing`, `store_registration`, `debug_build`, and the corpus of `programs` in both runtimes, with `BORK_LEASE_AUDIT` and EAGER | 176 pass |
-| the measured programs, M1 against M2, four policies, three K/WORK: output and 10,512 counters of the collector (`effects.py`) | the same, but for one page of 4 KiB in two runs of `repeat_decrement_phased`; M1 alone varies between the same two values |
+| the measured programs, M1 against M2, four policies (`repeat_decrement_phased` and `adaptive_fanout` not under tracing), three K/WORK: output and 10,512 totals of the collector at exit (`effects.py`). It compares numbers and not the sets; those the oracle checks | the same, but for one page of 4 KiB in two runs of `repeat_decrement_phased`; M1 alone varies between the same two values |
 | exact numbers of hashes (`create_tests`, `membership_tests`, `table_tests`) | unchanged |
 | mutations (`mutations.txt`) | 12 of 12 caught |
 | left to CI | goldens, `mir_*`, `parser`, `layout`, `executable_gate*`, the rest of the workspace |
 
-**What stays as it is.** Which arenas die, and at which safepoint. The order inside one garbage set depended on a random seed before and does now; RFC 0008 promises none. No ABI, no field of `ArenaControl`, no default changed, no `unsafe`, no dependency.
+**What stays as it is.** When the collector runs and what it reclaims: no decision of it reads a hash. The order inside one garbage set depended on a random seed before and does now; RFC 0008 promises none. No ABI, no field of `ArenaControl`, no default changed, no `unsafe`, no dependency.
 
 **Replaying a test.** The order of the maps now depends on one number per thread. A failed test prints it, and with `BORK_TEST_MAP_SEED=<number>` it repeats. With SipHash that was not possible. The variable exists in test builds only.
 
