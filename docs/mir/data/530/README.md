@@ -1,11 +1,13 @@
 # #530: a valid program refused because of an unrelated scoped object
 
     KEEP
-    CONTRACT: closed. The type alone was not enough: 13 counterexamples, each now a test
+    CONTRACT: closed. The type alone was not enough: 15 programs that must stay refused, each now a test
     PROGRAMS: the 8 refused shapes of the issue and 18 more, in two programs, build and run in 14 configurations each: 28 runs, 0 FAIL
     CORPUS: 813 programs, 526 with the same machine code, 285 refused with the same words, 2 expected differences (the new programs)
-    MUTATIONS: 52 of 52 caught
-    NOT IN HERE: an `ArenaRef` field converted beside a scoped object is still refused, #532 (D2). Found on the way: #533, #534, #535
+    MUTATIONS: 64 of 64 caught, two of them the full walks over the contracts
+    WORK: grows with the bodies in 8 shapes of call graphs up to 12,000 bodies. Before: 72 million entries of contracts looked at in one of them, now 210,000
+    TIME: `bork build` as before; the analyses of the MIR 3.5% more on the corpus, up to twice for recursive functions that convert references
+    NOT IN HERE: an `ArenaRef` field converted beside a scoped object is still refused, #532 (D2). Found on the way: #533, #534, #535, #537
 
 The invariant and its proof are in RFC 0008 §17.1, "What an adaptive `Ref` may target". This file is the audit behind them and the evidence.
 
@@ -28,8 +30,9 @@ The prototype of the issue trusted the type `Ref<T>` and checked `Create`, `Reho
 | through a recursive callee, in a closure, in a recursive callee of a closure | the audit |
 | an object that `id(move n)` handed on: at once, through a local, first as an `ArenaRef`, into another callee | a mutation no test caught, in the first version of this change |
 | through a variable a closure captured by address; through a field another callee wrote | the search for more facts of that kind; the second was refused already |
+| over a variable that held a narrowed fact, written by a closure that has its address; over such a field | the review of the pull request (CodeRabbit); the second was refused already |
 
-They are `a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused` in `tests/executable_gate.rs`.
+They are `a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused` in `tests/executable_gate.rs`. The same for what a closure keeps in its environment is `a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured`.
 
 ## Where a `Ref<T>` comes from
 
@@ -83,13 +86,85 @@ On the 530 programs of the corpus that check, and the sources in the tests, abou
 
 | | |
 |---|---|
-| the tests on `main` before #530 | the counterexamples are refused there too; the other five new tests of `tests/executable_gate.rs` fail there |
+| the tests on `main` before #530 | what must be refused is refused there too; the other new tests of `tests/executable_gate.rs` fail there |
+| the program of the issue | word for word, without `Other`, and with `Other` after the assignment: built and run with both runtimes, the debug one under the lease audit (`the_program_of_issue_530_builds_and_runs`) |
 | the programs | `matrix.py`, `matrix.txt`: release and debug runtime with the lease audit, off, tracing, rc, rc-hybrid, each also EAGER. The audit finds nothing and nothing is left |
 | the corpus | `compare.py`, `compare.txt`, `compare.tsv`: the loaded sections of the executables, linked with one runtime archive |
 | the mutations | `mutate.py`, `mutations.txt`. The runs before the last found three things. One mutation nothing caught was a hole in the proof (`placed`). One was a second check of closures that capture by address, which nothing needs; it is gone. One was a missing test: a handle that waits as an argument while a block with a scoped arena runs |
-| the work | counted: 10,000 flows for 10,000 statements; a chain of 1000 functions takes 2001 analyses and a recursive component of 1000 takes 1001, both as before; 2001 instead of 1001 if the component adapts |
-| the cost | `bork build --emit-mir` of 79 programs with the unoptimized compiler: 3.63 s of user time, 3.53 s before, medians of 5. The runs of one compiler differ by more (3.42 to 4.06 s) |
+| the work | `src/mir/lease/scale_tests.rs`, `work.txt`: see "Cost" |
 
 The text of the LLVM IR cannot be compared: for 168 programs the compiler of `main` writes another text on every run, with the same machine code.
 
-NOT_RUN: a benchmark. No program that was accepted before has other machine code.
+## Cost
+
+### What was wrong
+
+To drop the premise of a recursive component, Phases B and C walked the whole map of contracts: `adapts.retain(|m, _| !scc.contains(m))`. With `c` components that drop it and `k` contracts already there that is `c * k` entries. Now each member is removed by name. The map is a type of its own (`Contracts`) with `get`, `insert` and `remove`,
+so there is no way to write such a walk outside of it.
+
+The second waste: Phase C analysed a component that adapts twice more although it knew nothing Phase B had not known. It keeps the result now.
+
+| 12,000 bodies | entries looked at, before | now | analyses, before | now |
+|---|---|---|---|---|
+| 6000 bodies that do not adapt, then 6000 components that call one each | 72,210,000 | 210,000 | 30,000 | 30,000 |
+| 12,000 components of one member | 108,000 | 108,000 | 48,000 | 24,000 |
+| 6000 of two, 4000 of three | 108,000 | 108,000 | 48,000 | 24,000 |
+
+Only the first shape shows the walk. In the others the components leave no contract behind, so the map stays small. (The entries "before" are those of the walks with the reuse of today; the analyses "before" follow from the counts for 1200 bodies.)
+
+### The audit
+
+`n` bodies, `s` statements, `p` parameters of a body. "New" is what #530 added.
+
+| where | unit, and how often | cost of one | in all | new? |
+|---|---|---|---|---|
+| Phase B | a body, once; twice in a component that drops its premise | the lease pass over it | at most `2n` analyses | the second one is |
+| Phase C | a body Phase B does not settle, once; twice as above | the same | at most `2n` | the second one is, and the analysis of a body with a closure call that seemed to adapt |
+| the rebuild after a body that is refused | all of Phase C again | | at most `2n` | no; the program is refused then |
+| a premise set or dropped | a member | `log n` | `n log n` | yes. The drop was `n` for a component |
+| a contract | a body | at most `p + 1` entries | the size of the result | yes |
+| `call_adapts` | a call | `p + log n` | | yes |
+| `BufEffects::total` | a block | `p + 1` | | the entries of `adapts` are |
+| `closures_keep` | the program, once | every statement once | `s` | yes |
+| `sigs` | a body, once; copied once or twice | `p` | | yes |
+| `check_flows` | a flow, once per verification | 1 if the types are one; a walk of the type only if they differ, or for the result of arithmetic (one type) | `s` | yes |
+| `may_hold` in the lease pass | a call, a capture | the size of the type | calls times types | no |
+| `placed`, `adap_open` in the state | a block, at every visit | the number of objects in locals | blocks times locals, as for `f`, `pv` and the other facts | the share of these two is |
+| `field_effects` | a body, a call | the number of fields it may write, with its callees | quadratic in a chain in which each body writes a field of its own | no: #537 |
+| the front end for one long function | | | more than linear | no: #537 |
+
+Not every result is linear in the program: the state of a block has the size of what is known there, and `field_effects` can have `n` entries for each of `n` bodies. What #530 adds has a fixed size for each parameter, and is not walked again.
+
+### Counted
+
+`scale_tests.rs` counts analyses, statements stepped over, members taken up, components analysed again, operations on contracts and the entries they look at, flows, and types looked into. The shapes: a chain; one component that does not adapt, and one that does; many of one, two and three members; components in a DAG; components after many bodies that do not adapt;
+many calls of one function; a large type; a long function. 12, 120 and 1200 bodies in every run of the tests, 12,000 with `--ignored`. From 1200 to 12,000 every count grows by ten. The counters are not in the compiler (`count!`).
+
+### Measured
+
+`cost.rs`, `cost.tsv`: the optimized compiler, medians of 9 in ms, the 2nd and the 8th in the file.
+
+| input | `Summaries::of`: `ce23a72` | first version of #536 | now | verification: `ce23a72` | now |
+|---|---|---|---|---|---|
+| 79 programs of the corpus, 374 bodies | 71.0 | 72.9 | 73.5 | 80.5 | 83.3 |
+| a chain of 4000 | 125 | 135 | 133 | 113 | 122 |
+| 4000 components of one member that adapt | 130 | 472 | 249 | 226 | 247 |
+| 2000 of two members | 128 | 465 | 248 | 228 | 246 |
+| 2000 that do not adapt, then 2000 components | 162 | 338 | 314 | 164 | 176 |
+| 2000 additions | 2.44 | 2.49 | 2.45 | 5.27 | 5.45 |
+| 300 stores of references | 1.43 | 1.55 | 1.48 | 2.90 | 3.00 |
+| a type of 200 classes, 200 calls | 25.8 | 26.3 | 27.1 | 20.6 | 22.3 |
+
+- The front end takes the same time in all three. Peak memory: at most 2 MB more (4000 bodies: 54 and 55 MB; 39 and 41 MB for the chain).
+- `bork build` of the 79 programs, CPU time without the linker: 9.21 s, 9.17 s and 9.19 s, medians of 4; the runs of one version differ by up to 0.8 s. Peak memory 68 MB in all three.
+- **What stays:** a recursive function that makes a `Ref` out of what it is given is analysed twice in Phase B, because the first result rests on a premise that turned out wrong, and twice in Phase C if it calls something Phase B knew less about. That is the factor of about 2 above. A call and a type comparison cost 3 to 8% of the analyses.
+- The first measurement (3.63 s against 3.53 s, with a compiler that was not optimized) could not decide anything and is withdrawn.
+
+## Status
+
+| | |
+|---|---|
+| PASS | the tests of the MIR, the gate, the lease pass and the LLVM generator; the 15 programs that must be refused; the program of the issue; matrix; corpus; 64 mutations; the bounds on the work |
+| FAIL | none |
+| UNRESOLVED | none for #530. Older: #537 |
+| NOT_RUN | benchmarks of the runtime (#503): no program that was accepted before has other machine code |

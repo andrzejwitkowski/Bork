@@ -1,8 +1,10 @@
 """mutate.py WORK_DIR [WORD] : every part of the argument of RFC 0008 §17.1 (#530) taken out, one at a time, on copies of the compiler without LLVM, two side by side. A mutation counts as caught only if
-the mutant compiled, tests started and one of them failed; the tests of the first group that caught it are named. WORD: only the mutations with it in their name. Repo root. Exit 1 if one is not caught.
+the mutant compiled, tests started and one of them failed; the tests of the first group that caught it are named. A mutation is one change, or a list of them. WORD: only the mutations with it in their name. Repo root. Exit 1 if one is not caught.
 WORK_DIR takes 3 GB and belongs on a disk: on a machine whose /tmp is a tmpfs it would be memory."""
 import concurrent.futures as cf, os, queue, re, shutil, subprocess, sys
 L, V, C, B = 'src/mir/lease.rs', 'src/mir/verify.rs', 'src/mir/lease/calls.rs', 'src/mir/lease/storage.rs'
+# The full walk that #536 had. Production code cannot write it: the map of `Contracts` is private and has no such method.
+SCAN = (C, '    /// One operation that looks at `_entries` entries.\n', '    pub(super) fn retain(&mut self, keep: impl Fn(&String) -> bool) {\n        self.touch(self.0.len());\n        self.0.retain(|m, _| keep(m));\n    }\n\n    /// One operation that looks at `_entries` entries.\n')
 M = [
     # The check of the target
     ('I5: a scoped target is no error', L, 'for t in tg.iter().filter(|t| matches!(t, Own::Dyn(n) if self.scoped.contains_key(n))) {', 'for t in tg.iter().filter(|_| false) {'),
@@ -34,7 +36,7 @@ M = [
     # T1
     ('T1: no flow is compared', V, '            if bad {\n                let show', '            if bad && false {\n                let show'),
     ('T1: an unknown type is fine', V, '(Some(t), None) | (None, Some(t)) => handles(t),', '(Some(_), None) | (None, Some(_)) => false,'),
-    ('T1: a buffer holds nothing', V, ' || c.any_buf_elem(t).is_some());', ');'),
+    ('T1: a buffer holds nothing', V, ' || c.any_buf_elem(t).is_some()', ''),
     ('T1: any two callables are the same', V, 'is_some_and(|sig| tcx.func_sig(tcx.base(c)) == Some(sig))', 'is_some_and(|_| tcx.func_sig(tcx.base(c)).is_some())'),
     ('T1: terminators are not compared', V, 'self.check_flows(b, None, self.term_flows(&term.kind));', ''),
     ('T1: a call argument is not compared', V, 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).collect();', 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).filter(|_| false).collect();'),
@@ -43,13 +45,26 @@ M = [
     ('T1: a closure result is not compared', V, 'flows.push(("closure result", r, Some(*ret)));', ''),
     ('T1: a store is not compared', V, 'self.flow("Store", ty(slot), value).into_iter().collect()', 'Vec::new()'),
     # The narrowing
-    ('narrowing without the proof', L, 'if !st.adap_open && tg.contains', 'if tg.contains'),
+    ('narrowing without the proof', L, 'let mut tg = self.tracked_targets(st, p);\n', 'let mut tg = self.tracked_targets(st, p);\n        let st = &S { adap_open: false, ..S::default() };\n'),
     ('narrowing of an ArenaRef', L, 'is_some_and(|t| self.tcx.is_adap_ref(t)) {\n            tg.remove', 'is_some_and(|t| self.tcx.is_managed_ref(t)) {\n            tg.remove'),
     ('narrowing drops a known target', L, 'tg.remove(&Own::AnyScoped);\n            tg.insert', 'tg.clear();\n            tg.insert'),
-    ('no narrowing', L, 'if !st.adap_open && tg.contains', 'if false && tg.contains'),
+    ('no narrowing', L, '} else if tg.contains(&Own::AnyScoped) &&', '} else if false && tg.contains(&Own::AnyScoped) &&'),
+    ('overwritten: what was found before the state opened always holds', L, 'if tg.contains(&Own::NotScoped) && !held() {', 'if { let _ = &held; false } {'),
+    ('overwritten: a variable captured by address', L, '!self.by_address.contains(&p.local) && ', ''),
+    ('overwritten: a variable the body has by address', L, ' && self.body.local(p.local).is_some_and(|d| d.kind != LocalKind::Arg);', ';'),
+    ('overwritten: a field', L, 'let held = || p.is_bare() && ', 'let held = || '),
+    ('overwritten: the environment of a closure', L, ' || st.adap_open && c.contains(&Own::NotScoped) {', ' {'),
     ('a live temporary is not narrowed after a statement', L, 'let target = self.place_targets(st, &Place::local(d));\n            let clone_targets', 'let target = st.refs.get(&d).cloned().unwrap_or_else(unknown);\n            let clone_targets'),
     ('a live temporary is not narrowed after a call', L, 'let target = self.place_targets(st, &Place::local(d));\n            st.live.insert(d, Lease { target, carrier: Tg::new()', 'let target = st.refs.get(&d).cloned().unwrap_or_else(unknown);\n            st.live.insert(d, Lease { target, carrier: Tg::new()'),
-    ('contract: what Phase B did not know is final', L, '            && fx.adapts.is_empty()\n', ''),
+    ('contract: what Phase B did not know is final', L, '            && (fx.adapts.is_empty() || !calls_closure() && calls.iter().all(|c| cur_sums.adapts.get(c) == effect_only.adapts.get(c)))\n', '            && { let _ = &calls_closure; let _ = fx; true }\n'),
+    ('contract: what Phase B took a closure call for is final', L, '|| !calls_closure() && calls.iter().all(', '|| { let _ = &calls_closure; true } && calls.iter().all('),
+    ('contract: a callee whose contract is better now changes nothing', L, '!calls_closure() && calls.iter().all(|c| cur_sums.adapts.get(c) == effect_only.adapts.get(c))', '!calls_closure()'),
+    # The work
+    ('scan: Phase B walks all contracts to drop a premise', [(L, '                    for m in scc {\n                        effect_only.adapts.remove(m);\n                    }\n', '                    effect_only.adapts.retain(|m| !scc.iter().any(|x| x == m));\n'), SCAN]),
+    ('scan: Phase C walks all contracts to drop a premise', [(L, '                for m in scc {\n                    sums.adapts.remove(m);\n                }\n', '                sums.adapts.retain(|m| !scc.iter().any(|x| x == m));\n'), SCAN]),
+    ('work: Phase C analyses again what Phase B settled', L, 'let dropped = scc.iter()', 'let dropped = false && scc.iter()'),
+    ('work: equal types are walked too', V, '(Some(a), Some(c)) => !same(a, c) && (handles(a) || handles(c)),', '(Some(a), Some(c)) => (handles(a) || handles(c)) && !same(a, c),'),
+    ('work: every flow is compared twice', V, 'self.check_flows(b, Some(si), self.stmt_flows(&s.kind));', 'self.check_flows(b, Some(si), self.stmt_flows(&s.kind)); self.check_flows(b, Some(si), self.stmt_flows(&s.kind));'),
     ('join: both paths have to be open', L, 'adap_open: a.adap_open || b.adap_open,', 'adap_open: a.adap_open && b.adap_open,'),
     ('join: the first path decides', L, 'adap_open: a.adap_open || b.adap_open,', 'adap_open: a.adap_open,'),
     # NotScoped proves nothing else
@@ -63,22 +78,27 @@ M = [
     ('NotScoped is a fresh result', L, 'Own::Root | Own::Fresh => Some(RefTarget::FreshFree),', 'Own::Root | Own::Fresh | Own::NotScoped => Some(RefTarget::FreshFree),'),
 ]
 TESTS = [['--test', 'executable_gate'], ['--lib', 'mir::lease'], ['--lib', 'mir::tests']]
-work = sys.argv[1]; M = [m for m in M if ''.join(sys.argv[2:3]) in m[0]]; idle = queue.Queue(); W = 2
+work = sys.argv[1]; M = [(m[0], m[1] if len(m) == 2 else [m[1:]]) for m in M if ''.join(sys.argv[2:3]) in m[0]]; M or sys.exit('FAIL: no such mutation')
+idle = queue.Queue(); W = 2
 keep = [x for x in subprocess.run(['git', 'ls-files', '-co', '--exclude-standard'], capture_output=True, text=True).stdout.split('\n') if x and not x.startswith(('docs/', 'tools/', 'editors/', 'assets/', 'tests/golden/'))]
 for w in range(W):
     for f in keep: os.makedirs(os.path.dirname(f'{work}/{w}/{f}') or '.', exist_ok=True); shutil.copy2(f, f'{work}/{w}/{f}')
     idle.put(w)
 def one(m):
-    what, path, old, new = m; text = open(path).read(); i = text.find('\n#[cfg(test)]\nmod tests {'); i = len(text) if i < 0 else i; assert text[:i].count(old) == 1, (what, text[:i].count(old)); w = idle.get(); mutant = f'{work}/{w}/{path}'
+    what, edits = m; text = {}
+    for path, old, new in edits:
+        t = text.get(path) or open(path).read(); i = t.find('\n#[cfg(test)]\nmod tests {'); i = len(t) if i < 0 else i; assert t[:i].count(old) == 1, (what, t[:i].count(old)); text[path] = t[:i].replace(old, new)+t[i:]
+    w = idle.get()
     try:
-        open(mutant, 'w').write(text[:i].replace(old, new)+text[i:]); failed = []
+        for path in text: open(f'{work}/{w}/{path}', 'w').write(text[path])
+        failed = []
         for t in TESTS:
             r = subprocess.run(['cargo', 'test', '-j3', '--offline', *t], cwd=f'{work}/{w}', capture_output=True, text=True, timeout=400); out = r.stdout+r.stderr
             assert re.search(r'^running [1-9]\d* tests?$', out, re.M), (what, out[-1500:])
             failed += re.findall(r'^test (\S+) \.\.\. FAILED', out, re.M); assert bool(r.returncode) == bool(re.search(r'\.\.\. FAILED', out)), (what, out[-1500:])
             if failed: break
         return f'{what}: '+('caught by '+', '.join(sorted(set(x.split('::')[-1] for x in failed))) if failed else 'NOT CAUGHT')
-    finally: shutil.copy(path, mutant); idle.put(w)
+    finally: [shutil.copy(path, f'{work}/{w}/{path}') for path in text]; idle.put(w)
 out = []
 with cf.ThreadPoolExecutor(W) as ex:
     for line in ex.map(one, M): out.append(line); print(line, flush=True)

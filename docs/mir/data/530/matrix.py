@@ -5,8 +5,11 @@ CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_')}
 MODES = [('off', '0')]+[(p, e) for p in ('tracing', 'rc', 'rc-hybrid') for e in ('0', '1')]
 ZERO = 'self_lease_attempts scoped_escape_attempts ledger_mismatch unmatched_release live_mismatch invariant_aborts outstanding unowned_handles'.split()
 
-def check(bork, source, debug, t):
-    want = re.search(r'^// EXPECTED: stdout "(.*)", exit (\d+)', open(source).read(), re.M); out = f'{t}/{os.path.basename(source)}{"-g" if debug else ""}'; rows = []
+def check(bork, source, debug):
+    with tempfile.TemporaryDirectory() as t: return run(bork, source, debug, t+'/program')
+
+def run(bork, source, debug, out):
+    want = re.search(r'^// EXPECTED: stdout "(.*)", exit (\d+)', open(source).read(), re.M); rows = []
     b = subprocess.run([bork, 'build', *(['-g'] if debug else []), '-o', out, source], capture_output=True, text=True, env=CLEAN)
     if b.returncode: return [(source, debug, 'build', b.stderr[:300])]
     for policy, eager in MODES:
@@ -19,7 +22,8 @@ def check(bork, source, debug, t):
         rows.append((source, debug, f'{policy}{"/eager" if eager == "1" else ""}', '; '.join(bad), re.search(r'collections=\d+', gc[1])[0] if gc else ''))
     return rows
 
-with tempfile.TemporaryDirectory() as t, cf.ThreadPoolExecutor(8) as ex:
-    rows = [r for f in [ex.submit(check, sys.argv[1], s, d, t) for s in sys.argv[2:] for d in (False, True)] for r in f.result()]
+if len(sys.argv) < 3: sys.exit('FAIL: no program')
+with cf.ThreadPoolExecutor(4) as ex:
+    rows = [r for f in [ex.submit(check, sys.argv[1], s, d) for s in sys.argv[2:] for d in (False, True)] for r in f.result()]
 for r in rows: print(os.path.basename(r[0]), 'debug-runtime + audit' if r[1] else 'release', r[2], 'FAIL '+r[3] if r[3] else 'ok', *r[4:], sep=' | ')
 bad = sum(bool(r[3]) for r in rows); print(f'{len(rows)} runs, {bad} FAIL'); sys.exit(1 if bad or len(rows) != 2*len(MODES)*len(sys.argv[2:]) else 0)

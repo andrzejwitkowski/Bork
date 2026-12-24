@@ -1686,7 +1686,8 @@ running body read it from a `Ref`, the invariant below was broken by an earlier 
 pass on, and the state of that activation is open when its call returns. Every other step keeps the set of targets of all existing `Ref`s, by preservation. The check of a step uses only facts about earlier steps, so nothing is assumed that it proves; the premise of a recursive
 component is discharged the same way, by its first violation. ∎
 
-*Joins.* `adap_open` is a may-fact: OR at a join, never cleared, so a path that lost the proof is not outvoted and a loop reaches the state its back edge brings. A target read before the state opened keeps its fact: a conversion does not move it.
+*Joins.* `adap_open` is a may-fact: OR at a join, never cleared, so a path that lost the proof is not outvoted and a loop reaches the state its back edge brings. What was found before the state opened still holds for a value in a local of the body's own, because a
+conversion does not move it. It does not hold for memory: a field, a variable a closure has the address of, and what a closure keeps may have been written since, so there `NotScoped` reads as unknown again.
 
 *Conf and SP.* Narrowing removes only targets that cannot occur, so a violation it hides would need one that can. `NotScoped` is no owner (`Observe`, `prove_owner`), it is disjoint from no arena, `target_pairs` and the root chain treat it as unknown, and it makes no result `FreshFree`. SP asks for the
 same proofs as before.
@@ -1696,6 +1697,7 @@ same proofs as before.
 *Trusted.* The class table (`Body::classes`) is one for the whole program, built by the builder from the monomorphized classes; `RetOrigin::Fresh` comes from the planner, as everywhere in this pass; the copy glue of closures, enums and elements keeps the type
 (`value_ops.rs`, the flag comes from the element type, §17.0); and the type checker allows no assignment to a borrowed variable, so a callee cannot rebind one of its caller's. *Limits.* An `ArenaRef` read from a field stays unknown, so converting one beside a scoped arena is still refused (#532).
 What a `CallClosure` may do is one answer for the program: one closure that captures a handle by address, or whose body converts something it was given or calls a closure itself, makes every `CallClosure` count as not proven. A recursive component that adapts has no contract, so its calls count as not proven too. In these cases a function behaves as before #530.
+*Cost.* The contract of a body has at most one entry for each parameter and one for "cannot name". Contracts are reached by name only, never walked, so a recursive component costs what its own members and their calls cost. A body is analysed at most twice in each phase of `Summaries::of`.
 The audit of every source, the counterexamples to the type alone, and the mutations are in `docs/mir/data/530/`.
 
 **Not here, by design**: planner rule P3 and `AdaptivePublication` (#387) choose placement; this verifier checks the result.
