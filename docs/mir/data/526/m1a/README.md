@@ -1,0 +1,76 @@
+# #526 M1a: a rehome that only repeats the store after it is not emitted
+
+    KEEP PROPOSED. 0.949 (0.941-0.957) of the time over the ten families, two real compilers, one archive of the runtime
+    GATE A is met (upper bound at most 0.97), and B too: update 0.822 (0.807-0.836), pre-gate 0.775 (0.758-0.791). No cell FAILs
+    UNRESOLVED on copies, PASS on placements: `adaptive_churn_noalloc` off, `dynamic_vec_phased` rc and rc-hybrid
+    The runtime, the ABI and the verified MIR are as they were. No golden file of an existing program changed
+    M1b, fields, calls, plain class: REJECTED or out of scope, they keep their rehome
+
+Gates: `../m0/GATES.md`, unchanged. Plan of the campaign: `campaign.sh`, committed before its first run. Proof: `../m0/PROOF.md`; counterexamples: `../m0/COUNTEREXAMPLES.md`. 9.5 of 20 minutes, nothing cut off.
+
+## What changed
+
+- `src/mir/rehome.rs` (new, 140 lines without its tests): reads a verified body and returns the places. Seven conditions, a closed list. What it does not know counts against the place.
+- `src/codegen/llvm/lower.rs`: at such a place the value of the rehome is handed on as it is. The store after it is emitted as before.
+
+The pass runs after `verify_executable_with`. T1, Conf and the safepoint rules see the MIR as it was, and nothing in them changed.
+
+## Time
+
+| cell | 30 copies | 21 placements | instructions |
+|---|---|---|---|
+| `op_ref_update` off | 0.815 (0.786-0.847) | 0.825 (0.816-0.835) | 0.836 |
+| rc | 0.823 (0.796-0.851) | 0.854 (0.841-0.868) | 0.873 |
+| rc-hybrid | 0.828 (0.809-0.844) | 0.858 (0.844-0.873) | 0.873 |
+| `op_ref_pregate` off | 0.776 (0.753-0.795) | 0.795 (0.789-0.800) | 0.803 |
+| rc | 0.773 (0.748-0.798) | 0.794 (0.788-0.801) | 0.803 |
+| `adaptive_churn` off | 0.992 (0.958-1.027) | 0.979 (0.972-0.986) | 0.949 |
+| rc | 0.964 (0.949-0.983) | 0.957 (0.949-0.965) | 0.962 |
+| rc-hybrid | 0.946 (0.915-0.975) | 0.957 (0.949-0.965) | 0.962 |
+| `http_cycle_lexical` rc | 0.994 (0.983-1.005) | 0.981 (0.974-0.988) | 0.982 |
+| `repeat_decrement_phased` rc | 0.997 (0.981-1.019) | 0.978 (0.971-0.986) | 0.978 |
+| `http_cycle_dynamic` rc | 0.989 (0.949-1.021) | 0.994 (0.987-1.001) | 0.997 |
+| `dynamic_vec_phased` rc | 1.008 (0.953-1.065) **UNRESOLVED** | 0.997 (0.993-1.000) | 0.996 |
+| `adaptive_fanout` rc | 0.982 (0.955-1.010) | 1.001 (0.989-1.012) | 1.000 |
+| `adaptive_churn_noalloc` off | 0.999 (0.960-1.039) **UNRESOLVED** | 1.001 (0.991-1.013) | 1.000 |
+| rc | 0.988 (0.974-0.998) | 1.004 (0.991-1.019) | 1.000 |
+| `op_ref_pop` off, rc (equal objects: the noise) | 1.003, 1.001 | - | 1.000 |
+| **aggregate, ten families** | **0.949 (0.941-0.957)** | | |
+| *beside the aggregate:* `http_cycle_dynamic` rc-hybrid | 0.986 (0.964-1.002) | 0.999 (0.996-1.003) | 0.998 |
+| `http_cycle_lexical` rc-hybrid | 0.974 (0.962-0.987) | 0.982 (0.975-0.989) | 0.982 |
+| `dynamic_vec_phased` rc-hybrid | 0.999 (0.960-1.046) **UNRESOLVED** | 0.998 (0.993-1.005) | 0.996 |
+| `op_ref_update` tracing | 0.850 (0.830-0.870) | 0.870 (0.857-0.882) | 0.894 |
+| `op_ref_update` rc 256/64 | 0.854 (0.822-0.891) | 0.843 (0.837-0.849) | 0.849 |
+| `adaptive_churn` rc 256/64, 4096/16384 | 0.958, 0.964 | 0.961, 0.967 | 0.958, 0.954 |
+
+- Over the placements the aggregate is 0.953 (0.951-0.955), computed afterwards, with `op_ref_pop` set to 1. The gate stays on the copies.
+- **The gain is where a program mostly assigns converted locals.** Update and pre-gate give nearly all of it, `adaptive_churn` a little. The other seven families are level, 0.98-1.01.
+- Spread over the placements: `op_ref_update` off 1.3% -> 2.6%, rc 2.7% -> 2.8%; the others within 1-2%, as before.
+- Peak RSS between -28 and +100 KB (gate 1 MiB or 5%). Pauses as before. Compile time unchanged (0.605 s of user time for seven programs, both). The machine code of the measured programs is 0-22% smaller.
+- `hcycle` and `fanout` rc, UNRESOLVED on copies in M0, PASS here. Those verdicts belong to M0 and stay there.
+
+**The prototype and the compiler.** M0 had taken the calls out of the LLVM IR by hand. The compiler now emits the same machine code, byte for byte, in all ten programs (`objects.py`). The numbers above are nevertheless a new measurement of the compiler's own objects and not those of M0.
+
+## What goes away
+
+`objects.md`: in the measured programs one drop goes with every rehome that goes; all stores and clones stay. Per round: `op_ref_update` and `op_ref_pregate` 10 -> 6 calls for references, `adaptive_churn` 6 -> 4. Lookups as in `../m0/README.md`, 3 to 6 a round there.
+
+## The same behaviour
+
+| check | result |
+|---|---|
+| **two compilers, one runtime, 481 programs** (all of `programs/build` and seven measured ones) under `off`, `tracing`, `rc`, `rc-hybrid` and EAGER (`differ.py`) | the same exit, output and collector totals. Only the four counters that M0 predicted differ: the epoch, its invalidations, those by an attribution, and `adaptive_backward` |
+| the new program `conversion_store.bork`: older and newer locals, the same target again, the owner as its own target, a variable, `None`, a target that is gone, a chain that dies with the old value, cycles | its expected output was written by the old compiler. 15 of its 16 rehomes go; the one that converts for a local stays |
+| LLVM IR, 75 programs with references: rehome calls against the places the pass names | exactly those are gone |
+| programs through `bork build` in both runtimes, with `BORK_LEASE_AUDIT`, EAGER, `-g` | 176 pass |
+| `mir` and code generator, with the tests of the pass | 479 pass |
+| golden files | only the lines of the new program are new |
+| mutations of the seven conditions (`mutations.txt`) | 24 of 24 caught |
+| the counterexamples of M0 (plain class, field as the source, WORK = 0) | permanent tests of the runtime |
+
+**With WORK > 0** a collection may come later, as accepted: `../m0/README.md`.
+
+## Limits
+
+- 2 of 154 rehomes in `programs/build` qualified before the new program was added. A local filled by a call, a field and a parameter keep their rehome.
+- Not measured: `pgo`, the `paged` allocator, another processor. The full campaign is #503.
