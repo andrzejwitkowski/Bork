@@ -78,6 +78,17 @@ class Holder size=24 align=8 fields=[0]
 == programs/build/adaptive_refs/two_observations_same_cycle.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 class Holder size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/unrelated_scoped_arena.bork
+class Node size=32 align=8 fields=[0, 8]
+class Other size=4 align=4 fields=[0]
+class Vec<Ref<Node>> size=24 align=8 fields=[0, 16]
+== programs/build/adaptive_refs/unrelated_scoped_arena_values.bork
+class Node size=32 align=8 fields=[0, 8]
+class Other size=4 align=4 fields=[0]
+class Vec<Ref<Node>> size=24 align=8 fields=[0, 16]
+class SegVec<Ref<Node>> size=24 align=8 fields=[0, 16]
+class Cell<Ref<Node>> size=24 align=8 fields=[0]
+enum Slot size=32 align=8 variants=[[0], [0, 8]]
 == programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 class Vec<Ref<Node>> size=24 align=8 fields=[0, 16]

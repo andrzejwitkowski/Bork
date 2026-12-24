@@ -1101,3 +1101,240 @@ fn the_ordinary_pipeline_lends_the_handle_read_from_a_field_to_create() {
     }
     assert_clean(&source);
 }
+
+// --- #530: what an adaptive `Ref` may target (RFC 0008 §17.1) ---
+
+const UNRELATED: &str = include_str!("../programs/build/adaptive_refs/unrelated_scoped_arena.bork");
+const UNRELATED_VALUES: &str = include_str!("../programs/build/adaptive_refs/unrelated_scoped_arena_values.bork");
+
+/// Every function of the two fixtures holds an object in a scoped arena that no `Ref<Node>` can point at.
+#[test]
+fn a_ref_read_from_a_field_or_a_container_does_not_target_an_unrelated_scoped_arena() {
+    for source in [UNRELATED, UNRELATED_VALUES] {
+        let (_, bodies) = bodies_with(source, |_| {});
+        let scoped = bodies.iter().filter(|b| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(s.kind, bork::mir::StmtKind::ArenaCreateDynamic { scoped: true, .. }))).count();
+        assert!(scoped >= 8, "only {scoped} functions have a scoped arena, so the fixture proves nothing");
+        assert_clean(source);
+    }
+    // A handle loaded from a raw buffer has no tracked target at all; it waits as an argument while the block with the scoped arena runs.
+    let buffer = "class N { id: i32 }\nclass O { id: i32 }\nfun plus(r: Ref<N>, n: i32): i32 { return n }\n\
+unsafe fun f(b: &Buf<Ref<N>>, c: bool): i32 {\n    return plus(slotLoad(&b, 0), if (c) {\n        val o: ArenaRef<O> = O(1)\n        if val x = o { x.id } else { 0 }\n    } else { 0 })\n}\n\
+class H {\n    n: i32\n    unsafe fun fresh(): Buf<Ref<N>> { return bufAlloc::<Ref<N>>(arenaOf(this), 1) }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val b = h.fresh()\n        return f(&b, true)\n    }\n}\n";
+    assert!(gate_fixtures::body_names(buffer).iter().any(|n| n == "f"));
+    assert_clean(buffer);
+}
+
+/// Makes the arena `main` allocates its first `class` in a scoped one, as if the planner had not published it.
+fn scope_class(class: &'static str) -> impl Fn(&mut bork::mir::Body) {
+    move |b| {
+        if b.name != "main" {
+            return;
+        }
+        let arena = arena_of(b, class, 0);
+        for s in b.blocks.iter_mut().flat_map(|k| k.stmts.iter_mut()) {
+            if let bork::mir::StmtKind::ArenaCreateDynamic { dst, parent, scoped } = &mut s.kind {
+                if *dst == arena {
+                    (*parent, *scoped) = (bork::mir::ArenaTarget::Current, true);
+                }
+            }
+        }
+    }
+}
+
+/// `main` keeps a `K` outside the block that makes an `N`; `functions` turn something that reaches the `N` into a `Ref<N>`, which
+/// `body` gets as `r` and the last line stores into the `K`.
+fn adapting(functions: &str, body: &str) -> String {
+    format!(
+        "class N {{ id: i32 }}\nclass H {{\n    link: ArenaRef<N>\n    strong: Ref<N>\n}}\nclass K {{ peer: Ref<N> }}\n{functions}\n\
+fun main(): i32 {{\n    val k: Ref<K> = K(None)\n    if (true) {{\n{body}\n        if val kk = k {{ kk.peer = move r }}\n    }}\n    return 0\n}}\n"
+    )
+}
+
+/// The type `Ref<N>` alone proves nothing: a callee converts what it reaches, and only its caller knows whose arena that is. Each of
+/// these is accepted as the planner places it, and refused at the store in `main` once `N` is scoped in the inner block.
+#[test]
+fn a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused() {
+    let linked = "        val n: ArenaRef<N> = N(1)\n        var h = H(n, None)\n";
+    let stash = |inner: &str| &*format!("fun id(n: N): N {{ return move n }}\nfun keep(n: N, k: Ref<K>) {{ if val kk = k {{ kk.peer = move n }} }}\nfun stash(n: N, k: Ref<K>) {{\n{inner}\n}}").leak();
+    let stashed = "        val n = N(1)\n        stash(move n, k)\n        val r: Ref<N> = if val kk = k { kk.peer } else { None }".to_string();
+    let cases = [
+        ("a field of a parameter", "fun get(h: &H): Ref<N> { return h.link }", format!("{linked}        val r: Ref<N> = get(&h)")),
+        ("a parameter object", "fun make(n: N): Ref<N> { return move n }", "        val n = N(1)\n        val r: Ref<N> = make(move n)".to_string()),
+        ("a field the callee wrote", "fun up(h: &rw H) { h.strong = h.link }", format!("{linked}        up(&rw h)\n        val r: Ref<N> = h.strong")),
+        // `get` has no scoped arena, so nothing judges the `ArenaRef` it hands on: the conversion in `up` is an effect of `get` too.
+        ("through another callee", "fun up(a: ArenaRef<N>): Ref<N> { return a }\nfun get(h: &H): Ref<N> { return up(h.link) }", format!("{linked}        val r: Ref<N> = get(&h)")),
+        ("through a recursive callee", "fun get(h: &H, i: i32): Ref<N> {\n    if (i > 0) { return get(&h, i - 1) }\n    return h.link\n}", format!("{linked}        val r: Ref<N> = get(&h, 2)")),
+        ("in a closure", "fun get(h: &H): Ref<N> { return h.link }", format!("{linked}        val f = move (h) {{ -> get(&h) }}\n        val r: Ref<N> = f()")),
+        ("in a recursive callee of a closure", "fun get(h: &H, i: i32): Ref<N> {\n    if (i > 0) { return get(&h, i - 1) }\n    return h.link\n}", format!("{linked}        val f = move (h) {{ -> get(&h, 2) }}\n        val r: Ref<N> = f()")),
+        // `link` is known to be `None` until `set` writes it.
+        ("through a field another callee wrote", "fun set(h: &rw H, a: ArenaRef<N>) { h.link = a }\nfun make(a: ArenaRef<N>): Ref<N> {\n    var h = H(None, None)\n    set(&rw h, a)\n    return h.link\n}\nfun get(h: &H): Ref<N> { return make(h.link) }", format!("{linked}        val r: Ref<N> = get(&h)")),
+        // The closure writes `a`, whose own facts still say `None` (#533).
+        ("through a variable captured by address", "", "        val n: ArenaRef<N> = N(1)\n        var a: ArenaRef<N> = None\n        val f = { -> a = n }\n        f()\n        val s: Ref<K> = K(a)\n        val r: Ref<N> = if val ss = s { ss.peer } else { None }".to_string()),
+        // `s` holds what an earlier read found, that it targets no scoped arena of `main`; then the closure writes it.
+        ("over a variable captured by address", "fun seed(): H { return H(None, None) }", "        val h = seed()\n        var s: Ref<N> = h.strong\n        val n: ArenaRef<N> = N(1)\n        val f = { -> s = n }\n        f()\n        val r: Ref<N> = move s".to_string()),
+        ("over a field that was read before", "fun seed(): H { return H(None, None) }\nfun up(h: &rw H) { h.strong = h.link }", format!("{linked}        val g = seed()\n        h.strong = g.strong\n        up(&rw h)\n        val r: Ref<N> = h.strong")),
+        // `id` hands on an object of `main`. For `stash` it is a result that lives where `id` was told to allocate: in its own region.
+        ("an object handed on", stash("    val a: Ref<N> = id(move n)\n    if val kk = k { kk.peer = move a }"), stashed.clone()),
+        ("an object handed on, through a local", stash("    val m = id(move n)\n    val a: Ref<N> = move m\n    if val kk = k { kk.peer = move a }"), stashed.clone()),
+        ("an object handed on, first as an ArenaRef", stash("    val a: ArenaRef<N> = id(move n)\n    if val kk = k { kk.peer = a }"), stashed.clone()),
+        ("an object handed on to a callee that adapts", stash("    val m = id(move n)\n    keep(move m, k)"), stashed.clone()),
+    ];
+    for (what, functions, body) in cases {
+        let source = adapting(functions, &body);
+        assert_eq!(findings(&source), Vec::<String>::new(), "{what}: the planner's own placement");
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: Store: counted lease") && m.contains("scoped arena")), "{what}: {f:#?}");
+    }
+}
+
+/// The closure keeps `c`, which targeted no scoped arena when it was captured, and writes it when it is called: after that it may not leave.
+#[test]
+fn a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured() {
+    let source = |call: &str| {
+        adapting(
+            "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }",
+            &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n        var c: Ref<N> = g.strong\n        var f: FnMut(&H) -> i32 = move (c) {{ hh ->\n            c = hh.link\n            1\n        }}\n{call}        val b = run(move f)\n        val r: Ref<N> = None"),
+        )
+    };
+    let called = source("        val a = f(&h)\n");
+    assert_clean(&called);
+    assert_eq!(findings_with(&source(""), scope_class("N")), Vec::<String>::new(), "not called yet");
+    let f = findings_with(&called, scope_class("N"));
+    assert!(f.len() == 1 && f[0].starts_with("fn main") && f[0].contains("Conf: a Ref that may point into scoped arena") && f[0].contains("passed to a call"), "{f:#?}");
+}
+
+/// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
+#[test]
+fn a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does() {
+    let source = "class Node {\n    id: i32\n    peer: Ref<Node>\n}\nclass Other { id: i32 }\n\
+fun again(g: (i32) -> i32, i: i32): i32 {\n    if (i > 0) { return again(g, i - 1) }\n    return g(1)\n}\n\
+fun wrap(g: (i32) -> i32): i32 { return again(g, 2) }\n\
+fun f(a: Ref<Node>, t: Ref<Node>): i32 {\n    val o: ArenaRef<Other> = Other(1)\n    val n = wrap({ x -> x + 1 })\n    if val (ar = a, tr = t) { tr.peer = ar.peer }\n    return n\n}\n\
+fun main(): i32 { return f(None, None) }\n";
+    assert_clean(source);
+    // One closure that makes a `Ref` out of what it is given is enough to end that.
+    let adapting = source.replace("fun main(): i32 { return f(None, None) }", "fun main(): i32 {\n    val k = { p -> widen(p) }\n    val r: Ref<Node> = k(None)\n    return f(None, None)\n}\nfun widen(p: ArenaRef<Node>): Ref<Node> { return p }");
+    assert_rejected(&adapting, "fn f: ");
+}
+
+/// A conversion in the body itself: a target it knows to be scoped breaks I5' there; one it cannot name is not an error by itself, but
+/// from then on no adaptive target is narrowed.
+#[test]
+fn a_conversion_into_a_scoped_arena_breaks_i5_and_an_unknown_one_ends_the_narrowing() {
+    let create = adapting("", "        val n = N(1)\n        val r: Ref<N> = move n");
+    assert_clean(&create);
+    assert!(findings_with(&create, scope_class("N")).iter().any(|m| m.contains("I5': Create: an adaptive Ref is made into scoped arena")));
+    let rehome = adapting("", "        val n: ArenaRef<N> = N(1)\n        val r: Ref<N> = n");
+    assert_clean(&rehome);
+    assert!(findings_with(&rehome, scope_class("N")).iter().any(|m| m.contains("I5': Rehome: an adaptive Ref is made into scoped arena")));
+    // `h.link` is an `ArenaRef` nobody can place, read out of the parameter: `r` may be anything.
+    let source = "class N { id: i32 }\nclass O { id: i32 }\nclass H { link: ArenaRef<N> }\nclass K { peer: Ref<N> }\n\
+fun f(h: Ref<H>, k: Ref<K>, j: Ref<K>) {\n    val o: ArenaRef<O> = O(1)\n    var t: Ref<N> = None\n    if val hh = h { t = hh.link }\n    if val (kk = k, jj = j) { kk.peer = jj.peer }\n}\n\
+fun main(): i32 {\n    f(None, None, None)\n    return 0\n}\n";
+    assert_rejected(source, "fn f: bb8[2]: Conf: Store");
+    assert_clean(&source.replace("t = hh.link", "t = None"));
+}
+
+/// The state is a may-fact: a conversion nobody can place counts at a join with a path that has none, and at the head of a loop whose
+/// end makes it, for a read that comes before it in the text.
+#[test]
+fn an_unknown_conversion_on_one_path_or_later_in_the_loop_ends_the_narrowing() {
+    let program = |body: &str| {
+        format!(
+            "class N {{ id: i32 }}\nclass O {{ id: i32 }}\nclass H {{ link: ArenaRef<N> }}\nclass K {{ peer: Ref<N> }}\n\
+fun f(h: Ref<H>, k: Ref<K>, j: Ref<K>, c: bool) {{\n    val o: ArenaRef<O> = O(1)\n    var t: Ref<N> = None\n    var i = 0\n{body}\n}}\n\
+fun main(): i32 {{\n    f(None, None, None, true)\n    return 0\n}}\n"
+        )
+    };
+    let store = "if val (kk = k, jj = j) { kk.peer = jj.peer }";
+    let convert = "if val hh = h { t = hh.link }";
+    // The conversion has findings of its own (`h.link` is an `ArenaRef` that may point into the arena of `o`); the store adds one.
+    for (what, body, narrowed) in [
+        ("one arm of a branch", format!("    if (c) {{ {convert} }}\n    {store}"), false),
+        ("the end of a loop", format!("    while (i < 2) {{\n        {store}\n        {convert}\n        i = i + 1\n    }}"), false),
+        ("straight after it", format!("    {store}\n    {convert}"), true),
+    ] {
+        let source = program(&body);
+        let (both, alone) = (findings(&source), findings(&source.replace(store, "")));
+        assert_eq!(both.len(), alone.len() + usize::from(!narrowed), "{what}: {both:#?}\nwithout the store: {alone:#?}");
+        assert!(both.iter().all(|m| m.starts_with("fn f") && m.contains("a counted lease into scoped arena")), "{what}: {both:#?}");
+        assert_clean(&source.replace("t = hh.link", "t = None"));
+    }
+}
+
+/// #530 narrows what an adaptive `Ref` targets and nothing else: an `ArenaRef` read from a field may still point into any scoped arena,
+/// and the payload behind a narrowed `Ref` is as unprotected as before once its observation is gone.
+#[test]
+fn an_arena_ref_is_not_narrowed_and_a_narrowed_ref_protects_nothing() {
+    let plain = "class N { id: i32 }\nclass O { id: i32 }\nclass K { peer: ArenaRef<N> }\n\
+fun f(k: Ref<K>, j: Ref<K>) {\n    val o: ArenaRef<O> = O(1)\n    if val (kk = k, jj = j) { kk.peer = jj.peer }\n}\n\
+fun main(): i32 {\n    f(None, None)\n    return 0\n}\n";
+    assert_rejected(plain, "Conf: Store: the owner of a counted lease into scoped arena");
+    assert_clean(&plain.replace("peer: ArenaRef<N>", "peer: Ref<N>"));
+    assert_unprotected_after_release(
+        "class Node {\n    id: i32\n    peer: Ref<Node>\n}\nclass Other { id: i32 }\n\
+fun peerOf(r: Ref<Node>): Ref<Node> { return if val x = r { x.peer } else { None } }\n\
+fun show(n: &Node): i32 { return n.id }\n\
+fun main(): i32 {\n    val a: Ref<Node> = Node(1, None)\n    val o: ArenaRef<Other> = Other(1)\n    val y = peerOf(a)\n    return if val n = y { show(&n) } else { 0 }\n}\n",
+    );
+}
+
+/// The local `name` of `b`.
+fn named(b: &bork::mir::Body, name: &str) -> bork::mir::Local {
+    bork::mir::Local(b.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no local `{name}` in {}", b.name)) as u32)
+}
+
+/// Preservation (RFC 0008 §17.1): a handle, or a value that holds one, keeps its type wherever it flows. Each edit changes one type
+/// or one operand of a program that is accepted, and the finding names that flow.
+#[test]
+fn a_value_that_holds_a_reference_does_not_change_its_type_on_the_way() {
+    use bork::mir::{Operand, Place, RefOp, Rvalue, StmtKind};
+    const SOURCE: &str = "class N { id: i32 }\nclass K { peer: Ref<N> }\nclass Cell<T> { value: T }\n\
+fun take(r: Ref<N>, a: ArenaRef<N>): i32 { return 0 }\n\
+fun give(a: ArenaRef<N>): Ref<N> { return a }\n\
+fun main(): i32 {\n    val n: ArenaRef<N> = N(1)\n    val r: Ref<N> = n\n    val k = K(r)\n    k.peer = n\n    val p = Cell(n)\n    val q = Cell(r)\n    var v = Vec::<ArenaRef<N>>()\n    var u = Vec::<Ref<N>>()\n    v.push(n)\n    u.push(r)\n    val g = give(n)\n    val t = take(r, n)\n    val f = move (r) { -> take(r, None) }\n    return t + f()\n}\n";
+    type Edit = Box<dyn Fn(&mut bork::mir::Body)>;
+    let in_body = |name: &'static str, edit: fn(&mut bork::mir::Body)| -> Edit { Box::new(move |b| if b.name == name { edit(b) }) };
+    // The rehome of `val r: Ref<N> = n`, replaced by what `with` makes of it.
+    fn instead_of_rehome(b: &mut bork::mir::Body, with: fn(Place, Operand) -> StmtKind) {
+        let s = b.blocks.iter_mut().flat_map(|k| &mut k.stmts).find(|s| matches!(s.kind, StmtKind::Ref(RefOp::Rehome { adaptive: true, .. }))).expect("a conversion");
+        let StmtKind::Ref(RefOp::Rehome { dst, value, .. }) = s.kind.clone() else { unreachable!() };
+        s.kind = with(dst, value);
+    }
+    /// The value `main` gives `to` when it declares it, replaced by `from`.
+    fn assign_from(b: &mut bork::mir::Body, to: &str, from: &str) {
+        let (to, from) = (named(b, to), named(b, from));
+        let s = b.blocks.iter_mut().flat_map(|k| &mut k.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(d, _) if d.is_bare() && d.local == to)).expect("it is assigned");
+        s.kind = StmtKind::Assign(Place::local(to), Rvalue::Use(Operand::Copy(Place::local(from))));
+    }
+    let cases: Vec<(&str, &str, Edit)> = vec![
+        ("T1: Assign: a value of `ArenaRef<N>` flows into `Ref<N>`", "fn main", in_body("main", |b| instead_of_rehome(b, |d, v| StmtKind::Assign(d, Rvalue::Use(v))))),
+        ("T1: Move: a value of `ArenaRef<N>` flows into `Ref<N>`", "fn main", in_body("main", |b| instead_of_rehome(b, |dst, v| StmtKind::Move { dst, src: v.place().unwrap().clone() }))),
+        ("T1: Store: a value of `ArenaRef<N>` flows into `Ref<N>`", "fn main", in_body("main", |b| {
+            // `k.peer = n` is clone, rehome, store: the store takes the clone.
+            let block = b.blocks.iter_mut().find(|k| k.stmts.windows(2).any(|w| converts(w))).expect("a converting store");
+            let i = block.stmts.windows(2).rposition(converts).unwrap();
+            let StmtKind::Ref(RefOp::Rehome { value: v, .. }) = block.stmts[i].kind.clone() else { unreachable!() };
+            let StmtKind::Ref(RefOp::Store { value, .. }) = &mut block.stmts[i + 1].kind else { unreachable!() };
+            *value = v;
+            block.stmts.remove(i);
+        })),
+        ("T1: Assign: a value of `Cell<ArenaRef<N>>` flows into `Cell<Ref<N>>`", "fn main", in_body("main", |b| assign_from(b, "q", "p"))),
+        ("T1: Assign: a value of `Vec<ArenaRef<N>>` flows into `Vec<Ref<N>>`", "fn main", in_body("main", |b| assign_from(b, "u", "v"))),
+        ("T1: call argument: a value of `Ref<N>` flows into `ArenaRef<N>`", "fn main", in_body("take", |b| b.locals[1].ty = b.locals[2].ty)),
+        ("T1: call result: a value of `ArenaRef<N>` flows into `Ref<N>`", "fn main", in_body("give", |b| b.locals[0].ty = b.locals[1].ty)),
+        ("T1: closure capture: a value of `Ref<N>` flows into `i32`", "fn main", in_body("main$closure0", |b| b.locals[1].ty = b.locals[0].ty)),
+        ("T1: closure result: a value of `Ref<N>` flows into `i32`", "fn main", in_body("main$closure0", |b| b.locals[0].ty = b.locals[1].ty)),
+    ];
+    assert_clean(SOURCE);
+    for (needle, function, edit) in cases {
+        let f = findings_with(SOURCE, edit);
+        assert!(f.iter().any(|m| m.starts_with(function) && m.contains(needle)), "{needle}: {f:#?}");
+    }
+}
+
+fn converts(w: &[bork::mir::Statement]) -> bool {
+    use bork::mir::{RefOp, StmtKind};
+    matches!((&w[0].kind, &w[1].kind), (StmtKind::Ref(RefOp::Rehome { adaptive: true, .. }), StmtKind::Ref(RefOp::Store { fresh: false, .. })))
+}

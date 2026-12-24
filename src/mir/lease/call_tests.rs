@@ -14,7 +14,7 @@ fn field(class: u32) -> Store {
 }
 
 fn effects(requires: &[((usize, usize), OwnerReq)], relocates: &[usize], fields: FieldGrowth) -> BufEffects {
-    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields }
+    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields, adapts: BTreeSet::new() }
 }
 
 fn joined(a: &BufEffects, b: &BufEffects) -> BufEffects {
@@ -89,6 +89,7 @@ fn the_owner_matrix() {
     assert_eq!(both(&[site(1)], Some(Own::Fresh), Some(Own::Fresh)), (Err(OwnerUnknown), Err(OwnerUnknown)), "two `Fresh` arenas are not one");
     assert_eq!(both(&[site(1)], Some(Own::RefArg(0)), Some(Own::RefArg(0))), (Err(OwnerUnknown), Err(OwnerUnknown)), "a `RefArg` is no proof");
     assert_eq!(both(&[site(1)], Some(Own::AnyScoped), Some(Own::AnyScoped)), (Err(OwnerUnknown), Err(OwnerUnknown)));
+    assert_eq!(both(&[site(1)], Some(Own::NotScoped), Some(Own::NotScoped)), (Err(OwnerUnknown), Err(OwnerUnknown)));
     assert_eq!(both(&[site(1)], Some(Own::Param(Local(1))), Some(Own::Param(Local(2)))), (Err(OwnerUnknown), Err(OwnerUnknown)), "two parameters' arenas may be one: unknown, not a mismatch");
 }
 

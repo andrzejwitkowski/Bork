@@ -1,0 +1,109 @@
+// WHAT THIS TESTS (#530, public executable path)
+// Every function below holds an object in a scoped arena (`o: ArenaRef<Other>`) that has nothing to do with the `Ref<Node>` it reads out of
+// a field or a container. The verifier used to take the unknown target of that `Ref` for any scoped arena of the function and refused the
+// program with an internal `Conf` error. One function per operation that was refused: a field store, a call argument, a return, a container
+// element, `push`, a store in a callee, a read through two levels, a constructor argument.
+// The graph is a -> b -> c, acyclic: every value read is alive although the block that made it has ended, and nothing is left behind.
+// EXPECTED: stdout "2\n3\n2\n3\n2\n3\n3\n2\n1\n", exit 21, in every configuration.
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class Other {
+    id: i32
+}
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun chain(): Ref<Node> {
+    val c: Ref<Node> = Node(3, None)
+    val b: Ref<Node> = Node(2, c)
+    val a: Ref<Node> = Node(1, b)
+    return a
+}
+fun fieldStore(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    if val (ar = a, tr = t) {
+        tr.peer = ar.peer
+    }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun argument(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    return if val ar = a { if val br = ar.peer { idOf(br.peer) } else { 0 } } else { 0 }
+}
+fun pick(a: Ref<Node>): Ref<Node> {
+    val o: ArenaRef<Other> = Other(1)
+    if val ar = a {
+        return ar.peer
+    }
+    return None
+}
+fun element(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    var v = Vec::<Ref<Node>>()
+    v.push(None)
+    if val ar = a { if val br = ar.peer { v.set(0, br.peer) } }
+    if val tr = t { tr.peer = v[0] }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun pushField(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    var v = Vec::<Ref<Node>>()
+    if val ar = a { v.push(ar.peer) }
+    return idOf(v[0])
+}
+fun setPeer(x: Ref<Node>, y: Ref<Node>) {
+    val o: ArenaRef<Other> = Other(1)
+    if val (xr = x, yr = y) {
+        xr.peer = yr.peer
+    }
+}
+fun twoLevels(a: Ref<Node>): i32 {
+    val t: Ref<Node> = Node(9, None)
+    val o: ArenaRef<Other> = Other(1)
+    if val (ar = a, tr = t) {
+        if val br = ar.peer { tr.peer = br.peer }
+    }
+    return if val tr = t { idOf(tr.peer) } else { 0 }
+}
+fun construct(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val ar = a {
+        val n: Ref<Node> = Node(8, ar.peer)
+        return if val nr = n { idOf(nr.peer) } else { 0 }
+    }
+    return 0
+}
+fun main(): i32 {
+    var total = 0
+    val a = chain()
+    val r1 = fieldStore(a)
+    val r2 = argument(a)
+    val r3 = idOf(pick(a))
+    val r4 = element(a)
+    val r5 = pushField(a)
+    var kept: Ref<Node> = None
+    {
+        val x: Ref<Node> = Node(7, None)
+        val y = pick(a)
+        setPeer(x, y)
+        kept = move x
+    }
+    val r6 = if val k = kept { idOf(k.peer) } else { 0 }
+    val r7 = twoLevels(a)
+    val r8 = construct(a)
+    val r9 = idOf(a)
+    println(r1)
+    println(r2)
+    println(r3)
+    println(r4)
+    println(r5)
+    println(r6)
+    println(r7)
+    println(r8)
+    println(r9)
+    return r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9
+}

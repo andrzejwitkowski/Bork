@@ -1,0 +1,155 @@
+//! #530, #536: the work of the analyses between bodies is counted and bounded, for call graphs of several shapes. Many small recursive
+//! components are what matters: one large component does not show a scan that is made once per component.
+
+use super::Summaries;
+use crate::mir::{Body, TermKind, Work, WORK};
+use crate::ty::TyCtx;
+
+/// Small bodies the graphs are made of. `hop` and `leaf` take and return a `Ref`; `conv` and `fork` make one out of an `ArenaRef`.
+const TEMPLATES: &str = "class N { id: i32 }\n\
+fun leaf(a: Ref<N>, i: i32): Ref<N> { return a }\n\
+fun hop(a: Ref<N>, i: i32): Ref<N> { return leaf(a, i) }\n\
+fun help(a: ArenaRef<N>, i: i32): i32 { return i }\n\
+fun conv(a: ArenaRef<N>, i: i32): Ref<N> {\n    if (i > 0) { return conv(a, i - 1) }\n    return a\n}\n\
+fun fork(a: ArenaRef<N>, i: i32): Ref<N> {\n    if (i > 0) { return conv(a, i - 1) }\n    if (i < 0) { return conv(a, i) }\n    return a\n}\n\
+fun ask(a: ArenaRef<N>, i: i32): Ref<N> {\n    if (help(a, i) > 0) { return ask(a, i - 1) }\n    return a\n}\n\
+fun main(): i32 {\n    val x = hop(None, 1)\n    val y = fork(None, 1)\n    val z = ask(None, 1)\n    return 0\n}\n";
+
+fn build(source: &str) -> (TyCtx, Vec<Body>) {
+    let mut checked = crate::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+    (checked.tcx, bodies)
+}
+
+/// `(name, template, callees)`: the template under another name, its calls in order going to `callees`.
+type Node = (String, &'static str, Vec<String>);
+
+fn graph(templates: &[Body], nodes: Vec<Node>) -> Vec<Body> {
+    nodes
+        .into_iter()
+        .map(|(name, template, callees)| {
+            let mut b = templates.iter().find(|b| b.name == template).unwrap().clone();
+            b.name = name;
+            let mut to = callees.into_iter();
+            for t in b.blocks.iter_mut().filter_map(|k| k.term.as_mut()) {
+                if let TermKind::Call { callee, .. } = &mut t.kind {
+                    *callee = to.next().expect("a callee for every call");
+                }
+            }
+            assert!(to.next().is_none(), "a call for every callee");
+            b
+        })
+        .collect()
+}
+
+/// Components of `size` members that adapt, each a ring.
+fn rings(n: usize, size: usize) -> Vec<Node> {
+    (0..n / size).flat_map(|c| (0..size).map(move |k| (format!("c{c:05}_{k}"), "conv", vec![format!("c{c:05}_{}", (k + 1) % size)]))).collect()
+}
+
+/// The shape, its graph of about `n` bodies, how many components drop their premise, and the most analyses of a body.
+fn shapes(n: usize) -> Vec<(&'static str, Vec<Node>, usize, usize)> {
+    let f = |k: usize| format!("f{k:05}");
+    let chain = (0..n).map(|k| if k + 1 < n { (f(k), "hop", vec![f(k + 1)]) } else { (f(k), "leaf", vec![]) }).collect();
+    let ring = |template: &'static str| (0..n).map(|k| (f(k), template, vec![f((k + 1) % n)])).collect::<Vec<Node>>();
+    // A pair calls itself in a ring, and the next pair.
+    let dag = (0..n / 2)
+        .flat_map(|c| {
+            let at = |c: usize, k: usize| format!("c{c:05}_{k}");
+            let first = if c + 1 < n / 2 { (at(c, 0), "fork", vec![at(c, 1), at(c + 1, 0)]) } else { (at(c, 0), "conv", vec![at(c, 1)]) };
+            [first, (at(c, 1), "conv", vec![at(c, 0)])]
+        })
+        .collect();
+    // The bodies that do not adapt come first in the order of the names, so their contracts are there when the components are analysed. What a
+    // component calls exports a contract for its buffers in Phase C, so the component is analysed there again, first with the premise.
+    let after = (0..n / 2).map(|k| (format!("a{k:05}"), "help", vec![])).chain((0..n / 2).map(|k| (format!("z{k:05}"), "ask", vec![format!("a{k:05}"), format!("z{k:05}")]))).collect();
+    vec![
+        ("a chain", chain, 0, 2),
+        ("one component that does not adapt", ring("hop"), 0, 1),
+        ("one component that adapts", ring("conv"), 1, 2),
+        ("components of one member", rings(n, 1), n, 2),
+        ("components of two members", rings(n, 2), n / 2, 2),
+        ("components of three members", rings(n, 3), n / 3, 2),
+        ("components in a DAG", dag, n / 2, 2),
+        ("components after bodies that do not adapt", after, n / 2, 4),
+    ]
+}
+
+fn measure(bodies: &[Body], tcx: &TyCtx) -> (Summaries, Work) {
+    WORK.set(Work::default());
+    let sums = Summaries::of(bodies, tcx);
+    (sums, WORK.get())
+}
+
+fn check(n: usize) {
+    let (tcx, templates) = build(TEMPLATES);
+    for (shape, nodes, adapting, analyses) in shapes(n) {
+        let bodies = graph(&templates, nodes);
+        let time = std::time::Instant::now();
+        let (sums, w) = measure(&bodies, &tcx);
+        let (time, count, stmts) = (time.elapsed(), bodies.len(), bodies.iter().flat_map(|b| &b.blocks).map(|b| b.stmts.len()).sum::<usize>());
+        eprintln!("{shape}, {count} bodies with {stmts} statements: {w:?} {time:?}");
+        // Twice at most in each phase, and only once more than without the premise if Phase C learns nothing. One analysis steps over a
+        // block of these graphs at most three times: two visits, and the report.
+        assert!(w.bodies <= analyses * count && w.stmts <= 3 * analyses * stmts, "{shape} {count}: {w:?}");
+        assert!(w.members <= 4 * count && w.reruns <= 2 * adapting, "{shape} {count}: {w:?}");
+        // An operation looks at one entry. A body has a few of them: its premise, its contract, and the contracts of its callees.
+        assert!(w.contract_entries == w.contract_ops && w.contract_ops <= 20 * count, "{shape} {count}: {w:?}");
+        let without = bodies.iter().filter(|b| sums.adapts.get(&b.name).is_none()).count();
+        let recursive = bodies.iter().filter(|b| b.name.starts_with(['c', 'z']) || shape == "one component that adapts").count();
+        assert_eq!(without, recursive, "{shape} {count}: a component that adapts has no contract, every other body has one");
+    }
+}
+
+#[test]
+fn the_work_on_contracts_grows_with_the_bodies_and_not_with_the_contracts_already_there() {
+    [12, 120, 1200].into_iter().for_each(check);
+}
+
+/// The same for ten times as many: `cargo test --lib scale_tests -- --ignored --nocapture`.
+#[test]
+#[ignore = "takes a minute without optimization"]
+fn the_work_on_twelve_thousand_bodies() {
+    check(12_000);
+}
+
+#[test]
+fn many_calls_of_one_function_look_its_contract_up_once_each() {
+    for n in [10, 100, 1000] {
+        let calls = "    s = s + get(a)\n".repeat(n);
+        let (tcx, bodies) = build(&format!("class N {{ id: i32 }}\nfun get(a: Ref<N>): i32 {{ return 1 }}\nfun main(): i32 {{\n    val a: Ref<N> = N(1)\n    var s = 0\n{calls}    return s\n}}\n"));
+        let (_, w) = measure(&bodies, &tcx);
+        eprintln!("{n} calls: {w:?}");
+        assert!(w.contract_entries == w.contract_ops && w.contract_ops <= 8 * n + 20 && w.bodies <= 4, "{n}: {w:?}");
+    }
+}
+
+/// A flow whose two types are one is not looked into, however large the type is; arithmetic looks at the type of its result.
+#[test]
+fn the_flows_of_a_body_are_compared_once_and_equal_types_are_not_walked() {
+    for n in [10, 100, 1000] {
+        // One class with `n / 5` fields, each of a class of its own.
+        let wide = n / 5;
+        let classes: String = (0..wide).map(|k| format!("class L{k} {{ id: i32 }}\n")).collect::<String>() + "class C {\n" + &(0..wide).map(|k| format!("    f{k}: L{k}\n")).collect::<String>() + "}\n";
+        let value = (0..wide).map(|k| format!("L{k}(1)")).collect::<Vec<_>>().join(", ");
+        let copies: String = (0..100).map(|k| format!("    val v{} = v{k}\n", k + 1)).collect();
+        for (shape, source, types) in [
+            ("a type of many classes", format!("{classes}fun f(v0: &C): i32 {{\n{copies}    return v100.f0.id\n}}\nfun main(): i32 {{\n    val c = C({value})\n    return f(&c)\n}}\n"), 0),
+            ("arithmetic", format!("fun main(): i32 {{\n    var s = 0\n{}    return s\n}}\n", "    s = s + 1\n".repeat(n)), 1),
+        ] {
+            let (tcx, bodies) = build(&source);
+            let sums = Summaries::of(&bodies, &tcx);
+            for b in &bodies {
+                let size = b.blocks.iter().map(|k| k.stmts.len() + 1).sum::<usize>();
+                WORK.set(Work::default());
+                assert!(crate::mir::verify::verify_with(b, &tcx, &sums).is_empty());
+                let w = WORK.get();
+                eprintln!("{shape} {n}, {} with {size} statements: {w:?}", b.name);
+                assert!(w.flows <= size && w.flow_types <= types * w.flows, "{shape} {n}: {w:?}");
+            }
+        }
+    }
+}

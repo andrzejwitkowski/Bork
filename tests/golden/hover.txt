@@ -27,6 +27,8 @@ programs/build/adaptive_refs/strong_to_ref_extends.bork: hits=93 hash=4589694bc1
 programs/build/adaptive_refs/structural_ref.bork: hits=29 hash=37a6c391adaec074
 programs/build/adaptive_refs/two_observations_independent.bork: hits=252 hash=c19f97b65bc4abc3
 programs/build/adaptive_refs/two_observations_same_cycle.bork: hits=188 hash=d7eaf3014c972ffb
+programs/build/adaptive_refs/unrelated_scoped_arena.bork: hits=362 hash=1ed9de71b2dd86f2
+programs/build/adaptive_refs/unrelated_scoped_arena_values.bork: hits=825 hash=adba825bbd78c69e
 programs/build/adaptive_refs/vec_grow_through_forwarding_call.bork: hits=201 hash=30144892046f506c
 programs/build/adaptive_refs/vec_grow_through_new_buffer_call.bork: hits=198 hash=932370be1a375a2f
 programs/build/adaptive_refs/vec_grow_through_relocating_call.bork: hits=198 hash=ad07e2f692789427

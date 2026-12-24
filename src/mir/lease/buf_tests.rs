@@ -769,6 +769,7 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
         Own::RefArg(0),
         Own::Fresh,
         Own::AnyScoped,
+        Own::NotScoped,
     ];
     for a in owners {
         for b in owners {
@@ -782,7 +783,7 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
     let p = |a, b| provably_disjoint(a, b);
     // Two parameters, and a parameter against the other arenas a caller may pass, may be one arena.
     assert!(!p(Own::Param(Local(1)), Own::Param(Local(2))));
-    for other in [Own::Sink, Own::CallerParent, Own::Root, Own::RefArg(0), Own::Fresh, Own::AnyScoped] {
+    for other in [Own::Sink, Own::CallerParent, Own::Root, Own::RefArg(0), Own::Fresh, Own::AnyScoped, Own::NotScoped] {
         assert!(!p(Own::Param(Local(1)), other), "{other:?}");
     }
     assert!(!p(Own::Sink, Own::CallerParent) && !p(Own::Root, Own::Sink));
@@ -793,6 +794,8 @@ fn different_abstract_owners_are_disjoint_only_when_a_proof_says_so() {
     }
     // `AnyScoped` may be any scoped arena of this body.
     assert!(!p(Own::Dyn(Local(1)), Own::AnyScoped) && !p(Own::Lex(RegionId(0)), Own::AnyScoped));
+    // `NotScoped` names no arena either: it may be a region's.
+    assert!(!p(Own::Dyn(Local(1)), Own::NotScoped) && !p(Own::Lex(RegionId(0)), Own::NotScoped));
 }
 
 #[test]
@@ -2183,7 +2186,7 @@ const ARENA: Own = Own::Dyn(Local(9));
 
 #[test]
 fn a_fresh_or_ref_arg_owner_is_not_a_proof_that_two_arenas_are_one() {
-    for o in [Own::Fresh, Own::RefArg(0), Own::AnyScoped] {
+    for o in [Own::Fresh, Own::RefArg(0), Own::AnyScoped, Own::NotScoped] {
         let f = grow_findings(&[known(1)], Some(o), o);
         assert_eq!(f.len(), 1, "{o:?} on both sides proves nothing: {f:?}");
         assert!(f[0].contains("OwnerUnknown"), "{f:?}");

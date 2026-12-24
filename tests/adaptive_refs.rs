@@ -379,6 +379,9 @@ mod cli {
         // #499: containers of a live dynamic object grow and pop; the debug oracle re-traces the graph at every collection.
         // The oracle compares consecutive collections, so this row needs many of them.
         Row { retained_off: true, min_collections: (20, 50), ..row("epoch_containers_in_live_graph.bork", 66, "36\n6\n6\n", true) },
+        // #530: a `Ref` read out of a field or a container beside an object in a scoped arena. Acyclic: drained in every configuration.
+        row("unrelated_scoped_arena.bork", 21, "2\n3\n2\n3\n2\n3\n3\n2\n1\n", true),
+        row("unrelated_scoped_arena_values.bork", 47, "2\n4\n2\n2\n2\n2\n2\n2\n2\n2\n3\n3\n3\n4\n2\n6\n2\n2\n", true),
     ];
 
     #[test]
@@ -395,11 +398,11 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
-        assert_eq!(ROWS.len(), 41, "the public adaptive corpus has 41 fixtures");
+        assert_eq!(ROWS.len(), 43, "the public adaptive corpus has 43 fixtures");
     }
 
     /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
-    /// which rows detect it. 41 fixtures × 2 runtimes × 3 collector configurations = 246 unique configuration keys.
+    /// which rows detect it. 43 fixtures × 2 runtimes × 3 collector configurations = 258 unique configuration keys.
     #[test]
     fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
@@ -426,13 +429,38 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
-        assert_eq!(seen.len(), 246, "the complete adaptive matrix is exactly 246 unique configurations");
+        assert_eq!(seen.len(), 258, "the complete adaptive matrix is exactly 258 unique configurations");
         // Durable evidence of a fully successful matrix: only written when every configuration passed and
         // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
         if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {
             let sha = std::env::var("BORK_ADAPTIVE_MATRIX_SHA").unwrap_or_else(|_| "unknown".into());
             let head = format!("# #450 matrix execution report ({} unique configurations)\n\nTested SHA: `{sha}`. Command: `BORK_ADAPTIVE_MATRIX_REPORT=<file> BORK_ADAPTIVE_MATRIX_SHA=<sha> cargo test -j1 --features codegen --test adaptive_refs adaptive_fixtures_match_their_rows_in_every_configuration -- --test-threads=1` (exit 0, every row below matched its expectation).\n\nColumns: build exit code, run exit code (`signal` = no exit code), stdout, `bork gc stats` (collecting modes; `-` = Off), `BORK_LEASE_AUDIT` report (debug runs; `-` = release).\n\n| fixture | run | collector | build exit | run exit | stdout | gc stats | lease audit |\n|---|---|---|---|---|---|---|---|\n", report.len());
             std::fs::write(path, format!("{head}{}\n", report.join("\n"))).unwrap();
+        }
+    }
+
+    /// The program of issue #530, word for word, without the unrelated object, and with the object after the assignment. `ar.peer` is `None`
+    /// here; the fixtures `unrelated_scoped_arena*.bork` store live references.
+    #[test]
+    fn the_program_of_issue_530_builds_and_runs() {
+        let issue = "class Node {\n    peer: Ref<Node>\n}\nclass Other {\n    id: i32\n}\nfun main(): i32 {\n    val a: Ref<Node> = Node(None)\n    val b: Ref<Node> = Node(None)\n    val o: ArenaRef<Other> = Other(1)\n\
+    if val ar = a {\n        if val br = b {\n            br.peer = ar.peer\n        }\n    }\n    return 0\n}\n";
+        let other = "    val o: ArenaRef<Other> = Other(1)\n";
+        for (name, source) in [
+            ("issue-530", issue.to_string()),
+            ("issue-530-without", issue.replace(other, "").replace("class Other {\n    id: i32\n}\n", "")),
+            ("issue-530-after", issue.replace(other, "").replace("    return 0", &format!("{other}    return 0"))),
+        ] {
+            let path = scratch(&format!("{name}.bork"));
+            std::fs::write(&path, &source).unwrap();
+            assert_eq!(source.contains("Other"), name != "issue-530-without", "{source}");
+            for debug in [false, true] {
+                let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
+                let built = Command::new(bork()).arg("build").args(debug.then_some("-g")).arg("-o").arg(&bin).arg(&path).output().unwrap();
+                assert!(built.status.success(), "{name} (debug={debug}):\n{}", String::from_utf8_lossy(&built.stderr));
+                // Under the lease audit in the debug runtime: no violation, and no lease left.
+                verify(&row("", 0, "", false).expected(debug, Collector::Off), &run(&bin, debug, Collector::Off)).unwrap_or_else(|e| panic!("{name} (debug={debug}): {e}"));
+            }
         }
     }
 

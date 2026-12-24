@@ -52,6 +52,37 @@ pub(super) struct BufEffects {
     /// Buffer arguments whose storage the call may relocate.
     pub(super) relocates: BTreeSet<usize>,
     pub(super) fields: FieldGrowth,
+    /// #530: the arenas of its caller the body, with everything it calls, may make an adaptive `Ref` into (`Ctx::adapt`): the arena of
+    /// the argument at a position, or (`None`) one it cannot name.
+    pub(super) adapts: BTreeSet<Option<usize>>,
+}
+
+/// #530: `BufEffects::adapts` by the name of the body. No entry: nothing is known, so the body may adapt any arena of its caller.
+/// There is no way to walk it. One walk for every recursive component would be quadratic in the size of the program (#536).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Contracts(BTreeMap<String, BTreeSet<Option<usize>>>);
+
+impl Contracts {
+    pub(super) fn get(&self, body: &str) -> Option<&BTreeSet<Option<usize>>> {
+        self.touch(1);
+        self.0.get(body)
+    }
+
+    pub(super) fn insert(&mut self, body: &str, adapts: BTreeSet<Option<usize>>) {
+        self.touch(1);
+        self.0.insert(body.to_string(), adapts);
+    }
+
+    pub(super) fn remove(&mut self, body: &str) {
+        self.touch(1);
+        self.0.remove(body);
+    }
+
+    /// One operation that looks at `_entries` entries.
+    fn touch(&self, _entries: usize) {
+        count!(contract_ops, 1);
+        count!(contract_entries, _entries);
+    }
 }
 
 impl BufEffects {
@@ -63,6 +94,7 @@ impl BufEffects {
         }
         self.relocates.extend(other.relocates.iter().copied());
         self.fields = self.fields.max(other.fields);
+        self.adapts.extend(&other.adapts);
     }
 }
 
@@ -79,7 +111,7 @@ pub(super) enum OwnerReqFailure {
     OwnerMismatch,
 }
 
-/// An owner that identifies one arena. `Fresh`, `RefArg` and `AnyScoped` are not (two of them may be two arenas), `Empty` is the
+/// An owner that identifies one arena. `Fresh`, `RefArg`, `AnyScoped` and `NotScoped` are not (two of them may be two arenas), `Empty` is the
 /// absence of storage and handled through the alternatives, never as an identity.
 fn identity(o: Option<Own>) -> Option<Own> {
     o.filter(|o| matches!(o, Own::Lex(_) | Own::Dyn(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_)))

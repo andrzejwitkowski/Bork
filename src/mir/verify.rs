@@ -55,6 +55,9 @@ enum Event {
     Define,
 }
 
+/// What flows where, and the types of the destination and the source (`None`: not a typed place).
+type Flow = (&'static str, Option<TyId>, Option<TyId>);
+
 /// Region stack and live `Ref` temporaries at a point of the CFG.
 #[derive(Clone, PartialEq, Eq)]
 struct State {
@@ -70,7 +73,7 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, sums, errors: Vec::new() };
+    let mut v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new() };
     v.run();
     v.errors
 }
@@ -88,6 +91,8 @@ struct Verifier<'a> {
     tcx: &'a TyCtx,
     sums: &'a super::Summaries,
     errors: Vec<VerifyError>,
+    /// What `check_flows` found. Kept apart, because it does not stop the later passes: their findings are reported with it.
+    mistyped: Vec<VerifyError>,
 }
 
 impl Verifier<'_> {
@@ -150,6 +155,7 @@ impl Verifier<'_> {
                 self.err(Some(b), si, m);
             }
         }
+        self.errors.splice(0..0, std::mem::take(&mut self.mistyped));
     }
 
     /// Locals whose value the init/move check follows: variables and temporaries, not the hidden ABI locals.
@@ -395,7 +401,11 @@ impl Verifier<'_> {
                     }
                     _ => {}
                 }
+                let before = self.errors.len();
                 self.check_t1(&s.kind, b, si);
+                if self.errors.len() == before {
+                    self.check_flows(b, Some(si), self.stmt_flows(&s.kind));
+                }
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
                 s.kind.walk(&mut |u| {
@@ -411,6 +421,7 @@ impl Verifier<'_> {
                 self.apply_temps(&mut st, events, b, Some(si));
             }
             let Some(term) = &block.term else { continue };
+            self.check_flows(b, None, self.term_flows(&term.kind));
             let mut events = Vec::new();
             let mut arenas = Vec::new();
             term.kind.walk(&mut |u| {
@@ -508,6 +519,114 @@ impl Verifier<'_> {
         }
         if let Some(m) = problem {
             self.err(Some(b), Some(si), format!("T1: {m}"));
+        }
+    }
+
+    /// RFC 0008 §17.1 (#530), preservation: a value keeps its type wherever it flows, so a slot of type `Ref<T>` is written only
+    /// from a `Ref<T>` or by the operations that make one (`Create`, `Rehome`). Borrows are the value they borrow, and callables
+    /// are the same type when their signatures are. A difference matters only if one of the two types may hold a handle.
+    fn check_flows(&mut self, b: BlockId, s: Option<usize>, flows: Vec<Flow>) {
+        let tcx = self.tcx;
+        for (what, dst, src) in flows {
+            count!(flows, 1);
+            let same = |a: TyId, c: TyId| {
+                let (a, c) = (tcx.deref_ty(a), tcx.deref_ty(c));
+                a == c || tcx.func_sig(tcx.base(a)).is_some_and(|sig| tcx.func_sig(tcx.base(c)) == Some(sig))
+            };
+            // A buffer has no layout to look into, so any may hold one.
+            let handles = |t: TyId| super::lease::may_hold(self.body, tcx, t, |c, t| {
+                count!(flow_types, 1);
+                c.is_managed_ref(t) || c.is_callable(t) || c.any_buf_elem(t).is_some()
+            });
+            let bad = match (dst, src) {
+                (Some(a), Some(c)) => !same(a, c) && (handles(a) || handles(c)),
+                (Some(t), None) | (None, Some(t)) => handles(t),
+                (None, None) => true,
+            };
+            if bad {
+                let show = |t: Option<TyId>| t.map_or("an unknown type".to_string(), |t| format!("`{}`", tcx.display(t)));
+                let message = format!("T1: {what}: a value of {} flows into {}; only a Rehome converts a reference", show(src), show(dst));
+                self.mistyped.push(VerifyError { block: Some(b), stmt: s, message });
+            }
+        }
+    }
+
+    fn place_ty(&self, p: &Place) -> Option<TyId> {
+        super::lease::place_ty(self.body, self.tcx, p)
+    }
+
+    /// The flow of `src` into something of type `dst`; a constant holds no handle and is no flow.
+    fn flow(&self, what: &'static str, dst: Option<TyId>, src: &Operand) -> Option<Flow> {
+        src.place().map(|p| (what, dst, self.place_ty(p)))
+    }
+
+    fn stmt_flows(&self, kind: &StmtKind) -> Vec<Flow> {
+        let t = self.tcx;
+        let ty = |p: &Place| self.place_ty(p);
+        let target = |r: TyId| t.managed_ref_inner(t.deref_ty(r));
+        let elem = |a: TyId| t.array_elem(t.deref_ty(a));
+        let slot = |a: TyId| t.buf_elem(t.deref_ty(a)).or_else(|| t.segbuf_elem(t.deref_ty(a)));
+        match kind {
+            StmtKind::Assign(d, Rvalue::Use(o)) => self.flow("Assign", ty(d), o).into_iter().collect(),
+            StmtKind::Assign(d, Rvalue::Slice { base, .. }) => vec![("Slice", ty(d).and_then(elem), base.place().and_then(ty).and_then(elem))],
+            StmtKind::Assign(d, Rvalue::Closure { function, captures, .. }) => {
+                // The environment's fields are the first parameters of the closure body, the arguments of a call the others.
+                let Some((params, ret)) = self.sums.sig(function) else { return Vec::new() };
+                let env = params.iter().map(|p| Some(*p)).chain(std::iter::repeat(None));
+                let mut flows: Vec<Flow> = captures.iter().zip(env).filter_map(|(c, p)| self.flow("closure capture", p, c)).collect();
+                let sig = ty(d).and_then(|c| t.func_sig(t.base(c)));
+                let (ps, r) = sig.map_or((Vec::new(), None), |(ps, r)| (ps, Some(r)));
+                if captures.len() + ps.len() != params.len() {
+                    flows.push(("closure with a wrong number of parameters", None, None));
+                }
+                flows.extend(params.iter().skip(captures.len()).zip(&ps).map(|(p, a)| ("closure parameter", Some(*p), Some(*a))));
+                flows.push(("closure result", r, Some(*ret)));
+                flows
+            }
+            // Arithmetic, a length and a cast make no handle.
+            StmtKind::Assign(d, _) => vec![("Assign", ty(d), None)],
+            StmtKind::CopyInto { dst, src, .. } => vec![("CopyInto", ty(dst), ty(src))],
+            StmtKind::Promote { dst, src, .. } => vec![("Promote", ty(dst), ty(src))],
+            StmtKind::Borrow { dst, src, .. } => vec![("Borrow", ty(dst), ty(src))],
+            StmtKind::Move { dst, src } => vec![("Move", ty(dst), ty(src))],
+            StmtKind::Observe { object, value, .. } => value.place().map(|p| ("Observe", self.body.local(*object).map(|d| d.ty), ty(p).and_then(target))).into_iter().collect(),
+            StmtKind::Ref(RefOp::Store { slot, value, .. }) => self.flow("Store", ty(slot), value).into_iter().collect(),
+            StmtKind::Ref(RefOp::Rehome { dst, value, .. }) => value.place().map(|p| ("Rehome target", ty(dst).and_then(target), ty(p).and_then(target))).into_iter().collect(),
+            StmtKind::Ref(RefOp::Create { dst, object, .. }) => self.flow("Create", ty(dst).and_then(target), object).into_iter().collect(),
+            StmtKind::Intrinsic { dst, op, args, .. } => {
+                // A view is `(receiver, buf, i)`: the buffer is the second operand.
+                let view = matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw);
+                let buf = args.get(usize::from(view)).and_then(Operand::place).and_then(ty);
+                match (op, dst) {
+                    (IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, Some(d)) => vec![("slot read", ty(d), buf.and_then(slot))],
+                    (IntrinsicOp::BufGrow | IntrinsicOp::SegGrow, Some(d)) => vec![("buffer grow", ty(d), buf)],
+                    (IntrinsicOp::SlotStore, _) => args.get(2).and_then(|v| self.flow("SlotStore", buf.and_then(slot), v)).into_iter().collect(),
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The flows of a terminator. A callee with no signature is no error: its call leaves the adaptive targets unproven (`keeps_adaptive`).
+    fn term_flows(&self, kind: &TermKind) -> Vec<Flow> {
+        let t = self.tcx;
+        let call = |params: &[TyId], ret: TyId, args: &[Operand], dest: &Place| {
+            let mut flows: Vec<Flow> = args.iter().zip(params).filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).collect();
+            if args.len() != params.len() {
+                flows.push(("call with a wrong number of arguments", None, None));
+            }
+            flows.push(("call result", self.place_ty(dest), Some(ret)));
+            flows
+        };
+        match kind {
+            TermKind::Match { arms, .. } => arms.iter().flat_map(|a| &a.bindings).map(|(l, p)| ("match binding", self.body.local(*l).map(|d| d.ty), self.place_ty(p))).collect(),
+            TermKind::Call { callee, args, dest, .. } => self.sums.sig(callee).map_or(Vec::new(), |(params, ret)| call(params, *ret, args, dest)),
+            TermKind::CallClosure { callee, args, dest, .. } => match callee.place().and_then(|p| self.place_ty(p)).and_then(|c| t.func_sig(t.base(t.deref_ty(c)))) {
+                Some((params, ret)) => call(&params, ret, args, dest),
+                None => vec![("closure callee", None, None)],
+            },
+            _ => Vec::new(),
         }
     }
 

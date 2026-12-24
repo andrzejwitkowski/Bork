@@ -602,8 +602,9 @@ fn observation_protocol_verifies_clean_and_rejects_leaks_and_double_release() {
     assert!(m.iter().any(|m| m.contains("released twice")), "{m:?}");
 }
 
-/// Every `programs/build` body that makes a `DynamicScoped` arena, with the verifier's tcx.
-fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>)> {
+/// Every `programs/build` body that makes a `DynamicScoped` arena, with the verifier's tcx and the summaries of its program: the targets of
+/// a `Ref` depend on what the callees do (#530).
+fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<(bork::ty::TyCtx, bork::mir::Summaries)>)> {
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap() {
             let p = e.unwrap().path();
@@ -626,11 +627,12 @@ fn scoped_bodies() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>)>
             Err(BuildError::Unlowered { .. } | BuildError::Unsupported(_)) => continue,
             Err(BuildError::Internal(m)) => panic!("{}: internal: {m}", f.display()),
         };
-        let tcx = std::rc::Rc::new(result.tcx);
+        let sums = bork::mir::Summaries::of(&bodies, &result.tcx);
+        let program = std::rc::Rc::new((result.tcx, sums));
         // Every fixture is scanned: a later one may hold the scoped shape an earlier one lacks.
         for b in bodies {
             if b.blocks.iter().flat_map(|x| &x.stmts).any(|s| matches!(s.kind, bork::mir::body::StmtKind::ArenaCreateDynamic { scoped: true, .. })) {
-                found.push((b, tcx.clone()));
+                found.push((b, program.clone()));
             }
         }
     }
@@ -642,8 +644,9 @@ fn conf_rejects_leases_into_a_scoped_arena_from_outside_its_scope() {
     use bork::mir::body::{ArenaTarget, StmtKind};
     let bodies = scoped_bodies();
     assert!(!bodies.is_empty(), "the corpus has a DynamicScoped arena");
-    for (body, tcx) in bodies {
-        assert!(verify(&body, &tcx).is_empty(), "{}: unmodified body verifies", body.name);
+    for (body, program) in bodies {
+        let (tcx, sums) = &*program;
+        assert!(verify_executable_with(&body, tcx, sums).is_empty(), "{}: unmodified body verifies", body.name);
         for bad in [ArenaTarget::Root] {
             let mut b = body.clone();
             for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
@@ -651,7 +654,7 @@ fn conf_rejects_leases_into_a_scoped_arena_from_outside_its_scope() {
                     *owner = bad.clone();
                 }
             }
-            let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
+            let m: Vec<String> = verify_executable_with(&b, tcx, sums).into_iter().map(|e| e.message).collect();
             assert!(m.iter().any(|m| m.starts_with("Conf:")), "{bad:?}: {m:?}");
         }
     }
@@ -776,7 +779,8 @@ fn conf_follows_a_lease_made_through_an_object_arena() {
     // A body whose `Create` targets an unscoped object arena says nothing: every body is tried, and the rule must fire in at
     // least one (one with a `Create` into a scoped arena), not in the first body that has any `Create`.
     let (mut mutated, mut fired) = (0, 0);
-    for (body, tcx) in scoped_bodies() {
+    for (body, program) in scoped_bodies() {
+        let (tcx, sums) = &*program;
         let mut b = body.clone();
         let mut hit = false;
         for s in b.blocks.iter_mut().flat_map(|x| &mut x.stmts) {
@@ -787,7 +791,7 @@ fn conf_follows_a_lease_made_through_an_object_arena() {
         }
         if hit {
             mutated += 1;
-            let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
+            let m: Vec<String> = verify_executable_with(&b, tcx, sums).into_iter().map(|e| e.message).collect();
             fired += m.iter().any(|m| m.starts_with("Conf: Create")) as usize;
         }
     }
@@ -1246,10 +1250,11 @@ fn a_copy_published_on_one_path_only_is_relocated_after_the_join() {
 
 /// Every (body, tcx, call block, local, field) of the corpus where the body has a scoped arena and a call, and the local is of
 /// a class with a `Ref` field.
-fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<bork::ty::TyCtx>, usize, bork::mir::body::Local, u32)> {
+fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<(bork::ty::TyCtx, bork::mir::Summaries)>, usize, bork::mir::body::Local, u32)> {
     use bork::mir::body::TermKind;
     let mut out = Vec::new();
-    for (body, tcx) in scoped_bodies() {
+    for (body, program) in scoped_bodies() {
+        let tcx = &program.0;
         for (bi, blk) in body.blocks.iter().enumerate() {
             if !matches!(blk.term.as_ref().map(|t| &t.kind), Some(TermKind::Call { .. })) {
                 continue;
@@ -1257,7 +1262,7 @@ fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<bor
             for (i, l) in body.locals.iter().enumerate() {
                 let Some(fields) = tcx.record_name(tcx.deref_ty(l.ty)).and_then(|n| body.classes.get(n)) else { continue };
                 if let Some(f) = fields.iter().position(|t| tcx.is_arena_ref(*t)) {
-                    out.push((body.clone(), tcx.clone(), bi, bork::mir::body::Local(i as u32), f as u32));
+                    out.push((body.clone(), program.clone(), bi, bork::mir::body::Local(i as u32), f as u32));
                 }
             }
         }
@@ -1271,11 +1276,11 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
     let (mut rejected, mut blocked_by_structure) = (0, 0);
     let candidates = scoped_calls_with_ref_fields();
     assert!(!candidates.is_empty(), "no corpus body with a scoped arena, a call and a local of a class with a `Ref` field");
-    for (mut b, tcx, bi, obj, field) in candidates {
+    for (mut b, program, bi, obj, field) in candidates {
         if let Some(TermKind::Call { args, .. }) = b.blocks[bi].term.as_mut().map(|t| &mut t.kind) {
             args.push(Operand::Copy(Place { local: obj, proj: vec![Proj::Field(field)] }));
         }
-        let m: Vec<String> = verify(&b, &tcx).into_iter().map(|e| e.message).collect();
+        let m: Vec<String> = verify(&b, &program.0).into_iter().map(|e| e.message).collect();
         if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
             rejected += 1;
         } else if m.is_empty() {

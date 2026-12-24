@@ -2479,3 +2479,88 @@ fn a_join_of_two_clones_with_different_targets_keeps_both() {
     assert!(conf_clone(&round5(vec![clone_of(1, 10)], vec![clone_of(12, 10)], None)));
     assert!(!conf_clone(&round5(vec![clone_of(12, 10)], vec![clone_of(12, 10)], None)));
 }
+
+/// #530, preservation (RFC 0008 §17.1): every operation that copies, moves or hands on a value compares the two types. Each pair is the
+/// same operation with an array of `ArenaRef` where one of `Ref` belongs, and with matching types.
+#[test]
+fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
+    let mut tcx = crate::frontend::check("fun main() {\n var v = SegVec::<i32>()\n v.push(1)\n}\n").tcx;
+    let (int, unit, boolean) = (tcx.prim_id(Prim::I32), tcx.prim_id(Prim::Unit), tcx.prim_id(Prim::Bool));
+    let (adap, plain) = (tcx.adap_ref(int), tcx.arena_ref(int));
+    let (want, other) = (tcx.array(adap, 2), tcx.array(plain, 2));
+    let mut types = vec![];
+    for t in [want, other] {
+        types.extend([t, tcx.adap_ref(t), tcx.buf_of(t), tcx.segbuf_of(t), tcx.ref_to(t), tcx.func(vec![t], int), tcx.func(vec![], t)]);
+    }
+    types.extend([adap, plain, int]);
+    let e = Env { handle: plain, tcx, int, unit, boolean };
+    // Locals 3.. are temporaries of `types`: 3..=9 for the array of `Ref`, 10..=16 for the array of `ArenaRef`, then the two handles.
+    let (w, o) = (|k: u32| p(3 + k), |k: u32| p(10 + k));
+    let of = |kind: StmtKind, t: TermKind| {
+        let mut b = body(&e, vec![], t);
+        b.locals.extend(types.iter().map(|t| local(*t, LocalKind::Temp)));
+        b.blocks[0].stmts.push(stmt(kind));
+        b.blocks.push(Block { stmts: vec![], term: term(TermKind::Return) });
+        b
+    };
+    // `g(x: [Ref; 2]): i32`, as the callee and as a closure body with one capture.
+    let mut g = body(&e, vec![], TermKind::Return);
+    g.name = "g".into();
+    g.locals[1] = local(want, LocalKind::Arg);
+    let sums = super::Summaries::of([&g], &e.tcx);
+    let copy = |p: Place| Operand::Copy(p);
+    let zero = || Operand::Const(Const::Int(0));
+    let intrinsic = |op, dst: Option<Place>, args: Vec<Operand>, arena: Option<ArenaTarget>| StmtKind::Intrinsic { dst, op, args, arena };
+    let current = || Some(ArenaTarget::Current);
+    let closure = |captures: Vec<Operand>, dst: Place| StmtKind::Assign(dst, Rvalue::Closure { function: "g".into(), owned_refs: vec![false; captures.len()], captures, by_ref: false, arena: ArenaTarget::Current });
+    let observe = |value: Place| StmtKind::Observe { obs: Local(2), object: w(0).local, absent: Local(2), value: copy(value) };
+    type Make<'a> = Box<dyn Fn(&dyn Fn(u32) -> Place) -> StmtKind + 'a>;
+    let stmts: Vec<(&str, Make)> = vec![
+        ("Assign", Box::new(|s| StmtKind::Assign(w(0), Rvalue::Use(copy(s(0)))))),
+        ("Assign", Box::new(|s| StmtKind::Assign(w(5), Rvalue::Use(copy(s(5)))))),
+        ("Move", Box::new(|s| StmtKind::Move { dst: w(0), src: s(0) })),
+        ("Borrow", Box::new(|s| StmtKind::Borrow { dst: w(4), src: s(0), rw: false })),
+        ("CopyInto", Box::new(|s| StmtKind::CopyInto { dst: w(0), src: s(0), arena: ArenaTarget::Current })),
+        ("Promote", Box::new(|s| StmtKind::Promote { dst: w(0), src: s(0), arena: ArenaTarget::Current })),
+        ("Slice", Box::new(|s| StmtKind::Assign(w(0), Rvalue::Slice { base: copy(s(0)), lo: zero(), hi: zero() }))),
+        ("Observe", Box::new(|s| observe(s(1)))),
+        ("Create", Box::new(|s| StmtKind::Ref(RefOp::Create { dst: w(1), source: ArenaTarget::Current, target: ArenaTarget::Root, object: copy(s(0)), adaptive: true }))),
+        ("Rehome target", Box::new(|s| StmtKind::Ref(RefOp::Rehome { dst: w(1), owner: ArenaTarget::Current, value: copy(s(1)), adaptive: true }))),
+        ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotLoad, Some(w(0)), vec![copy(s(2)), zero()], None))),
+        ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotTake, Some(w(0)), vec![copy(s(3)), zero()], None))),
+        ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotViewRw, Some(w(4)), vec![copy(w(0)), copy(s(2)), zero()], None))),
+        ("SlotStore", Box::new(|s| intrinsic(IntrinsicOp::SlotStore, None, vec![copy(w(2)), zero(), copy(s(0))], current()))),
+        ("buffer grow", Box::new(|s| intrinsic(IntrinsicOp::BufGrow, Some(w(2)), vec![copy(s(2)), zero()], current()))),
+        ("buffer grow", Box::new(|s| intrinsic(IntrinsicOp::SegGrow, Some(w(3)), vec![copy(s(3))], current()))),
+        ("closure capture", Box::new(|s| closure(vec![copy(s(0))], p(1)))),
+        ("closure parameter", Box::new(|s| closure(vec![], s(5)))),
+    ];
+    let rejected = |b: &Body, what: &str| verify_with(b, &e.tcx, &sums).iter().any(|m| m.message.starts_with(&format!("T1: {what}: ")));
+    for (what, make) in &stmts {
+        assert!(rejected(&of(make(&o), TermKind::Goto(BlockId(1))), what), "{what}: {:?}", verify_with(&of(make(&o), TermKind::Goto(BlockId(1))), &e.tcx, &sums));
+        assert!(!rejected(&of(make(&w), TermKind::Goto(BlockId(1))), what), "{what}: matching types");
+    }
+    let handle = |v: u32| StmtKind::Ref(RefOp::Store { slot: p(17), owner: ArenaTarget::Current, value: copy(p(v)), fresh: false, adaptive: true });
+    assert!(rejected(&of(handle(18), TermKind::Return), "Store") && !rejected(&of(handle(17), TermKind::Return), "Store"));
+    // A length is no handle, and a closure has as many parameters as its body has beyond its captures.
+    assert!(rejected(&of(StmtKind::Assign(p(17), Rvalue::Len(w(0))), TermKind::Return), "Assign") && !rejected(&of(StmtKind::Assign(p(19), Rvalue::Len(w(0))), TermKind::Return), "Assign"));
+    assert!(rejected(&of(closure(vec![], w(6)), TermKind::Return), "closure with a wrong number of parameters"));
+    assert!(rejected(&of(closure(vec![copy(w(0))], w(6)), TermKind::Return), "closure result"));
+
+    let call = |args: Vec<Operand>, dest: Place| TermKind::Call { callee: "g".into(), args, hidden: vec![], dest, target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+    let indirect = |callee: Place, args: Vec<Operand>, dest: Place| TermKind::CallClosure { callee: copy(callee), args, hidden: vec![], dest, target: Some(BlockId(1)) };
+    let bind = |from: Place| TermKind::Match { scrutinee: from.clone(), arms: vec![MirArm { pat: MirPat::Bind, bindings: vec![(w(4).local, from)], target: BlockId(1) }] };
+    for (what, bad, good) in [
+        ("match binding", bind(o(0)), bind(w(0))),
+        ("call argument", call(vec![copy(o(0))], p(19)), call(vec![copy(w(0))], p(19))),
+        ("call result", call(vec![copy(w(0))], p(17)), call(vec![copy(w(0))], p(19))),
+        ("call with a wrong number of arguments", call(vec![], p(19)), call(vec![copy(w(0))], p(19))),
+        ("call argument", indirect(w(5), vec![copy(o(0))], p(19)), indirect(w(5), vec![copy(w(0))], p(19))),
+        ("call result", indirect(w(6), vec![], o(0)), indirect(w(6), vec![], w(0))),
+        ("call with a wrong number of arguments", indirect(w(5), vec![], p(19)), indirect(w(5), vec![copy(w(0))], p(19))),
+        ("closure callee", indirect(p(19), vec![], p(19)), indirect(w(6), vec![], w(0))),
+    ] {
+        assert!(rejected(&of(StmtKind::CollectionSafepoint, bad), what), "{what}");
+        assert!(!rejected(&of(StmtKind::CollectionSafepoint, good), what), "{what}: matching types");
+    }
+}
