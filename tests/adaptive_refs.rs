@@ -439,6 +439,31 @@ mod cli {
         }
     }
 
+    /// The program of issue #530, word for word, without the unrelated object, and with the object after the assignment. `ar.peer` is `None`
+    /// here; the fixtures `unrelated_scoped_arena*.bork` store live references.
+    #[test]
+    fn the_program_of_issue_530_builds_and_runs() {
+        let issue = "class Node {\n    peer: Ref<Node>\n}\nclass Other {\n    id: i32\n}\nfun main(): i32 {\n    val a: Ref<Node> = Node(None)\n    val b: Ref<Node> = Node(None)\n    val o: ArenaRef<Other> = Other(1)\n\
+    if val ar = a {\n        if val br = b {\n            br.peer = ar.peer\n        }\n    }\n    return 0\n}\n";
+        let other = "    val o: ArenaRef<Other> = Other(1)\n";
+        for (name, source) in [
+            ("issue-530", issue.to_string()),
+            ("issue-530-without", issue.replace(other, "").replace("class Other {\n    id: i32\n}\n", "")),
+            ("issue-530-after", issue.replace(other, "").replace("    return 0", &format!("{other}    return 0"))),
+        ] {
+            let path = scratch(&format!("{name}.bork"));
+            std::fs::write(&path, &source).unwrap();
+            assert_eq!(source.contains("Other"), name != "issue-530-without", "{source}");
+            for debug in [false, true] {
+                let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
+                let built = Command::new(bork()).arg("build").args(debug.then_some("-g")).arg("-o").arg(&bin).arg(&path).output().unwrap();
+                assert!(built.status.success(), "{name} (debug={debug}):\n{}", String::from_utf8_lossy(&built.stderr));
+                // Under the lease audit in the debug runtime: no violation, and no lease left.
+                verify(&row("", 0, "", false).expected(debug, Collector::Off), &run(&bin, debug, Collector::Off)).unwrap_or_else(|e| panic!("{name} (debug={debug}): {e}"));
+            }
+        }
+    }
+
     /// The class separation is live: the same gate bit with the adaptive and hidden counts swapped must fail, and so must
     /// a wrong drained expectation. (No fixture has a hidden lease yet; the swapped row is checked against the adaptive one.)
     /// The counter invariants are live: a stats line with `polls != collections`, or with `blocked > 0`, is rejected.
