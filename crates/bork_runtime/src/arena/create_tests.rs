@@ -1,7 +1,7 @@
 //! `refs::create_in` (#518): what a new handle does, against rules written down here once more, and how many lookups it takes.
 //!
-//! The model knows modes, parents and ages and nothing of the runtime's code. It predicts the kind, every count and the first check that fails; a
-//! failed call must leave the runtime as it was and usable.
+//! The model knows modes, parents and ages and nothing of the runtime's code. It predicts the kind or the first check that fails, and the state in `Shot`,
+//! which is a part of the runtime's state and not all of it.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -13,8 +13,6 @@ use super::policy_tests::{dynamic, object, run, slot_in, Rng};
 use super::tests_hooks::HASHES;
 use super::*;
 use crate::refs::*;
-
-const TRACING: GcConfig = GcConfig::with_mode(GcMode::Tracing, false);
 
 /// The runtime never reads the object of a handle it creates; the debug runtime wants one that belongs to the target.
 unsafe fn object_of(target: *mut c_void, mode: ArenaMode) -> *mut c_void {
@@ -113,14 +111,19 @@ fn expected(nodes: &[Node], s: usize, t: usize, adaptive: bool) -> Result<RefKin
     Ok(if older { RefKind::Strong } else { RefKind::Back })
 }
 
-/// Everything a new handle may change: per arena strong and weak count and the bound on internal leases, the gate, the backward edges, the last edge,
-/// and the ledger's count of leases by class (ordered, backward, external).
+/// What the model predicts: per arena the strong and weak count and the bound on internal leases, the gate, the backward edges, the last edge, the graph
+/// epoch, the pending flag, and the ledger's count of leases by class (ordered, backward, external).
+///
+/// Not watched here: the certificate, the owner hint, D and the candidates, the trigger's counters, the ledger's single leases and the debug registry.
+/// They have tests of their own (`memo_tests`, `hint_tests`, `policy_tests`, `trigger_tests`, `lease_oracle`).
 #[derive(Clone, Debug, PartialEq)]
 struct Shot {
     counts: Vec<Option<(usize, usize, Option<usize>)>>,
     gate: bool,
     backward: u64,
     last_edge: (usize, usize, usize),
+    epoch: u64,
+    flag: u8,
     #[cfg(feature = "debug-runtime")]
     classes: [u64; 3],
 }
@@ -131,7 +134,7 @@ fn shot(nodes: &[Node]) -> Shot {
     RUNTIME.with(|r| {
         let r = r.borrow(); // panics if a failed call left a borrow behind
         let counts = nodes.iter().map(|n| r.controls.get(&ArenaId::from_token(n.token)).map(|c| (c.strong_count, c.weak_count, c.internal_max.get()))).collect();
-        Shot { counts, gate: r.backward_seen, backward: r.adaptive_backward, last_edge: r.last_edge, #[cfg(feature = "debug-runtime")] classes }
+        Shot { counts, gate: r.backward_seen, backward: r.adaptive_backward, last_edge: r.last_edge, epoch: epoch::current_value(), flag: flag(), #[cfg(feature = "debug-runtime")] classes }
     })
 }
 
@@ -184,6 +187,10 @@ unsafe fn follows_the_rules(seed: u64, bounded: bool, seen: &mut std::collection
         let got = catch_unwind(AssertUnwindSafe(|| create_in(from.token, to.token, object, adaptive, slot)));
         let at = format!("seed {seed} step {step}: {from:?} -> {to:?}, adaptive {adaptive}, slot {slot:?}");
         *seen.entry(format!("{want:?}")).or_default() += 1;
+        // Conservative on purpose: the epoch moves once a lease of an owner in D is attributed, before the lease is stored anywhere, and it stays moved if a
+        // later check refuses the lease. It counts only in a collecting domain with an open gate; the edge that opens the gate starts it at 1.
+        let attributed = matches!(want, Ok(RefKind::Strong | RefKind::Back) | Err("Conf" | "strong reference target must be dynamic")) && policy::is_dynamic(from.mode);
+        after.epoch += u64::from(attributed && after.epoch > 0);
         match (want, got) {
             (Ok(kind), Ok((handle, in_d))) => {
                 assert_eq!((handle.kind, handle.control, handle.object), (kind, to.token, object), "{at}");
@@ -202,6 +209,7 @@ unsafe fn follows_the_rules(seed: u64, bounded: bool, seen: &mut std::collection
                     after.classes[if !in_d { 2 } else { usize::from(kind == RefKind::Back) }] += 1;
                 }
                 if in_d && kind == RefKind::Back {
+                    after.epoch = after.epoch.max(u64::from(bounded));
                     (after.gate, after.backward) = (true, after.backward + 1);
                 }
                 // Only R keeps bounds; the root is never a member of D.
@@ -250,16 +258,36 @@ fn random_handles_follow_the_rules_under_rc() {
     random_arenas(RC);
 }
 
-/// E3: the edge that opens the gate publishes the work Policy T seeds, with no other event to do it later.
+/// The first backward edge, a handle or a hidden root, and no other event: nothing is stored, registered or released, so no E1 or E2 can publish later.
+/// Policy T has a batch to look at. R has none, as the graph was acyclic until now (Theorem G2); only EAGER raises the flag there.
 #[test]
-fn the_edge_that_opens_the_gate_publishes_the_seeded_work() {
-    collector_test(TRACING, || unsafe {
-        let (older, newer) = (dynamic(), dynamic());
-        assert_eq!(flag(), 0);
-        let (handle, _) = create_in(newer, older, object(older), true, None);
-        assert_eq!(flag(), 1, "Policy T has a batch to look at");
-        drop_stored(handle, None, false);
-    });
+fn opening_the_gate_publishes_with_no_other_event() {
+    for mode in [GcMode::Off, GcMode::Tracing, GcMode::Rc, GcMode::RcHybrid] {
+        for (eager, root) in [(false, false), (false, true), (true, false), (true, true)] {
+            collector_test(GcConfig::with_mode(mode, eager), move || unsafe {
+                let what = format!("{mode:?}, eager {eager}, hidden root {root}");
+                let (older, newer) = (dynamic(), dynamic());
+                assert_eq!((backward_seen(), flag()), (false, 0), "{what}");
+                let up = u8::from(mode == GcMode::Tracing || (eager && mode != GcMode::Off));
+                let mut handles = Vec::new();
+                // The second edge finds the gate open and has nothing to publish.
+                for edge in ["the first edge", "the second edge"] {
+                    if root {
+                        // The attribution alone: `bork_arena_root_strong_if_dynamic` also registers the root, which is an E2 event.
+                        let _ = attribute_lease(newer, older, LeaseOrigin::HiddenRoot);
+                    } else {
+                        handles.push(create_in(newer, older, object(older), true, None).0);
+                    }
+                    assert_eq!((backward_seen(), flag()), (true, up), "{edge}: {what}");
+                    let (work, pressure) = RUNTIME.with(|r| (r.borrow().policy.work(), r.borrow().trigger.work()));
+                    assert_eq!((work, pressure), (u64::from(!mode.is_r()), 0), "only the seed of Policy T: {what}");
+                }
+                for handle in handles {
+                    drop_stored(handle, None, false);
+                }
+            });
+        }
+    }
 }
 
 thread_local! {

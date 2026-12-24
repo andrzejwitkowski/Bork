@@ -2235,6 +2235,8 @@ pub(crate) fn attribute_lease(owner: *mut c_void, target: *mut c_void, origin: L
     let owner = id_from_token(owner);
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
+        #[cfg(any(test, feature = "debug-runtime"))]
+        collector::check_published(&runtime);
         let owner = lease_owner(owner, control(&runtime.controls, owner).mode);
         let ArenaControl { mode, parent, .. } = *control(&runtime.controls, target);
         let (class, backward) = judge_lease(owner, target, mode, origin);
@@ -2266,6 +2268,8 @@ pub(crate) fn create_lease(source: *mut c_void, target: *mut c_void, adaptive: b
     RUNTIME.with(|runtime| {
         let mut runtime = runtime.borrow_mut();
         let runtime = &mut *runtime;
+        #[cfg(any(test, feature = "debug-runtime"))]
+        collector::check_published(runtime);
         let from = control(&runtime.controls, source);
         assert_eq!(from.state, ArenaState::Alive);
         let (owner, depth, above) = (lease_owner(source, from.mode), from.depth, from.parent);
