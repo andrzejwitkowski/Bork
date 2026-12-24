@@ -48,7 +48,7 @@
 
 ## Operations per iteration, the counting maps of M0 on the final code (`count_types.py`)
 
-| cell | archive | operations | hashes | hashes of growth | controls | D | candidates | S | many | seen | borrows of RUNTIME |
+| cell | archive | operations | hashes | hashes minus operations | controls | D | candidates | S | many | seen | borrows of RUNTIME |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | upd/off | M1a | 26.0 | 26.0 | 0.0 | 25.0 | 1.0 | 0.0 | 0.0 | 0.0 | 0.0 | 23.0 |
 | upd/rc | M1a | 43.0 | 42.0 | -1.0 | 28.0 | 7.0 | 7.0 | 0.0 | 0.0 | 0.0 | 29.0 |

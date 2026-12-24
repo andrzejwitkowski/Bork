@@ -18,6 +18,8 @@ M = [
     ('correctness', '', 'the parent is not taken for an ancestor', A, '        } else if depth > target_depth && above == Some(target) {', '        } else if depth > target_depth && above.is_none() {'),
     ('correctness', '', 'a backward edge does not open the gate', A, '                runtime.open_gate();\n                to =', '                to ='),
     ('correctness', '', 'the work the gate seeds is not published', A, '            collector::sync_pending_of(self);\n', ''),
+    ('correctness', '', 'the gate is published only if the policy has work (EAGER is not)', A, '            collector::sync_pending_of(self);\n', '            if accepted {\n                collector::sync_pending_of(self);\n            }\n'),
+    ('correctness', '', 'the epoch moves only for a lease that is created', A, "    let external = ();\n    let LeaseOwner::Dynamic(o) = owner else { return (external, false) };", "    let external = ();\n    if mode == ArenaMode::DynamicScoped || mode == ArenaMode::Lexical {\n        return (external, false);\n    }\n    let LeaseOwner::Dynamic(o) = owner else { return (external, false) };"),
     ('correctness', '', 'a backward edge is not counted', A, '            runtime.adaptive_backward = runtime\n                .adaptive_backward\n                .checked_add(1)', '            runtime.adaptive_backward = runtime\n                .adaptive_backward\n                .checked_add(0)'),
     ('correctness', '', 'Conf is not checked', A, '            check_confined(runtime, owner, parent);\n            to =', '            let _ = parent;\n            to ='),
     ('correctness', '', 'a lexical owner raises the bound on internal leases', A, '        let edge = slot.filter(|_| in_d)', '        let edge = slot.filter(|_| true)'),
@@ -40,10 +42,13 @@ def one(m):
         open(path, 'w').write(text.replace(old, new) if old else text); note = 'passes'
         for scope in (['--lib', 'create_tests'], ['--test', 'lease_audit'] if debug else ['--lib']):
             r = subprocess.run(['cargo', 'test', '-j1', '--offline', *(['--features', 'debug-runtime'] if debug else []), *scope, '--', '--test-threads=4'], cwd=f'{work}/{w}/rt', capture_output=True, text=True, timeout=300); out = r.stdout+r.stderr
-            assert 'could not compile' not in out, (what, out[-1500:])
+            # Only a failure of started tests counts; anything else (no compile, no cargo) stops the run.
+            if r.returncode and not re.search(r'^running \d+ tests?$', out, re.M): raise RuntimeError(f'{what}: the tests did not start\n{out[-1500:]}')
             named = sorted(set(re.findall(r'^test (\S+) .*\.\.\. FAILED', out, re.M)))
             if r.returncode: note = 'caught by '+(', '.join(n.split('::')[-1] for n in named[:3]) or 'an abort of the test process')+(' ...' if len(named) > 3 else '')+('' if 'create_tests' in scope else ' (other tests)'); break
         open(path, 'w').write(text); return f'{group} | {"debug" if debug else "ordinary"} | {what} | {note}', bool(old) and note == 'passes'
     finally: idle.put(w)
-with cf.ThreadPoolExecutor(4) as ex: rows = list(ex.map(one, [('control', '', '(no mutation)', A, '', '')]+M))
+control = one(('control', '', '(no mutation)', A, '', ''))
+if not control[0].endswith('| passes'): sys.exit(f'the unchanged runtime fails: {control[0]}')
+with cf.ThreadPoolExecutor(4) as ex: rows = [control]+list(ex.map(one, M))
 print('\n'.join(r for r, _ in rows)); print('survived:', sum(s for _, s in rows), 'of', len(M))

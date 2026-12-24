@@ -42,8 +42,9 @@ def per_iteration(prog, lib, pol, **env):
     return {k: v for k, v in r.items() if any(v)}
 CELLS = 'upd/off upd/rc upd/rc-hybrid upd/tracing pre/off pre/rc pop/off pop/rc churn/off churn/rc churn/rc-hybrid churn/tracing noalloc/off noalloc/rc noalloc/rc-hybrid phased/rc vec/rc hcycle/rc hlex/rc fanout/rc arena/rc'.split()
 def table_counts(libs, places):
+    """Hashes minus operations: what growing maps hash again, less the lookups in empty maps, which hash nothing (so it can be negative)."""
     tot = lambda d, m: [sum(v[i] for k, v in d.items() if m in ('', k[0]) and k[0] != 'RUNTIME') for i in range(4)]
-    print('| cell | archive | operations | hashes | hashes of growth | '+' | '.join(MAPS[:6])+' | borrows of RUNTIME |\n|'+'---|'*12)
+    print('| cell | archive | operations | hashes | hashes minus operations | '+' | '.join(MAPS[:6])+' | borrows of RUNTIME |\n|'+'---|'*12)
     for c in CELLS:
         p, pol = c.split('/')
         for l in libs:
