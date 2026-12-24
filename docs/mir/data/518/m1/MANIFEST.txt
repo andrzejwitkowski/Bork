@@ -1,0 +1,7 @@
+A bb07167 bccfb89c071f43be5e6d530d05409d114d9198e1cae73bb00c581249643de01e
+AB e25aecf 6d8b628a700e3bfc9d9acd9c8408959866871df5428837efd1331105c389ee77
+M1 91805a0 a80c25e19ba8bde610566ed092906c83c05ee8c6594bb6231dfa53e8b3c45f63
+D M1_with_the_cheap_hash c061aa1b4f833d8f3be2398cf121f1c9c4a8cc30f4e610e6bacf271248c67d52
+Dplain the_source_of_D_without_it 78e12d6005c5275104a3d5cc397126b4f1cc11032d47719ed432954027df535b
+D: the source of 91805a0 through ../m1c/count_types.py, amap.rs of ../m0/variants.patch, --cfg cheap --cfg 'cheap="split"' --cfg mapseed
+program objects, tools and host as ../m0/MANIFEST.txt; vect.base.o as ../m1b/MANIFEST.txt

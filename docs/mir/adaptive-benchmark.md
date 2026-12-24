@@ -17,16 +17,21 @@
 
     M1a (#522): KEEP. A new handle looks each arena up once
     M1b (#523): KEEP. Membership in D is read from the control
-    M1c: KEEP proposed. Room for D at the gate, one hash for a new member of S, bounded growth of S
-    M2: not started; it depends on its gain over the finished M1
+    M1c (#524): KEEP. Room for D at the gate, one hash for a new member of S, bounded growth of S
+    M1 AS A WHOLE: KEEP. 0.786 (0.780-0.791) of the time of bb07167; rc-hybrid alone 0.794 (0.787-0.800)
+    M2: to be started. A throwaway cheap hash gives the finished M1 another 0.758 (0.752-0.765); 3% were asked for
     FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
 
-Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`. Every step was a limited comparison with its own parent on the archive of `build.rs`. None of them qualifies the sum.
+Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, and `m1/` for the sum. Every step was a limited comparison with its own parent on the archive of `build.rs`; `m1/` compares the finished M1 with bb07167 and M1c with M1a + M1b.
 
-**Owed by the final, targeted qualification of #518**
+**The targeted qualification of M1**
 
-- Two comparisons: the whole of M1 with bb07167, and M1c with M1a + M1b, so that the sum does not hide a marginal loss. `adaptive_fanout` rc, UNRESOLVED in M1c (1.021, 0.991-1.054, copies only), is decided there. The program of `Full`s keeps both its verdicts of M1c: UNRESOLVED over copies, PASS over placements.
-- `rc-hybrid` is mandatory. It was timed only on the throwaway variants of M0; for M1a, M1b and M1c there are counts and tests, no times.
+- Every cell of M1 against bb07167 PASSes, on copies and on placements. The `Full`s are the only one that gains nothing (1.004 over placements). In M1c they keep both verdicts, UNRESOLVED over copies and PASS over placements; here they PASS on both.
+- M1c against M1a + M1b: no FAIL, all 15 placed cells PASS. `adaptive_fanout` rc, UNRESOLVED in M1c (1.021, 0.991-1.054, copies only), is decided: 0.999 (0.995-1.003) over 42 placements. Six cells stay UNRESOLVED on copies and are listed in the report; one of them has a PASS on its placements.
+- `rc-hybrid` was timed in all ten families. In six it does exactly the work of `rc`; the four where it does not PASS as well.
+
+**Still owed by #518**
+
 - Profiled `pgo` archives of the finished runtime. Until then **PGO NOT VALIDATED**.
 
 **For #503**

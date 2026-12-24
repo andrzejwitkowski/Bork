@@ -1,6 +1,6 @@
 # #518 M1c: how the tables of D and S get their room
 
-    KEEP proposed for all three steps, in the bounded form
+    KEEP for all three steps, in the bounded form
     G  room for D when the gate opens:     that pause 30-68% shorter when all controls are in D, 25-49% when half are, 17-26% at 10%, level at 1%. Never a larger table than before
     E  one hash for a new member of S:     0.943 and 0.957 where S is large
     R  S grows in steps of four, bounded:  0.917 and 0.959 where S is large
@@ -128,6 +128,6 @@ A `Full` over a million arenas: 1,209 ms (1,191-1,306) before, 1,214 ms (1,198-1
 
 New in `arena/table_tests.rs`: the gate hashes every arena once, also when 50%, 10% or 1% of the controls belong to D, and makes the smallest table for them; a full table grows for a new member only; exact hashes of a growing S; the bound on its spare room; a small analysis beside a large D. In `membership_tests.rs`: a target whose control is broken does not enter S (one mutation had survived without it).
 
-The final, targeted qualification of M1 compares the whole of it with bb07167 **and M1c with M1a + M1b**, so that the sum does not hide a marginal loss; `rc-hybrid` is mandatory there.
+The final, targeted qualification of M1 (`../m1/README.md`) compares the whole of it with bb07167 **and M1c with M1a + M1b**, so that the sum does not hide a marginal loss. `adaptive_fanout` rc PASSes there over 42 placements, 0.999 (0.995-1.003), and `rc-hybrid` is timed there.
 
 Not measured: the time of `rc-hybrid`, other K/WORK, the `paged` allocator, another processor. The full campaign is #503.
