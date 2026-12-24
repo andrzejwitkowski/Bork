@@ -86,7 +86,7 @@ fn an_analysis_looks_each_arena_up_once() {
             lookups(|| assert_eq!(policy::analyze_with(batch).unwrap().stats.members, 2))
         };
         assert_eq!(analyse(&[a, b]), 2 + 2, "two seeds, two edges inside S");
-        assert_eq!(analyse(&[a]), 1 + 2 + 2, "one seed; two edges; the arena found is looked up and becomes a member");
+        assert_eq!(analyse(&[a]), 1 + 2 + 1, "one seed; two edges, the first of which makes a member with the same hash; the arena found is looked up");
         bork_arena_release_strong(b); // `a` is held by `b` only
     });
 }
@@ -285,6 +285,36 @@ fn an_analysis_notices_a_d_that_disagrees_with_the_control() {
         take_out_of_d(dead);
         bork_arena_release_weak(dead);
         assert!(policy::analyze_with(inc(&[id(a)])).is_ok());
+    });
+}
+
+/// A counted lease keeps its target Alive and dynamic, so an edge never leads out of D, unless the control is broken: then the target is no member of S and its
+/// leases are subtracted from nothing. The debug runtime refuses the whole analysis.
+#[test]
+fn a_target_outside_d_does_not_enter_s() {
+    collector_test(RC, || unsafe {
+        let (a, b) = gated_pair();
+        handle(a, b);
+        let set = |state, mode| {
+            RUNTIME.with(|r| {
+                let mut r = r.borrow_mut();
+                let c = r.controls.get_mut(&id(b)).unwrap();
+                (c.state, c.mode) = (state, mode);
+            })
+        };
+        for (state, mode) in [(ArenaState::Destroying, ArenaMode::DynamicFree), (ArenaState::Dead, ArenaMode::DynamicFree), (ArenaState::Alive, ArenaMode::Lexical)] {
+            set(state, mode);
+            let found = policy::analyze_with(inc(&[id(a)]));
+            if cfg!(feature = "debug-runtime") {
+                assert_eq!(found.unwrap_err(), PolicyError::StaleMember(b.addr()), "{state:?}, {mode:?}");
+            } else {
+                let found = found.unwrap();
+                assert_eq!((found.stats.members, found.stats.edges, found.garbage.len()), (1, 0, 0), "{state:?}, {mode:?}");
+            }
+        }
+        set(ArenaState::Alive, ArenaMode::DynamicFree);
+        assert_eq!(policy::analyze_with(inc(&[id(a)])).unwrap().stats.members, 2);
+        bork_arena_release_strong(b);
     });
 }
 

@@ -2088,6 +2088,8 @@ pub(crate) mod tests_hooks {
         pub(crate) static FALSE_PROOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Entries the propagation really traced, and the slots it visited in them.
         pub(crate) static PROPAGATION_TRACED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        /// Places in the table of S (of D, for a `Full`) at the end of the last analysis.
+        pub(crate) static S_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Hashes of an `ArenaId` so far.
         pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Collections the oracle did not check because of `CI_BROKEN`.

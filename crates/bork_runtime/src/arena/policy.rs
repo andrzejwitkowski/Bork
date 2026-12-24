@@ -941,25 +941,33 @@ fn analyze<'c>(
                         traced.push((_slot, target, kind));
                     }
                     if let Some(tid) = NonZeroUsize::new(target).map(ArenaId) {
-                        let j = s.pos.get(&tid).copied().or_else(|| {
-                            // Without `d` S is all of D: a target outside S is outside D.
-                            d?;
-                            let c = in_d(controls, &tid)?;
-                            if truncate {
-                                boundary_tests += 1;
-                                if is_boundary(c) {
-                                    boundary_stops += 1;
-                                    #[cfg(any(test, feature = "debug-runtime"))]
-                                    boundary.push(tid);
-                                    return None;
-                                }
+                        let j = if d.is_none() {
+                            // S is all of D: a target outside S is outside D.
+                            s.pos.get(&tid).copied()
+                        } else {
+                            let s = s.to_mut();
+                            let next = s.ids.len();
+                            // One hash finds the target or the place where it goes.
+                            match s.pos.entry(tid) {
+                                Entry::Occupied(member) => Some(*member.get()),
+                                Entry::Vacant(place) => in_d(controls, &tid)
+                                    .filter(|c| {
+                                        let stop = truncate && is_boundary(c);
+                                        boundary_tests += usize::from(truncate);
+                                        boundary_stops += usize::from(stop);
+                                        #[cfg(any(test, feature = "debug-runtime"))]
+                                        if stop {
+                                            boundary.push(tid);
+                                        }
+                                        !stop
+                                    })
+                                    .map(|c| {
+                                        ctls.push(c);
+                                        s.ids.push(tid);
+                                        *place.insert(next)
+                                    }),
                             }
-                            ctls.push(c);
-                            let sm = s.to_mut();
-                            let j = sm.ids.len();
-                            sm.insert(tid);
-                            Some(j)
-                        });
+                        };
                         if let Some(j) = j {
                             edges.push((i as u32, j as u32));
                         }
@@ -989,6 +997,8 @@ fn analyze<'c>(
         collector::note_boundary(boundary_tests, boundary_stops);
     }
     let n = s.ids.len();
+    #[cfg(test)]
+    super::tests_hooks::S_ROOM.set(s.pos.capacity());
     stats.members = n;
     stats.edges = edges.len();
     // Debug-only completeness verification of D for both Full and Incremental (O(|controls| + |D|)), outside the
