@@ -5793,6 +5793,90 @@ Arenas
     ├── Closure
     └── Closure
         └── x [Local]
+== programs/build/closures/closure_type_argument_flows.bork
+Arenas
+├── fun id
+│   └── c [Local]
+├── fun call
+│   └── c [Borrow ← call site]
+├── fun deep
+│   ├── c [Borrow ← call site]
+│   └── n [Local]
+├── fun ask
+│   ├── c [Borrow ← call site]
+│   └── r [Local]
+├── fun peer
+│   ├── c [Borrow ← call site]
+│   └── r [Local]
+├── fun held
+│   ├── s [Local]
+│   ├── MatchArm
+│   │   └── c [Local]
+│   └── MatchArm
+├── fun make
+│   ├── n [Local]
+│   └── Closure (move)
+│       └── n [Moved ← fun make]
+├── fun wrap
+│   ├── x [Local]
+│   └── Closure (move)
+│       └── x [Moved ← fun wrap]
+├── fun twice
+│   └── f [Local]
+├── fun once
+│   └── f [Local]
+├── fun take
+│   └── n [Local]
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun peerOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+└── fun main
+    ├── c [Local]
+    ├── more [Local]
+    ├── nested [Local]
+    ├── b [Local]
+    ├── a [Local]
+    ├── same [Local]
+    ├── both [Local]
+    ├── plain [Local]
+    ├── o [Local]
+    ├── kept [Local]
+    ├── wrapped [Local]
+    ├── next [Local]
+    ├── total [Local]
+    ├── n [Local]
+    ├── Closure
+    ├── Closure
+    ├── Closure (move)
+    │   ├── x [Local]
+    │   └── more [Moved ← fun main]
+    ├── Closure
+    │   └── r [Local]
+    ├── Closure (move)
+    │   ├── r [Local]
+    │   └── b [Moved ← fun main]
+    ├── Closure (move)
+    │   ├── plain [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── x [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── Closure
+    ├── Closure
+    │   └── r [Local]
+    ├── Closure
+    │   └── total [Copy]
+    ├── Closure
+    │   └── n [Moved ← fun main]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
 == programs/build/closures/doc_example.bork
 Arenas
 ├── fun apply

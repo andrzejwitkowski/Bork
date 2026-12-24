@@ -1230,6 +1230,7 @@ class Task { go: FnMut(&H) -> i32 }\nfun wrap(r: Ref<N>): Task { return Task(hol
 #[test]
 fn a_closure_type_as_a_type_argument_is_the_function_type_of_its_signature() {
     assert_clean(include_str!("../programs/build/closures/closure_type_argument.bork"));
+    assert_clean(include_str!("../programs/build/closures/closure_type_argument_flows.bork"));
 }
 
 /// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.

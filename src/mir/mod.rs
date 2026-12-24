@@ -25,15 +25,16 @@ struct Work {
     /// Operations on the map of contracts, and entries of it they looked at.
     contract_ops: usize,
     contract_entries: usize,
-    /// Flows compared, types looked into for them, and types looked into by the whole lease pass.
+    /// Flows compared, pairs of types looked into and types looked into for them, and types looked into by the whole lease pass.
     flows: usize,
+    type_pairs: usize,
     flow_types: usize,
     types: usize,
 }
 
 #[cfg(test)]
 thread_local! {
-    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work { bodies: 0, stmts: 0, members: 0, reruns: 0, contract_ops: 0, contract_entries: 0, flows: 0, flow_types: 0, types: 0 }) };
+    static WORK: std::cell::Cell<Work> = const { std::cell::Cell::new(Work { bodies: 0, stmts: 0, members: 0, reruns: 0, contract_ops: 0, contract_entries: 0, flows: 0, type_pairs: 0, flow_types: 0, types: 0 }) };
 }
 
 pub mod body;

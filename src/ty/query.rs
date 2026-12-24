@@ -626,6 +626,11 @@ impl TyCtx {
         self.add(TyData::Closure { id, params, ret, captures })
     }
 
+    #[cfg(test)]
+    pub(crate) fn def_named(&self, name: &str) -> Option<DefId> {
+        self.class_names.iter().find(|(_, n)| *n == name).map(|(d, _)| *d)
+    }
+
     /// The name of a class definition, for messages and the legacy view.
     pub fn class_name(&self, def: DefId) -> &str {
         &self.class_names[&def]

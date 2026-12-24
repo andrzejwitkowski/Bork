@@ -146,6 +146,7 @@ programs/build/closures/closure_ref_loop_and_late_caps.bork: hits=86 hash=6022b6
 programs/build/closures/closure_ref_passed_to_call.bork: hits=133 hash=da1a95514d2d3b41
 programs/build/closures/closure_ref_with_object.bork: hits=64 hash=33b4ca19a14a3841
 programs/build/closures/closure_type_argument.bork: hits=56 hash=34abe030055fbb6b
+programs/build/closures/closure_type_argument_flows.bork: hits=317 hash=2834b999c9a708b4
 programs/build/closures/doc_example.bork: hits=26 hash=a5ff3ad279ff8204
 programs/build/closures/fnmut_assigns_fresh_string.bork: hits=41 hash=d0b9ba70aa0cae5e
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork: hits=45 hash=984b3bd2e316f9ce

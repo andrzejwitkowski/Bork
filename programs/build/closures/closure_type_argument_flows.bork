@@ -1,0 +1,98 @@
+// stdout: 1\n6\n7\n11\n12\n15\n21\n5\n9\n3\n8\n14\n4\n
+// exit: 0
+// WHAT THIS TESTS (#536, #538)
+// A closure as a type argument (`Cell<closure>`) and the function type of its signature (`Cell<() -> i32>`) are taken one for the other, in both directions:
+// passed by borrow and by value, returned and assigned back to the variable of the closure type, two levels deep, in an enum and in an array. The closures take
+// parameters, return values and references, and capture numbers, an `ArenaRef` and a `Ref`; one also beside an unrelated object in a scoped arena.
+// (A closure that hands its reference parameter on has the type of its cell written: without it the reference is not cloned, #541.)
+// An `FnMut` and an `FnOnce` closure go through the bounds of their kind.
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class Other {
+    id: i32
+}
+class Cell<T> {
+    value: T
+}
+enum Slot<T> {
+    Empty,
+    Held(value: T),
+}
+fun id(c: Cell<() -> i32>): Cell<() -> i32> {
+    return c
+}
+fun call(c: &Cell<() -> i32>): i32 {
+    return c.value()
+}
+fun deep(c: &Cell<Cell<(i32) -> i32>>, n: i32): i32 {
+    return c.value.value(n)
+}
+fun ask(c: &Cell<(Ref<Node>) -> i32>, r: Ref<Node>): i32 {
+    return c.value(r)
+}
+fun peer(c: &Cell<(Ref<Node>) -> Ref<Node>>, r: Ref<Node>): Ref<Node> {
+    return c.value(r)
+}
+fun held(s: Slot<Cell<() -> i32>>): i32 {
+    return when s {
+        Slot.Held(c) => { call(&c) }
+        Slot.Empty => { 0 }
+    }
+}
+fun make(n: i32): Cell<() -> i32> {
+    return Cell(move (n) { -> n })
+}
+fun wrap<T>(x: T): Cell<() -> T> {
+    return Cell(move (x) { -> x })
+}
+fun twice<F: FnMut() -> i32>(f: F): i32 {
+    f()
+    return f()
+}
+fun once<F: FnOnce() -> i32>(f: F): i32 {
+    return f()
+}
+fun take(n: Node): i32 {
+    return n.id
+}
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun peerOf(r: Ref<Node>): Ref<Node> {
+    return if val x = r { x.peer } else { None }
+}
+fun main(): i32 {
+    var c = Cell({ -> 1 })
+    println(call(&c))
+    c = id(Cell({ -> 6 }))
+    println(c.value())
+    c = make(7)
+    println(call(&c))
+    val more = 10
+    val nested = Cell(Cell(move (more) { x -> x + more }))
+    println(deep(&nested, 1))
+    val b: Ref<Node> = Node(3, None)
+    val a: Ref<Node> = Node(12, b)
+    val same: Cell<(Ref<Node>) -> i32> = Cell({ r -> idOf(r) })
+    println(ask(&same, a))
+    val both: Cell<(Ref<Node>) -> i32> = Cell(move (b) { r -> idOf(r) + idOf(b) })
+    println(ask(&both, a))
+    val plain: ArenaRef<Node> = Node(21, None)
+    val o: ArenaRef<Other> = Other(1)
+    val kept = Cell(move (plain) { -> if val x = plain { x.id } else { 0 } })
+    println(call(&kept))
+    println(held(Slot.Held(Cell({ -> 5 }))))
+    val wrapped = wrap(9)
+    println(wrapped.value())
+    val next: Cell<(Ref<Node>) -> Ref<Node>> = Cell({ r -> peerOf(r) })
+    println(idOf(peer(&next, a)))
+    var total = 0
+    println(twice({ -> total = total + 4
+        total }))
+    val n = Node(14, None)
+    println(once({ -> take(move n) }))
+    println(if val x = o { x.id + 3 } else { 0 })
+    return 0
+}
