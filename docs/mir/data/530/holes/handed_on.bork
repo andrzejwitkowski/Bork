@@ -1,0 +1,21 @@
+class N { id: i32 }
+class H {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class K { peer: Ref<N> }
+fun id(n: N): N { return move n }
+fun stash(n: N, k: Ref<K>) {
+    val a: Ref<N> = id(move n)
+    if val kk = k { kk.peer = move a }
+}
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n = N(1)
+        stash(move n, k)
+        val r: Ref<N> = if val kk = k { kk.peer } else { None }
+        if val kk = k { kk.peer = move r }
+    }
+    return 0
+}

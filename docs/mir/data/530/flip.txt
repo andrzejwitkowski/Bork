@@ -1,0 +1,8 @@
+flip.py ce23a72 final, on programs/ and holes/
+385 arenas: 43 accepted by BASE and accepted by NEW, 5 accepted by BASE and refused by NEW, 1 refused by BASE and accepted by NEW, 336 refused by BASE and refused by NEW
+address.bork	main	_2	K	accepted -> refused	main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+field.bork	main	_2	K	accepted -> refused	main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+object.bork	main	_2	K	accepted -> refused	main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+repeated_conversions.bork	main	_2	Node	accepted -> refused	main: bb2[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(2))
+structural_ref.bork	main	_4	Node	accepted -> refused	main: bb0[18]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(4))
+unrelated_scoped_arena_values.bork	genericCell	_12	Cell<Ref<Node>>	refused -> accepted	afterOther: bb5[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(17)) is outside Scope(parent r1)

@@ -27,6 +27,8 @@ T1: no flow is compared: caught by a_value_that_holds_a_reference_does_not_chang
 T1: an unknown type is fine: caught by every_flow_of_a_value_that_holds_references_keeps_its_type
 T1: a buffer holds nothing: caught by a_value_that_holds_a_reference_does_not_change_its_type_on_the_way
 T1: any two callables are the same: caught by every_flow_of_a_value_that_holds_references_keeps_its_type
+T1: a closure as a type argument is another type: caught by a_closure_type_as_a_type_argument_is_the_function_type_of_its_signature
+T1: type arguments are not compared: caught by a_value_that_holds_a_reference_does_not_change_its_type_on_the_way
 T1: terminators are not compared: caught by a_value_that_holds_a_reference_does_not_change_its_type_on_the_way
 T1: a call argument is not compared: caught by a_value_that_holds_a_reference_does_not_change_its_type_on_the_way
 T1: a call result is not compared: caught by a_value_that_holds_a_reference_does_not_change_its_type_on_the_way
@@ -42,6 +44,10 @@ overwritten: a variable captured by address: caught by a_ref_made_by_a_callee_ou
 overwritten: a variable the body has by address: caught by an_unknown_target_is_narrowed_for_an_adaptive_ref_and_only_while_the_state_is_closed
 overwritten: a field: caught by an_unknown_target_is_narrowed_for_an_adaptive_ref_and_only_while_the_state_is_closed
 overwritten: the environment of a closure: caught by a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured
+overwritten: an ArenaRef a closure captured: caught by an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref
+overwritten: an ArenaRef in a field: caught by an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref
+overwritten: what a closure of a callee captured: caught by an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref
+overwritten: what an object of a callee holds: caught by an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref
 a live temporary is not narrowed after a statement: caught by a_ref_read_from_a_field_or_a_container_does_not_target_an_unrelated_scoped_arena
 a live temporary is not narrowed after a call: caught by a_ref_read_from_a_field_or_a_container_does_not_target_an_unrelated_scoped_arena
 contract: what Phase B did not know is final: caught by a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does, a_ref_read_from_a_field_or_a_container_does_not_target_an_unrelated_scoped_arena
@@ -62,4 +68,4 @@ NotScoped protects as an end owner (SP): caught by a_target_that_is_only_not_sco
 NotScoped gives a field provenance (SP): caught by a_read_without_a_field_owner_fact_keeps_what_the_holder_says
 NotScoped outlives every holder: caught by a_target_that_is_only_not_scoped_proves_no_owner_no_protection_and_no_freshness
 NotScoped is a fresh result: caught by a_target_that_is_only_not_scoped_proves_no_owner_no_protection_and_no_freshness
-64 of 64 caught
+70 of 70 caught

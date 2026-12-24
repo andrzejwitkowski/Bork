@@ -1,12 +1,13 @@
 # #530: a valid program refused because of an unrelated scoped object
 
     KEEP
-    CONTRACT: closed. The type alone was not enough: 15 programs that must stay refused, each now a test
+    CONTRACT: closed. The type alone was not enough: 20 programs that must stay refused, each now a test
+    PLANNER MISTAKES: each of 385 free arenas of the corpus made scoped in turn. Everything `main` refuses is still refused but one, which is right; 5 that `main` accepts are refused now
     PROGRAMS: the 8 refused shapes of the issue and 18 more, in two programs, build and run in 14 configurations each: 28 runs, 0 FAIL
-    CORPUS: 813 programs, 526 with the same machine code, 285 refused with the same words, 2 expected differences (the new programs)
-    MUTATIONS: 64 of 64 caught, two of them the full walks over the contracts
+    CORPUS: 814 programs, 527 with the same machine code, 285 refused with the same words, 2 expected differences (the new programs)
+    MUTATIONS: 70 of 70 caught, two of them the full walks over the contracts
     WORK: grows with the bodies in 8 shapes of call graphs up to 12,000 bodies. Before: 72 million entries of contracts looked at in one of them, now 210,000
-    TIME: `bork build` as before; the analyses of the MIR 3.5% more on the corpus, up to twice for recursive functions that convert references
+    TIME: as before on the corpus, for `bork build` and for the analyses of the MIR alone; up to twice for the contracts of recursive functions that convert references
     NOT IN HERE: an `ArenaRef` field converted beside a scoped object is still refused, #532 (D2). Found on the way: #533, #534, #535, #537
 
 The invariant and its proof are in RFC 0008 §17.1, "What an adaptive `Ref` may target". This file is the audit behind them and the evidence.
@@ -32,7 +33,17 @@ The prototype of the issue trusted the type `Ref<T>` and checked `Create`, `Reho
 | through a variable a closure captured by address; through a field another callee wrote | the search for more facts of that kind; the second was refused already |
 | over a variable that held a narrowed fact, written by a closure that has its address; over such a field | the review of the pull request (CodeRabbit); the second was refused already |
 
-They are `a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused` in `tests/executable_gate.rs`. The same for what a closure keeps in its environment is `a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured`.
+They are `a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused` in `tests/executable_gate.rs`. What a closure keeps and may write is in two tests of its own: `a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured`, and five ways in `an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref`.
+
+### What the reviews found in the pull request itself
+
+Two versions of #536 were wrong, and their tests did not show it. Both faults were worse than `main`.
+
+1. **Accepted a wrong plan.** A `NotScoped` found by an earlier read stayed with a place that was written later: a variable captured by address (found by CodeRabbit), then an `ArenaRef` made from such a `Ref` and kept by a closure (found by the next review, in five forms). `NotScoped` belongs to a *value*, so only a local that nothing else can write keeps it.
+   The change only makes the verifier stricter. Where it applies the answer is the one of `main`.
+2. **Refused a valid program.** `Cell<closure>` handed to a `&Cell<() -> i32>`: the type checker takes one for the other at any depth, the comparison of the flows only at the outermost. The corpus had no such program; `programs/build/closures/closure_type_argument.bork` is one (raised by CodeRabbit as a possibility).
+
+After the second one the question was asked of the whole corpus instead of by hand. `flip.rs` makes a planner mistake at every free arena, one at a time, and `flip.py` compares the answers of two versions (`flip.txt`). It finds 14 differences for the prototype and 12 for the first version of #536. For the current one there is one, and it is right: the arena of a `Cell<Ref<Node>>`, which no `Ref<Node>` can point at.
 
 ## Where a `Ref<T>` comes from
 
@@ -43,7 +54,7 @@ E = establishes the invariant, P = preserves it. Before #530 nothing established
 | `Create`, adaptive | an object | Conf, the flag against the slot | **E** | the target: I5' error, `adap_open`, or the contract; the object has the type of the target |
 | `Rehome`, adaptive | an `ArenaRef` | Conf, the flag | **E** | the same, from the tracked target of the `ArenaRef` |
 | `Rehome`, adaptive | a `Ref` | Conf, the flag | P | the target type is the same |
-| `Rehome`, plain | a `Ref` | Conf, the flag | makes an `ArenaRef` | it keeps the target set, `NotScoped` included |
+| `Rehome`, plain | a `Ref` | Conf, the flag | makes an `ArenaRef` | it keeps the target set. `NotScoped` holds for that value in a local, not for a field or a closure that takes it |
 | `Store` | a reference | Conf, the flag against the slot, **not the type of the value** | P | value and slot have the same type |
 | `SlotStore`, `SlotLoad`, `SlotTake` | an element | the same type, for references | P | the same type for every element that holds one |
 | `SlotView`, `SlotViewRw`, `BufGrow`, `SegGrow` | a buffer | codegen only | P | the same type |
@@ -90,6 +101,7 @@ On the 530 programs of the corpus that check, and the sources in the tests, abou
 | the program of the issue | word for word, without `Other`, and with `Other` after the assignment: built and run with both runtimes, the debug one under the lease audit (`the_program_of_issue_530_builds_and_runs`) |
 | the programs | `matrix.py`, `matrix.txt`: release and debug runtime with the lease audit, off, tracing, rc, rc-hybrid, each also EAGER. The audit finds nothing and nothing is left |
 | the corpus | `compare.py`, `compare.txt`, `compare.tsv`: the loaded sections of the executables, linked with one runtime archive |
+| planner mistakes | `flip.rs`, `flip.py`, `flip.txt`, with the programs of `holes/` |
 | the mutations | `mutate.py`, `mutations.txt`. The runs before the last found three things. One mutation nothing caught was a hole in the proof (`placed`). One was a second check of closures that capture by address, which nothing needs; it is gone. One was a missing test: a handle that waits as an argument while a block with a scoped arena runs |
 | the work | `src/mir/lease/scale_tests.rs`, `work.txt`: see "Cost" |
 
@@ -102,7 +114,8 @@ The text of the LLVM IR cannot be compared: for 168 programs the compiler of `ma
 To drop the premise of a recursive component, Phases B and C walked the whole map of contracts: `adapts.retain(|m, _| !scc.contains(m))`. With `c` components that drop it and `k` contracts already there that is `c * k` entries. Now each member is removed by name. The map is a type of its own (`Contracts`) with `get`, `insert` and `remove`,
 so there is no way to write such a walk outside of it.
 
-The second waste: Phase C analysed a component that adapts twice more although it knew nothing Phase B had not known. It keeps the result now.
+The second waste: Phase C analysed a component that adapts twice more although it knew nothing Phase B had not known. It keeps the result now. The condition is that of every other reuse (the same summaries of all callees, no field read that depends on more, no closure call), plus: Phase B had dropped the premise. The analysis is a function
+of the body and of those summaries, so it would have the same result; trying the premise first would fail as it did in Phase B.
 
 | 12,000 bodies | entries looked at, before | now | analyses, before | now |
 |---|---|---|---|---|
@@ -146,25 +159,25 @@ many calls of one function; a large type; a long function. 12, 120 and 1200 bodi
 
 | input | `Summaries::of`: `ce23a72` | first version of #536 | now | verification: `ce23a72` | now |
 |---|---|---|---|---|---|
-| 79 programs of the corpus, 374 bodies | 71.0 | 72.9 | 73.5 | 80.5 | 83.3 |
-| a chain of 4000 | 125 | 135 | 133 | 113 | 122 |
-| 4000 components of one member that adapt | 130 | 472 | 249 | 226 | 247 |
-| 2000 of two members | 128 | 465 | 248 | 228 | 246 |
-| 2000 that do not adapt, then 2000 components | 162 | 338 | 314 | 164 | 176 |
-| 2000 additions | 2.44 | 2.49 | 2.45 | 5.27 | 5.45 |
-| 300 stores of references | 1.43 | 1.55 | 1.48 | 2.90 | 3.00 |
-| a type of 200 classes, 200 calls | 25.8 | 26.3 | 27.1 | 20.6 | 22.3 |
+| 80 programs of the corpus, 391 bodies | 74.8 | 75.7 | 74.8 | 83.7 | 84.1 |
+| a chain of 4000 | 127 | 132 | 130 | 115 | 118 |
+| 4000 components of one member that adapt | 131 | 461 | 238 | 229 | 240 |
+| 2000 of two members | 131 | 466 | 238 | 229 | 238 |
+| 2000 that do not adapt, then 2000 components | 164 | 330 | 304 | 165 | 171 |
+| 2000 additions | 2.45 | 2.44 | 2.48 | 5.38 | 5.52 |
+| 1200 stores of references | 5.39 | 5.81 | 5.60 | 11.0 | 11.5 |
+| a type of 200 classes, 200 calls | 25.3 | 26.0 | 26.4 | 20.3 | 21.4 |
 
-- The front end takes the same time in all three. Peak memory: at most 2 MB more (4000 bodies: 54 and 55 MB; 39 and 41 MB for the chain).
-- `bork build` of the 79 programs, CPU time without the linker: 9.21 s, 9.17 s and 9.19 s, medians of 4; the runs of one version differ by up to 0.8 s. Peak memory 68 MB in all three.
-- **What stays:** a recursive function that makes a `Ref` out of what it is given is analysed twice in Phase B, because the first result rests on a premise that turned out wrong, and twice in Phase C if it calls something Phase B knew less about. That is the factor of about 2 above. A call and a type comparison cost 3 to 8% of the analyses.
+- The front end takes the same time in all three. Peak memory: at most 3 MB more (4000 bodies: 54 and 55 MB; 39 and 42 MB for the chain).
+- `bork build` of 79 programs, CPU time without the linker: 9.21 s, 9.17 s and 9.19 s, medians of 4; the runs of one version differ by up to 0.8 s. Peak memory 68 MB in all three. The third is of 7bfa299, before the last corrections, which change no machine code.
+- **What stays:** a recursive function that makes a `Ref` out of what it is given is analysed twice in Phase B, because the first result rests on a premise that turned out wrong, and twice in Phase C if it calls something Phase B knew less about. That is the factor of about 2 above. On the corpus the difference is inside the scatter of the runs; in graphs made only of calls, references or large types it is up to 6%.
 - The first measurement (3.63 s against 3.53 s, with a compiler that was not optimized) could not decide anything and is withdrawn.
 
 ## Status
 
 | | |
 |---|---|
-| PASS | the tests of the MIR, the gate, the lease pass and the LLVM generator; the 15 programs that must be refused; the program of the issue; matrix; corpus; 64 mutations; the bounds on the work |
+| PASS | the tests of the MIR, the gate, the lease pass and the LLVM generator; the 20 programs that must be refused; the program of the issue; matrix; corpus; planner mistakes; 70 mutations; the bounds on the work |
 | FAIL | none |
 | UNRESOLVED | none for #530. Older: #537 |
 | NOT_RUN | benchmarks of the runtime (#503): no program that was accepted before has other machine code |
