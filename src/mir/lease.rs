@@ -835,6 +835,8 @@ pub struct Summaries {
     adapts: Contracts,
     /// #530: no closure body of the program adapts, and none can write a handle its creator holds: no `CallClosure` adapts.
     closures_keep: bool,
+    /// #530: the bodies that make no closure with an `ArenaRef` in it, themselves or in what they call. Read off the statements, so it is no premise.
+    captures_refs_only: BTreeSet<String>,
     /// #530: the parameter types and the return type of each uniquely named body (`verify::check_flows`).
     sigs: BTreeMap<String, (Vec<TyId>, TyId)>,
 }
@@ -844,6 +846,21 @@ pub struct Summaries {
 fn captures_handle_by_address(body: &Body, tcx: &TyCtx, r: &Rvalue) -> bool {
     let handle = |c: &Operand| c.place().is_none_or(|p| place_ty(body, tcx, p).is_none_or(|t| tcx.is_managed_ref(t) || tcx.holds_object(t)));
     matches!(r, Rvalue::Closure { by_ref: true, captures, .. } if captures.iter().any(handle))
+}
+
+/// #530: a buffer has no layout to look into, so any may hold one.
+fn may_hold_arena_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {
+    may_hold(body, tcx, ty, |c, t| c.is_arena_ref(t) || c.any_buf_elem(t).is_some())
+}
+
+/// #530: a closure that captures an `ArenaRef`, alone or in an object, may write another one there without making a `Ref`. The body of a
+/// closure that is called may make one too, and which body that is, is not known.
+fn may_capture_arena_ref(body: &Body, tcx: &TyCtx) -> bool {
+    let holds = |c: &Operand| c.place().is_some_and(|p| place_ty(body, tcx, p).is_none_or(|t| may_hold_arena_ref(body, tcx, t)));
+    body.blocks.iter().any(|b| {
+        matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. }))
+            || b.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { captures, .. }) if captures.iter().any(holds)))
+    })
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -939,6 +956,12 @@ impl Summaries {
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
         // Check `field_effects` helper on `effect_only` without cloning for production callers.
         for scc in &sccs {
+            effect_only.captures_refs_only.extend(scc.iter().cloned());
+            if scc.iter().any(|m| may_capture_arena_ref(unique[m.as_str()], tcx) || calls_in_body(unique[m.as_str()]).iter().any(|c| !effect_only.captures_refs_only.contains(*c))) {
+                for m in scc {
+                    effect_only.captures_refs_only.remove(m);
+                }
+            }
             let name = scc[0].as_str();
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
                 let scc_fx = scc_field_effects(scc, &unique, tcx, &effect_only);
@@ -1067,6 +1090,7 @@ fn build_final_summaries(
         ret_in_sink: ret_in_sink.clone(),
         // Without Phase B its other premises were dropped, and this one with them.
         closures_keep: effect_only.closures_keep && phase_b.is_some(),
+        captures_refs_only: effect_only.captures_refs_only.clone(),
         sigs: effect_only.sigs.clone(),
         ..Summaries::default()
     };
@@ -2940,8 +2964,7 @@ impl Ctx<'_> {
                 }
             }
         }
-        // Whether the closure holds a `Ref` or an `ArenaRef` there is not known.
-        Some(rewritable(out))
+        Some(if self.sums.captures_refs_only.contains(callee) { out } else { rewritable(out) })
     }
 
     /// #482 (D): marks `seeds` and all object sites transitively reachable from them via `fobjs` as escaped.
@@ -4004,8 +4027,9 @@ impl Ctx<'_> {
             } else {
                 if self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty) && (self.may_hold_callable(l.ty) || self.may_hold_ref(l.ty))) {
                     if !call_obj_caps.is_empty() {
-                        let closure = self.body.local(*d).is_some_and(|l| self.may_hold_callable(l.ty));
-                        st.caps.insert(*d, if closure { rewritable(call_obj_caps.clone()) } else { call_obj_caps.clone() });
+                        let refs_only = matches!(&t.kind, TermKind::Call { callee, .. } if self.sums.captures_refs_only.contains(callee));
+                        let kept = self.body.local(*d).is_some_and(|l| !self.may_hold_callable(l.ty) || refs_only && !may_hold_arena_ref(self.body, self.tcx, l.ty));
+                        st.caps.insert(*d, if kept { call_obj_caps.clone() } else { rewritable(call_obj_caps.clone()) });
                     }
                     if call_obj_local_opq {
                         st.caps_opaque.insert(*d);

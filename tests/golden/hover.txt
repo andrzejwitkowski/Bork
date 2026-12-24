@@ -1,6 +1,7 @@
 programs/build/adaptive_refs/back_to_plain_weak.bork: hits=116 hash=4ca94ddce2dfb86b
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork: hits=162 hash=1a00c0eeec30aca2
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: hits=139 hash=8ee8c89afc9de8b1
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: hits=140 hash=27ec90dbe2c13874
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: hits=171 hash=679834ec0803dc79
 programs/build/adaptive_refs/conversion_matrix.bork: hits=69 hash=ea9997b47f52d030
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: hits=14 hash=7a549cdde489e59c

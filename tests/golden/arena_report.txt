@@ -119,6 +119,63 @@ Arenas
     └── Block
         ├── t [Local]
         └── pr [Local]
+== programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork
+Arenas
+├── fun hold
+│   ├── r [Local]
+│   └── Closure (move)
+│       ├── r [Moved ← fun hold]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
+├── fun wrap
+│   └── r [Local]
+├── fun other
+│   ├── o [Local]
+│   └── Closure (move)
+│       ├── o [Moved ← fun other]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
+├── fun run
+│   └── f [Local]
+├── fun twice
+│   └── t [Borrow ← call site]
+├── fun handedOn
+│   ├── a [Local]
+│   ├── o [Local]
+│   └── IfValSome
+│       ├── x [Borrow ← presence guard]
+│       └── f [Local]
+├── fun inObject
+│   ├── a [Local]
+│   ├── o [Local]
+│   └── IfValSome
+│       ├── x [Borrow ← presence guard]
+│       └── t [Local]
+├── fun outlives
+│   ├── a [Local]
+│   ├── kept [Local]
+│   └── Block
+│       ├── o [Local]
+│       ├── f [Local]
+│       ├── a [Shared ← fun outlives]
+│       ├── kept [Moved ← fun outlives]
+│       └── IfValSome
+│           ├── x [Borrow ← presence guard]
+│           └── IfValSome
+│               └── y [Borrow ← presence guard]
+├── fun plain
+│   ├── o [Local]
+│   └── f [Local]
+└── fun main
+    ├── c [Local]
+    ├── b [Local]
+    ├── a [Local]
+    ├── r1 [Local]
+    ├── r2 [Local]
+    ├── r3 [Local]
+    └── r4 [Local]
 == programs/build/adaptive_refs/container_in_unreachable_graph.bork
 Arenas
 ├── fun make

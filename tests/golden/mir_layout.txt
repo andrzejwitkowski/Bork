@@ -6,6 +6,10 @@ class Stack<Ref<Node>> size=24 align=8 fields=[0, 16]
 == programs/build/adaptive_refs/closure_captures_ref_cycle.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 class Task size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork
+class Node size=32 align=8 fields=[0, 8]
+class Other size=4 align=4 fields=[0]
+class Task size=8 align=8 fields=[0]
 == programs/build/adaptive_refs/container_in_unreachable_graph.bork
 class Owner size=24 align=8 fields=[0, 8]
 class Holder size=24 align=8 fields=[0]

@@ -16,6 +16,16 @@ programs/build/adaptive_refs/closure_captures_ref_cycle.bork::read(w: ArenaRef<N
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::idOf(r: Ref<Node>) -> i32
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::build() -> Task
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::hold(r: Ref<Node>) -> ()->i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::wrap(r: Ref<Node>) -> Task
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::other(o: ArenaRef<Other>) -> ()->i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::run(f: ()->i32) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::twice(t: &Task) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::handedOn(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::inObject(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::outlives(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::plain() -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::main() -> i32
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::make() -> ArenaRef<Owner>
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::watch(w: ArenaRef<Owner>) -> Probe
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::spin() -> unit

@@ -8,6 +8,14 @@ programs/build/adaptive_refs/closure_captures_ref_cycle.bork: 864..868 Node Dyna
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: 896..900 Node Dynamic Program
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: 992..996 Node Dynamic Program
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: 1423..1427 Task Lexical LexicalScope(12)
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 718..722 Task Lexical LexicalScope(4)
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1004..1009 Other Dynamic LexicalScope(11)
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1167..1172 Other Dynamic LexicalScope(13)
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1374..1379 Other Dynamic LexicalScope(16)
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1554..1559 Other Dynamic Program
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1642..1646 Node Dynamic Program
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1679..1683 Node Dynamic Program
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: 1713..1717 Node Dynamic Program
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: 865..870 Owner Dynamic Program
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: 908..913 Owner Dynamic Program
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: 1369..1374 Probe Dynamic Program
