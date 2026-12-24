@@ -4,5 +4,6 @@ E a417fc0d42c81dbfe4f95bd8e365a2c3b16ff2dfc10bac80966220f0df89b078
 R c2cd3c7ff2260ec4213bc727c64bea14f7c2105ebcdbf8354ac3afba7d51d1ee
 M1c f7100a1c8295726e435eed360e7edd831c9f939249bb579f4951a67461379f9b
 P is the runtime of e25aecf, M1c that of this change. G is the first commit of it. E and R are P with alone-one-hash.patch and alone-growth.patch, which rebuild these archives to the byte
+M1c above is the archive the programs ran on. The final one, with the list first at the gate: a80c25e19ba8bde610566ed092906c83c05ee8c6594bb6231dfa53e8b3c45f63
 M1c in the tables of the steps alone, before the correction of the full table: bd86c411717498b4
 program objects, tools and host as ../m0/MANIFEST.txt and ../m1b/MANIFEST.txt; retain.base.o 19bca3f813a39a44b965fc192db1df24ee3309d8cd56a74a812dde50571fdae4

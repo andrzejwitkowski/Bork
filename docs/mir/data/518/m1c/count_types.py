@@ -33,3 +33,6 @@ sub(G, [('use std::collections::HashSet;\n\n', '', 1), ('let mut seen = HashSet:
 
 A = pathlib.Path('crates/bork_runtime/src/arena/amap.rs'); t = A.read_text(); a = '        pub(in crate::arena) fn clear(&mut self) {'; assert t.count(a) == 1
 A.write_text(t.replace(a, '        pub(in crate::arena) fn shrink_to_fit(&mut self) {\n            self.map.shrink_to_fit()\n        }\n'+a))
+# The batch becomes S: from here on its hashes are those of S and not of the candidates.
+t = P.read_text(); a = '            Batch::Incremental(mut seed) => {\n'; assert t.count(a) == 1
+P.write_text(t.replace(a, a+'                seed.pos = amap::tag(seed.pos, amap::S);\n'))

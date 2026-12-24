@@ -1,6 +1,7 @@
 control | ordinary | (no mutation) | passes
-performance | ordinary | the gate makes no room | caught by the_gate_hashes_every_arena_once
-performance | ordinary | D keeps the room of arenas outside it | caught by the_gate_keeps_no_room_for_arenas_outside_d
+performance | ordinary | the gate makes no room | caught by the_gate_hashes_every_arena_once, the_gate_makes_room_for_d_and_not_for_all_controls
+performance | ordinary | D gets room for all controls | caught by the_gate_makes_room_for_d_and_not_for_all_controls
+performance | ordinary | D gets room for all controls and gives it back | caught by the_gate_hashes_every_arena_once, the_gate_makes_room_for_d_and_not_for_all_controls
 performance | ordinary | a target is looked up before its place is | caught by a_full_table_grows_for_a_new_member_only, a_growing_s_is_moved_seldom, a_small_analysis_does_not_know_the_size_of_d
 performance | ordinary | a full table is left to `entry` | caught by a_full_table_grows_for_a_new_member_only, a_growing_s_is_moved_seldom
 performance | ordinary | a full table grows before the target is judged | caught by a_full_table_grows_for_a_new_member_only
@@ -9,6 +10,7 @@ performance | ordinary | S grows in steps of sixteen | caught by a_full_table_gr
 performance | ordinary | the steps of four never end | caught by the_spare_room_of_s_is_bounded
 performance | ordinary | S gets room for all of D | caught by a_full_table_grows_for_a_new_member_only, a_growing_s_is_moved_seldom, a_small_analysis_does_not_know_the_size_of_d
 correctness | ordinary | the gate loses an arena | caught by an abort of the test process
+correctness | ordinary | the table of D points one place off | caught by an abort of the test process
 correctness | ordinary | a larger table starts empty | caught by a_full_table_grows_for_a_new_member_only, a_growing_s_is_moved_seldom, the_spare_room_of_s_is_bounded
 correctness | ordinary | a new member gets the index of another | caught by a_growing_s_is_moved_seldom
 correctness | ordinary | a new member is not listed | caught by a_growing_s_is_moved_seldom, a_small_analysis_does_not_know_the_size_of_d
@@ -19,4 +21,4 @@ correctness | ordinary | the closure stops nowhere | caught by a_full_table_grow
 correctness | ordinary | the whole closure stops too | caught by a_full_table_grows_for_a_new_member_only
 correctness | ordinary | a stop is not counted | caught by a_boundary_that_lost_its_root_dies_at_the_next_safepoint, a_certificate_from_a_truncated_analysis_covers_what_it_did_not_visit, a_cycle_across_the_boundary_lives ... (other tests)
 correctness | ordinary | a Full takes in what it finds outside D | caught by mutated_inputs_disagree_with_the_oracle (other tests)
-survived: 0 of 20
+survived: 0 of 22

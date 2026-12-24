@@ -25,6 +25,7 @@ Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`. Every step was a limit
 
 **Owed by the final, targeted qualification of #518**
 
+- Two comparisons: the whole of M1 with bb07167, and M1c with M1a + M1b, so that the sum does not hide a marginal loss. `adaptive_fanout` rc, UNRESOLVED in M1c (1.021, 0.991-1.054, copies only), is decided there. The program of `Full`s keeps both its verdicts of M1c: UNRESOLVED over copies, PASS over placements.
 - `rc-hybrid` is mandatory. It was timed only on the throwaway variants of M0; for M1a, M1b and M1c there are counts and tests, no times.
 - Profiled `pgo` archives of the finished runtime. Until then **PGO NOT VALIDATED**.
 

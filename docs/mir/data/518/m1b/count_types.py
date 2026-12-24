@@ -30,3 +30,6 @@ sub(P, [
     ('impl Membership {\n    pub(super) fn insert', 'impl Membership {\n    fn tagged(tag: u8) -> Self {\n        Self { ids: Vec::new(), pos: amap::tag(amap::Map::default(), tag) }\n    }\n\n    pub(super) fn insert', 1),
 ])
 sub(G, [('use std::collections::HashSet;\n\n', '', 1), ('let mut seen = HashSet::new();', 'let mut seen = amap::Set::default();', 1)])
+# The batch becomes S: from here on its hashes are those of S and not of the candidates.
+t = P.read_text(); a = '            Batch::Incremental(mut seed) => {\n'; assert t.count(a) == 1
+P.write_text(t.replace(a, a+'                seed.pos = amap::tag(seed.pos, amap::S);\n'))

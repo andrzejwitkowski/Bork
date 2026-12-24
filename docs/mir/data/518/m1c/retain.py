@@ -1,6 +1,6 @@
 """retain.py LIBS NS RUNS : retain.c on every archive, in random order; medians."""
 import sys; sys.path.insert(0, 'docs/mir/data/518/m0'); from m518 import *
-libs, ns, runs = sys.argv[1].split(','), list(map(int, sys.argv[2].split(','))), int(sys.argv[3]); m0.sh(['clang', '-O2', '-c', 'docs/mir/data/518/m1c/retain.c', '-o', M/'o/retain.base.o']); link('gnu', ['retain'], libs, [0]); rng = random.Random(5); d = collections.defaultdict(list)
+libs, ns, runs = sys.argv[1].split(','), list(map(int, sys.argv[2].split(','))), int(sys.argv[3]); m0.sh(['clang', '-O2', '-c', 'docs/mir/data/518/m1c/retain.c', '-o', M/'o/retain.base.o']); [x.unlink() for x in (M/'x').glob('retain-*')]; link('gnu', ['retain'], libs, [0]); rng = random.Random(5); d = collections.defaultdict(list)
 for n in ns:
     for _ in range(runs):
         for l in rng.sample(libs, len(libs)):

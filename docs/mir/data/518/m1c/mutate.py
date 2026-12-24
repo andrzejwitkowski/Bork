@@ -3,16 +3,18 @@ First the tests of this change (`table_tests`); what they miss goes through all 
 import concurrent.futures as cf, queue, re, shutil, subprocess, sys
 A, P = 'arena.rs', 'arena/policy.rs'
 M = [
-    ('performance', '', 'the gate makes no room', P, '        m.pos.reserve(controls.len() - 1);\n', ''),
-    ('performance', '', 'D keeps the room of arenas outside it', P, '        m.pos.shrink_to_fit();\n', ''),
+    ('performance', '', 'the gate makes no room', P, '        m.pos.reserve(m.ids.len());\n', ''),
+    ('performance', '', 'D gets room for all controls', P, '        m.pos.reserve(m.ids.len());\n', '        m.pos.reserve(controls.len());\n'),
+    ('performance', '', 'D gets room for all controls and gives it back', P, '            m.pos.insert(id, i);\n        }\n        self.members', '            m.pos.insert(id, i);\n        }\n        m.pos.reserve(controls.len());\n        m.pos.shrink_to_fit();\n        self.members'),
     ('performance', '', 'a target is looked up before its place is', P, 'if next < s.pos.capacity() {', 'if next < s.pos.capacity() && (s.pos.contains_key(&tid) || true) {'),
     ('performance', '', 'a full table is left to `entry`', P, 'if next < s.pos.capacity() {', 'if next <= s.pos.capacity() {'),
     ('performance', '', 'a full table grows before the target is judged', P, '                                    ctls.push(admit()?);\n                                    s.make_room();\n', '                                    s.make_room();\n                                    ctls.push(admit()?);\n'),
     ('performance', '', 'S grows in steps of two', P, '            self.pos.reserve(3 * len);\n', '            self.pos.reserve(1);\n'),
     ('performance', '', 'S grows in steps of sixteen', P, '            self.pos.reserve(3 * len);\n', '            self.pos.reserve(15 * len);\n'),
-    ('performance', '', 'the steps of four never end', P, '4 * len <= FOURFOLD_UP_TO', '4 * len <= usize::MAX'),
+    ('performance', '', 'the steps of four never end', P, 'len <= FOURFOLD_UP_TO / 4', 'len <= usize::MAX'),
     ('performance', '', 'S gets room for all of D', P, '                Batch::Incremental(mut seed) => {\n'.replace('                Batch', '            Batch'), '            Batch::Incremental(mut seed) => {\n                seed.pos.reserve(members.ids.len());\n'),
-    ('correctness', '', 'the gate loses an arena', P, '        // D stays, so its table gives back', '        m.ids.pop().map(|id| m.pos.remove(&id));\n        // D stays, so its table gives back'),
+    ('correctness', '', 'the gate loses an arena', P, 'for (i, &id) in m.ids.iter().enumerate() {\n            m.pos.insert', 'for (i, &id) in m.ids.iter().enumerate().skip(1) {\n            m.pos.insert'),
+    ('correctness', '', 'the table of D points one place off', P, '            m.pos.insert(id, i);\n        }\n        self.members', '            m.pos.insert(id, i + 1);\n        }\n        self.members'),
     ('correctness', '', 'a larger table starts empty', P, '            self.pos.reserve(3 * len);\n', '            self.pos = HashMap::with_capacity(4 * len);\n'),
     ('correctness', '', 'a new member gets the index of another', P, '                                        *place.insert(next)\n', '                                        *place.insert(next.saturating_sub(1))\n'),
     ('correctness', '', 'a new member is not listed', P, '                                        s.ids.push(tid);\n', ''),
