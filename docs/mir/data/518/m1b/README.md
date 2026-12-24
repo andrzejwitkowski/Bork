@@ -13,7 +13,8 @@ Archive of `build.rs`, layout `none`, one Zen 5. Gates and method: `../m0/GATES.
 - **End of an arena.** A lexical arena no longer asks the policy to take it out of D, where it never was.
 - One function reads membership: `policy::in_d`. D keeps its list and its index: a `Full` walks it, and removal needs the index.
 
-Order of S, of the garbage and so of the drops is what it was: gone candidates are taken out in the same way.
+The order of S, of the garbage and so of the drops is what it was: gone candidates are taken out in the same way. Checked once against the parent: the same sequence of garbage in all 5,040 orders of the batch of the test below.
+Nothing may depend on it: the RFC gives the order between arenas no meaning (§9.7). What it promises, and what the tests assert, is the set, the same sequence with and without truncation (Corollary F3), every drop before any payload goes (D1), and the drops of one arena in one piece, last registered first.
 
 ## The equivalence, moment by moment
 
@@ -46,13 +47,14 @@ The mode of an arena never changes after its creation.
 
 | suite | result |
 |---|---|
-| runtime, ordinary and release | 405 + 15 pass in each |
-| runtime with the ledger (audit, oracle, registry, diagnostics) | 469 + 25 pass |
+| runtime, ordinary and release | 407 + 15 pass in each |
+| runtime with the ledger (audit, oracle, registry, diagnostics) | 471 + 25 pass |
 | programs through `bork build`: `trigger_safepoint`, `adaptive_publication`, `adaptive_refs`, `adaptive_analyses`, `adaptive_shapes`, `adaptive_timing`, `store_registration`, `debug_build`, and the corpus of `programs`, in both runtimes, with `BORK_LEASE_AUDIT` and EAGER | 176 pass, 0 fail |
 | left to CI | goldens, `mir_*`, `parser`, `layout`, `executable_gate*`, the rest of the workspace |
-| mutations (`mutations.txt`) | 21 of 21 caught: 3 of performance, 18 of correctness |
+| mutations (`mutations.txt`) | 23 of 23 caught: 3 of performance, 20 of correctness |
 
 New in `arena/membership_tests.rs`: D is a scan of the controls after every step of random programs under all four policies (free, scoped, lexical and dead arenas, rehome, move, weak leases, polls); the same from inside drop glue, for a chain, a scope and a collected cycle; D broken by hand as a live arena that is missing, a lexical, a dead and a dying one that are members; exact lookup counts of events and analyses.
+**Controls and candidates in step.** Taking dead candidates out of the batch moves others into their places, and S grows behind them. One test goes through all 5,040 orders of four live candidates (counts of 1, 3, 3 and 4, one of them scoped) and three dead ones (two gone, one kept by a weak lease), whole and truncated, with up to four arenas found on the way: the same garbage, sizes and edges every time. A second one does it through a poll with a queue that events filled, and checks what is promised about the order. Alone, the first catches each of three ways to get the lists out of step.
 In `trigger_tests.rs`: E2 of a lexical owner, the rejection that a program can reach.
 
 ## Result
@@ -81,4 +83,5 @@ In `trigger_tests.rs`: E2 of a lexical owner, the rejection that a program can r
 - **Pauses.** p50 of `http_cycle_dynamic` 208 -> 182 us and of `dynamic_vec_phased` 213 -> 187 us. The longest pause is the one `Full` of these programs. Medians over 60 copies with 3,000 arenas: 0.65 -> 0.66 and 0.64 -> 0.67 ms, and one copy took 3.26 ms; over 30 copies with 30,000: 11.26 -> 11.51 ms (q10-q90 10.57-12.27 and 10.74-12.49); with a million: 1,202 -> 1,206 ms (1,197-1,264 and 1,198-1,236).
 - **A million live arenas, dead cycles of two:** p50 1.03 us in both, the whole program 4.35 -> 4.09 s, the same peak memory.
 - Peak RSS from -804 to +104 KB.
-- Not measured: the time of `rc-hybrid`, other K/WORK, the `paged` allocator, another processor. The full campaign is #503.
+- Not measured: the time of `rc-hybrid`, other K/WORK, the `paged` allocator, another processor. **`rc-hybrid` is a mandatory part of the final, targeted qualification of #518**; the full campaign is #503.
+- Carried to #503 (`docs/mir/adaptive-benchmark.md`): the pause of a `Full` over a million arenas, 1.2 s before and after this change. It is an existing cost, not a regression of M1b. `arena_baseline` as well.

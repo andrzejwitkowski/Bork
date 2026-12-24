@@ -20,6 +20,8 @@ M = [
     ('correctness', '', 'collected arenas stay in D', D, '            policy::CyclePolicy::on_destroy(&mut runtime.policy, id);\n', '            let _ = (&mut runtime, id);\n'),
     ('correctness', '', 'a Full skips a member it cannot find', P, '                let c = in_d(controls, &id).ok_or(PolicyError::StaleMember(id.as_usize()))?;\n', '                let Some(c) = in_d(controls, &id).or_else(|| ctls.last().copied()) else { return Err(PolicyError::StaleMember(id.as_usize())) };\n'),
     ('correctness', '', 'the controls get out of step with S when a candidate is gone', P, '                        ctls.swap_remove(i);\n', '                        ctls.remove(i);\n'),
+    ('correctness', '', 'only the last candidate that is gone is taken out', P, '                        ctls.swap_remove(i);\n', '                        ctls.swap_remove(i);\n                        break;\n'),
+    ('correctness', '', 'a candidate that is gone leaves the batch but not the controls', P, '                        ctls.swap_remove(i);\n', '                        let last = ctls.len() - 1;\n                        ctls[i] = ctls[last];\n'),
     ('correctness', '', 'the controls get out of step with S when a target is found', P, '                            ctls.push(c);\n', '                            ctls.insert(0, c);\n'),
     ('correctness', '', 'nobody compares D with the control', P, '        assert_eq!(d.pos.contains_key(&id), member, ', '        assert_eq!(d.pos.contains_key(&id) || true, member || true, '),
     ('correctness', '', 'the end of a lexical arena is not compared', A, '        RUNTIME.with(|runtime| runtime.borrow().policy.check_member(id, false));\n', '        let _ = id;\n'),
