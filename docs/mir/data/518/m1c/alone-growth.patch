@@ -1,0 +1,37 @@
+--- a/crates/bork_runtime/src/arena/policy.rs
++++ b/crates/bork_runtime/src/arena/policy.rs
+@@ -46,6 +46,9 @@
+ /// ponytail: tune in #394.
+ const HYBRID_BETA: u64 = 1;
+ 
++/// Members up to which a step of four may take the table of S: 65,536 places. The room that a table which doubles would not have stays under 1 MiB (#518).
++const FOURFOLD_UP_TO: usize = 65_536 / 8 * 7;
++
+ /// Why an analysis refused to produce a garbage set. Every variant is reported before anything is destroyed.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ #[cfg_attr(not(feature = "debug-runtime"), allow(dead_code))] // the ledger variants are built only under debug-runtime
+@@ -199,6 +202,16 @@
+         }
+     }
+ 
++    /// Room for one more member of S. Nothing says how large S will get, so its table grows, but in steps of four: that moves the members a third as often as
++    /// the steps of two the map takes by itself, which it still does beyond `FOURFOLD_UP_TO`.
++    #[inline]
++    pub(super) fn make_room(&mut self) {
++        let len = self.ids.len();
++        if len == self.pos.capacity() && 4 * len <= FOURFOLD_UP_TO {
++            self.pos.reserve(3 * len);
++        }
++    }
++
+     /// Every id once, at the index the map gives.
+     #[cfg(test)]
+     pub(super) fn is_exact(&self) -> bool {
+@@ -948,6 +961,7 @@
+                             ctls.push(c);
+                             let sm = s.to_mut();
+                             let j = sm.ids.len();
++                            sm.make_room();
+                             sm.insert(tid);
+                             Some(j)
+                         });
