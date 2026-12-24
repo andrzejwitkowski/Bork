@@ -26,4 +26,18 @@ unrelated_scoped_arena_values.bork | debug-runtime + audit | rc | ok | collectio
 unrelated_scoped_arena_values.bork | debug-runtime + audit | rc/eager | ok | collections=165
 unrelated_scoped_arena_values.bork | debug-runtime + audit | rc-hybrid | ok | collections=10
 unrelated_scoped_arena_values.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=165
-28 runs, 0 FAIL
+closure_type_argument_flows.bork | release | off | ok | 
+closure_type_argument_flows.bork | release | tracing | ok | collections=27
+closure_type_argument_flows.bork | release | tracing/eager | ok | collections=44
+closure_type_argument_flows.bork | release | rc | ok | collections=1
+closure_type_argument_flows.bork | release | rc/eager | ok | collections=44
+closure_type_argument_flows.bork | release | rc-hybrid | ok | collections=1
+closure_type_argument_flows.bork | release | rc-hybrid/eager | ok | collections=44
+closure_type_argument_flows.bork | debug-runtime + audit | off | ok | 
+closure_type_argument_flows.bork | debug-runtime + audit | tracing | ok | collections=27
+closure_type_argument_flows.bork | debug-runtime + audit | tracing/eager | ok | collections=44
+closure_type_argument_flows.bork | debug-runtime + audit | rc | ok | collections=1
+closure_type_argument_flows.bork | debug-runtime + audit | rc/eager | ok | collections=44
+closure_type_argument_flows.bork | debug-runtime + audit | rc-hybrid | ok | collections=1
+closure_type_argument_flows.bork | debug-runtime + audit | rc-hybrid/eager | ok | collections=44
+42 runs, 0 FAIL

@@ -1,14 +1,14 @@
 # #530: a valid program refused because of an unrelated scoped object
 
     KEEP
-    CONTRACT: closed. The type alone was not enough: 20 programs that must stay refused, each now a test
-    PLANNER MISTAKES: each of 385 free arenas of the corpus made scoped in turn. Everything `main` refuses is still refused but one, which is right; 5 that `main` accepts are refused now
-    PROGRAMS: the 8 refused shapes of the issue and 18 more, in two programs, build and run in 14 configurations each: 28 runs, 0 FAIL
-    CORPUS: 814 programs, 527 with the same machine code, 285 refused with the same words, 2 expected differences (the new programs)
-    MUTATIONS: 70 of 70 caught, two of them the full walks over the contracts
-    WORK: grows with the bodies in 8 shapes of call graphs up to 12,000 bodies. Before: 72 million entries of contracts looked at in one of them, now 210,000
+    CONTRACT: proven for what it says, references a body makes and types that flow. The type alone was not enough: 20 programs that must stay refused, each now a test. Ways around it that are older: #533, #539, #540, #542
+    PLANNER MISTAKES: each of 427 free arenas of 544 programs made scoped in turn. Against `ce23a72` 5 are refused that were accepted, and the runtime stops at each of them; 6 are accepted that were refused, and the runtime runs each of them clean
+    PROGRAMS: the 8 refused shapes of the issue and more, in three programs, build and run in 14 configurations each: 42 runs, 0 FAIL
+    CORPUS: 815 programs, 527 with the same machine code, 285 refused with the same words, 3 expected differences (the new programs that `ce23a72` refuses)
+    MUTATIONS: 104 of 104 caught: 88 of the compiler, two of them the full walks over the contracts, and 16 of the tool that compares two versions
+    WORK: grows with the bodies in 8 shapes of call graphs up to 12,000 bodies, and with the pairs of types that differ. Before: 72 million entries of contracts looked at in one of them, now 210,000
     TIME: as before on the corpus, for `bork build` and for the analyses of the MIR alone; up to twice for the contracts of recursive functions that convert references
-    NOT IN HERE: an `ArenaRef` field converted beside a scoped object is still refused, #532 (D2). Found on the way: #533, #534, #535, #537
+    NOT IN HERE: an `ArenaRef` field converted beside a scoped object is still refused, #532 (D2). Found on the way: #533, #534, #535, #537, #539, #540, #541, #542
 
 The invariant and its proof are in RFC 0008 §17.1, "What an adaptive `Ref` may target". This file is the audit behind them and the evidence.
 
@@ -35,15 +35,85 @@ The prototype of the issue trusted the type `Ref<T>` and checked `Create`, `Reho
 
 They are `a_ref_made_by_a_callee_out_of_an_arena_of_its_caller_is_still_refused` in `tests/executable_gate.rs`. What a closure keeps and may write is in two tests of its own: `a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured`, and five ways in `an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref`.
 
-### What the reviews found in the pull request itself
+### What #536 got wrong, and #538 corrects
 
-Two versions of #536 were wrong, and their tests did not show it. Both faults were worse than `main`.
+#536 was merged (7b375cf) with two faults that `ce23a72` does not have, and its tests did not show them.
 
-1. **Accepted a wrong plan.** A `NotScoped` found by an earlier read stayed with a place that was written later: a variable captured by address (found by CodeRabbit), then an `ArenaRef` made from such a `Ref` and kept by a closure (found by the next review, in five forms). `NotScoped` belongs to a *value*, so only a local that nothing else can write keeps it.
-   The change only makes the verifier stricter. Where it applies the answer is the one of `main`.
-2. **Refused a valid program.** `Cell<closure>` handed to a `&Cell<() -> i32>`: the type checker takes one for the other at any depth, the comparison of the flows only at the outermost. The corpus had no such program; `programs/build/closures/closure_type_argument.bork` is one (raised by CodeRabbit as a possibility).
+1. **Accepted a wrong plan.** A `NotScoped` found by an earlier read stayed with a place that was written later: a variable captured by address (found by CodeRabbit, corrected before the merge), then an `ArenaRef` made from such a `Ref` and kept by a closure (five forms, corrected in #538).
+   `NotScoped` belongs to a *value*, so only a local that nothing else can write keeps it. The change only makes the verifier stricter; where it applies the answer is the one of `ce23a72`.
+2. **Refused a valid program.** `Cell<closure>` handed to a `&Cell<() -> i32>`: the type checker takes one for the other at any depth, the comparison of the flows only at the outermost. The corpus had no such program; now there are two, `programs/build/closures/closure_type_argument{,_flows}.bork`.
 
-After the second one the question was asked of the whole corpus instead of by hand. `flip.rs` makes a planner mistake at every free arena, one at a time, and `flip.py` compares the answers of two versions (`flip.txt`). It finds 14 differences for the prototype and 12 for the first version of #536. For the current one there is one, and it is right: the arena of a `Cell<Ref<Node>>`, which no `Ref<Node>` can point at.
+The first version of that second correction was too weak in turn: it compared the signatures of two callables and left out their kind, the flag of a borrow inside a type, and which closure it was. CodeRabbit found the first two. No program was compiled wrongly by it, since the type checker had refused what it let pass, but a verifier is there for the case in which that is not so.
+Now the relation is the one of the unifier, written down in RFC 0008 §17.1 "Compatible types", and compared with it by a test.
+
+## Which types fit each other
+
+`compatible` in `verify.rs`. All constructors of `TyData`:
+
+| constructor | may MIR hold it | fits | must not be lost | looks inside |
+|---|---|---|---|---|
+| `Prim`, `String` | yes | itself | | |
+| `Class`, `Enum` | yes | the same definition | the definition, the arguments | arguments |
+| `Array` | yes | the same length | the length | element |
+| `Func` | yes | the same kind | the kind, the number of parameters | parameters, result |
+| `Func` and `Closure` | yes | the kind of the function is at least as permissive | the kind of the closure, the number of parameters | parameters, result |
+| `Closure` | yes | the same expression | which expression it is, the captures | captures, parameters, result |
+| `Ref` (`&T`, `&rw T`) | yes | the same flag | the flag | the type borrowed |
+| `ArenaRef` | yes | `ArenaRef` | that it is not a `Ref` | the target |
+| `AdapRef` (`Ref<T>`) | yes | `Ref` | that it is not an `ArenaRef` | the target |
+| `Param`, `Projection`, `Infer` | no, monomorphization removes them | itself only | | |
+| `Error` | no, nothing is built then | itself only; the unifier lets it pass | | |
+
+- **Who else has an opinion, and what it is used for.** The unifier is the reference. `closure_kind` is the one table of kinds, read by both. `func_sig` gives the signature of a callable to `check_flows`, for the arguments and the result of a `CallClosure`; it drops the kind, and that is right there, because the call asks nothing about it. `deref_ty` takes one borrow off, at the outermost level of a flow only.
+  The monomorphization makes an instance from the types of the call, so a callee sees either the closure or the function type; the values are the same.
+- **Why a closure may be read as a function.** Both are one pointer to an environment that begins with its code and its copy glue. Nothing in the compiled program looks at captures through the static type: only the body of the closure and its glue do. So `Cell<closure>` and `Cell<() -> i32>` have one layout too.
+- **What the verifier itself does not get right about it (#539).** The field effects of a callee are kept by the name of the class instance, so what a callee writes into a `P<() -> i32>` does not reach the facts about the same object as a `P<closure>`, and a wrong plan can be accepted. `ce23a72` has this gap. 7b375cf did not show it, only because it refused every such call, the valid ones too; accepting them again opens it again.
+- **It is not an equality.** `Cell<() -> i32>` may be assigned to a variable that was given a `Cell<closure>` (`closure_type_argument_flows.bork` does), so it is symmetric. Two closures fit the function type and not each other, so it is not transitive.
+- **Tests.** `the_flows_compare_types_as_the_type_checker_does`: more than 50,000 pairs, alone and inside every constructor, both ways, against the unifier. A new constructor of `TyData` does not compile there until somebody has decided about it. `a_flow_between_types_that_differ_inside_is_refused`: 26 pairs that differ in one thing or fit on purpose, alone, as a type argument and three levels down,
+  in an assignment, a call and a capture, with the words of the error.
+- **Work.** A pair that is one type costs one comparison. Another is looked into once for each body (`Verifier::agreed`), without recursion. Two types 10,000 levels deep that differ at the bottom: 10,001 pairs, also if every level uses the one below three times (3^10,000 ways down); 1000 flows of one such pair: the same number once. A pair that does not fit is not remembered.
+  Bodies do not share what they found, so a pair costs again in the next body. The unifier and the names of instances have no such memory. They are older than #530, and a program with such types meets them first.
+
+## What `NotScoped` is allowed to say
+
+It is about a value: "no scoped arena of this body". Every place that keeps it, asked again for #538:
+
+| place | what may write it later | what happens |
+|---|---|---|
+| a local of the body's own (`refs`) | only a statement that sets the fact anew | kept |
+| a parameter | the caller cannot during the call, but the variable may be a borrow of a place that is written | unknown once the state is open |
+| a local a closure captured by address | the closure, at any call | unknown once the state is open (#533 for facts other than this one) |
+| a capture of a closure, `caps`, `fcaps` | the closure itself (`FnMut`) | an `ArenaRef` is unknown from the start; a `Ref` once the state is open |
+| an object field, `frefs`, also of an object in a closure | a callee, another name of the object | the same |
+| what a callee's closure or object captured (`call_cap_target`, `call_obj_caps`) | as above | unknown from the start, also for a `Ref`: the summary does not say which it is |
+| an element, a payload, a `match` binding | anything | no fact is kept; narrowed by the type, only while the state is closed |
+| the result of a call | | a snapshot, narrowed the same way |
+| a copy, a move | | the fact goes with the value |
+| a live temporary, an observation | | a snapshot of the target at that moment |
+| a join | | the union; the state is open if it is on one path |
+
+An `ArenaRef` made from a `Ref` has the fact as a value in a local, and an object that only holds an `ArenaRef` may still leave the body with it (#540, older).
+
+## Planner mistakes in the whole corpus
+
+`flip.rs` makes every free arena of every program scoped, one at a time, and asks the verifier again. `flip.py` compares two versions; a difference that is not in the list of expected ones, with a reason, is an error, and so is a file with a case twice, missing or unreadable (`test_flip.py`). It compares what two verifiers say and proves nothing about either.
+So `flip_run.rs` asks somebody else: it compiles every edited program a version accepts and runs it with the debug runtime, which checks I5' and Conf when a handle is made and audits all leases, under three collectors. "Clean" is one run under each of them; it is evidence and no proof. The edited arena was made in every run.
+
+544 programs: none stops before its MIR, 362 have no free arena, 182 have 427. Of the 427:
+
+| version | accepts | clean when run | the runtime stops |
+|---|---|---|---|
+| `ce23a72`, before #530 | 52 | 39 | 13: 5 `Ref`s into a scoped arena, 8 of #542 |
+| the prototype that trusts the type | 65 | 53 | 12: 4 `Ref`s into a scoped arena, 8 of #542 |
+| f1411ce, the first version of #536 | 60 | 51 | 9: 1, and 8 of #542 |
+| 7b375cf, #536 as merged | 59 | 51 | 8 of #542 |
+| this one | 53 | 45 | 8 of #542 |
+
+- **Against `ce23a72`** (`flip-ce23a72.txt`): 5 accepted before are refused, and they are the 5 at which the runtime stops. 6 refused before are accepted and run clean; in five of them the edited arena is that of a `Cell`, in one that of an object that is moved into a closure and never referenced. 3 programs that `ce23a72` refuses unedited are accepted: that is what #530 is about.
+  `ce23a72` refuses `Cell<Ref<Node>>` for the reason of the issue: "a `Ref` that may point into" the arena of the `Cell`. `holes/cell.bork` is that case alone.
+- **Against 7b375cf** (`flip-7b375cf.txt`): 10 more are refused, all in the programs of the closures that keep an `ArenaRef`. The run says nothing about them, because the reference they store in the end is `None`; the argument is in the tests. The verdict is again that of `ce23a72`.
+- **What nobody finds**: the 8 of #542, a promoted closure that owns an object. `ce23a72` accepts them as well.
+- The first run said 385 arenas and is kept as `flip-first-run.txt`. It named programs by their file name; 32 arenas were lost. `flip.rs` with that mistake put back is refused by `flip.py`.
 
 ## Where a `Ref<T>` comes from
 
@@ -101,7 +171,7 @@ On the 530 programs of the corpus that check, and the sources in the tests, abou
 | the program of the issue | word for word, without `Other`, and with `Other` after the assignment: built and run with both runtimes, the debug one under the lease audit (`the_program_of_issue_530_builds_and_runs`) |
 | the programs | `matrix.py`, `matrix.txt`: release and debug runtime with the lease audit, off, tracing, rc, rc-hybrid, each also EAGER. The audit finds nothing and nothing is left |
 | the corpus | `compare.py`, `compare.txt`, `compare.tsv`: the loaded sections of the executables, linked with one runtime archive |
-| planner mistakes | `flip.rs`, `flip.py`, `flip.txt`, with the programs of `holes/` |
+| planner mistakes | `flip.rs`, `flip.py`, `flip_run.rs`, `flip-*.expected`, `flip-*.txt`, `flip_run.txt`, with the programs of `holes/`; the tool has its own tests, `test_flip.py` |
 | the mutations | `mutate.py`, `mutations.txt`. The runs before the last found three things. One mutation nothing caught was a hole in the proof (`placed`). One was a second check of closures that capture by address, which nothing needs; it is gone. One was a missing test: a handle that waits as an argument while a block with a scoped arena runs |
 | the work | `src/mir/lease/scale_tests.rs`, `work.txt`: see "Cost" |
 
@@ -141,6 +211,7 @@ Only the first shape shows the walk. In the others the components leave no contr
 | `closures_keep` | the program, once | every statement once | `s` | yes |
 | `sigs` | a body, once; copied once or twice | `p` | | yes |
 | `check_flows` | a flow, once per verification | 1 if the types are one; a walk of the type only if they differ, or for the result of arithmetic (one type) | `s` | yes |
+| `compatible` | a pair of types that are not one, once for a body | 1 | the pairs of types inside the types that meet | yes |
 | `may_hold` in the lease pass | a call, a capture | the size of the type | calls times types | no |
 | `placed`, `adap_open` in the state | a block, at every visit | the number of objects in locals | blocks times locals, as for `f`, `pv` and the other facts | the share of these two is |
 | `field_effects` | a body, a call | the number of fields it may write, with its callees | quadratic in a chain in which each body writes a field of its own | no: #537 |
@@ -171,13 +242,14 @@ many calls of one function; a large type; a long function. 12, 120 and 1200 bodi
 - The front end takes the same time in all three. Peak memory: at most 3 MB more (4000 bodies: 54 and 55 MB; 39 and 42 MB for the chain).
 - `bork build` of 79 programs, CPU time without the linker: 9.21 s, 9.17 s and 9.19 s, medians of 4; the runs of one version differ by up to 0.8 s. Peak memory 68 MB in all three. The third is of 7bfa299, before the last corrections, which change no machine code.
 - **What stays:** a recursive function that makes a `Ref` out of what it is given is analysed twice in Phase B, because the first result rests on a premise that turned out wrong, and twice in Phase C if it calls something Phase B knew less about. That is the factor of about 2 above. On the corpus the difference is inside the scatter of the runs; in graphs made only of calls, references or large types it is up to 6%.
+- Measured again with the comparison of types of #538, beside `ce23a72` in one session ("again" in the file): the corpus 75.4 and 76.2, verification 84.8 and 85.8; 1200 stores 11.0 and 11.5; the type of 200 classes 20.7 and 22.2; 4000 components that adapt 132 and 241, 232 and 243. The same picture as in the table.
 - The first measurement (3.63 s against 3.53 s, with a compiler that was not optimized) could not decide anything and is withdrawn.
 
 ## Status
 
 | | |
 |---|---|
-| PASS | the tests of the MIR, the gate, the lease pass and the LLVM generator; the 20 programs that must be refused; the program of the issue; matrix; corpus; planner mistakes; 70 mutations; the bounds on the work |
+| PASS | the tests of the MIR, the gate, the lease pass and the LLVM generator; the 20 programs that must be refused; the program of the issue; matrix; corpus; planner mistakes, asked and run; the mutations; the bounds on the work |
 | FAIL | none |
-| UNRESOLVED | none for #530. Older: #537 |
+| UNRESOLVED | none for #530. Older, and wrong plans the verifier accepts: #533, #539, #540, #542. Older, others: #537, and #541, a valid program that aborts |
 | NOT_RUN | benchmarks of the runtime (#503): no program that was accepted before has other machine code |

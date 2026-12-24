@@ -1,7 +1,7 @@
 """mutate.py WORK_DIR [WORD] : every part of the argument of RFC 0008 §17.1 (#530) taken out, one at a time, on copies of the compiler without LLVM, two side by side. A mutation counts as caught only if
 the mutant compiled, tests started and one of them failed; the tests of the first group that caught it are named. A mutation is one change, or a list of them. WORD: only the mutations with it in their name. Repo root. Exit 1 if one is not caught.
 WORK_DIR takes 3 GB and belongs on a disk: on a machine whose /tmp is a tmpfs it would be memory."""
-import concurrent.futures as cf, os, queue, re, shutil, subprocess, sys
+import concurrent.futures as cf, os, queue, re, shutil, subprocess, sys, tempfile
 L, V, C, B = 'src/mir/lease.rs', 'src/mir/verify.rs', 'src/mir/lease/calls.rs', 'src/mir/lease/storage.rs'
 # The full walk that #536 had. Production code cannot write it: the map of `Contracts` is private and has no such method.
 SCAN = (C, '    /// One operation that looks at `_entries` entries.\n', '    pub(super) fn retain(&mut self, keep: impl Fn(&String) -> bool) {\n        self.touch(self.0.len());\n        self.0.retain(|m, _| keep(m));\n    }\n\n    /// One operation that looks at `_entries` entries.\n')
@@ -37,9 +37,26 @@ M = [
     ('T1: no flow is compared', V, '            if bad {\n                let show', '            if bad && false {\n                let show'),
     ('T1: an unknown type is fine', V, '(Some(t), None) | (None, Some(t)) => handles(t),', '(Some(_), None) | (None, Some(_)) => false,'),
     ('T1: a buffer holds nothing', V, ' || c.any_buf_elem(t).is_some()', ''),
-    ('T1: any two callables are the same', V, '=> all(p, q) && same_type(tcx, *r, *s),', '=> { let _ = (p, q, r, s); true }'),
-    ('T1: a closure as a type argument is another type', V, '=> d == e && all(x, y),', '=> { let _ = (d, e, x, y); false }'),
-    ('T1: type arguments are not compared', V, '=> d == e && all(x, y),', '=> { let _ = (x, y); d == e }'),
+    # What two types have to have in common (`compatible`)
+    ('types: any two function types fit', V, '=> j == k && both(w, p, q) && both(w, &[*r], &[*s]),', '=> { let _ = (j, k, p, q, r, s); true }'),
+    ('types: the kind of a function is ignored', V, '=> j == k && both(w, p, q)', '=> (j == k || true) && both(w, p, q)'),
+    ('types: the kind of a closure is ignored', [(V, 'tcx.closure_kind(a).is_some_and(|k| k <= *kind)', 'tcx.closure_kind(a).is_some()'), (V, 'tcx.closure_kind(b).is_some_and(|k| k <= *kind)', 'tcx.closure_kind(b).is_some()')]),
+    ('types: the kind of a closure is ignored if a function goes into it', V, 'tcx.closure_kind(b).is_some_and(|k| k <= *kind)', 'tcx.closure_kind(b).is_some()'),
+    ('types: a closure has to have the kind the function asks for', [(V, 'tcx.closure_kind(a).is_some_and(|k| k <= *kind)', 'tcx.closure_kind(a).is_some_and(|k| k == *kind)'), (V, 'tcx.closure_kind(b).is_some_and(|k| k <= *kind)', 'tcx.closure_kind(b).is_some_and(|k| k == *kind)')]),
+    ('types: any two closures of a signature fit', V, '=> i == j && both(w, c, d)', '=> (true || i == j && both(w, c, d))'),
+    ('types: which closure it is does not matter', V, '=> i == j && both(w, c, d)', '=> (i == j || true) && both(w, c, d)'),
+    ('types: the captures of a closure are not compared', V, '&& both(w, c, d) &&', '&& c.len() == d.len() &&'),
+    ('types: the flag of a borrow is ignored', V, '(Ref(x, m), Ref(y, n)) => m == n &&', '(Ref(x, m), Ref(y, n)) => (m == n || true) &&'),
+    ('types: ArenaRef and Ref are one', V, '(ArenaRef(x), ArenaRef(y)) | (AdapRef(x), AdapRef(y)) =>', '(ArenaRef(x), ArenaRef(y)) | (AdapRef(x), AdapRef(y)) | (ArenaRef(x), AdapRef(y)) | (AdapRef(x), ArenaRef(y)) =>'),
+    ('types: a closure as a type argument is another type', V, '=> d == e && both(w, x, y),', '=> d == e && x == y,'),
+    ('types: type arguments are not compared', V, '=> d == e && both(w, x, y),', '=> d == e && x.len() == y.len(),'),
+    ('types: the definition is not compared', V, '=> d == e && both(w, x, y),', '=> (d == e || true) && both(w, x, y),'),
+    ('types: the length of an array is ignored', V, '(Array { elem: x, len: m }, Array { elem: y, len: n }) => m == n &&', '(Array { elem: x, len: m }, Array { elem: y, len: n }) => (m == n || true) &&'),
+    ('types: the number of parameters is ignored', V, '        x.len() == y.len()\n', '        true\n'),
+    ('types: an unknown pair fits', V, '            _ => false,\n        };\n        if !fits', '            _ => true,\n        };\n        if !fits'),
+    ('types: only the first level is compared', V, '        if !fits {\n            return false;\n        }\n', '        return fits;\n'),
+    ('types: a refused pair is remembered as a good one', V, '        if !fits {\n            return false;', '        if !fits {\n            agreed.extend(seen);\n            return false;'),
+    ('types: a borrow at the outermost level is another type', V, 'compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(c), agreed)', 'compatible(tcx, a, c, agreed)'),
     ('T1: terminators are not compared', V, 'self.check_flows(b, None, self.term_flows(&term.kind));', ''),
     ('T1: a call argument is not compared', V, 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).collect();', 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).filter(|_| false).collect();'),
     ('T1: a call result is not compared', V, 'flows.push(("call result", self.place_ty(dest), Some(ret)));', ''),
@@ -71,6 +88,8 @@ M = [
     ('work: Phase C analyses again what Phase B settled', L, 'let dropped = scc.iter()', 'let dropped = false && scc.iter()'),
     ('work: equal types are walked too', V, '(Some(a), Some(c)) => !same(a, c) && (handles(a) || handles(c)),', '(Some(a), Some(c)) => (handles(a) || handles(c)) && !same(a, c),'),
     ('work: every flow is compared twice', V, 'self.check_flows(b, Some(si), self.stmt_flows(&s.kind));', 'self.check_flows(b, Some(si), self.stmt_flows(&s.kind)); self.check_flows(b, Some(si), self.stmt_flows(&s.kind));'),
+    ('work: a pair of types is looked into again', V, '|| !seen.insert((a, b))', '|| { seen.insert((a, b)); false }'),
+    ('work: a body forgets the pairs it compared', V, '    agreed.extend(seen);\n    true', '    let _ = (agreed, seen);\n    true'),
     ('join: both paths have to be open', L, 'adap_open: a.adap_open || b.adap_open,', 'adap_open: a.adap_open && b.adap_open,'),
     ('join: the first path decides', L, 'adap_open: a.adap_open || b.adap_open,', 'adap_open: a.adap_open,'),
     # NotScoped proves nothing else
@@ -83,29 +102,64 @@ M = [
     ('NotScoped outlives every holder', L, 'Own::AnyScoped | Own::NotScoped => false,', 'Own::AnyScoped => false,'),
     ('NotScoped is a fresh result', L, 'Own::Root | Own::Fresh => Some(RefTarget::FreshFree),', 'Own::Root | Own::Fresh | Own::NotScoped => Some(RefTarget::FreshFree),'),
 ]
+F = 'docs/mir/data/530/flip.py'
+TOOL = [
+    ('flip.py: the last of two records wins', [(F, "            need(tuple(row[1:4]) not in places, f'{at}: {\" \".join(row[1:4])} is there twice')\n", '')]),
+    ('flip.py: the last of two programs wins', [(F, "            need(row[1] not in programs, f'{at}: {row[1]} is there twice')\n", '')]),
+    ('flip.py: a file name is path enough', [(F, " and '/' in row[1]", '')]),
+    ('flip.py: a path of one machine is path enough', [(F, " and not row[1].startswith('/')", '')]),
+    ('flip.py: only common cases are compared', [(F, 'for k in sorted(old.keys() ^ new.keys())]', 'for k in ()]')]),
+    ('flip.py: programs may stop elsewhere', [(F, 'if old_programs.get(p) != new_programs.get(p)]', 'if False]')]),
+    ('flip.py: a file without END is complete', [(F, "    need(end is not None, f'{file}: no END, it was cut off')\n", '    end = end or (len(programs), len(cases))\n')]),
+    ('flip.py: END is not compared', [(F, 'need(end == (len(programs), len(cases)),', 'need(True,')]),
+    ('flip.py: arenas are not counted', [(F, 'need(edited[path] == arenas,', 'need(True,')]),
+    ('flip.py: an empty file has no differences', [(F, "need(records, f'{file}: empty')", 'pass'), (F, "    need(any(k[2] != 'unedited' for k in cases), f'{file}: no arena was edited')\n", '')]),
+    ('flip.py: a difference is no error', [(F, "if why[0] != change: bad.append", 'if False: bad.append')]),
+    ('flip.py: the direction of a difference does not matter', [(F, 'if why[0] != change: bad.append', 'if why[0] is None: bad.append')]),
+    ('flip.py: an expected difference need not happen', [(F, 'if changed.get(k) != change and k not in changed]', 'if False]')]),
+    ('flip.py: a reason may be missing', [(F, 'need(len(row) == 6 and all(x.strip() for x in row),', 'need(len(row) >= 5,'), (F, '(row[4], row[5])', "(row[4], ''.join(row[5:]))")]),
+    ('flip.py: the problems do not reach the exit code', [(F, 'return 1 if bad else 0', 'return 0')]),
+    ('flip.py: the order of the lines shows', [(F, "for k in sorted(old.keys() & new.keys()) if old", 'for k in new if old')]),
+]
 TESTS = [['--test', 'executable_gate'], ['--lib', 'mir::lease'], ['--lib', 'mir::tests']]
-work = sys.argv[1]; M = [(m[0], m[1] if len(m) == 2 else [m[1:]]) for m in M if ''.join(sys.argv[2:3]) in m[0]]; M or sys.exit('FAIL: no such mutation')
+work = sys.argv[1]; M = [(m[0], m[1] if len(m) == 2 else [m[1:]]) for m in M+TOOL if ''.join(sys.argv[2:3]) in m[0]]; M or sys.exit('FAIL: no such mutation')
 idle = queue.Queue(); W = 2
 keep = [x for x in subprocess.run(['git', 'ls-files', '-co', '--exclude-standard'], capture_output=True, text=True).stdout.split('\n') if x and not x.startswith(('docs/', 'tools/', 'editors/', 'assets/', 'tests/golden/'))]
 for w in range(W):
     for f in keep: os.makedirs(os.path.dirname(f'{work}/{w}/{f}') or '.', exist_ok=True); shutil.copy2(f, f'{work}/{w}/{f}')
     idle.put(w)
-def one(m):
-    what, edits = m; text = {}
+class Broken(Exception): pass
+def edited(edits):
+    text = {}
     for path, old, new in edits:
-        t = text.get(path) or open(path).read(); i = t.find('\n#[cfg(test)]\nmod tests {'); i = len(t) if i < 0 else i; assert t[:i].count(old) == 1, (what, t[:i].count(old)); text[path] = t[:i].replace(old, new)+t[i:]
+        t = text.get(path) or open(path).read(); i = t.find('\n#[cfg(test)]\nmod tests {'); i = len(t) if i < 0 else i
+        if t[:i].count(old) != 1: raise Broken(f'{t[:i].count(old)} places for it')
+        text[path] = t[:i].replace(old, new)+t[i:]
+    return text
+def tool(text):
+    """The tests of flip.py, on a copy."""
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copy(os.path.dirname(F)+'/test_flip.py', d); open(d+'/flip.py', 'w').write(text[F])
+        r = subprocess.run([sys.executable, '-B', 'test_flip.py'], cwd=d, capture_output=True, text=True, timeout=60)
+    if not re.search(r'^Ran 10 tests', r.stderr, re.M): raise Broken(r.stderr[-1500:])
+    return re.findall(r'^(?:FAIL|ERROR): (test_\S+)', r.stderr, re.M)
+def compiler(text):
     w = idle.get()
     try:
         for path in text: open(f'{work}/{w}/{path}', 'w').write(text[path])
-        failed = []
         for t in TESTS:
-            r = subprocess.run(['cargo', 'test', '-j3', '--offline', *t], cwd=f'{work}/{w}', capture_output=True, text=True, timeout=400); out = r.stdout+r.stderr
-            assert re.search(r'^running [1-9]\d* tests?$', out, re.M), (what, out[-1500:])
-            failed += re.findall(r'^test (\S+) \.\.\. FAILED', out, re.M); assert bool(r.returncode) == bool(re.search(r'\.\.\. FAILED', out)), (what, out[-1500:])
-            if failed: break
-        return f'{what}: '+('caught by '+', '.join(sorted(set(x.split('::')[-1] for x in failed))) if failed else 'NOT CAUGHT')
+            r = subprocess.run(['timeout', '300', 'cargo', 'test', '-j3', '--offline', *t], cwd=f'{work}/{w}', capture_output=True, text=True); out = r.stdout+r.stderr
+            failed = re.findall(r'^test (\S+) \.\.\. FAILED', out, re.M)
+            if not re.search(r'^running [1-9]\d* tests?$', out, re.M) or bool(r.returncode) != bool(failed): raise Broken(out[-1500:])
+            if failed: return failed
+        return []
     finally: [shutil.copy(path, f'{work}/{w}/{path}') for path in text]; idle.put(w)
+def one(m):
+    what, edits = m
+    try: text = edited(edits); failed = tool(text) if F in text else compiler(text)
+    except (Broken, subprocess.TimeoutExpired) as e: return f'{what}: BROKEN, it says nothing: {e}'
+    return f'{what}: '+('caught by '+', '.join(sorted(set(x.split('::')[-1] for x in failed))) if failed else 'NOT CAUGHT')
 out = []
 with cf.ThreadPoolExecutor(W) as ex:
     for line in ex.map(one, M): out.append(line); print(line, flush=True)
-bad = sum('NOT CAUGHT' in x for x in out); print(f'{len(out)-bad} of {len(out)} caught'); sys.exit(1 if bad else 0)
+bad = sum(': caught by ' not in x for x in out); print(f'{len(out)-bad} of {len(out)} caught'); sys.exit(1 if bad else 0)
