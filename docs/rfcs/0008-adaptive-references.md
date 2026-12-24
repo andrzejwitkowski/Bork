@@ -382,7 +382,7 @@ Transfer(old, new, target)  // owner change, rc unchanged
 
 **A converting store without its rehome (#526).** `x.f = r`, with `r: ArenaRef<T>` and the field a `Ref<T>`, is `Clone ; Rehome(O) ; Store(O)` in MIR, and the verifier judges it so. The store
 makes the handle for `O` itself, so codegen leaves the rehome out and gives the clone to the store (`mir/rehome.rs`). It does so only if all of this is shown: the three statements are adjacent, the
-two temporaries are used for nothing else, both owners are the same arena, the slot is adaptive and the value an `ArenaRef`, and `r` is a local whose every value was made for a lexical arena. Everything
+two temporaries are used for nothing else, both owners are the same arena, the slot is an adaptive place in an object and the value an `ArenaRef`, and `r` is a local whose every value was made for a lexical arena. Everything
 else keeps its rehome. In particular a **field** as the source does: it may hold a handle without a lease (`Arena`), and then the drop of the rehomed handle is the only event of the assignment. And so does the
 **plain** class: there the slot may get a `Weak` handle and the last lease goes at another point. The lease in the slot, what is alive, D, the candidates and the generation are the same as with the rehome
 (proof and counterexamples: `docs/mir/data/526/m0/`). One lease in flight, its E1 event and one step of the graph epoch are gone (§12.1).

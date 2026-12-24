@@ -6,6 +6,7 @@ what is stored is not what was rehomed: caught by every_condition_is_needed
 t1 is not what was taken: caught by every_condition_is_needed
 another owner: caught by every_condition_is_needed
 another region: caught by every_condition_is_needed
+a variable is a slot: caught by every_condition_is_needed, the_plain_class_a_variable_and_what_is_not_adjacent_keep_their_rehome
 the plain rehome too: caught by every_condition_is_needed
 the plain store too: caught by every_condition_is_needed
 t1 may be a `Ref`: caught by every_condition_is_needed
@@ -22,4 +23,4 @@ a call that writes the source: caught by every_condition_is_needed
 made for any arena: caught by every_condition_is_needed
 nothing is found: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome
 the statement before: caught by a_local_of_a_lexical_arena_is_handed_on, every_condition_is_needed, other_sources_keep_their_rehome
-24 of 24 caught
+25 of 25 caught

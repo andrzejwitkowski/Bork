@@ -1,2 +1,2 @@
-$ differ.py BASE NEW   (programs/build and seven of the measured programs, one runtime)
+$ differ.py BASE NEW   (programs/build and seven of the measured programs, one runtime, WORK = 0)
 {'programs': 481, 'with fewer calls': 9} x 7 modes; calls left out: 28 rehomes and 28 drops, stores and clones as before

@@ -1,5 +1,6 @@
 Base: bork of 2aae2d1 (src/ as in cd74967) 4dc2a02a337673d5819d9bb1f509d623f3e485e3255a2598c2646a285c6971a0
-New: bork of 53f5567 8e9040554572bbb243033c758bd105eb89a2124cf57571acd169ecf9d65ed940
+New: bork of 53f5567 8e9040554572bbb243033c758bd105eb89a2124cf57571acd169ecf9d65ed940 (the one that was timed)
+New, as it is now: bork of efc28075a, which leaves variables as slots alone 9060d09bffe0dc8376a0a2c0fe2f7ab4b6b01775787dd2713a36b90a56bfa2bf. It makes the same ten objects, byte for byte
 runtime of cd74967, linked by both 8d3125519ec181f4cfcd9b86f4b9464639b8fe41dd0e4a6d40599cdc23b12a79
 upd.Base.o 37deee5f2d7201588035db1ec45f3140069dbae771fbc7b6011e68f5df7cd452
 upd.New.o e2ac1fe35bb579dfd0795e4f3c712949ed3e333b3852f9842a8589a9432f8380
