@@ -1,6 +1,6 @@
 # #518 M1c: how the tables of D and S get their room
 
-    KEEP proposed for all three steps, in the bounded form
+    KEEP for all three steps, in the bounded form
     G  room for D when the gate opens:     that pause 30-68% shorter when all controls are in D, 25-49% when half are, 17-26% at 10%, level at 1%. Never a larger table than before
     E  one hash for a new member of S:     0.943 and 0.957 where S is large
     R  S grows in steps of four, bounded:  0.917 and 0.959 where S is large
@@ -41,6 +41,8 @@ The order of S, and so of the garbage and of the drops, is unchanged: targets jo
 | `http_cycle_lexical` rc | 170 -> 170 | 1.006 (0.986-1.026) | 1.009 (1.001-1.019) |
 | 5,404 `Full` (tracing) | - | 1.021 (0.994-1.049) **UNRESOLVED** | 1.000 (0.996-1.004) |
 
+- **The counts are not exact to the last digit everywhere.** Twelve counts of one and the same archive gave 26.0-28.1 for `repeat_decrement_phased` rc, 20,104.8-20,106.0 for `dynamic_vec_phased` and 10,364.6-10,365.2 for `http_cycle_dynamic`; all other programs gave the same number every time. The table of 30,000 controls is rebuilt in place now and then, when the marks of removed arenas fill it. When that happens depends on the random seed of the map, and here it is shared by 100 iterations only.
+  So the 26.1 and 27.5 that two runs show for `phased/rc` in the tables of M1b and M1c are the same result. When the tables were counted again to tell S from the candidates, such rows changed in their sum as well; earlier it said that no sum did.
 - No cell FAILs. Of the protected cells `op_ref_update` off, `adaptive_churn` and `adaptive_churn_noalloc` PASS; `op_ref_pop` and `op_ref_pregate` never open the gate, so none of this code runs there, and they were not measured.
 - `adaptive_fanout` is **UNRESOLVED**, and the owner has deferred it to the final qualification of M1: 0.8% fewer instructions, 0.997 of the cycles, but it was measured over copies only and they spread by 9%. The form before the correction was 0.996 (0.967-1.026) PASS. The verdict is that of the final form.
 - The program of `Full`s is UNRESOLVED over copies and PASS over the placements, 1.000 with 0.9% more instructions: a `Full` has no use for any of this and runs through the larger closure.
@@ -126,6 +128,6 @@ A `Full` over a million arenas: 1,209 ms (1,191-1,306) before, 1,214 ms (1,198-1
 
 New in `arena/table_tests.rs`: the gate hashes every arena once, also when 50%, 10% or 1% of the controls belong to D, and makes the smallest table for them; a full table grows for a new member only; exact hashes of a growing S; the bound on its spare room; a small analysis beside a large D. In `membership_tests.rs`: a target whose control is broken does not enter S (one mutation had survived without it).
 
-The final, targeted qualification of M1 compares the whole of it with bb07167 **and M1c with M1a + M1b**, so that the sum does not hide a marginal loss; `rc-hybrid` is mandatory there.
+The final, targeted qualification of M1 (`../m1/README.md`) compares the whole of it with bb07167 **and M1c with M1a + M1b**, so that the sum does not hide a marginal loss. `adaptive_fanout` rc PASSes there over 42 placements, 0.999 (0.995-1.003), and `rc-hybrid` is timed there.
 
 Not measured: the time of `rc-hybrid`, other K/WORK, the `paged` allocator, another processor. The full campaign is #503.
