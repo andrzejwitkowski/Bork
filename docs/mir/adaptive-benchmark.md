@@ -13,14 +13,14 @@
 - A compiler that cannot report still runs with `--runtime-lib` and without `--layout`. `accept` refuses such new rows, `smoke`, `calib`, `ab` and `phases` do not.
 - The final campaign (#503) needs a profile made for the final runtime (`crates/bork_runtime/pgo/README.md`). A stale one stops the runner before the first cell.
 
-## #518: lookups and hashing of `ArenaId` (in progress)
+## #518: lookups and hashing of `ArenaId` (closed: 40.2% less time)
 
     M1a (#522): KEEP. A new handle looks each arena up once
     M1b (#523): KEEP. Membership in D is read from the control
     M1c (#524): KEEP. Room for D at the gate, one hash for a new member of S, bounded growth of S
     M1 AS A WHOLE: KEEP. 0.786 (0.780-0.791) of the time of bb07167; rc-hybrid alone 0.794 (0.787-0.800)
     M2 (#527): KEEP. The maps keyed by `ArenaId` hash with splitmix64, each map made anew with another seed: 0.762 (0.756-0.769) of the finished M1
-    ALL OF #518: 0.598 (0.592-0.603) of the time of bb07167
+    ALL OF #518: 0.598 (0.592-0.603) of the time of bb07167, 40.2% less, over ten families of programs with layout `none`
     FORMAL ACCEPTANCE: NOT_RUN (deferred to #503)
 
 Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, `m1/` for the sum, and `m2/`. Every step was a limited comparison with its own parent on the archive of `build.rs`; `m1/` compares the finished M1 with bb07167 and M1c with M1a + M1b.
@@ -38,11 +38,10 @@ Reports: `docs/mir/data/518/m0/`, `m1a/`, `m1b/`, `m1c/`, `m1/` for the sum, and
 - In small programs M2 depends more on the placement of the code (`op_ref_update` 3.0% against 1.3%). The slowest placement is still 0.83 of the fastest of M1 or better. For #517.
 - Behaviour: the output of all measured programs and the totals of the collector (10,512 counters) are equal with M1 and M2, but for one page of memory in two runs, which varies without M2 too. The sets that are reclaimed are checked against a `Full` in the tests with the oracle, and random programs reclaim the same sets at the same steps whatever the seeds of the maps are.
 
-**After #518:** a rehome followed by a store classifies the same edge twice: #526.
+**After #518**
 
-**Still owed by #518**
-
-- A committed profile for the finished runtime (#517, #503). Until then **PGO NOT VALIDATED**, and a build with `--layout-strict` refuses the stale one. A limited control with temporary profiles shows that the gain of M1 and M2 is there with PGO as well: 0.416-0.597 of bb07167 in five programs.
+- A rehome followed by a store classifies the same edge twice: #526, plan in `docs/superpowers/plans/2026-12-24-526-rehome-store.md`.
+- A committed profile for the finished runtime is needed before #503 measures `pgo`. Until then **PGO NOT VALIDATED**, and a build with `--layout-strict` refuses the stale one. A limited control with temporary profiles shows that the gain of M1 and M2 is there with PGO as well: 0.416-0.597 of bb07167 in five programs.
 
 **For #503**
 

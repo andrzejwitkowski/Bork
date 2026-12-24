@@ -1261,6 +1261,10 @@ active:    in active drain mode, a collection at EVERY following safepoint, unti
 forced:    force_collect()
 ```
 
+- **What counts as a decrement is not a promise about the source program (#526).** The compiler may leave out a lease it can prove redundant: taken and released again within one assignment,
+  with no safepoint in between. Its E1 event and its part of `work` go with it. Two things must hold: **coverage**, every arena that lost a lease it had before the assignment is still reported; and
+  **progress**, an assignment that started a generation still starts one. The second does not follow from the first. Then the pressure trigger may fire later, and nothing else changes. With
+  `work_threshold = 0` every generation is taken at the next safepoint, whatever `K` is, so the same garbage goes at the same safepoints. (Accepted for #526; the compiler does not do it yet.)
 - **Pending work MUST NOT be lost.** A collection takes the current generation, and after it finishes the pending state follows from `has_pending()` (including candidates generated during `destroy_set`), not from unconditional zeroing.
 - **Progress guarantee P.** If the gate is active and the graph has stabilized (no further mutations creating or removing edges to the arenas under consideration), then arenas that were dead at the moment of stabilization are reclaimed after at most `K + c` safepoints, where `c` is the number of additional collections in active drain (`c = 0` for T and for R with batch = the whole buffer, per Theorem R).
 - A certified (§9.6) or pruned (§9.7) no-op consumes a generation at the safepoint where the empty collection would have, so it moves no reclamation: P is unchanged.
