@@ -1,0 +1,142 @@
+# #518 M2: a hash made for `ArenaId`
+
+    KEEP PROPOSED. 0.762 (0.756-0.769) of the time of the finished M1; 3% were asked for. Every cell but `arena_baseline` PASS against M1 and against bb07167, on copies and on placements
+    THE WHOLE OF #518: 0.598 (0.592-0.603) of the time of bb07167
+    IT IS THE HASH: the same source without it (`Dplain`) takes 0.995-1.012 of M1; the production code takes 0.998-1.008 of the prototype
+    ONE GATE FAILED AS WRITTEN: D, the candidates and S alone, without the controls. The cause is the test archive, not the maps; see "Map by map". The owner decides
+    UNRESOLVED: `arena_baseline`, as before; the six cells of the marginal cost of M1c keep their status. PGO: see below, NOT VALIDATED until a profile is committed
+
+Gates, cells and archives: `GATES.md`, committed before the first timed run. All cells: `tables.md`. 22 of 30 minutes, nothing cut off.
+
+## What changed
+
+`arena/id_map.rs`: `IdMap<V>` and `IdSet` are the standard map and set with `ArenaId` for a key and the splitmix64 finalizer for a hash. The controls, D, the candidates, S, `Memo::many` and `destroy_set::seen` use them; nothing else does.
+Maps with other keys, those of the ledger and the registry included, keep SipHash.
+
+- **A seed per map.** Drawn when the map is made, from a counter of the thread that starts at random (the generator of the standard maps) and goes on in steps of the golden ratio, as splitmix64 itself does. It stays with the map: growth, rebuild in place, shrinking, `clone` and `mem::take` keep it. No hash draws anything.
+- **`Hash` and `Eq` of `ArenaId`.** Equal ids are equal numbers. `Hash` writes this one number and `IdHasher` takes nothing else. The mixer is a permutation, so two ids of a map never have the same 64 bits.
+- `SetIdentity` had the same mixer; both use one function now.
+
+**Who copies one map into another?** Read, all iterations over a map keyed by an arena:
+
+| place | reads | writes | |
+|---|---|---|---|
+| the gate, `on_gate_open` | the controls, in their order | D | **the only one in production.** The table is made for all of D first, so it does not grow meanwhile. With a seed per map it could |
+| `take_work` | - | - | the candidates become S as they are, `mem::take`: no copy, the seed goes along, the empty map left behind draws one |
+| `Memo::note_rc` | a `Vec` of at most 8 | `many` | not in the order of any map |
+| `analyze` under `debug-runtime`, `check_internal_max`, `snapshot`, statistics | the controls | no map with this hash | |
+
+Nothing in production clones a `Membership`; `Cow` only could.
+
+## Time
+
+Placements where there are any, otherwise 30 copies (in italics). Both, and the intervals, are in `tables.md`.
+
+| cell | M2 against M1 | #518 against bb07167 |
+|---|---|---|
+| `op_ref_update` off, rc, rc-hybrid | 0.703, 0.715, 0.715 | 0.554, 0.558, 0.558 |
+| `op_ref_pregate` off, rc | *0.757, 0.728* | *0.478, 0.462* |
+| `op_ref_pop` off, rc, rc-hybrid | *0.717*, 0.719, 0.720 | *0.581*, 0.576, 0.578 |
+| `adaptive_churn` off, rc, rc-hybrid | *0.848*, 0.746, 0.741 | *0.744*, 0.626, 0.620 |
+| `adaptive_churn_noalloc` off, rc, rc-hybrid | *0.734*, 0.765, 0.766 | *0.576*, 0.615, 0.612 |
+| `http_cycle_dynamic` rc, rc-hybrid | 0.763, 0.738 | 0.577, 0.593 |
+| `http_cycle_lexical` rc, rc-hybrid | 0.766, *0.779* | 0.630, *0.644* |
+| `dynamic_vec_phased` rc, rc-hybrid | 0.767, *0.718* | 0.611, *0.620* |
+| `repeat_decrement_phased` rc | *0.807* | *0.656* |
+| `adaptive_fanout` rc | 0.769 | 0.633 |
+| `op_ref_update` tracing | *0.796* | *0.670* |
+| 5,404 `Full` (tracing) | 0.657 | 0.658 |
+| `adaptive_churn` rc 256/64, 4096/16384 | *0.723, 0.690* | *0.595, 0.584* |
+| `http_cycle_dynamic` rc 256/64, 4096/16384 | *0.742, 0.707* | *0.610, 0.586* |
+| **aggregate, ten families** | ***0.762 (0.756-0.769)*** | ***0.598 (0.592-0.603)*** |
+
+- The `Full`s, which gained nothing from M1, gain a third.
+- `op_ref_pop` rc-hybrid got its second look: M1c against M1a + M1b is 1.000 (0.994-1.006) over 21 placements, with the same instructions. **Its status in the qualification of M1 stays UNRESOLVED**, as agreed; this is one more measurement and not a new verdict.
+
+## Hash or moved code?
+
+| placements, rc | `Dplain`/`M1`: rewritten source, SipHash | `D`/`Dplain`: the hash | `M2`/`D`: production against prototype |
+|---|---|---|---|
+| `op_ref_update` | 1.012 (1.002-1.023) | 0.701 | 1.008 (0.993-1.023) |
+| `op_ref_pop` | 1.002 (0.997-1.008) | 0.717 | 1.001 (0.993-1.009) |
+| `adaptive_churn` | 0.995 (0.986-1.007) | 0.750 | 0.998 (0.986-1.010) |
+| `http_cycle_dynamic` | 1.000 (0.996-1.006) | 0.762 | 1.001 (0.997-1.005) |
+| `dynamic_vec_phased` | 1.004 (0.998-1.012) | 0.764 | 1.000 (0.996-1.003) |
+
+The gain is the hash. The rewriting of the source alone moves time by 1% at most and leaves the number of instructions as it is.
+
+## Map by map
+
+D, the candidates and S are one type, so they change together. Placements, rc:
+
+| | controls alone | D, candidates, S alone | controls on top of the others | D, candidates, S on top of the controls | `many` and `seen` on top of all |
+|---|---|---|---|---|---|
+| `op_ref_update` | 0.884 | **1.222 FAIL** | 0.592 | 0.818 | 0.988 |
+| `op_ref_pop` | 0.722 | **1.358 FAIL** | 0.528 | 0.993 | 1.002 |
+| `adaptive_churn` | 0.866 | **1.163 FAIL** | 0.655 | 0.880 | 0.979 |
+| `http_cycle_dynamic` | 0.942 | 0.894 | 0.856 | 0.813 | 0.997 |
+| `dynamic_vec_phased` | 0.943 | 0.898 | 0.855 | 0.814 | 0.999 |
+
+**The FAIL.** The gate asked that the group alone must not FAIL. It does in three cells, one of which, `op_ref_pop`, never touches those maps and still executes 24% more instructions. So it was not the maps.
+In M1 only the maps use SipHash, and the compiler builds it into their one hash function. In this archive the seed of the new maps is drawn with SipHash too. With two users the compiler keeps `DefaultHasher::write` out of line, and every SipHash of the controls pays for the call. M2 has no such maps left: there SipHash runs once per thread.
+To check that, the same two archives were built once more with the seed drawn through the hash function of the maps, which then has one user again. This was done **after** the campaign, 21 placements x 3. It explains the FAIL and does not take it back:
+
+| | controls alone | D, candidates, S alone |
+|---|---|---|
+| `op_ref_update` | 0.798 (0.788-0.810) | 0.948 (0.936-0.962) |
+| `op_ref_pop` | 0.715 (0.710-0.720) | 0.993 (0.987-1.000) |
+| `adaptive_churn` | 0.794 (0.789-0.800) | 0.955 (0.948-0.962) |
+| `http_cycle_dynamic` | 0.898 (0.894-0.901) | 0.831 (0.827-0.835) |
+| `dynamic_vec_phased` | 0.898 (0.895-0.901) | 0.837 (0.834-0.841) |
+
+Both groups then PASS everywhere and gain where they are used. It also says that M2 is not to be taken apart: a runtime with some of these maps on SipHash is slower than either.
+
+**`many` and `seen`** have no program that uses them much, so `rare.c` does, in ns per arena over 21 placements:
+
+| | M1 | M2 without them | M2 | the two alone |
+|---|---|---|---|---|
+| `many`, 1000 changed arenas | 51.8 | 44.2 | 31.8 | 0.719 (0.715-0.723) |
+| `many`, 100 | 51.7 | 46.0 | 34.2 | 0.742 (0.734-0.752) |
+| `seen`, a dead ring of 1000 | 174.1 | 126.1 | 115.5 | 0.916 (0.913-0.919) |
+| `seen`, 100 | 170.3 | 124.1 | 116.6 | 0.939 (0.934-0.945) |
+| `seen`, 14 | 180.9 | 135.7 | 130.0 | 0.958 (0.950-0.966) |
+
+Gate: upper bound below 1. Both keep the hash. Part of this gain is the same effect: they are the last users of SipHash.
+
+## Distribution, scalability, seeds, memory
+
+- **Distribution**, tested on the production hasher with nine kinds of id sets, 3,000 and 57,000 ids: at most 1.20 groups per search on average and 1.45 for the worst seed with 3,000 of 4,096 places taken, 2.05 and 2.15 with 57,000 of 65,536. SipHash: 1.16 (worst 1.28) and 1.9 (1.97). The limits of the test lie a little above those.
+- **Copying into a growing map**, 39,300 ids: 2.6 groups per id with two seeds, 9.4-9.5 with a shared one. The test asks for both, so it would notice if it stopped seeing the danger.
+- **Opening of the gate**, ns per arena:
+
+| arenas | M1 | M2 |
+|---|---|---|
+| 9,830 | 12.3 | 9.2 |
+| 100,000 | 19.4 | 16.0 |
+| 1,258,000 | 32.8 | 27.6 |
+
+  From the smallest to the largest it grows 2.67 times in M1 and 3.00 times in M2, 12% more; the gate allowed 20%. Faster at every size, the same memory (+44,660 KB at the largest). The growth is the caches: what is left without the hash is mostly memory.
+- **A million live arenas:** the `Full` over them 1,198 -> 894 ms, a request p50 1.05 -> 0.82 us, the program 4.05 -> 3.40 s, peak RSS 628 MiB in both.
+- **Seeds**, 16 of them, from outside: 0-0.46% of the time is due to the seed (M1 0-0.75%), the slowest 1.012-1.016 of the median. Gate 1.5% and 1.05.
+- **Peak RSS** against M1, seven cells: between -68 and +64 KB. PASS.
+- **Pauses**, p50: `http_cycle_dynamic` 155 -> 118 us, `dynamic_vec_phased` 164 -> 127, `repeat_decrement_phased` 11.3 -> 8.3 ms. The longest of `http_cycle_dynamic` 0.65 -> 0.46 ms. That of `adaptive_churn`, 11 -> 21 us, is one of 100,000, and it was 21 us for M1 too in the campaign of M1.
+
+## Behaviour
+
+| check | result |
+|---|---|
+| runtime, ordinary and release | 421 + 15 pass in each |
+| runtime with the ledger: lease audit, the `Full` oracle at every analysis, registry, diagnostics | 484 + 25 pass |
+| programs through `bork build`: `trigger_safepoint`, `adaptive_publication`, `adaptive_refs`, `adaptive_analyses`, `adaptive_shapes`, `adaptive_timing`, `store_registration`, `debug_build`, and the corpus of `programs` in both runtimes, with `BORK_LEASE_AUDIT` and EAGER | 176 pass |
+| the measured programs, M1 against M2, four policies, three K/WORK: output and 10,512 counters of the collector (`effects.py`) | the same, but for one page of 4 KiB in two runs of `repeat_decrement_phased`; M1 alone varies between the same two values |
+| exact numbers of hashes (`create_tests`, `membership_tests`, `table_tests`) | unchanged |
+| mutations (`mutations.txt`) | 12 of 12 caught |
+| left to CI | goldens, `mir_*`, `parser`, `layout`, `executable_gate*`, the rest of the workspace |
+
+**What stays as it is.** Which arenas die, and at which safepoint. The order inside one garbage set depended on a random seed before and does now; RFC 0008 promises none. No ABI, no field of `ArenaControl`, no default changed, no `unsafe`, no dependency.
+
+**Replaying a test.** The order of the maps now depends on one number per thread. A failed test prints it, and with `BORK_TEST_MAP_SEED=<number>` it repeats. With SipHash that was not possible. The variable exists in test builds only.
+
+## Not measured
+
+The `paged` allocator, another processor, `rc-hybrid` with other K/WORK. The hash does not withstand chosen keys, and need not: the runtime gives out the ids. The full campaign is #503.
