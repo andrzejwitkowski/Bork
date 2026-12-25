@@ -178,6 +178,26 @@ fn the_verifier_refuses_a_temporary_that_is_handed_on_and_kept() {
     assert!(matches!(&found[..], [m] if m.starts_with("T1: a call takes over the lease of ")), "{found:?}");
 }
 
+/// `q.r = copy s.r`: the handle of one field copied into another one. No name is involved, so no rule about variables sees it.
+#[test]
+fn the_verifier_refuses_a_field_copied_into_a_field() {
+    let source = "class Node { id: i32 }\nclass Slot { r: Ref<Node> }\nfun main(): i32 {\n    val a: Ref<Node> = Node(1)\n    val s = Slot(a)\n    val q = Slot(s.r)\n    return 0\n}\n";
+    let (bodies, tcx) = build("fields", source);
+    let sums = Summaries::of(bodies.iter().map(|(b, _)| b), &tcx);
+    let mut broken = bodies.iter().find(|(b, _)| b.name == "main").unwrap().0.clone();
+    let stmts = &mut broken.blocks[0].stmts;
+    let (at, temp, field) = stmts.iter().enumerate().find_map(|(i, s)| match &s.kind {
+        StmtKind::Ref(RefOp::Clone { dst, src }) if !src.place().unwrap().is_bare() => Some((i, dst.clone(), src.place().unwrap().clone())),
+        _ => None,
+    }).unwrap();
+    let store = stmts.iter_mut().find(|s| matches!(&s.kind, StmtKind::Ref(RefOp::Store { value, .. }) if value.place() == Some(&temp))).unwrap();
+    let StmtKind::Ref(RefOp::Store { slot, .. }) = store.kind.clone() else { unreachable!() };
+    store.kind = StmtKind::Assign(slot, Rvalue::Use(Operand::Copy(field)));
+    stmts.remove(at);
+    let found: Vec<String> = verify_executable_with(&broken, &tcx, &sums).into_iter().map(|m| m.message).collect();
+    assert!(matches!(&found[..], [m] if m.starts_with("T1: an assignment takes over the lease of ")), "{found:?}");
+}
+
 /// One generic function with several type arguments in one program: each instance is what it is alone, and one without a reference has no operation on references.
 #[test]
 fn an_instance_does_not_depend_on_the_others() {

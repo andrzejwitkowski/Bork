@@ -162,11 +162,11 @@ fn take<'a>(what: &'static str, op: &'a Operand) -> Option<Take<'a>> {
 }
 
 /// The operands a statement takes over, if they are references. Not here, because they only look: `Observe`, `IsNone`, the source of a `Clone`, and a
-/// capture that the environment does not own. A raw copy into a field or a slot has a message of its own (`check_t1`).
+/// capture that the environment does not own.
 fn stmt_takes(kind: &StmtKind) -> Vec<Take<'_>> {
     let one = |what, op| take(what, op).into_iter().collect();
     match kind {
-        StmtKind::Assign(d, Rvalue::Use(v)) if d.is_bare() => one("an assignment", v),
+        StmtKind::Assign(_, Rvalue::Use(v)) => one("an assignment", v),
         StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) => captures.iter().zip(owned_refs).filter(|(_, owned)| **owned).filter_map(|(c, _)| take("a closure", c)).collect(),
         StmtKind::Move { src, .. } => vec![("a move", true, src)],
         StmtKind::Ref(RefOp::Store { value, .. }) => one("a store", value),

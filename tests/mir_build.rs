@@ -1272,14 +1272,21 @@ fn scoped_calls_with_ref_fields() -> Vec<(bork::mir::body::Body, std::rc::Rc<(bo
 
 #[test]
 fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
-    use bork::mir::body::{Operand, Place, Proj, TermKind};
+    use bork::mir::body::{Local, LocalDecl, LocalKind, Operand, Place, Proj, RefOp, Statement, StmtKind, TermKind};
     let (mut rejected, mut blocked_by_structure) = (0, 0);
     let candidates = scoped_calls_with_ref_fields();
     assert!(!candidates.is_empty(), "no corpus body with a scoped arena, a call and a local of a class with a `Ref` field");
     for (mut b, program, bi, obj, field) in candidates {
+        // As the builder passes a field: a clone in a temporary, which the call takes over (#541). The clone keeps the target of the field.
+        let from = Place { local: obj, proj: vec![Proj::Field(field)] };
+        let class = program.0.record_name(program.0.deref_ty(b.locals[obj.0 as usize].ty)).unwrap();
+        let temp = Place::local(Local(b.locals.len() as u32));
+        b.locals.push(LocalDecl { ty: b.classes[class][field as usize], kind: LocalKind::Temp, name: None, region: b.blocks[bi].term.as_ref().unwrap().region });
         if let Some(TermKind::Call { args, .. }) = b.blocks[bi].term.as_mut().map(|t| &mut t.kind) {
-            args.push(Operand::Copy(Place { local: obj, proj: vec![Proj::Field(field)] }));
+            args.push(Operand::Move(temp.clone()));
         }
+        let clone = Statement { kind: StmtKind::Ref(RefOp::Clone { dst: temp, src: Operand::Copy(from) }), region: b.blocks[bi].term.as_ref().unwrap().region, ..b.blocks[0].stmts[0].clone() };
+        b.blocks[bi].stmts.push(clone);
         let m: Vec<String> = verify(&b, &program.0).into_iter().map(|e| e.message).collect();
         if m.iter().any(|m| m.starts_with("Conf:") && m.contains("passed to a call")) {
             rejected += 1;
@@ -1345,6 +1352,7 @@ fn a_projected_ref_field_is_possibly_scoped_when_passed_to_a_call() {
             blocked_by_structure += 1;
         }
     }
+    eprintln!("{rejected} refused by the lease rule, {blocked_by_structure} by the structural pass");
     assert!(rejected > 0, "the lease rule never fired ({blocked_by_structure} candidates stopped by the structural pass)");
 }
 
