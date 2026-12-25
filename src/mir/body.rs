@@ -158,10 +158,10 @@ pub enum Rvalue {
     Slice { base: Operand, lo: Operand, hi: Operand },
     /// A closure value (RFC 0007): the environment `{ code pointer of `function`, captures... }`,
     /// allocated in the current region (none for a closure without captures).
-    /// `by_ref`: each capture operand names a variable whose address is stored (an `FnMut` closure).
+    /// `modes[i]`: how capture `i` is taken (`ByValue`, `ByAddress`, or `InPlace`, parallel to `captures`).
     /// `arena` holds the environment: the current region, or the result sink when the closure is returned.
-    /// `owned_refs[i]`: capture `i` is a `Ref` the environment owns: stored by the Ref protocol and registered for release.
-    Closure { function: String, captures: Vec<Operand>, by_ref: bool, owned_refs: Vec<bool>, arena: ArenaTarget },
+    /// `owned_refs[i]`: capture `i` is a direct `Ref`/`ArenaRef` owned by the environment (`modes[i] == InPlace && is_managed_ref`).
+    Closure { function: String, captures: Vec<Operand>, modes: Vec<crate::hir::CaptureMode>, owned_refs: Vec<bool>, arena: ArenaTarget },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -380,6 +380,8 @@ pub struct Body {
     pub ret: Local,
     /// Field types of every class instance by mono name, so the verifier can type a projected place (#412).
     pub classes: std::rc::Rc<std::collections::HashMap<String, Vec<TyId>>>,
+    /// Per-capture modes of a lifted closure body (empty for ordinary functions; `INV-2.1`, `#558`).
+    pub env_modes: Vec<crate::hir::CaptureMode>,
 }
 
 impl Body {

@@ -109,7 +109,21 @@ fn rvalue(r: &Rvalue, tcx: &TyCtx) -> String {
         Rvalue::Cast(a, t) => format!("cast({}, {})", op(a), tcx.display(*t)),
         Rvalue::Len(p) => format!("len({})", place(p)),
         Rvalue::Slice { base, lo, hi } => format!("slice({}, {}, {})", op(base), op(lo), op(hi)),
-        Rvalue::Closure { function, captures, by_ref, arena: a, .. } => format!("closure {function}({}){} in {}", ops(captures), if *by_ref { " by_ref" } else { "" }, arena(a)),
+        Rvalue::Closure { function, captures, modes, arena: a, .. } => {
+            let mode_tag = if !modes.is_empty() && modes.iter().all(|m| *m == crate::hir::CaptureMode::ByAddress) {
+                " by_ref".to_string()
+            } else if modes.iter().all(|m| *m != crate::hir::CaptureMode::ByAddress) {
+                String::new()
+            } else {
+                let labels: Vec<&str> = modes.iter().map(|m| match m {
+                    crate::hir::CaptureMode::ByValue => "by_value",
+                    crate::hir::CaptureMode::ByAddress => "by_address",
+                    crate::hir::CaptureMode::InPlace => "in_place",
+                }).collect();
+                format!(" [{}]", labels.join(", "))
+            };
+            format!("closure {function}({}){mode_tag} in {}", ops(captures), arena(a))
+        }
     }
 }
 

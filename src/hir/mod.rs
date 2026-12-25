@@ -170,8 +170,8 @@ pub struct HirFunction {
     /// `Some(n)` for a lifted closure: its first `n` `params` are captures, which codegen passes as the one
     /// environment pointer every closure takes (also with `n == 0`). `None` for every ordinary function.
     pub env_params: Option<usize>,
-    /// How a lifted closure reaches its captures.
-    pub env_mode: CaptureMode,
+    /// How a lifted closure reaches each of its leading capture parameters (parallel to `captures`, `INV-2.1`).
+    pub env_modes: Vec<CaptureMode>,
     pub return_ty: TyId,
     /// `F: Fn(..) -> R` bounds as (`F`, `R`), as in `HirImpl`.
     pub callable_rets: Vec<(TyId, TyId)>,
@@ -189,11 +189,12 @@ pub enum CaptureMode {
     InPlace,
 }
 
-/// An outer binding a closure uses; `ty` is the binding's type.
+/// An outer binding a closure uses; `ty` is the binding's type and `mode` says how the closure takes it (RFC 0007, D1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirCapture {
     pub name: String,
     pub ty: TyId,
+    pub mode: CaptureMode,
 }
 
 pub use crate::ty::ClosureKind;
@@ -434,8 +435,8 @@ pub enum HirExprKind {
     MakeClosure {
         function: String,
         captures: Vec<HirExpr>,
-        /// How it takes its captures. What it is for its callers its type says (`TyCtx::closure_kind`).
-        capture_kind: ClosureKind,
+        /// How it takes each capture (parallel to `captures`, `INV-2.1`). Its call contract is in its type (`TyCtx::closure_kind`).
+        modes: Vec<CaptureMode>,
         is_move: bool,
     },
     /// A closure body kept from source (RFC 0007); monomorphization lifts it into a function.
@@ -445,10 +446,8 @@ pub enum HirExprKind {
         params: Vec<HirParam>,
         body: HirBlock,
         is_move: bool,
-        /// Outer bindings the body uses, in name order.
+        /// Outer bindings the body uses, in name order, each with its [`CaptureMode`].
         captures: Vec<HirCapture>,
-        /// How it takes its captures. What it is for its callers its type says (`TyCtx::closure_kind`).
-        capture_kind: ClosureKind,
     },
     If {
         cond: Box<HirExpr>,

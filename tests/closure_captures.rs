@@ -1,0 +1,757 @@
+#![cfg(feature = "codegen")]
+
+//! #558 (M2): per-variable capture modes (`ByValue`, `ByAddress`, `InPlace`), mixed
+//! closures, `INV-2.1`–`INV-2.9`, lease accounting, and LLVM IR checks.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("closure_captures_{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn build_and_run(name: &str, source: &str) -> i32 {
+    build_and_run_with(name, source, &[])
+}
+
+fn build_and_run_with(name: &str, source: &str, extra_args: &[&str]) -> i32 {
+    let dir = scratch_dir(name);
+    let input = dir.join("main.bork");
+    let output = dir.join("main");
+    fs::write(&input, source).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .arg("build")
+        .args(extra_args)
+        .arg("-o")
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "build failed for {name}:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output).output().unwrap();
+    assert!(
+        run.status.code().is_some(),
+        "program aborted for {name}:\nstderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    run.status.code().unwrap()
+}
+
+fn build_fails(name: &str, source: &str) -> String {
+    let dir = scratch_dir(name);
+    let input = dir.join("main.bork");
+    let output = dir.join("main");
+    fs::write(&input, source).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .arg("build")
+        .arg("-o")
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&build.stderr).to_string();
+    assert_eq!(build.status.code(), Some(1), "expected refusal for {name}, got {:?}:\n{stderr}", build.status.code());
+    assert!(!stderr.contains("internal error"), "compiler crashed for {name}:\n{stderr}");
+    assert!(!stderr.trim().is_empty(), "empty diagnostic for {name}");
+    stderr
+}
+
+fn emit_ir(source: &str) -> String {
+    let mut checked = bork::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut checked.tcx, &report).expect("mono");
+    let context = inkwell::context::Context::create();
+    let module = bork::codegen::llvm::emit_module(&context, &mono, &checked.tcx).expect("llvm emit");
+    module.verify().unwrap();
+    module.print_to_string().to_string()
+}
+
+#[test]
+fn issue_558_write_and_move_keeps_the_write() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    var sum = 0
+    val n = Node(2)
+    val r = once() { ->
+        sum = sum + 5
+        take(move n)
+    }
+    return sum * 10 + r
+}
+"#;
+    assert_eq!(build_and_run("issue_558_write_and_move", src), 52);
+}
+
+#[test]
+fn issue_558_write_and_call_fnonce_param_keeps_the_write() {
+    let src = r#"
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun go(on: FnOnce(i32) -> i32): i32 {
+    var sum = 0
+    val r = once({ ->
+        sum = sum + 5
+        on(1)
+    })
+    return sum * 10 + r
+}
+fun main(): i32 {
+    return go({ x -> x })
+}
+"#;
+    assert_eq!(build_and_run("issue_558_fnonce_param", src), 51);
+}
+
+#[test]
+fn mixed_read_write_move_i32_and_object() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    var a = 10
+    var b = 1
+    val c = Node(5)
+    val f = { ->
+        b = b + a
+        take(move c)
+    }
+    a = 99
+    val r = once(move f)
+    return b * 10 + r
+}
+"#;
+    // `a` is read-only -> ByValue snapshot (10), `b` is written -> ByAddress (1 + 10 = 11), `c` is moved -> InPlace (5).
+    assert_eq!(build_and_run("mixed_rwm_i32", src), 115);
+}
+
+#[test]
+fn mixed_read_write_move_string_vec_array_and_refs() {
+    let src = r#"
+class Node { id: i32 }
+fun eatRef(r: ArenaRef<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun eatAdap(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    val s = "hi"
+    var arr = [1, 2]
+    var v = Vec::<i32>()
+    v.push(3)
+    var n = 0
+    val o = Node(4)
+    val a: ArenaRef<Node> = o
+    val g: Ref<Node> = o
+    val r = once({ ->
+        val d = if (s == "hi") { 2 } else { 0 }
+        arr[0] = d
+        v.push(7)
+        n = n + 1
+        eatRef(move a) + eatAdap(move g)
+    })
+    return n * 100 + arr[0] * 10 + v.len() + r
+}
+"#;
+    // n=1, arr[0]=2, v.len()=2, r=4+4=8 => 100 + 20 + 2 + 8 = 130
+    assert_eq!(build_and_run("mixed_rwm_all_types", src), 130);
+}
+
+#[test]
+fn variable_both_modified_and_moved_is_in_place() {
+    let src = r#"
+class Node { id: i32 }
+fun eatRef(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    val n1 = Node(3)
+    val n2 = Node(7)
+    val m: ArenaRef<Node> = n2
+    var x: ArenaRef<Node> = n1
+    val r = once({ ->
+        x = m
+        eatRef(move x)
+    })
+    return r
+}
+"#;
+    assert_eq!(build_and_run("modified_and_moved", src), 7);
+}
+
+#[test]
+fn pure_fnmut_keeps_read_only_sibling_by_address_d1() {
+    let src = r#"
+fun call<F: FnMut() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    var x = 1
+    var y = 0
+    val f = { ->
+        y = y + x
+        y
+    }
+    x = 7
+    val r = call(move f)
+    return y * 10 + r
+}
+"#;
+    // D1: in a plain FnMut closure, read-only sibling `x` remains ByAddress and sees `x = 7`.
+    assert_eq!(build_and_run("fnmut_d1_read_only_by_address", src), 77);
+}
+
+#[test]
+fn mixed_fnonce_never_called_and_called_releases_ref_once() {
+    let src = r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun never<F: FnOnce() -> i32>(f: F): i32 { return 1 }
+fun main(): i32 {
+    val n = Node(6)
+    val r: ArenaRef<Node> = n
+    val s0 = strongCount(r)
+    val w0 = weakCount(r)
+    var hit = 0
+    {
+        val a: ArenaRef<Node> = n
+        val r1 = once({ ->
+            hit = hit + 2
+            eat(move a)
+        })
+        val b: ArenaRef<Node> = n
+        val r2 = never({ ->
+            hit = hit + 10
+            eat(move b)
+        })
+        hit = hit + r1 + r2
+    }
+    if (weakCount(r) != w0) { return 90 }
+    if (strongCount(r) != s0) { return 91 }
+    return hit
+}
+"#;
+    // hit = 2 + 6 + 1 = 9
+    assert_eq!(build_and_run("mixed_fnonce_ref_lifecycle", src), 9);
+}
+
+#[test]
+fn inv_2_8_mixed_env_registers_ref_drop_without_copy_glue() {
+    let src = r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(5)
+    var sum = 0
+    val a: ArenaRef<Node> = n
+    return once({ ->
+        sum = sum + 1
+        eat(move a)
+    }) + sum
+}
+"#;
+    let ir = emit_ir(src);
+    let main_start = ir.find("define i32 @main(").expect("main function in IR");
+    let main_ir = &ir[main_start..];
+    let main_end = main_ir.find("\n}\n").expect("end of main");
+    let main_body = &main_ir[..main_end];
+    // Environment holds ByAddress `sum`, so copy glue must not be emitted or attached for `main$closure0`.
+    assert!(!ir.contains("bork.closure.copy.main$closure0"), "ByAddress env must not have copy glue:\n{ir}");
+    // INV-2.8: omitting copy glue must NOT omit registering the drop for the closure environment's InPlace `ArenaRef` slot (`%env.field`).
+    let registered_env_slot = main_body
+        .lines()
+        .any(|l| l.contains("@bork_arena_register_ref_drop") && l.contains("%env.field"));
+    assert!(registered_env_slot, "missing ref_register_drop for closure %env.field in mixed env:\n{main_body}");
+}
+
+#[test]
+fn nested_and_container_managed_values_in_mixed_fnonce() {
+    let src = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+enum Maybe { Empty, Full(r: ArenaRef<Node>) }
+fun takeBox(b: Box): i32 { return b.r?.id ?: 0 }
+fun takeMaybe(m: Maybe): i32 {
+    return when (m) {
+        Maybe.Full(r) => { r?.id ?: 0 }
+        Maybe.Empty => { 0 }
+    }
+}
+fun takeVec(v: Vec<ArenaRef<Node>>): i32 {
+    val item: ArenaRef<Node> = v.get(0)
+    return if val x = item { x.id } else { 0 }
+}
+fun takeOpt(o: Option<ArenaRef<Node>>): i32 {
+    return when (o) {
+        Some(r) => { r?.id ?: 0 }
+        None => { 0 }
+    }
+}
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(2)
+    val base: ArenaRef<Node> = n
+    val s0 = strongCount(base)
+    val w0 = weakCount(base)
+    var writes = 0
+    {
+        val b = Box(n)
+        val m = Maybe.Full(n)
+        var v = Vec::<ArenaRef<Node>>()
+        v.push(n)
+        val o: Option<ArenaRef<Node>> = Option.Some(base)
+        val got = once({ ->
+            writes = writes + 1
+            takeBox(move b) + takeMaybe(move m) + takeVec(move v) + takeOpt(move o)
+        })
+        if (got != 8) { return 80 }
+    }
+    if (weakCount(base) != w0) { return 90 }
+    if (strongCount(base) != s0) { return 91 }
+    return writes * 10 + 8
+}
+"#;
+    assert_eq!(build_and_run("nested_container_managed", src), 18);
+}
+
+#[test]
+fn nested_closure_and_branches_and_early_return_and_loops() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun helper(flag: bool): i32 {
+    var acc = 1
+    val n = Node(4)
+    if (!flag) { return 3 }
+    val inner = { ->
+        acc = acc + 2
+        acc
+    }
+    val r = once({ ->
+        val x = inner()
+        x + take(move n)
+    })
+    var i = 0
+    while (i < 2) {
+        var step = 0
+        val k = Node(1)
+        once({ ->
+            step = step + 1
+            take(move k)
+        })
+        acc = acc + step
+        i = i + 1
+    }
+    return acc * 10 + r
+}
+fun main(): i32 {
+    val a = helper(false)
+    val b = helper(true)
+    return a + b
+}
+"#;
+    // a=3; b: acc becomes 3, r=3+4=7, loop adds 2 -> acc=5 -> 57; total = 60
+    assert_eq!(build_and_run("nested_branches_early_return_loops", src), 60);
+}
+
+#[test]
+fn inv_2_9_generic_mixed_closure_monomorphized() {
+    let src = r#"
+class Node { id: i32 }
+fun take<T>(x: T): i32 { return 1 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun run<T>(x: T): i32 {
+    var seen = 0
+    val r = once({ ->
+        seen = seen + 5
+        take(move x)
+    })
+    return seen * 10 + r
+}
+fun main(): i32 {
+    val a = run(10)
+    val b = run(Node(2))
+    val n = Node(3)
+    val c: ArenaRef<Node> = n
+    val d = run(move c)
+    return if (a == 51 && b == 51 && d == 51) { 51 } else { 99 }
+}
+"#;
+    assert_eq!(build_and_run("inv_2_9_generic_mixed_closure", src), 51);
+}
+
+#[test]
+fn by_address_fnonce_cannot_escape() {
+    let ret = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun make(): FnOnce() -> i32 {
+    var b = 0
+    val n = Node(1)
+    return { ->
+        b = b + 1
+        take(move n)
+    }
+}
+fun main(): i32 { return 0 }
+"#;
+    assert!(build_fails("escape_return", ret).contains("borrows its captures"));
+
+    let var_store = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun main(): i32 {
+    var b = 0
+    val n = Node(1)
+    var keep = { ->
+        b = b + 1
+        take(move n)
+    }
+    return 0
+}
+"#;
+    assert!(build_fails("escape_var", var_store).contains("borrows its captures"));
+}
+
+#[test]
+fn check_closure_borrows_allows_read_only_ref_sibling_but_rejects_mutated() {
+    let ok = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun call(r: &Node, f: FnOnce() -> i32): i32 { return r.id + f() }
+fun main(): i32 {
+    val a = Node(3)
+    var b = 1
+    val c = Node(2)
+    val r = call(&a, { ->
+        b = b + a.id
+        take(move c)
+    })
+    return b * 10 + r
+}
+"#;
+    // `a` is ByValue (read-only), so borrowing `&a` alongside the closure does not alias a write.
+    assert_eq!(build_and_run("check_closure_borrows_ok", ok), 45);
+
+    let bad = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun call(r: &Node, f: FnOnce() -> i32): i32 { return r.id + f() }
+fun main(): i32 {
+    var b = Node(1)
+    val c = Node(2)
+    return call(&b, { ->
+        b = Node(2)
+        take(move c)
+    })
+}
+"#;
+    assert!(build_fails("check_closure_borrows_bad", bad).contains("borrows"));
+}
+
+fn verify_mutated(source: &str, edit: impl FnOnce(&mut [bork::mir::Body])) -> Vec<String> {
+    let mut checked = bork::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut checked.tcx, &report).expect("mono");
+    let mut bodies = bork::mir::build::build_program(&mono, &checked.tcx).expect("mir build");
+    edit(&mut bodies);
+    let sums = bork::mir::Summaries::of(&bodies, &checked.tcx);
+    bodies
+        .iter()
+        .flat_map(|b| bork::mir::verify::verify_with(b, &checked.tcx, &sums).into_iter().map(move |e| format!("fn {}: {e}", b.name)))
+        .collect()
+}
+
+fn mixed_ref_src() -> &'static str {
+    r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(5)
+    var sum = 0
+    val a: ArenaRef<Node> = n
+    return once({ ->
+        sum = sum + 1
+        eat(move a)
+    }) + sum
+}
+"#
+}
+
+#[test]
+fn mir_verifier_rejects_mutated_closure_capture_invariants() {
+    use bork::hir::CaptureMode;
+    use bork::mir::{Operand, Rvalue, StmtKind};
+
+    let src = mixed_ref_src();
+    // Clean baseline verifies with zero errors.
+    assert_eq!(verify_mutated(src, |_| {}), Vec::<String>::new());
+
+    // 1. Own (InPlace) changed to ByAddress (both caller & callee).
+    let e1 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { modes, .. }) = &mut s.kind {
+                    if let Some(i) = modes.iter().position(|m| *m == CaptureMode::InPlace) {
+                        modes[i] = CaptureMode::ByAddress;
+                    }
+                }
+            }
+            if !b.env_modes.is_empty() {
+                if let Some(i) = b.env_modes.iter().position(|m| *m == CaptureMode::InPlace) {
+                    b.env_modes[i] = CaptureMode::ByAddress;
+                }
+            }
+        }
+    });
+    assert!(e1.iter().any(|m| m.contains("ByAddress") && (m.contains("non-bare") || m.contains("owned_refs"))), "{e1:?}");
+
+    // 2. ByAddress changed to ByValue (even when callee env_modes is also rewritten to match, body still writes!).
+    let e2 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { modes, .. }) = &mut s.kind {
+                    if let Some(i) = modes.iter().position(|m| *m == CaptureMode::ByAddress) {
+                        modes[i] = CaptureMode::ByValue;
+                    }
+                }
+            }
+            if !b.env_modes.is_empty() {
+                if let Some(i) = b.env_modes.iter().position(|m| *m == CaptureMode::ByAddress) {
+                    b.env_modes[i] = CaptureMode::ByValue;
+                }
+            }
+        }
+    });
+    assert!(e2.iter().any(|m| m.contains("ByValue") && m.contains("writes")), "{e2:?}");
+
+    // 3. Removed required clone: owned capture replaced with Copy instead of Move(temp).
+    let e3 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) = &mut s.kind {
+                    if let Some(i) = owned_refs.iter().position(|o| *o) {
+                        if let Operand::Move(p) = captures[i].clone() {
+                            captures[i] = Operand::Copy(p);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    assert!(e3.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e3:?}");
+
+    // 5. Double move (double release) of the owned capture temporary.
+    let e5 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for bl in &mut b.blocks {
+                if let Some(idx) = bl.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { owned_refs, .. }) if owned_refs.iter().any(|o| *o))) {
+                    let dup = bl.stmts[idx].clone();
+                    bl.stmts.insert(idx + 1, dup);
+                    break;
+                }
+            }
+        }
+    });
+    assert!(!e5.is_empty(), "expected verifier error on duplicated owned-ref closure construction");
+
+    // 6. Missing required drop: InPlace managed ref with owned_refs=false.
+    let e6 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { owned_refs, .. }) = &mut s.kind {
+                    owned_refs.fill(false);
+                }
+            }
+        }
+    });
+    assert!(e6.iter().any(|m| m.contains("without owned_refs=true")), "{e6:?}");
+
+    // 7. False owned_refs=true on non-managed capture (`sum: i32`).
+    let e7 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { owned_refs, modes, .. }) = &mut s.kind {
+                    if let Some(i) = modes.iter().position(|m| *m == CaptureMode::ByAddress) {
+                        owned_refs[i] = true;
+                    }
+                }
+            }
+        }
+    });
+    assert!(e7.iter().any(|m| m.contains("owned_refs=true")), "{e7:?}");
+
+    // 7b. False owned_refs=true on container/enum (`Option<ArenaRef<Node>>` is not `is_managed_ref`).
+    let opt_src = r#"
+class Node { id: i32 }
+fun takeOpt(o: Option<ArenaRef<Node>>): i32 {
+    return when (o) {
+        Some(r) => { r?.id ?: 0 }
+        None => { 0 }
+    }
+}
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(2)
+    val base: ArenaRef<Node> = n
+    val o: Option<ArenaRef<Node>> = Option.Some(base)
+    return once({ -> takeOpt(move o) })
+}
+"#;
+    assert_eq!(verify_mutated(opt_src, |_| {}), Vec::<String>::new());
+    let e7b = verify_mutated(opt_src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { owned_refs, .. }) = &mut s.kind {
+                    owned_refs.fill(true);
+                }
+            }
+        }
+    });
+    assert!(e7b.iter().any(|m| m.contains("managed=false")), "{e7b:?}");
+
+    // 8. ByAddress on a Const operand.
+    let e8 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Assign(_, Rvalue::Closure { captures, modes, .. }) = &mut s.kind {
+                    if let Some(i) = modes.iter().position(|m| *m == CaptureMode::ByAddress) {
+                        captures[i] = Operand::Const(bork::mir::Const::Int(0));
+                    }
+                }
+            }
+        }
+    });
+    assert!(e8.iter().any(|m| m.contains("ByAddress on a non-bare")), "{e8:?}");
+
+    // 9. Mode mismatch between Rvalue::Closure and callee env_modes.
+    let e9 = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            if !b.env_modes.is_empty() {
+                b.env_modes.reverse();
+            }
+        }
+    });
+    assert!(e9.iter().any(|m| m.contains("do not match callee env_modes")), "{e9:?}");
+
+    // 10. P1 provenance: `owned_refs=true` + `Operand::Move(tmp)` where `tmp` came from `Rvalue::Use(Operand::Copy(var))`
+    // instead of `RefOp::Clone` — already rejected by `check_takes` (`verify.rs:169, 698`), no redundant mechanism needed.
+    let e10a = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Ref(bork::mir::RefOp::Clone { dst, src }) = s.kind.clone() {
+                    s.kind = StmtKind::Assign(dst, Rvalue::Use(src));
+                }
+            }
+        }
+    });
+    assert!(e10a.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e10a:?}");
+
+    // 10b. P1 provenance: `owned_refs=true` + `Operand::Move(var)` (non-temp local) — also rejected by `check_takes`.
+    let e10b = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            let mut clone_src = None;
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Ref(bork::mir::RefOp::Clone { dst, src }) = &s.kind {
+                    clone_src = Some((dst.local, src.clone()));
+                }
+            }
+            if let Some((tmp, orig)) = clone_src {
+                if let Some(op_place) = orig.place().cloned() {
+                    for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                        if let StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) = &mut s.kind {
+                            for (c, o) in captures.iter_mut().zip(owned_refs.iter()) {
+                                if *o && c.place().is_some_and(|p| p.local == tmp) {
+                                    *c = Operand::Move(op_place.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    assert!(e10b.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e10b:?}");
+}
+
+#[test]
+fn inv_2_8_llvm_ir_zeroes_moved_in_place_ref_slot_and_registers_drop() {
+    let ir = emit_ir(mixed_ref_src());
+    let closure_start = ir.match_indices("define ").map(|(i, _)| i).find(|i| ir[*i..].lines().next().is_some_and(|l| l.contains("main$closure0"))).expect("lifted closure body in IR");
+    let closure_ir = &ir[closure_start..];
+    let closure_end = closure_ir.find("\n}\n").expect("end of lifted closure");
+    let closure_body = &closure_ir[..closure_end];
+    // Case 4 (LLVM boundary): moving an InPlace Ref out of the closure env must call bork_ref_move_out (which zeroes the slot).
+    assert!(closure_body.contains("@bork_ref_move_out"), "moved InPlace Ref must use bork_ref_move_out:\n{closure_body}");
+}
+
+#[test]
+fn debug_runtime_lease_audit_mixed_fnonce_clean() {
+    let dir = scratch_dir("lease_audit_mixed");
+    let input = dir.join("main.bork");
+    let output = dir.join("main");
+    let src = r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun eatAdap(r: Ref<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun never<F: FnOnce() -> i32>(f: F): i32 { return 1 }
+fun main(): i32 {
+    val n = Node(6)
+    var sum = 0
+    val a: ArenaRef<Node> = n
+    val g: Ref<Node> = n
+    val r1 = once({ ->
+        sum = sum + 2
+        eat(move a) + eatAdap(move g)
+    })
+    val b: ArenaRef<Node> = n
+    val r2 = never({ ->
+        sum = sum + 10
+        eat(move b)
+    })
+    return sum * 10 + r1 + r2
+}
+"#;
+    fs::write(&input, src).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .args(["build", "-g", "-o"])
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert_eq!(build.status.code(), Some(0), "debug-runtime build failed:\n{stderr}");
+    // Verify across default, rc-hybrid, and tracing collector policies with strict lease audit.
+    for policy in [None, Some("rc-hybrid"), Some("tracing")] {
+        let mut cmd = Command::new(&output);
+        cmd.env("BORK_LEASE_AUDIT", "1");
+        if let Some(p) = policy {
+            cmd.env("BORK_ADAPTIVE_GC", p);
+        }
+        let run = cmd.output().unwrap();
+        let run_err = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(33), "policy={policy:?} stderr: {run_err}");
+        let report = common::parse_audit_report(&run_err).unwrap_or_else(|e| panic!("policy={policy:?}: {e}\n{run_err}"));
+        assert_eq!(report["outstanding"], 0, "policy={policy:?}: {report:?}");
+    }
+}

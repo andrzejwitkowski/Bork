@@ -622,6 +622,38 @@ impl Verifier<'_> {
             StmtKind::Assign(dst, Rvalue::Use(src)) if !dst.is_bare() && src.place().is_some_and(|p| p.is_bare() && self.is_ref_ty(p.local)) => {
                 problem = Some(format!("a Ref handle is copied into `{dst:?}` without `Store`"));
             }
+            // #558: independent semantic checks for per-capture modes and `owned_refs` (`INV-2.1`–`INV-2.3`).
+            StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, owned_refs, .. }) => {
+                use crate::hir::CaptureMode;
+                count!(verify_closures, 1);
+                count!(verify_closure_captures, captures.len());
+                if modes.len() != captures.len() || owned_refs.len() != captures.len() {
+                    problem = Some(format!("closure `{function}` has {} captures, {} modes, and {} owned_refs", captures.len(), modes.len(), owned_refs.len()));
+                } else if let Some(callee_modes) = self.sums.env_modes(function).filter(|cm| *cm != modes.as_slice()) {
+                    problem = Some(format!("closure `{function}` modes {modes:?} do not match callee env_modes {callee_modes:?}"));
+                } else {
+                    for (i, ((c, &mode), &owned)) in captures.iter().zip(modes).zip(owned_refs).enumerate() {
+                        let cty = c.place().and_then(|p| self.place_ty(p));
+                        let managed = cty.is_some_and(|t| self.tcx.is_managed_ref(t));
+                        if mode == CaptureMode::ByAddress && !matches!(c, Operand::Copy(p) if p.is_bare()) {
+                            problem = Some(format!("closure `{function}` capture {i} is ByAddress on a non-bare or non-copy operand"));
+                            break;
+                        }
+                        if owned && (mode != CaptureMode::InPlace || !managed) {
+                            problem = Some(format!("closure `{function}` capture {i} sets owned_refs=true for mode {mode:?} (managed={managed})"));
+                            break;
+                        }
+                        if !owned && mode == CaptureMode::InPlace && managed {
+                            problem = Some(format!("closure `{function}` capture {i} is an InPlace managed ref without owned_refs=true"));
+                            break;
+                        }
+                        if mode == CaptureMode::ByValue && self.sums.capture_read_only(function, i) == Some(false) {
+                            problem = Some(format!("closure `{function}` capture {i} is ByValue but the callee body writes or mutably borrows it"));
+                            break;
+                        }
+                    }
+                }
+            }
             StmtKind::Intrinsic { dst, op, args, arena } => {
                 let buf = args.first().and_then(Operand::place).filter(|p| p.is_bare() || self.is_buf_deref(p)).and_then(|p| self.body.local(p.local));
                 let elem = buf.and_then(|l| self.tcx.buf_elem(l.ty).or_else(|| self.tcx.segbuf_elem(l.ty)));

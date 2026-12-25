@@ -3,7 +3,7 @@
 use super::expr::span_of;
 use super::{BuildError, FnBuilder, Res, SinkKey};
 use crate::ast::BinOp;
-use crate::hir::{ChildMut, ClosureKind, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmt, UseKind};
+use crate::hir::{ChildMut, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirStmt, UseKind};
 use crate::mir::body::*;
 use crate::mir::capability::Capability;
 use crate::span::Span;
@@ -309,8 +309,8 @@ impl ArrayUses<'_> {
             ChildMut::Block(b) => return self.block(b, name),
             ChildMut::Expr(e) => e,
         };
-        if let HirExprKind::MakeClosure { function, captures, capture_kind: ClosureKind::FnMut, is_move: false } = &e.kind {
-            if captures.iter().any(|c| matches!(&c.kind, HirExprKind::Ident { name: n, .. } if n == name)) {
+        if let HirExprKind::MakeClosure { function, captures, modes, .. } = &e.kind {
+            if captures.iter().zip(modes).any(|(c, m)| *m == crate::hir::CaptureMode::ByAddress && matches!(&c.kind, HirExprKind::Ident { name: n, .. } if n == name)) {
                 self.function(function, name)?;
             }
         }

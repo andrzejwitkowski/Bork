@@ -30,13 +30,22 @@ fn the_callee_of_a_call_says_what_is_called() {
 
 const HEAD: &str = "class K {\n    f: (i32) -> i32\n    m: FnMut(i32) -> i32\n    o: FnOnce(i32) -> i32\n    n: i32\n    fun go() {\n        val c = { -> BODY }\n    }\n}\nfun g(x: i32): i32 { return x }\nfun m(x: i32): i32 { return x }\nfun o(x: i32): i32 { return x }\n";
 
-/// The kind of the closure bound to `c`, which its type has, and how it takes its captures, which the HIR has.
+/// The kind of the closure bound to `c`, which its type has, and the strongest capture mode across its captures.
 fn kinds_of(src: &str) -> (ClosureKind, ClosureKind) {
-    use crate::hir::{HirExprKind, HirStmt};
+    use crate::hir::{CaptureMode, HirExprKind, HirStmt};
     let (hir, tcx) = checked_of(src);
     let mut kinds = hir.functions.iter().flat_map(|f| &f.body.stmts).filter_map(|s| match s {
-        HirStmt::VarDecl { name, value, .. } if name == "c" => match value.kind {
-            HirExprKind::Closure { capture_kind, .. } => Some((tcx.closure_kind(value.ty).unwrap(), capture_kind)),
+        HirStmt::VarDecl { name, value, .. } if name == "c" => match &value.kind {
+            HirExprKind::Closure { captures, .. } => {
+                let cap_kind = if captures.iter().any(|c| c.mode == CaptureMode::InPlace) {
+                    ClosureKind::FnOnce
+                } else if captures.iter().any(|c| c.mode == CaptureMode::ByAddress) {
+                    ClosureKind::FnMut
+                } else {
+                    ClosureKind::Fn
+                };
+                Some((tcx.closure_kind(value.ty).unwrap(), cap_kind))
+            }
             _ => None,
         },
         _ => None,
@@ -65,7 +74,9 @@ fn a_call_of_a_field_makes_the_closure_as_strong_as_the_field() {
         let other = |body: &str| format!("{without}class H {{ k: K }}\nfun other(h: H, k: K) {{\n    {body}\n}}");
         assert_eq!(kinds_of(&other(&format!("val c = {{ -> h.k.{field}(1) }}"))), kinds, "h.k.{field}");
         assert_eq!(kinds_of(&other(&format!("val c = {{ -> k.{field}(1) }}"))), kinds, "k.{field}");
-        assert_eq!(kinds_of(&other(&format!("val d = {{ -> k.{field}(1) }}\n    val c = {{ -> d() }}"))), kinds, "k.{field}, through a name");
+        // `d` is a named `FnOnce` when `field == "o"`, so `c` captures `d` `InPlace` (#558 removed `closure_capture_kind`); written siblings remain `ByAddress`.
+        let through_name_kinds = if field == "o" { (FnOnce, FnOnce) } else { kinds };
+        assert_eq!(kinds_of(&other(&format!("val d = {{ -> k.{field}(1) }}\n    val c = {{ -> d() }}"))), through_name_kinds, "k.{field}, through a name");
         // With a write beside it the captures are taken by address, whatever the field holds.
         assert_eq!(kinds_of(&other(&format!("var w = 0\n    val c = {{ ->\n        w = w + 1\n        k.{field}(1)\n    }}"))), (kinds.0.max(FnMut), FnMut), "a write beside k.{field}");
     }

@@ -412,3 +412,149 @@ fn a_user_vec_class_with_its_own_push_does_not_make_a_closure_fnmut() {
     let src = "class Vec {\n    n: i32\n    fun push(): i32 {\n        return this.n\n    }\n}\nfun run<F: Fn() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    val v = Vec(3)\n    return run({ -> v.push() })\n}\n";
     hir_of(src);
 }
+
+#[test]
+fn capture_work_scales_linearly_with_undo_stack() {
+    use crate::ast::BindingKind;
+    use crate::hir::{HirBlock, HirExpr, HirExprKind, HirStmt, UseKind};
+    use crate::ty::{ClosureKind, TyId};
+    use crate::typeck::captures::{analyze, capture_work, reset_capture_work};
+
+    let ty_i32 = hir_of("fun f(): i32 { return 0 }").functions[0].return_ty;
+    let block = |stmts| HirBlock { stmts, statement_spans: Vec::new(), span: None, unsafe_: false };
+    let ident = |name: String| HirExpr::new(HirExprKind::Ident { name, use_kind: UseKind::Local }, ty_i32);
+    let measure_hir = |body: &HirBlock, outer: &dyn Fn(&str) -> Option<TyId>| {
+        reset_capture_work();
+        let _ = analyze(false, &[], body, outer, |_| true, |_| ClosureKind::Fn, |_| false);
+        capture_work()
+    };
+
+    // Control (#10): end-to-end function without closures incurs exact zero capture work.
+    reset_capture_work();
+    let _ = hir_of("fun main(): i32 {\n    val x = 1\n    return x\n}\n");
+    let ctrl = capture_work();
+    assert_eq!((ctrl.visits, ctrl.declared_ops, ctrl.alias_ops, ctrl.undo_ops), (0, 0, 0, 0));
+
+    // Workload #1: single closure capturing N bindings (measured on real HIR via `hir_of`, N=100/1000/10000).
+    let one_closure = |n: usize| {
+        let decls: String = (0..n).map(|i| format!("    val v{i} = {i}\n")).collect();
+        let reads: String = (0..n).map(|i| format!("        val s{i} = v{i}\n")).collect();
+        format!("fun main(): i32 {{\n{decls}    val f: () -> i32 = {{ ->\n{reads}        0\n    }}\n    return f()\n}}\n")
+    };
+    let measure_src = |src: &str| {
+        reset_capture_work();
+        let _ = hir_of(src);
+        capture_work()
+    };
+    let (w1_100, w1_1000, w1_10000) = (measure_src(&one_closure(100)), measure_src(&one_closure(1000)), measure_src(&one_closure(10000)));
+    assert!(w1_10000.visits <= w1_1000.visits * 12, "w1 visits: {w1_100:?} {w1_1000:?} {w1_10000:?}");
+
+    // Workload #2: N independent closures (direct `captures::analyze` to avoid unrelated typeck #537).
+    let many_closures = |n: usize| {
+        let mut total = crate::typeck::captures::CaptureWork::default();
+        let body = block(vec![HirStmt::Expr(ident("x".into()))]);
+        for _ in 0..n {
+            let w = measure_hir(&body, &|name| (name == "x").then_some(ty_i32));
+            total.visits += w.visits;
+            total.declared_ops += w.declared_ops;
+            total.alias_ops += w.alias_ops;
+            total.undo_ops += w.undo_ops;
+        }
+        total
+    };
+    let (w2_100, w2_1000, w2_10000) = (many_closures(100), many_closures(1000), many_closures(10000));
+    assert!(w2_10000.visits <= w2_1000.visits * 12, "w2 visits: {w2_100:?} {w2_1000:?} {w2_10000:?}");
+
+    // Workload #3: deeply nested closures (N=50, 100, 200 — bounded recursion depth, linear in N+C).
+    let nested_closures = |n: usize| {
+        let mut inner = block(vec![HirStmt::Expr(ident("x".into()))]);
+        for i in 0..n {
+            let clo = HirExpr::new(
+                HirExprKind::Closure {
+                    id: crate::span::AstId::DUMMY,
+                    params: vec![crate::hir::HirParam { kind: crate::ast::BindingKind::Val, name: format!("p{i}"), ty: ty_i32 }],
+                    body: inner,
+                    is_move: false,
+                    captures: Vec::new(),
+                },
+                ty_i32,
+            );
+            inner = block(vec![HirStmt::Expr(clo)]);
+        }
+        measure_hir(&inner, &|name| (name == "x").then_some(ty_i32))
+    };
+    let (w3_50, w3_100, w3_200) = (nested_closures(50), nested_closures(100), nested_closures(200));
+    assert!(w3_200.visits <= w3_100.visits * 3, "w3 visits: {w3_50:?} {w3_100:?} {w3_200:?}");
+    assert!(w3_200.undo_ops <= w3_100.undo_ops * 3, "w3 undo: {w3_50:?} {w3_100:?} {w3_200:?}");
+
+    // Workload #4: N sequential scopes with bindings (proves undo stack avoids O(N*D) cloning).
+    let seq_scopes = |n: usize| {
+        let stmts: Vec<_> = (0..n)
+            .map(|i| HirStmt::Block(block(vec![HirStmt::VarDecl { kind: BindingKind::Val, name: format!("s{i}"), ty: ty_i32, value: ident("x".into()) }])))
+            .collect();
+        let body = block(stmts);
+        measure_hir(&body, &|name| (name == "x").then_some(ty_i32))
+    };
+    let (w4_100, w4_1000, w4_10000) = (seq_scopes(100), seq_scopes(1000), seq_scopes(10000));
+    assert!(w4_10000.undo_ops <= w4_1000.undo_ops * 12, "w4 undo: {w4_100:?} {w4_1000:?} {w4_10000:?}");
+
+    // Workload #5: long alias chain a0 -> a1 -> ... -> aN.
+    let alias_chain = |n: usize| {
+        let mut stmts = vec![HirStmt::VarDecl { kind: BindingKind::Val, name: "a0".into(), ty: ty_i32, value: ident("x".into()) }];
+        for i in 1..n {
+            stmts.push(HirStmt::VarDecl { kind: BindingKind::Val, name: format!("a{i}"), ty: ty_i32, value: ident(format!("a{}", i - 1)) });
+        }
+        let body = block(stmts);
+        measure_hir(&body, &|name| (name == "x").then_some(ty_i32))
+    };
+    let (w5_100, w5_1000, w5_10000) = (alias_chain(100), alias_chain(1000), alias_chain(10000));
+    assert!(w5_10000.alias_ops <= w5_1000.alias_ops * 12, "w5 alias: {w5_100:?} {w5_1000:?} {w5_10000:?}");
+
+    eprintln!(
+        "CAPTURE_WORK\ncontrol={ctrl:?}\nw1_100={w1_100:?} w1_1000={w1_1000:?} w1_10000={w1_10000:?}\nw2_100={w2_100:?} w2_1000={w2_1000:?} w2_10000={w2_10000:?}\nw3_50={w3_50:?} w3_100={w3_100:?} w3_200={w3_200:?}\nw4_100={w4_100:?} w4_1000={w4_1000:?} w4_10000={w4_10000:?}\nw5_100={w5_100:?} w5_1000={w5_1000:?} w5_10000={w5_10000:?}"
+    );
+}
+
+#[test]
+fn closure_capture_modes_are_independent_of_call_kind() {
+    use crate::hir::CaptureMode::{ByAddress, ByValue, InPlace};
+    use crate::hir::{HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirStmt, Prim, UseKind};
+    use crate::ty::{ClosureKind, TyCtx};
+    use crate::typeck::captures::analyze;
+
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(Prim::I32);
+    let handle = tcx.arena_ref(int);
+    let ident = |name: &str, ty, use_kind| HirExpr::new(HirExprKind::Ident { name: name.into(), use_kind }, ty);
+    let write = |name: &str, value| HirStmt::Assign { target: HirAssignTarget::Name { name: name.into() }, value };
+    let outer_ty = |name: &str| match name {
+        "counter" | "score" => Some(int),
+        "resource" => Some(handle),
+        _ => None,
+    };
+
+    for (label, is_move, writes, takes_handle, kind, expected) in [
+        ("plain read", false, false, false, ClosureKind::Fn, vec![("score", ByValue)]),
+        ("plain write", false, true, false, ClosureKind::FnMut, vec![("counter", ByAddress), ("score", ByAddress)]),
+        ("plain move", false, false, true, ClosureKind::FnOnce, vec![("resource", InPlace), ("score", ByValue)]),
+        ("mixed plain", false, true, true, ClosureKind::FnOnce, vec![("counter", ByAddress), ("resource", InPlace), ("score", ByValue)]),
+        ("owned read", true, false, false, ClosureKind::Fn, vec![("score", InPlace)]),
+        ("owned write", true, true, false, ClosureKind::FnMut, vec![("counter", InPlace), ("score", InPlace)]),
+        ("mixed owned", true, true, true, ClosureKind::FnOnce, vec![("counter", InPlace), ("resource", InPlace), ("score", InPlace)]),
+    ] {
+        // An explicit move of a Copy capture is still a read. Visit the captures out of name order.
+        let mut stmts = vec![HirStmt::Expr(ident("score", int, UseKind::Move))];
+        if takes_handle {
+            stmts.push(HirStmt::Expr(ident("resource", handle, UseKind::RefMove)));
+        }
+        if writes {
+            stmts.push(write("counter", ident("score", int, UseKind::Copy)));
+        }
+        let body = HirBlock { stmts, statement_spans: Vec::new(), span: None, unsafe_: false };
+        let (captures, actual_kind) = analyze(is_move, &[], &body, outer_ty, |ty| ty == int, |_| ClosureKind::Fn, |_| false);
+
+        assert_eq!(actual_kind, kind, "{label}");
+        let actual: Vec<_> = captures.iter().map(|(name, _, mode)| (name.as_str(), *mode)).collect();
+        assert_eq!(actual, expected, "{label}");
+    }
+}
