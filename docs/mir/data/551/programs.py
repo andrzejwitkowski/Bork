@@ -17,7 +17,8 @@ def outcome(compiler, case):
             open(t+'/p.bork', 'w').write(text.replace('@', called)); return subprocess.run([compiler, 'build', *args, t+'/p.bork'], capture_output=True, text=True, env=CLEAN)
         built = bork(taken, '-o', t+'/p'); end = verdict(built.returncode, built.stderr); said = [unnamed(re.sub(r'^\S+?p\.bork:?', '', l)).strip() for l in built.stderr.strip().splitlines()]
         if built.returncode:
-            shown = ('refused: ' if end == 'refused' else 'LLVM panics: ' if 'panicked' in built.stderr else end+': ')+' / '.join(said)[:150]
+            # What a panic says has thread numbers and addresses in it, so it is another text on every run.
+            shown = 'refused: '+' / '.join(said)[:150] if end == 'refused' else 'LLVM panics' if 'panicked' in built.stderr else end
             right = want.startswith('error=') and end == 'refused' and all(want[6:] in l for l in said)
         else:
             shown = f'exit {(r := subprocess.run([t+"/p"], capture_output=True, text=True, timeout=30, env=CLEAN)).returncode}'; right = want == f'exit={r.returncode}'
