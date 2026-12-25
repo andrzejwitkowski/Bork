@@ -29,6 +29,7 @@ field: an FnOnce behind a name makes the captures copies: caught by a_call_of_a_
 field: the type of a closure forgets how it takes its captures: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
 field: only a field of the captured object itself: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
 field: an FnOnce may be called by its bare name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+an inferred FnOnce may be called: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 field: the MIR verifier asks for the kind and not for how the captures are taken: caught by a_closure_a_callee_made_of_a_ref_keeps_what_is_known_about_it
 build_call decides again, by name and type: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
 build_call decides again, by the scope alone: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
@@ -49,4 +50,4 @@ the arena of what is printed: by the name: caught by a_binding_with_the_name_of_
 the arena of a vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of a returned vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of what is pushed: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
-51 of 51 caught
+52 of 52 caught

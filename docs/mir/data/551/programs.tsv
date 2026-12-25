@@ -114,4 +114,7 @@ fn_once_field_behind_a_name	f	error=the closure is `FnOnce` (it moves a captured
 write_beside_a_call_of_an_fn_once_field	f	exit=52	right	right
 write_beside_a_call_of_an_fn_once_field_behind_a_name	f	exit=52	right	right
 captures_of_a_closure_that_calls_a_field	f	exit=15	wrong, exit 11	right
-# 115 programs. Not right: BASE 56, NEW 0
+inferred_fn_once	f	error=calling `@` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type	wrong, exit 200	right
+inferred_fn_mut	f	exit=12	wrong, exit 200	right
+fn_once_with_its_type_written_down	f	exit=12	right	right
+# 118 programs. Not right: BASE 58, NEW 0

@@ -3,7 +3,7 @@
     KEEP
     CAUSE: which function a call calls was asked three times or more, by name and by type: for the signature, for the HIR, and again after the type checker. A binding whose type did not (yet) say "callable" was passed over
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
-    PROGRAMS: 118, each with a name something else has and with a name nothing has. c99c1a3 gets 56 wrong, now none
+    PROGRAMS: 118, each with a name something else has and with a name nothing has. c99c1a3 gets 58 wrong, now none
     SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument. All were compared, 5513 are decided and right: 757 SAME_MIR, 2557 SAME_REFUSAL,
             2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error with either name, and so did c99c1a3 (with the taken name in 22; it refused the other 9 by the
             mistake of #551). That is no pass
@@ -97,7 +97,7 @@ or a `Ref`, a type found late) x 28 uses (twice, loops, branches, closures in cl
 | right, accepted by both with the same result | 129 |
 | **KNOWN_555**: it runs more than once, accepted by both | **172, listed by name in `known_555.txt`. Mistakes, and no pass.** One that is not in the list is a FAIL, and one that is gone has to be taken out |
 | refused now, accepted by BASE | 48, all against the contract: 36 run it more than once, 12 run it once but hand it on as an `Fn` or `FnMut`, which may be called again |
-| refused by both | 155: 116 run it more than once, 24 hand it on as something else, and 15 would be right: the bare call of a field (8) and the inferred type (7) |
+| refused by both | 155: 116 run it more than once, 24 hand it on as something else, and 15 would be right: the bare call of a field (7), the inferred type (7) and a value of a bounded type handed on as `FnOnce() -> i32` (1) |
 
 The first count, with a smaller set, was 102 programs: BASE accepted 68, NEW 40, 12 of these against the contract. The 28 that were refused then are the same kinds: 20 run the `FnOnce` more than once (an `Fn` or
 `FnMut` bound, also behind a name and nested), 8 run it once and hand it on as `() -> i32` or `FnMut() -> i32`. No right program among them.

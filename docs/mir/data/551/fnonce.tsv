@@ -1,314 +1,841 @@
-field	written	use	closure	BASE	NEW
-() -> i32	bare	direct	reads	refused	exit 6
-() -> i32	bare	direct	moves out	refused	refused
-() -> i32	bare	direct twice	reads	refused	exit 66
-() -> i32	bare	direct twice	moves out	refused	refused
-() -> i32	bare	in a loop	reads	refused	exit 66
-() -> i32	bare	in a loop	moves out	refused	refused
-() -> i32	bare	Fn bound	reads	refused	exit 66
-() -> i32	bare	Fn bound	moves out	refused	refused
-() -> i32	bare	FnMut bound	reads	refused	exit 66
-() -> i32	bare	FnMut bound	moves out	refused	refused
-() -> i32	bare	FnOnce bound	reads	refused	exit 6
-() -> i32	bare	FnOnce bound	moves out	refused	refused
-() -> i32	bare	() -> i32	reads	refused	exit 6
-() -> i32	bare	() -> i32	moves out	refused	refused
-() -> i32	bare	FnMut() -> i32	reads	refused	exit 6
-() -> i32	bare	FnMut() -> i32	moves out	refused	refused
-() -> i32	bare	FnOnce() -> i32	reads	refused	exit 6
-() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
-() -> i32	bare	by name twice	reads	refused	exit 66
-() -> i32	bare	by name twice	moves out	refused	refused
-() -> i32	bare	by name, Fn bound	reads	refused	exit 66
-() -> i32	bare	by name, Fn bound	moves out	refused	refused
-() -> i32	bare	by name, FnMut bound	reads	refused	exit 66
-() -> i32	bare	by name, FnMut bound	moves out	refused	refused
-() -> i32	bare	by name, FnOnce bound	reads	refused	exit 6
-() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
-() -> i32	bare	nested	reads	refused	exit 66
-() -> i32	bare	nested	moves out	refused	refused
-() -> i32	bare	beside a write	reads	refused	exit 56
-() -> i32	bare	beside a write	moves out	refused	refused
-() -> i32	bare	by name, beside a write	reads	refused	exit 56
-() -> i32	bare	by name, beside a write	moves out	refused	refused
-() -> i32	bare	copy or variable	reads	refused	exit 6
-() -> i32	bare	copy or variable	moves out	refused	refused
-() -> i32	this.	direct	reads	exit 6	exit 6
-() -> i32	this.	direct	moves out	refused	refused
-() -> i32	this.	direct twice	reads	exit 66	exit 66
-() -> i32	this.	direct twice	moves out	refused	refused
-() -> i32	this.	in a loop	reads	exit 66	exit 66
-() -> i32	this.	in a loop	moves out	refused	refused
-() -> i32	this.	Fn bound	reads	exit 66	exit 66
-() -> i32	this.	Fn bound	moves out	refused	refused
-() -> i32	this.	FnMut bound	reads	exit 66	exit 66
-() -> i32	this.	FnMut bound	moves out	refused	refused
-() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
-() -> i32	this.	FnOnce bound	moves out	refused	refused
-() -> i32	this.	() -> i32	reads	exit 6	exit 6
-() -> i32	this.	() -> i32	moves out	refused	refused
-() -> i32	this.	FnMut() -> i32	reads	exit 6	exit 6
-() -> i32	this.	FnMut() -> i32	moves out	refused	refused
-() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
-() -> i32	this.	FnOnce() -> i32	moves out	refused	refused
-() -> i32	this.	by name twice	reads	exit 66	exit 66
-() -> i32	this.	by name twice	moves out	refused	refused
-() -> i32	this.	by name, Fn bound	reads	exit 66	exit 66
-() -> i32	this.	by name, Fn bound	moves out	refused	refused
-() -> i32	this.	by name, FnMut bound	reads	exit 66	exit 66
-() -> i32	this.	by name, FnMut bound	moves out	refused	refused
-() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
-() -> i32	this.	by name, FnOnce bound	moves out	refused	refused
-() -> i32	this.	nested	reads	exit 66	exit 66
-() -> i32	this.	nested	moves out	refused	refused
-() -> i32	this.	beside a write	reads	exit 56	exit 56
-() -> i32	this.	beside a write	moves out	refused	refused
-() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
-() -> i32	this.	by name, beside a write	moves out	refused	refused
-() -> i32	this.	copy or variable	reads	exit 6	exit 6
-() -> i32	this.	copy or variable	moves out	refused	refused
-() -> i32	object	direct	reads	exit 6	exit 6
-() -> i32	object	direct	moves out	refused	refused
-() -> i32	object	direct twice	reads	exit 66	exit 66
-() -> i32	object	direct twice	moves out	refused	refused
-() -> i32	object	in a loop	reads	exit 66	exit 66
-() -> i32	object	in a loop	moves out	refused	refused
-() -> i32	object	Fn bound	reads	exit 66	exit 66
-() -> i32	object	Fn bound	moves out	refused	refused
-() -> i32	object	FnMut bound	reads	exit 66	exit 66
-() -> i32	object	FnMut bound	moves out	refused	refused
-() -> i32	object	FnOnce bound	reads	exit 6	exit 6
-() -> i32	object	FnOnce bound	moves out	refused	refused
-() -> i32	object	() -> i32	reads	exit 6	exit 6
-() -> i32	object	() -> i32	moves out	refused	refused
-() -> i32	object	FnMut() -> i32	reads	exit 6	exit 6
-() -> i32	object	FnMut() -> i32	moves out	refused	refused
-() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
-() -> i32	object	FnOnce() -> i32	moves out	refused	refused
-() -> i32	object	by name twice	reads	exit 66	exit 66
-() -> i32	object	by name twice	moves out	refused	refused
-() -> i32	object	by name, Fn bound	reads	exit 66	exit 66
-() -> i32	object	by name, Fn bound	moves out	refused	refused
-() -> i32	object	by name, FnMut bound	reads	exit 66	exit 66
-() -> i32	object	by name, FnMut bound	moves out	refused	refused
-() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
-() -> i32	object	by name, FnOnce bound	moves out	refused	refused
-() -> i32	object	nested	reads	exit 66	exit 66
-() -> i32	object	nested	moves out	refused	refused
-() -> i32	object	beside a write	reads	exit 56	exit 56
-() -> i32	object	beside a write	moves out	refused	refused
-() -> i32	object	by name, beside a write	reads	exit 56	exit 56
-() -> i32	object	by name, beside a write	moves out	refused	refused
-() -> i32	object	copy or variable	reads	exit 6	exit 6
-() -> i32	object	copy or variable	moves out	refused	refused
-FnMut() -> i32	bare	direct	reads	refused	exit 6
-FnMut() -> i32	bare	direct	moves out	refused	refused
-FnMut() -> i32	bare	direct twice	reads	refused	exit 66
-FnMut() -> i32	bare	direct twice	moves out	refused	refused
-FnMut() -> i32	bare	in a loop	reads	refused	exit 66
-FnMut() -> i32	bare	in a loop	moves out	refused	refused
-FnMut() -> i32	bare	Fn bound	reads	refused	refused
-FnMut() -> i32	bare	Fn bound	moves out	refused	refused
-FnMut() -> i32	bare	FnMut bound	reads	refused	exit 66
-FnMut() -> i32	bare	FnMut bound	moves out	refused	refused
-FnMut() -> i32	bare	FnOnce bound	reads	refused	exit 6
-FnMut() -> i32	bare	FnOnce bound	moves out	refused	refused
-FnMut() -> i32	bare	() -> i32	reads	refused	refused
-FnMut() -> i32	bare	() -> i32	moves out	refused	refused
-FnMut() -> i32	bare	FnMut() -> i32	reads	refused	exit 6
-FnMut() -> i32	bare	FnMut() -> i32	moves out	refused	refused
-FnMut() -> i32	bare	FnOnce() -> i32	reads	refused	exit 6
-FnMut() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
-FnMut() -> i32	bare	by name twice	reads	refused	exit 66
-FnMut() -> i32	bare	by name twice	moves out	refused	refused
-FnMut() -> i32	bare	by name, Fn bound	reads	refused	refused
-FnMut() -> i32	bare	by name, Fn bound	moves out	refused	refused
-FnMut() -> i32	bare	by name, FnMut bound	reads	refused	exit 66
-FnMut() -> i32	bare	by name, FnMut bound	moves out	refused	refused
-FnMut() -> i32	bare	by name, FnOnce bound	reads	refused	exit 6
-FnMut() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
-FnMut() -> i32	bare	nested	reads	refused	exit 66
-FnMut() -> i32	bare	nested	moves out	refused	refused
-FnMut() -> i32	bare	beside a write	reads	refused	exit 56
-FnMut() -> i32	bare	beside a write	moves out	refused	refused
-FnMut() -> i32	bare	by name, beside a write	reads	refused	exit 56
-FnMut() -> i32	bare	by name, beside a write	moves out	refused	refused
-FnMut() -> i32	bare	copy or variable	reads	refused	exit 9
-FnMut() -> i32	bare	copy or variable	moves out	refused	refused
-FnMut() -> i32	this.	direct	reads	exit 6	exit 6
-FnMut() -> i32	this.	direct	moves out	refused	refused
-FnMut() -> i32	this.	direct twice	reads	exit 66	exit 66
-FnMut() -> i32	this.	direct twice	moves out	refused	refused
-FnMut() -> i32	this.	in a loop	reads	exit 66	exit 66
-FnMut() -> i32	this.	in a loop	moves out	refused	refused
-FnMut() -> i32	this.	Fn bound	reads	exit 66	refused
-FnMut() -> i32	this.	Fn bound	moves out	refused	refused
-FnMut() -> i32	this.	FnMut bound	reads	exit 66	exit 66
-FnMut() -> i32	this.	FnMut bound	moves out	refused	refused
-FnMut() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
-FnMut() -> i32	this.	FnOnce bound	moves out	refused	refused
-FnMut() -> i32	this.	() -> i32	reads	exit 6	refused
-FnMut() -> i32	this.	() -> i32	moves out	refused	refused
-FnMut() -> i32	this.	FnMut() -> i32	reads	exit 6	exit 6
-FnMut() -> i32	this.	FnMut() -> i32	moves out	refused	refused
-FnMut() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
-FnMut() -> i32	this.	FnOnce() -> i32	moves out	refused	refused
-FnMut() -> i32	this.	by name twice	reads	exit 66	exit 66
-FnMut() -> i32	this.	by name twice	moves out	refused	refused
-FnMut() -> i32	this.	by name, Fn bound	reads	exit 66	refused
-FnMut() -> i32	this.	by name, Fn bound	moves out	refused	refused
-FnMut() -> i32	this.	by name, FnMut bound	reads	exit 66	exit 66
-FnMut() -> i32	this.	by name, FnMut bound	moves out	refused	refused
-FnMut() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
-FnMut() -> i32	this.	by name, FnOnce bound	moves out	refused	refused
-FnMut() -> i32	this.	nested	reads	exit 66	exit 66
-FnMut() -> i32	this.	nested	moves out	refused	refused
-FnMut() -> i32	this.	beside a write	reads	exit 56	exit 56
-FnMut() -> i32	this.	beside a write	moves out	refused	refused
-FnMut() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
-FnMut() -> i32	this.	by name, beside a write	moves out	refused	refused
-FnMut() -> i32	this.	copy or variable	reads	exit 6	exit 9
-FnMut() -> i32	this.	copy or variable	moves out	refused	refused
-FnMut() -> i32	object	direct	reads	exit 6	exit 6
-FnMut() -> i32	object	direct	moves out	refused	refused
-FnMut() -> i32	object	direct twice	reads	exit 66	exit 66
-FnMut() -> i32	object	direct twice	moves out	refused	refused
-FnMut() -> i32	object	in a loop	reads	exit 66	exit 66
-FnMut() -> i32	object	in a loop	moves out	refused	refused
-FnMut() -> i32	object	Fn bound	reads	exit 66	refused
-FnMut() -> i32	object	Fn bound	moves out	refused	refused
-FnMut() -> i32	object	FnMut bound	reads	exit 66	exit 66
-FnMut() -> i32	object	FnMut bound	moves out	refused	refused
-FnMut() -> i32	object	FnOnce bound	reads	exit 6	exit 6
-FnMut() -> i32	object	FnOnce bound	moves out	refused	refused
-FnMut() -> i32	object	() -> i32	reads	exit 6	refused
-FnMut() -> i32	object	() -> i32	moves out	refused	refused
-FnMut() -> i32	object	FnMut() -> i32	reads	exit 6	exit 6
-FnMut() -> i32	object	FnMut() -> i32	moves out	refused	refused
-FnMut() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
-FnMut() -> i32	object	FnOnce() -> i32	moves out	refused	refused
-FnMut() -> i32	object	by name twice	reads	exit 66	exit 66
-FnMut() -> i32	object	by name twice	moves out	refused	refused
-FnMut() -> i32	object	by name, Fn bound	reads	exit 66	refused
-FnMut() -> i32	object	by name, Fn bound	moves out	refused	refused
-FnMut() -> i32	object	by name, FnMut bound	reads	exit 66	exit 66
-FnMut() -> i32	object	by name, FnMut bound	moves out	refused	refused
-FnMut() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
-FnMut() -> i32	object	by name, FnOnce bound	moves out	refused	refused
-FnMut() -> i32	object	nested	reads	exit 66	exit 66
-FnMut() -> i32	object	nested	moves out	refused	refused
-FnMut() -> i32	object	beside a write	reads	exit 56	exit 56
-FnMut() -> i32	object	beside a write	moves out	refused	refused
-FnMut() -> i32	object	by name, beside a write	reads	exit 56	exit 56
-FnMut() -> i32	object	by name, beside a write	moves out	refused	refused
-FnMut() -> i32	object	copy or variable	reads	exit 6	exit 9
-FnMut() -> i32	object	copy or variable	moves out	refused	refused
-FnOnce() -> i32	bare	direct	reads	refused	refused
-FnOnce() -> i32	bare	direct	moves out	refused	refused
-FnOnce() -> i32	bare	direct twice	reads	refused	refused
-FnOnce() -> i32	bare	direct twice	moves out	refused	refused
-FnOnce() -> i32	bare	in a loop	reads	refused	refused
-FnOnce() -> i32	bare	in a loop	moves out	refused	refused
-FnOnce() -> i32	bare	Fn bound	reads	refused	refused
-FnOnce() -> i32	bare	Fn bound	moves out	refused	refused
-FnOnce() -> i32	bare	FnMut bound	reads	refused	refused
-FnOnce() -> i32	bare	FnMut bound	moves out	refused	refused
-FnOnce() -> i32	bare	FnOnce bound	reads	refused	refused
-FnOnce() -> i32	bare	FnOnce bound	moves out	refused	refused
-FnOnce() -> i32	bare	() -> i32	reads	refused	refused
-FnOnce() -> i32	bare	() -> i32	moves out	refused	refused
-FnOnce() -> i32	bare	FnMut() -> i32	reads	refused	refused
-FnOnce() -> i32	bare	FnMut() -> i32	moves out	refused	refused
-FnOnce() -> i32	bare	FnOnce() -> i32	reads	refused	refused
-FnOnce() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
-FnOnce() -> i32	bare	by name twice	reads	refused	refused
-FnOnce() -> i32	bare	by name twice	moves out	refused	refused
-FnOnce() -> i32	bare	by name, Fn bound	reads	refused	refused
-FnOnce() -> i32	bare	by name, Fn bound	moves out	refused	refused
-FnOnce() -> i32	bare	by name, FnMut bound	reads	refused	refused
-FnOnce() -> i32	bare	by name, FnMut bound	moves out	refused	refused
-FnOnce() -> i32	bare	by name, FnOnce bound	reads	refused	refused
-FnOnce() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
-FnOnce() -> i32	bare	nested	reads	refused	refused
-FnOnce() -> i32	bare	nested	moves out	refused	refused
-FnOnce() -> i32	bare	beside a write	reads	refused	refused
-FnOnce() -> i32	bare	beside a write	moves out	refused	refused
-FnOnce() -> i32	bare	by name, beside a write	reads	refused	refused
-FnOnce() -> i32	bare	by name, beside a write	moves out	refused	refused
-FnOnce() -> i32	bare	copy or variable	reads	refused	refused
-FnOnce() -> i32	bare	copy or variable	moves out	refused	refused
-FnOnce() -> i32	this.	direct	reads	exit 6	exit 6
-FnOnce() -> i32	this.	direct	moves out	exit 6	exit 6
-FnOnce() -> i32	this.	direct twice	reads	exit 66	exit 66
-FnOnce() -> i32	this.	direct twice	moves out	exit 60	exit 60
-FnOnce() -> i32	this.	in a loop	reads	exit 66	exit 66
-FnOnce() -> i32	this.	in a loop	moves out	exit 60	exit 60
-FnOnce() -> i32	this.	Fn bound	reads	exit 66	refused
-FnOnce() -> i32	this.	Fn bound	moves out	exit 60	refused
-FnOnce() -> i32	this.	FnMut bound	reads	exit 66	refused
-FnOnce() -> i32	this.	FnMut bound	moves out	exit 60	refused
-FnOnce() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
-FnOnce() -> i32	this.	FnOnce bound	moves out	exit 6	exit 6
-FnOnce() -> i32	this.	() -> i32	reads	exit 6	refused
-FnOnce() -> i32	this.	() -> i32	moves out	exit 6	refused
-FnOnce() -> i32	this.	FnMut() -> i32	reads	exit 6	refused
-FnOnce() -> i32	this.	FnMut() -> i32	moves out	exit 6	refused
-FnOnce() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
-FnOnce() -> i32	this.	FnOnce() -> i32	moves out	exit 6	exit 6
-FnOnce() -> i32	this.	by name twice	reads	exit 66	exit 66
-FnOnce() -> i32	this.	by name twice	moves out	exit 60	exit 60
-FnOnce() -> i32	this.	by name, Fn bound	reads	exit 66	refused
-FnOnce() -> i32	this.	by name, Fn bound	moves out	exit 60	refused
-FnOnce() -> i32	this.	by name, FnMut bound	reads	exit 66	refused
-FnOnce() -> i32	this.	by name, FnMut bound	moves out	exit 60	refused
-FnOnce() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
-FnOnce() -> i32	this.	by name, FnOnce bound	moves out	exit 6	exit 6
-FnOnce() -> i32	this.	nested	reads	exit 66	refused
-FnOnce() -> i32	this.	nested	moves out	exit 60	refused
-FnOnce() -> i32	this.	beside a write	reads	exit 56	exit 56
-FnOnce() -> i32	this.	beside a write	moves out	exit 56	exit 56
-FnOnce() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
-FnOnce() -> i32	this.	by name, beside a write	moves out	exit 56	exit 56
-FnOnce() -> i32	this.	copy or variable	reads	exit 6	exit 6
-FnOnce() -> i32	this.	copy or variable	moves out	exit 6	exit 6
-FnOnce() -> i32	object	direct	reads	exit 6	exit 6
-FnOnce() -> i32	object	direct	moves out	exit 6	exit 6
-FnOnce() -> i32	object	direct twice	reads	exit 66	exit 66
-FnOnce() -> i32	object	direct twice	moves out	exit 60	exit 60
-FnOnce() -> i32	object	in a loop	reads	exit 66	exit 66
-FnOnce() -> i32	object	in a loop	moves out	exit 60	exit 60
-FnOnce() -> i32	object	Fn bound	reads	exit 66	refused
-FnOnce() -> i32	object	Fn bound	moves out	exit 60	refused
-FnOnce() -> i32	object	FnMut bound	reads	exit 66	refused
-FnOnce() -> i32	object	FnMut bound	moves out	exit 60	refused
-FnOnce() -> i32	object	FnOnce bound	reads	exit 6	exit 6
-FnOnce() -> i32	object	FnOnce bound	moves out	exit 6	exit 6
-FnOnce() -> i32	object	() -> i32	reads	exit 6	refused
-FnOnce() -> i32	object	() -> i32	moves out	exit 6	refused
-FnOnce() -> i32	object	FnMut() -> i32	reads	exit 6	refused
-FnOnce() -> i32	object	FnMut() -> i32	moves out	exit 6	refused
-FnOnce() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
-FnOnce() -> i32	object	FnOnce() -> i32	moves out	exit 6	exit 6
-FnOnce() -> i32	object	by name twice	reads	exit 66	exit 66
-FnOnce() -> i32	object	by name twice	moves out	exit 60	exit 60
-FnOnce() -> i32	object	by name, Fn bound	reads	exit 66	refused
-FnOnce() -> i32	object	by name, Fn bound	moves out	exit 60	refused
-FnOnce() -> i32	object	by name, FnMut bound	reads	exit 66	refused
-FnOnce() -> i32	object	by name, FnMut bound	moves out	exit 60	refused
-FnOnce() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
-FnOnce() -> i32	object	by name, FnOnce bound	moves out	exit 6	exit 6
-FnOnce() -> i32	object	nested	reads	exit 66	refused
-FnOnce() -> i32	object	nested	moves out	exit 60	refused
-FnOnce() -> i32	object	beside a write	reads	exit 56	exit 56
-FnOnce() -> i32	object	beside a write	moves out	exit 56	exit 56
-FnOnce() -> i32	object	by name, beside a write	reads	exit 56	exit 56
-FnOnce() -> i32	object	by name, beside a write	moves out	exit 56	exit 56
-FnOnce() -> i32	object	copy or variable	reads	exit 6	exit 6
-FnOnce() -> i32	object	copy or variable	moves out	exit 6	exit 6
-# Fn field, runs once: 54 programs, BASE accepts 18, NEW 27
-# Fn field, runs more than once: 48 programs, BASE accepts 16, NEW 24
-# FnMut field, runs once: 54 programs, BASE accepts 18, NEW 24
-# FnMut field, runs more than once: 48 programs, BASE accepts 16, NEW 18
-# FnOnce field, runs once: 54 programs, BASE accepts 36, NEW 28
-# FnOnce field, runs more than once: 48 programs, BASE accepts 32, NEW 12
-# 306 programs, 0 FAIL
+program	contract	status	why
+parameter | once	once	RIGHT	
+parameter | either branch	once	RIGHT	
+parameter | closure, FnOnce bound	once	RIGHT	
+parameter | closure, FnOnce parameter	once	RIGHT	
+parameter | closure by name, once	once	RIGHT	
+parameter | closure by name, FnOnce bound	once	RIGHT	
+parameter | handed on	once	RIGHT	
+parameter | beside a write	once	RIGHT	
+parameter | closure, Fn parameter	promise	REFUSED	
+parameter | closure, FnMut parameter	promise	REFUSED	
+parameter | twice	many	KNOWN_555	exit 60
+parameter | loop	many	KNOWN_555	exit 60
+parameter | branch, then again	many	KNOWN_555	exit 60
+parameter | closure, FnMut bound	many	REFUSED	
+parameter | closure, Fn bound	many	REFUSED	
+parameter | closure in a closure, FnMut bound	many	REFUSED	
+parameter | closure by name, twice	many	KNOWN_555	exit 60
+parameter | alias of the closure, twice	many	KNOWN_555	exit 60
+parameter | move closure by name, twice	many	KNOWN_555	exit 60
+parameter | behind a name, FnMut bound	many	REFUSED	
+parameter | behind two names, FnMut bound	many	REFUSED	
+parameter | handed on, called twice	many	KNOWN_555	exit 60
+parameter | handed on to a bound, called twice	many	KNOWN_555	exit 60
+parameter | closure handed on, called twice	many	KNOWN_555	exit 60
+parameter | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+parameter | in an FnOnce field, twice	many	REFUSED	
+parameter | in an FnMut field, twice	many	REFUSED	
+parameter | in an Fn field, twice	many	REFUSED	
+parameter with a bound | once	once	RIGHT	
+parameter with a bound | either branch	once	RIGHT	
+parameter with a bound | closure, FnOnce bound	once	RIGHT	
+parameter with a bound | closure, FnOnce parameter	once	RIGHT	
+parameter with a bound | closure by name, once	once	RIGHT	
+parameter with a bound | closure by name, FnOnce bound	once	RIGHT	
+parameter with a bound | handed on	once	REFUSED	
+parameter with a bound | beside a write	once	RIGHT	
+parameter with a bound | closure, Fn parameter	promise	REFUSED	
+parameter with a bound | closure, FnMut parameter	promise	REFUSED	
+parameter with a bound | twice	many	KNOWN_555	exit 60
+parameter with a bound | loop	many	KNOWN_555	exit 60
+parameter with a bound | branch, then again	many	KNOWN_555	exit 60
+parameter with a bound | closure, FnMut bound	many	REFUSED	
+parameter with a bound | closure, Fn bound	many	REFUSED	
+parameter with a bound | closure in a closure, FnMut bound	many	REFUSED	
+parameter with a bound | closure by name, twice	many	KNOWN_555	exit 60
+parameter with a bound | alias of the closure, twice	many	KNOWN_555	exit 60
+parameter with a bound | move closure by name, twice	many	KNOWN_555	exit 60
+parameter with a bound | behind a name, FnMut bound	many	REFUSED	
+parameter with a bound | behind two names, FnMut bound	many	REFUSED	
+parameter with a bound | handed on, called twice	many	REFUSED	
+parameter with a bound | handed on to a bound, called twice	many	KNOWN_555	exit 60
+parameter with a bound | closure handed on, called twice	many	KNOWN_555	exit 60
+parameter with a bound | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+parameter with a bound | in an FnOnce field, twice	many	KNOWN_555	exit 60
+parameter with a bound | in an FnMut field, twice	many	REFUSED	
+parameter with a bound | in an Fn field, twice	many	REFUSED	
+alias of a parameter | once	once	RIGHT	
+alias of a parameter | either branch	once	RIGHT	
+alias of a parameter | closure, FnOnce bound	once	RIGHT	
+alias of a parameter | closure, FnOnce parameter	once	RIGHT	
+alias of a parameter | closure by name, once	once	RIGHT	
+alias of a parameter | closure by name, FnOnce bound	once	RIGHT	
+alias of a parameter | handed on	once	RIGHT	
+alias of a parameter | beside a write	once	RIGHT	
+alias of a parameter | closure, Fn parameter	promise	REFUSED	
+alias of a parameter | closure, FnMut parameter	promise	REFUSED	
+alias of a parameter | twice	many	KNOWN_555	exit 60
+alias of a parameter | loop	many	KNOWN_555	exit 60
+alias of a parameter | branch, then again	many	KNOWN_555	exit 60
+alias of a parameter | closure, FnMut bound	many	REFUSED	
+alias of a parameter | closure, Fn bound	many	REFUSED	
+alias of a parameter | closure in a closure, FnMut bound	many	REFUSED	
+alias of a parameter | closure by name, twice	many	KNOWN_555	exit 60
+alias of a parameter | alias of the closure, twice	many	KNOWN_555	exit 60
+alias of a parameter | move closure by name, twice	many	KNOWN_555	exit 60
+alias of a parameter | behind a name, FnMut bound	many	REFUSED	
+alias of a parameter | behind two names, FnMut bound	many	REFUSED	
+alias of a parameter | handed on, called twice	many	KNOWN_555	exit 60
+alias of a parameter | handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a parameter | closure handed on, called twice	many	KNOWN_555	exit 60
+alias of a parameter | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a parameter | in an FnOnce field, twice	many	REFUSED	
+alias of a parameter | in an FnMut field, twice	many	REFUSED	
+alias of a parameter | in an Fn field, twice	many	REFUSED	
+annotated local | once	once	RIGHT	
+annotated local | either branch	once	RIGHT	
+annotated local | closure, FnOnce bound	once	RIGHT	
+annotated local | closure, FnOnce parameter	once	RIGHT	
+annotated local | closure by name, once	once	RIGHT	
+annotated local | closure by name, FnOnce bound	once	RIGHT	
+annotated local | handed on	once	RIGHT	
+annotated local | beside a write	once	RIGHT	
+annotated local | closure, Fn parameter	promise	REFUSED	
+annotated local | closure, FnMut parameter	promise	REFUSED	
+annotated local | twice	many	KNOWN_555	exit 60
+annotated local | loop	many	KNOWN_555	exit 60
+annotated local | branch, then again	many	KNOWN_555	exit 60
+annotated local | closure, FnMut bound	many	REFUSED	
+annotated local | closure, Fn bound	many	REFUSED	
+annotated local | closure in a closure, FnMut bound	many	REFUSED	
+annotated local | closure by name, twice	many	KNOWN_555	exit 60
+annotated local | alias of the closure, twice	many	KNOWN_555	exit 60
+annotated local | move closure by name, twice	many	KNOWN_555	exit 60
+annotated local | behind a name, FnMut bound	many	REFUSED	
+annotated local | behind two names, FnMut bound	many	REFUSED	
+annotated local | handed on, called twice	many	KNOWN_555	exit 60
+annotated local | handed on to a bound, called twice	many	KNOWN_555	exit 60
+annotated local | closure handed on, called twice	many	KNOWN_555	exit 60
+annotated local | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+annotated local | in an FnOnce field, twice	many	KNOWN_555	exit 60
+annotated local | in an FnMut field, twice	many	REFUSED	
+annotated local | in an Fn field, twice	many	REFUSED	
+field, this. | once	once	RIGHT	
+field, this. | either branch	once	RIGHT	
+field, this. | closure, FnOnce bound	once	RIGHT	
+field, this. | closure, FnOnce parameter	once	RIGHT	
+field, this. | closure by name, once	once	RIGHT	
+field, this. | closure by name, FnOnce bound	once	RIGHT	
+field, this. | handed on	once	RIGHT	
+field, this. | beside a write	once	RIGHT	
+field, this. | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#2()->i32, expected ()->i32
+field, this. | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#2()->i32, expected FnMut()->i32
+field, this. | twice	many	KNOWN_555	exit 60
+field, this. | loop	many	KNOWN_555	exit 60
+field, this. | branch, then again	many	KNOWN_555	exit 60
+field, this. | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field, this. | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+field, this. | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field, this. | closure by name, twice	many	KNOWN_555	exit 60
+field, this. | alias of the closure, twice	many	KNOWN_555	exit 60
+field, this. | move closure by name, twice	many	KNOWN_555	exit 60
+field, this. | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field, this. | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field, this. | handed on, called twice	many	KNOWN_555	exit 60
+field, this. | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field, this. | closure handed on, called twice	many	KNOWN_555	exit 60
+field, this. | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+field, this. | in an FnOnce field, twice	many	REFUSED	
+field, this. | in an FnMut field, twice	many	REFUSED	
+field, this. | in an Fn field, twice	many	REFUSED	
+field, bare | once	once	REFUSED	
+field, bare | either branch	once	REFUSED	
+field, bare | closure, FnOnce bound	once	REFUSED	
+field, bare | closure, FnOnce parameter	once	REFUSED	
+field, bare | closure by name, once	once	REFUSED	
+field, bare | closure by name, FnOnce bound	once	REFUSED	
+field, bare | handed on	once	RIGHT	
+field, bare | beside a write	once	REFUSED	
+field, bare | closure, Fn parameter	promise	REFUSED	
+field, bare | closure, FnMut parameter	promise	REFUSED	
+field, bare | twice	many	REFUSED	
+field, bare | loop	many	REFUSED	
+field, bare | branch, then again	many	REFUSED	
+field, bare | closure, FnMut bound	many	REFUSED	
+field, bare | closure, Fn bound	many	REFUSED	
+field, bare | closure in a closure, FnMut bound	many	REFUSED	
+field, bare | closure by name, twice	many	REFUSED	
+field, bare | alias of the closure, twice	many	REFUSED	
+field, bare | move closure by name, twice	many	REFUSED	
+field, bare | behind a name, FnMut bound	many	REFUSED	
+field, bare | behind two names, FnMut bound	many	REFUSED	
+field, bare | handed on, called twice	many	KNOWN_555	exit 60
+field, bare | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field, bare | closure handed on, called twice	many	REFUSED	
+field, bare | closure handed on to a bound, called twice	many	REFUSED	
+field, bare | in an FnOnce field, twice	many	REFUSED	
+field, bare | in an FnMut field, twice	many	REFUSED	
+field, bare | in an Fn field, twice	many	REFUSED	
+field of a local | once	once	RIGHT	
+field of a local | either branch	once	RIGHT	
+field of a local | closure, FnOnce bound	once	RIGHT	
+field of a local | closure, FnOnce parameter	once	RIGHT	
+field of a local | closure by name, once	once	RIGHT	
+field of a local | closure by name, FnOnce bound	once	RIGHT	
+field of a local | handed on	once	RIGHT	
+field of a local | beside a write	once	RIGHT	
+field of a local | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#2()->i32, expected ()->i32
+field of a local | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#2()->i32, expected FnMut()->i32
+field of a local | twice	many	KNOWN_555	exit 60
+field of a local | loop	many	KNOWN_555	exit 60
+field of a local | branch, then again	many	KNOWN_555	exit 60
+field of a local | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a local | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+field of a local | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a local | closure by name, twice	many	KNOWN_555	exit 60
+field of a local | alias of the closure, twice	many	KNOWN_555	exit 60
+field of a local | move closure by name, twice	many	KNOWN_555	exit 60
+field of a local | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a local | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a local | handed on, called twice	many	KNOWN_555	exit 60
+field of a local | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field of a local | closure handed on, called twice	many	KNOWN_555	exit 60
+field of a local | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+field of a local | in an FnOnce field, twice	many	KNOWN_555	exit 60
+field of a local | in an FnMut field, twice	many	REFUSED_NOW	type: constructor field `m` has type closure#2()->i32, expected FnMut()->i32
+field of a local | in an Fn field, twice	many	REFUSED_NOW	type: constructor field `p` has type closure#2()->i32, expected ()->i32
+field of a field | once	once	RIGHT	
+field of a field | either branch	once	RIGHT	
+field of a field | closure, FnOnce bound	once	RIGHT	
+field of a field | closure, FnOnce parameter	once	RIGHT	
+field of a field | closure by name, once	once	RIGHT	
+field of a field | closure by name, FnOnce bound	once	RIGHT	
+field of a field | handed on	once	RIGHT	
+field of a field | beside a write	once	RIGHT	
+field of a field | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#2()->i32, expected ()->i32
+field of a field | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#2()->i32, expected FnMut()->i32
+field of a field | twice	many	KNOWN_555	exit 60
+field of a field | loop	many	KNOWN_555	exit 60
+field of a field | branch, then again	many	KNOWN_555	exit 60
+field of a field | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a field | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+field of a field | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a field | closure by name, twice	many	KNOWN_555	exit 60
+field of a field | alias of the closure, twice	many	KNOWN_555	exit 60
+field of a field | move closure by name, twice	many	KNOWN_555	exit 60
+field of a field | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a field | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field of a field | handed on, called twice	many	KNOWN_555	exit 60
+field of a field | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field of a field | closure handed on, called twice	many	KNOWN_555	exit 60
+field of a field | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+field of a field | in an FnOnce field, twice	many	KNOWN_555	exit 60
+field of a field | in an FnMut field, twice	many	REFUSED_NOW	type: constructor field `m` has type closure#2()->i32, expected FnMut()->i32
+field of a field | in an Fn field, twice	many	REFUSED_NOW	type: constructor field `p` has type closure#2()->i32, expected ()->i32
+field behind an ArenaRef | once	once	RIGHT	
+field behind an ArenaRef | either branch	once	RIGHT	
+field behind an ArenaRef | closure, FnOnce bound	once	RIGHT	
+field behind an ArenaRef | closure, FnOnce parameter	once	RIGHT	
+field behind an ArenaRef | closure by name, once	once	RIGHT	
+field behind an ArenaRef | closure by name, FnOnce bound	once	RIGHT	
+field behind an ArenaRef | handed on	once	RIGHT	
+field behind an ArenaRef | beside a write	once	RIGHT	
+field behind an ArenaRef | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#2()->i32, expected ()->i32
+field behind an ArenaRef | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#2()->i32, expected FnMut()->i32
+field behind an ArenaRef | twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | loop	many	KNOWN_555	exit 60
+field behind an ArenaRef | branch, then again	many	KNOWN_555	exit 60
+field behind an ArenaRef | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind an ArenaRef | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+field behind an ArenaRef | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind an ArenaRef | closure by name, twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | alias of the closure, twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | move closure by name, twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind an ArenaRef | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind an ArenaRef | handed on, called twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | closure handed on, called twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+field behind an ArenaRef | in an FnOnce field, twice	many	REFUSED	
+field behind an ArenaRef | in an FnMut field, twice	many	REFUSED	
+field behind an ArenaRef | in an Fn field, twice	many	REFUSED	
+field behind a Ref | once	once	RIGHT	
+field behind a Ref | either branch	once	RIGHT	
+field behind a Ref | closure, FnOnce bound	once	RIGHT	
+field behind a Ref | closure, FnOnce parameter	once	RIGHT	
+field behind a Ref | closure by name, once	once	RIGHT	
+field behind a Ref | closure by name, FnOnce bound	once	RIGHT	
+field behind a Ref | handed on	once	RIGHT	
+field behind a Ref | beside a write	once	RIGHT	
+field behind a Ref | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#2()->i32, expected ()->i32
+field behind a Ref | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#2()->i32, expected FnMut()->i32
+field behind a Ref | twice	many	KNOWN_555	exit 60
+field behind a Ref | loop	many	KNOWN_555	exit 60
+field behind a Ref | branch, then again	many	KNOWN_555	exit 60
+field behind a Ref | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind a Ref | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#2()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+field behind a Ref | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind a Ref | closure by name, twice	many	KNOWN_555	exit 60
+field behind a Ref | alias of the closure, twice	many	KNOWN_555	exit 60
+field behind a Ref | move closure by name, twice	many	KNOWN_555	exit 60
+field behind a Ref | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind a Ref | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+field behind a Ref | handed on, called twice	many	KNOWN_555	exit 60
+field behind a Ref | handed on to a bound, called twice	many	KNOWN_555	exit 60
+field behind a Ref | closure handed on, called twice	many	KNOWN_555	exit 60
+field behind a Ref | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+field behind a Ref | in an FnOnce field, twice	many	REFUSED	
+field behind a Ref | in an FnMut field, twice	many	REFUSED	
+field behind a Ref | in an Fn field, twice	many	REFUSED	
+generic field | once	once	RIGHT	
+generic field | either branch	once	RIGHT	
+generic field | closure, FnOnce bound	once	RIGHT	
+generic field | closure, FnOnce parameter	once	RIGHT	
+generic field | closure by name, once	once	RIGHT	
+generic field | closure by name, FnOnce bound	once	RIGHT	
+generic field | handed on	once	RIGHT	
+generic field | beside a write	once	RIGHT	
+generic field | closure, Fn parameter	promise	REFUSED_NOW	type: argument 1 to `plain` has type closure#3()->i32, expected ()->i32
+generic field | closure, FnMut parameter	promise	REFUSED_NOW	type: argument 1 to `plainMut` has type closure#3()->i32, expected FnMut()->i32
+generic field | twice	many	KNOWN_555	exit 66
+generic field | loop	many	KNOWN_555	exit 66
+generic field | branch, then again	many	KNOWN_555	exit 66
+generic field | closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+generic field | closure, Fn bound	many	REFUSED_NOW	type: the trait bound `closure#3()->i32: Fn<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured val
+generic field | closure in a closure, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+generic field | closure by name, twice	many	KNOWN_555	exit 66
+generic field | alias of the closure, twice	many	KNOWN_555	exit 66
+generic field | move closure by name, twice	many	KNOWN_555	exit 66
+generic field | behind a name, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#4()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+generic field | behind two names, FnMut bound	many	REFUSED_NOW	type: the trait bound `closure#5()->i32: FnMut<()->i32>` is not satisfied; the closure is `FnOnce` (it moves a captured 
+generic field | handed on, called twice	many	KNOWN_555	exit 66
+generic field | handed on to a bound, called twice	many	KNOWN_555	exit 66
+generic field | closure handed on, called twice	many	KNOWN_555	exit 66
+generic field | closure handed on to a bound, called twice	many	KNOWN_555	exit 66
+generic field | in an FnOnce field, twice	many	KNOWN_555	exit 66
+generic field | in an FnMut field, twice	many	REFUSED_NOW	type: constructor field `m` has type closure#3()->i32, expected FnMut()->i32
+generic field | in an Fn field, twice	many	REFUSED_NOW	type: constructor field `p` has type closure#3()->i32, expected ()->i32
+alias of a field, this. | once	once	RIGHT	
+alias of a field, this. | either branch	once	RIGHT	
+alias of a field, this. | closure, FnOnce bound	once	RIGHT	
+alias of a field, this. | closure, FnOnce parameter	once	RIGHT	
+alias of a field, this. | closure by name, once	once	RIGHT	
+alias of a field, this. | closure by name, FnOnce bound	once	RIGHT	
+alias of a field, this. | handed on	once	RIGHT	
+alias of a field, this. | beside a write	once	RIGHT	
+alias of a field, this. | closure, Fn parameter	promise	REFUSED	
+alias of a field, this. | closure, FnMut parameter	promise	REFUSED	
+alias of a field, this. | twice	many	KNOWN_555	exit 60
+alias of a field, this. | loop	many	KNOWN_555	exit 60
+alias of a field, this. | branch, then again	many	KNOWN_555	exit 60
+alias of a field, this. | closure, FnMut bound	many	REFUSED	
+alias of a field, this. | closure, Fn bound	many	REFUSED	
+alias of a field, this. | closure in a closure, FnMut bound	many	REFUSED	
+alias of a field, this. | closure by name, twice	many	KNOWN_555	exit 60
+alias of a field, this. | alias of the closure, twice	many	KNOWN_555	exit 60
+alias of a field, this. | move closure by name, twice	many	KNOWN_555	exit 60
+alias of a field, this. | behind a name, FnMut bound	many	REFUSED	
+alias of a field, this. | behind two names, FnMut bound	many	REFUSED	
+alias of a field, this. | handed on, called twice	many	KNOWN_555	exit 60
+alias of a field, this. | handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field, this. | closure handed on, called twice	many	KNOWN_555	exit 60
+alias of a field, this. | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field, this. | in an FnOnce field, twice	many	KNOWN_555	exit 60
+alias of a field, this. | in an FnMut field, twice	many	REFUSED	
+alias of a field, this. | in an Fn field, twice	many	REFUSED	
+alias of a field, bare | once	once	RIGHT	
+alias of a field, bare | either branch	once	RIGHT	
+alias of a field, bare | closure, FnOnce bound	once	RIGHT	
+alias of a field, bare | closure, FnOnce parameter	once	RIGHT	
+alias of a field, bare | closure by name, once	once	RIGHT	
+alias of a field, bare | closure by name, FnOnce bound	once	RIGHT	
+alias of a field, bare | handed on	once	RIGHT	
+alias of a field, bare | beside a write	once	RIGHT	
+alias of a field, bare | closure, Fn parameter	promise	REFUSED	
+alias of a field, bare | closure, FnMut parameter	promise	REFUSED	
+alias of a field, bare | twice	many	KNOWN_555	exit 60
+alias of a field, bare | loop	many	KNOWN_555	exit 60
+alias of a field, bare | branch, then again	many	KNOWN_555	exit 60
+alias of a field, bare | closure, FnMut bound	many	REFUSED	
+alias of a field, bare | closure, Fn bound	many	REFUSED	
+alias of a field, bare | closure in a closure, FnMut bound	many	REFUSED	
+alias of a field, bare | closure by name, twice	many	KNOWN_555	exit 60
+alias of a field, bare | alias of the closure, twice	many	KNOWN_555	exit 60
+alias of a field, bare | move closure by name, twice	many	KNOWN_555	exit 60
+alias of a field, bare | behind a name, FnMut bound	many	REFUSED	
+alias of a field, bare | behind two names, FnMut bound	many	REFUSED	
+alias of a field, bare | handed on, called twice	many	KNOWN_555	exit 60
+alias of a field, bare | handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field, bare | closure handed on, called twice	many	KNOWN_555	exit 60
+alias of a field, bare | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field, bare | in an FnOnce field, twice	many	KNOWN_555	exit 60
+alias of a field, bare | in an FnMut field, twice	many	REFUSED	
+alias of a field, bare | in an Fn field, twice	many	REFUSED	
+annotated alias of a field | once	once	RIGHT	
+annotated alias of a field | either branch	once	RIGHT	
+annotated alias of a field | closure, FnOnce bound	once	RIGHT	
+annotated alias of a field | closure, FnOnce parameter	once	RIGHT	
+annotated alias of a field | closure by name, once	once	RIGHT	
+annotated alias of a field | closure by name, FnOnce bound	once	RIGHT	
+annotated alias of a field | handed on	once	RIGHT	
+annotated alias of a field | beside a write	once	RIGHT	
+annotated alias of a field | closure, Fn parameter	promise	REFUSED	
+annotated alias of a field | closure, FnMut parameter	promise	REFUSED	
+annotated alias of a field | twice	many	KNOWN_555	exit 60
+annotated alias of a field | loop	many	KNOWN_555	exit 60
+annotated alias of a field | branch, then again	many	KNOWN_555	exit 60
+annotated alias of a field | closure, FnMut bound	many	REFUSED	
+annotated alias of a field | closure, Fn bound	many	REFUSED	
+annotated alias of a field | closure in a closure, FnMut bound	many	REFUSED	
+annotated alias of a field | closure by name, twice	many	KNOWN_555	exit 60
+annotated alias of a field | alias of the closure, twice	many	KNOWN_555	exit 60
+annotated alias of a field | move closure by name, twice	many	KNOWN_555	exit 60
+annotated alias of a field | behind a name, FnMut bound	many	REFUSED	
+annotated alias of a field | behind two names, FnMut bound	many	REFUSED	
+annotated alias of a field | handed on, called twice	many	KNOWN_555	exit 60
+annotated alias of a field | handed on to a bound, called twice	many	KNOWN_555	exit 60
+annotated alias of a field | closure handed on, called twice	many	KNOWN_555	exit 60
+annotated alias of a field | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+annotated alias of a field | in an FnOnce field, twice	many	KNOWN_555	exit 60
+annotated alias of a field | in an FnMut field, twice	many	REFUSED	
+annotated alias of a field | in an Fn field, twice	many	REFUSED	
+alias of a field of a local | once	once	RIGHT	
+alias of a field of a local | either branch	once	RIGHT	
+alias of a field of a local | closure, FnOnce bound	once	RIGHT	
+alias of a field of a local | closure, FnOnce parameter	once	RIGHT	
+alias of a field of a local | closure by name, once	once	RIGHT	
+alias of a field of a local | closure by name, FnOnce bound	once	RIGHT	
+alias of a field of a local | handed on	once	RIGHT	
+alias of a field of a local | beside a write	once	RIGHT	
+alias of a field of a local | closure, Fn parameter	promise	REFUSED	
+alias of a field of a local | closure, FnMut parameter	promise	REFUSED	
+alias of a field of a local | twice	many	KNOWN_555	exit 60
+alias of a field of a local | loop	many	KNOWN_555	exit 60
+alias of a field of a local | branch, then again	many	KNOWN_555	exit 60
+alias of a field of a local | closure, FnMut bound	many	REFUSED	
+alias of a field of a local | closure, Fn bound	many	REFUSED	
+alias of a field of a local | closure in a closure, FnMut bound	many	REFUSED	
+alias of a field of a local | closure by name, twice	many	KNOWN_555	exit 60
+alias of a field of a local | alias of the closure, twice	many	KNOWN_555	exit 60
+alias of a field of a local | move closure by name, twice	many	KNOWN_555	exit 60
+alias of a field of a local | behind a name, FnMut bound	many	REFUSED	
+alias of a field of a local | behind two names, FnMut bound	many	REFUSED	
+alias of a field of a local | handed on, called twice	many	KNOWN_555	exit 60
+alias of a field of a local | handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field of a local | closure handed on, called twice	many	KNOWN_555	exit 60
+alias of a field of a local | closure handed on to a bound, called twice	many	KNOWN_555	exit 60
+alias of a field of a local | in an FnOnce field, twice	many	KNOWN_555	exit 60
+alias of a field of a local | in an FnMut field, twice	many	REFUSED	
+alias of a field of a local | in an Fn field, twice	many	REFUSED	
+type found late | once	once	REFUSED	
+type found late | either branch	once	REFUSED	
+type found late | closure, FnOnce bound	once	REFUSED	
+type found late | closure, FnOnce parameter	once	REFUSED	
+type found late | closure by name, once	once	REFUSED	
+type found late | closure by name, FnOnce bound	once	REFUSED	
+type found late | handed on	once	RIGHT	
+type found late | beside a write	once	REFUSED	
+type found late | closure, Fn parameter	promise	REFUSED	
+type found late | closure, FnMut parameter	promise	REFUSED	
+type found late | twice	many	REFUSED	
+type found late | loop	many	REFUSED	
+type found late | branch, then again	many	REFUSED	
+type found late | closure, FnMut bound	many	REFUSED	
+type found late | closure, Fn bound	many	REFUSED	
+type found late | closure in a closure, FnMut bound	many	REFUSED	
+type found late | closure by name, twice	many	REFUSED	
+type found late | alias of the closure, twice	many	REFUSED	
+type found late | move closure by name, twice	many	REFUSED	
+type found late | behind a name, FnMut bound	many	REFUSED	
+type found late | behind two names, FnMut bound	many	REFUSED	
+type found late | handed on, called twice	many	KNOWN_555	exit 66
+type found late | handed on to a bound, called twice	many	KNOWN_555	exit 66
+type found late | closure handed on, called twice	many	REFUSED	
+type found late | closure handed on to a bound, called twice	many	REFUSED	
+type found late | in an FnOnce field, twice	many	REFUSED	
+type found late | in an FnMut field, twice	many	REFUSED	
+type found late | in an Fn field, twice	many	REFUSED	
+type found late, annotated alias | once	once	RIGHT	
+type found late, annotated alias | either branch	once	RIGHT	
+type found late, annotated alias | closure, FnOnce bound	once	RIGHT	
+type found late, annotated alias | closure, FnOnce parameter	once	RIGHT	
+type found late, annotated alias | closure by name, once	once	RIGHT	
+type found late, annotated alias | closure by name, FnOnce bound	once	RIGHT	
+type found late, annotated alias | handed on	once	RIGHT	
+type found late, annotated alias | beside a write	once	RIGHT	
+type found late, annotated alias | closure, Fn parameter	promise	REFUSED	
+type found late, annotated alias | closure, FnMut parameter	promise	REFUSED	
+type found late, annotated alias | twice	many	KNOWN_555	exit 66
+type found late, annotated alias | loop	many	KNOWN_555	exit 66
+type found late, annotated alias | branch, then again	many	KNOWN_555	exit 66
+type found late, annotated alias | closure, FnMut bound	many	REFUSED	
+type found late, annotated alias | closure, Fn bound	many	REFUSED	
+type found late, annotated alias | closure in a closure, FnMut bound	many	REFUSED	
+type found late, annotated alias | closure by name, twice	many	KNOWN_555	exit 66
+type found late, annotated alias | alias of the closure, twice	many	KNOWN_555	exit 66
+type found late, annotated alias | move closure by name, twice	many	KNOWN_555	exit 66
+type found late, annotated alias | behind a name, FnMut bound	many	REFUSED	
+type found late, annotated alias | behind two names, FnMut bound	many	REFUSED	
+type found late, annotated alias | handed on, called twice	many	KNOWN_555	exit 66
+type found late, annotated alias | handed on to a bound, called twice	many	KNOWN_555	exit 66
+type found late, annotated alias | closure handed on, called twice	many	KNOWN_555	exit 66
+type found late, annotated alias | closure handed on to a bound, called twice	many	KNOWN_555	exit 66
+type found late, annotated alias | in an FnOnce field, twice	many	REFUSED	
+type found late, annotated alias | in an FnMut field, twice	many	REFUSED	
+type found late, annotated alias | in an Fn field, twice	many	REFUSED	
+type found late, alias | once	once	RIGHT	
+type found late, alias | either branch	once	RIGHT	
+type found late, alias | closure, FnOnce bound	once	RIGHT	
+type found late, alias | closure, FnOnce parameter	once	RIGHT	
+type found late, alias | closure by name, once	once	RIGHT	
+type found late, alias | closure by name, FnOnce bound	once	RIGHT	
+type found late, alias | handed on	once	RIGHT	
+type found late, alias | beside a write	once	RIGHT	
+type found late, alias | closure, Fn parameter	promise	REFUSED	
+type found late, alias | closure, FnMut parameter	promise	REFUSED	
+type found late, alias | twice	many	KNOWN_555	exit 66
+type found late, alias | loop	many	KNOWN_555	exit 66
+type found late, alias | branch, then again	many	KNOWN_555	exit 66
+type found late, alias | closure, FnMut bound	many	REFUSED	
+type found late, alias | closure, Fn bound	many	REFUSED	
+type found late, alias | closure in a closure, FnMut bound	many	REFUSED	
+type found late, alias | closure by name, twice	many	KNOWN_555	exit 66
+type found late, alias | alias of the closure, twice	many	KNOWN_555	exit 66
+type found late, alias | move closure by name, twice	many	KNOWN_555	exit 66
+type found late, alias | behind a name, FnMut bound	many	REFUSED	
+type found late, alias | behind two names, FnMut bound	many	REFUSED	
+type found late, alias | handed on, called twice	many	KNOWN_555	exit 66
+type found late, alias | handed on to a bound, called twice	many	KNOWN_555	exit 66
+type found late, alias | closure handed on, called twice	many	KNOWN_555	exit 66
+type found late, alias | closure handed on to a bound, called twice	many	KNOWN_555	exit 66
+type found late, alias | in an FnOnce field, twice	many	REFUSED	
+type found late, alias | in an FnMut field, twice	many	REFUSED	
+type found late, alias | in an Fn field, twice	many	REFUSED	
+Fn field, this. | once	-	RIGHT	
+Fn field, this. | either branch	-	RIGHT	
+Fn field, this. | closure, FnOnce bound	-	RIGHT	
+Fn field, this. | closure, FnOnce parameter	-	RIGHT	
+Fn field, this. | closure by name, once	-	RIGHT	
+Fn field, this. | closure by name, FnOnce bound	-	RIGHT	
+Fn field, this. | handed on	-	REFUSED	
+Fn field, this. | beside a write	-	RIGHT	
+Fn field, this. | closure, Fn parameter	-	RIGHT	
+Fn field, this. | closure, FnMut parameter	-	RIGHT	
+Fn field, this. | twice	-	RIGHT	
+Fn field, this. | loop	-	RIGHT	
+Fn field, this. | branch, then again	-	RIGHT	
+Fn field, this. | closure, FnMut bound	-	RIGHT	
+Fn field, this. | closure, Fn bound	-	RIGHT	
+Fn field, this. | closure in a closure, FnMut bound	-	RIGHT	
+Fn field, this. | closure by name, twice	-	RIGHT	
+Fn field, this. | alias of the closure, twice	-	RIGHT	
+Fn field, this. | move closure by name, twice	-	RIGHT	
+Fn field, this. | behind a name, FnMut bound	-	RIGHT	
+Fn field, this. | behind two names, FnMut bound	-	RIGHT	
+Fn field, this. | handed on, called twice	-	REFUSED	
+Fn field, this. | handed on to a bound, called twice	-	RIGHT	
+Fn field, this. | closure handed on, called twice	-	RIGHT	
+Fn field, this. | closure handed on to a bound, called twice	-	RIGHT	
+Fn field, this. | in an FnOnce field, twice	-	REFUSED	
+Fn field, this. | in an FnMut field, twice	-	REFUSED	
+Fn field, this. | in an Fn field, twice	-	REFUSED	
+Fn field, bare | once	-	OTHER_KIND	refused, accepted
+Fn field, bare | either branch	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, FnOnce bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, FnOnce parameter	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure by name, once	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure by name, FnOnce bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | handed on	-	REFUSED	
+Fn field, bare | beside a write	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, Fn parameter	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, FnMut parameter	-	OTHER_KIND	refused, accepted
+Fn field, bare | twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | loop	-	OTHER_KIND	refused, accepted
+Fn field, bare | branch, then again	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, FnMut bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure, Fn bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure in a closure, FnMut bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure by name, twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | alias of the closure, twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | move closure by name, twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | behind a name, FnMut bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | behind two names, FnMut bound	-	OTHER_KIND	refused, accepted
+Fn field, bare | handed on, called twice	-	REFUSED	
+Fn field, bare | handed on to a bound, called twice	-	RIGHT	
+Fn field, bare | closure handed on, called twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | closure handed on to a bound, called twice	-	OTHER_KIND	refused, accepted
+Fn field, bare | in an FnOnce field, twice	-	REFUSED	
+Fn field, bare | in an FnMut field, twice	-	REFUSED	
+Fn field, bare | in an Fn field, twice	-	REFUSED	
+Fn field of a local | once	-	RIGHT	
+Fn field of a local | either branch	-	RIGHT	
+Fn field of a local | closure, FnOnce bound	-	RIGHT	
+Fn field of a local | closure, FnOnce parameter	-	RIGHT	
+Fn field of a local | closure by name, once	-	RIGHT	
+Fn field of a local | closure by name, FnOnce bound	-	RIGHT	
+Fn field of a local | handed on	-	REFUSED	
+Fn field of a local | beside a write	-	RIGHT	
+Fn field of a local | closure, Fn parameter	-	RIGHT	
+Fn field of a local | closure, FnMut parameter	-	RIGHT	
+Fn field of a local | twice	-	RIGHT	
+Fn field of a local | loop	-	RIGHT	
+Fn field of a local | branch, then again	-	RIGHT	
+Fn field of a local | closure, FnMut bound	-	RIGHT	
+Fn field of a local | closure, Fn bound	-	RIGHT	
+Fn field of a local | closure in a closure, FnMut bound	-	RIGHT	
+Fn field of a local | closure by name, twice	-	RIGHT	
+Fn field of a local | alias of the closure, twice	-	RIGHT	
+Fn field of a local | move closure by name, twice	-	RIGHT	
+Fn field of a local | behind a name, FnMut bound	-	RIGHT	
+Fn field of a local | behind two names, FnMut bound	-	RIGHT	
+Fn field of a local | handed on, called twice	-	REFUSED	
+Fn field of a local | handed on to a bound, called twice	-	RIGHT	
+Fn field of a local | closure handed on, called twice	-	RIGHT	
+Fn field of a local | closure handed on to a bound, called twice	-	RIGHT	
+Fn field of a local | in an FnOnce field, twice	-	RIGHT	
+Fn field of a local | in an FnMut field, twice	-	RIGHT	
+Fn field of a local | in an Fn field, twice	-	RIGHT	
+Fn field of a field | once	-	RIGHT	
+Fn field of a field | either branch	-	RIGHT	
+Fn field of a field | closure, FnOnce bound	-	RIGHT	
+Fn field of a field | closure, FnOnce parameter	-	RIGHT	
+Fn field of a field | closure by name, once	-	RIGHT	
+Fn field of a field | closure by name, FnOnce bound	-	RIGHT	
+Fn field of a field | handed on	-	REFUSED	
+Fn field of a field | beside a write	-	RIGHT	
+Fn field of a field | closure, Fn parameter	-	RIGHT	
+Fn field of a field | closure, FnMut parameter	-	RIGHT	
+Fn field of a field | twice	-	RIGHT	
+Fn field of a field | loop	-	RIGHT	
+Fn field of a field | branch, then again	-	RIGHT	
+Fn field of a field | closure, FnMut bound	-	RIGHT	
+Fn field of a field | closure, Fn bound	-	RIGHT	
+Fn field of a field | closure in a closure, FnMut bound	-	RIGHT	
+Fn field of a field | closure by name, twice	-	RIGHT	
+Fn field of a field | alias of the closure, twice	-	RIGHT	
+Fn field of a field | move closure by name, twice	-	RIGHT	
+Fn field of a field | behind a name, FnMut bound	-	RIGHT	
+Fn field of a field | behind two names, FnMut bound	-	RIGHT	
+Fn field of a field | handed on, called twice	-	REFUSED	
+Fn field of a field | handed on to a bound, called twice	-	RIGHT	
+Fn field of a field | closure handed on, called twice	-	RIGHT	
+Fn field of a field | closure handed on to a bound, called twice	-	RIGHT	
+Fn field of a field | in an FnOnce field, twice	-	RIGHT	
+Fn field of a field | in an FnMut field, twice	-	RIGHT	
+Fn field of a field | in an Fn field, twice	-	RIGHT	
+Fn field behind an ArenaRef | once	-	RIGHT	
+Fn field behind an ArenaRef | either branch	-	RIGHT	
+Fn field behind an ArenaRef | closure, FnOnce bound	-	RIGHT	
+Fn field behind an ArenaRef | closure, FnOnce parameter	-	RIGHT	
+Fn field behind an ArenaRef | closure by name, once	-	RIGHT	
+Fn field behind an ArenaRef | closure by name, FnOnce bound	-	RIGHT	
+Fn field behind an ArenaRef | handed on	-	REFUSED	
+Fn field behind an ArenaRef | beside a write	-	RIGHT	
+Fn field behind an ArenaRef | closure, Fn parameter	-	RIGHT	
+Fn field behind an ArenaRef | closure, FnMut parameter	-	RIGHT	
+Fn field behind an ArenaRef | twice	-	RIGHT	
+Fn field behind an ArenaRef | loop	-	RIGHT	
+Fn field behind an ArenaRef | branch, then again	-	RIGHT	
+Fn field behind an ArenaRef | closure, FnMut bound	-	RIGHT	
+Fn field behind an ArenaRef | closure, Fn bound	-	RIGHT	
+Fn field behind an ArenaRef | closure in a closure, FnMut bound	-	RIGHT	
+Fn field behind an ArenaRef | closure by name, twice	-	RIGHT	
+Fn field behind an ArenaRef | alias of the closure, twice	-	RIGHT	
+Fn field behind an ArenaRef | move closure by name, twice	-	RIGHT	
+Fn field behind an ArenaRef | behind a name, FnMut bound	-	RIGHT	
+Fn field behind an ArenaRef | behind two names, FnMut bound	-	RIGHT	
+Fn field behind an ArenaRef | handed on, called twice	-	REFUSED	
+Fn field behind an ArenaRef | handed on to a bound, called twice	-	RIGHT	
+Fn field behind an ArenaRef | closure handed on, called twice	-	RIGHT	
+Fn field behind an ArenaRef | closure handed on to a bound, called twice	-	RIGHT	
+Fn field behind an ArenaRef | in an FnOnce field, twice	-	REFUSED	
+Fn field behind an ArenaRef | in an FnMut field, twice	-	REFUSED	
+Fn field behind an ArenaRef | in an Fn field, twice	-	REFUSED	
+Fn field behind a Ref | once	-	RIGHT	
+Fn field behind a Ref | either branch	-	RIGHT	
+Fn field behind a Ref | closure, FnOnce bound	-	RIGHT	
+Fn field behind a Ref | closure, FnOnce parameter	-	RIGHT	
+Fn field behind a Ref | closure by name, once	-	RIGHT	
+Fn field behind a Ref | closure by name, FnOnce bound	-	RIGHT	
+Fn field behind a Ref | handed on	-	REFUSED	
+Fn field behind a Ref | beside a write	-	RIGHT	
+Fn field behind a Ref | closure, Fn parameter	-	RIGHT	
+Fn field behind a Ref | closure, FnMut parameter	-	RIGHT	
+Fn field behind a Ref | twice	-	RIGHT	
+Fn field behind a Ref | loop	-	RIGHT	
+Fn field behind a Ref | branch, then again	-	RIGHT	
+Fn field behind a Ref | closure, FnMut bound	-	RIGHT	
+Fn field behind a Ref | closure, Fn bound	-	RIGHT	
+Fn field behind a Ref | closure in a closure, FnMut bound	-	RIGHT	
+Fn field behind a Ref | closure by name, twice	-	RIGHT	
+Fn field behind a Ref | alias of the closure, twice	-	RIGHT	
+Fn field behind a Ref | move closure by name, twice	-	RIGHT	
+Fn field behind a Ref | behind a name, FnMut bound	-	RIGHT	
+Fn field behind a Ref | behind two names, FnMut bound	-	RIGHT	
+Fn field behind a Ref | handed on, called twice	-	REFUSED	
+Fn field behind a Ref | handed on to a bound, called twice	-	RIGHT	
+Fn field behind a Ref | closure handed on, called twice	-	RIGHT	
+Fn field behind a Ref | closure handed on to a bound, called twice	-	RIGHT	
+Fn field behind a Ref | in an FnOnce field, twice	-	REFUSED	
+Fn field behind a Ref | in an FnMut field, twice	-	REFUSED	
+Fn field behind a Ref | in an Fn field, twice	-	REFUSED	
+FnMut field, this. | once	-	RIGHT	
+FnMut field, this. | either branch	-	RIGHT	
+FnMut field, this. | closure, FnOnce bound	-	RIGHT	
+FnMut field, this. | closure, FnOnce parameter	-	RIGHT	
+FnMut field, this. | closure by name, once	-	RIGHT	
+FnMut field, this. | closure by name, FnOnce bound	-	RIGHT	
+FnMut field, this. | handed on	-	REFUSED	
+FnMut field, this. | beside a write	-	RIGHT	
+FnMut field, this. | closure, Fn parameter	-	OTHER_KIND	accepted, refused
+FnMut field, this. | closure, FnMut parameter	-	RIGHT	
+FnMut field, this. | twice	-	RIGHT	
+FnMut field, this. | loop	-	RIGHT	
+FnMut field, this. | branch, then again	-	RIGHT	
+FnMut field, this. | closure, FnMut bound	-	RIGHT	
+FnMut field, this. | closure, Fn bound	-	OTHER_KIND	accepted, refused
+FnMut field, this. | closure in a closure, FnMut bound	-	RIGHT	
+FnMut field, this. | closure by name, twice	-	RIGHT	
+FnMut field, this. | alias of the closure, twice	-	RIGHT	
+FnMut field, this. | move closure by name, twice	-	RIGHT	
+FnMut field, this. | behind a name, FnMut bound	-	RIGHT	
+FnMut field, this. | behind two names, FnMut bound	-	RIGHT	
+FnMut field, this. | handed on, called twice	-	REFUSED	
+FnMut field, this. | handed on to a bound, called twice	-	RIGHT	
+FnMut field, this. | closure handed on, called twice	-	RIGHT	
+FnMut field, this. | closure handed on to a bound, called twice	-	RIGHT	
+FnMut field, this. | in an FnOnce field, twice	-	REFUSED	
+FnMut field, this. | in an FnMut field, twice	-	REFUSED	
+FnMut field, this. | in an Fn field, twice	-	REFUSED	
+FnMut field, bare | once	-	OTHER_KIND	refused, accepted
+FnMut field, bare | either branch	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure, FnOnce bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure, FnOnce parameter	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure by name, once	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure by name, FnOnce bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | handed on	-	REFUSED	
+FnMut field, bare | beside a write	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure, Fn parameter	-	REFUSED	
+FnMut field, bare | closure, FnMut parameter	-	OTHER_KIND	refused, accepted
+FnMut field, bare | twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | loop	-	OTHER_KIND	refused, accepted
+FnMut field, bare | branch, then again	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure, FnMut bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure, Fn bound	-	REFUSED	
+FnMut field, bare | closure in a closure, FnMut bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure by name, twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | alias of the closure, twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | move closure by name, twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | behind a name, FnMut bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | behind two names, FnMut bound	-	OTHER_KIND	refused, accepted
+FnMut field, bare | handed on, called twice	-	REFUSED	
+FnMut field, bare | handed on to a bound, called twice	-	RIGHT	
+FnMut field, bare | closure handed on, called twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | closure handed on to a bound, called twice	-	OTHER_KIND	refused, accepted
+FnMut field, bare | in an FnOnce field, twice	-	REFUSED	
+FnMut field, bare | in an FnMut field, twice	-	REFUSED	
+FnMut field, bare | in an Fn field, twice	-	REFUSED	
+FnMut field of a local | once	-	RIGHT	
+FnMut field of a local | either branch	-	RIGHT	
+FnMut field of a local | closure, FnOnce bound	-	RIGHT	
+FnMut field of a local | closure, FnOnce parameter	-	RIGHT	
+FnMut field of a local | closure by name, once	-	RIGHT	
+FnMut field of a local | closure by name, FnOnce bound	-	RIGHT	
+FnMut field of a local | handed on	-	REFUSED	
+FnMut field of a local | beside a write	-	RIGHT	
+FnMut field of a local | closure, Fn parameter	-	OTHER_KIND	accepted, refused
+FnMut field of a local | closure, FnMut parameter	-	RIGHT	
+FnMut field of a local | twice	-	RIGHT	
+FnMut field of a local | loop	-	RIGHT	
+FnMut field of a local | branch, then again	-	RIGHT	
+FnMut field of a local | closure, FnMut bound	-	RIGHT	
+FnMut field of a local | closure, Fn bound	-	OTHER_KIND	accepted, refused
+FnMut field of a local | closure in a closure, FnMut bound	-	RIGHT	
+FnMut field of a local | closure by name, twice	-	RIGHT	
+FnMut field of a local | alias of the closure, twice	-	RIGHT	
+FnMut field of a local | move closure by name, twice	-	RIGHT	
+FnMut field of a local | behind a name, FnMut bound	-	RIGHT	
+FnMut field of a local | behind two names, FnMut bound	-	RIGHT	
+FnMut field of a local | handed on, called twice	-	REFUSED	
+FnMut field of a local | handed on to a bound, called twice	-	RIGHT	
+FnMut field of a local | closure handed on, called twice	-	RIGHT	
+FnMut field of a local | closure handed on to a bound, called twice	-	RIGHT	
+FnMut field of a local | in an FnOnce field, twice	-	RIGHT	
+FnMut field of a local | in an FnMut field, twice	-	RIGHT	
+FnMut field of a local | in an Fn field, twice	-	OTHER_KIND	accepted, refused
+FnMut field of a field | once	-	RIGHT	
+FnMut field of a field | either branch	-	RIGHT	
+FnMut field of a field | closure, FnOnce bound	-	RIGHT	
+FnMut field of a field | closure, FnOnce parameter	-	RIGHT	
+FnMut field of a field | closure by name, once	-	RIGHT	
+FnMut field of a field | closure by name, FnOnce bound	-	RIGHT	
+FnMut field of a field | handed on	-	REFUSED	
+FnMut field of a field | beside a write	-	RIGHT	
+FnMut field of a field | closure, Fn parameter	-	OTHER_KIND	accepted, refused
+FnMut field of a field | closure, FnMut parameter	-	RIGHT	
+FnMut field of a field | twice	-	RIGHT	
+FnMut field of a field | loop	-	RIGHT	
+FnMut field of a field | branch, then again	-	RIGHT	
+FnMut field of a field | closure, FnMut bound	-	RIGHT	
+FnMut field of a field | closure, Fn bound	-	OTHER_KIND	accepted, refused
+FnMut field of a field | closure in a closure, FnMut bound	-	RIGHT	
+FnMut field of a field | closure by name, twice	-	RIGHT	
+FnMut field of a field | alias of the closure, twice	-	RIGHT	
+FnMut field of a field | move closure by name, twice	-	RIGHT	
+FnMut field of a field | behind a name, FnMut bound	-	RIGHT	
+FnMut field of a field | behind two names, FnMut bound	-	RIGHT	
+FnMut field of a field | handed on, called twice	-	REFUSED	
+FnMut field of a field | handed on to a bound, called twice	-	RIGHT	
+FnMut field of a field | closure handed on, called twice	-	RIGHT	
+FnMut field of a field | closure handed on to a bound, called twice	-	RIGHT	
+FnMut field of a field | in an FnOnce field, twice	-	RIGHT	
+FnMut field of a field | in an FnMut field, twice	-	RIGHT	
+FnMut field of a field | in an Fn field, twice	-	OTHER_KIND	accepted, refused
+FnMut field behind an ArenaRef | once	-	RIGHT	
+FnMut field behind an ArenaRef | either branch	-	RIGHT	
+FnMut field behind an ArenaRef | closure, FnOnce bound	-	RIGHT	
+FnMut field behind an ArenaRef | closure, FnOnce parameter	-	RIGHT	
+FnMut field behind an ArenaRef | closure by name, once	-	RIGHT	
+FnMut field behind an ArenaRef | closure by name, FnOnce bound	-	RIGHT	
+FnMut field behind an ArenaRef | handed on	-	REFUSED	
+FnMut field behind an ArenaRef | beside a write	-	RIGHT	
+FnMut field behind an ArenaRef | closure, Fn parameter	-	OTHER_KIND	accepted, refused
+FnMut field behind an ArenaRef | closure, FnMut parameter	-	RIGHT	
+FnMut field behind an ArenaRef | twice	-	RIGHT	
+FnMut field behind an ArenaRef | loop	-	RIGHT	
+FnMut field behind an ArenaRef | branch, then again	-	RIGHT	
+FnMut field behind an ArenaRef | closure, FnMut bound	-	RIGHT	
+FnMut field behind an ArenaRef | closure, Fn bound	-	OTHER_KIND	accepted, refused
+FnMut field behind an ArenaRef | closure in a closure, FnMut bound	-	RIGHT	
+FnMut field behind an ArenaRef | closure by name, twice	-	RIGHT	
+FnMut field behind an ArenaRef | alias of the closure, twice	-	RIGHT	
+FnMut field behind an ArenaRef | move closure by name, twice	-	RIGHT	
+FnMut field behind an ArenaRef | behind a name, FnMut bound	-	RIGHT	
+FnMut field behind an ArenaRef | behind two names, FnMut bound	-	RIGHT	
+FnMut field behind an ArenaRef | handed on, called twice	-	REFUSED	
+FnMut field behind an ArenaRef | handed on to a bound, called twice	-	RIGHT	
+FnMut field behind an ArenaRef | closure handed on, called twice	-	RIGHT	
+FnMut field behind an ArenaRef | closure handed on to a bound, called twice	-	RIGHT	
+FnMut field behind an ArenaRef | in an FnOnce field, twice	-	REFUSED	
+FnMut field behind an ArenaRef | in an FnMut field, twice	-	REFUSED	
+FnMut field behind an ArenaRef | in an Fn field, twice	-	REFUSED	
+FnMut field behind a Ref | once	-	RIGHT	
+FnMut field behind a Ref | either branch	-	RIGHT	
+FnMut field behind a Ref | closure, FnOnce bound	-	RIGHT	
+FnMut field behind a Ref | closure, FnOnce parameter	-	RIGHT	
+FnMut field behind a Ref | closure by name, once	-	RIGHT	
+FnMut field behind a Ref | closure by name, FnOnce bound	-	RIGHT	
+FnMut field behind a Ref | handed on	-	REFUSED	
+FnMut field behind a Ref | beside a write	-	RIGHT	
+FnMut field behind a Ref | closure, Fn parameter	-	OTHER_KIND	accepted, refused
+FnMut field behind a Ref | closure, FnMut parameter	-	RIGHT	
+FnMut field behind a Ref | twice	-	RIGHT	
+FnMut field behind a Ref | loop	-	RIGHT	
+FnMut field behind a Ref | branch, then again	-	RIGHT	
+FnMut field behind a Ref | closure, FnMut bound	-	RIGHT	
+FnMut field behind a Ref | closure, Fn bound	-	OTHER_KIND	accepted, refused
+FnMut field behind a Ref | closure in a closure, FnMut bound	-	RIGHT	
+FnMut field behind a Ref | closure by name, twice	-	RIGHT	
+FnMut field behind a Ref | alias of the closure, twice	-	RIGHT	
+FnMut field behind a Ref | move closure by name, twice	-	RIGHT	
+FnMut field behind a Ref | behind a name, FnMut bound	-	RIGHT	
+FnMut field behind a Ref | behind two names, FnMut bound	-	RIGHT	
+FnMut field behind a Ref | handed on, called twice	-	REFUSED	
+FnMut field behind a Ref | handed on to a bound, called twice	-	RIGHT	
+FnMut field behind a Ref | closure handed on, called twice	-	RIGHT	
+FnMut field behind a Ref | closure handed on to a bound, called twice	-	RIGHT	
+FnMut field behind a Ref | in an FnOnce field, twice	-	REFUSED	
+FnMut field behind a Ref | in an FnMut field, twice	-	REFUSED	
+FnMut field behind a Ref | in an Fn field, twice	-	REFUSED	
