@@ -122,6 +122,7 @@ def table(cases, *files):
     print(f'{len(names)} cases, {len(valid)} are programs the front end accepts')
     print('\nas they are, BASE / MERGED / NEW:'); [print(f'  {" ".join(k):28}{v}') for k, v in sorted(collections.Counter(tuple(x[n][0] for x in (base, merged, new)) for n in valid).items())]
     bad += [f'{n}: refused as it is, and BASE accepts it' for n in valid if (base[n][0], new[n][0]) == ('accepts', 'refuses')]
+    bad += [f'{n}: {what} accepts it as it is, and stops with an error once it is edited' for what, x in (('BASE', base), ('MERGED', merged), ('NEW', new)) for n in valid if x[n] == ('accepts', 'error')]
     # The answer to the edit says something only if the program is accepted without it.
     asked = [n for n in valid if new[n][0] == 'accepts']
     for group in ('arena', 'adaptive', 'control'):

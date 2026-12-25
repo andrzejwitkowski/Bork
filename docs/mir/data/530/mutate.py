@@ -59,8 +59,7 @@ M = [
     ('views: P<closure> and P<() -> T> are two classes for the facts about fields', L, '        effect_only.views = super::verify::views(&bodies, tcx, &effect_only);\n', '        let _ = &mut effect_only;\n'),
     ('views: what two such classes hold is not followed', V, 'work.extend(inside.into_iter().filter(|pair| met.insert(*pair)));', 'let _ = (inside, &mut met);'),
     ('views: all instances made with a callable are one class', L, 'map_or(instance, String::as_str)', 'map_or(if instance.contains("->") { &instance[..instance.find(\'<\').unwrap_or(0)] } else { instance }, |v| &v[..v.find(\'<\').unwrap_or(v.len())])'),
-    ('views: the name leaves out the signature', 'src/mono.rs', '=> format!("({})->{}", list(params), show(ret)),', '=> { let _ = (params, ret); "callable".to_string() }'),
-    ('views: the name keeps the kind of a function', 'src/mono.rs', 'TyData::Func { params, ret, .. } | TyData::Closure { params, ret, .. } => format!', 'TyData::Closure { params, ret, .. } => format!'),
+    ('views: only the first meeting of an instance counts', V, '                work.extend(&near[name]);\n', ''),
     ('types: a borrow at the outermost level is another type', V, 'compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(c), agreed)', 'compatible(tcx, a, c, agreed)'),
     ('T1: terminators are not compared', V, 'self.check_flows(b, None, self.term_flows(&term.kind));', ''),
     ('T1: a call argument is not compared', V, 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).collect();', 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).filter(|_| false).collect();'),
@@ -167,6 +166,7 @@ def compiler(text):
         for t in TESTS:
             r = subprocess.run(['timeout', '300', 'cargo', 'test', '-j3', '--offline', *t], cwd=f'{work}/{w}', capture_output=True, text=True); out = r.stdout+r.stderr
             failed = re.findall(r'^test (\S+) \.\.\. FAILED', out, re.M)
+            if r.returncode == 124: raise Broken('timed out'+(f' after {failed[0]} failed' if failed else ''))
             if not re.search(r'^running [1-9]\d* tests?$', out, re.M) or bool(r.returncode) != bool(failed): raise Broken(out[-1500:])
             if failed: return failed
         return []

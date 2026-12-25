@@ -1,5 +1,4 @@
 program	BASE	NEW	result
-programs/build/closures/objects_with_different_callables.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/back_to_plain_weak.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork	exit 0	exit 0	same code
@@ -176,6 +175,7 @@ programs/build/closures/move_vec_capture.bork	exit 0	exit 0	same code
 programs/build/closures/nested_fnmut_assigns_fresh_string.bork	exit 0	exit 0	same code
 programs/build/closures/nested_fnmut_updates_outer.bork	exit 0	exit 0	same code
 programs/build/closures/non_move_ref_capture.bork	exit 0	exit 0	same code
+programs/build/closures/objects_with_different_callables.bork	exit 0	exit 0	same code
 programs/build/closures/outer_name_before_shadowing_decl.bork	exit 0	exit 0	same code
 programs/build/closures/owned_values_with_refs.bork	exit 0	exit 0	same code
 programs/build/closures/trailing_with_capture.bork	exit 0	exit 0	same code
