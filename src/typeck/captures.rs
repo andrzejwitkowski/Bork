@@ -48,8 +48,8 @@ macro_rules! cap_count {
 struct Scan<'a> {
     /// Whether a receiver type is the prelude's `Vec`: only its mutating methods write what they borrow.
     is_vec: Option<&'a dyn Fn(TyId) -> bool>,
-    /// What calling a value of a type asks of its owner, and what of that decides how the owner is captured (`TyCtx::closure_capture_kind`).
-    call_kinds: Option<&'a dyn Fn(TyId) -> (ClosureKind, ClosureKind)>,
+    /// What calling a value of a type asks of its owner (`Env::callable_kind`).
+    call_kind: Option<&'a dyn Fn(TyId) -> ClosureKind>,
     declared: HashSet<String>,
     /// Undo log for `declared`: names newly inserted at the current or inner scope.
     declared_undo: Vec<String>,
@@ -73,18 +73,18 @@ struct Scan<'a> {
 }
 
 /// Names the closure uses from outside (`outer_ty` gives the type of a binding outside it, `None`
-/// for any other name), in name order with each capture's [`CaptureMode`] (D1), the strongest call
-/// contract its body needs, and the temporary `capture_kind` kept until the HIR/MIR/LLVM wiring commit.
+/// for any other name), in name order with each capture's [`CaptureMode`] (D1), and the strongest call
+/// contract its body needs (`ClosureKind`).
 pub(super) fn analyze(
     is_move: bool,
     params: &[HirParam],
     body: &HirBlock,
     outer_ty: impl Fn(&str) -> Option<TyId>,
     is_copy: impl Fn(TyId) -> bool,
-    call_kinds: impl Fn(TyId) -> (ClosureKind, ClosureKind),
+    call_kind: impl Fn(TyId) -> ClosureKind,
     is_vec: impl Fn(TyId) -> bool,
-) -> (Vec<(String, TyId, CaptureMode)>, ClosureKind, ClosureKind) {
-    let mut scan = Scan { is_vec: Some(&is_vec), call_kinds: Some(&call_kinds), ..Scan::default() };
+) -> (Vec<(String, TyId, CaptureMode)>, ClosureKind) {
+    let mut scan = Scan { is_vec: Some(&is_vec), call_kind: Some(&call_kind), ..Scan::default() };
     for p in params {
         scan.declare(&p.name);
     }
@@ -97,16 +97,15 @@ pub(super) fn analyze(
     // The call node carries a plain `Fn` function type; the binding holds the real kind: a closure type, a `Func` written with `FnMut`/`FnOnce`, or a bounded parameter.
     for name in std::mem::take(&mut scan.called) {
         let Some(ty) = outer_ty(&name) else { continue };
-        let (kind, capture_kind) = call_kinds(ty);
-        if kind == ClosureKind::FnOnce {
-            scan.used_up.insert(name.clone());
-        }
-        match capture_kind {
+        match call_kind(ty) {
             ClosureKind::Fn => {}
             ClosureKind::FnMut => {
                 scan.assigned.insert(name);
             }
-            ClosureKind::FnOnce => scan.moved.push((name, ty)),
+            ClosureKind::FnOnce => {
+                scan.used_up.insert(name.clone());
+                scan.moved.push((name, ty));
+            }
         }
     }
     let used: Vec<(String, TyId)> = scan
@@ -124,17 +123,12 @@ pub(super) fn analyze(
         .collect();
     let any_moved = !moved_non_copy.is_empty();
     let any_assigned = scan.assigned.iter().any(|n| captured_names.contains(n.as_str()));
-    let capture_kind = if any_moved {
+    let kind = if any_moved || scan.used_up.iter().any(|n| captured_names.contains(n.as_str())) {
         ClosureKind::FnOnce
     } else if any_assigned {
         ClosureKind::FnMut
     } else {
         ClosureKind::Fn
-    };
-    let kind = if scan.used_up.iter().any(|n| captured_names.contains(n.as_str())) {
-        ClosureKind::FnOnce
-    } else {
-        capture_kind
     };
     // D1: pure `FnMut` (and `FnMut` + `FnOnce` field call) keeps `ByAddress` for read-only siblings;
     // mixed `FnOnce` (moves + writes) uses `ByValue` for read-only, `ByAddress` for written-only, and `InPlace` for moved.
@@ -151,7 +145,7 @@ pub(super) fn analyze(
             (name, ty, mode)
         })
         .collect();
-    (captures, kind, capture_kind)
+    (captures, kind)
 }
 
 /// The name at the start of a path of fields.
@@ -375,13 +369,15 @@ impl Scan<'_> {
                 }
                 // A closure held by a field belongs to the object: calling an `FnMut` writes the object, as an assignment to the field does, and calling an `FnOnce`
                 // uses it up. The callee has the type of the field, so nothing is looked up.
-                if let (K::ObjectField { .. }, Some(object), Some(kinds)) = (&callee.kind, root(callee), self.call_kinds) {
-                    let (kind, capture_kind) = kinds(callee.ty);
-                    if capture_kind == ClosureKind::FnMut {
-                        self.write(object);
-                    }
-                    if kind == ClosureKind::FnOnce && self.note(object) {
-                        self.used_up.insert(object.to_string());
+                if let (K::ObjectField { .. }, Some(object), Some(kind_of)) = (&callee.kind, root(callee), self.call_kind) {
+                    match kind_of(callee.ty) {
+                        ClosureKind::Fn => {}
+                        ClosureKind::FnMut => self.write(object),
+                        ClosureKind::FnOnce => {
+                            if self.note(object) {
+                                self.used_up.insert(object.to_string());
+                            }
+                        }
                     }
                 }
                 if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {

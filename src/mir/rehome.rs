@@ -366,7 +366,7 @@ mod tests {
             ("the source is the temporary that a local was filled from", Box::new(move |x| if let StmtKind::Ref(RefOp::Clone { src, .. }) = &mut x.blocks[b].stmts[i - 1].kind { *src = Operand::Copy(Place::local(behind)) })),
             ("the source is a temporary", Box::new(move |x| x.locals[source.0 as usize].kind = LocalKind::Temp)),
             ("the source is borrowed", add(0, StmtKind::Borrow { dst: Place::local(Local(0)), src: Place::local(source), rw: true })),
-            ("the source is captured", add(0, StmtKind::Assign(Place::local(Local(0)), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(Place::local(source))], by_ref: true, owned_refs: vec![false], arena: ArenaTarget::Current }))),
+            ("the source is captured", add(0, StmtKind::Assign(Place::local(Local(0)), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(Place::local(source))], modes: vec![crate::hir::CaptureMode::ByAddress], owned_refs: vec![false], arena: ArenaTarget::Current }))),
             ("the source is written by a call", call(source)),
             ("one of two values of the source is unknown", Box::new(move |x| {
                 let (t3, unknown) = (Local(x.locals.len() as u32), Local(x.locals.len() as u32 + 1));

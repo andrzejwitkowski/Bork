@@ -352,13 +352,13 @@ fn check(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, bo
                                 return None;
                             }
                         }
-                        Rvalue::Closure { function: target, captures, by_ref, arena, .. } => {
+                        Rvalue::Closure { function: target, captures, modes, arena, .. } => {
                             let (_, f) = callees.get(target.as_str())?;
-                            if !callable(cx, dty) || f.env_params != Some(captures.len()) || (f.env_mode == crate::hir::CaptureMode::ByAddress) != *by_ref || !arena_ok(arena) {
+                            if !callable(cx, dty) || f.env_params != Some(captures.len()) || f.env_modes != *modes || !arena_ok(arena) {
                                 return None;
                             }
                             captures.iter().try_for_each(|c| general(c))?;
-                            if *by_ref && !captures.iter().all(|c| matches!(c, Operand::Copy(p) if p.is_bare())) {
+                            if captures.iter().zip(modes).any(|(c, m)| *m == crate::hir::CaptureMode::ByAddress && !matches!(c, Operand::Copy(p) if p.is_bare())) {
                                 return None;
                             }
                         }
@@ -870,17 +870,25 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         let cx = self.cx;
         let n = self.function.env_params.unwrap_or(0);
         let mut fields: Vec<inkwell::types::BasicTypeEnum<'ctx>> = vec![cx.context.ptr_type(inkwell::AddressSpace::default()).into()];
-        let args = self.body.locals.iter().filter(|l| l.kind == LocalKind::Arg).take(n);
-        let by_ref = self.function.env_mode == crate::hir::CaptureMode::ByAddress;
+        let args: Vec<_> = self.body.locals.iter().filter(|l| l.kind == LocalKind::Arg).take(n).collect();
+        let modes = &self.function.env_modes;
         let address = fields[0];
         // Slot 1: the copy glue (null when the environment cannot be re-homed). Slot 2: `CLOSURE_ENV_ARENA`.
         fields.extend([address, address]);
-        let args: Vec<_> = args.collect();
-        fields.extend(args.iter().map(|l| if by_ref { address } else { cx.basic_type(l.ty).expect("checked capture type") }));
-        // A by-reference capture that carries no arena of its own is followed by the arena of the variable it names.
-        if by_ref {
-            fields.extend(args.iter().filter(|l| is_homed(cx, l.ty)).map(|_| address));
-        }
+        fields.extend(args.iter().enumerate().map(|(i, l)| {
+            if modes.get(i) == Some(&crate::hir::CaptureMode::ByAddress) {
+                address
+            } else {
+                cx.basic_type(l.ty).expect("checked capture type")
+            }
+        }));
+        // Each `ByAddress` capture that carries no arena of its own is followed by the arena of the variable it names.
+        fields.extend(
+            args.iter()
+                .enumerate()
+                .filter(|(i, l)| modes.get(*i) == Some(&crate::hir::CaptureMode::ByAddress) && is_homed(cx, l.ty))
+                .map(|_| address),
+        );
         cx.context.struct_type(&fields, false)
     }
 
@@ -912,12 +920,13 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 continue;
             }
             let ty = cx.basic_type(decl.ty).ok_or_else(|| not_yet_supported("local type", None))?;
-            // A by-reference capture is the outer variable itself: its slot is the stored address.
-            if decl.kind == LocalKind::Arg && self.function.env_mode != crate::hir::CaptureMode::ByValue && captured < self.function.env_params.unwrap_or(0) {
+            // A `ByAddress` or `InPlace` capture lives in the environment; `ByValue` is reloaded into a local slot.
+            let mode = self.function.env_modes.get(captured).copied();
+            if decl.kind == LocalKind::Arg && mode.is_some_and(|m| m != crate::hir::CaptureMode::ByValue) && captured < self.function.env_params.unwrap_or(0) {
                 let env = env.expect("closure environment");
                 let field = cx.builder.build_struct_gep(env_type.expect("closure environment type"), env, captured as u32 + CLOSURE_ENV_HEAD as u32, "capture.ref")?;
                 captured += 1;
-                let slot = if self.function.env_mode == crate::hir::CaptureMode::InPlace {
+                let slot = if mode == Some(crate::hir::CaptureMode::InPlace) {
                     // The environment owns the value: the body updates it where it lives.
                     field
                 } else {
@@ -942,23 +951,37 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             self.slots.insert(local, slot);
         }
         let ptr = cx.context.ptr_type(inkwell::AddressSpace::default());
-        if self.function.env_mode == crate::hir::CaptureMode::ByAddress {
-            let n = self.function.env_params.unwrap_or(0);
-            let args = self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(n);
-            for (k, (i, _)) in args.filter(|(_, l)| is_homed(cx, l.ty)).enumerate() {
-                let field = cx.builder.build_struct_gep(env_type.expect("closure environment type"), env.expect("closure environment"), (n + CLOSURE_ENV_HEAD + k) as u32, "capture.home")?;
-                let arena = cx.builder.build_load(ptr, field, "capture.arena")?.into_pointer_value();
-                self.capture_homes.insert(Local(i as u32), arena);
-            }
-        }
-        // Captures updated in place belong to the environment, not to this call.
-        if self.function.env_mode == crate::hir::CaptureMode::InPlace {
-            let n = self.function.env_params.unwrap_or(0);
-            let homed: Vec<Local> = self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(n).filter(|(_, l)| is_homed(cx, l.ty)).map(|(i, _)| Local(i as u32)).collect();
-            if !homed.is_empty() {
-                let field = cx.builder.build_struct_gep(env_type.expect("closure environment type"), env.expect("closure environment"), CLOSURE_ENV_ARENA as u32, "env.arena")?;
-                let arena = cx.builder.build_load(ptr, field, "env.home")?.into_pointer_value();
-                self.capture_homes.extend(homed.into_iter().map(|l| (l, arena)));
+        let n = self.function.env_params.unwrap_or(0);
+        if n > 0 {
+            let env = env.expect("closure environment");
+            let env_ty = env_type.expect("closure environment type");
+            let mut home_idx = 0usize;
+            let mut env_arena: Option<PointerValue<'ctx>> = None;
+            for (cap_i, (local_i, decl)) in self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(n).enumerate() {
+                if !is_homed(cx, decl.ty) {
+                    continue;
+                }
+                match self.function.env_modes.get(cap_i).copied() {
+                    Some(crate::hir::CaptureMode::ByAddress) => {
+                        let field = cx.builder.build_struct_gep(env_ty, env, (n + CLOSURE_ENV_HEAD + home_idx) as u32, "capture.home")?;
+                        let arena = cx.builder.build_load(ptr, field, "capture.arena")?.into_pointer_value();
+                        self.capture_homes.insert(Local(local_i as u32), arena);
+                        home_idx += 1;
+                    }
+                    Some(crate::hir::CaptureMode::InPlace) => {
+                        let arena = match env_arena {
+                            Some(a) => a,
+                            None => {
+                                let field = cx.builder.build_struct_gep(env_ty, env, CLOSURE_ENV_ARENA as u32, "env.arena")?;
+                                let a = cx.builder.build_load(ptr, field, "env.home")?.into_pointer_value();
+                                env_arena = Some(a);
+                                a
+                            }
+                        };
+                        self.capture_homes.insert(Local(local_i as u32), arena);
+                    }
+                    _ => {}
+                }
             }
         }
         for r in pushed_regions(self.body) {
@@ -1246,7 +1269,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
                 self.alloc_handle(dst, arena, size, record.get_alignment(), None, class)?;
             }
-            StmtKind::Assign(dst, Rvalue::Closure { function, captures, by_ref, owned_refs, arena }) => {
+            StmtKind::Assign(dst, Rvalue::Closure { function, captures, modes, owned_refs, arena }) => {
                 let (callee_fn, _) = self.callees[function.as_str()];
                 let code = callee_fn.as_global_value().as_pointer_value();
                 // Slot 1 is the copy glue, filled in below once the capture types are known; slot 2 the environment's arena.
@@ -1254,9 +1277,9 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 let mut fields: Vec<inkwell::types::BasicTypeEnum<'ctx>> = vec![code.get_type().into(); CLOSURE_ENV_HEAD];
                 let mut values: Vec<BasicValueEnum<'ctx>> = vec![code.into(), null.into(), null.into()];
                 let mut homes = Vec::new();
-                for c in captures {
+                for (c, &mode) in captures.iter().zip(modes) {
                     let ty = self.op_ty(c).expect("checked capture");
-                    if *by_ref {
+                    if mode == crate::hir::CaptureMode::ByAddress {
                         let (address, _) = self.place_ptr(c.place().expect("checked capture place"))?;
                         fields.push(address.get_type().into());
                         values.push(address.into());
@@ -1272,8 +1295,10 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 fields.extend(homes.iter().map(|h| h.get_type()).map(inkwell::types::BasicTypeEnum::from));
                 values.extend(homes.iter().map(|&h| BasicValueEnum::from(h)));
                 let env_ty = cx.context.struct_type(&fields, false);
-                // A by-reference environment holds addresses into live scopes and is never stored, so it has no glue.
-                if !captures.is_empty() && !*by_ref {
+                let has_by_address = modes.contains(&crate::hir::CaptureMode::ByAddress);
+                // An environment holding any `ByAddress` capture points into live scopes and is never copied, so it has no glue.
+                // INV-2.8: omitting copy glue does NOT omit `ref_register_drop` below for `owned_refs`.
+                if !captures.is_empty() && !has_by_address {
                     let tys: Vec<_> = captures.iter().map(|c| self.op_ty(c).expect("checked capture")).collect();
                     values[1] = cx.closure_copy_glue(function, env_ty, &tys, owned_refs)?.as_global_value().as_pointer_value().into();
                 }

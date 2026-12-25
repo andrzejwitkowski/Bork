@@ -545,7 +545,7 @@ fn check_closure_body(
     env.loop_depth = outer_loops;
 
     env.mismatch("closure body", body_ty, closure_ret, None);
-    let (used, kind, capture_kind) = super::super::captures::analyze(closure.is_move, &params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
+    let (used, kind) = super::super::captures::analyze(closure.is_move, &params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
     if let Some(listed) = &closure.captures {
         let names: Vec<(String, TyId)> = used.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
         check_capture_list(listed, &names, env);
@@ -553,8 +553,7 @@ fn check_closure_body(
     let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty, mode)| HirCapture { name, ty, mode }).collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
-    env.tcx.set_closure_capture_kind(ty, capture_kind);
-    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures, capture_kind }, ty)
+    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures }, ty)
 }
 
 fn arg_matches_param(tcx: &TyCtx, got: TyId, expected: TyId) -> bool {

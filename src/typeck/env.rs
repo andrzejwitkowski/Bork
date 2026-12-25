@@ -343,12 +343,6 @@ impl<'a> Env<'a> {
         })
     }
 
-    /// [`Env::callable_kind`], and the part of it that decides how the caller captures the value.
-    pub(super) fn callable_kinds(&self, ty: TyId) -> (crate::ty::ClosureKind, crate::ty::ClosureKind) {
-        let kind = self.callable_kind(ty);
-        (kind, self.tcx.closure_capture_kind(ty).unwrap_or(kind))
-    }
-
     /// A `Func`-typed parameter may be handed a view closure (a plain closure borrowing its captures); its type does
     /// not say so, so the callee treats it as one and cannot return or store it.
     pub(super) fn mark_func_param_view(&mut self, name: &str, ty: TyId) {

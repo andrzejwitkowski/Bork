@@ -868,13 +868,32 @@ pub struct Summaries {
     views: BTreeMap<String, String>,
     /// #530: the parameter types and the return type of each uniquely named body (`verify::check_flows`).
     sigs: BTreeMap<String, (Vec<TyId>, TyId)>,
+    /// #558: whether each capture parameter of a lifted closure body is never written/borrowed `&rw` in that body.
+    read_only_captures: BTreeMap<String, Vec<bool>>,
+}
+
+/// Whether lifted closure `body` never writes, mutably borrows, or passes `ByAddress` its capture argument `i`.
+fn capture_is_read_only(body: &Body, i: usize) -> bool {
+    let target = Local((i + 1) as u32);
+    !body.blocks.iter().flat_map(|b| &b.stmts).any(|s| match &s.kind {
+        StmtKind::Assign(dst, _) if dst.local == target => true,
+        StmtKind::Borrow { src, rw: true, .. } if src.local == target => true,
+        StmtKind::Move { src, .. } if src.local == target => true,
+        StmtKind::Ref(RefOp::Store { slot, .. }) if slot.local == target => true,
+        StmtKind::Ref(RefOp::Rehome { dst, .. }) if dst.local == target => true,
+        StmtKind::Ref(RefOp::Create { dst, .. }) if dst.local == target => true,
+        StmtKind::Assign(_, Rvalue::Closure { captures, modes, .. }) => {
+            captures.iter().zip(modes).any(|(c, m)| *m == crate::hir::CaptureMode::ByAddress && c.place().is_some_and(|p| p.local == target))
+        }
+        _ => false,
+    })
 }
 
 /// #530: a closure that captures a variable holding a handle by address may write it when it is called, and the facts of the variable do not
 /// follow (#533): what is made from it then may target anything.
 fn captures_handle_by_address(body: &Body, tcx: &TyCtx, r: &Rvalue) -> bool {
     let handle = |c: &Operand| c.place().is_none_or(|p| place_ty(body, tcx, p).is_none_or(|t| tcx.is_managed_ref(t) || tcx.holds_object(t)));
-    matches!(r, Rvalue::Closure { by_ref: true, captures, .. } if captures.iter().any(handle))
+    matches!(r, Rvalue::Closure { modes, captures, .. } if modes.iter().zip(captures).any(|(m, c)| *m == crate::hir::CaptureMode::ByAddress && handle(c)))
 }
 
 /// #530: a buffer has no layout to look into, so any may hold one.
@@ -882,19 +901,23 @@ fn may_hold_arena_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {
     may_hold(body, tcx, ty, |c, t| c.is_arena_ref(t) || c.any_buf_elem(t).is_some())
 }
 
-/// #530: whether what this closure captured by value stays what it was: a closure that takes its captures as an `Fn` does only reads them, the type checker sees to that.
-fn only_reads(tcx: &TyCtx, closure: Option<TyId>, by_ref: bool) -> bool {
-    !by_ref && closure.and_then(|t| tcx.closure_capture_kind(t)) == Some(crate::ty::ClosureKind::Fn)
+/// #530 / #558: whether capture `i` stays what it was: never `ByAddress`, and either `ByValue` or proven never written in the closure body.
+fn capture_fixed(mode: crate::hir::CaptureMode, read_only: bool) -> bool {
+    mode != crate::hir::CaptureMode::ByAddress && (mode == crate::hir::CaptureMode::ByValue || read_only)
 }
 
 /// #530: a closure that captures an `ArenaRef`, alone or in an object, may write another one there without making a `Ref`; an `Fn` closure
 /// not the variable itself, but others may know the object. The body of a closure that is called may make one too, and which body that is, is not known.
-fn may_capture_arena_ref(body: &Body, tcx: &TyCtx) -> bool {
+fn may_capture_arena_ref(body: &Body, tcx: &TyCtx, read_only: &BTreeMap<String, Vec<bool>>) -> bool {
     let ty = |p: &Place| place_ty(body, tcx, p);
     let holds = |fixed: bool, c: &Operand| c.place().is_some_and(|p| ty(p).is_none_or(|t| !(fixed && tcx.is_managed_ref(t)) && may_hold_arena_ref(body, tcx, t)));
     body.blocks.iter().any(|b| {
         matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. }))
-            || b.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Closure { captures, by_ref, .. }) if captures.iter().any(|c| holds(only_reads(tcx, ty(d), *by_ref), c))))
+            || b.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) if captures.iter().enumerate().any(|(i, c)| {
+                let mode = modes.get(i).copied().unwrap_or(crate::hir::CaptureMode::InPlace);
+                let ro = read_only.get(function).and_then(|v| v.get(i)).copied().unwrap_or(false);
+                holds(capture_fixed(mode, ro), c)
+            })))
     })
 }
 
@@ -989,11 +1012,19 @@ impl Summaries {
         let sig_of = |b: &Body| Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty));
         let sigs = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
+        effect_only.read_only_captures = closure_bodies
+            .iter()
+            .filter_map(|&name| {
+                let cb = unique.get(name)?;
+                let n = cb.locals.iter().filter(|l| l.kind == LocalKind::Arg).count();
+                Some((name.to_string(), (0..n).map(|i| capture_is_read_only(cb, i)).collect()))
+            })
+            .collect();
         effect_only.views = super::verify::views(&bodies, tcx, &effect_only);
         // Check `field_effects` helper on `effect_only` without cloning for production callers.
         for scc in &sccs {
             effect_only.captures_refs_only.extend(scc.iter().cloned());
-            if scc.iter().any(|m| may_capture_arena_ref(unique[m.as_str()], tcx) || calls_in_body(unique[m.as_str()]).iter().any(|c| !effect_only.captures_refs_only.contains(*c))) {
+            if scc.iter().any(|m| may_capture_arena_ref(unique[m.as_str()], tcx, &effect_only.read_only_captures) || calls_in_body(unique[m.as_str()]).iter().any(|c| !effect_only.captures_refs_only.contains(*c))) {
                 for m in scc {
                     effect_only.captures_refs_only.remove(m);
                 }
@@ -1132,6 +1163,7 @@ fn build_final_summaries(
         // Without Phase B its other premises were dropped, and this one with them.
         closures_keep: effect_only.closures_keep && phase_b.is_some(),
         captures_refs_only: effect_only.captures_refs_only.clone(),
+        read_only_captures: effect_only.read_only_captures.clone(),
         views: effect_only.views.clone(),
         sigs: effect_only.sigs.clone(),
         ..Summaries::default()
@@ -1964,8 +1996,8 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
         if let StmtKind::ArenaCreateDynamic { dst, scoped: false, .. } = &s.kind {
             cx.unscoped.insert(*dst);
         }
-        if let StmtKind::Assign(_, Rvalue::Closure { by_ref: true, captures, .. }) = &s.kind {
-            cx.by_address.extend(captures.iter().filter_map(Operand::place).map(|p| p.local));
+        if let StmtKind::Assign(_, Rvalue::Closure { modes, captures, .. }) = &s.kind {
+            cx.by_address.extend(captures.iter().zip(modes).filter(|(_, m)| **m == crate::hir::CaptureMode::ByAddress).filter_map(|(c, _)| c.place()).map(|p| p.local));
         }
     }
     cx
@@ -5054,9 +5086,8 @@ impl Ctx<'_> {
                 }
             }
             // A captured `Ref` the environment owns is a lease from the environment's arena.
-            StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, by_ref }) => {
+            StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, modes }) => {
                 let owner = self.resolve(arena, region, st);
-                let fixed = only_reads(self.tcx, self.place_ty(dst), *by_ref);
                 let mut is_local_env = !captures.is_empty()
                     && (matches!(owner, Some(Own::Lex(_)))
                         || owner.is_some_and(|o| matches!(o, Own::Dyn(_)) && self.scoped_parent(o).is_some()));
@@ -5066,13 +5097,16 @@ impl Ctx<'_> {
                 let mut param_opaque = false;
                 let mut target_sites = BTreeSet::new();
                 let mut ct_incomplete = false;
-                for (c, owned) in captures.iter().zip(owned_refs) {
+                for (i, (c, owned)) in captures.iter().zip(owned_refs).enumerate() {
+                    let mode = modes.get(i).copied().unwrap_or(crate::hir::CaptureMode::InPlace);
+                    let ro = self.sums.read_only_captures.get(function).and_then(|v| v.get(i)).copied().unwrap_or(false);
+                    let fixed = capture_fixed(mode, ro);
                     if let Some(p) = c.place() {
                         is_local_env |= self.has_local_env(st, p);
                     }
                     let is_ref = c.place().is_some_and(|p| p.is_bare() && self.is_ref_local(p.local));
                     if is_ref {
-                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference. A closure that is not `Fn` may
+                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference. A capture that is not fixed may
                         // write an `ArenaRef` there without making a `Ref`, so `adap_open` would not tell.
                         let (tg, adaptive) = (self.op_targets(st, c), c.place().and_then(|p| self.place_ty(p)).is_some_and(|t| self.tcx.is_adap_ref(t)));
                         caps.extend(if adaptive || fixed { tg } else { rewritable(tg) });

@@ -70,7 +70,7 @@ fn take_closure_nodes(root: &mut ArenaNode, out: &mut HashMap<AstId, ArenaNode>)
 fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, name: String, closure: HirExpr, tcx: &TyCtx) -> (HirFunction, HirExpr) {
     let ty = closure.ty;
     let span = closure.span;
-    let HirExprKind::Closure { params, body, captures, is_move, capture_kind, .. } = closure.kind else { unreachable!("lift_one gets a closure") };
+    let HirExprKind::Closure { params, body, captures, is_move, .. } = closure.kind else { unreachable!("lift_one gets a closure") };
     let (_, ret) = tcx.func_sig(ty).expect("a closure has a signature");
     // A closure's value is its last expression; a function must `return` it.
     let mut body = body;
@@ -81,6 +81,7 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
             body.statement_spans.truncate(body.stmts.len());
         }
     }
+    let env_modes: Vec<crate::hir::CaptureMode> = captures.iter().map(|c| c.mode).collect();
     let capture_params = captures.iter().map(|c| HirParam { kind: crate::ast::BindingKind::Val, name: c.name.clone(), ty: c.ty });
     let function = HirFunction {
         name: name.clone(),
@@ -88,12 +89,7 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
         name_span: span.unwrap_or(outer_span),
         source: outer_source,
         env_params: Some(captures.len()),
-        env_mode: match (capture_kind, is_move) {
-            (crate::hir::ClosureKind::FnMut, false) => crate::hir::CaptureMode::ByAddress,
-            // `FnOnce` too: a capture moved out nulls the environment's slot, so its release does not run twice.
-            (crate::hir::ClosureKind::FnMut, true) | (crate::hir::ClosureKind::FnOnce, _) => crate::hir::CaptureMode::InPlace,
-            _ => crate::hir::CaptureMode::ByValue,
-        },
+        env_modes: env_modes.clone(),
         params: capture_params.chain(params).collect(),
         return_ty: ret,
         callable_rets: Vec::new(),
@@ -104,7 +100,7 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
         .iter()
         .map(|c| HirExpr::new(HirExprKind::Ident { name: c.name.clone(), use_kind: use_kind(c.ty) }, c.ty))
         .collect();
-    let mut make = HirExpr::new(HirExprKind::MakeClosure { function: name, captures: values, capture_kind, is_move }, ty);
+    let mut make = HirExpr::new(HirExprKind::MakeClosure { function: name, captures: values, modes: env_modes, is_move }, ty);
     make.span = span;
     (function, make)
 }

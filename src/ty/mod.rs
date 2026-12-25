@@ -110,7 +110,7 @@ pub struct TyCtx {
     vec_class: Option<DefId>,
     segvec_class: Option<DefId>,
     /// The kind and `move`-ness of each `TyData::Closure`, and the kind that decides how it takes its captures, by its id.
-    closure_kinds: Vec<(ClosureKind, bool, ClosureKind)>,
+    closure_kinds: Vec<(ClosureKind, bool)>,
     /// The prelude's `Fn`, `FnMut`, `FnOnce` (RFC 0007), found by origin, not name.
     fn_traits: [Option<DefId>; 3],
 }

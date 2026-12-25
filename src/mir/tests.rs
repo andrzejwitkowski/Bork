@@ -633,7 +633,7 @@ fn a_closure_environment_owns_a_counted_lease_only_when_its_arena_is_older_than_
             (R1, create_scoped(ArenaTarget::Current)),
             (R1, StmtKind::Ref(RefOp::Create { dst: p(1), source: ArenaTarget::Current, target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false })),
         ];
-        let closure = (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
+        let closure = (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], modes: vec![crate::hir::CaptureMode::InPlace], owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
         let mut v = vec![(R0, StmtKind::RegionEnter(R0))];
         if free_first {
             v.push(free.clone());
@@ -803,7 +803,7 @@ fn register_strong_root_is_counted_whatever_the_creation_order() {
 /// The closure capture of the `Weak` exemption test, in a loop (order proven for the current instances) or with its region entered again.
 fn capture_loop(reenter: bool) -> Body {
     let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
-    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
+    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], modes: vec![crate::hir::CaptureMode::InPlace], owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
     let body = vec![(R1, create_scoped(ArenaTarget::Current)), create_into(1, 2), free, closure];
     if reenter {
         // r1 is left and entered again, so every arena of the first pass is gone and `_2` is a new instance.
@@ -946,7 +946,7 @@ fn a_target_made_in_the_loop_after_a_free_owner_is_not_older_than_it() {
     // Negative of the loop test: the free owner is made once before the loop, the scoped target on every iteration, so the
     // target is the younger arena and the older-target exemption must not apply.
     let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
-    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], by_ref: false, owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
+    let closure = (R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Move(p(1))], modes: vec![crate::hir::CaptureMode::InPlace], owned_refs: vec![true], arena: ArenaTarget::Fresh(8) }));
     let b = lbody(
         &env(),
         vec![
@@ -1155,7 +1155,7 @@ fn captured(use_it: Option<TermKind>) -> Body {
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
         create_into(1, 2),
-        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current })),
+        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], modes: vec![crate::hir::CaptureMode::ByValue], owned_refs: vec![false], arena: ArenaTarget::Current })),
         (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
     ];
     let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
@@ -1199,7 +1199,7 @@ fn closure_head() -> Vec<(RegionId, StmtKind)> {
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
         create_into(1, 2),
-        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current })),
+        (R1, StmtKind::Assign(p(6), Rvalue::Closure { function: "f".into(), captures: vec![Operand::Copy(p(1))], modes: vec![crate::hir::CaptureMode::ByValue], owned_refs: vec![false], arena: ArenaTarget::Current })),
         (R1, StmtKind::Ref(RefOp::Drop(Operand::Move(p(1))))),
     ]
 }
@@ -1208,7 +1208,7 @@ fn closure_head() -> Vec<(RegionId, StmtKind)> {
 fn a_closure_capturing_a_capturing_closure_does_not_leave_the_body() {
     // `_6` captured the scoped `Ref`; `_0` (an int-typed closure value, so only its captures speak) captured `_6`, and is passed on.
     let mut head = closure_head();
-    head.push((R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "g".into(), captures: vec![Operand::Copy(p(6))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current })));
+    head.push((R1, StmtKind::Assign(p(0), Rvalue::Closure { function: "g".into(), captures: vec![Operand::Copy(p(6))], modes: vec![crate::hir::CaptureMode::ByValue], owned_refs: vec![false], arena: ArenaTarget::Current })));
     let tail = vec![(R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
     let call = TermKind::Call { callee: "h".into(), args: vec![Operand::Copy(p(0))], hidden: vec![], dest: p(7), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
     has(&lmsgs(&lbody(&env(), vec![head, tail], vec![call, TermKind::Return])), "passed to a call");
@@ -2514,7 +2514,7 @@ fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
     let zero = || Operand::Const(Const::Int(0));
     let intrinsic = |op, dst: Option<Place>, args: Vec<Operand>, arena: Option<ArenaTarget>| StmtKind::Intrinsic { dst, op, args, arena };
     let current = || Some(ArenaTarget::Current);
-    let closure = |captures: Vec<Operand>, dst: Place| StmtKind::Assign(dst, Rvalue::Closure { function: "g".into(), owned_refs: vec![false; captures.len()], captures, by_ref: false, arena: ArenaTarget::Current });
+    let closure = |captures: Vec<Operand>, dst: Place| StmtKind::Assign(dst, Rvalue::Closure { function: "g".into(), owned_refs: vec![false; captures.len()], modes: vec![crate::hir::CaptureMode::ByValue; captures.len()], captures, arena: ArenaTarget::Current });
     let observe = |value: Place| StmtKind::Observe { obs: Local(2), object: w(0).local, absent: Local(2), value: copy(value) };
     type Make<'a> = Box<dyn Fn(&dyn Fn(u32) -> Place) -> StmtKind + 'a>;
     let stmts: Vec<(&str, Make)> = vec![
@@ -2684,7 +2684,7 @@ fn a_flow_between_types_that_differ_inside_is_refused() {
             };
             let value = || Operand::Copy(p(3));
             let call = TermKind::Call { callee: "g".into(), args: vec![value()], hidden: vec![], dest: p(1), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
-            let capture = StmtKind::Assign(p(5), Rvalue::Closure { function: "g".into(), owned_refs: vec![false], captures: vec![value()], by_ref: false, arena: ArenaTarget::Current });
+            let capture = StmtKind::Assign(p(5), Rvalue::Closure { function: "g".into(), owned_refs: vec![false], modes: vec![crate::hir::CaptureMode::ByValue], captures: vec![value()], arena: ArenaTarget::Current });
             for (how, m) in [("Assign", make(vec![StmtKind::Assign(p(4), Rvalue::Use(value()))], TermKind::Return)), ("call argument", make(vec![], call)), ("closure capture", make(vec![capture], TermKind::Return))] {
                 let words = format!("T1: {how}: a value of `{}` flows into `{}`", e.tcx.display(a), e.tcx.display(b));
                 let found = verify_with(&m, &e.tcx, &sums);

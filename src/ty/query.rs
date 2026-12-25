@@ -619,26 +619,11 @@ impl TyCtx {
         }
     }
 
-    /// What decides how a closure takes its captures. It is weaker than [`TyCtx::closure_kind`] only for a closure that uses up an `FnOnce` held by a field (`typeck/captures.rs`).
-    pub fn closure_capture_kind(&self, ty: TyId) -> Option<ClosureKind> {
-        match self.data(ty) {
-            TyData::Closure { id, .. } => Some(self.closure_kinds[*id as usize].2),
-            _ => self.closure_kind(ty),
-        }
-    }
-
     /// A fresh closure type: each call is a new closure expression (RFC 0007).
     pub fn closure(&mut self, params: Vec<TyId>, ret: TyId, kind: ClosureKind, is_move: bool, captures: Vec<TyId>) -> TyId {
         let id = self.closure_kinds.len() as u32;
-        self.closure_kinds.push((kind, is_move, kind));
+        self.closure_kinds.push((kind, is_move));
         self.add(TyData::Closure { id, params, ret, captures })
-    }
-
-    /// Lets the closure type `ty` take its captures as a weaker kind does.
-    pub fn set_closure_capture_kind(&mut self, ty: TyId, capture_kind: ClosureKind) {
-        if let TyData::Closure { id, .. } = *self.data(ty) {
-            self.closure_kinds[id as usize].2 = capture_kind;
-        }
     }
 
     #[cfg(test)]

@@ -1275,7 +1275,9 @@ fun hold(r: Ref<N>): () -> i32 {\n    val c: ArenaRef<N> = r\n    return move (c
         let by_address = |b: &mut bork::mir::Body| {
             scope_class("N")(b);
             for s in b.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
-                if let bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { by_ref, .. }) = &mut s.kind { *by_ref = true }
+                if let bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { modes, .. }) = &mut s.kind {
+                    modes.fill(bork::hir::CaptureMode::ByAddress);
+                }
             }
         };
         assert!(findings_with(&source, by_address).iter().any(|m| m.starts_with("fn main") && m.contains("passed to a call")), "by address, {what}");

@@ -874,7 +874,7 @@ mod tests {
             s.extend(rooted.then(|| root(ArenaTarget::Current, 2)));
             s.extend([
                 alloc(8, ArenaTarget::Fresh(2)),
-                StmtKind::Assign(p(9), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current }),
+                StmtKind::Assign(p(9), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], modes: vec![crate::hir::CaptureMode::ByValue], owned_refs: vec![false], arena: ArenaTarget::Current }),
                 SP,
                 assign(0, 9),
             ]);
@@ -1434,7 +1434,7 @@ mod tests {
             TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![hidden], dest: p(dest), target: Some(BlockId(3)), ret_borrows: if borrow { vec![0] } else { vec![] }, vec_method: None, ret_origin: RetOrigin::Fresh }
         };
         let mut head = vec![StmtKind::RegionEnter(R0), create(7), StmtKind::RegionEnter(R1), root(ArenaTarget::Region(R1), 7)];
-        head.extend(closure.then(|| StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![], by_ref: false, owned_refs: vec![], arena: ArenaTarget::Current })));
+        head.extend(closure.then(|| StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![], modes: vec![], owned_refs: vec![], arena: ArenaTarget::Current })));
         if shape == 1 {
             head.extend([create(2), root(ArenaTarget::Current, 2)]);
         }
@@ -1506,7 +1506,7 @@ mod tests {
         s.extend(env_rooted.then(|| root(ArenaTarget::Current, 2)));
         s.extend(arg_rooted.then(|| root(ArenaTarget::Current, 7)));
         s.extend([alloc(8, ArenaTarget::Fresh(2)), alloc(9, ArenaTarget::Fresh(7))]);
-        s.push(StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], by_ref: false, owned_refs: vec![false], arena: ArenaTarget::Current }));
+        s.push(StmtKind::Assign(p(17), Rvalue::Closure { function: "k".into(), captures: vec![Operand::Copy(p(8))], modes: vec![crate::hir::CaptureMode::ByValue], owned_refs: vec![false], arena: ArenaTarget::Current }));
         let t = TermKind::CallClosure { callee: Operand::Copy(p(17)), args: vec![Operand::Copy(p(9))], hidden: vec![ArenaTarget::Current], dest: p(10), target: Some(BlockId(1)) };
         state(e, &mk(e, vec![(s, t), (vec![SP, assign(0, 10)], TermKind::Return)]))
     }
