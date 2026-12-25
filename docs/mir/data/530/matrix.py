@@ -9,12 +9,13 @@ def check(bork, source, debug):
     with tempfile.TemporaryDirectory() as t: return run(bork, source, debug, t+'/program')
 
 def run(bork, source, debug, out):
-    want = re.search(r'^// EXPECTED: stdout "(.*)", exit (\d+)', open(source).read(), re.M); rows = []
+    text = open(source).read(); rows = []
+    want = re.search(r'^// EXPECTED: stdout "(?P<out>.*)", exit (?P<code>\d+)', text, re.M)
     b = subprocess.run([bork, 'build', *(['-g'] if debug else []), '-o', out, source], capture_output=True, text=True, env=CLEAN)
     if b.returncode: return [(source, debug, 'build', b.stderr[:300])]
     for policy, eager in MODES:
         r = subprocess.run([out], capture_output=True, text=True, timeout=60, env={**CLEAN, 'BORK_ADAPTIVE_GC': policy, 'BORK_ADAPTIVE_GC_EAGER': eager, 'BORK_ARENA_STATS': '1', **({'BORK_LEASE_AUDIT': '1'} if debug else {})})
-        bad = [] if (r.stdout, r.returncode) == (want[1].replace('\\n', '\n'), int(want[2])) else [f'exit {r.returncode}, {r.stdout!r} {r.stderr[:200]}']
+        bad = [] if (r.stdout, r.returncode) == (want['out'].replace('\\n', '\n'), int(want['code'])) else [f'exit {r.returncode}, {r.stdout!r} {r.stderr[:200]}']
         if debug:
             line = re.search(r'^BORK_LEASE_AUDIT ordered_leases=.*$', r.stderr, re.M); audit = dict(x.split('=') for x in line[0].split()[1:]) if line else {}
             bad += [f'{k}={audit.get(k)}' for k in ZERO if audit.get(k) != '0']

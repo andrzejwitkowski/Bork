@@ -1,0 +1,74 @@
+// WHAT THIS TESTS (#538)
+// A callee makes a closure that keeps a `Ref`, alone or in an object, and the caller hands it on while an unrelated object lives in a scoped arena (`o`).
+// The closure keeps no `ArenaRef`, so nothing can write a target there that the caller does not know about. `other` keeps one, and says nothing about these.
+// The graph is a -> b -> c, acyclic: nothing is left behind.
+// EXPECTED: stdout "2\n4\n3\n1\n", exit 10, in every configuration.
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class Other {
+    id: i32
+}
+class Task {
+    go: () -> i32
+}
+fun hold(r: Ref<Node>): () -> i32 {
+    return move (r) { -> if val x = r { x.id } else { 0 } }
+}
+fun wrap(r: Ref<Node>): Task {
+    return Task(hold(r))
+}
+fun other(o: ArenaRef<Other>): () -> i32 {
+    return move (o) { -> if val x = o { x.id } else { 0 } }
+}
+fun run(f: () -> i32): i32 {
+    return f()
+}
+fun twice(t: &Task): i32 {
+    return t.go() + t.go()
+}
+fun handedOn(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val x = a {
+        val f = hold(x.peer)
+        return run(f)
+    }
+    return 0
+}
+fun inObject(a: Ref<Node>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    if val x = a {
+        val t = wrap(x.peer)
+        return twice(&t)
+    }
+    return 0
+}
+fun outlives(a: Ref<Node>): i32 {
+    var kept: Ref<Node> = None
+    {
+        val o: ArenaRef<Other> = Other(1)
+        if val x = a { if val y = x.peer { kept = y.peer } }
+        val f = hold(move kept)
+        return run(f)
+    }
+}
+fun plain(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val f = other(o)
+    return f()
+}
+fun main(): i32 {
+    val c: Ref<Node> = Node(3, None)
+    val b: Ref<Node> = Node(2, c)
+    val a: Ref<Node> = Node(1, b)
+    val r1 = handedOn(a)
+    val r2 = inObject(a)
+    val r3 = outlives(a)
+    val r4 = plain()
+    println(r1)
+    println(r2)
+    println(r3)
+    println(r4)
+    return r1 + r2 + r3 + r4
+}

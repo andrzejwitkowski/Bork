@@ -1,6 +1,8 @@
 programs/build/adaptive_refs/back_to_plain_weak.bork: hits=116 hash=4ca94ddce2dfb86b
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork: hits=162 hash=1a00c0eeec30aca2
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: hits=139 hash=8ee8c89afc9de8b1
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: hits=140 hash=27ec90dbe2c13874
+programs/build/adaptive_refs/closure_type_argument_flows.bork: hits=317 hash=4bb7638fc05b2ed3
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: hits=171 hash=679834ec0803dc79
 programs/build/adaptive_refs/conversion_matrix.bork: hits=69 hash=ea9997b47f52d030
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: hits=14 hash=7a549cdde489e59c
@@ -145,6 +147,7 @@ programs/build/closures/closure_param_from_earlier_projection.bork: hits=52 hash
 programs/build/closures/closure_ref_loop_and_late_caps.bork: hits=86 hash=6022b6e688e892b6
 programs/build/closures/closure_ref_passed_to_call.bork: hits=133 hash=da1a95514d2d3b41
 programs/build/closures/closure_ref_with_object.bork: hits=64 hash=33b4ca19a14a3841
+programs/build/closures/closure_type_argument.bork: hits=56 hash=34abe030055fbb6b
 programs/build/closures/doc_example.bork: hits=26 hash=a5ff3ad279ff8204
 programs/build/closures/fnmut_assigns_fresh_string.bork: hits=41 hash=d0b9ba70aa0cae5e
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork: hits=45 hash=984b3bd2e316f9ce
@@ -171,6 +174,7 @@ programs/build/closures/move_vec_capture.bork: hits=104 hash=05a0f04d7370ed45
 programs/build/closures/nested_fnmut_assigns_fresh_string.bork: hits=59 hash=c2c2db9ab11d57d3
 programs/build/closures/nested_fnmut_updates_outer.bork: hits=39 hash=1bbf6b0413abf5a7
 programs/build/closures/non_move_ref_capture.bork: hits=164 hash=b050f665d0d5755b
+programs/build/closures/objects_with_different_callables.bork: hits=61 hash=fb5763953a28c197
 programs/build/closures/outer_name_before_shadowing_decl.bork: hits=18 hash=32de009bebc3569e
 programs/build/closures/owned_values_with_refs.bork: hits=138 hash=c8c2b01d20626e46
 programs/build/closures/trailing_with_capture.bork: hits=26 hash=8e762c9b32a32c8a

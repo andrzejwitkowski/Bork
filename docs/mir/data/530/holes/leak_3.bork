@@ -1,0 +1,38 @@
+class N { id: i32 }
+class H {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class K { peer: Ref<N> }
+fun seed(): H { return H(None, None) }
+fun run(f: FnMut(&H) -> i32): i32 { return 0 }
+fun narrow(r: Ref<N>): ArenaRef<N> { return r }
+fun hold(r: Ref<N>): FnMut(&H) -> i32 {
+    var c: ArenaRef<N> = r
+    return move (c) { hh ->
+        c = hh.link
+        1
+    }
+}
+class Task { go: FnMut(&H) -> i32 }
+fun wrap(r: Ref<N>): Task { return Task(hold(r)) }
+fun use(t: &Task): i32 { return 0 }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val g = seed()
+        val n: ArenaRef<N> = N(1)
+        val h = H(n, None)
+        val c: ArenaRef<N> = g.strong
+        var w = H(c, None)
+        var f: FnMut(&H) -> i32 = move (w) { hh ->
+            w.link = hh.link
+            1
+        }
+        val a = f(&h)
+        val b = run(move f)
+        val r: Ref<N> = None
+        if val kk = k { kk.peer = move r }
+    }
+    return 0
+}

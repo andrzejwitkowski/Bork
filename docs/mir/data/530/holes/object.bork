@@ -1,0 +1,16 @@
+class N { id: i32 }
+class H {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class K { peer: Ref<N> }
+fun make(n: N): Ref<N> { return move n }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n = N(1)
+        val r: Ref<N> = make(move n)
+        if val kk = k { kk.peer = move r }
+    }
+    return 0
+}

@@ -6,6 +6,23 @@ class Stack<Ref<Node>> size=24 align=8 fields=[0, 16]
 == programs/build/adaptive_refs/closure_captures_ref_cycle.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 class Task size=32 align=8 fields=[0, 8]
+== programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork
+class Node size=32 align=8 fields=[0, 8]
+class Other size=4 align=4 fields=[0]
+class Task size=8 align=8 fields=[0]
+== programs/build/adaptive_refs/closure_type_argument_flows.bork
+class Node size=32 align=8 fields=[0, 8]
+class Other size=4 align=4 fields=[0]
+class Cell<(Ref<Node>)->Ref<Node>> size=8 align=8 fields=[0]
+class Cell<closure#7()->i32[ArenaRef<Node>]> size=8 align=8 fields=[0]
+class Cell<(Ref<Node>)->i32> size=8 align=8 fields=[0]
+class Cell<(i32)->i32> size=8 align=8 fields=[0]
+class Cell<Cell<(i32)->i32>> size=16 align=8 fields=[0]
+class Cell<closure#4(i32)->i32[i32]> size=8 align=8 fields=[0]
+class Cell<Cell<closure#4(i32)->i32>[i32]> size=16 align=8 fields=[0]
+class Cell<()->i32> size=8 align=8 fields=[0]
+class Cell<closure#2()->i32> size=8 align=8 fields=[0]
+enum Slot<Cell<()->i32>> size=24 align=8 variants=[[0], [0, 8]]
 == programs/build/adaptive_refs/container_in_unreachable_graph.bork
 class Owner size=24 align=8 fields=[0, 8]
 class Holder size=24 align=8 fields=[0]
@@ -395,6 +412,14 @@ class Node size=4 align=4 fields=[0]
 class Node size=4 align=4 fields=[0]
 class P size=4 align=4 fields=[0]
 enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
+== programs/build/closures/closure_type_argument.bork
+class Cell<(i32)->i32> size=8 align=8 fields=[0]
+class Cell<Cell<()->i32>> size=16 align=8 fields=[0]
+class Cell<()->i32> size=8 align=8 fields=[0]
+class Cell<closure#2(i32)->i32> size=8 align=8 fields=[0]
+class Cell<closure#1()->i32> size=8 align=8 fields=[0]
+class Cell<Cell<closure#1()->i32>> size=16 align=8 fields=[0]
+class Cell<closure#0()->i32> size=8 align=8 fields=[0]
 == programs/build/closures/fnonce_moves_object.bork
 class Node size=4 align=4 fields=[0]
 == programs/build/closures/fnonce_ref_released_once.bork
@@ -417,6 +442,13 @@ class Vec<ArenaRef<Node>> size=24 align=8 fields=[0, 16]
 == programs/build/closures/non_move_ref_capture.bork
 class Node size=4 align=4 fields=[0]
 enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
+== programs/build/closures/objects_with_different_callables.bork
+class N size=4 align=4 fields=[0]
+class Other size=4 align=4 fields=[0]
+class P<closure#3()->i32> size=32 align=8 fields=[0, 8]
+class P<closure#2()->i32> size=32 align=8 fields=[0, 8]
+class P<(i32)->i32> size=32 align=8 fields=[0, 8]
+class P<()->i32> size=32 align=8 fields=[0, 8]
 == programs/build/closures/owned_values_with_refs.bork
 class Node size=4 align=4 fields=[0]
 class Holder size=16 align=8 fields=[0]

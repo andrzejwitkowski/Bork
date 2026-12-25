@@ -102,6 +102,7 @@ programs/build/closures/closure_param_from_earlier_projection.bork
 programs/build/closures/closure_ref_loop_and_late_caps.bork
 programs/build/closures/closure_ref_passed_to_call.bork
 programs/build/closures/closure_ref_with_object.bork
+programs/build/closures/closure_type_argument.bork
 programs/build/closures/doc_example.bork
 programs/build/closures/fnmut_assigns_fresh_string.bork
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork
@@ -128,6 +129,7 @@ programs/build/closures/move_vec_capture.bork
 programs/build/closures/nested_fnmut_assigns_fresh_string.bork
 programs/build/closures/nested_fnmut_updates_outer.bork
 programs/build/closures/non_move_ref_capture.bork
+programs/build/closures/objects_with_different_callables.bork
 programs/build/closures/outer_name_before_shadowing_decl.bork
 programs/build/closures/owned_values_with_refs.bork
 programs/build/closures/trailing_with_capture.bork

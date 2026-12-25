@@ -2564,3 +2564,130 @@ fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
         assert!(!rejected(&of(StmtKind::CollectionSafepoint, good), what), "{what}: matching types");
     }
 }
+
+/// Every concrete type of a set, alone and one level inside every constructor, against every other: the comparison of the flows and the unifier of
+/// the type checker answer the same, in both directions. What differs on purpose is named at the end.
+#[test]
+fn the_flows_compare_types_as_the_type_checker_does() {
+    use super::verify::{compatible, Agreed};
+    use crate::ty::{ClosureKind, ParamIdx, TyData};
+    let mut t = crate::frontend::check("class Cell<T> { value: T }\nclass Box<T> { value: T }\nenum Slot<T> { Empty, Held(value: T) }\nenum Pair<T> { Empty, Held(value: T) }\nclass N { id: i32 }\nfun f(a: Cell<i32>, b: Box<i32>, c: Slot<i32>, d: Pair<i32>, n: N) {}\nfun main() {}\n").tcx;
+    let def = |t: &TyCtx, name: &str| t.def_named(name).unwrap_or_else(|| panic!("no {name}"));
+    let (cell, boxed, slot, pair, n) = (def(&t, "Cell"), def(&t, "Box"), def(&t, "Slot"), def(&t, "Pair"), def(&t, "N"));
+    let (int, boolean, unit) = (t.prim_id(Prim::I32), t.prim_id(Prim::Bool), t.prim_id(Prim::Unit));
+    let object = t.class(n, vec![]);
+    let (adap, plain) = (t.adap_ref(object), t.arena_ref(object));
+    let mut types = vec![int, boolean, unit, t.string(false), object, adap, plain];
+    let kinds = [ClosureKind::Fn, ClosureKind::FnMut, ClosureKind::FnOnce];
+    for kind in kinds {
+        types.extend([t.func_of(kind, vec![], int), t.func_of(kind, vec![adap], int), t.func_of(kind, vec![plain], int), t.func_of(kind, vec![adap], boolean), t.func_of(kind, vec![adap, adap], int)]);
+        // Two expressions of one signature, one with a capture, and one in a generic function: the same closure with other captures.
+        types.extend([t.closure(vec![], int, kind, false, vec![]), t.closure(vec![], int, kind, false, vec![adap]), t.closure(vec![adap], int, kind, true, vec![])]);
+        let param = t.param(ParamIdx(0));
+        let generic = t.closure(vec![], int, kind, false, vec![param]);
+        types.extend([adap, plain].map(|x| crate::ty::subst(&mut t, generic, &[x]).unwrap()));
+    }
+    let mut all = types.clone();
+    for x in types {
+        all.extend([t.class(cell, vec![x]), t.class(boxed, vec![x]), t.enum_ty(slot, vec![x]), t.enum_ty(pair, vec![x]), t.array(x, 2), t.array(x, 3), t.ref_to_flag(x, false), t.ref_to_flag(x, true), t.func_of(ClosureKind::Fn, vec![x], int), t.func_of(ClosureKind::Fn, vec![], x)]);
+        all.extend([t.add(TyData::ArenaRef(x)), t.add(TyData::AdapRef(x))]);
+    }
+    // No wildcard: a new constructor has to be put on one of the sides, and into the set above if MIR may hold it.
+    let concrete = |x: &TyData| match x {
+        TyData::Prim(_) | TyData::String | TyData::Class(..) | TyData::Enum(..) | TyData::Array { .. } | TyData::Func { .. } | TyData::Closure { .. } | TyData::Ref(..) | TyData::ArenaRef(_) | TyData::AdapRef(_) => true,
+        TyData::Param(_) | TyData::Projection(..) | TyData::Infer(_) | TyData::Error => false,
+    };
+    assert!(all.iter().all(|x| concrete(t.data(*x))));
+    let mut infer = crate::infer::InferCtxt::default();
+    let (mut asked, mut fit) = (0, 0);
+    for (i, &a) in all.iter().enumerate() {
+        for &b in &all[i..] {
+            let want = infer.unify(&mut t, a, b).is_ok();
+            let got = [(a, b), (b, a)].map(|(a, b)| compatible(&t, a, b, &mut Agreed::new()));
+            assert_eq!(got, [want; 2], "{} and {}", t.display(a), t.display(b));
+            (asked, fit) = (asked + 1, fit + usize::from(want && a != b));
+        }
+    }
+    assert!(asked > 50_000 && fit > 200, "{asked} pairs, {fit} of two types fit");
+    // Not an equality: both fit the function type, and not each other.
+    let (f, g) = (t.closure(vec![], int, ClosureKind::Fn, false, vec![]), t.closure(vec![], int, ClosureKind::Fn, false, vec![]));
+    let function = t.func_of(ClosureKind::Fn, vec![], int);
+    let ask = |t: &TyCtx, a, b| compatible(t, a, b, &mut Agreed::new());
+    assert!(ask(&t, f, function) && ask(&t, function, g) && !ask(&t, f, g));
+    // The unifier lets a type that has a diagnostic pass, to report it once. MIR has no such type, so here it fits only itself.
+    let error = t.error();
+    assert!(infer.unify(&mut t, error, int).is_ok() && !ask(&t, error, int) && ask(&t, error, error));
+    // A type parameter that monomorphization left over is only itself too.
+    let left = t.param(ParamIdx(3));
+    assert!(!ask(&t, left, int) && !ask(&t, int, left));
+}
+
+/// The same at the level of the verifier: a value of one type put into a variable of the other, by an assignment, by a call and into a capture. Each row
+/// loses one thing a type says, inside another type, where nothing else would notice it.
+#[test]
+fn a_flow_between_types_that_differ_inside_is_refused() {
+    use crate::ty::ClosureKind::{self, Fn, FnMut, FnOnce};
+    let mut t = crate::frontend::check("class Cell<T> { value: T }\nclass Box<T> { value: T }\nenum Slot<T> { Empty, Held(value: T) }\nenum Pair<T> { Empty, Held(value: T) }\nfun f(a: Cell<i32>, b: Box<i32>, c: Slot<i32>, d: Pair<i32>) {}\nfun main() {}\n").tcx;
+    let (int, unit, boolean) = (t.prim_id(Prim::I32), t.prim_id(Prim::Unit), t.prim_id(Prim::Bool));
+    let [cell, boxed, slot, pair] = ["Cell", "Box", "Slot", "Pair"].map(|n| t.def_named(n).unwrap());
+    let (adap, plain) = (t.adap_ref(int), t.arena_ref(int));
+    let func = |t: &mut TyCtx, k: ClosureKind| t.func_of(k, vec![], int);
+    let [f, f_mut, f_once] = [Fn, FnMut, FnOnce].map(|k| func(&mut t, k));
+    let [c, other, c_mut, c_once] = [Fn, Fn, FnMut, FnOnce].map(|k| t.closure(vec![], int, k, false, vec![]));
+    let param = t.param(crate::ty::ParamIdx(0));
+    let generic = t.closure(vec![], int, Fn, false, vec![param]);
+    let [holds_adap, holds_plain] = [adap, plain].map(|x| crate::ty::subst(&mut t, generic, &[x]).unwrap());
+    let taking = |t: &mut TyCtx, x| t.func(vec![x], int);
+    let giving = |t: &mut TyCtx, x| t.func(vec![], x);
+    let (shared, editable) = (t.ref_to_flag(adap, false), t.ref_to_flag(adap, true));
+    let mut rows: Vec<(&str, TyId, TyId, bool)> = vec![
+        ("Fn and FnMut", f, f_mut, false), ("Fn and FnOnce", f, f_once, false), ("FnMut and FnOnce", f_mut, f_once, false),
+        ("a closure and its kind", c, f, true), ("a closure and a kind that asks for less", c, f_once, true),
+        ("an FnMut closure for Fn", c_mut, f, false), ("an FnOnce closure for FnMut", c_once, f_mut, false), ("an FnOnce closure for FnOnce", c_once, f_once, true),
+        ("two closures of one signature", c, other, false), ("one closure with other captures", holds_adap, holds_plain, false),
+        ("the flag of a borrow", shared, editable, false), ("Ref and ArenaRef", adap, plain, false),
+        ("lengths", t.array(adap, 2), t.array(adap, 3), false), ("elements", t.array(adap, 2), t.array(plain, 2), false),
+        ("two classes", t.class(cell, vec![adap]), t.class(boxed, vec![adap]), false), ("a class and its argument", t.class(cell, vec![adap]), t.class(cell, vec![plain]), false),
+        ("two enums", t.enum_ty(slot, vec![adap]), t.enum_ty(pair, vec![adap]), false), ("an enum and its argument", t.enum_ty(slot, vec![adap]), t.enum_ty(slot, vec![plain]), false),
+        ("a class and an enum", t.class(cell, vec![adap]), t.enum_ty(slot, vec![adap]), false),
+    ];
+    for (what, a, b) in [("a parameter", adap, plain), ("the flag of a borrowed parameter", shared, editable), ("the kind of a parameter", f, f_mut)] {
+        rows.push((what, taking(&mut t, a), taking(&mut t, b), false));
+    }
+    for (what, a, b) in [("a result", adap, plain), ("a result of another type", adap, boolean), ("the kind of a result", f, f_mut)] {
+        rows.push((what, giving(&mut t, a), giving(&mut t, b), false));
+    }
+    let two = t.func(vec![adap, adap], int);
+    rows.push(("the number of parameters", taking(&mut t, adap), two, false));
+    // Alone, as a type argument, and three levels down. A borrow at the outermost level is the value it borrows, so its row starts one level down.
+    let mut asked = vec![];
+    for (what, a, b, fits) in rows {
+        let mut inside = |x: TyId| { let x = t.class(cell, vec![x]); let y = t.array(x, 2); [x, t.enum_ty(slot, vec![y])] };
+        let ([a1, a3], [b1, b3]) = (inside(a), inside(b));
+        asked.extend([(what, a1, b1, fits), (what, a3, b3, fits)]);
+        if what != "the flag of a borrow" { asked.push((what, a, b, fits)) }
+    }
+    let e = Env { handle: plain, tcx: t, int, unit, boolean };
+    for (what, a, b, fits) in asked {
+        for (a, b) in [(a, b), (b, a)] {
+            let mut g = body(&e, vec![], TermKind::Return);
+            g.name = "g".into();
+            g.locals[1] = local(b, LocalKind::Arg);
+            let sums = super::Summaries::of([&g], &e.tcx);
+            let make = |s: Vec<StmtKind>, end: TermKind| {
+                let mut m = body(&e, s, end);
+                m.locals.extend([local(a, LocalKind::Temp), local(b, LocalKind::Temp), local(f, LocalKind::Temp)]);
+                m.blocks.push(Block { stmts: vec![], term: term(TermKind::Return) });
+                m
+            };
+            let value = || Operand::Copy(p(3));
+            let call = TermKind::Call { callee: "g".into(), args: vec![value()], hidden: vec![], dest: p(1), target: Some(BlockId(1)), ret_borrows: vec![], vec_method: None, ret_origin: Default::default() };
+            let capture = StmtKind::Assign(p(5), Rvalue::Closure { function: "g".into(), owned_refs: vec![false], captures: vec![value()], by_ref: false, arena: ArenaTarget::Current });
+            for (how, m) in [("Assign", make(vec![StmtKind::Assign(p(4), Rvalue::Use(value()))], TermKind::Return)), ("call argument", make(vec![], call)), ("closure capture", make(vec![capture], TermKind::Return))] {
+                let words = format!("T1: {how}: a value of `{}` flows into `{}`", e.tcx.display(a), e.tcx.display(b));
+                let found = verify_with(&m, &e.tcx, &sums);
+                assert_eq!(!found.iter().any(|m| m.message.starts_with(&words)), fits, "{what}, {how}: {words}: {found:?}");
+            }
+        }
+    }
+}

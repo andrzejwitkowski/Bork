@@ -3,7 +3,7 @@
 
 use super::Summaries;
 use crate::mir::{Body, TermKind, Work, WORK};
-use crate::ty::TyCtx;
+use crate::ty::{TyCtx, TyId};
 
 /// Small bodies the graphs are made of. `hop` and `leaf` take and return a `Ref`; `conv` and `fork` make one out of an `ArenaRef`.
 const TEMPLATES: &str = "class N { id: i32 }\n\
@@ -152,4 +152,90 @@ fn the_flows_of_a_body_are_compared_once_and_equal_types_are_not_walked() {
             }
         }
     }
+}
+
+/// Two types that differ only at the bottom, `depth` levels down: a closure and the function type of its signature, or two that do not fit.
+fn towers(tcx: &mut TyCtx, depth: usize, shape: &str, fit: bool) -> (TyId, TyId) {
+    use crate::ty::ClosureKind::Fn;
+    let int = tcx.prim_id(crate::hir::Prim::I32);
+    let (mut a, mut b) = (tcx.closure(vec![], int, Fn, false, vec![]), tcx.func_of(Fn, vec![], if fit { int } else { tcx.prim_id(crate::hir::Prim::Bool) }));
+    for _ in 0..depth {
+        // `shared`: every level uses the one below three times, so there are 3^depth ways down and `depth` types.
+        [a, b] = [a, b].map(|x| if shape == "shared" { tcx.func_of(Fn, vec![x, x], x) } else { tcx.array(x, 2) });
+    }
+    (a, b)
+}
+
+#[test]
+fn a_pair_of_types_is_looked_into_once_however_deep_and_however_shared() {
+    use crate::mir::verify::{compatible, Agreed};
+    let mut tcx = build("fun main() {}\n").0;
+    let mut compare = |depth, shape, fit, agreed: &mut Agreed| {
+        let (a, b) = towers(&mut tcx, depth, shape, fit);
+        WORK.set(Work::default());
+        assert_eq!(compatible(&tcx, a, b, agreed), fit, "{shape} {depth}");
+        assert!(compatible(&tcx, a, a, agreed) && compatible(&tcx, b, b, agreed), "one type is not looked into");
+        let pairs = WORK.get().type_pairs;
+        assert_eq!(compatible(&tcx, a, b, agreed), fit, "{shape} {depth}, asked again");
+        assert!(if fit { WORK.get().type_pairs == pairs } else { agreed.is_empty() }, "only what fits is remembered");
+        pairs
+    };
+    for depth in [10, 100, 1000, 10_000] {
+        for shape in ["nested", "shared"] {
+            for fit in [true, false] {
+                let pairs = compare(depth, shape, fit, &mut Agreed::new());
+                eprintln!("{shape} {depth} fit={fit}: {pairs} pairs");
+                // The result types are one more pair if they are not one type.
+                assert!(pairs <= depth + 1 + usize::from(!fit), "{shape} {depth}: {pairs}");
+            }
+        }
+    }
+}
+
+/// `n` flows of one pair of compatible types in a body look into it once; `n` flows of one type never do.
+#[test]
+fn a_body_compares_a_pair_of_types_once_for_all_its_flows() {
+    use crate::mir::{Operand, Rvalue, StmtKind};
+    let (mut tcx, bodies) = build("fun main(): i32 {\n    var x = 0\n    x = x + 1\n    return x\n}\n");
+    // Small enough that a comparison without a memory (3^depth) fails here and does not hang.
+    let depth = 8;
+    let (a, b) = towers(&mut tcx, depth, "shared", true);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let sums = Summaries::default();
+    for n in [10, 100, 1000] {
+        for (from, to, pairs) in [(a, b, depth + 1), (b, b, 0)] {
+            let mut body = main.clone();
+            let at = body.locals.len() as u32;
+            body.locals.extend([from, to].map(|ty| crate::mir::LocalDecl { ty, kind: crate::mir::LocalKind::Val, name: None, region: crate::mir::RegionId(0) }));
+            let (x, y) = (crate::mir::Place::local(super::Local(at)), crate::mir::Place::local(super::Local(at + 1)));
+            let flow = crate::mir::Statement { kind: StmtKind::Assign(y, Rvalue::Use(Operand::Copy(x))), ..body.blocks[0].stmts[0].clone() };
+            let end = body.blocks[0].stmts.len() - 1;
+            body.blocks[0].stmts.splice(end..end, vec![flow; n]);
+            WORK.set(Work::default());
+            let found = crate::mir::verify::verify_with(&body, &tcx, &sums);
+            assert!(found.iter().all(|m| !m.message.contains("flows into")), "{found:?}");
+            let w = WORK.get();
+            assert!(w.flows >= n && w.type_pairs == pairs, "{n}: {w:?}");
+        }
+    }
+}
+
+/// Instances that meet in a flow share a name, and so does what they hold in one field: `inner` is given a `Wrap<() -> i32>`, and the `P<() -> i32>` in it is a
+/// type no flow has on its own. `Q` is made with callables that never meet, `R` with two groups of them that do not meet each other.
+#[test]
+fn instances_a_flow_takes_for_each_other_share_a_name_and_so_does_what_they_hold() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let source = "class P<T> { f: T }\nclass Wrap<T> { p: ArenaRef<P<T>> }\nclass Q<T> { f: T }\nclass R<T> { f: T }\nfun inner(w: &Wrap<() -> i32>) {}\nfun any<T>(q: &Q<T>) {}\nfun one(r: &R<() -> i32>) {}\nfun other(r: &R<FnMut() -> i32>) {}\n\
+fun main() {\n    val w = Wrap(P({ -> 1 }))\n    inner(&w)\n    val a = Q({ -> 1 })\n    val b = Q({ -> 2 })\n    val c: Q<() -> i32> = Q({ -> 3 })\n    any(&a)\n    any(&b)\n    any(&c)\n\
+    val d = R({ -> 4 })\n    val e = R({ -> 5 })\n    val g = R({ -> 6 })\n    one(&d)\n    one(&e)\n    other(&g)\n}\n";
+    let (tcx, bodies) = build(source);
+    let views = Summaries::of(&bodies, &tcx).views;
+    // The groups of a class, as the sizes and whether each holds the function type its name says.
+    let groups = |class: &str| {
+        let mut of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        views.iter().filter(|(k, _)| k.starts_with(class)).for_each(|(k, v)| of.entry(v).or_default().push(k));
+        of.into_values().map(|g| (g.len(), g.iter().any(|n| n.contains("FnMut")))).collect::<BTreeSet<_>>()
+    };
+    assert_eq!((groups("P<"), groups("Wrap<")), (BTreeSet::from([(2, false)]), BTreeSet::from([(2, false)])), "{views:?}");
+    assert_eq!((groups("Q<"), groups("R<")), (BTreeSet::new(), BTreeSet::from([(3, false), (2, true)])), "{views:?}");
 }

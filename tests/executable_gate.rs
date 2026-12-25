@@ -1204,6 +1204,141 @@ fn a_closure_that_wrote_its_environment_is_not_judged_by_what_it_captured() {
     assert!(f.len() == 1 && f[0].starts_with("fn main") && f[0].contains("Conf: a Ref that may point into scoped arena") && f[0].contains("passed to a call"), "{f:#?}");
 }
 
+/// An `ArenaRef` made from such a `Ref` may be written without a new `Ref`, so nothing opens the state. What a closure keeps is judged as unknown then,
+/// however the `ArenaRef` came to be there.
+#[test]
+fn an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref() {
+    let functions = "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }\nfun narrow(r: Ref<N>): ArenaRef<N> { return r }\n\
+fun hold(r: Ref<N>): FnMut(&H) -> i32 {\n    var c: ArenaRef<N> = r\n    return move (c) { hh ->\n        c = hh.link\n        1\n    }\n}\n\
+class Task { go: FnMut(&H) -> i32 }\nfun wrap(r: Ref<N>): Task { return Task(hold(r)) }\nfun use(t: &Task): i32 { return 0 }";
+    let writes = |what: &str, place: &str| format!("        var f: FnMut(&H) -> i32 = move ({what}) {{ hh ->\n            {place} = hh.link\n            1\n        }}\n        val a = f(&h)\n        val b = run(move f)\n");
+    for (what, body) in [
+        ("converted here", format!("        var c: ArenaRef<N> = g.strong\n{}", writes("c", "c"))),
+        ("converted by a callee", format!("        var c: ArenaRef<N> = narrow(g.strong)\n{}", writes("c", "c"))),
+        ("in a field of an object the closure keeps", format!("        val c: ArenaRef<N> = g.strong\n        var w = H(c, None)\n{}", writes("w", "w.link"))),
+        ("written by a closure inside the closure", format!("        var c: ArenaRef<N> = g.strong\n{}", "        var f: FnMut(&H) -> i32 = move (c) { hh ->\n            val g = { -> c = hh.link\n                1 }\n            g()\n        }\n        val a = f(&h)\n        val b = run(move f)\n")),
+        ("kept by a closure a callee made", "        var f = hold(g.strong)\n        val a = f(&h)\n        val b = run(move f)\n".to_string()),
+        ("kept by a closure in an object a callee made", "        var t = wrap(g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n".to_string()),
+    ] {
+        let source = adapting(functions, &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n{body}        val r: Ref<N> = None"));
+        assert_clean(&source);
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: a Ref that may point into scoped arena") && m.contains("passed to a call")), "{what}: {f:#?}");
+    }
+}
+
+/// The same in programs where that is the only closure, so nothing else says that an `ArenaRef` is kept.
+#[test]
+fn an_arena_ref_in_an_object_beside_or_inside_a_closure_of_a_callee_is_unknown() {
+    let functions = "fun seed(): H { return H(None, None) }\n";
+    for (what, more, body) in [
+        ("in an object the closure keeps", "class Task { go: FnMut(&H) -> i32 }\nfun make(r: Ref<N>): Task {\n    val c: ArenaRef<N> = r\n    var w = H(c, None)\n    return Task(move (w) { hh ->\n        w.link = hh.link\n        1\n    })\n}\nfun use(t: &Task): i32 { return 0 }", "        var t = make(g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n"),
+        ("in an object a closure keeps, made by a callee of the callee", "class Task { go: FnMut(&H) -> i32 }\nfun make(r: Ref<N>): Task { return inner(move r) }\nfun inner(r: Ref<N>): Task {\n    val c: ArenaRef<N> = r\n    var w = H(c, None)\n    return Task(move (w) { hh ->\n        w.link = hh.link\n        1\n    })\n}\nfun use(t: &Task): i32 { return 0 }", "        var t = make(g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n"),
+        ("in an object a closure keeps, made by a closure", "class Task { go: FnMut(&H) -> i32 }\nfun make(m: (Ref<N>) -> Task, r: Ref<N>): Task { return m(r) }\nfun inner(r: Ref<N>): Task {\n    val c: ArenaRef<N> = r\n    var w = H(c, None)\n    return Task(move (w) { hh ->\n        w.link = hh.link\n        1\n    })\n}\nfun use(t: &Task): i32 { return 0 }", "        var t = make({ r -> inner(r) }, g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n"),
+        ("in a vector the closure keeps", "class Task { go: FnMut(&H) -> i32 }\nfun make(r: Ref<N>): Task {\n    val c: ArenaRef<N> = r\n    var v = Vec::<ArenaRef<N>>()\n    v.push(c)\n    return Task(move (v) { hh ->\n        v[0] = hh.link\n        1\n    })\n}\nfun use(t: &Task): i32 { return 0 }", "        var t = make(g.strong)\n        val a = t.go(&h)\n        val b = use(&t)\n"),
+        ("beside the closure", "class Both {\n    link: ArenaRef<N>\n    go: () -> i32\n}\nfun make(r: Ref<N>): Both { return Both(r, { -> 1 }) }\nfun use(t: &Both): i32 { return 0 }", "        var t = make(g.strong)\n        t.link = h.link\n        val b = use(&t)\n"),
+        ("in an object a callee made, written and then kept by a closure that only reads", "fun make(r: Ref<N>): H { return H(r, None) }\nfun run(f: () -> i32): i32 { return f() }", "        var w = make(g.strong)\n        w.link = h.link\n        val f = move (w) { -> if val x = w.link { x.id } else { 0 } }\n        val b = run(f)\n"),
+        ("in an object a callee made, written and then handed on by another callee", "fun make(r: Ref<N>): H { return H(r, None) }\nfun same(w: H): H { return move w }\nfun run(f: () -> i32): i32 { return f() }", "        var w = make(g.strong)\n        w.link = h.link\n        val v = same(move w)\n        val f = move (v) { -> if val x = v.link { x.id } else { 0 } }\n        val b = run(f)\n"),
+        ("in an object that a closure only reads and somebody else knows", "class Task { go: () -> i32 }\nclass S { a: ArenaRef<H> }\nfun make(r: Ref<N>, s: ArenaRef<S>): Task {\n    val w = H(r, None)\n    if val y = s { y.a = w }\n    return Task(move (w) { -> if val x = w.link { x.id } else { 0 } })\n}\nfun use(t: &Task): i32 { return 0 }", "        val s: ArenaRef<S> = S(None)\n        val t = make(g.strong, s)\n        if val y = s { if val x = y.a { x.link = h.link } }\n        val b = use(&t)\n"),
+        ("read by a callee out of an object that was written, for a closure that only reads", "class Task { go: () -> i32 }\nfun make(r: Ref<N>): H { return H(r, None) }\nfun keep(w: &H): Task {\n    val c: ArenaRef<N> = w.link\n    return Task(move (c) { -> if val x = c { x.id } else { 0 } })\n}\nfun use(t: &Task): i32 { return 0 }", "        var w = make(g.strong)\n        w.link = h.link\n        val t = keep(&w)\n        val b = use(&t)\n"),
+    ] {
+        let source = adapting(&format!("{functions}{more}"), &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n{body}        val r: Ref<N> = None"));
+        assert_clean(&source);
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: a Ref that may point into scoped arena") && m.contains("passed to a call")), "{what}: {f:#?}");
+    }
+}
+
+/// A closure that keeps only `Ref`s may be made by a callee, alone or in an object: a `Ref` in it is written only by an operation that opens the state.
+#[test]
+fn a_closure_a_callee_made_of_a_ref_keeps_what_is_known_about_it() {
+    let functions = "fun hold(r: Ref<N>): () -> i32 { return move (r) { -> if val x = r { x.id } else { 0 } } }\nclass Task { go: () -> i32 }\nfun wrap(r: Ref<N>): Task { return Task(hold(r)) }\n\
+fun run(f: () -> i32): i32 { return f() }\nfun use(t: &Task): i32 { return t.go() }\n\
+// Another closure that keeps an `ArenaRef` says nothing about these.\nfun other(a: ArenaRef<N>): () -> i32 { return move (a) { -> if val x = a { x.id } else { 0 } } }";
+    for (what, body) in [("a closure", "        val b = run(hold(g.strong))\n"), ("a closure in a variable", "        val f = hold(g.strong)\n        val b = run(f)\n"), ("a closure in an object", "        val t = wrap(g.strong)\n        val b = use(&t)\n")] {
+        let source = adapting(&format!("{functions}\nfun seed(): H {{ return H(None, None) }}"), &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n{body}        val r: Ref<N> = None"));
+        assert_clean(&source);
+        assert_eq!(findings_with(&source, scope_class("N")), Vec::<String>::new(), "{what}: no `Ref` can point into the arena of `n`");
+    }
+    // An `Fn` closure only reads what it captured, so an `ArenaRef` in it is the one that was put there: made here, by a callee, and in an object of a callee.
+    let functions = "class Task { go: () -> i32 }\nfun run(f: () -> i32): i32 { return f() }\nfun use(t: &Task): i32 { return t.go() }\nfun seed(): H { return H(None, None) }\n\
+fun hold(r: Ref<N>): () -> i32 {\n    val c: ArenaRef<N> = r\n    return move (c) { -> if val x = c { x.id } else { 0 } }\n}\nfun wrap(r: Ref<N>): Task { return Task(hold(r)) }";
+    for (what, body) in [
+        ("made here", "        val c: ArenaRef<N> = g.strong\n        val f = move (c) { -> if val x = c { x.id } else { 0 } }\n        val b = run(f)\n"),
+        ("by a callee", "        val b = run(hold(g.strong))\n"),
+        ("in an object", "        val t = wrap(g.strong)\n        val b = use(&t)\n"),
+    ] {
+        let source = adapting(functions, &format!("        val g = seed()\n        val n: ArenaRef<N> = N(1)\n{body}        val r: Ref<N> = None"));
+        assert_clean(&source);
+        assert_eq!(findings_with(&source, scope_class("N")), Vec::<String>::new(), "read only, {what}");
+        // The builder gives a closure an address only if it writes. If it had one here, others could write the variable.
+        let by_address = |b: &mut bork::mir::Body| {
+            scope_class("N")(b);
+            for s in b.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
+                if let bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { by_ref, .. }) = &mut s.kind { *by_ref = true }
+            }
+        };
+        assert!(findings_with(&source, by_address).iter().any(|m| m.starts_with("fn main") && m.contains("passed to a call")), "by address, {what}");
+    }
+    // The closure converts what it was given, so what it keeps now may be anything.
+    let writes = "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }\nfun hold(r: Ref<N>): FnMut(&H) -> i32 {\n    var c: Ref<N> = move r\n    return move (c) { hh ->\n        c = hh.link\n        1\n    }\n}";
+    let source = adapting(writes, "        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n        var f = hold(g.strong)\n        val a = f(&h)\n        val b = run(move f)\n        val r: Ref<N> = None");
+    assert_clean(&source);
+    let f = findings_with(&source, scope_class("N"));
+    assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("Conf: a Ref that may point into scoped arena") && m.contains("passed to a call")), "{f:#?}");
+}
+
+/// The type checker takes `Cell<closure>` for `Cell<() -> i32>`, and so does the comparison of the flows.
+#[test]
+fn a_closure_type_as_a_type_argument_is_the_function_type_of_its_signature() {
+    assert_clean(include_str!("../programs/build/closures/closure_type_argument.bork"));
+    assert_clean(include_str!("../programs/build/adaptive_refs/closure_type_argument_flows.bork"));
+}
+
+/// One object, two types: `P<closure>` where it is made and `P<() -> i32>` in the callee. What the callee writes reaches the facts of the caller (#539).
+#[test]
+fn a_callee_that_sees_a_closure_as_a_function_still_changes_the_fields_of_the_object() {
+    let functions = |of: &str| format!("class P<T> {{\n    f: T\n    link: ArenaRef<N>\n    strong: Ref<N>\n}}\nfun up(p: &rw P<{of}>) {{ p.strong = p.link }}");
+    let body = |value: &str| format!("        val n: ArenaRef<N> = N(1)\n        var p = P({value}, n, None)\n        up(&rw p)\n        val r: Ref<N> = p.strong");
+    for (of, value) in [("i32", "7"), ("() -> i32", "{ -> 1 }"), ("FnMut() -> i32", "{ -> 1 }")] {
+        let source = adapting(&functions(of), &body(value));
+        assert_clean(&source);
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("scoped arena")), "P<{of}>: {f:#?}");
+    }
+    // The object is inside another one, which the callee sees as a `Wrap<() -> i32>`.
+    let wrapped = "class P<T> {\n    f: T\n    link: ArenaRef<N>\n    strong: Ref<N>\n}\nclass Wrap<T> { p: ArenaRef<P<T>> }\nfun up(w: &Wrap<() -> i32>) { if val x = w.p { x.strong = x.link } }";
+    let source = adapting(wrapped, "        val n: ArenaRef<N> = N(1)\n        val w = Wrap(P({ -> 1 }, n, None))\n        up(&w)\n        val r: Ref<N> = if val y = w.p { y.strong } else { None }");
+    assert_clean(&source);
+    let f = findings_with(&source, scope_class("N"));
+    assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("scoped arena")), "{f:#?}");
+}
+
+/// Two instances of a class that no flow of the program takes for each other are never one object, also if both are made with a callable of one
+/// signature: what a callee writes into the one says nothing about the other.
+#[test]
+fn a_write_into_an_object_says_nothing_about_one_made_with_another_callable() {
+    let source = |[see, of]: [&str; 2], value: &str, [touch, other]: [&str; 2], other_value: &str| format!("class N {{ id: i32 }}\nclass Other {{ id: i32 }}\nclass P<T> {{\n    f: T\n    link: ArenaRef<N>\n}}\n\
+fun see{see}(p: &P<{}>): i32 {{ return 0 }}\nfun touch{touch}(q: &rw P<{}>) {{ q.link = None }}\nfun idOf(a: ArenaRef<N>): i32 {{ return if val x = a {{ x.id }} else {{ 0 }} }}\n\
+fun go(n: ArenaRef<N>): i32 {{\n    val o: ArenaRef<Other> = Other(1)\n    val p{} = P({value}, n)\n    var q{} = P({other_value}, None)\n    val a = see(&p)\n    touch(&rw q)\n    return a + idOf(p.link)\n}}\n\
+fun main(): i32 {{ return go(None) }}\n", if see.is_empty() { of } else { "T" }, if touch.is_empty() { other } else { "T" }, if see.is_empty() { format!(": P<{of}>") } else { String::new() }, if touch.is_empty() { format!(": P<{other}>") } else { String::new() });
+    for (of, value, other, other_value) in [
+        (["", "i32"], "1", ["", "bool"], "true"),
+        (["", "() -> i32"], "{ -> 1 }", ["", "(i32) -> i32"], "{ x -> x }"),
+        (["", "() -> i32"], "{ -> 1 }", ["", "() -> bool"], "{ -> true }"),
+        (["", "() -> i32"], "{ -> 1 }", ["", "FnMut() -> i32"], "{ -> 2 }"),
+        (["", "() -> i32"], "{ -> 1 }", ["", "i32"], "1"),
+        (["<T>", ""], "{ -> 1 }", ["<T>", ""], "{ -> 2 }"),
+        (["<T>", ""], "{ -> 1 }", ["", "() -> i32"], "{ -> 2 }"),
+    ] {
+        assert_clean(&source(of, value, other, other_value));
+    }
+    // Each is taken for a function type here, for one of its own kind: two groups of instances that do not meet either.
+    let groups = source(["", "() -> i32"], "{ -> 1 }", ["", "FnMut() -> i32"], "{ -> 2 }").replace("val p: P<() -> i32>", "val p").replace("var q: P<FnMut() -> i32>", "var q");
+    assert!(groups.contains("val p = ") && groups.contains("var q = "));
+    assert_clean(&groups);
+}
+
 /// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
 #[test]
 fn a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does() {

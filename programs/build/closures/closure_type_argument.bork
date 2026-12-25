@@ -1,0 +1,22 @@
+// exit: 17
+// WHAT THIS TESTS (#536)
+// A closure held by a generic value has a type of its own (`Cell<closure>`), and the function type of its signature is the type the callee asks for
+// (`Cell<() -> i32>`). The type checker takes one for the other at any depth, and so must the verifier of the MIR.
+class Cell<T> {
+    value: T
+}
+fun call(c: &Cell<() -> i32>): i32 {
+    return c.value()
+}
+fun inner(c: &Cell<Cell<() -> i32>>): i32 {
+    return c.value.value()
+}
+fun add(c: &Cell<(i32) -> i32>, n: i32): i32 {
+    return c.value(n)
+}
+fun main(): i32 {
+    val one = Cell({ -> 1 })
+    val nested = Cell(Cell({ -> 5 }))
+    val more = Cell({ x -> x + 1 })
+    return call(&one) + inner(&nested) + add(&more, 10)
+}

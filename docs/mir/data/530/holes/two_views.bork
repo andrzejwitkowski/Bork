@@ -1,0 +1,21 @@
+// One object, two class names: `P<closure>` where it is made, `P<() -> i32>` in the callee (#539). `up` makes a `Ref` into the arena of `n`, and the caller has to
+// see it. Accepted by `ce23a72` if that arena is made a scoped one.
+class N { id: i32 }
+class P<T> {
+    f: T
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class K { peer: Ref<N> }
+fun up(p: &rw P<() -> i32>) { p.strong = p.link }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(1)
+        var p = P({ -> 1 }, n, None)
+        up(&rw p)
+        val r: Ref<N> = p.strong
+        if val kk = k { kk.peer = move r }
+    }
+    return 0
+}

@@ -1,0 +1,116 @@
+# flip_run.rs: every edited program a version accepts, compiled and run by it with the debug runtime. path, body, arena, class, result, how many times the edited arena was made under off/tracing/rc-hybrid, what the runtime said
+
+== ce23a72: accepts 57, 40 clean, 17 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/address.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/field.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/object.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/two_views.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/two_views.bork	main	_7	N	VIOLATION	-	violation I5'
+programs/build/adaptive_refs/repeated_conversions.bork	main	_2	Node	VIOLATION	-	violation I5'
+programs/build/adaptive_refs/structural_ref.bork	main	_4	Node	VIOLATION	-	violation I5'
+programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+
+== the prototype that trusts the type: accepts 68, 54 clean, 14 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/address.bork	main	_11	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/field.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/handed_on.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/object.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/two_views.bork	main	_7	N	VIOLATION	-	violation I5'
+programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+
+== f1411ce, the first version of #536: accepts 62, 52 clean, 10 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/address.bork	main	_11	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+
+== 7b375cf, #536 as merged: accepts 61, 52 clean, 9 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+
+== this version: accepts 55, 46 clean, 9 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_11	P	clean	1/1/1	-
+docs/mir/data/530/holes/cell.bork	genericCell	_8	Cell<Ref<Node>>	clean	1/1/1	-
+programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_30	Cell<(Ref<Node>)->i32>	clean	1/1/1	-
+programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_37	Cell<(Ref<Node>)->i32>	clean	1/1/1	-
+programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_66	Cell<(Ref<Node>)->Ref<Node>>	clean	1/1/1	-
+programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_77	Node	clean	1/1/1	-
+programs/build/adaptive_refs/enum_payload_ref_cycle.bork	main	_6	Slot	clean	1/1/1	-
+programs/build/adaptive_refs/epoch_containers_in_live_graph.bork	main	_4	Box	clean	1/1/1	-
+programs/build/adaptive_refs/forward_strong_ref.bork	main	_2	Node	clean	1/1/1	-
+programs/build/adaptive_refs/none_ref.bork	main	_2	Node	clean	1/1/1	-
+programs/build/adaptive_refs/unrelated_scoped_arena_values.bork	genericCell	_12	Cell<Ref<Node>>	clean	1/1/1	-
+programs/build/arena_refs/chained_loop_cleanup.bork	main	_2	Node	clean	1/1/1	-
+programs/build/arena_refs/presence_int_result.bork	main	_2	Node	clean	1/1/1	-
+programs/build/arena_refs/ref_field_assigned_from_inner_scope.bork	main	_2	Node	clean	1/1/1	-
+programs/build/arena_refs/ref_field_assigned_from_inner_scope.bork	main	_6	P	clean	1/1/1	-
+programs/build/arena_refs/return_object_with_ref_field.bork	main	_2	P	clean	1/1/1	-
+programs/build/arena_refs/weak_back_edge_usage.bork	main	_2	Node	clean	1/1/1	-
+programs/build/calls/call_lease_on_argument.bork	main	_2	Node	clean	1/1/1	-
+programs/build/calls/call_lease_on_argument.bork	main	_7	Node	clean	1/1/1	-
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork	main	_2	Node	clean	1/1/1	-
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork	main	_6	Node	clean	1/1/1	-
+programs/build/calls/call_stores_arg_into_one_of_two_inner_holders.bork	main	_10	Node	clean	1/1/1	-
+programs/build/calls/closure_branch_join_both_arms_harmless.bork	main	_2	Node	clean	1/1/1	-
+programs/build/calls/closure_branch_join_both_arms_harmless.bork	main	_13	Node	clean	1/1/1	-
+programs/build/calls/closure_overwritten_before_call.bork	main	_9	Node	clean	1/1/1	-
+programs/build/calls/closure_param_same_scope_control.bork	main	_5	Node	clean	1/1/1	-
+programs/build/closures/closure_field_ref_outer_block.bork	main	_6	H	clean	1/1/1	-
+programs/build/closures/closure_field_ref_outer_block.bork	main	_12	Node	clean	1/1/1	-
+programs/build/enums/expr_eval.bork	main	_5	Expr	clean	1/1/1	-
+programs/build/enums/linked_list.bork	main	_2	List	clean	1/1/1	-
+programs/build/enums/linked_list.bork	main	_7	List	clean	1/1/1	-
+programs/build/enums/linked_list.bork	main	_13	List	clean	1/1/1	-
+programs/build/enums/match_ref_counts.bork	main	_2	Node	clean	1/1/1	-
+programs/build/generics/list_node.bork	main	_2	Node<i32>	clean	1/1/1	-
+programs/build/generics/list_node.bork	main	_5	Node<i32>	clean	1/1/1	-
+programs/build/generics/list_node.bork	main	_9	Node<i32>	clean	1/1/1	-
+programs/build/generics/promote_class_object.bork	main	_2	Box<String>	clean	1/1/1	-
+programs/build/move_and_promote/enum_out_of_block.bork	main	_2	E	clean	1/1/1	-
+programs/build/move_and_promote/nullable_out_of_block.bork	main	_2	Option<E>	clean	1/1/1	-
+programs/build/move_and_promote/object_in_loop.bork	main	_2	P	clean	1/1/1	-
+programs/build/move_and_promote/object_out_of_block.bork	main	_2	P	clean	1/1/1	-
+programs/build/move_and_promote/ref_array_out_of_block.bork	main	_2	P	clean	1/1/1	-
+programs/build/move_and_promote/ref_array_out_of_block.bork	main	_5	P	clean	1/1/1	-
+programs/build/option/assign_option_from_block.bork	main	_2	Option<A>	clean	1/1/1	-
+programs/build/option/assign_option_in_loop.bork	main	_2	Option<A>	clean	1/1/1	-
+programs/build/option/assign_option_overwritten.bork	main	_2	P	clean	1/1/1	-
+programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/segvec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
+programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent

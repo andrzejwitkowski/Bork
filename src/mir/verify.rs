@@ -15,7 +15,7 @@
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use super::body::*;
@@ -55,6 +55,100 @@ enum Event {
     Define,
 }
 
+/// Pairs of types found compatible, kept for one body.
+pub(super) type Agreed = HashSet<(TyId, TyId)>;
+
+/// Whether MIR may put a value of one type where it asks for the other. For types without variables this is what the unifier of the type checker
+/// (`infer/unify.rs`) decides, and it has to stay so: a stricter answer refuses valid programs, a weaker one hides broken MIR.
+/// `mir::tests::the_flows_compare_types_as_the_type_checker_does` asks both the same questions.
+///
+/// It is symmetric, because a `Cell<() -> i32>` may be assigned to a variable declared with a `Cell<closure>` as well as the other way round. It is
+/// *not* an equality: two closures of one signature both fit the function type, and not each other. What a type says beyond that is
+/// kept at every depth: the kind of a function, the flag of a borrow, `Ref` or `ArenaRef`, the definition, the length, which closure it is.
+///
+/// A pair is looked into once, however often a type shares its parts, and without recursion. Any constructor not named here is only itself.
+pub(super) fn compatible(tcx: &TyCtx, a: TyId, b: TyId, agreed: &mut Agreed) -> bool {
+    use crate::ty::TyData::*;
+    fn both(work: &mut Vec<(TyId, TyId)>, x: &[TyId], y: &[TyId]) -> bool {
+        work.extend(x.iter().copied().zip(y.iter().copied()));
+        x.len() == y.len()
+    }
+    let (mut seen, mut work) = (Agreed::new(), vec![(a, b)]);
+    while let Some((a, b)) = work.pop() {
+        if a == b || agreed.contains(&(a, b)) || !seen.insert((a, b)) {
+            continue;
+        }
+        count!(type_pairs, 1);
+        let w = &mut work;
+        let fits = match (tcx.data(a), tcx.data(b)) {
+            (Func { params: p, ret: r, kind: j }, Func { params: q, ret: s, kind: k }) => j == k && both(w, p, q) && both(w, &[*r], &[*s]),
+            // A closure fits a function type whose kind is at least as permissive as its own.
+            (Closure { params: p, ret: r, .. }, Func { params: q, ret: s, kind }) => tcx.closure_kind(a).is_some_and(|k| k <= *kind) && both(w, p, q) && both(w, &[*r], &[*s]),
+            (Func { params: p, ret: r, kind }, Closure { params: q, ret: s, .. }) => tcx.closure_kind(b).is_some_and(|k| k <= *kind) && both(w, p, q) && both(w, &[*r], &[*s]),
+            // One closure expression in two instances of its function.
+            (Closure { id: i, params: p, ret: r, captures: c }, Closure { id: j, params: q, ret: s, captures: d }) => i == j && both(w, c, d) && both(w, p, q) && both(w, &[*r], &[*s]),
+            (Class(d, x), Class(e, y)) | (Enum(d, x), Enum(e, y)) => d == e && both(w, x, y),
+            (Array { elem: x, len: m }, Array { elem: y, len: n }) => m == n && both(w, &[*x], &[*y]),
+            (Ref(x, m), Ref(y, n)) => m == n && both(w, &[*x], &[*y]),
+            (ArenaRef(x), ArenaRef(y)) | (AdapRef(x), AdapRef(y)) => both(w, &[*x], &[*y]),
+            _ => false,
+        };
+        if !fits {
+            return false;
+        }
+    }
+    agreed.extend(seen);
+    true
+}
+
+/// The class instances that some flow of the program takes for another one, and a name they share (#539). An object that is made as a `P<closure>` is a
+/// `P<() -> i32>` in a callee that asks for that; what is known about its fields has to be known under one name. Instances that never meet in a flow
+/// are never one object, and neither are two groups of instances that do not meet.
+pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> BTreeMap<String, String> {
+    use crate::mono::{class_instance_name, enum_instance_name};
+    let mut met = Agreed::new();
+    for body in bodies {
+        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+        for block in &body.blocks {
+            let flows = block.stmts.iter().flat_map(|s| v.stmt_flows(&s.kind)).chain(block.term.iter().flat_map(|t| v.term_flows(&t.kind)));
+            for (_, dst, src) in flows {
+                if let (Some(a), Some(b)) = (dst, src) {
+                    compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(b), &mut met);
+                }
+            }
+        }
+    }
+    // What two such classes hold in one field is seen as each other too.
+    let fields = |t| class_instance_name(tcx, t).or_else(|| enum_instance_name(tcx, t)).and_then(|n| bodies[0].classes.get(&n));
+    let mut near: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut work: Vec<_> = met.iter().copied().collect();
+    while let Some((a, b)) = work.pop() {
+        if let (Some(x), Some(y)) = (fields(a), fields(b)) {
+            for (f, g) in x.iter().zip(y) {
+                let mut inside = Agreed::new();
+                compatible(tcx, *f, *g, &mut inside);
+                work.extend(inside.into_iter().filter(|pair| met.insert(*pair)));
+            }
+        }
+        if let (Some(x), Some(y)) = (class_instance_name(tcx, a), class_instance_name(tcx, b)) {
+            near.entry(x.clone()).or_default().insert(y.clone());
+            near.entry(y).or_default().insert(x);
+        }
+    }
+    // Each group goes by the name of its first instance.
+    let mut views = BTreeMap::new();
+    for first in near.keys() {
+        let mut work = vec![first];
+        while let Some(name) = work.pop() {
+            if !views.contains_key(name) {
+                views.insert(name.clone(), first.clone());
+                work.extend(&near[name]);
+            }
+        }
+    }
+    views
+}
+
 /// What flows where, and the types of the destination and the source (`None`: not a typed place).
 type Flow = (&'static str, Option<TyId>, Option<TyId>);
 
@@ -73,7 +167,7 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new() };
+    let mut v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
     v.run();
     v.errors
 }
@@ -93,6 +187,7 @@ struct Verifier<'a> {
     errors: Vec<VerifyError>,
     /// What `check_flows` found. Kept apart, because it does not stop the later passes: their findings are reported with it.
     mistyped: Vec<VerifyError>,
+    agreed: Agreed,
 }
 
 impl Verifier<'_> {
@@ -523,16 +618,17 @@ impl Verifier<'_> {
     }
 
     /// RFC 0008 §17.1 (#530), preservation: a value keeps its type wherever it flows, so a slot of type `Ref<T>` is written only
-    /// from a `Ref<T>` or by the operations that make one (`Create`, `Rehome`). Borrows are the value they borrow, and callables
-    /// are the same type when their signatures are. A difference matters only if one of the two types may hold a handle.
+    /// from a `Ref<T>` or by the operations that make one (`Create`, `Rehome`).
+    ///
+    /// At the outermost level a borrow is the value it borrows, whatever its flag: in MIR both are the handle, a `Borrow` makes one of the other, and
+    /// a flow into a callee is a reborrow. The type checker has judged that. Inside a type nothing is left out (`compatible`).
+    /// A difference matters only if one of the two types may hold a handle.
     fn check_flows(&mut self, b: BlockId, s: Option<usize>, flows: Vec<Flow>) {
         let tcx = self.tcx;
         for (what, dst, src) in flows {
             count!(flows, 1);
-            let same = |a: TyId, c: TyId| {
-                let (a, c) = (tcx.deref_ty(a), tcx.deref_ty(c));
-                a == c || tcx.func_sig(tcx.base(a)).is_some_and(|sig| tcx.func_sig(tcx.base(c)) == Some(sig))
-            };
+            let agreed = &mut self.agreed;
+            let mut same = |a: TyId, c: TyId| compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(c), agreed);
             // A buffer has no layout to look into, so any may hold one.
             let handles = |t: TyId| super::lease::may_hold(self.body, tcx, t, |c, t| {
                 count!(flow_types, 1);

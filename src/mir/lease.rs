@@ -111,6 +111,14 @@ fn unknown() -> Tg {
     BTreeSet::from([Own::AnyScoped])
 }
 
+/// #530: `tg` for a place that someone else may write. That the value there was `NotScoped` says nothing about the next one.
+fn rewritable(mut tg: Tg) -> Tg {
+    if tg.remove(&Own::NotScoped) {
+        tg.insert(Own::AnyScoped);
+    }
+    tg
+}
+
 /// #426.1a: where a callee's `Ref` result may come from.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum RefTarget {
@@ -657,7 +665,7 @@ struct Ctx<'a> {
     /// long block could overflow).
     site_base: Vec<u32>,
     /// #434: the class each object allocation site builds (a write to a field of that class may reach its objects).
-    site_class: BTreeMap<u32, String>,
+    site_class: BTreeMap<u32, SiteClass>,
     /// #434: what callees return (`Owned` buffers only); empty for a body checked alone.
     sums: &'a Summaries,
     /// #434: per `Return` block, the argument local that owns the buffer the body returns (`None`: not proven). Overwritten on
@@ -675,7 +683,7 @@ struct Ctx<'a> {
     audit: Option<std::cell::RefCell<FieldAudit>>,
     /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
     /// path -> id; (terminal class id, terminal field index) -> alias class id.
-    classes: std::cell::RefCell<BTreeMap<String, u32>>,
+    classes: std::cell::RefCell<BTreeMap<ClassKey, u32>>,
     paths: std::cell::RefCell<BTreeMap<Vec<u32>, u32>>,
     aliases: std::cell::RefCell<BTreeMap<(u32, u32), u32>>,
 }
@@ -719,10 +727,37 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
     run(body, tcx, Some(live), sums).0
 }
 
-/// #489: canonical identity of a monomorphized class field (class instance name, field index).
+/// What a class instance is called where facts about its fields are kept (`Summaries::key`): instances that some flow of the program takes for each
+/// other are one (#539). A type of its own, so the name of an instance cannot be used for it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct ClassKey(String);
+
+/// The class an allocation site makes: the instance, for its layout, and the key of it.
+#[derive(Clone)]
+struct SiteClass {
+    instance: String,
+    key: ClassKey,
+}
+
+/// For classes that no flow takes for another, whose name is the key.
+#[cfg(test)]
+impl From<&str> for ClassKey {
+    fn from(class: &str) -> ClassKey {
+        ClassKey(class.to_string())
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for SiteClass {
+    fn from(class: &str) -> SiteClass {
+        SiteClass { instance: class.to_string(), key: class.into() }
+    }
+}
+
+/// #489: canonical identity of a monomorphized class field (class instance, field index).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct FieldId {
-    pub(super) class: String,
+    pub(super) class: ClassKey,
     pub(super) index: u32,
 }
 
@@ -827,6 +862,10 @@ pub struct Summaries {
     adapts: Contracts,
     /// #530: no closure body of the program adapts, and none can write a handle its creator holds: no `CallClosure` adapts.
     closures_keep: bool,
+    /// #530: the bodies that make no closure with an `ArenaRef` in it, themselves or in what they call. Read off the statements, so it is no premise.
+    captures_refs_only: BTreeSet<String>,
+    /// #539: the shared name of every class instance that some flow of the program takes for another one (`verify::views`).
+    views: BTreeMap<String, String>,
     /// #530: the parameter types and the return type of each uniquely named body (`verify::check_flows`).
     sigs: BTreeMap<String, (Vec<TyId>, TyId)>,
 }
@@ -836,6 +875,27 @@ pub struct Summaries {
 fn captures_handle_by_address(body: &Body, tcx: &TyCtx, r: &Rvalue) -> bool {
     let handle = |c: &Operand| c.place().is_none_or(|p| place_ty(body, tcx, p).is_none_or(|t| tcx.is_managed_ref(t) || tcx.holds_object(t)));
     matches!(r, Rvalue::Closure { by_ref: true, captures, .. } if captures.iter().any(handle))
+}
+
+/// #530: a buffer has no layout to look into, so any may hold one.
+fn may_hold_arena_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {
+    may_hold(body, tcx, ty, |c, t| c.is_arena_ref(t) || c.any_buf_elem(t).is_some())
+}
+
+/// #530: whether what this closure captured by value stays what it was: an `Fn` closure only reads its captures, the type checker sees to that.
+fn only_reads(tcx: &TyCtx, closure: Option<TyId>, by_ref: bool) -> bool {
+    !by_ref && closure.and_then(|t| tcx.closure_kind(t)) == Some(crate::ty::ClosureKind::Fn)
+}
+
+/// #530: a closure that captures an `ArenaRef`, alone or in an object, may write another one there without making a `Ref`; an `Fn` closure
+/// not the variable itself, but others may know the object. The body of a closure that is called may make one too, and which body that is, is not known.
+fn may_capture_arena_ref(body: &Body, tcx: &TyCtx) -> bool {
+    let ty = |p: &Place| place_ty(body, tcx, p);
+    let holds = |fixed: bool, c: &Operand| c.place().is_some_and(|p| ty(p).is_none_or(|t| !(fixed && tcx.is_managed_ref(t)) && may_hold_arena_ref(body, tcx, t)));
+    body.blocks.iter().any(|b| {
+        matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. }))
+            || b.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Closure { captures, by_ref, .. }) if captures.iter().any(|c| holds(only_reads(tcx, ty(d), *by_ref), c))))
+    })
 }
 
 /// Named `Call` callees (`CallClosure` is unknown, not a graph edge).
@@ -929,8 +989,15 @@ impl Summaries {
         let sig_of = |b: &Body| Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty));
         let sigs = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
+        effect_only.views = super::verify::views(&bodies, tcx, &effect_only);
         // Check `field_effects` helper on `effect_only` without cloning for production callers.
         for scc in &sccs {
+            effect_only.captures_refs_only.extend(scc.iter().cloned());
+            if scc.iter().any(|m| may_capture_arena_ref(unique[m.as_str()], tcx) || calls_in_body(unique[m.as_str()]).iter().any(|c| !effect_only.captures_refs_only.contains(*c))) {
+                for m in scc {
+                    effect_only.captures_refs_only.remove(m);
+                }
+            }
             let name = scc[0].as_str();
             if scc.len() != 1 || calls_in_body(unique[name]).contains(&name) {
                 let scc_fx = scc_field_effects(scc, &unique, tcx, &effect_only);
@@ -942,7 +1009,7 @@ impl Summaries {
                 continue;
             }
             let body = unique[name];
-            let fx_fields = body_field_effects(body, tcx, Some(&effect_only));
+            let fx_fields = body_field_effects(body, tcx, &effect_only, true);
             effect_only.field_effects.insert(name.to_string(), fx_fields);
         }
         // Phase B (#489): single callee-first `run_with_audit` pass with `contained_fields` empty (non-circular, fail-closed).
@@ -1034,6 +1101,11 @@ impl Summaries {
         self.field_effects.get(callee).cloned().unwrap_or(FieldEffects::Unknown)
     }
 
+    /// The class of an instance, for facts about its fields.
+    fn key(&self, instance: &str) -> ClassKey {
+        ClassKey(self.views.get(instance).map_or(instance, String::as_str).to_string())
+    }
+
     /// #489: whether a monomorphized class field is independently proven contained in its holder's arena across the closed program.
     pub(super) fn field_is_contained(&self, field: &FieldId) -> bool {
         self.contained_fields.contains(field)
@@ -1059,6 +1131,8 @@ fn build_final_summaries(
         ret_in_sink: ret_in_sink.clone(),
         // Without Phase B its other premises were dropped, and this one with them.
         closures_keep: effect_only.closures_keep && phase_b.is_some(),
+        captures_refs_only: effect_only.captures_refs_only.clone(),
+        views: effect_only.views.clone(),
         sigs: effect_only.sigs.clone(),
         ..Summaries::default()
     };
@@ -1146,7 +1220,7 @@ fn build_final_summaries(
         }
         let fx_fields = match effect_only.field_effects_ref(name) {
             Some(fx) if first_calls.iter().all(|c| sums.field_effects_ref(c) == effect_only.field_effects_ref(c)) => fx.clone(),
-            _ => body_field_effects(body, tcx, Some(&sums)),
+            _ => body_field_effects(body, tcx, &sums, true),
         };
         sums.field_effects.insert(name.to_string(), fx_fields);
         let is_closure = closure_bodies.contains(name);
@@ -1185,10 +1259,10 @@ fn build_final_summaries(
 
 /// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
 /// Anything else (bare, nested, index, variant, unknown class) returns `None`.
-fn class_field_id(body: &Body, tcx: &TyCtx, p: &Place) -> Option<FieldId> {
+fn class_field_id(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> Option<FieldId> {
     let ([Proj::Field(i)] | [Proj::Deref, Proj::Field(i)]) = p.proj.as_slice() else { return None };
-    let class = body.local(p.local).and_then(|d| crate::mono::class_instance_name(tcx, tcx.deref_ty(d.ty)))?;
-    Some(FieldId { class, index: *i })
+    let class = crate::mono::class_instance_name(tcx, tcx.deref_ty(body.local(p.local)?.ty))?;
+    Some(FieldId { class: sums.key(&class), index: *i })
 }
 
 /// #489: true for single-step non-class slots (enum variant payload, nullable payload, array element) with a known type.
@@ -1209,81 +1283,81 @@ fn is_non_class_slot(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
 
 /// #489: class-field write effect of touching place `p` (bare or typed non-class slot = empty, single class field = singleton,
 /// anything else = `Unknown`).
-fn place_field_effect(body: &Body, tcx: &TyCtx, p: &Place) -> FieldEffects {
+fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> FieldEffects {
     if p.is_bare() || is_non_class_slot(body, tcx, p) {
         return FieldEffects::empty();
     }
-    class_field_id(body, tcx, p).map_or(FieldEffects::Unknown, |f| FieldEffects::Known(BTreeSet::from([f])))
+    class_field_id(body, tcx, sums, p).map_or(FieldEffects::Unknown, |f| FieldEffects::Known(BTreeSet::from([f])))
 }
 
-fn operand_field_effect(body: &Body, tcx: &TyCtx, op: &Operand) -> FieldEffects {
+fn operand_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &Operand) -> FieldEffects {
     match op {
         Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => FieldEffects::empty(),
-        Operand::Move(p) => place_field_effect(body, tcx, p),
+        Operand::Move(p) => place_field_effect(body, tcx, sums, p),
     }
 }
 
-fn rvalue_field_effects(body: &Body, tcx: &TyCtx, r: &Rvalue) -> FieldEffects {
+fn rvalue_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, r: &Rvalue) -> FieldEffects {
     match r {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_field_effect(body, tcx, a),
+        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_field_effect(body, tcx, sums, a),
         Rvalue::Binary(_, a, b) => {
-            let mut fx = operand_field_effect(body, tcx, a);
-            fx.join(&operand_field_effect(body, tcx, b));
+            let mut fx = operand_field_effect(body, tcx, sums, a);
+            fx.join(&operand_field_effect(body, tcx, sums, b));
             fx
         }
         Rvalue::Len(_) => FieldEffects::empty(),
         Rvalue::Slice { base, lo, hi } => {
-            let mut fx = operand_field_effect(body, tcx, base);
-            fx.join(&operand_field_effect(body, tcx, lo));
-            fx.join(&operand_field_effect(body, tcx, hi));
+            let mut fx = operand_field_effect(body, tcx, sums, base);
+            fx.join(&operand_field_effect(body, tcx, sums, lo));
+            fx.join(&operand_field_effect(body, tcx, sums, hi));
             fx
         }
         Rvalue::Closure { .. } => FieldEffects::Unknown,
     }
 }
 
-fn ref_op_field_effects(body: &Body, tcx: &TyCtx, op: &RefOp) -> FieldEffects {
+fn ref_op_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &RefOp) -> FieldEffects {
     let mut fx = FieldEffects::empty();
     match op {
         RefOp::Create { dst, object, .. } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&operand_field_effect(body, tcx, object));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&operand_field_effect(body, tcx, sums, object));
         }
         RefOp::Clone { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&operand_field_effect(body, tcx, src));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&operand_field_effect(body, tcx, sums, src));
         }
         RefOp::Rehome { dst, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&operand_field_effect(body, tcx, value));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&operand_field_effect(body, tcx, sums, value));
         }
         RefOp::Store { slot, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, slot));
-            fx.join(&operand_field_effect(body, tcx, value));
+            fx.join(&place_field_effect(body, tcx, sums, slot));
+            fx.join(&operand_field_effect(body, tcx, sums, value));
         }
         RefOp::MoveOut { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&place_field_effect(body, tcx, src));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&place_field_effect(body, tcx, sums, src));
         }
         RefOp::Drop(v) => {
             if let Some(p) = v.place() {
-                fx.join(&place_field_effect(body, tcx, p));
+                fx.join(&place_field_effect(body, tcx, sums, p));
             }
         }
         RefOp::Eq { dst, lhs, rhs } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&operand_field_effect(body, tcx, lhs));
-            fx.join(&operand_field_effect(body, tcx, rhs));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&operand_field_effect(body, tcx, sums, lhs));
+            fx.join(&operand_field_effect(body, tcx, sums, rhs));
         }
         RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => {
-            fx.join(&place_field_effect(body, tcx, dst));
-            fx.join(&operand_field_effect(body, tcx, value));
+            fx.join(&place_field_effect(body, tcx, sums, dst));
+            fx.join(&operand_field_effect(body, tcx, sums, value));
         }
     }
     fx
 }
 
-fn stmt_field_effects(body: &Body, tcx: &TyCtx, s: &StmtKind) -> FieldEffects {
+fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: &StmtKind) -> FieldEffects {
     match s {
         StmtKind::StorageLive(_)
         | StmtKind::StorageDead(_)
@@ -1295,36 +1369,36 @@ fn stmt_field_effects(body: &Body, tcx: &TyCtx, s: &StmtKind) -> FieldEffects {
         | StmtKind::ObservationRelease(_)
         | StmtKind::RegisterStrongRoot { .. }
         | StmtKind::CollectionSafepoint => FieldEffects::empty(),
-        StmtKind::Observe { value, .. } => operand_field_effect(body, tcx, value),
-        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place_field_effect(body, tcx, place),
+        StmtKind::Observe { value, .. } => operand_field_effect(body, tcx, sums, value),
+        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place_field_effect(body, tcx, sums, place),
         StmtKind::Borrow { dst, src, rw } => {
-            let mut fx = place_field_effect(body, tcx, dst);
+            let mut fx = place_field_effect(body, tcx, sums, dst);
             if *rw {
-                fx.join(&place_field_effect(body, tcx, src));
+                fx.join(&place_field_effect(body, tcx, sums, src));
             }
             fx
         }
         StmtKind::Move { dst, src } => {
-            let mut fx = place_field_effect(body, tcx, dst);
-            fx.join(&place_field_effect(body, tcx, src));
+            let mut fx = place_field_effect(body, tcx, sums, dst);
+            fx.join(&place_field_effect(body, tcx, sums, src));
             fx
         }
         StmtKind::Assign(dst, r) => {
-            let mut fx = if class_handle_slot(body, tcx, dst).is_some() { FieldEffects::empty() } else { place_field_effect(body, tcx, dst) };
-            fx.join(&rvalue_field_effects(body, tcx, r));
+            let mut fx = if class_handle_slot(body, tcx, dst).is_some() { FieldEffects::empty() } else { place_field_effect(body, tcx, sums, dst) };
+            fx.join(&rvalue_field_effects(body, tcx, sums, r));
             fx
         }
-        StmtKind::Ref(op) => ref_op_field_effects(body, tcx, op),
+        StmtKind::Ref(op) => ref_op_field_effects(body, tcx, sums, op),
         // Buffer intrinsics (`SlotStore`/`SlotTake`/`SlotDrop`/`BufGrow`/`SegGrow`) mutate raw buffer slots, not class-object fields;
         // any projected `dst` or moved operand is still recorded. `intrinsic_preserves_fields` stays false for those 5 for buffer revivals.
         StmtKind::Intrinsic { dst, args, .. } => {
-            let mut fx = dst.as_ref().map_or_else(FieldEffects::empty, |p| place_field_effect(body, tcx, p));
+            let mut fx = dst.as_ref().map_or_else(FieldEffects::empty, |p| place_field_effect(body, tcx, sums, p));
             for a in args {
-                fx.join(&operand_field_effect(body, tcx, a));
+                fx.join(&operand_field_effect(body, tcx, sums, a));
             }
             fx
         }
-        StmtKind::CopyInto { dst, .. } => place_field_effect(body, tcx, dst),
+        StmtKind::CopyInto { dst, .. } => place_field_effect(body, tcx, sums, dst),
         StmtKind::Promote { dst, .. } => {
             if dst.is_bare() {
                 FieldEffects::empty()
@@ -1335,13 +1409,13 @@ fn stmt_field_effects(body: &Body, tcx: &TyCtx, s: &StmtKind) -> FieldEffects {
     }
 }
 
-fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx) -> FieldEffects {
+fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
     match t {
         TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => FieldEffects::empty(),
         TermKind::Call { args, dest, .. } => {
-            let mut fx = place_field_effect(body, tcx, dest);
+            let mut fx = place_field_effect(body, tcx, sums, dest);
             for a in args {
-                fx.join(&operand_field_effect(body, tcx, a));
+                fx.join(&operand_field_effect(body, tcx, sums, a));
             }
             fx
         }
@@ -1350,7 +1424,7 @@ fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx) -> FieldEff
 }
 
 fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
-    let mut fx = term_direct_field_effects(t, body, tcx);
+    let mut fx = term_direct_field_effects(t, body, tcx, sums);
     if let TermKind::Call { callee, .. } = t {
         match sums.field_effects_ref(callee) {
             Some(c_fx) => fx.join(c_fx),
@@ -1360,18 +1434,16 @@ fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) 
     fx
 }
 
-fn body_field_effects(body: &Body, tcx: &TyCtx, sums: Option<&Summaries>) -> FieldEffects {
+/// `callees`: with what the calls of the body write.
+fn body_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, callees: bool) -> FieldEffects {
     let mut fx = FieldEffects::empty();
     for b in &body.blocks {
         for s in &b.stmts {
-            fx.join(&stmt_field_effects(body, tcx, &s.kind));
+            fx.join(&stmt_field_effects(body, tcx, sums, &s.kind));
         }
         if let Some(t) = &b.term {
-            let term_fx = match sums {
-                Some(s) => term_field_effects(&t.kind, body, tcx, s),
-                None => term_direct_field_effects(&t.kind, body, tcx),
-            };
-            fx.join(&term_fx);
+            let of = if callees { term_field_effects } else { term_direct_field_effects };
+            fx.join(&of(&t.kind, body, tcx, sums));
         }
     }
     fx
@@ -1408,7 +1480,7 @@ fn scc_field_effects(scc: &[String], unique: &BTreeMap<&str, &Body>, tcx: &TyCtx
     let mut scc_fx = FieldEffects::empty();
     for m in scc {
         let b = unique[m.as_str()];
-        scc_fx.join(&body_field_effects(b, tcx, None));
+        scc_fx.join(&body_field_effects(b, tcx, sums, false));
         for t in b.blocks.iter().filter_map(|bl| bl.term.as_ref()) {
             match &t.kind {
                 TermKind::Call { callee, .. } => {
@@ -1876,7 +1948,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
     for (bi, b) in body.blocks.iter().enumerate() {
         for (si, st) in b.stmts.iter().enumerate() {
             if let StmtKind::Alloc { kind: AllocKind::Object { class }, .. } = &st.kind {
-                site_class.insert(site_base[bi] + si as u32, class.clone());
+                site_class.insert(site_base[bi] + si as u32, SiteClass { instance: class.clone(), key: sums.key(class) });
             }
         }
     }
@@ -2331,7 +2403,7 @@ impl Ctx<'_> {
                 Proj::Deref => {}
                 Proj::Field(i) => {
                     let class = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
-                    let class_id = Self::intern(&self.classes, class.clone());
+                    let class_id = Self::intern(&self.classes, self.sums.key(&class));
                     ty = *self.body.classes.get(&class)?.get(*i as usize)?;
                     sig.extend([class_id, *i]);
                     terminal = Some((class_id, *i));
@@ -2361,7 +2433,7 @@ impl Ctx<'_> {
                 continue;
             }
             if let Some(n) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(t)) {
-                let cid = Self::intern(&self.classes, n.clone());
+                let cid = Self::intern(&self.classes, self.sums.key(&n));
                 let fs = self.body.classes.get(&n)?;
                 out.extend((0..fs.len() as u32).map(|i| Self::intern(&self.aliases, (cid, i))));
                 work.extend(fs.iter().copied());
@@ -2513,10 +2585,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// The class name of the object a place's holder names, for a write to `p` (`None`: not a class field).
-    fn holder_class(&self, p: &Place) -> Option<String> {
+    /// The class of the object a place's holder names, for a write to `p` (`None`: not a class field).
+    fn holder_class(&self, p: &Place) -> Option<ClassKey> {
         let prefix = Place { local: p.local, proj: p.proj[..p.proj.len().saturating_sub(1)].to_vec() };
-        crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(self.place_ty(&prefix)?))
+        crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(self.place_ty(&prefix)?)).map(|c| self.sums.key(&c))
     }
 
     /// Drops what a write to `p` may change in `fo`. A write whose holder has a proven single site changes only that field of
@@ -2536,7 +2608,7 @@ impl Ctx<'_> {
         }
         let class = self.holder_class(p);
         let classes = &self.site_class;
-        fo.retain(|(site, k), _| !(fields.contains(k) && class.as_ref().is_none_or(|c| classes.get(site).is_none_or(|sc| sc == c))));
+        fo.retain(|(site, k), _| !(fields.contains(k) && class.as_ref().is_none_or(|c| classes.get(site).is_none_or(|sc| sc.key == *c))));
     }
 
     /// #489: invalidates `fo`/`fo_old` and marks `fo_poison` for every site (tracked or untracked) that may correspond to `field`.
@@ -2544,14 +2616,14 @@ impl Ctx<'_> {
     /// (`Summaries::field_is_contained`), the exact `fo`/`fo_old` fact is still dropped, while `fo_poison` is not added because every
     /// write to that field in the verified callee preserves the containment invariant.
     fn invalidate_field_id(&self, st: &mut S, field: &FieldId) {
-        let matches_site = |site: u32| self.site_class.get(&site).is_none_or(|sc| sc == &field.class);
+        let matches_site = |site: u32| self.site_class.get(&site).is_none_or(|sc| sc.key == field.class);
         st.fo.retain(|(site, k), _| !(*k == field.index && matches_site(*site)));
         st.fo_old.retain(|(site, k)| !(*k == field.index && matches_site(*site)));
         if self.sums.field_is_contained(field) {
             return;
         }
         for (&site, sc) in &self.site_class {
-            if sc == &field.class {
+            if sc.key == field.class {
                 st.fo_poison.insert((site, field.index));
             }
         }
@@ -2578,7 +2650,7 @@ impl Ctx<'_> {
     fn audit_field_write(&self, st: &S, dst: &Place, src: Option<&Place>) {
         let Some(audit) = &self.audit else { return };
         let mut a = audit.borrow_mut();
-        let Some(field) = class_field_id(self.body, self.tcx, dst) else {
+        let Some(field) = class_field_id(self.body, self.tcx, self.sums, dst) else {
             if !is_non_class_slot(self.body, self.tcx, dst) {
                 a.cur.has_unclassified_write = true;
             }
@@ -2718,20 +2790,20 @@ impl Ctx<'_> {
 
     /// #470: the `fo_poison` site key for fields of untracked objects of one class (a hash of the class name; a collision only marks
     /// more). Real sites are below `TERM_SITE`.
-    fn untracked_key(class: &Option<String>) -> u32 {
-        let h = class.as_deref().unwrap_or("").bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    fn untracked_key(class: &Option<ClassKey>) -> u32 {
+        let h = class.as_ref().map_or("", |c| &c.0).bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
         0xC000_0000 | (h & 0x3FFF_FFFF)
     }
 
     /// #470: the sites a write of an unproven value into a field of `holder` marks, matching what `fo_write` invalidates: the one site of
     /// an exactly identified holder; otherwise every site `holder` may name, every site of the holder's class (all sites when the class
     /// is unknown) and the untracked objects of that class.
-    fn poison_sites(&self, st: &S, holder: Local, class: &Option<String>) -> BTreeSet<u32> {
+    fn poison_sites(&self, st: &S, holder: Local, class: &Option<ClassKey>) -> BTreeSet<u32> {
         if let Some(site) = Self::site_of(st, holder) {
             return BTreeSet::from([site]);
         }
         let mut out: BTreeSet<u32> = st.pts.get(&holder).into_iter().flatten().copied().filter(|s| *s != UNTRACKED).collect();
-        out.extend(self.site_class.iter().filter(|(_, c)| class.as_ref().is_none_or(|k| k == *c)).map(|(s, _)| *s));
+        out.extend(self.site_class.iter().filter(|(_, c)| class.as_ref().is_none_or(|k| *k == c.key)).map(|(s, _)| *s));
         out.insert(Self::untracked_key(class));
         out
     }
@@ -2739,7 +2811,7 @@ impl Ctx<'_> {
     /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove:
     /// the exactly identified site, else any site `pts` names, plus the untracked objects of the class when `holder` may be untracked
     /// or has no points-to set.
-    fn field_may_be_poisoned(&self, st: &S, holder: Local, class: &Option<String>, k: u32) -> bool {
+    fn field_may_be_poisoned(&self, st: &S, holder: Local, class: &Option<ClassKey>, k: u32) -> bool {
         if let Some(site) = Self::site_of(st, holder) {
             return st.fo_poison.contains(&(site, k));
         }
@@ -2750,7 +2822,7 @@ impl Ctx<'_> {
         // A holder that may be untracked (an alias loaded out of a field carries no points-to set) may be any object of its class,
         // tracked ones included: the same footprint as `fo_write`.
         pts.is_none_or(|m| m.contains(&UNTRACKED))
-            && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| x == c) && st.fo_poison.contains(&(*site, k))))
+            && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| *x == c.key) && st.fo_poison.contains(&(*site, k))))
     }
 
     /// #489: a stored value whose provenance is unproven (missing `pv`, empty `Pv`, `pairs: None`, `poison: true`) or that claims
@@ -2932,7 +3004,7 @@ impl Ctx<'_> {
                 }
             }
         }
-        Some(out)
+        Some(if self.sums.captures_refs_only.contains(callee) { out } else { rewritable(out) })
     }
 
     /// #482 (D): marks `seeds` and all object sites transitively reachable from them via `fobjs` as escaped.
@@ -2951,7 +3023,7 @@ impl Ctx<'_> {
     }
 
     fn site_field_id(&self, site: u32, index: u32) -> Option<FieldId> {
-        Some(FieldId { class: self.site_class.get(&site)?.clone(), index })
+        Some(FieldId { class: self.site_class.get(&site)?.key.clone(), index })
     }
 
     fn fobjs_poisoned(&self, st: &S, site: u32, field: u32) -> bool {
@@ -3008,10 +3080,10 @@ impl Ctx<'_> {
                 continue;
             }
             let class = self.site_class.get(&s)?;
-            let fields = self.body.classes.get(class)?;
+            let fields = self.body.classes.get(&class.instance)?;
             for (idx, &fty) in fields.iter().enumerate() {
                 let k = idx as u32;
-                let fid = FieldId { class: class.clone(), index: k };
+                let fid = FieldId { class: class.key.clone(), index: k };
                 if self.tcx.is_managed_ref(fty) {
                     if st.frefs_untracked_all
                         || st.frefs_untracked_fields.contains(&fid)
@@ -3247,14 +3319,14 @@ impl Ctx<'_> {
                 }
                 if let Some(class) = self.site_class.get(&s) {
                     for f in &st.fcaps_poison_fields {
-                        if f.class == *class {
+                        if f.class == class.key {
                             out.extend(self.widened_fcaps(st, Some(f.index)));
                         }
                     }
-                    if st.fcaps_opaque_fields.iter().any(|f| f.class == *class) {
+                    if st.fcaps_opaque_fields.iter().any(|f| f.class == class.key) {
                         opaque = true;
                     }
-                    if st.fobjs_poison_all || st.fobjs_poison_closure || st.fobjs_poison_fields.iter().any(|f| f.class == *class) {
+                    if st.fobjs_poison_all || st.fobjs_poison_closure || st.fobjs_poison_fields.iter().any(|f| f.class == class.key) {
                         out.extend(self.widened_fcaps(st, None));
                         if st.fobjs_poison_closure {
                             out.extend(st.fcaps_closure_extra.iter().copied());
@@ -3342,14 +3414,14 @@ impl Ctx<'_> {
         }
         if fell_back {
             if opaque {
-                if let Some(fid) = class_field_id(self.body, self.tcx, dst) {
+                if let Some(fid) = class_field_id(self.body, self.tcx, self.sums, dst) {
                     st.fcaps_opaque_fields.insert(fid);
                 } else {
                     st.fcaps_opaque_all = true;
                 }
             }
             if param_opaque {
-                if let Some(fid) = class_field_id(self.body, self.tcx, dst) {
+                if let Some(fid) = class_field_id(self.body, self.tcx, self.sums, dst) {
                     st.fcaps_param_opaque_fields.insert(fid);
                 } else {
                     st.fcaps_param_opaque_all = true;
@@ -3412,18 +3484,15 @@ impl Ctx<'_> {
     }
 
     /// The arenas a `Ref` read from `p` may point into. #530, narrowing (RFC 0008 §17.1): an unknown target of an *adaptive* `Ref` is no
-    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere. After that the
-    /// fact still holds for a value in a local, but a field, or a variable a closure has the address of, may have another value by now.
+    /// scoped arena of this body as long as nothing may have made such a `Ref` (`adap_open`); an `ArenaRef` may point anywhere. After that a
+    /// `NotScoped` found before still holds for a value in a local, but a field, or a variable a closure has the address of, may have another now.
     fn place_targets(&self, st: &S, p: &Place) -> Tg {
         let mut tg = self.tracked_targets(st, p);
         let held = || p.is_bare() && !self.by_address.contains(&p.local) && self.body.local(p.local).is_some_and(|d| d.kind != LocalKind::Arg);
         if st.adap_open {
-            if tg.contains(&Own::NotScoped) && !held() {
-                tg.remove(&Own::NotScoped);
-                tg.insert(Own::AnyScoped);
-            }
-        } else if tg.contains(&Own::AnyScoped) && self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) {
-            tg.remove(&Own::AnyScoped);
+            return if held() { tg } else { rewritable(tg) };
+        }
+        if self.place_ty(p).is_some_and(|t| self.tcx.is_adap_ref(t)) && tg.remove(&Own::AnyScoped) {
             tg.insert(Own::NotScoped);
         }
         tg
@@ -3435,7 +3504,7 @@ impl Ctx<'_> {
         }
         // #482 (B): a `Ref` read from a class field whose allocation sites all have proven stored targets.
         if let Some((base, k)) = Self::class_field(p).filter(|_| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
-            let fid = class_field_id(self.body, self.tcx, p);
+            let fid = class_field_id(self.body, self.tcx, self.sums, p);
             if st.frefs_untracked_all || fid.as_ref().is_some_and(|f| st.frefs_untracked_fields.contains(f)) {
                 return unknown();
             }
@@ -3998,7 +4067,10 @@ impl Ctx<'_> {
             } else {
                 if self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty) && (self.may_hold_callable(l.ty) || self.may_hold_ref(l.ty))) {
                     if !call_obj_caps.is_empty() {
-                        st.caps.insert(*d, call_obj_caps.clone());
+                        let refs_only = matches!(&t.kind, TermKind::Call { callee, .. } if self.sums.captures_refs_only.contains(callee));
+                        // This is what the object held when it was made. An `ArenaRef` in it may be another one when it is asked for.
+                        let kept = self.body.local(*d).is_some_and(|l| (refs_only || !self.may_hold_callable(l.ty)) && !may_hold_arena_ref(self.body, self.tcx, l.ty));
+                        st.caps.insert(*d, if kept { call_obj_caps.clone() } else { rewritable(call_obj_caps.clone()) });
                     }
                     if call_obj_local_opq {
                         st.caps_opaque.insert(*d);
@@ -4768,7 +4840,7 @@ impl Ctx<'_> {
                         if fell_back {
                             // Any local object stored through an untracked/mixed base escapes through it.
                             self.mark_escaped(st, s_pts.iter().copied());
-                            if let Some(fid) = class_field_id(self.body, self.tcx, dst) {
+                            if let Some(fid) = class_field_id(self.body, self.tcx, self.sums, dst) {
                                 st.fobjs_poison_fields.insert(fid);
                             } else {
                                 st.fobjs_poison_all = true;
@@ -4789,7 +4861,7 @@ impl Ctx<'_> {
                 g.fv = site.and_then(|site| st.fo.get(&(site, k)).copied());
                 g.fv_old = site.is_some_and(|site| st.fo_old.contains(&(site, k)));
                 g.fv_holder = Some(base);
-                g.fv_field = src_place.and_then(|p| class_field_id(self.body, self.tcx, p));
+                g.fv_field = src_place.and_then(|p| class_field_id(self.body, self.tcx, self.sums, p));
                 g.fv_poison = self.field_may_be_poisoned(st, base, &src_place.and_then(|p| self.holder_class(p)), k);
             }
             // A closure read out of a holder (`d = holder.callback`) carries what the holder's field captured (or widened if untracked/poisoned).
@@ -4982,8 +5054,9 @@ impl Ctx<'_> {
                 }
             }
             // A captured `Ref` the environment owns is a lease from the environment's arena.
-            StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, .. }) => {
+            StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, by_ref }) => {
                 let owner = self.resolve(arena, region, st);
+                let fixed = only_reads(self.tcx, self.place_ty(dst), *by_ref);
                 let mut is_local_env = !captures.is_empty()
                     && (matches!(owner, Some(Own::Lex(_)))
                         || owner.is_some_and(|o| matches!(o, Own::Dyn(_)) && self.scoped_parent(o).is_some()));
@@ -4999,8 +5072,10 @@ impl Ctx<'_> {
                     }
                     let is_ref = c.place().is_some_and(|p| p.is_bare() && self.is_ref_local(p.local));
                     if is_ref {
-                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference.
-                        caps.extend(self.op_targets(st, c));
+                        // A captured `Ref` keeps its targets inside the closure value, owned or by reference. A closure that is not `Fn` may
+                        // write an `ArenaRef` there without making a `Ref`, so `adap_open` would not tell.
+                        let (tg, adaptive) = (self.op_targets(st, c), c.place().and_then(|p| self.place_ty(p)).is_some_and(|t| self.tcx.is_adap_ref(t)));
+                        caps.extend(if adaptive || fixed { tg } else { rewritable(tg) });
                     } else if let Some(p) = c.place().filter(|p| p.is_bare()) {
                         // A captured closure or holder carries what it captured (nested closures/holders).
                         let (hc, ho) = self.holder_caps_full(st, p.local);
@@ -5708,6 +5783,8 @@ impl Ctx<'_> {
                 if slot.is_bare() {
                     gens.push(Gen { local: slot.local, tg: Some(t), carrier: Some(owners(owner)), ..Gen::default() });
                 } else if let Some((base, k)) = Self::class_field(slot) {
+                    // So may anyone write an `ArenaRef` into the field.
+                    let t = if *adaptive { t } else { rewritable(t) };
                     if let Some(pts) = tracked_pts(st, base) {
                         for s in pts.clone() {
                             st.frefs.entry((s, k)).or_default().extend(t.iter().copied());
@@ -5715,7 +5792,7 @@ impl Ctx<'_> {
                                 st.frefs_poison.insert((s, k));
                             }
                         }
-                    } else if let Some(fid) = class_field_id(self.body, self.tcx, slot) {
+                    } else if let Some(fid) = class_field_id(self.body, self.tcx, self.sums, slot) {
                         st.frefs_untracked_fields.insert(fid);
                     } else {
                         st.frefs_untracked_all = true;
@@ -6109,12 +6186,12 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
         for (bi, b) in body.blocks.iter().enumerate() {
             for (si, st) in b.stmts.iter().enumerate() {
                 if let StmtKind::Alloc { kind: AllocKind::Object { class }, .. } = &st.kind {
-                    site_class.insert(site_bases(body)[bi] + si as u32, class.clone());
+                    site_class.insert(site_bases(body)[bi] + si as u32, SiteClass::from(class.as_str()));
                 }
             }
         }
         let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
-        let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.as_str() == c).map(|(s, _)| s).unwrap();
+        let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.instance == c).map(|(s, _)| s).unwrap();
         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
@@ -6263,7 +6340,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     }
 
     /// As `with_field_fixture`, with these allocation sites and the classes they build (`site_class`).
-    fn with_field_fixture_in<R>(site_class: BTreeMap<u32, String>, f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
+    fn with_field_fixture_in<R>(site_class: BTreeMap<u32, SiteClass>, f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
         let src = "class Child { n: i32 }\nclass Parent { child: Child }\nfun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child(1))\n    return 0\n}\n";
         let mut checked = crate::frontend::check(src);
         assert!(checked.is_ok(), "{:?}", checked.diagnostics);
@@ -6768,12 +6845,12 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // An untracked holder: the mark goes to the untracked key, and a holder with no points-to set reads it.
             let mut st = protected_holder(holder, &[UNTRACKED]);
             store_claim(cx, &mut st, x, store, None);
-            let key = Ctx::untracked_key(&Some("Parent".to_string()));
+            let key = Ctx::untracked_key(&Some("Parent".into()));
             assert_eq!(st.fo_poison, BTreeSet::from([(key, 0)]));
             st.pts.remove(&holder);
             assert!(unproven_read(cx, &mut st, x, load), "no points-to set is an untracked holder");
             let mut st = protected_holder(holder, &[7]);
-            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".into())), 0));
             run_stmt(cx, &mut st, load);
             assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked, unrelated holder is not poisoned (still unproven without a proof)");
             // A positive fact for one possible object does not hide the poison of another.
@@ -6872,8 +6949,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     fn the_untracked_poison_is_kept_per_class() {
         with_field_fixture(|cx, _, _, _, _| {
             let mut st = s();
-            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
-            let (holder, parent, other) = (Local(1), Some("Parent".to_string()), Some("Other".to_string()));
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".into())), 0));
+            let (holder, parent, other) = (Local(1), Some(ClassKey::from("Parent")), Some(ClassKey::from("Other")));
             assert!(cx.field_may_be_poisoned(&st, holder, &parent, 0));
             assert!(!cx.field_may_be_poisoned(&st, holder, &other, 0), "an untracked object of another class with the same field index");
             assert!(!cx.field_may_be_poisoned(&st, holder, &parent, 1));
@@ -6883,7 +6960,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     #[test]
     fn a_holder_with_no_points_to_set_may_be_a_poisoned_tracked_object_of_its_class() {
         // Review of #487: `q = outer.parent` carries no `pts`, and `q.child` may be the object of site 7 whose field was marked.
-        let classes = BTreeMap::from([(7, "Parent".to_string()), (5, "Other".to_string())]);
+        let classes = BTreeMap::from([(7, "Parent".into()), (5, "Other".into())]);
         with_field_fixture_in(classes, |cx, holder, x, load, _| {
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((7, 0));
@@ -6948,16 +7025,16 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
 
     #[test]
     fn a_write_through_a_holder_without_one_site_poisons_what_fo_write_would_invalidate() {
-        let classes = BTreeMap::from([(7, "Parent".to_string()), (8, "Parent".to_string()), (9, "Parent".to_string()), (5, "Other".to_string())]);
+        let classes = BTreeMap::from([(7, "Parent".into()), (8, "Parent".into()), (9, "Parent".into()), (5, "Other".into())]);
         with_field_fixture_in(classes, |cx, holder, _, _, _| {
             let mut st = s();
             st.pts.insert(holder, BTreeSet::from([7, 8]));
-            let sites = cx.poison_sites(&st, holder, &Some("Parent".to_string()));
+            let sites = cx.poison_sites(&st, holder, &Some("Parent".into()));
             // Every `Parent` site (9 too: `fo_write` drops its fact), the untracked `Parent` objects, not the other class.
-            assert_eq!(sites, BTreeSet::from([7, 8, 9, Ctx::untracked_key(&Some("Parent".to_string()))]));
+            assert_eq!(sites, BTreeSet::from([7, 8, 9, Ctx::untracked_key(&Some("Parent".into()))]));
             // An exactly identified holder marks its own site only.
             st.pts.insert(holder, BTreeSet::from([7]));
-            assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".to_string())), BTreeSet::from([7]));
+            assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".into())), BTreeSet::from([7]));
         });
     }
 
@@ -7176,7 +7253,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             region: RegionId(0),
         };
         main.blocks = vec![Block { stmts: vec![], term: Some(call_term) }];
-        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let mut st = protected_holder(holder, &[7]);
         st.fo.insert((7, 0), Own::Dyn(Local(A)));
         cx.block_body(0, &mut st, &mut |_, _| {});
@@ -7273,7 +7350,7 @@ fun main(): i32 {
 }
 "#;
         let (_tcx, _bodies, sums) = check_src_bodies(src);
-        let fid = |c: &str, i: u32| FieldId { class: c.to_string(), index: i };
+        let fid = |c: &str, i: u32| FieldId { class: c.into(), index: i };
         assert!(sums.field_effects("pure").is_empty(), "pure function has empty field effects");
         assert_eq!(sums.field_effects("write_a_f"), FieldEffects::Known(BTreeSet::from([fid("A", 0)])));
         assert_eq!(sums.field_effects("write_a_g"), FieldEffects::Known(BTreeSet::from([fid("A", 1)])));
@@ -7288,23 +7365,23 @@ fun main(): i32 {
 
     #[test]
     fn field_effects_invalidation_keeps_unrelated_fields_and_classes() {
-        let classes = BTreeMap::from([(7, "Parent".to_string()), (8, "Other".to_string())]);
+        let classes = BTreeMap::from([(7, "Parent".into()), (8, "Other".into())]);
         with_field_fixture_in(classes, |cx, holder, x, load, _| {
             let mut st = protected_holder(holder, &[7]);
             st.fo.insert((7, 0), Own::Dyn(Local(A)));
             st.fo.insert((7, 1), Own::Dyn(Local(A)));
             st.fo.insert((8, 0), Own::Dyn(Local(A)));
             // Invalidating `Parent.1` leaves `Parent.0` and `Other.0` intact.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 1 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".into(), index: 1 });
             assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
             assert!(!st.fo.contains_key(&(7, 1)) && st.fo_poison.contains(&(7, 1)));
             assert_eq!(st.fo.get(&(8, 0)), Some(&Own::Dyn(Local(A))));
             // Invalidating `Other.0` leaves `Parent.0` intact.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Other".to_string(), index: 0 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Other".into(), index: 0 });
             assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
             assert!(!st.fo.contains_key(&(8, 0)) && st.fo_poison.contains(&(8, 0)));
             // Invalidating `Parent.0` drops it and poisons it.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 0 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".into(), index: 0 });
             assert!(!st.fo.contains_key(&(7, 0)) && st.fo_poison.contains(&(7, 0)));
             run_stmt(cx, &mut st, load);
             assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
@@ -7321,8 +7398,8 @@ fun main(): i32 {
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         let mut sums = Summaries::default();
-        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let load = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap();
         let (holder, x) = match &load.kind {
             StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) => (src.local, dst.local),
@@ -7553,7 +7630,7 @@ fun main(): i32 {
             debug: None,
             region: RegionId(0),
         };
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".to_string())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         // Case 1: poisoned field -> copy keeps `poison: true` (and `claims_unproven` stays true).
         let mut st = protected_holder(holder, &[7]);
         st.fo_poison.insert((7, 0));
@@ -7747,8 +7824,8 @@ fun main(): i32 {
         let load = Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }))), debug: None, region: RegionId(1) };
         let reset_r1 = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(1), dst: Local(0) }, debug: None, region: RegionId(1) };
         let mut sums = Summaries::default();
-        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
 
         // Case 1: dynamic holder rooted by `r1` loses its root at `RegionReset(r1)`; subsequent read via `contained_fields`
         // inherits `Root::Unrooted` (NOT a root!) and SP rejects it.

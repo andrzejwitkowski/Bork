@@ -1,0 +1,49 @@
+// exit: 33
+// WHAT THIS TESTS (#538)
+// `see` and `touch` are given two objects of one class with different callables in them, beside an unrelated object in a scoped arena (`o`). They are never one
+// object, so what `touch` writes into `q` says nothing about `p`, and `p.link` may be passed on.
+class N {
+    id: i32
+}
+class Other {
+    id: i32
+}
+class P<T> {
+    f: T
+    link: ArenaRef<N>
+}
+fun see(p: &P<() -> i32>): i32 {
+    return idOf(p.link)
+}
+fun touch(q: &rw P<(i32) -> i32>) {
+    q.link = None
+}
+fun seeAny<T>(p: &P<T>): i32 {
+    return idOf(p.link)
+}
+fun touchAny<T>(q: &rw P<T>) {
+    q.link = None
+}
+fun idOf(a: ArenaRef<N>): i32 {
+    return if val x = a { x.id } else { 0 }
+}
+fun signatures(n: ArenaRef<N>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val p: P<() -> i32> = P({ -> 1 }, n)
+    var q: P<(i32) -> i32> = P({ x -> x }, n)
+    val a = see(&p)
+    touch(&rw q)
+    return a + idOf(p.link)
+}
+fun closures(n: ArenaRef<N>): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val p = P({ -> 1 }, n)
+    var q = P({ -> 2 }, n)
+    val a = seeAny(&p)
+    touchAny(&rw q)
+    return a + idOf(p.link) + p.f() + q.f()
+}
+fun main(): i32 {
+    val n: ArenaRef<N> = N(7)
+    return signatures(n) + closures(n) + 2
+}

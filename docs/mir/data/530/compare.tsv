@@ -2,6 +2,8 @@ program	BASE	NEW	result
 programs/build/adaptive_refs/back_to_plain_weak.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork	exit 0	exit 0	same code
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork	exit 1	exit 0	expected
+programs/build/adaptive_refs/closure_type_argument_flows.bork	exit 1	exit 0	expected
 programs/build/adaptive_refs/container_in_unreachable_graph.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/conversion_matrix.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork	exit 0	exit 0	same code
@@ -146,6 +148,7 @@ programs/build/closures/closure_param_from_earlier_projection.bork	exit 0	exit 0
 programs/build/closures/closure_ref_loop_and_late_caps.bork	exit 0	exit 0	same code
 programs/build/closures/closure_ref_passed_to_call.bork	exit 0	exit 0	same code
 programs/build/closures/closure_ref_with_object.bork	exit 0	exit 0	same code
+programs/build/closures/closure_type_argument.bork	exit 0	exit 0	same code
 programs/build/closures/doc_example.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork	exit 0	exit 0	same code
@@ -172,6 +175,7 @@ programs/build/closures/move_vec_capture.bork	exit 0	exit 0	same code
 programs/build/closures/nested_fnmut_assigns_fresh_string.bork	exit 0	exit 0	same code
 programs/build/closures/nested_fnmut_updates_outer.bork	exit 0	exit 0	same code
 programs/build/closures/non_move_ref_capture.bork	exit 0	exit 0	same code
+programs/build/closures/objects_with_different_callables.bork	exit 0	exit 0	same code
 programs/build/closures/outer_name_before_shadowing_decl.bork	exit 0	exit 0	same code
 programs/build/closures/owned_values_with_refs.bork	exit 0	exit 0	same code
 programs/build/closures/trailing_with_capture.bork	exit 0	exit 0	same code

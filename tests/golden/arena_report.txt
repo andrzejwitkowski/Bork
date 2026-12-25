@@ -119,6 +119,147 @@ Arenas
     └── Block
         ├── t [Local]
         └── pr [Local]
+== programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork
+Arenas
+├── fun hold
+│   ├── r [Local]
+│   └── Closure (move)
+│       ├── r [Moved ← fun hold]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
+├── fun wrap
+│   └── r [Local]
+├── fun other
+│   ├── o [Local]
+│   └── Closure (move)
+│       ├── o [Moved ← fun other]
+│       ├── IfValSome
+│       │   └── x [Borrow ← presence guard]
+│       └── IfValNone
+├── fun run
+│   └── f [Local]
+├── fun twice
+│   └── t [Borrow ← call site]
+├── fun handedOn
+│   ├── a [Local]
+│   ├── o [Local]
+│   └── IfValSome
+│       ├── x [Borrow ← presence guard]
+│       └── f [Local]
+├── fun inObject
+│   ├── a [Local]
+│   ├── o [Local]
+│   └── IfValSome
+│       ├── x [Borrow ← presence guard]
+│       └── t [Local]
+├── fun outlives
+│   ├── a [Local]
+│   ├── kept [Local]
+│   └── Block
+│       ├── o [Local]
+│       ├── f [Local]
+│       ├── a [Shared ← fun outlives]
+│       ├── kept [Moved ← fun outlives]
+│       └── IfValSome
+│           ├── x [Borrow ← presence guard]
+│           └── IfValSome
+│               └── y [Borrow ← presence guard]
+├── fun plain
+│   ├── o [Local]
+│   └── f [Local]
+└── fun main
+    ├── c [Local]
+    ├── b [Local]
+    ├── a [Local]
+    ├── r1 [Local]
+    ├── r2 [Local]
+    ├── r3 [Local]
+    └── r4 [Local]
+== programs/build/adaptive_refs/closure_type_argument_flows.bork
+Arenas
+├── fun id
+│   └── c [Local]
+├── fun call
+│   └── c [Borrow ← call site]
+├── fun deep
+│   ├── c [Borrow ← call site]
+│   └── n [Local]
+├── fun ask
+│   ├── c [Borrow ← call site]
+│   └── r [Local]
+├── fun peer
+│   ├── c [Borrow ← call site]
+│   └── r [Local]
+├── fun held
+│   ├── s [Local]
+│   ├── MatchArm
+│   │   └── c [Local]
+│   └── MatchArm
+├── fun make
+│   ├── n [Local]
+│   └── Closure (move)
+│       └── n [Moved ← fun make]
+├── fun wrap
+│   ├── x [Local]
+│   └── Closure (move)
+│       └── x [Moved ← fun wrap]
+├── fun twice
+│   └── f [Local]
+├── fun once
+│   └── f [Local]
+├── fun take
+│   └── n [Local]
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun peerOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+└── fun main
+    ├── c [Local]
+    ├── more [Local]
+    ├── nested [Local]
+    ├── b [Local]
+    ├── a [Local]
+    ├── same [Local]
+    ├── both [Local]
+    ├── plain [Local]
+    ├── o [Local]
+    ├── kept [Local]
+    ├── wrapped [Local]
+    ├── next [Local]
+    ├── total [Local]
+    ├── n [Local]
+    ├── Closure
+    ├── Closure
+    ├── Closure (move)
+    │   ├── x [Local]
+    │   └── more [Moved ← fun main]
+    ├── Closure
+    │   └── r [Local]
+    ├── Closure (move)
+    │   ├── r [Local]
+    │   └── b [Moved ← fun main]
+    ├── Closure (move)
+    │   ├── plain [Moved ← fun main]
+    │   ├── IfValSome
+    │   │   └── x [Borrow ← presence guard]
+    │   └── IfValNone
+    ├── Closure
+    ├── Closure
+    │   └── r [Local]
+    ├── Closure
+    │   └── total [Copy]
+    ├── Closure
+    │   └── n [Moved ← fun main]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
 == programs/build/adaptive_refs/container_in_unreachable_graph.bork
 Arenas
 ├── fun make
@@ -5776,6 +5917,23 @@ Arenas
     └── Closure (move)
         ├── k2 [Moved ← fun main]
         └── p2 [Moved ← fun main]
+== programs/build/closures/closure_type_argument.bork
+Arenas
+├── fun call
+│   └── c [Borrow ← call site]
+├── fun inner
+│   └── c [Borrow ← call site]
+├── fun add
+│   ├── c [Borrow ← call site]
+│   └── n [Local]
+└── fun main
+    ├── one [Local]
+    ├── nested [Local]
+    ├── more [Local]
+    ├── Closure
+    ├── Closure
+    └── Closure
+        └── x [Local]
 == programs/build/closures/doc_example.bork
 Arenas
 ├── fun apply
@@ -6291,6 +6449,40 @@ Arenas
     ├── IfThen
     ├── IfThen
     └── IfThen
+== programs/build/closures/objects_with_different_callables.bork
+Arenas
+├── fun see
+│   └── p [Borrow ← call site]
+├── fun touch
+│   └── q [Borrow ← call site]
+├── fun seeAny
+│   └── p [Borrow ← call site]
+├── fun touchAny
+│   └── q [Borrow ← call site]
+├── fun idOf
+│   ├── a [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun signatures
+│   ├── n [Local]
+│   ├── o [Local]
+│   ├── p [Local]
+│   ├── q [Local]
+│   ├── a [Local]
+│   ├── Closure
+│   └── Closure
+│       └── x [Local]
+├── fun closures
+│   ├── n [Local]
+│   ├── o [Local]
+│   ├── p [Local]
+│   ├── q [Local]
+│   ├── a [Local]
+│   ├── Closure
+│   └── Closure
+└── fun main
+    └── n [Local]
 == programs/build/closures/outer_name_before_shadowing_decl.bork
 Arenas
 └── fun main

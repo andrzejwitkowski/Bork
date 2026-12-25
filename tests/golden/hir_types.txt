@@ -16,6 +16,30 @@ programs/build/adaptive_refs/closure_captures_ref_cycle.bork::read(w: ArenaRef<N
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::idOf(r: Ref<Node>) -> i32
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::build() -> Task
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork::main() -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::hold(r: Ref<Node>) -> ()->i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::wrap(r: Ref<Node>) -> Task
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::other(o: ArenaRef<Other>) -> ()->i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::run(f: ()->i32) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::twice(t: &Task) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::handedOn(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::inObject(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::outlives(a: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::plain() -> i32
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork::main() -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::id(c: Cell<()->i32>) -> Cell<()->i32>
+programs/build/adaptive_refs/closure_type_argument_flows.bork::call(c: &Cell<()->i32>) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::deep(c: &Cell<Cell<(i32)->i32>>, n: i32) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::ask(c: &Cell<(Ref<Node>)->i32>, r: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::peer(c: &Cell<(Ref<Node>)->Ref<Node>>, r: Ref<Node>) -> Ref<Node>
+programs/build/adaptive_refs/closure_type_argument_flows.bork::held(s: Slot<Cell<()->i32>>) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::make(n: i32) -> Cell<()->i32>
+programs/build/adaptive_refs/closure_type_argument_flows.bork::wrap(x: T0) -> Cell<()->T0>
+programs/build/adaptive_refs/closure_type_argument_flows.bork::twice(f: T0) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::once(f: T0) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::take(n: Node) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/closure_type_argument_flows.bork::peerOf(r: Ref<Node>) -> Ref<Node>
+programs/build/adaptive_refs/closure_type_argument_flows.bork::main() -> i32
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::make() -> ArenaRef<Owner>
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::watch(w: ArenaRef<Owner>) -> Probe
 programs/build/adaptive_refs/container_in_unreachable_graph.bork::spin() -> unit
@@ -850,6 +874,10 @@ programs/build/closures/closure_ref_passed_to_call.bork::read(f: ()->i32) -> i32
 programs/build/closures/closure_ref_passed_to_call.bork::main() -> i32
 programs/build/closures/closure_ref_with_object.bork::read(f: ()->i32) -> i32
 programs/build/closures/closure_ref_with_object.bork::main() -> i32
+programs/build/closures/closure_type_argument.bork::call(c: &Cell<()->i32>) -> i32
+programs/build/closures/closure_type_argument.bork::inner(c: &Cell<Cell<()->i32>>) -> i32
+programs/build/closures/closure_type_argument.bork::add(c: &Cell<(i32)->i32>, n: i32) -> i32
+programs/build/closures/closure_type_argument.bork::main() -> i32
 programs/build/closures/doc_example.bork::apply(v: i32, f: T0) -> i32
 programs/build/closures/doc_example.bork::main() -> i32
 programs/build/closures/fnmut_assigns_fresh_string.bork::run(f: T0) -> i32
@@ -934,6 +962,14 @@ programs/build/closures/nested_fnmut_assigns_fresh_string.bork::main() -> i32
 programs/build/closures/nested_fnmut_updates_outer.bork::main() -> i32
 programs/build/closures/non_move_ref_capture.bork::apply(f: ()->i32) -> i32
 programs/build/closures/non_move_ref_capture.bork::main() -> i32
+programs/build/closures/objects_with_different_callables.bork::see(p: &P<()->i32>) -> i32
+programs/build/closures/objects_with_different_callables.bork::touch(q: &rw P<(i32)->i32>) -> unit
+programs/build/closures/objects_with_different_callables.bork::seeAny(p: &P<T0>) -> i32
+programs/build/closures/objects_with_different_callables.bork::touchAny(q: &rw P<T0>) -> unit
+programs/build/closures/objects_with_different_callables.bork::idOf(a: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::signatures(n: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::closures(n: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::main() -> i32
 programs/build/closures/outer_name_before_shadowing_decl.bork::main() -> i32
 programs/build/closures/owned_values_with_refs.bork::apply(f: ()->i32) -> i32
 programs/build/closures/owned_values_with_refs.bork::once(f: T0) -> i32

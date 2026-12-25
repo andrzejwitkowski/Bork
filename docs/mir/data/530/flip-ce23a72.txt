@@ -1,0 +1,140 @@
+flip.py ce23a72 HEAD flip-ce23a72.expected
+548 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 186 every free arena edited
+548 programs as they are: 544 accepted -> accepted, 0 accepted -> refused, 4 refused -> accepted, 0 refused -> refused
+437 edited arenas: 49 accepted -> accepted, 8 accepted -> refused, 6 refused -> accepted, 374 refused -> refused
+
+docs/mir/data/530/holes/address.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/behind_an_arena_ref.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/cell.bork genericCell _8 Cell<Ref<Node>>: refused -> accepted
+  because: what is scoped now is the arena of the `Cell`. The `Ref` in it points at an object `Node(..)` made in another arena. BASE names the arena of the `Cell` as a possible target, which is #530 itself; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE: genericCell: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(8)) is passed to a call
+
+docs/mir/data/530/holes/field.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/object.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/two_views.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/two_views.bork main _7 N: accepted -> refused
+  because: #539: the callee sees the object as a `P<() -> i32>` and makes a `Ref` into the edited arena; BASE did not connect that with the `P<closure>` of the caller. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork - unedited -: refused -> accepted
+  because: #530: a scoped arena exists, so every `Ref` might point into it, says BASE. The program is valid, its EXPECTED line and matrix.txt say what it does
+  BASE: handedOn: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: handedOn: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: inObject: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: inObject: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: outlives: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(5)) is passed to a call
+  BASE: outlives: bb6[4]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(5)) is not proven
+  BASE: outlives: bb7: Conf: a Ref that may point into scoped arena Dyn(Local(5)) is passed to a call
+
+programs/build/adaptive_refs/closure_type_argument_flows.bork - unedited -: refused -> accepted
+  because: #530: a scoped arena exists, so every `Ref` might point into it, says BASE. The program is valid, its EXPECTED line and matrix.txt say what it does
+  BASE: main: bb13: Conf: a Ref that may point into scoped arena Dyn(Local(49)) is passed to a call
+
+programs/build/adaptive_refs/closure_type_argument_flows.bork main _30 Cell<(Ref<Node>)->i32>: refused -> accepted
+  because: what is scoped now is the arena of a `Cell` that holds a closure; no `Ref` is made from it. BASE refuses for #530; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE: main: bb13: Conf: a Ref that may point into scoped arena Dyn(Local(30)) is passed to a call
+  BASE refuses the program without the edit too: 1 findings, 1 of them not after the edit
+
+programs/build/adaptive_refs/closure_type_argument_flows.bork main _37 Cell<(Ref<Node>)->i32>: refused -> accepted
+  because: what is scoped now is the arena of a `Cell` that holds a closure; no `Ref` is made from it. BASE refuses for #530; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE: main: bb13: Conf: a Ref that may point into scoped arena Dyn(Local(37)) is passed to a call
+  BASE refuses the program without the edit too: 1 findings, 1 of them not after the edit
+
+programs/build/adaptive_refs/closure_type_argument_flows.bork main _66 Cell<(Ref<Node>)->Ref<Node>>: refused -> accepted
+  because: what is scoped now is the arena of a `Cell` that holds a closure; no `Ref` is made from it. BASE refuses for #530; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE refuses the program without the edit too: 1 findings, 0 of them not after the edit
+
+programs/build/adaptive_refs/closure_type_argument_flows.bork main _77 Node: refused -> accepted
+  because: the object goes into a closure and into `take(n: Node)`, which makes no `Ref` of it; it is dead before the block ends. What BASE says is about the unedited program; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE refuses the program without the edit too: 1 findings, 0 of them not after the edit
+
+programs/build/adaptive_refs/repeated_conversions.bork main _2 Node: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb2[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(2))
+  NEW: main: bb2[10]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+programs/build/adaptive_refs/structural_ref.bork main _4 Node: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[18]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(4))
+
+programs/build/adaptive_refs/unrelated_scoped_arena.bork - unedited -: refused -> accepted
+  because: #530: a scoped arena exists, so every `Ref` might point into it, says BASE. The program is valid, its EXPECTED line and matrix.txt say what it does
+  BASE: fieldStore: bb5[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: fieldStore: bb8: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: argument: bb6: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: pick: bb3[4]: Conf: Rehome: counted lease Sink -> scoped arena Dyn(Local(3)) is outside Scope(parent r0)
+  BASE: pick: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is returned
+  BASE: element: bb8: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: element: bb13[0]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: element: bb16: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: pushField: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: pushField: bb6: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: setPeer: bb5[2]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(4)) is not proven
+  BASE: twoLevels: bb8[4]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: twoLevels: bb11: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: construct: bb3[8]: Conf: Store: counted lease Dyn(Local(12)) -> scoped arena Dyn(Local(3)) is outside Scope(parent r0)
+  BASE: construct: bb6: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+
+programs/build/adaptive_refs/unrelated_scoped_arena_values.bork - unedited -: refused -> accepted
+  because: #530: a scoped arena exists, so every `Ref` might point into it, says BASE. The program is valid, its EXPECTED line and matrix.txt say what it does
+  BASE: afterOther: bb5[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(17)) is outside Scope(parent r1)
+  BASE: afterOther: bb5[11]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(17)) is outside Scope(parent r1)
+  BASE: afterOther: bb8: Conf: a Ref that may point into scoped arena Dyn(Local(17)) is passed to a call
+  BASE: branchOther: bb8[2]: Conf: Store: counted lease Dyn(Local(4)) -> scoped arena Dyn(Local(9)) is outside Scope(parent r1)
+  BASE: branchOther: bb13[2]: Conf: Store: counted lease Dyn(Local(4)) -> scoped arena Dyn(Local(9)) is outside Scope(parent r1)
+  BASE: branchOther: bb16: Conf: a Ref that may point into scoped arena Dyn(Local(9)) is passed to a call
+  BASE: loopOther: bb9[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(12)) is outside Scope(parent r1)
+  BASE: loopOther: bb12: Conf: a Ref that may point into scoped arena Dyn(Local(12)) is passed to a call
+  BASE: copies: bb6[0]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+  BASE: copies: bb9[4]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: copies: bb12: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: afterClosureCall: bb6[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: afterClosureCall: bb9: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: enumPayload: bb5: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: genericCell: bb3[7]: Conf: Store: counted lease Dyn(Local(12)) -> scoped arena Dyn(Local(3)) is outside Scope(parent r0)
+  BASE: genericCell: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is passed to a call
+  BASE: segvec: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: segvec: bb9[0]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: segvec: bb12: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: result: bb4[0]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: result: bb7: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: innerBlock: bb3[4]: Conf: Clone: counted lease Lex(RegionId(1)) -> scoped arena Dyn(Local(12)) is outside Scope(parent r2)
+  BASE: innerBlock: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(12)) is passed to a call
+  BASE: liveResult: bb5: Conf: a Ref that may point into scoped arena Dyn(Local(10)) is passed to a call
+  BASE: liveResult: bb6[2]: Ref temporary _4 outlives the lexical parent (r1) of its DynamicScoped target Dyn(Local(10)) at the end of r1
+  BASE: liveElement: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(16)) is passed to a call
+  BASE: liveElement: bb8: Conf: a Ref that may point into scoped arena Dyn(Local(16)) is passed to a call
+  BASE: liveElement: bb9[2]: Ref temporary _10 outlives the lexical parent (r1) of its DynamicScoped target Dyn(Local(16)) at the end of r1
+  BASE: afterApply: bb6[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: afterApply: bb9: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: outlives: bb1[0]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(5)) is not proven
+  BASE: outlives: bb1[0]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(12)) is not proven
+  BASE: outlives: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(5)) is passed to a call
+  BASE: outlives: bb4[4]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(5)) is not proven
+  BASE: outlives: bb4[4]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(12)) is not proven
+  BASE: visit: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+  BASE: afterAdopt: bb6[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: afterAdopt: bb9: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+  BASE: afterWiden: bb6[2]: Conf: Store: counted lease Dyn(Local(3)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r0)
+  BASE: afterWiden: bb9: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+
+programs/build/adaptive_refs/unrelated_scoped_arena_values.bork genericCell _12 Cell<Ref<Node>>: refused -> accepted
+  because: what is scoped now is the arena of the `Cell`. The `Ref` in it points at an object `Node(..)` made in another arena. BASE names the arena of the `Cell` as a possible target, which is #530 itself; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
+  BASE refuses the program without the edit too: 40 findings, 1 of them not after the edit
+
+18 differences, 0 problems
