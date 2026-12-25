@@ -103,7 +103,7 @@ both compilers (`memory.txt`). That is #537. The whole compiler visits an expres
 
 ## The machine
 
-`scripts/guarded.sh` ran every heavy job here; only single small programs were built without it. `scripts/test_guarded.sh` checks it: 25 of 25. It stopped one job for real, a scale test with 10,000 lines that wanted more than 6 GiB (exit 137); nothing else on the machine was touched. No job was BLOCKED. The peak it prints counts the page cache, so a job that writes much shows the cap.
+`scripts/guarded.sh` ran every heavy job here; only single small programs were built without it. `scripts/test_guarded.sh` checks it: 31 of 31. It stopped one job for real, a scale test with 10,000 lines that wanted more than 6 GiB (exit 137); nothing else on the machine was touched. No job was BLOCKED. The peak it prints counts the page cache, so a job that writes much shows the cap.
 
 ## What was run
 

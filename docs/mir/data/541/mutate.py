@@ -1,7 +1,7 @@
 """mutate.py WORK_DIR [WORD] : every part of #541 taken out or turned around, one at a time, on copies of the compiler without LLVM, three side by side. A mutation counts as
 caught only if the mutant compiled, tests started and one of them failed; the tests of the first group that caught it are named. WORD: only the mutations with it in
 their name. Repo root, under scripts/guarded.sh. Exit 1 if one is not caught. WORK_DIR takes 2 GB and belongs on a disk."""
-import concurrent.futures as cf, os, queue, re, shutil, subprocess, sys
+import concurrent.futures as cf, filecmp, os, queue, re, shutil, subprocess, sys
 H, T, E, M, V, B = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/typeck/expr/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/refs.rs'
 SETTLE = '    crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| e.settle_use(env.tcx));\n'
 READ, MOVE = 'UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefCopy,', 'UseKind::Move | UseKind::Promote => *use_kind = UseKind::RefMove,'
@@ -93,8 +93,8 @@ for w in range(W):
     for f in files:
         if f.startswith('docs/') or not os.path.exists(f): continue
         os.makedirs(os.path.dirname(f'{work}/{w}/{f}'), exist_ok=True)
-        # The time of a file that did not change stays, so a copy from an earlier run is not built again.
-        shutil.copy2(f, f'{work}/{w}/{f}')
+        # Only what differs, and with the time of now: an older time would hide from cargo that a mutation of an earlier run was taken back.
+        if not os.path.exists(f'{work}/{w}/{f}') or not filecmp.cmp(f, f'{work}/{w}/{f}', shallow=False): shutil.copy(f, f'{work}/{w}/{f}')
     idle.put(w)
 out = []
 with cf.ThreadPoolExecutor(W) as pool:

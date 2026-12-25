@@ -10,6 +10,7 @@ worktree and session:
 
 ```sh
 export LD_LIBRARY_PATH=/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu   # libz3.so.4 for the LLVM 23 build
+mkdir -p target
 scripts/guarded.sh cargo test --features codegen --test programs -- --test-threads=2 > target/programs.log 2>&1
 scripts/guarded.sh bench tools/bench_adaptive.sh        # a measurement: same limits and lock, no `nice`
 ```

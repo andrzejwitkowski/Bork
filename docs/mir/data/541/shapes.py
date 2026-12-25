@@ -3,6 +3,8 @@ the debug runtime and run under the lease audit. Repo root, under scripts/guarde
 import collections, concurrent.futures as cf, os, re, subprocess, sys, tempfile
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_') or k.endswith('_LIB')}
 
+ZERO = 'self_lease_attempts scoped_escape_attempts ledger_mismatch unmatched_release live_mismatch invariant_aborts outstanding unowned_handles'.split()
+
 def shapes():
     """`(name, exit, late text, typed text)`, with `@R` for the kind of the reference."""
     head, *rest = open('tests/fixtures/late_types.txt').read().split('\n=== ')[1:]
@@ -17,7 +19,8 @@ def outcome(compiler, source, exit):
             return 'refused: '+re.sub(r'^\S+: ', '', b.stderr.strip())[:120]
         r = subprocess.run([t+'/p'], capture_output=True, text=True, timeout=60, env={**CLEAN, 'BORK_LEASE_AUDIT': '1'})
     if found := re.search(r'^BORK_LEASE_AUDIT (?:violation|mismatch|unmatched)[^:\d]*|^.*underflow', r.stderr, re.M): return f'exit {r.returncode}, {found[0].strip()}'
-    return 'right' if r.returncode == exit and re.search(r'^BORK_LEASE_AUDIT ordered_leases=.* outstanding=0\b', r.stderr, re.M) else f'exit {r.returncode}, {r.stderr[-120:]!r}'
+    report = re.search(r'^BORK_LEASE_AUDIT ordered_leases=.*$', r.stderr, re.M); audit = dict(kv.split('=') for kv in report[0].split()[1:]) if report else {}
+    return 'right' if r.returncode == exit and all(audit.get(k) == '0' for k in ZERO) else f'exit {r.returncode}, {r.stderr[-120:]!r}'
 
 if __name__ == '__main__':
     jobs = [(name, kind, version, who, text.replace('@R', kind), exit) for name, exit, *texts in shapes() for kind in ('Ref', 'ArenaRef') for version, text in zip(('late', 'typed'), texts) for who in (1, 2)]

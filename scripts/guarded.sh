@@ -9,6 +9,7 @@
 #
 # Settings (GiB): GUARD_MEM=6 cap, GUARD_RESERVE=4 left for the rest of the machine, GUARD_DISK=20 kept free on disk;
 # GUARD_WAIT=0 seconds to wait for the lock; GUARD_TMP for temporary files (default: target/guarded of this worktree).
+# The disk is watched where GUARD_TMP and cargo's target directory are, not where else the command may write.
 #
 # It is no promise that the machine never runs out of memory: MemAvailable is read once, before the start, and
 # processes started without the guard are neither limited nor locked out.
@@ -24,6 +25,8 @@ mem=${GUARD_MEM:-6} reserve=${GUARD_RESERVE:-4} disk=${GUARD_DISK:-20} wait=${GU
 for n in "$mem" "$reserve" "$disk" "$wait"; do
     [[ $n =~ ^[0-9]+$ ]] || refuse "settings are whole numbers, got '$n'"
 done
+# Decimal, also with a leading zero.
+mem=$((10#$mem)) reserve=$((10#$reserve)) disk=$((10#$disk)) wait=$((10#$wait))
 [ "$mem" -gt 0 ] || refuse "GUARD_MEM must be positive"
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -40,29 +43,35 @@ avail=$(( $(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo) / 1048576 ))
 
 work=${GUARD_TMP:-$root/target/guarded}
 mkdir -p "$work" || refuse "cannot create $work"
-for dir in "$work" "${CARGO_TARGET_DIR:-$work}"; do
+outputs=("$work" "${CARGO_TARGET_DIR:-$root/target}")
+for dir in "${outputs[@]}"; do
     mkdir -p "$dir" && [ "$(stat -f -c %T "$dir")" != tmpfs ] || refuse "$dir is in memory (tmpfs), use a directory on disk"
 done
-free_mib() { df -m --output=avail "$work" | tail -n 1 | tr -d ' '; }
+# Of the fuller disk, if they are on two.
+free_mib() { df -m --output=avail "${outputs[@]}" | tail -n +2 | tr -d ' ' | sort -n | head -n 1; }
 before=$(free_mib)
 [ "$before" -ge $((disk * 1024)) ] || refuse "$((before / 1024)) GiB free on disk, $disk must stay free"
 
 unit=bork-guard-$$-$RANDOM
 tmp=$work/$unit
 mkdir "$tmp" || refuse "cannot create $tmp"
-watcher=
+watcher= job=
 holder="$(date +%FT%T) pid $$ $root: $*"
 finish() {
     [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
+    # Before systemd has made the scope there is only the launcher to stop.
+    [ -z "$job" ] || kill "$job" 2>/dev/null
     # Whatever the job left behind goes with it; after a normal end there is nothing to stop.
     systemctl --user stop "$unit.scope" 2>/dev/null
-    # A killed process takes a moment to give its memory back. It has the lock until then, so wait for that.
+    # A killed process takes a moment to give its memory back. It has the lock until then, so the free lock says that the job is gone.
     exec 9>&-
+    local gone=
     for _ in {1..100}; do
-        flock -n "$lock" true && break
-        [ "$(tail -n 1 "$lock")" = "$holder" ] || break
+        flock -n "$lock" truncate -s 0 "$lock" && gone=1 && break
+        [ "$(tail -n 1 "$lock")" = "$holder" ] || { gone=1; break; }
         sleep 0.1
     done
+    [ -n "$gone" ] || echo "guarded: the job is still running, see: systemctl --user status $unit.scope" >&2
     rm -rf -- "$tmp" "$tmp".*
 }
 trap finish EXIT
@@ -88,7 +97,7 @@ report=$2; shift 2
 cat "$cg/memory.peak" >"$report"
 exit $code'
 
-systemd-run --user --scope --quiet --collect --unit="$unit" \
+systemd-run --user --scope --quiet --collect --expand-environment=no --unit="$unit" \
     -p MemoryMax="${mem}G" -p MemorySwapMax=0 -p OOMPolicy=kill \
     "${nice[@]}" sh -c "$inside" guarded $((mem * 1073741824)) "$tmp.peak" "$@" <&0 &
 job=$!
@@ -103,6 +112,7 @@ job=$!
 watcher=$!
 wait "$job"
 code=$?
+job=
 
 peak=$(cat "$tmp.peak" 2>/dev/null)
 shown=unknown
