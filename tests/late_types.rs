@@ -32,7 +32,7 @@ fn shapes() -> Vec<Shape> {
             Shape { name: words[0], exit: number(1, "exit=") as i32, counts: (number(2, "clone="), number(3, "move_out=")), plan: words.get(4) == Some(&"plan"), text }
         })
         .collect();
-    assert!(shapes.len() >= 57, "{} shapes", shapes.len());
+    assert!(shapes.len() >= 58, "{} shapes", shapes.len());
     shapes
 }
 
@@ -110,7 +110,7 @@ fn operands(kind: &mut StmtKind) -> Vec<&mut Operand> {
 /// refuse it wherever the temporary went, for that reason and no other.
 #[test]
 fn the_verifier_refuses_a_reference_handed_on_without_a_lease_of_its_own() {
-    let mut by_consumer = std::collections::BTreeMap::<String, usize>::new();
+    let (mut by_consumer, mut refused) = (std::collections::BTreeMap::<String, usize>::new(), 0);
     for shape in shapes() {
         for kind in KINDS {
             let (bodies, tcx) = build(shape.name, &shape.program(kind, 0));
@@ -145,6 +145,7 @@ fn the_verifier_refuses_a_reference_handed_on_without_a_lease_of_its_own() {
                         assert!(changed > 0, "{what}: nothing used the temporary");
                         let found = verify_executable_with(&broken, &tcx, &sums);
                         assert!(!found.is_empty(), "{what}: accepted");
+                        refused += 1;
                         for m in found {
                             let words = m.message.strip_prefix("T1: ").and_then(|m| m.split_once(" takes over the lease of ")).unwrap_or_else(|| panic!("{what}: refused for another reason: {}", m.message));
                             *by_consumer.entry(words.0.to_string()).or_default() += 1;
@@ -154,9 +155,27 @@ fn the_verifier_refuses_a_reference_handed_on_without_a_lease_of_its_own() {
             }
         }
     }
-    eprintln!("{by_consumer:?}");
+    eprintln!("{refused} bodies refused, by who took the lease: {by_consumer:?}");
     let consumers: Vec<&str> = by_consumer.keys().map(String::as_str).collect();
-    assert_eq!(consumers, ["a call", "a closure", "a comparison", "a drop", "a rehome", "a slot store", "a store", "an assignment"]);
+    assert_eq!(consumers, ["a call", "a closure", "a comparison", "a count", "a drop", "a rehome", "a slot store", "a store", "an assignment"]);
+}
+
+/// A copy of a temporary is no better than one of a variable: `call same(copy _3)` and a release of `_3` afterwards is one lease released twice.
+#[test]
+fn the_verifier_refuses_a_temporary_that_is_handed_on_and_kept() {
+    let shape = shapes().into_iter().find(|s| s.name == "argument").unwrap();
+    let (bodies, tcx) = build("argument", &shape.program("Ref", 0));
+    let sums = Summaries::of(bodies.iter().map(|(b, _)| b), &tcx);
+    let mut broken = bodies.iter().find(|(b, _)| b.name == "main$closure0").unwrap().0.clone();
+    let term = broken.blocks[0].term.as_mut().unwrap();
+    let TermKind::Call { callee, args, target: Some(next), .. } = &mut term.kind else { panic!("{:?}", term.kind) };
+    let (Operand::Move(temp), "same") = (args[0].clone(), callee.as_str()) else { panic!("{callee} {args:?}") };
+    args[0] = Operand::Copy(temp.clone());
+    let next = next.0 as usize;
+    let release = bork::mir::Statement { kind: StmtKind::Ref(RefOp::Drop(Operand::Move(temp))), ..broken.blocks[0].stmts[0].clone() };
+    broken.blocks[next].stmts.insert(0, release);
+    let found: Vec<String> = verify_executable_with(&broken, &tcx, &sums).into_iter().map(|m| m.message).collect();
+    assert!(matches!(&found[..], [m] if m.starts_with("T1: a call takes over the lease of ")), "{found:?}");
 }
 
 /// One generic function with several type arguments in one program: each instance is what it is alone, and one without a reference has no operation on references.

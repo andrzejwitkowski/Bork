@@ -1,4 +1,4 @@
-# The shapes of #541: programs in which the type of a reference is known late. Read by tests/late_types.rs and docs/mir/data/541/qualify.py.
+# The shapes of #541: programs in which the type of a reference is known late. Read by tests/late_types.rs and target/541/qualify.py.
 #
 # `«late|typed»` is the text of the version with an inferred type, or a type parameter, and of the one with the type written down; `@R` is `Ref` or `ArenaRef`. After
 # `===`: the name, the exit code, and how many `ref_clone` and `ref_move_out` the program's own functions have (not the prelude's). The numbers were taken from the
@@ -548,4 +548,11 @@ fun main(): i32 {
         i = i + 1
     }
     return n + idOf(a) - 1
+}
+
+=== count exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(r) })
+    return c.value(a) + strongCount(a) - strongCount(a)
 }
