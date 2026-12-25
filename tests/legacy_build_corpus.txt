@@ -103,7 +103,6 @@ programs/build/closures/closure_ref_loop_and_late_caps.bork
 programs/build/closures/closure_ref_passed_to_call.bork
 programs/build/closures/closure_ref_with_object.bork
 programs/build/closures/closure_type_argument.bork
-programs/build/closures/closure_type_argument_flows.bork
 programs/build/closures/doc_example.bork
 programs/build/closures/fnmut_assigns_fresh_string.bork
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork

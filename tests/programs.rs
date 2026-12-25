@@ -111,7 +111,7 @@ fn recorded_legacy_paths() -> Vec<String> {
 }
 
 /// #450 corpus partition: legacy and adaptive sets are disjoint, their union is the complete public build corpus, and
-/// the legacy set equals the recorded snapshot (the adaptive set has 44 fixtures, one row each in tests/adaptive_refs.rs).
+/// the legacy set equals the recorded snapshot (the adaptive set has 45 fixtures, one row each in tests/adaptive_refs.rs).
 #[test]
 fn adaptive_fixtures_partition_the_build_corpus() {
     let mut files = Vec::new();
@@ -124,7 +124,7 @@ fn adaptive_fixtures_partition_the_build_corpus() {
     all.sort();
     legacy.sort();
     adaptive.sort();
-    assert_eq!(adaptive.len(), 44, "programs/build/adaptive_refs must hold the 44 adaptive fixtures: {adaptive:?}");
+    assert_eq!(adaptive.len(), 45, "programs/build/adaptive_refs must hold the 45 adaptive fixtures: {adaptive:?}");
     let overlap: Vec<&String> = legacy.iter().filter(|p| adaptive.contains(p)).collect();
     assert!(overlap.is_empty(), "legacy and adaptive fixture sets overlap: {overlap:?}");
     let mut union: Vec<String> = legacy.iter().chain(adaptive.iter()).cloned().collect();
