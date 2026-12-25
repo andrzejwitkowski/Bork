@@ -1,0 +1,74 @@
+search.py table: BASE ce23a72, MERGED 7b375cf, NEW this version
+1846 cases, 1686 are programs the front end accepts
+
+as they are, BASE / MERGED / NEW:
+  accepts accepts accepts     643
+  refuses accepts accepts     226
+  refuses accepts refuses     132
+  refuses refuses refuses     685
+
+arena, edited, written again: the plan is wrong, BASE / MERGED / NEW:
+  refuses accepts accepts     11
+  refuses refuses refuses     197
+
+arena, edited, not written: the plan is right, BASE / MERGED / NEW:
+  refuses accepts accepts     13
+  refuses accepts refuses     4
+  refuses refuses refuses     21
+
+adaptive, edited, written again: the plan is wrong, BASE / MERGED / NEW:
+  refuses accepts accepts     7
+  refuses refuses refuses     305
+
+adaptive, edited, not written: the plan is right, BASE / MERGED / NEW:
+  refuses accepts accepts     65
+  refuses accepts refuses     2
+  refuses refuses refuses     1
+
+control, edited, written again: the plan is wrong, BASE / MERGED / NEW:
+  accepts accepts accepts     73
+  refuses refuses refuses     139
+
+control, edited, not written: the plan is right, BASE / MERGED / NEW:
+  accepts accepts accepts     22
+  refuses refuses refuses     9
+
+wrong plans NEW accepts, all of them accepted by BASE if no Ref is in it:
+  arena/branch/capture (1)
+  arena/callee/capture (2)
+  arena/closure/capture (2)
+  arena/direct/capture (1)
+  arena/loop/capture (1)
+  arena/passed/capture (2)
+  arena/raw/capture (1)
+  vec/closure/capture (4)
+  vec/passed/capture (4)
+
+right plans that MERGED accepts and NEW refuses, as BASE does, 138 (group/holder/route):
+  adaptive/mk/capture (5)
+  adaptive/mk/same (5)
+  adaptive/mk/task (5)
+  adaptive/same/arg (1)
+  adaptive/same/capture (5)
+  adaptive/same/keep (5)
+  adaptive/same/local (1)
+  adaptive/same/recapture (5)
+  adaptive/same/same (5)
+  adaptive/same/task (5)
+  arena/both/capture (5)
+  arena/both/useB (5)
+  arena/mk/capture (6)
+  arena/mk/same (6)
+  arena/mk/task (6)
+  arena/nested/capture (6)
+  arena/own/arg (2)
+  arena/own/capture (10)
+  arena/own/keep (10)
+  arena/own/local (2)
+  arena/own/recapture (10)
+  arena/own/wrap (10)
+  arena/same/capture (6)
+  arena/same/same (6)
+  arena/same/task (6)
+
+0 problems

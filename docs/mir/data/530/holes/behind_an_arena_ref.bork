@@ -1,0 +1,22 @@
+// Older than #530, and no closure is needed for it (#543): `up` writes a field of `p`, which it reaches through the `ArenaRef` in `w`. `main` still knows the old
+// value of the field, and accepts the store if the arena of `n` is made a scoped one.
+class N { id: i32 }
+class P {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class Wrap { p: ArenaRef<P> }
+class K { peer: Ref<N> }
+fun up(w: &Wrap) { if val x = w.p { x.strong = x.link } }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(1)
+        val p = P(n, None)
+        val w = Wrap(p)
+        up(&w)
+        val r: Ref<N> = p.strong
+        if val kk = k { kk.peer = move r }
+    }
+    return 0
+}

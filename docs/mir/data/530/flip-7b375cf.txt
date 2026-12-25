@@ -1,7 +1,7 @@
 flip.py 7b375cf HEAD flip-7b375cf.expected
-546 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 184 every free arena edited
-546 programs as they are: 543 accepted -> accepted, 0 accepted -> refused, 3 refused -> accepted, 0 refused -> refused
-433 edited arenas: 49 accepted -> accepted, 10 accepted -> refused, 4 refused -> accepted, 370 refused -> refused
+548 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 186 every free arena edited
+548 programs as they are: 545 accepted -> accepted, 0 accepted -> refused, 3 refused -> accepted, 0 refused -> refused
+437 edited arenas: 51 accepted -> accepted, 10 accepted -> refused, 4 refused -> accepted, 372 refused -> refused
 
 docs/mir/data/530/holes/leak_0.bork main _13 H: accepted -> refused
   because: #538: what a closure keeps may be written later, so its target is unknown again, as in ce23a72. The run would not show it: the `Ref` stored in the end is `None`. The argument is in an_arena_ref_a_closure_keeps_is_unknown_even_if_it_was_made_from_a_ref

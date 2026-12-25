@@ -1,4 +1,5 @@
 program	BASE	NEW	result
+programs/build/closures/objects_with_different_callables.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/back_to_plain_weak.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork	exit 0	exit 0	same code

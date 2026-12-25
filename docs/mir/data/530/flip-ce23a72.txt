@@ -1,9 +1,13 @@
 flip.py ce23a72 HEAD flip-ce23a72.expected
-546 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 184 every free arena edited
-546 programs as they are: 542 accepted -> accepted, 0 accepted -> refused, 4 refused -> accepted, 0 refused -> refused
-433 edited arenas: 47 accepted -> accepted, 7 accepted -> refused, 6 refused -> accepted, 373 refused -> refused
+548 programs: 0 refused by the front end, 0 refused by the monomorphization, 0 no MIR is built, 362 no free arena, 186 every free arena edited
+548 programs as they are: 544 accepted -> accepted, 0 accepted -> refused, 4 refused -> accepted, 0 refused -> refused
+437 edited arenas: 49 accepted -> accepted, 8 accepted -> refused, 6 refused -> accepted, 374 refused -> refused
 
 docs/mir/data/530/holes/address.bork main _2 K: accepted -> refused
+  because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
+  NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
+
+docs/mir/data/530/holes/behind_an_arena_ref.bork main _2 K: accepted -> refused
   because: a `Ref` is made into the edited arena itself, and NEW names it. BASE did not look at the target. Run with the edit by the oracle in BASE: the runtime stops with I5'
   NEW: main: bb0[8]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(2))
 
@@ -133,4 +137,4 @@ programs/build/adaptive_refs/unrelated_scoped_arena_values.bork genericCell _12 
   because: what is scoped now is the arena of the `Cell`. The `Ref` in it points at an object `Node(..)` made in another arena. BASE names the arena of the `Cell` as a possible target, which is #530 itself; run with the edit by flip_run.rs: the edited arena was made, the output is the same, no violation, no lease left
   BASE refuses the program without the edit too: 40 findings, 1 of them not after the edit
 
-17 differences, 0 problems
+18 differences, 0 problems

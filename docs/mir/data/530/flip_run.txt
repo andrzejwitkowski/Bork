@@ -1,7 +1,9 @@
 # flip_run.rs: every edited program a version accepts, compiled and run by it with the debug runtime. path, body, arena, class, result, how many times the edited arena was made under off/tracing/rc-hybrid, what the runtime said
 
-== ce23a72: accepts 54, 39 clean, 15 stopped by the runtime, 0 that did not make the edited arena
+== ce23a72: accepts 57, 40 clean, 17 stopped by the runtime, 0 that did not make the edited arena
 docs/mir/data/530/holes/address.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_2	K	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/field.bork	main	_2	K	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/object.bork	main	_2	K	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/two_views.bork	main	_2	K	VIOLATION	-	violation I5'
@@ -17,8 +19,9 @@ programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLAT
 programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
 
-== the prototype that trusts the type: accepts 66, 53 clean, 13 stopped by the runtime, 0 that did not make the edited arena
+== the prototype that trusts the type: accepts 68, 54 clean, 14 stopped by the runtime, 0 that did not make the edited arena
 docs/mir/data/530/holes/address.bork	main	_11	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/field.bork	main	_7	N	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/handed_on.bork	main	_7	N	VIOLATION	-	violation I5'
 docs/mir/data/530/holes/object.bork	main	_7	N	VIOLATION	-	violation I5'
@@ -32,8 +35,9 @@ programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLAT
 programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
 
-== f1411ce, the first version of #536: accepts 60, 51 clean, 9 stopped by the runtime, 0 that did not make the edited arena
+== f1411ce, the first version of #536: accepts 62, 52 clean, 10 stopped by the runtime, 0 that did not make the edited arena
 docs/mir/data/530/holes/address.bork	main	_11	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
 programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
@@ -43,7 +47,8 @@ programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLAT
 programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
 
-== 7b375cf, #536 as merged: accepts 59, 51 clean, 8 stopped by the runtime, 0 that did not make the edited arena
+== 7b375cf, #536 as merged: accepts 61, 52 clean, 9 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
 programs/build/segvec/closure_elems_promote_nullable_object.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/segvec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/segvec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
@@ -53,7 +58,9 @@ programs/build/vec/closure_elems_promote_object_capture.bork	main	_7	Node	VIOLAT
 programs/build/vec/closure_elems_promote_object_fields.bork	main	_7	Inner	VIOLATION	-	scoped dynamic child outlived its parent
 programs/build/vec/closure_elems_promote_object_loop.bork	main	_11	Node	VIOLATION	-	scoped dynamic child outlived its parent
 
-== this version: accepts 53, 45 clean, 8 stopped by the runtime, 0 that did not make the edited arena
+== this version: accepts 55, 46 clean, 9 stopped by the runtime, 0 that did not make the edited arena
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_7	N	VIOLATION	-	violation I5'
+docs/mir/data/530/holes/behind_an_arena_ref.bork	main	_11	P	clean	1/1/1	-
 docs/mir/data/530/holes/cell.bork	genericCell	_8	Cell<Ref<Node>>	clean	1/1/1	-
 programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_30	Cell<(Ref<Node>)->i32>	clean	1/1/1	-
 programs/build/adaptive_refs/closure_type_argument_flows.bork	main	_37	Cell<(Ref<Node>)->i32>	clean	1/1/1	-
