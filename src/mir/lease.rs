@@ -887,7 +887,9 @@ impl Summaries {
     }
 }
 
-/// Single-pass `O(S + C + E)` classifier for the capture parameters of a lifted closure body (#558).
+/// Single-pass `O(L + S + C + E)` classifier for the capture parameters of a lifted closure body (#558),
+/// where `L = body.locals.len()` (initializing `cap_of` and scanning leading `Arg` locals), `S` = statements +
+/// terminators, `C = body.env_modes.len()`, and `E` = operands of nested closures.
 ///
 /// Tracks binding/handle immutability (not deep immutability of object contents): a capture `i` stays
 /// `true` only if its local slot is never overwritten, moved/consumed, mutably borrowed (`&rw`),
@@ -902,6 +904,7 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
     }
     count!(capture_ro_bodies, 1);
     count!(capture_ro_captures, capture_count);
+    count!(capture_ro_index_init, body.locals.len());
     // Build `Local -> capture index` directly from `body.locals` (no brittle `Local(i + 1)` assumption).
     let mut cap_of: Vec<Option<usize>> = vec![None; body.locals.len()];
     for (idx, (local_i, _)) in body
@@ -1127,13 +1130,15 @@ fn may_hold_arena_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {
 }
 
 /// #530 / #558: whether capture `i` stays what it was: never `ByAddress`, and either `ByValue` or proven never written in the closure body.
-fn capture_fixed(mode: crate::hir::CaptureMode, read_only: bool) -> bool {
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn capture_fixed(mode: crate::hir::CaptureMode, read_only: bool) -> bool {
     mode != crate::hir::CaptureMode::ByAddress && (mode == crate::hir::CaptureMode::ByValue || read_only)
 }
 
 /// #530: a closure that captures an `ArenaRef`, alone or in an object, may write another one there without making a `Ref`; an `Fn` closure
 /// not the variable itself, but others may know the object. The body of a closure that is called may make one too, and which body that is, is not known.
-fn may_capture_arena_ref(body: &Body, tcx: &TyCtx, read_only: &BTreeMap<String, Vec<bool>>) -> bool {
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn may_capture_arena_ref(body: &Body, tcx: &TyCtx, read_only: &BTreeMap<String, Vec<bool>>) -> bool {
     let ty = |p: &Place| place_ty(body, tcx, p);
     let holds = |fixed: bool, c: &Operand| c.place().is_some_and(|p| ty(p).is_none_or(|t| !(fixed && tcx.is_managed_ref(t)) && may_hold_arena_ref(body, tcx, t)));
     body.blocks.iter().any(|b| {

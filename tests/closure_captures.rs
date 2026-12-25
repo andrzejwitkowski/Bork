@@ -558,7 +558,7 @@ fn mir_verifier_rejects_mutated_closure_capture_invariants() {
             }
         }
     });
-    assert!(e3.iter().any(|m| m.contains("Move") || m.contains("move")), "{e3:?}");
+    assert!(e3.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e3:?}");
 
     // 5. Double move (double release) of the owned capture temporary.
     let e5 = verify_mutated(src, |bodies| {

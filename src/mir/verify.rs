@@ -647,10 +647,6 @@ impl Verifier<'_> {
                             problem = Some(format!("closure `{function}` capture {i} is an InPlace managed ref without owned_refs=true"));
                             break;
                         }
-                        if owned && !matches!(c, Operand::Move(_)) {
-                            problem = Some(format!("closure `{function}` capture {i} sets owned_refs=true without Move from a clone temporary"));
-                            break;
-                        }
                         if mode == CaptureMode::ByValue && self.sums.capture_read_only(function, i) == Some(false) {
                             problem = Some(format!("closure `{function}` capture {i} is ByValue but the callee body writes or mutably borrows it"));
                             break;

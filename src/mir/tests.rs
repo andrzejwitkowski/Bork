@@ -2768,6 +2768,7 @@ fn read_only_captures_scales_linearly_and_handles_all_cases() {
         w
     };
     let (w1_100, w1_1000, w1_10000) = (w1(100), w1(1000), w1(10000));
+    assert!(w1_10000.capture_ro_index_init <= w1_1000.capture_ro_index_init * 12, "w1 index_init: {w1_100:?} {w1_1000:?} {w1_10000:?}");
     assert!(w1_10000.capture_ro_stmts <= w1_1000.capture_ro_stmts * 12, "w1 stmts: {w1_100:?} {w1_1000:?} {w1_10000:?}");
     assert!(w1_10000.capture_ro_ops <= w1_1000.capture_ro_ops * 12, "w1 ops: {w1_100:?} {w1_1000:?} {w1_10000:?}");
     assert!(w1_10000.verify_closure_captures <= w1_1000.verify_closure_captures * 12, "w1 verify: {w1_1000:?} {w1_10000:?}");
@@ -2809,6 +2810,8 @@ fn read_only_captures_scales_linearly_and_handles_all_cases() {
     };
     let (w3_100, w3_1000, w3_10000) = (w3(100), w3(1000), w3(10000));
     assert_eq!((w3_100.capture_ro_captures, w3_1000.capture_ro_captures, w3_10000.capture_ro_captures), (2, 2, 2));
+    // `cap_of` is sized by `body.locals.len()` (L), so index init grows linearly with extra ordinary args.
+    assert_eq!((w3_100.capture_ro_index_init, w3_1000.capture_ro_index_init, w3_10000.capture_ro_index_init), (104, 1004, 10004));
 
     // #4 & #5: nested closures with mixed modes and many inner operands.
     let w5 = |n: usize| {
@@ -2863,4 +2866,36 @@ fn read_only_captures_non_contiguous_locals_and_exhaustive_ops() {
         env_modes: vec![CaptureMode::InPlace, CaptureMode::InPlace, CaptureMode::ByValue],
     };
     assert_eq!(crate::mir::lease::read_only_captures(&b, &e.tcx), vec![false, false, true]);
+
+    // Fail-closed: absent capture info must never prove immutability (`capture_fixed` stays `false`).
+    assert!(!crate::mir::lease::capture_fixed(CaptureMode::InPlace, false));
+    assert!(!crate::mir::lease::capture_fixed(CaptureMode::ByAddress, true));
+    let ref_caller = Body {
+        name: "missing_callee".into(),
+        locals: vec![local(e.int, LocalKind::Return), local(e.handle, LocalKind::Temp), local(e.handle, LocalKind::Val)],
+        blocks: vec![Block {
+            stmts: vec![stmt(StmtKind::Assign(
+                p(1),
+                Rvalue::Closure {
+                    function: "unknown_clo".into(),
+                    captures: vec![Operand::Move(p(2))],
+                    modes: vec![CaptureMode::InPlace],
+                    owned_refs: vec![true],
+                    arena: ArenaTarget::Current,
+                },
+            ))],
+            term: term(TermKind::Return),
+        }],
+        regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+        abi: CallAbi::default(),
+        ret: Local(0),
+        classes: Default::default(),
+        env_modes: Vec::new(),
+    };
+    let empty_sums = crate::mir::Summaries::of(&[ref_caller.clone()], &e.tcx);
+    assert_eq!(empty_sums.capture_read_only("unknown_clo", 0), None);
+    let empty_ro = std::collections::BTreeMap::new();
+    assert!(crate::mir::lease::may_capture_arena_ref(&ref_caller, &e.tcx, &empty_ro));
+    let known_ro = std::collections::BTreeMap::from([("unknown_clo".to_string(), vec![true])]);
+    assert!(!crate::mir::lease::may_capture_arena_ref(&ref_caller, &e.tcx, &known_ro));
 }
