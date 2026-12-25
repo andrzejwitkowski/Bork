@@ -220,17 +220,22 @@ fn a_body_compares_a_pair_of_types_once_for_all_its_flows() {
     }
 }
 
-/// Only instances that meet in a flow share a name, with what they hold in one field: `inner` is given a `Wrap<() -> i32>`, and the `P<() -> i32>` in it is a
-/// type no flow has on its own. `Q` is made with two callables that never meet.
+/// Instances that meet in a flow share a name, and so does what they hold in one field: `inner` is given a `Wrap<() -> i32>`, and the `P<() -> i32>` in it is a
+/// type no flow has on its own. `Q` is made with callables that never meet, `R` with two groups of them that do not meet each other.
 #[test]
 fn instances_a_flow_takes_for_each_other_share_a_name_and_so_does_what_they_hold() {
-    let source = "class P<T> { f: T }\nclass Wrap<T> { p: ArenaRef<P<T>> }\nclass Q<T> { f: T }\nfun inner(w: &Wrap<() -> i32>) {}\nfun any<T>(q: &Q<T>) {}\n\
-fun main() {\n    val w = Wrap(P({ -> 1 }))\n    inner(&w)\n    val a = Q({ -> 1 })\n    val b = Q({ -> 2 })\n    val c: Q<() -> i32> = Q({ -> 3 })\n    any(&a)\n    any(&b)\n    any(&c)\n}\n";
+    use std::collections::{BTreeMap, BTreeSet};
+    let source = "class P<T> { f: T }\nclass Wrap<T> { p: ArenaRef<P<T>> }\nclass Q<T> { f: T }\nclass R<T> { f: T }\nfun inner(w: &Wrap<() -> i32>) {}\nfun any<T>(q: &Q<T>) {}\nfun one(r: &R<() -> i32>) {}\nfun other(r: &R<FnMut() -> i32>) {}\n\
+fun main() {\n    val w = Wrap(P({ -> 1 }))\n    inner(&w)\n    val a = Q({ -> 1 })\n    val b = Q({ -> 2 })\n    val c: Q<() -> i32> = Q({ -> 3 })\n    any(&a)\n    any(&b)\n    any(&c)\n\
+    val d = R({ -> 4 })\n    val e = R({ -> 5 })\n    val g = R({ -> 6 })\n    one(&d)\n    one(&e)\n    other(&g)\n}\n";
     let (tcx, bodies) = build(source);
     let views = Summaries::of(&bodies, &tcx).views;
-    let of = |class: &str| views.iter().filter(|(k, _)| k.starts_with(class)).map(|(k, v)| (k.split('#').next().unwrap(), v.as_str())).collect::<Vec<_>>();
-    for class in ["P", "Wrap"] {
-        assert_eq!(of(&format!("{class}<")), [(&*format!("{class}<()->i32>"), &*format!("{class}<()->i32>")), (&*format!("{class}<closure"), &*format!("{class}<()->i32>"))], "{views:?}");
-    }
-    assert_eq!(of("Q<"), [], "{views:?}");
+    // The groups of a class, as the sizes and whether each holds the function type its name says.
+    let groups = |class: &str| {
+        let mut of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        views.iter().filter(|(k, _)| k.starts_with(class)).for_each(|(k, v)| of.entry(v).or_default().push(k));
+        of.into_values().map(|g| (g.len(), g.iter().any(|n| n.contains("FnMut")))).collect::<BTreeSet<_>>()
+    };
+    assert_eq!((groups("P<"), groups("Wrap<")), (BTreeSet::from([(2, false)]), BTreeSet::from([(2, false)])), "{views:?}");
+    assert_eq!((groups("Q<"), groups("R<")), (BTreeSet::new(), BTreeSet::from([(3, false), (2, true)])), "{views:?}");
 }

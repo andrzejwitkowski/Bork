@@ -103,9 +103,9 @@ pub(super) fn compatible(tcx: &TyCtx, a: TyId, b: TyId, agreed: &mut Agreed) -> 
 
 /// The class instances that some flow of the program takes for another one, and a name they share (#539). An object that is made as a `P<closure>` is a
 /// `P<() -> i32>` in a callee that asks for that; what is known about its fields has to be known under one name. Instances that never meet in a flow
-/// are never one object, and keep their own.
+/// are never one object, and neither are two groups of instances that do not meet.
 pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> BTreeMap<String, String> {
-    use crate::mono::{class_instance_name, enum_instance_name, signature_name};
+    use crate::mono::{class_instance_name, enum_instance_name};
     let mut met = Agreed::new();
     for body in bodies {
         let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
@@ -120,7 +120,7 @@ pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> B
     }
     // What two such classes hold in one field is seen as each other too.
     let fields = |t| class_instance_name(tcx, t).or_else(|| enum_instance_name(tcx, t)).and_then(|n| bodies[0].classes.get(&n));
-    let mut views = BTreeMap::new();
+    let mut near: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut work: Vec<_> = met.iter().copied().collect();
     while let Some((a, b)) = work.pop() {
         if let (Some(x), Some(y)) = (fields(a), fields(b)) {
@@ -130,7 +130,21 @@ pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> B
                 work.extend(inside.into_iter().filter(|pair| met.insert(*pair)));
             }
         }
-        views.extend([a, b].into_iter().filter_map(|t| Some((class_instance_name(tcx, t)?, signature_name(tcx, t)))));
+        if let (Some(x), Some(y)) = (class_instance_name(tcx, a), class_instance_name(tcx, b)) {
+            near.entry(x.clone()).or_default().insert(y.clone());
+            near.entry(y).or_default().insert(x);
+        }
+    }
+    // Each group goes by the name of its first instance.
+    let mut views = BTreeMap::new();
+    for first in near.keys() {
+        let mut work = vec![first];
+        while let Some(name) = work.pop() {
+            if !views.contains_key(name) {
+                views.insert(name.clone(), first.clone());
+                work.extend(&near[name]);
+            }
+        }
     }
     views
 }

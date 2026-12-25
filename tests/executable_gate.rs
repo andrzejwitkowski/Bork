@@ -1333,6 +1333,10 @@ fun main(): i32 {{ return go(None) }}\n", if see.is_empty() { of } else { "T" },
     ] {
         assert_clean(&source(of, value, other, other_value));
     }
+    // Each is taken for a function type here, for one of its own kind: two groups of instances that do not meet either.
+    let groups = source(["", "() -> i32"], "{ -> 1 }", ["", "FnMut() -> i32"], "{ -> 2 }").replace("val p: P<() -> i32>", "val p").replace("var q: P<FnMut() -> i32>", "var q");
+    assert!(groups.contains("val p = ") && groups.contains("var q = "));
+    assert_clean(&groups);
 }
 
 /// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
