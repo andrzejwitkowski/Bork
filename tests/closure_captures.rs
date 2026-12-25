@@ -1,0 +1,464 @@
+#![cfg(feature = "codegen")]
+
+//! #558 (M2): per-variable capture modes (`ByValue`, `ByAddress`, `InPlace`), mixed
+//! closures, `INV-2.1`–`INV-2.9`, lease accounting, and LLVM IR checks.
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("closure_captures_{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn build_and_run(name: &str, source: &str) -> i32 {
+    build_and_run_with(name, source, &[])
+}
+
+fn build_and_run_with(name: &str, source: &str, extra_args: &[&str]) -> i32 {
+    let dir = scratch_dir(name);
+    let input = dir.join("main.bork");
+    let output = dir.join("main");
+    fs::write(&input, source).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .arg("build")
+        .args(extra_args)
+        .arg("-o")
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "build failed for {name}:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&output).output().unwrap();
+    assert!(
+        run.status.code().is_some(),
+        "program aborted for {name}:\nstderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    run.status.code().unwrap()
+}
+
+fn build_fails(name: &str, source: &str) -> String {
+    let dir = scratch_dir(name);
+    let input = dir.join("main.bork");
+    let output = dir.join("main");
+    fs::write(&input, source).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+        .arg("build")
+        .arg("-o")
+        .arg(&output)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&build.stderr).to_string();
+    assert_eq!(build.status.code(), Some(1), "expected refusal for {name}, got {:?}:\n{stderr}", build.status.code());
+    assert!(!stderr.contains("internal error"), "compiler crashed for {name}:\n{stderr}");
+    assert!(!stderr.trim().is_empty(), "empty diagnostic for {name}");
+    stderr
+}
+
+fn emit_ir(source: &str) -> String {
+    let mut checked = bork::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut checked.tcx, &report).expect("mono");
+    let context = inkwell::context::Context::create();
+    let module = bork::codegen::llvm::emit_module(&context, &mono, &checked.tcx).expect("llvm emit");
+    module.verify().unwrap();
+    module.print_to_string().to_string()
+}
+
+#[test]
+fn issue_558_write_and_move_keeps_the_write() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    var sum = 0
+    val n = Node(2)
+    val r = once() { ->
+        sum = sum + 5
+        take(move n)
+    }
+    return sum * 10 + r
+}
+"#;
+    assert_eq!(build_and_run("issue_558_write_and_move", src), 52);
+}
+
+#[test]
+fn issue_558_write_and_call_fnonce_param_keeps_the_write() {
+    let src = r#"
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun go(on: FnOnce(i32) -> i32): i32 {
+    var sum = 0
+    val r = once({ ->
+        sum = sum + 5
+        on(1)
+    })
+    return sum * 10 + r
+}
+fun main(): i32 {
+    return go({ x -> x })
+}
+"#;
+    assert_eq!(build_and_run("issue_558_fnonce_param", src), 51);
+}
+
+#[test]
+fn mixed_read_write_move_i32_and_object() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    var a = 10
+    var b = 1
+    val c = Node(5)
+    val f = { ->
+        b = b + a
+        take(move c)
+    }
+    a = 99
+    val r = once(move f)
+    return b * 10 + r
+}
+"#;
+    // `a` is read-only -> ByValue snapshot (10), `b` is written -> ByAddress (1 + 10 = 11), `c` is moved -> InPlace (5).
+    assert_eq!(build_and_run("mixed_rwm_i32", src), 115);
+}
+
+#[test]
+fn mixed_read_write_move_string_vec_array_and_refs() {
+    let src = r#"
+class Node { id: i32 }
+fun eatRef(r: ArenaRef<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun eatAdap(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    val s = "hi"
+    var arr = [1, 2]
+    var v = Vec::<i32>()
+    v.push(3)
+    var n = 0
+    val o = Node(4)
+    val a: ArenaRef<Node> = o
+    val g: Ref<Node> = o
+    val r = once({ ->
+        val d = if (s == "hi") { 2 } else { 0 }
+        arr[0] = d
+        v.push(7)
+        n = n + 1
+        eatRef(move a) + eatAdap(move g)
+    })
+    return n * 100 + arr[0] * 10 + v.len() + r
+}
+"#;
+    // n=1, arr[0]=2, v.len()=2, r=4+4=8 => 100 + 20 + 2 + 8 = 130
+    assert_eq!(build_and_run("mixed_rwm_all_types", src), 130);
+}
+
+#[test]
+fn variable_both_modified_and_moved_is_in_place() {
+    let src = r#"
+class Node { id: i32 }
+fun eatRef(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun main(): i32 {
+    val n1 = Node(3)
+    val n2 = Node(7)
+    val m: ArenaRef<Node> = n2
+    var x: ArenaRef<Node> = n1
+    val r = once({ ->
+        x = m
+        eatRef(move x)
+    })
+    return r
+}
+"#;
+    assert_eq!(build_and_run("modified_and_moved", src), 7);
+}
+
+#[test]
+fn pure_fnmut_keeps_read_only_sibling_by_address_d1() {
+    let src = r#"
+fun call<F: FnMut() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    var x = 1
+    var y = 0
+    val f = { ->
+        y = y + x
+        y
+    }
+    x = 7
+    val r = call(move f)
+    return y * 10 + r
+}
+"#;
+    // D1: in a plain FnMut closure, read-only sibling `x` remains ByAddress and sees `x = 7`.
+    assert_eq!(build_and_run("fnmut_d1_read_only_by_address", src), 77);
+}
+
+#[test]
+fn mixed_fnonce_never_called_and_called_releases_ref_once() {
+    let src = r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun never<F: FnOnce() -> i32>(f: F): i32 { return 1 }
+fun main(): i32 {
+    val n = Node(6)
+    val r: ArenaRef<Node> = n
+    val s0 = strongCount(r)
+    val w0 = weakCount(r)
+    var hit = 0
+    {
+        val a: ArenaRef<Node> = n
+        val r1 = once({ ->
+            hit = hit + 2
+            eat(move a)
+        })
+        val b: ArenaRef<Node> = n
+        val r2 = never({ ->
+            hit = hit + 10
+            eat(move b)
+        })
+        hit = hit + r1 + r2
+    }
+    if (weakCount(r) != w0) { return 90 }
+    if (strongCount(r) != s0) { return 91 }
+    return hit
+}
+"#;
+    // hit = 2 + 6 + 1 = 9
+    assert_eq!(build_and_run("mixed_fnonce_ref_lifecycle", src), 9);
+}
+
+#[test]
+fn inv_2_8_mixed_env_registers_ref_drop_without_copy_glue() {
+    let src = r#"
+class Node { id: i32 }
+fun eat(r: ArenaRef<Node>): i32 { return r?.id ?: 0 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(5)
+    var sum = 0
+    val a: ArenaRef<Node> = n
+    return once({ ->
+        sum = sum + 1
+        eat(move a)
+    }) + sum
+}
+"#;
+    let ir = emit_ir(src);
+    let main_start = ir.find("define i32 @main(").expect("main function in IR");
+    let main_ir = &ir[main_start..];
+    let main_end = main_ir.find("\n}\n").expect("end of main");
+    let main_body = &main_ir[..main_end];
+    // Environment holds ByAddress `sum`, so copy glue must not be emitted or attached for `main$closure0`.
+    assert!(!ir.contains("bork.closure.copy.main$closure0"), "ByAddress env must not have copy glue:\n{ir}");
+    // INV-2.8: omitting copy glue must NOT omit registering the drop for the InPlace `ArenaRef`.
+    assert!(main_body.contains("@bork_arena_register_ref_drop"), "missing ref_register_drop in mixed env:\n{main_body}");
+}
+
+#[test]
+fn nested_and_container_managed_values_in_mixed_fnonce() {
+    let src = r#"
+class Node { id: i32 }
+class Box { r: ArenaRef<Node> }
+enum Maybe { Empty, Full(r: ArenaRef<Node>) }
+fun takeBox(b: Box): i32 { return b.r?.id ?: 0 }
+fun takeMaybe(m: Maybe): i32 {
+    return when (m) {
+        Maybe.Full(r) => { r?.id ?: 0 }
+        Maybe.Empty => { 0 }
+    }
+}
+fun takeVec(v: Vec<ArenaRef<Node>>): i32 {
+    val item: ArenaRef<Node> = v.get(0)
+    return if val x = item { x.id } else { 0 }
+}
+fun takeOpt(o: Option<ArenaRef<Node>>): i32 {
+    return when (o) {
+        Some(r) => { r?.id ?: 0 }
+        None => { 0 }
+    }
+}
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    val n = Node(2)
+    val base: ArenaRef<Node> = n
+    val s0 = strongCount(base)
+    val w0 = weakCount(base)
+    var writes = 0
+    {
+        val b = Box(n)
+        val m = Maybe.Full(n)
+        var v = Vec::<ArenaRef<Node>>()
+        v.push(n)
+        val o: Option<ArenaRef<Node>> = Option.Some(base)
+        val got = once({ ->
+            writes = writes + 1
+            takeBox(move b) + takeMaybe(move m) + takeVec(move v) + takeOpt(move o)
+        })
+        if (got != 8) { return 80 }
+    }
+    if (weakCount(base) != w0) { return 90 }
+    if (strongCount(base) != s0) { return 91 }
+    return writes * 10 + 8
+}
+"#;
+    assert_eq!(build_and_run("nested_container_managed", src), 18);
+}
+
+#[test]
+fn nested_closure_and_branches_and_early_return_and_loops() {
+    let src = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun helper(flag: bool): i32 {
+    var acc = 1
+    val n = Node(4)
+    if (!flag) { return 3 }
+    val inner = { ->
+        acc = acc + 2
+        acc
+    }
+    val r = once({ ->
+        val x = inner()
+        x + take(move n)
+    })
+    var i = 0
+    while (i < 2) {
+        var step = 0
+        val k = Node(1)
+        once({ ->
+            step = step + 1
+            take(move k)
+        })
+        acc = acc + step
+        i = i + 1
+    }
+    return acc * 10 + r
+}
+fun main(): i32 {
+    val a = helper(false)
+    val b = helper(true)
+    return a + b
+}
+"#;
+    // a=3; b: acc becomes 3, r=3+4=7, loop adds 2 -> acc=5 -> 57; total = 60
+    assert_eq!(build_and_run("nested_branches_early_return_loops", src), 60);
+}
+
+#[test]
+fn inv_2_9_generic_mixed_closure_monomorphized() {
+    let src = r#"
+class Node { id: i32 }
+fun take<T>(x: T): i32 { return 1 }
+fun once<F: FnOnce() -> i32>(f: F): i32 { return f() }
+fun run<T>(x: T): i32 {
+    var seen = 0
+    val r = once({ ->
+        seen = seen + 5
+        take(move x)
+    })
+    return seen * 10 + r
+}
+fun main(): i32 {
+    val a = run(10)
+    val b = run(Node(2))
+    val n = Node(3)
+    val c: ArenaRef<Node> = n
+    val d = run(move c)
+    return if (a == 51 && b == 51 && d == 51) { 51 } else { 99 }
+}
+"#;
+    assert_eq!(build_and_run("inv_2_9_generic_mixed_closure", src), 51);
+}
+
+#[test]
+fn by_address_fnonce_cannot_escape() {
+    let ret = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun make(): FnOnce() -> i32 {
+    var b = 0
+    val n = Node(1)
+    return { ->
+        b = b + 1
+        take(move n)
+    }
+}
+fun main(): i32 { return 0 }
+"#;
+    assert!(build_fails("escape_return", ret).contains("borrows its captures"));
+
+    let var_store = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun main(): i32 {
+    var b = 0
+    val n = Node(1)
+    var keep = { ->
+        b = b + 1
+        take(move n)
+    }
+    return 0
+}
+"#;
+    assert!(build_fails("escape_var", var_store).contains("borrows its captures"));
+}
+
+#[test]
+fn check_closure_borrows_allows_read_only_ref_sibling_but_rejects_mutated() {
+    let ok = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun call(r: &Node, f: FnOnce() -> i32): i32 { return r.id + f() }
+fun main(): i32 {
+    val a = Node(3)
+    var b = 1
+    val c = Node(2)
+    val r = call(&a, { ->
+        b = b + a.id
+        take(move c)
+    })
+    return b * 10 + r
+}
+"#;
+    // `a` is ByValue (read-only), so borrowing `&a` alongside the closure does not alias a write.
+    assert_eq!(build_and_run("check_closure_borrows_ok", ok), 45);
+
+    let bad = r#"
+class Node { id: i32 }
+fun take(n: Node): i32 { return n.id }
+fun call(r: &Node, f: FnOnce() -> i32): i32 { return r.id + f() }
+fun main(): i32 {
+    var b = Node(1)
+    val c = Node(2)
+    return call(&b, { ->
+        b = Node(2)
+        take(move c)
+    })
+}
+"#;
+    assert!(build_fails("check_closure_borrows_bad", bad).contains("borrows"));
+}
