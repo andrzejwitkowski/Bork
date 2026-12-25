@@ -130,6 +130,7 @@ programs/build/calls/closure_overwritten_before_call.bork: hits=37 hash=df0a709d
 programs/build/calls/closure_param_same_scope_control.bork: hits=21 hash=55609365ed6360ba
 programs/build/calls/closure_param_scalar_arg_from_inner_object.bork: hits=28 hash=c4869632d58eb05f
 programs/build/calls/fresh_result_two_call_sites.bork: hits=44 hash=5946e8cd5c51b8c0
+programs/build/classes/bare_call_of_a_function_field.bork: hits=17 hash=35910da5b29f04b1
 programs/build/classes/call_arg.bork: hits=5 hash=1b37127fd51dbd2f
 programs/build/classes/mutable_field.bork: hits=6 hash=f6bac20a964674ca
 programs/build/classes/nested_field.bork: hits=8 hash=f802c88a82995079
@@ -137,6 +138,7 @@ programs/build/classes/nullable_field_assign.bork: hits=4 hash=a60d900fc88f553d
 programs/build/classes/safe_ref_field.bork: hits=10 hash=ffd7937ed340f16a
 programs/build/classes/string_field.bork: hits=4 hash=a658f44df79ce009
 programs/build/classes/walkthrough_point.bork: hits=12 hash=67bd1ad83a870c4a
+programs/build/closures/binding_shadows_class_and_generic_function.bork: hits=71 hash=23ed18442a3b9e23
 programs/build/closures/capture_unit_option.bork: hits=4 hash=f61f40fb71833f2b
 programs/build/closures/closure_field_bounded_param_in_impl.bork: hits=14 hash=853d96449fb024dd
 programs/build/closures/closure_field_ref_outer_block.bork: hits=22 hash=54beec1491ab82bc
@@ -160,6 +162,7 @@ programs/build/closures/fnonce_ref_released_once.bork: hits=80 hash=b5e84e732d25
 programs/build/closures/generic_closure_instances_differ_by_capture.bork: hits=5 hash=9e554215461e34d8
 programs/build/closures/generic_fn_bound.bork: hits=15 hash=a73e5603a7afbc81
 programs/build/closures/inferred_arena_ref_parameter.bork: hits=125 hash=48d1c8040002d8f4
+programs/build/closures/late_typed_parameter_shadows_function.bork: hits=14 hash=6dabaf2b03762674
 programs/build/closures/local_closure_shadows_global_fn.bork: hits=14 hash=39a4f9515a68cbdf
 programs/build/closures/loop_env_only_allocation.bork: hits=23 hash=7ec5e067e39daadf
 programs/build/closures/loop_scalar_closure_call.bork: hits=22 hash=1a7991a5b546245c
@@ -613,6 +616,8 @@ programs/check_fail/classes/owned_layout_cycle.bork: hits=0 hash=cbf29ce48422232
 programs/check_fail/classes/ref_dot.bork: hits=3 hash=b2fbb72017a098a0
 programs/check_fail/closures/annotated_view_moved_into_var.bork: hits=19 hash=8b00913ed3477a52
 programs/check_fail/closures/break_in_closure.bork: hits=6 hash=8041edeea34d2536
+programs/check_fail/closures/call_of_a_number_named_as_a_function.bork: hits=3 hash=23e42a527b012cc4
+programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork: hits=12 hash=5ddfa5b5723651df
 programs/check_fail/closures/closure_field_call_arity.bork: hits=6 hash=c8b205777156366c
 programs/check_fail/closures/closure_field_call_nullable.bork: hits=2 hash=9a2cba042da60a18
 programs/check_fail/closures/fnmut_to_fn_bound.bork: hits=3 hash=8a6ecd6bfbfccf09

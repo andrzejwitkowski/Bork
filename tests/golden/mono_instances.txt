@@ -508,6 +508,13 @@ fun newStack<String>
 fun Stack.push<String>
 fun Stack.get<String>
 class Stack<String>
+== programs/build/closures/binding_shadows_class_and_generic_function.bork
+fun main
+fun make
+fun constructed
+fun generic
+fun builtin
+class P
 == programs/build/closures/closure_field_bounded_param_in_impl.bork
 fun main
 fun Runner@0.run<closure#0(i32)->i32>
@@ -581,6 +588,9 @@ class Vec<ArenaRef<Node>>
 class Cell<ArenaRef<Node>>
 class Cell<closure#1(ArenaRef<Node>)->i32>
 class Cell<closure#0(ArenaRef<Node>)->i32>
+== programs/build/closures/late_typed_parameter_shadows_function.bork
+fun main
+class Cell<closure#0((i32)->i32)->i32>
 == programs/build/closures/move_assigned_to_outer_var.bork
 fun main
 fun vecNew<i32>

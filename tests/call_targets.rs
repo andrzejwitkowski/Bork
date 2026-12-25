@@ -20,6 +20,7 @@ struct Case {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "codegen"), allow(dead_code))] // Without LLVM no program runs, so nobody asks for the exit code.
 enum Want {
     Exit(i32),
     Error(&'static str),
@@ -37,7 +38,7 @@ fn cases() -> Vec<Case> {
         Case { name, taken, want, text }
     };
     let cases: Vec<Case> = include_str!("fixtures/call_targets.txt").split("\n=== ").skip(1).map(case).collect();
-    assert!(cases.len() >= 87, "{} cases", cases.len());
+    assert!(cases.len() >= 92, "{} cases", cases.len());
     cases
 }
 
@@ -58,8 +59,10 @@ impl Case {
     }
 }
 
-/// The MIR of a program, or its diagnostics with the text each one points at.
-fn compile(source: &str) -> Result<(Vec<Body>, bork::ty::TyCtx), Vec<(String, Option<bork::span::Span>)>> {
+type Refusal = Vec<(String, Option<bork::span::Span>)>;
+
+/// The MIR of a program, or what is said about it and where.
+fn compile(source: &str) -> Result<(Vec<Body>, bork::ty::TyCtx), Refusal> {
     let mut result = check(source);
     if !result.is_ok() {
         return Err(result.diagnostics.into_iter().map(|d| (d.message, d.span)).collect());

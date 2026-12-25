@@ -1,0 +1,17 @@
+// exit: 12
+// WHAT THIS TESTS (#551)
+// The type of the closure parameter `f` is known only after `val g`. The name is the parameter's all the same, and the call is a call of it: the global `f`
+// used to be called (exit 100), because the type of the parameter was still an inference variable's.
+class Cell<T> {
+    value: T
+}
+fun f(n: i32): i32 {
+    return 100
+}
+fun main(): i32 {
+    val c = Cell({ f ->
+        val g: (i32) -> i32 = f
+        f(1)
+    })
+    return c.value({ n -> n + 11 })
+}

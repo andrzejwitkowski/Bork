@@ -94,7 +94,7 @@ fun main(): i32 {
 - A class body mixes fields and `fun` methods in any order. The constructor still takes fields only.
 - `this` is a borrow `&Self` of the receiver. Fields are read and assigned through it; `move this`, `this = …`, and returning `this` as an owned value are errors. `this` outside a method is an error.
 - `fun m(this: Self, ...)` (class methods, impl methods and trait declarations; `this: Self` must come first) takes the receiver by value: `x.m()` moves `x`, so it cannot be used afterwards, and `this` is owned in the body. It cannot be called through a `&T` or on a field, and an impl must match its trait's declaration.
-- A bare name resolves to a local or parameter first, then a field or method of the class, then a top-level function or class. Write `this.x` to reach a shadowed field.
+- A bare name resolves to a local or parameter first, then a field or method of the class, then a top-level function or class. Write `this.x` to reach a shadowed field. The same order holds for the name in a call, whatever the types are: with a local `f` that is a number or whose type is not known yet, `f(1)` is an error and never a call of a function, class or builtin `f`.
 - `recv.m(args)` borrows the receiver implicitly (no `&`). The receiver is a named value, a `&T`, or a field chain such as `this.inner.m()`. `ArenaRef<T>` and `Ref<T>` receivers need `if val` / `when`; nullable receivers and temporaries (`Point(1, 2).sum()`) are errors.
 - No overloading. Methods in different classes may share a name; inside a class, a method shadows a top-level function of the same name.
 - Not supported: static/companion methods, visibility, inheritance, extension functions, method references, `?.m()`. Shared behaviour is expressed with traits (below), not inheritance.
@@ -297,7 +297,7 @@ What a closure uses from the outside decides its kind: it only reads captures (`
 
 - A plain closure **borrows** what it captures, so it is a view like `&T`: it can be a `val`, a parameter or an argument, but not a `var` initializer or assignment, a field, an enum payload, an array element, or a return value. The compiler follows a view through names, annotations and calls that are handed one (`forward({ -> n })` is still a view). It cannot follow it through a function parameter whose body stores or returns it (`fun forward(f: () -> i32): () -> i32 { return f }` compiles); that gap is listed in RFC 0007. A plain closure that captures nothing has no such limit.
 - A `move (a, b) { ... }` closure **owns** its captures: it may be returned (`return move (n) { x -> x + n }`) and keeps its own state (a `move` closure that assigns to a capture updates its own copy).
-- A closure is not Copy. Calling one is `f(args)` on a name; a closure in a field is stored but cannot be called (`only named functions can be called`).
+- A closure is not Copy. Calling one is `f(args)` on a name, or `h.on(args)` for a closure in a field (`on(args)` in a method of its class). Any other expression cannot be called (`only named functions can be called`). The type of the name has to be known at the call: a closure parameter whose type follows only from a later statement needs an annotation (`cannot call `f`: its type is not known here`).
 - A closure cannot call itself.
 
 [RFC 0007](rfcs/0007-closures.md) has the design.

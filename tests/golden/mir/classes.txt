@@ -1,3 +1,67 @@
+== classes/bare_call_of_a_function_field.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: closure#0(i32)->i32 [Temp]
+  let _3: Button [Temp]
+  let _4: Button [Val] b
+  let _5: &Button [Temp]
+  let _6: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = closure main$closure0() in current
+    _3 = alloc Object { class: "Button" } in current  // label "Button": Button
+    _3.0 = copy _2  // label "Button.on": (i32)->i32 decl owner=current
+    _4 = copy _3  // label "b": Button decl
+    _5 = borrow _4
+    _6 = call Button.press(copy _5) +current -> bb1
+  bb1:
+    _0 = copy _6
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn Button.press (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: &Button [Arg] this
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = call_closure copy _1.0(1) +current -> bb1
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = add(copy _1, 11)
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
 == classes/call_arg.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

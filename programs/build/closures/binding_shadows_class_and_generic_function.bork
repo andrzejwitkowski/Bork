@@ -1,0 +1,30 @@
+// exit: 0
+// stdout: 12\n24\n36\n
+// WHAT THIS TESTS (#551)
+// A parameter that holds a closure is what its name calls, also if a class, a generic function or a builtin has that name. The class `P` used to be constructed
+// (stdout began with 1), and `print` took the arguments of the builtin.
+class P {
+    x: i32
+}
+fun make(n: i32): P {
+    return P(n + 11)
+}
+fun twice<T>(x: T): T {
+    return x
+}
+fun constructed(P: (i32) -> P): i32 {
+    val p = P(1)
+    return p.x
+}
+fun generic(twice: (i32, i32) -> i32): i32 {
+    return twice(12, 12)
+}
+fun builtin(print: (String, i32) -> i32): i32 {
+    return print("abc", 12)
+}
+fun main(): i32 {
+    println(constructed({ n -> make(n) }))
+    println(generic({ a, b -> a + b }))
+    println(builtin({ s, n -> s.length * n }))
+    return 0
+}

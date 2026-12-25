@@ -606,29 +606,6 @@ fun main(): i32 {
     return v[0]
 }
 
-=== print_of_a_new_string print exit=12
-fun go(@: (String) -> String): String { return @(concat("a", "b")) }
-fun main(): i32 {
-    val s = go({ s -> "twelve chars" })
-    return s.length
-}
-
-=== push_into_a_returned_vector push exit=12
-class P { v: i32 }
-fun go(@: (Vec<() -> i32>, i32) -> i32): Vec<() -> i32> {
-    val p = P(12)
-    var v = Vec::<() -> i32>()
-    var w = Vec::<() -> i32>()
-    v.push(move (p) { -> p.v })
-    @(move w, 1)
-    return v
-}
-fun main(): i32 {
-    val v = go({ a, b -> b })
-    val g = v.get(0)
-    return g()
-}
-
 === function_field f exit=12
 fun f(n: i32): i32 { return 100 }
 class K {
@@ -748,4 +725,94 @@ class K {
 fun main(): i32 {
     val k = K({ n -> n + 50 }, { n -> n + 50 })
     return k.go({ n -> n + 11 })
+}
+
+=== copies_a_reference f exit=12
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f<T>(x: T): i32 { return 100 }
+fun go(@: (Ref<Node>) -> i32): i32 {
+    var a: Ref<Node> = Node(6)
+    return @(a) + idOf(move a)
+}
+fun main(): i32 { return go({ r -> idOf(r) }) }
+
+=== function_field_copies_a_reference f exit=12
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f<T>(x: T): i32 { return 100 }
+class K {
+    @: (Ref<Node>) -> i32
+    fun go(): i32 {
+        var a: Ref<Node> = Node(6)
+        return @(a) + idOf(move a)
+    }
+}
+fun main(): i32 {
+    val k = K({ r -> idOf(r) })
+    return k.go()
+}
+
+=== string_of_an_inner_block concat error=assigning a value whose bytes live in an inner region to `s`
+fun go(@: (String, String) -> String): i32 {
+    val bytes: [u8; 2] = [97, 98]
+    var s = "x"
+    if (true) {
+        val t = stringFromUtf8(&bytes, 0, 2) ?: "c"
+        s = @(move t, "c")
+    }
+    return s.length
+}
+fun main(): i32 { return go({ a, b -> a }) }
+
+=== object_for_an_assigned_object print exit=12
+class P { v: i32 }
+fun go(@: (P) -> i32): i32 {
+    var n = 0
+    n = @(P(1))
+    var s = "x"
+    s = concat("a", "b")
+    return n
+}
+fun main(): i32 { return go({ p -> p.v + 11 }) }
+
+=== object_for_an_assigned_reference print exit=12
+class P { v: i32 }
+fun idOf(r: ArenaRef<P>): i32 { return if val x = r { x.v } else { 0 } }
+fun go(@: (P) -> P): i32 {
+    var p = P(0)
+    p = @(P(12))
+    return p.v
+}
+fun main(): i32 { return go({ p -> p }) }
+
+=== vector_of_a_branch vecNew exit=12
+fun make(): Vec<i32> {
+    var v = Vec::<i32>()
+    v.push(12)
+    return v
+}
+fun go(@: () -> Vec<i32>, b: bool): Vec<i32> {
+    val v = if (b) { @() } else { @() }
+    return v
+}
+fun main(): i32 {
+    val v = go({ -> make() }, true)
+    return v[0]
+}
+
+=== closure_beside_a_returned_vector push exit=12
+class P { v: i32 }
+fun go(@: (&rw Vec<() -> i32>, () -> i32) -> i32): Vec<() -> i32> {
+    val p = P(1)
+    var v = Vec::<() -> i32>()
+    v.push({ -> 12 })
+    val g = move (p) { -> p.v }
+    @(&rw v, g)
+    return v
+}
+fun main(): i32 {
+    val v = go({ a, b -> b() })
+    val g = v.get(0)
+    return g()
 }

@@ -1,0 +1,18 @@
+// exit: 12
+// WHAT THIS TESTS (#551)
+// In a method a bare name is a field of the class before it is a function of the top level, also when it is called: `on(1)` is `this.on(1)`. The global `on`
+// used to be called (exit 100).
+fun on(n: i32): i32 {
+    return 100
+}
+class Button {
+    on: (i32) -> i32
+
+    fun press(): i32 {
+        return on(1)
+    }
+}
+fun main(): i32 {
+    val b = Button({ n -> n + 11 })
+    return b.press()
+}
