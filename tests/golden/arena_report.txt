@@ -207,7 +207,7 @@ Arenas
 ├── fun twice
 │   └── f [Local]
 ├── fun once
-│   └── f [Local]
+│   └── f [Moved ← fun once]
 ├── fun take
 │   └── n [Local]
 ├── fun idOf
@@ -5557,7 +5557,7 @@ Arenas
     ├── f [Local]
     └── Block
         ├── inner [Local]
-        └── f [Shared ← fun main]
+        └── f [Moved ← fun main]
 == programs/build/calls/closure_overwritten_before_call.bork
 Arenas
 └── fun main
@@ -5574,7 +5574,7 @@ Arenas
 == programs/build/calls/closure_param_same_scope_control.bork
 Arenas
 ├── fun apply
-│   ├── f [Local]
+│   ├── f [Moved ← fun apply]
 │   └── n [Moved ← fun apply]
 └── fun main
     ├── h [Local]
@@ -5586,7 +5586,7 @@ Arenas
 == programs/build/calls/closure_param_scalar_arg_from_inner_object.bork
 Arenas
 ├── fun apply
-│   ├── f [Local]
+│   ├── f [Moved ← fun apply]
 │   └── x [Local]
 └── fun main
     ├── f [Local]
@@ -6085,7 +6085,7 @@ Arenas
 ├── fun take
 │   └── n [Local]
 ├── fun once
-│   └── f [Local]
+│   └── f [Moved ← fun once]
 └── fun main
     ├── n [Local]
     └── Closure
@@ -6095,7 +6095,7 @@ Arenas
 ├── fun eat
 │   └── r [Local]
 ├── fun once
-│   └── f [Local]
+│   └── f [Moved ← fun once]
 ├── fun never
 │   └── f [Local]
 └── fun main
@@ -6118,7 +6118,7 @@ Arenas
 == programs/build/closures/generic_closure_instances_differ_by_capture.bork
 Arenas
 ├── fun apply
-│   └── f [Local]
+│   └── f [Moved ← fun apply]
 ├── fun outer
 │   ├── x [Local]
 │   └── Closure
@@ -6714,7 +6714,7 @@ Arenas
 ├── fun apply
 │   └── f [Local]
 ├── fun once
-│   └── f [Local]
+│   └── f [Moved ← fun once]
 ├── fun eatv
 │   └── v [Local]
 ├── fun eath
@@ -24695,7 +24695,7 @@ Arenas
     ├── outer [Local]
     └── Block
         ├── n [Local]
-        ├── f [Local]
+        ├── f [Moved ← Block]
         ├── outer [Moved ← fun main]
         └── Closure
             ├── h [Local]
@@ -24715,7 +24715,7 @@ Arenas
 Ownership Error [415..420] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas
 ├── fun apply
-│   ├── f [Local]
+│   ├── f [Moved ← fun apply]
 │   └── n [Moved ← fun apply]
 └── fun main
     ├── h [Local]
@@ -24739,7 +24739,7 @@ Arenas
     ├── f [Local]
     └── Block
         ├── n [Moved ← Block]
-        └── f [Shared ← fun main]
+        └── f [Moved ← fun main]
 == programs/check_fail/classes/closure_stores_capture_into_outer_object.bork
 Ownership Error [285..312] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas
@@ -24747,7 +24747,7 @@ Arenas
     ├── h [Local]
     └── Block
         ├── n [Local]
-        ├── f [Local]
+        ├── f [Moved ← Block]
         └── Closure
             └── n [Moved ← Block]
 == programs/check_fail/classes/method_stores_arg_into_outer_object.bork
@@ -26091,7 +26091,6 @@ Arenas
 └── fun Counter.next
     └── this [Borrow ← call site]
 == programs/check_fail/loops/for_not_iterator.bork
-Ownership Error [86..87] `?it` is not Copy; move it into `WhileLoop` with `move`
 Type Error [86..87] class `Box` has no method `next`
 Type Error [86..87] for-loop iterator must be a range or implement `Iterator`
 Arenas

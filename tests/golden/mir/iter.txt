@@ -957,8 +957,9 @@ fn fold<Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>,closu
   let _12: i32? [Temp]
   let _13: i32 [Val] x
   let _14: unit [Hidden(DebugScope)]
-  let _15: i32 [Temp]
-  let _16: unit [Hidden(DebugScope)]
+  let _15: closure#2(i32, i32)->i32 [Temp]
+  let _16: i32 [Temp]
+  let _17: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 Block in r0
   region r2 While in r1
@@ -1007,14 +1008,15 @@ fn fold<Filter<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32)->bool>,closu
     goto bb3
   bb7:
     storage_live _14
-    _15 = call_closure copy _3(copy _5, copy _13) +current -> bb9
+    _15 = copy _3
+    _16 = call_closure copy _15(copy _5, copy _13) +current -> bb9
   bb8:
-    storage_live _16
-    storage_dead _16
+    storage_live _17
+    storage_dead _17
     storage_dead _10
     goto bb4
   bb9:
-    _5 = copy _15
+    _5 = copy _16
     storage_dead _14
     goto bb6
 }
@@ -1169,8 +1171,9 @@ fn fold<VecIter<i32>,closure#4(i32,i32)->i32[i32]> (parent=true, sink=false) {
   let _12: i32? [Temp]
   let _13: i32 [Val] x
   let _14: unit [Hidden(DebugScope)]
-  let _15: i32 [Temp]
-  let _16: unit [Hidden(DebugScope)]
+  let _15: closure#4(i32, i32)->i32 [Temp]
+  let _16: i32 [Temp]
+  let _17: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 Block in r0
   region r2 While in r1
@@ -1219,14 +1222,15 @@ fn fold<VecIter<i32>,closure#4(i32,i32)->i32[i32]> (parent=true, sink=false) {
     goto bb3
   bb7:
     storage_live _14
-    _15 = call_closure copy _3(copy _5, copy _13) +current -> bb9
+    _15 = copy _3
+    _16 = call_closure copy _15(copy _5, copy _13) +current -> bb9
   bb8:
-    storage_live _16
-    storage_dead _16
+    storage_live _17
+    storage_dead _17
     storage_dead _10
     goto bb4
   bb9:
-    _5 = copy _15
+    _5 = copy _16
     storage_dead _14
     goto bb6
 }
@@ -2007,8 +2011,9 @@ fn fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32> (parent=t
   let _12: i32? [Temp]
   let _13: i32 [Val] x
   let _14: unit [Hidden(DebugScope)]
-  let _15: i32 [Temp]
-  let _16: unit [Hidden(DebugScope)]
+  let _15: closure#1(i32, i32)->i32 [Temp]
+  let _16: i32 [Temp]
+  let _17: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 Block in r0
   region r2 While in r1
@@ -2057,14 +2062,15 @@ fn fold<Map<VecIter<i32>,closure#0(i32)->i32>,closure#1(i32,i32)->i32> (parent=t
     goto bb3
   bb7:
     storage_live _14
-    _15 = call_closure copy _3(copy _5, copy _13) +current -> bb9
+    _15 = copy _3
+    _16 = call_closure copy _15(copy _5, copy _13) +current -> bb9
   bb8:
-    storage_live _16
-    storage_dead _16
+    storage_live _17
+    storage_dead _17
     storage_dead _10
     goto bb4
   bb9:
-    _5 = copy _15
+    _5 = copy _16
     storage_dead _14
     goto bb6
 }
@@ -3117,8 +3123,9 @@ fn fold<Map<VecIter<String>,closure#0(String)->i32>,closure#1(i32,i32)->i32> (pa
   let _12: i32? [Temp]
   let _13: i32 [Val] x
   let _14: unit [Hidden(DebugScope)]
-  let _15: i32 [Temp]
-  let _16: unit [Hidden(DebugScope)]
+  let _15: closure#1(i32, i32)->i32 [Temp]
+  let _16: i32 [Temp]
+  let _17: unit [Hidden(DebugScope)]
   region r0 Block
   region r1 Block in r0
   region r2 While in r1
@@ -3167,14 +3174,15 @@ fn fold<Map<VecIter<String>,closure#0(String)->i32>,closure#1(i32,i32)->i32> (pa
     goto bb3
   bb7:
     storage_live _14
-    _15 = call_closure copy _3(copy _5, copy _13) +current -> bb9
+    _15 = copy _3
+    _16 = call_closure copy _15(copy _5, copy _13) +current -> bb9
   bb8:
-    storage_live _16
-    storage_dead _16
+    storage_live _17
+    storage_dead _17
     storage_dead _10
     goto bb4
   bb9:
-    _5 = copy _15
+    _5 = copy _16
     storage_dead _14
     goto bb6
 }

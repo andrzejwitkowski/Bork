@@ -1378,7 +1378,8 @@ fn main (parent=false, sink=false) {
   let _13: unit [Hidden(DynamicArena)]
   let _14: Node [Temp]
   let _15: Node [Val] inner
-  let _16: unit [Temp]
+  let _16: FnOnce(Node)->unit [Temp]
+  let _17: unit [Temp]
   region r0 Block
   region r1 IfThen in r0
   region r2 IfElse in r0
@@ -1417,7 +1418,8 @@ fn main (parent=false, sink=false) {
     _14 = alloc Object { class: "Node" } in fresh13  // label "Node": Node
     _14.0 = 1  // label "Node.id": i32 decl owner=fresh13
     _15 = copy _14  // label "inner": Node decl
-    _16 = call_closure copy _7(move _15) +current -> bb4
+    _16 = move _7
+    _17 = call_closure move _16(move _15) +current -> bb4
   bb4:
     storage_dead _12
     region_exit r3
@@ -1486,7 +1488,8 @@ fn main (parent=false, sink=false) {
   let _4: unit [Hidden(DebugScope)]
   let _5: Node [Temp]
   let _6: Node [Val] inner
-  let _7: unit [Temp]
+  let _7: FnOnce(i32)->unit [Temp]
+  let _8: unit [Temp]
   region r0 Block
   region r1 Block in r0
   bb0:
@@ -1495,13 +1498,14 @@ fn main (parent=false, sink=false) {
     collection_safepoint
     _2 = call make() +current +current -> bb1
   bb1:
-    _3 = copy _2  // label "f": FnOnce(i32)->unit decl
+    _3 = move _2  // label "f": FnOnce(i32)->unit decl
     region_enter r1
     storage_live _4
     _5 = alloc Object { class: "Node" } in current  // label "Node": Node
     _5.0 = 1  // label "Node.id": i32 decl owner=current
     _6 = copy _5  // label "inner": Node decl
-    _7 = call_closure copy _3(copy _6.0) +current -> bb2
+    _7 = move _3
+    _8 = call_closure move _7(copy _6.0) +current -> bb2
   bb2:
     storage_dead _4
     region_exit r1
@@ -1558,7 +1562,8 @@ fn main (parent=false, sink=false) {
   let _9: unit [Hidden(DynamicArena)]
   let _10: Node [Temp]
   let _11: Node [Val] inner
-  let _12: unit [Temp]
+  let _12: FnOnce(Node)->unit [Temp]
+  let _13: unit [Temp]
   region r0 Block
   region r1 MoveBlock in r0
   bb0:
@@ -1581,7 +1586,8 @@ fn main (parent=false, sink=false) {
     _10 = alloc Object { class: "Node" } in fresh9  // label "Node": Node
     _10.0 = 1  // label "Node.id": i32 decl owner=fresh9
     _11 = copy _10  // label "inner": Node decl
-    _12 = call_closure copy _6(move _11) +current -> bb1
+    _12 = move _6
+    _13 = call_closure move _12(move _11) +current -> bb1
   bb1:
     storage_dead _8
     region_exit r1
@@ -1668,13 +1674,15 @@ fn apply (parent=true, sink=false) {
   let _1: FnOnce(Node)->unit [Arg] f
   let _2: Node [Arg] n
   let _3: unit [Hidden(DebugScope)]
-  let _4: unit [Temp]
+  let _4: FnOnce(Node)->unit [Temp]
+  let _5: unit [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
     collection_safepoint
-    _4 = call_closure copy _1(move _2) +current -> bb1
+    _4 = move _1
+    _5 = call_closure move _4(move _2) +current -> bb1
   bb1:
     storage_dead _3
     region_exit r0
@@ -1739,13 +1747,15 @@ fn apply (parent=true, sink=false) {
   let _1: FnOnce(i32)->unit [Arg] f
   let _2: i32 [Arg] x
   let _3: unit [Hidden(DebugScope)]
-  let _4: unit [Temp]
+  let _4: FnOnce(i32)->unit [Temp]
+  let _5: unit [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
     collection_safepoint
-    _4 = call_closure copy _1(copy _2) +current -> bb1
+    _4 = move _1
+    _5 = call_closure move _4(copy _2) +current -> bb1
   bb1:
     storage_dead _3
     region_exit r0

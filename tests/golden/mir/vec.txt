@@ -8843,14 +8843,15 @@ fn main (parent=false, sink=false) {
   let _12: &Vec<i32> [Temp]
   let _13: unit [Temp]
   let _14: i32 [Temp]
-  let _15: i32 [Temp]
+  let _15: closure#1(i32)->i32 [Temp]
   let _16: i32 [Temp]
-  let _17: &Vec<i32> [Temp]
-  let _18: i32 [Temp]
+  let _17: i32 [Temp]
+  let _18: &Vec<i32> [Temp]
   let _19: i32 [Temp]
-  let _20: &Vec<i32> [Temp]
-  let _21: i32 [Temp]
+  let _20: i32 [Temp]
+  let _21: &Vec<i32> [Temp]
   let _22: i32 [Temp]
+  let _23: i32 [Temp]
   region r0 Block
   bb0:
     storage_live _1
@@ -8874,18 +8875,19 @@ fn main (parent=false, sink=false) {
   bb4:
     _14 = call_closure copy _3() +current -> bb5
   bb5:
-    _15 = call_closure copy _5(1) +current -> bb6
+    _15 = copy _5
+    _16 = call_closure copy _15(1) +current -> bb6
   bb6:
-    _16 = add(copy _14, copy _15)
-    _17 = borrow _7
-    _18 = call Vec.get<i32>(copy _17, 0) +current -> bb7
+    _17 = add(copy _14, copy _16)
+    _18 = borrow _7
+    _19 = call Vec.get<i32>(copy _18, 0) +current -> bb7
   bb7:
-    _19 = add(copy _16, copy _18)
-    _20 = borrow _11
-    _21 = call Vec.get<i32>(copy _20, 0) +current -> bb8
+    _20 = add(copy _17, copy _19)
+    _21 = borrow _11
+    _22 = call Vec.get<i32>(copy _21, 0) +current -> bb8
   bb8:
-    _22 = add(copy _19, copy _21)
-    _0 = copy _22
+    _23 = add(copy _20, copy _22)
+    _0 = copy _23
     storage_dead _1
     region_exit r0
     collection_safepoint

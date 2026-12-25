@@ -25,6 +25,8 @@ pub mod sema;
 pub mod span;
 pub mod ty;
 pub mod typeck;
+#[cfg(test)]
+mod m3_scale_tests;
 
 use lalrpop_util::lalrpop_mod;
 lalrpop_mod!(pub parser);
