@@ -55,12 +55,12 @@ before=$(free_mib)
 unit=bork-guard-$$-$RANDOM
 tmp=$work/$unit
 mkdir "$tmp" || refuse "cannot create $tmp"
-watcher= job=
 holder="$(date +%FT%T) pid $$ $root: $*"
 finish() {
-    [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
-    # Before systemd has made the scope there is only the launcher to stop.
-    [ -z "$job" ] || kill "$job" 2>/dev/null
+    # The launcher and the watcher, also before their `$!` is noted. Before systemd has made the scope there is only
+    # the launcher to stop.
+    # shellcheck disable=SC2046
+    kill $(jobs -p) 2>/dev/null
     # Whatever the job left behind goes with it; after a normal end there is nothing to stop.
     systemctl --user stop "$unit.scope" 2>/dev/null
     # A killed process takes a moment to give its memory back. It has the lock until then, so the free lock says that the job is gone.
@@ -109,10 +109,8 @@ job=$!
         [ "$now" -ge $((disk * 1024)) ] || { : >"$tmp.full"; systemctl --user stop "$unit.scope"; exit; }
     done
 ) 9>&- &
-watcher=$!
 wait "$job"
 code=$?
-job=
 
 peak=$(cat "$tmp.peak" 2>/dev/null)
 shown=unknown

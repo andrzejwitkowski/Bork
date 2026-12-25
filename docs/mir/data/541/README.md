@@ -63,7 +63,7 @@ Other decisions about ownership, or that `UseKind` carries, on a type that may n
 
 **`promote` is a move (#547).** `docs/memory-model.md` says so: it relocates into the arena of an outer variable and "then invalidate[s] the source (move semantics)", and RFC 0006 §3 calls it a plain transfer for handles. For a reference the relocation is the `Store` into that
 variable. `check_ident` left `Promote` as it was for every type, so the variable itself was stored, and released again when its region ended: with 0b99470 the program stops, except when the reference is `None`. The new rule of the verifier refuses that MIR. Left alone, this change would have turned
-the program with `None`, which worked, into an internal error. Now the MIR of `outer = promote r` is that of `outer = move r` (`a_promote_of_a_reference_is_a_move`), and `promote_of_a_reference.bork` runs in the 14 configurations of `../530/matrix.py`. For a written `ArenaRef` sema refuses `promote`, as before; a `T` that is an `ArenaRef` may be promoted.
+the program with `None`, which worked, into an internal error. Now the MIR of `outer = promote r` is that of `outer = move r` (`a_promote_of_a_reference_is_a_move`), and `promote_of_a_reference.bork` runs in the 14 configurations of `../530/matrix.py`. For a written `ArenaRef` sema refuses `promote`, as before; a `T` that is an `ArenaRef` may be promoted. That difference is #554.
 
 **Nothing is left undecided.** After `settle_body` no body has an inference variable (`report_uninferred` makes it an error), after the monomorphization none has a type parameter. Should a use slip through all the same, the verifier refuses its MIR before LLVM; it does not fall back to a copy.
 
@@ -103,7 +103,7 @@ both compilers (`memory.txt`). That is #537. The whole compiler visits an expres
 
 ## The machine
 
-`scripts/guarded.sh` ran every heavy job here; only single small programs were built without it. `scripts/test_guarded.sh` checks it: 31 of 31. It stopped one job for real, a scale test with 10,000 lines that wanted more than 6 GiB (exit 137); nothing else on the machine was touched. No job was BLOCKED. The peak it prints counts the page cache, so a job that writes much shows the cap.
+`scripts/guarded.sh` ran every heavy job here; only single small programs were built without it. `scripts/test_guarded.sh` checks it: 37 of 37. It stopped one job for real, a scale test with 10,000 lines that wanted more than 6 GiB (exit 137); nothing else on the machine was touched. No job was BLOCKED. The peak it prints counts the page cache, so a job that writes much shows the cap.
 
 ## What was run
 

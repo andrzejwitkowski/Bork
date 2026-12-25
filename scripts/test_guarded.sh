@@ -67,6 +67,15 @@ PATH=$dir/bin:$PATH $g touch "$dir/late" >/dev/null 2>&1 &
 early=$!
 sleep 0.5; kill "$early"; wait "$early"; sleep 1.5
 check "stopped before its scope exists: does not start" no "$([ -e "$dir/late" ] && echo yes || echo no)"
+# The same, with the signal right after a process is started, before the script does anything else: the launcher, then the watcher.
+for started in launcher watcher; do
+    before='job=$!'; [ "$started" = launcher ] || before='wait "$job"'
+    printf 'trap '"'"'[ "$BASH_COMMAND" != %q ] || kill $$'"'"' DEBUG\n' "$before" >"$dir/env"
+    check "stopped right after the $started starts: says so" 143 "$(BASH_ENV=$dir/env PATH=$dir/bin:$PATH code $g touch "$dir/late-$started")"
+    sleep 1.5
+    check "stopped right after the $started starts: does not start" no "$([ -e "$dir/late-$started" ] && echo yes || echo no)"
+    check "stopped right after the $started starts: leaves no process" "" "$(pgrep -f "touch $dir/late-$started")"
+done
 # A systemd-run that sets no limits: the command must not start.
 printf '#!/bin/sh\nwhile [ "$1" != sh ]; do shift; done\nexec "$@"\n' >"$dir/bin/systemd-run"
 chmod +x "$dir/bin/systemd-run"
