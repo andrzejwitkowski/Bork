@@ -46,11 +46,12 @@ fn kind_of(src: &str) -> ClosureKind {
     kind
 }
 
-/// A closure that calls a closure held by a field is as strong as that one, however the field is written, as if the closure were a parameter.
+/// A closure that calls a closure held by a field writes the object, unless that one is an `Fn`, however the field is written. An `FnOnce` in a field makes it no `FnOnce`: that
+/// would give it copies of its captures.
 #[test]
-fn a_call_of_a_field_makes_the_closure_as_strong_as_the_field() {
-    use ClosureKind::{Fn, FnMut, FnOnce};
-    for (field, kind) in [("f", Fn), ("m", FnMut), ("o", FnOnce)] {
+fn a_call_of_a_field_writes_the_object_unless_the_field_is_an_fn() {
+    use ClosureKind::{Fn, FnMut};
+    for (field, kind) in [("f", Fn), ("m", FnMut), ("o", FnMut)] {
         for call in [format!("{field}(1)"), format!("this.{field}(1)")] {
             assert_eq!(kind_of(&HEAD.replace("BODY", &call)), kind, "{call}");
             assert_eq!(kind_of(&HEAD.replace("BODY", &format!("g({call})"))), kind, "{call} as an argument");
@@ -70,7 +71,7 @@ fn a_call_of_a_field_makes_the_closure_as_strong_as_the_field() {
 
 /// The type of the field may be a type parameter's, known where the object is made, and still an inference variable's while the closure is checked.
 #[test]
-fn a_call_of_a_generic_field_makes_the_closure_as_strong_as_what_it_holds() {
+fn a_call_of_a_generic_field_goes_by_what_it_holds() {
     let src = |stored: &str| format!("class K<G> {{ on: G }}\nfun main() {{\n    var n = 1\n    val k = K({stored})\n    val c = {{ -> k.on(2) }}\n    val y: i32 = c()\n}}");
     assert_eq!(kind_of(&src("move (n) { x -> x + n }")), ClosureKind::Fn);
     assert_eq!(kind_of(&src("move (n) { x ->\n        n = n + x\n        n\n    }")), ClosureKind::FnMut);

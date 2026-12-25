@@ -963,3 +963,69 @@ fun main(): i32 {
     val k = K({ n -> n }, { n -> n }, 0)
     return run({ -> g(1) + k.x })
 }
+
+=== fn_once_field_for_an_fn f error=which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 { return run({ -> @(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go()
+}
+
+=== write_beside_a_call_of_an_fn_once_field f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 {
+        var sum = 0
+        val r = once({ ->
+            sum = sum + 5
+            @(1)
+        })
+        return sum * 10 + r
+    }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 1 })
+    return k.go()
+}
+
+=== write_beside_a_call_of_an_fn_mut_field f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K { @: FnMut(i32) -> i32 }
+fun main(): i32 {
+    var sum = 0
+    val k = K({ n -> n + 1 })
+    val r = once({ -> once({ ->
+        sum = sum + 5
+        k.@(1)
+    }) })
+    return sum * 10 + r
+}
+
+=== captures_beside_a_call_of_a_field f exit=152
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnMut(i32) -> i32
+    o: FnOnce(i32) -> i32
+    r: Ref<Node>
+}
+fun main(): i32 {
+    val r: Ref<Node> = Node(3)
+    val s = concat("ab", "c")
+    var v = Vec::<i32>()
+    v.push(4)
+    val k = K({ n -> n + 1 }, { n -> n - 1 }, Node(2))
+    val a = once({ -> k.@(1) + k.o(1) + idOf(r) + s.length + v[0] + idOf(k.r) })
+    v.push(5)
+    return a * 10 + idOf(r) + s.length + v.len() + idOf(k.r) + strongCount(r)
+}

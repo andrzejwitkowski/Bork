@@ -9,6 +9,7 @@ TARGET = '    let use_kind = match target {'
 GENERIC = '        if !type_args.is_empty() {\n            reject_type_args(name, span, env);\n        }\n        return finish_call(name.to_string(), CallTarget::Local'
 DIRECT = 'finish_call(name.to_string(), CallTarget::Direct, params, ret, None, site, env)'
 NAMED = 'method.is_none() && !az.env.contains_key(name) && !az.is_bare_field(*id)'
+FIELD = 'if matches!(callee.kind, K::ObjectField { .. }) && self.call_kind.is_some_and(|kind| kind(callee.ty) != ClosureKind::Fn) {'
 def by_name(path, old, new): return [(path, old, new)]
 MUTATIONS = [
     # The scope decides
@@ -35,11 +36,12 @@ MUTATIONS = [
     ('every report walks over all open types', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let pending = std::mem::take(&mut env.pending);\n            let _ = pending.iter().filter(|p| env.settle(p.var) == ty).count();\n            env.pending = pending;')]),
     ('a report takes the open types of that kind off the list', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let mut pending = std::mem::take(&mut env.pending);\n            pending.retain(|p| env.settle(p.var) != ty);\n            env.pending = pending;')]),
     # The closure around a call of a field
-    ('field: the closure it holds is not asked for its kind', [(K, 'match self.call_kind.map(|kind| kind(callee.ty)) {', 'match self.call_kind.map(|_| ClosureKind::Fn) {')]),
-    ('field: an FnMut is an Fn', [(K, 'Some(ClosureKind::FnMut) => self.write(object),', 'Some(ClosureKind::FnMut) => {}')]),
-    ('field: an Fn is an FnMut', [(K, 'Some(ClosureKind::FnMut) => self.write(object),', 'Some(ClosureKind::Fn | ClosureKind::FnMut) => self.write(object),')]),
-    ('field: an FnOnce is an FnMut', [(K, 'Some(ClosureKind::FnOnce) if self.note(object) => self.moved.push((object.to_string(), callee.ty)),', 'Some(ClosureKind::FnOnce) if self.note(object) => self.write(object),')]),
-    ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => root(receiver),')]),
+    ('field: the closure it holds is not asked for its kind', [(K, FIELD, 'if false && '+FIELD[3:])]),
+    ('field: an FnMut is an Fn', [(K, FIELD, FIELD.replace('!= ClosureKind::Fn', '== ClosureKind::FnOnce'))]),
+    ('field: an FnOnce is an Fn', [(K, FIELD, FIELD.replace('!= ClosureKind::Fn', '== ClosureKind::FnMut'))]),
+    ('field: an Fn is an FnMut', [(K, FIELD, FIELD.replace('kind(callee.ty) != ClosureKind::Fn', '{ let _ = kind(callee.ty); true }'))]),
+    ('field: an FnOnce makes the closure own its captures', [(K, FIELD+'\n', FIELD+'\n                    if let (Some(ClosureKind::FnOnce), K::ObjectField { receiver, .. }) = (self.call_kind.map(|kind| kind(callee.ty)), &callee.kind) {\n                        if let K::Ident { name, .. } = &receiver.kind { self.moved.push((name.clone(), callee.ty)); }\n                    }\n')]),
+    ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => self.write_root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => self.write_root(receiver),')]),
     # Once
     ('build_call decides again, by name and type', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some_and(|b| callable_sig(b.ty, env).is_some()) { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),
     ('build_call decides again, by the scope alone', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some() { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),

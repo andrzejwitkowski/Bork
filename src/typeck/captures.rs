@@ -65,15 +65,6 @@ pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&s
     (captures, kind)
 }
 
-/// The name at the start of a path of fields.
-fn root(e: &HirExpr) -> Option<&str> {
-    match &e.kind {
-        HirExprKind::Ident { name, .. } => Some(name),
-        HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),
-        _ => None,
-    }
-}
-
 impl Scan<'_> {
     fn block(&mut self, b: &HirBlock) {
         // Names declared inside a block go out of scope with it, so an outer name or alias it shadowed is back.
@@ -159,8 +150,10 @@ impl Scan<'_> {
     }
 
     fn write_root(&mut self, e: &HirExpr) {
-        if let Some(name) = root(e) {
-            self.write(name);
+        match &e.kind {
+            HirExprKind::Ident { name, .. } => self.write(name),
+            HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => self.write_root(receiver),
+            _ => {}
         }
     }
 
@@ -241,14 +234,11 @@ impl Scan<'_> {
                         self.write_root(target);
                     }
                 }
-                // A closure held by a field belongs to the object: calling an `FnMut` writes the object, as an assignment to a field does, and calling
-                // an `FnOnce` uses it up. The callee has the type of the field, so nothing is looked up.
-                if let (K::ObjectField { .. }, Some(object)) = (&callee.kind, root(callee)) {
-                    match self.call_kind.map(|kind| kind(callee.ty)) {
-                        Some(ClosureKind::FnMut) => self.write(object),
-                        Some(ClosureKind::FnOnce) if self.note(object) => self.moved.push((object.to_string(), callee.ty)),
-                        _ => {}
-                    }
+                // A closure held by a field belongs to the object: calling it, unless it is an `Fn`, writes the object, as an assignment to the field does.
+                // An `FnOnce` is no more than that here: a closure that is an `FnOnce` itself has copies of its captures, and what it writes would be lost.
+                // The callee has the type of the field, so nothing is looked up.
+                if matches!(callee.kind, K::ObjectField { .. }) && self.call_kind.is_some_and(|kind| kind(callee.ty) != ClosureKind::Fn) {
+                    self.write_root(callee);
                 }
                 if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {
                     match self.aliases.get(name) {

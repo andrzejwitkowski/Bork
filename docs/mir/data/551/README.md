@@ -3,13 +3,13 @@
     KEEP
     CAUSE: which function a call calls was asked three times or more, by name and by type: for the signature, for the HIR, and again after the type checker. A binding whose type did not (yet) say "callable" was passed over
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
-    PROGRAMS: 105, each with a name something else has and with a name nothing has. c99c1a3 gets 51 wrong, now none
+    PROGRAMS: 109, each with a name something else has and with a name nothing has. c99c1a3 gets 51 wrong, now none
     SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument. All were compared, 5513 are decided and right: 757 SAME_MIR, 2557 SAME_REFUSAL,
             2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error, with either name and with both compilers. That is no pass
     CORPUS: 826 programs: 535 with the same machine code, 285 refused with the same words, 6 expected fixes, which are the six new programs
-    MUTATIONS: 44 of 44 of the compiler and 20 of 20 of the scripts caught
+    MUTATIONS: 45 of 45 of the compiler and 20 of 20 of the scripts caught
     WORK: no new walk. An unknown type that is called costs 25 lookups, for 100, 1000 and 10,000 of them; the first version of this change needed n²/2
-    SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`. Both with any name
+    SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`; #558, a closure that writes and moves loses the write. All with any name
 
 BASE is c99c1a3, one runtime archive for both (sha256 e997f09815c5cd90..). No change to the runtime, the ABI, or what HIR and MIR look like.
 
@@ -63,8 +63,18 @@ The first version took the entries of that type out of the list at each report. 
 ### The closure around a call of a field
 
 `captures.rs` asked for the kind of a called closure only if a name holds it. `{ -> this.on(1) }` was an `Fn` with an `FnMut` in `on`, on c99c1a3 as well; the bare `on(1)` of this change would have been a
-second way to write the mistake. Now an `FnMut` held by a field counts as an assignment to that field, which made the closure an `FnMut` already, and an `FnOnce` uses the object up. The callee in the HIR has
-the type of the field, so there is nothing to look up. An object the closure makes itself is its own. What remains of #555: an alias (`val g = this.on; g(1)`), the arguments, an `FnOnce` called twice.
+second way to write the mistake. Now a call of a field that is no `Fn` counts as an assignment to that field, which made the closure an `FnMut` already. The callee in the HIR has the type of the field, so
+there is nothing to look up. An object the closure makes itself is its own.
+
+The kind of a closure decides more than the bounds it satisfies: an `FnMut` has its captures by address, an `Fn` and an `FnOnce` have copies. Two things follow.
+
+- An `FnOnce` in a field does **not** make the closure an `FnOnce`. It did for one commit, and `{ -> sum = sum + 5  k.once(1) }` lost its write without a word: 52 became 2. A parameter that is an `FnOnce` does
+  that on c99c1a3 too, and so does any plain closure that writes one capture and moves another: #558, not changed here.
+- **A changed result:** in `var x = 1  val c = { -> k.on(x) }  x = 5  c()`, with an `FnMut` or an `FnOnce` in `on`, the call sees 5. It saw 1, a copy. With a parameter `on: FnMut(..)` it sees 5 on c99c1a3 as
+  well, and `docs/language.md` says that a plain closure borrows what it captures. No program of the corpus does it.
+
+What remains of #555: an alias (`val g = this.on; g(1)`), a call through a `Ref` (`if val x = k { x.on(1) }`, which leaves the closure an `Fn`, as an assignment through a `Ref` does), the owned arguments, an
+`FnOnce` that is called twice.
 
 **What was accepted and is refused now.** Each called or judged the wrong thing before; no program of the corpus does any of it:
 
@@ -73,7 +83,9 @@ the type of the field, so there is nothing to look up. An object the closure mak
 - type arguments for a local or a field, `f::<i32>(1)`, where a generic function `f` exists;
 - `s = concat(t, "c")` with a local `concat`, where the bytes of the result may live in an arena that ends before `s`: it was taken for the builtin, which makes a new string;
 - a closure for an `Fn` bound that calls a captured `FnMut`, if the type of that one was found on the way (it called the global function before);
-- a closure for an `Fn` bound that calls an `FnMut` or an `FnOnce` held by a field, and one for an `FnMut` bound that calls an `FnOnce` there. This is not about the name.
+- a closure that calls an `FnMut` or an `FnOnce` held by a field, where it is now an `FnMut`. This is not about the name. It does not satisfy an `Fn` bound, it is no `() -> i32` for a parameter or an annotated
+  `val` (`FnMut() -> i32` is), and passed to a method of the same object, `this.twice({ -> this.on(1) })`, it writes `this` while the call borrows it. An assignment to the field in the place of the
+  call is refused in the same three places.
 
 ## The tests
 
@@ -123,6 +135,7 @@ Dev profile, best of three. That four times the calls take ten times as long is 
 
 - A signature is not inferred from a call. `Cell({ f -> f(1) })` needs an annotation, also where only one type is possible.
 - A call through a value does not check who owns its arguments, an `FnOnce` can be called twice, and an alias of a field hides its kind: #555, on BASE with any name.
+- A closure that writes a capture and moves another one loses the write: #558, on BASE too.
 - A number that is read after `move` is an internal compiler error: #557, on BASE too.
 - `None(..)` is the literal `None` in a call, also with a binding `None`: refused with "only named functions can be called".
 
