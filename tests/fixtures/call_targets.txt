@@ -816,3 +816,49 @@ fun main(): i32 {
     val g = v.get(0)
     return g()
 }
+
+=== owned_argument_after_the_block f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun main(): i32 {
+    var s = "a"
+    if (true) {
+        val @ = 5
+        println(@)
+    }
+    return f(s) + s.length
+}
+
+=== owned_argument_after_a_closure f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun run(g: (i32) -> i32): i32 { return g(1) }
+fun main(): i32 {
+    var s = "a"
+    println(run({ @ -> @ + 1 }))
+    return f(s) + s.length
+}
+
+=== owned_argument_after_a_loop f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun main(): i32 {
+    var s = "a"
+    for (@ in 0..2) {
+        println(@)
+    }
+    return f(s) + s.length
+}
+
+=== string_from_utf8_same_types stringFromUtf8 exit=12
+fun go(@: (&[u8; 2], i32, i32) -> String?): i32 {
+    val bytes: [u8; 2] = [97, 98]
+    val s = @(&bytes, 0, 2)
+    return if (s == None) { 12 } else { 0 }
+}
+fun main(): i32 { return go({ b, i, n -> None }) }
+
+=== weak_count weakCount exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== segvec_name SegVec exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }

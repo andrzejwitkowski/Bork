@@ -13,13 +13,15 @@ def outcome(compiler, case):
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         def bork(called, *args):
             open(t+'/p.bork', 'w').write(text.replace('@', called)); return subprocess.run([compiler, 'build', *args, t+'/p.bork'], capture_output=True, text=True, env=CLEAN)
-        built = bork(taken, '-o', t+'/p'); said = [unnamed(re.sub(r'^\S+?p\.bork:?', '', l)).strip() for l in built.stderr.strip().splitlines()]
+        built = bork(taken, '-o', t+'/p'); died = built.returncode not in (0, 1); said = [unnamed(re.sub(r'^\S+?p\.bork:?', '', l)).strip() for l in built.stderr.strip().splitlines()]
         if built.returncode:
-            shown = 'LLVM panics' if 'panicked' in built.stderr else 'refused: '+' / '.join(said)[:150]
-            right = want.startswith('error=') and 'panicked' not in built.stderr and all(want[6:] in l for l in said)
+            shown = 'LLVM panics' if 'panicked' in built.stderr else f'dies with {built.returncode}' if died else 'refused: '+' / '.join(said)[:150]
+            right = want.startswith('error=') and not died and said != [] and all(want[6:] in l for l in said)
         else:
             shown = f'exit {(r := subprocess.run([t+"/p"], capture_output=True, text=True, timeout=30, env=CLEAN)).returncode}'; right = want == f'exit={r.returncode}'
-        same = unnamed((a := bork(taken, '--emit-mir')).stdout+a.stderr) == unnamed((b := bork(free, '--emit-mir')).stdout+b.stderr)
+        # The MIR of both names, or the refusal of both: a compiler that dies, or says nothing, has shown neither.
+        a, b = bork(taken, '--emit-mir'), bork(free, '--emit-mir'); shown_by_both = a.returncode == b.returncode == (0 if want.startswith('exit=') else 1) and (a.stdout+a.stderr).strip() != ''
+        same = shown_by_both and unnamed(a.stdout+a.stderr) == unnamed(b.stdout+b.stderr)
     return 'right' if right and same else ('wrong, ' if not right else 'another program, ')+shown
 
 if __name__ == '__main__':

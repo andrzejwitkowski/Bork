@@ -412,3 +412,28 @@ fn a_user_vec_class_with_its_own_push_does_not_make_a_closure_fnmut() {
     let src = "class Vec {\n    n: i32\n    fun push(): i32 {\n        return this.n\n    }\n}\nfun run<F: Fn() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    val v = Vec(3)\n    return run({ -> v.push() })\n}\n";
     hir_of(src);
 }
+
+/// #551: the HIR says whether a call has a function or a value for its target, and it says it of the target, not of the name.
+#[test]
+fn the_callee_of_a_call_says_what_is_called() {
+    use crate::hir::{HirExprKind, HirProgram};
+    let callees = |src: &str| {
+        let HirProgram { functions, .. } = &mut hir_of(src);
+        let mut found = Vec::new();
+        for function in functions.iter_mut().filter(|f| ["go", "K.go"].contains(&f.name.as_str())) {
+            crate::hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
+                if let HirExprKind::Call { callee, .. } = &e.kind {
+                    found.push(callee.direct_callee().map(String::from));
+                }
+            });
+        }
+        found
+    };
+    let f = "fun f(n: i32): i32 { return n }\n";
+    assert_eq!(callees(&format!("{f}fun go(): i32 {{ return f(1) }}")), [Some("f".to_string())]);
+    assert_eq!(callees(&format!("{f}fun go(f: (i32) -> i32): i32 {{ return f(1) }}")), [None]);
+    assert_eq!(callees(&format!("{f}class K {{\n    f: (i32) -> i32\n    fun go(): i32 {{ return f(1) }}\n}}")), [None]);
+    assert_eq!(callees(&format!("{f}class K {{\n    x: i32\n    fun f(n: i32): i32 {{ return n }}\n    fun go(): i32 {{ return f(1) }}\n}}")), [Some("K.f".to_string())]);
+    assert_eq!(callees("fun go(vecNew: () -> i32): i32 {\n    val v = Vec::<i32>()\n    return vecNew()\n}"), [Some("vecNew".to_string()), None]);
+    assert_eq!(callees("fun go(println: (i32) -> i32): i32 { return println(1) }"), [None]);
+}

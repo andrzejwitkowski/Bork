@@ -1,6 +1,6 @@
 """compare.py BASE NEW OUT.tsv : do two compilers do the same with every program of programs/? BORK_RUNTIME_LIB names the one runtime archive both link. Repo root, under scripts/guarded.sh.
   SAME_CODE     both build it and every section that is loaded is the same, byte for byte (the comparison of ../530/compare.py)
-  SAME_REFUSAL  both refuse it with the same words
+  SAME_REFUSAL  both refuse it with exit 1 and the same words
   EXPECTED_FIX  a program of FIXES: with BASE and with NEW it does exactly what is written there
   FAIL          anything else, also a program of FIXES that does something else, or a missing one
   BLOCKED       a compiler or a program did not finish in time, so nothing was compared
@@ -9,7 +9,6 @@ import collections, concurrent.futures as cf, hashlib, os, subprocess, sys, temp
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))+'/../530')
 import compare as same
-same.EXPECTED = set()
 # `(exit code, stdout)` of the program, or the diagnostics after the file name. Every program is new, and BASE makes a program of each that calls something else.
 FIXES = {
     'programs/build/closures/late_typed_parameter_shadows_function.bork': ((100, ''), (12, '')),
@@ -31,9 +30,16 @@ def row(base, new, source):
         if source in FIXES:
             got = outcome(base, source), outcome(new, source)
             return source, *map(repr, got), 'EXPECTED_FIX' if got == FIXES[source] else f'FAIL: expected {FIXES[source]!r}'
-        _, a, b, bad, what = same.compare(base, new, source)
-        if 'timed out' in (a, b): raise TimeoutError
-        return source, a, b, 'FAIL: '+'; '.join(bad) if bad else {'same code': 'SAME_CODE', 'same refusal': 'SAME_REFUSAL'}[what]
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+            # The same output path for both, one after the other: it may be part of the program.
+            a = same.build(base, source, t+'/p'); [os.remove(t+'/'+f) for f in os.listdir(t)]; b = same.build(new, source, t+'/p')
+        if 'timed out' in (a[0], b[0]): raise TimeoutError
+        if a[2] and b[2]: result = 'SAME_CODE' if a == b else 'FAIL: sections '+', '.join(x[0] for x, y in zip(a[2], b[2]) if x != y)+f' {a[1][:120]!r} {b[1][:120]!r}'
+        elif a != b: result = f'FAIL: {a[0]} {a[1][:120]!r} and {b[0]} {b[1][:120]!r}'
+        # Two compilers that die alike, or stop without a word, have refused nothing, and a program of build/ is there to be built.
+        elif a[0] != 'exit 1' or not a[1].strip() or source.startswith('programs/build/'): result = f'FAIL: no refusal: {a[0]} {a[1][:120]!r}'
+        else: result = 'SAME_REFUSAL'
+        return source, a[0], b[0], result
     except (TimeoutError, subprocess.TimeoutExpired): return source, '', '', 'BLOCKED'
 
 def main(base, new, out):

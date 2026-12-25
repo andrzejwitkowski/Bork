@@ -3,12 +3,12 @@
     KEEP
     CAUSE: which function a call calls was asked three times or more, by name and by type: for the signature, for the HIR, and again after the type checker. A binding whose type did not (yet) say "callable" was passed over
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
-    PROGRAMS: 92, each with a name something else has and with a name nothing has. c99c1a3 gets 43 wrong, now none
-    SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument: with either name the same MIR or the same words
+    PROGRAMS: 98, each with a name something else has and with a name nothing has. c99c1a3 gets 45 wrong, now none
+    SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument, each reached from `main`. With c99c1a3 2208 differ between the two names, now none. In 31 the compiler stops with an internal error, with either name and with both compilers: #557
     CORPUS: 825 programs: 535 with the same machine code, 285 refused with the same words, 5 expected fixes, which are the five new programs
     MUTATIONS: 33 of 33 caught. The first run caught 27; the six others were gaps in the programs, and closing them found one more mistake in the change (a bare field call was not one for sema)
     WORK: no new walk. Time for 1000 to 4000 calls in one function as before
-    SEPARATE: #555, calls through a value do not check the ownership of their arguments (with any name)
+    SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`. Both with any name
 
 BASE is c99c1a3, one runtime archive for both (sha256 e997f09815c5cd90..). No change to the runtime, the ABI, or what HIR and MIR look like.
 
@@ -50,7 +50,13 @@ How each path found its target in BASE. A: calls the wrong thing silently. B: re
 - The type of a binding is settled before it is asked. If it is an inference variable the call is refused: ``cannot call `f`: its type is not known here; annotate the binding with a function type``, once, and nothing is added at the end of the body. A number that is still a literal is "not callable (has type i32)".
 - The kind of a closure whose type was found on the way is looked up (`callable_kind`), or an `FnMut` called in a closure would have made that an `Fn`.
 
-**What was accepted and is refused now**, besides calls of a local that cannot be called: `f(1)` in a method of a class with a field `f` that is no function, where a function `f` exists; and `P(1)` where a local `P` is no function and `P` is a class. Both follow from the rule; no program of the corpus does it.
+**What was accepted and is refused now.** Each called or judged the wrong thing before; no program of the corpus does any of it:
+
+- a call of a local or a field that is no function, where a function, a class or a builtin of that name exists;
+- a call of a binding whose type is not known there, where a function of that name exists;
+- type arguments for a local or a field, `f::<i32>(1)`, where a generic function `f` exists;
+- `s = concat(t, "c")` with a local `concat`, where the bytes of the result may live in an arena that ends before `s`: it was taken for the builtin, which makes a new string;
+- a closure for an `Fn` bound that calls a captured `FnMut`, if the type of that one was found on the way (it called the global function before).
 
 ## The tests
 
@@ -58,9 +64,15 @@ How each path found its target in BASE. A: calls the wrong thing silently. B: re
 
 1. With the name something else has and with a free one of the same length: the same MIR, or the same diagnostics at the same places, and those the header asks for. What is wrong with a binding is said once and points at the call.
 2. In every program that calls its binding there is a `CallClosure` and no `Call` of the function with its name, and the verifier accepts it.
+   In HIR `direct_callee` says the same (`the_callee_of_a_call_says_what_is_called`).
 3. `bork FILE` and `bork build` accept and refuse the same programs with the same words; the programs end with their exit code, on the release runtime and on the debug runtime under the lease audit.
 
-`programs.tsv` is what both compilers make of each program (`programs.py`). `search.py` makes 5544 more. Its output for the new compiler is one line: `{'same': 5544, 'accepted': 1333, 'refused': 4211}`.
+`programs.tsv` is what both compilers make of each program (`programs.py`). `search.py` makes 5544 more. Sema was asked separately whether its scope knows every kind of binding and forgets it at the right place (block, `for`, `while`, `if val`, `when`, closure, `move` block, another function): 17 programs, three of them are in the fixture. `search.py` for the new compiler says
+
+    {'same': 5544, 'accepted': 1302, 'free name: compiler dies': 31, 'compiler dies (taken name)': 31, 'compiler dies (free name)': 31, 'refused': 4211}
+
+and for c99c1a3 `'same': 3336`, with 8 programs accepted that the free name shows to be wrong. An accepted program counts only if its MIR has the call through the value. (The first version of the search
+never called the function in question from `main`, so its MIR was not there to compare; the review found that. The numbers are those of the version that does.)
 
 ## The work
 
@@ -77,7 +89,8 @@ Dev profile, best of three. That four times the calls take ten times as long is 
 ## Limits
 
 - A signature is not inferred from a call. `Cell({ f -> f(1) })` needs an annotation, also where only one type is possible.
-- A call through a value does not check who owns its arguments, and an `FnOnce` can be called twice: #555, on BASE with any name.
+- A call through a value does not check who owns its arguments, an `FnOnce` can be called twice, and an `FnMut` in a field does not make the closure that calls it an `FnMut`: #555, on BASE with any name.
+- A number that is read after `move` is an internal compiler error: #557, on BASE too.
 - `None(..)` is the literal `None` in a call, also with a binding `None`: refused with "only named functions can be called".
 
 ## Files

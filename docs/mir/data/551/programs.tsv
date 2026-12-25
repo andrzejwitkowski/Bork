@@ -91,4 +91,10 @@ object_for_an_assigned_object	print	exit=12	wrong, refused: error: codegen: inte
 object_for_an_assigned_reference	print	exit=12	another program, exit 12	right
 vector_of_a_branch	vecNew	exit=12	another program, exit 12	right
 closure_beside_a_returned_vector	push	exit=12	another program, exit 12	right
-# 92 programs. Not right: BASE 43, NEW 0
+owned_argument_after_the_block	f	error=use `move s` to pass ownership	right	right
+owned_argument_after_a_closure	f	error=use `move s` to pass ownership	right	right
+owned_argument_after_a_loop	f	error=use `move s` to pass ownership	right	right
+string_from_utf8_same_types	stringFromUtf8	exit=12	right	right
+weak_count	weakCount	exit=12	wrong, refused: 1:47: error: type: `@` expects an `ArenaRef<T>` or `Ref<T>`, got i32	right
+segvec_name	SegVec	exit=12	wrong, refused: 1:44: error: type: `@` is a built-in type and cannot be constructed like a class; write `@::<T>()` or `@::<T>(capacity)`	right
+# 98 programs. Not right: BASE 45, NEW 0
