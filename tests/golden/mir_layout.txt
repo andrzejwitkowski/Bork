@@ -52,10 +52,18 @@ class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/generic_ref_field.bork
 class Node size=56 align=8 fields=[0, 8, 32]
 class Cell<Ref<Node>> size=24 align=8 fields=[0]
+== programs/build/adaptive_refs/inferred_parameter_passed_on.bork
+class Node size=4 align=4 fields=[0]
+class Cell<closure#0(Ref<Node>)->i32> size=8 align=8 fields=[0]
 == programs/build/adaptive_refs/none_ref.bork
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/not_lowered.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/promote_of_a_reference.bork
+class Node size=4 align=4 fields=[0]
+class Cell<ArenaRef<Node>> size=24 align=8 fields=[0]
+class Cell<Ref<Node>> size=24 align=8 fields=[0]
+class Cell<closure#0(Ref<Node>)->i32> size=8 align=8 fields=[0]
 == programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/repeated_conversions.bork
@@ -425,6 +433,12 @@ class Node size=4 align=4 fields=[0]
 == programs/build/closures/fnonce_ref_released_once.bork
 class Node size=4 align=4 fields=[0]
 enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
+== programs/build/closures/inferred_arena_ref_parameter.bork
+class Node size=4 align=4 fields=[0]
+class Vec<ArenaRef<Node>> size=24 align=8 fields=[0, 16]
+class Cell<ArenaRef<Node>> size=24 align=8 fields=[0]
+class Cell<closure#1(ArenaRef<Node>)->i32> size=8 align=8 fields=[0]
+class Cell<closure#0(ArenaRef<Node>)->i32> size=8 align=8 fields=[0]
 == programs/build/closures/move_assigned_to_outer_var.bork
 class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/closures/move_nullable_capture.bork

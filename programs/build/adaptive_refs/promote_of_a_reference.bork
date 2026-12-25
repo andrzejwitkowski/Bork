@@ -1,0 +1,64 @@
+// WHAT THIS TESTS (#547)
+// `outer = promote r` hands a reference to a variable of an outer region and leaves nothing behind in `r`, as `outer = move r` does. The handle used to stay in `r`
+// as well, and both were released: the runtime stopped, unless the reference was `None`. With the type written down, `None`, inferred in a closure,
+// and a type parameter that is a `Ref` or an `ArenaRef`.
+// EXPECTED: stdout "12\n0\n12\n12\n12\n5\n", exit 0, under every collector.
+class Node {
+    id: i32
+}
+
+class Cell<T> {
+    value: T
+}
+
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+
+fun arenaIdOf(r: ArenaRef<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+
+fun same(r: Ref<Node>): Ref<Node> {
+    return r
+}
+
+fun lift<T>(x: T, y: T): Cell<T> {
+    var out = move y
+    {
+        val inner = move x
+        out = promote inner
+    }
+    return Cell(move out)
+}
+
+fun main() {
+    val n = Node(12)
+    val a: Ref<Node> = n
+    var out: Ref<Node> = None
+    {
+        val r = a
+        out = promote r
+    }
+    println(idOf(move out))
+    var none: Ref<Node> = Node(1)
+    {
+        val r: Ref<Node> = None
+        none = promote r
+    }
+    println(idOf(move none))
+    val c = Cell({ r ->
+        var s = same(r)
+        {
+            val t = move r
+            s = promote t
+        }
+        idOf(move s)
+    })
+    println(c.value(a))
+    println(idOf(lift(a, a).value))
+    val b: ArenaRef<Node> = n
+    println(arenaIdOf(lift(b, b).value))
+    // The object, `a`, `b` and the two cells `lift` made: nothing is left of what was promoted.
+    println(strongCount(a))
+}

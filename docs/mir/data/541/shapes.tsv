@@ -1,0 +1,118 @@
+shape	reference	BASE, late	BASE, typed	NEW, late	NEW, typed
+argument	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+argument	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+argument_direct	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+argument_direct	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+argument_twice	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+argument_twice	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+result	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+result	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+binding	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+binding	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_over_copy	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_over_copy	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+some	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+some	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_assignment	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_assignment	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+field	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+field	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_field_assigned	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_field_assigned	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+constructor_generic	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+constructor_generic	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+enum	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+enum	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+vec_push	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+vec_push	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+segvec_push	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+segvec_push	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+branches	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+branches	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_call	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_call	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+method	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+method	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested_param	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested_param	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested_move_closure	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested_move_closure	ArenaRef	exit -6, arena weak_count underflow	right	right	right
+called_twice	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+called_twice	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_argument	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_argument	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_binding	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_binding	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_result	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_result	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_field	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_field	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_vec_push	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_vec_push	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_segvec_push	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_segvec_push	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+move_enum	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+move_enum	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+nested_move	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+nested_move	ArenaRef	exit -6, arena weak_count underflow	right	right	right
+borrow	Ref	right	right	right	right
+borrow	ArenaRef	right	right	right	right
+borrow_then_copy	Ref	right	right	right	right
+borrow_then_copy	ArenaRef	right	right	right	right
+observe	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+observe	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+equal	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+equal	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_copy	Ref	right	right	right	right
+generic_copy	ArenaRef	right	right	right	right
+generic_move	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_move	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_binding	Ref	right	right	right	right
+generic_binding	ArenaRef	right	right	right	right
+generic_move_binding	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_binding	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_twice	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_twice	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_cell	Ref	right	right	right	right
+generic_cell	ArenaRef	right	right	right	right
+generic_move_cell	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_move_cell	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_two	Ref	right	right	right	right
+generic_two	ArenaRef	right	right	right	right
+generic_move_argument	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_argument	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_vec	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_vec	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_vec	Ref	right	right	right	right
+generic_vec	ArenaRef	right	right	right	right
+generic_move_segvec	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_segvec	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_enum	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_move_enum	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_borrow	Ref	right	right	right	right
+generic_borrow	ArenaRef	right	right	right	right
+generic_borrow_move	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_borrow_move	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_closure	Ref	right	right	right	right
+generic_closure	ArenaRef	right	right	right	right
+generic_move_closure	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_move_closure	ArenaRef	exit -6, arena weak_count underflow	right	right	right
+generic_assign	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_assign	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+generic_some	Ref	right	right	right	right
+generic_some	ArenaRef	right	right	right	right
+generic_move_some	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_move_some	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_move_into_closure	Ref	right	right	right	right
+generic_move_into_closure	ArenaRef	right	right	right	right
+generic_method	Ref	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+generic_method	ArenaRef	exit -6, BORK_LEASE_AUDIT unmatched release of Handle on	right	right	right
+local	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+local	ArenaRef	exit -6, arena weak_count underflow	right	right	right
+local_move	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+local_move	ArenaRef	exit -6, arena weak_count underflow	right	right	right
+count	Ref	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+count	ArenaRef	exit -6, BORK_LEASE_AUDIT mismatch	right	right	right
+# 116 programs. Not right: BASE 94 late and 0 typed, NEW 0 late and 0 typed

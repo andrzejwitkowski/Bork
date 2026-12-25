@@ -5,14 +5,27 @@
 Run only the tests that cover the part you changed (`--lib <filter>`, `--test <name>`, or the specific
 corpus test). The rest runs in CI; do not run the whole suite locally unless the user asks.
 
-The full suite can crash the machine (parallel LLVM compiles and test processes). If you must run it,
-throttle it and send output to a file:
+Every heavy command (a cargo build or test, a corpus run, a mutation run, a benchmark) goes through the guard, in every
+worktree and session:
 
 ```sh
 export LD_LIBRARY_PATH=/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu   # libz3.so.4 for the LLVM 23 build
-nice -n 19 cargo test -j1 --features codegen -- --test-threads=1 > /path/to/log 2>&1 &
+mkdir -p target
+scripts/guarded.sh cargo test --features codegen --test programs -- --test-threads=2 > target/programs.log 2>&1
+scripts/guarded.sh bench tools/bench_adaptive.sh        # a measurement: same limits and lock, no `nice`
 ```
 
+- It gives the job 6 GiB and no swap, all its children included, and starts only if 4 GiB more are available
+  (`GUARD_MEM`, `GUARD_RESERVE`, `GUARD_DISK`, `GUARD_WAIT`; see the head of the script). One guarded job runs at a time
+  in all worktrees of the repository. `build` (the default) also lowers the priority and sets `CARGO_BUILD_JOBS=2`.
+- Exit 75 and `BLOCKED` mean the job did not run, or was stopped for disk space: report it as BLOCKED, never as a failure or a
+  pass, and do not run the command without the guard. Exit 137 is the memory cap: use `-j1`, fewer test threads or smaller parts.
+- If `scripts/test_guarded.sh` fails, stop heavy work and say so.
+- Compare variants of a benchmark only under the same profile and settings, with nothing else building.
+- `/tmp` is in memory here. Build directories, repository copies and large outputs go below the worktree's `target/`. Remove
+  only what you made yourself, never the files, caches or worktrees of others.
+- The guard is no promise that the machine never runs out of memory: it reads the available memory once, before the start, and
+  processes started without it are neither limited nor locked out.
 - Without `LD_LIBRARY_PATH` the test binary fails with `libz3.so.4: cannot open shared object file`.
 - Tests that link executables need `clang` on `PATH`; without it they fail with
   `failed to run clang: No such file or directory`. That is an environment problem, not a code failure.

@@ -381,3 +381,31 @@ fn the_aliasing_error_is_reported_once_and_not_after_another_error() {
     assert_eq!(count(&m), 0, "an arity error comes first: {m:?}");
     assert!(m.iter().any(|d| d.contains("expects 2 arguments")), "{m:?}");
 }
+
+/// #541: what a program asks for is kept until the type is known, and a use is decided then. For a type parameter that is not yet.
+#[test]
+fn the_uses_of_a_reference_are_decided_when_its_type_is_known() {
+    use crate::hir::{HirExprKind, UseKind::*};
+    let uses = |source: &str| {
+        let mut hir = super::hir_of(&format!("class Node {{ id: i32 }}\nclass Cell<T> {{ value: T }}\nfun see<U>(x: &U): i32 {{ return 1 }}\nfun take<U>(x: U): i32 {{ return 1 }}\n{source}"));
+        let mut found = Vec::new();
+        for f in &mut hir.functions {
+            crate::hir::rewrite(&mut f.body, &mut |ty| ty, &mut |e| if let HirExprKind::Ident { name, use_kind } = &e.kind {
+                if name == "r" || name == "w" {
+                    found.push((name.clone(), *use_kind));
+                }
+            });
+        }
+        found
+    };
+    let body = "\n    val n = see(&r) + take(r)\n    var w = move r\n    val m = see(&w) + take(move w)\n    n + m\n";
+    let want = [("r", Borrow), ("r", RefCopy), ("r", RefMove), ("w", Borrow), ("w", RefMove)].map(|(n, k)| (n.to_string(), k));
+    for kind in ["Ref", "ArenaRef"] {
+        let closure = |ann: &str| format!("fun main(): i32 {{\n    val a: {kind}<Node> = Node(1)\n    val c{ann} = Cell({{ r ->{body}}})\n    return c.value(a)\n}}\n");
+        assert_eq!(uses(&closure("")), want, "{kind}, inferred");
+        assert_eq!(uses(&closure(&format!(": Cell<({kind}<Node>) -> i32>"))), want, "{kind}, written down");
+    }
+    let generic = body.replace("\n    n + m\n", "\n    return n + m\n");
+    let found = uses(&format!("fun f<T>(r: T): i32 {{{generic}}}\nfun main() {{}}\n").replace("take(r)", "1"));
+    assert_eq!(found, [("r", Borrow), ("r", Move), ("w", Borrow), ("w", Move)].map(|(n, k)| (n.to_string(), k)), "a type parameter");
+}

@@ -605,19 +605,13 @@ impl<'a> Collector<'a> {
         let (mut nested_nullable, mut ill_formed) = (false, Vec::<String>::new());
         let mut checked = HashSet::new();
         let (hir, mut unnormalized) = (self.hir, Vec::<String>::new());
-        // A read of a `T` is a plain `Local`/`Shared` read (typeck cannot know `T` is a `Ref`); once `T` is a `Ref`
-        // it must clone the handle like every other `Ref` read (`RefCopy`).
         // Stored-closure sites are keyed by post-order visit ordinal rather than `e.id`, because
         // `check_instances` runs before `hir::number_nodes` (when every `e.id` is `NodeId::DUMMY`).
-        let mut generic_reads = HashSet::new();
         let mut stored_closure_sites = HashMap::new();
         let mut visit = 0usize;
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
             let at = visit;
             visit += 1;
-            if matches!(e.kind, HirExprKind::Ident { use_kind: hir::UseKind::Local | hir::UseKind::Shared, .. }) && tcx.has_param(e.ty) {
-                generic_reads.insert(e.id);
-            }
             if let HirExprKind::Call { callee, args } = &e.kind {
                 if let Some(method) = vec_store_method(tcx, callee, args)
                     .filter(|_| args.last().is_some_and(|arg| !tcx.is_callable(arg.ty)))
@@ -648,11 +642,8 @@ impl<'a> Collector<'a> {
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
             let at = visit;
             visit += 1;
-            if let HirExprKind::Ident { use_kind, .. } = &mut e.kind {
-                if generic_reads.contains(&e.id) && tcx.is_handle_clone(e.ty) {
-                    *use_kind = hir::UseKind::RefCopy;
-                }
-            }
+            // The type checker could not know that `T` is a reference.
+            e.settle_use(tcx);
             if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
                 if let (Some(recv), Some(arg)) = (args.first(), args.last()) {
                     if tcx.is_callable(arg.ty)

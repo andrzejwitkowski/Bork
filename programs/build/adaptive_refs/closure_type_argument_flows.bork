@@ -2,7 +2,7 @@
 // A closure as a type argument (`Cell<closure>`) and the function type of its signature (`Cell<() -> i32>`) are taken one for the other, in both directions:
 // passed by borrow and by value, returned and assigned back to the variable of the closure type, two levels deep, in an enum and in an array. The closures take
 // parameters, return values and references, and capture numbers, an `ArenaRef` and a `Ref`; one also beside an unrelated object in a scoped arena.
-// (A closure that hands its reference parameter on has the type of its cell written: without it the reference is not cloned, #541.)
+// (A closure that hands its reference parameter on has the type of its cell written; without it, see inferred_parameter_passed_on.bork.)
 // An `FnMut` and an `FnOnce` closure go through the bounds of their kind.
 // EXPECTED: stdout "1\n6\n7\n11\n12\n15\n21\n5\n9\n3\n8\n14\n4\n", exit 0, in every configuration.
 class Node {

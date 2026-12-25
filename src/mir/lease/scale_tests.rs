@@ -127,6 +127,30 @@ fn many_calls_of_one_function_look_its_contract_up_once_each() {
     }
 }
 
+/// #541: an operand that may take over a lease is looked at once. The lines are put into a finished body, because the front end and the lease pass need too
+/// much memory for this many (#537); they are wrong, so the lease pass does not run.
+#[test]
+fn an_operand_that_takes_a_lease_is_looked_at_once() {
+    use crate::mir::{Operand, Rvalue, StmtKind};
+    let (tcx, bodies) = build("class N { id: i32 }\nfun main(): i32 {\n    val a: Ref<N> = N(1)\n    val b = a\n    val n = 1\n    val m = n\n    return n\n}\n");
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let named = |name: &str| crate::mir::Place::local(super::Local(main.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap() as u32));
+    let looked_at = |to: &str, from: &str, n: usize| {
+        let mut body = main.clone();
+        let line = crate::mir::Statement { kind: StmtKind::Assign(named(to), Rvalue::Use(Operand::Copy(named(from)))), ..body.blocks[0].stmts[0].clone() };
+        let end = body.blocks[0].stmts.len() - 2;
+        body.blocks[0].stmts.splice(end..end, vec![line; n]);
+        WORK.set(Work::default());
+        let found = crate::mir::verify::verify_with(&body, &tcx, &Summaries::default());
+        (WORK.get().takes, found.iter().filter(|m| m.message.contains("takes over the lease")).count())
+    };
+    for n in [100, 1000, 10_000] {
+        let (none, _) = looked_at("b", "a", 0);
+        assert_eq!(looked_at("b", "a", n), (none + n, n), "copies of a reference");
+        assert_eq!(looked_at("m", "n", n), (none + n, 0), "copies of a number");
+    }
+}
+
 /// A flow whose two types are one is not looked into, however large the type is; arithmetic looks at the type of its result.
 #[test]
 fn the_flows_of_a_body_are_compared_once_and_equal_types_are_not_walked() {

@@ -1,0 +1,9 @@
+Peak memory and time of `bork build --emit-mir` for a main with n lines, 0b99470 and this change (dev profile, under scripts/guarded.sh).
+`    s = s + one(a)`, with `a: Ref<Node>`:
+   500:  base   311 MiB   3.4 s | new   311 MiB   3.2 s
+  1000:  base  1047 MiB  12.4 s | new  1048 MiB  12.2 s
+  2000:  base  3968 MiB  50.9 s | new  3968 MiB  48.3 s
+`    s = s + 1`:
+   500:  base    63 MiB   0.1 s | new    63 MiB   0.1 s
+  1000:  base    65 MiB   0.2 s | new    65 MiB   0.1 s
+  2000:  base    70 MiB   0.3 s | new    71 MiB   0.3 s

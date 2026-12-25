@@ -1,0 +1,47 @@
+// exit: 0
+// stdout: 12\n12\n12\n12\n5\n
+// #541: what a use of an `ArenaRef` does is decided when its type is known, also if that is after the use was checked. The first closure copies its
+// parameter, the second moves it; `keep` moves a value of a type parameter; the type of `x` in the loop comes from the `push` below it.
+class Node {
+    id: i32
+}
+
+class Cell<T> {
+    value: T
+}
+
+fun idOf(r: ArenaRef<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+
+fun same(r: ArenaRef<Node>): ArenaRef<Node> {
+    return r
+}
+
+fun keep<T>(x: T): Cell<T> {
+    return Cell(move x)
+}
+
+fun main() {
+    val n = Node(12)
+    val a: ArenaRef<Node> = n
+    val copies = Cell({ r -> idOf(same(r)) + idOf(r) - 12 })
+    println(copies.value(a))
+    val moves = Cell({ r -> idOf(move r) })
+    println(moves.value(a))
+    println(idOf(keep(a).value))
+    var v = vecNew()
+    var i = 0
+    while (i < 3) {
+        if (i > 0) {
+            val x = v[0]
+            val y = x
+            i = i + 1
+        }
+        v.push(a)
+        i = i + 1
+    }
+    println(idOf(v[0]))
+    // The object itself, `a`, two elements of `v` and the field of the cell `keep` made.
+    println(strongCount(a))
+}
