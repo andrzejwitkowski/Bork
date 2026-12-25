@@ -374,6 +374,9 @@ pub(super) fn check_ident(name: &str, span: Span, id: AstId, requested: UseKind,
     };
     let (binding_ty, binding_kind) = (binding.ty, binding.kind);
     let ty = env.settle(binding_ty);
+    if requested == UseKind::Local && id != AstId::DUMMY {
+        env.ident_nodes.push((id, ty));
+    }
     // What a use of a reference does is not decided here: `ty` may still be an inference variable (`HirExpr::settle_use`).
     let use_kind = if matches!(requested, UseKind::Move | UseKind::Promote | UseKind::Borrow) {
         requested

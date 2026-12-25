@@ -40,11 +40,14 @@ impl InferCtxt {
                 self.unify_sig(tcx, pa, ra, pb, rb)
             }
             // A closure fits a function type whose kind is at least as permissive as its own.
-            (TyData::Closure { params: pa, ret: ra, .. }, TyData::Func { params: pb, ret: rb, kind })
-            | (TyData::Func { params: pb, ret: rb, kind }, TyData::Closure { params: pa, ret: ra, .. }) => {
+            (TyData::Closure { id, params: pa, ret: ra, .. }, TyData::Func { params: pb, ret: rb, kind })
+            | (TyData::Func { params: pb, ret: rb, kind }, TyData::Closure { id, params: pa, ret: ra, .. }) => {
                 let closure = if matches!(tcx.data(a), TyData::Closure { .. }) { a } else { b };
                 if tcx.closure_kind(closure).is_some_and(|k| k > kind) {
                     return Err(mismatch);
+                }
+                if kind < crate::ty::ClosureKind::FnOnce {
+                    self.closure_demands.push((id, kind));
                 }
                 self.unify_sig(tcx, pa, ra, pb, rb)
             }

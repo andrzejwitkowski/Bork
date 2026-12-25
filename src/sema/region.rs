@@ -42,7 +42,7 @@ impl RegionFrame {
         }
     }
 
-    pub(super) fn bind_param(&mut self, az: &mut Analyzer, param: &RegionParam) {
+    pub(super) fn bind_param(&mut self, az: &mut Analyzer<'_>, param: &RegionParam) {
         let label = self.node.label.clone();
         let id = self.node.id;
         let origin = match &param.ty {
@@ -72,7 +72,7 @@ impl RegionFrame {
         });
     }
 
-    pub(super) fn bind_capture(&mut self, az: &mut Analyzer, cap: &SpannedName) {
+    pub(super) fn bind_capture(&mut self, az: &mut Analyzer<'_>, cap: &SpannedName) {
         let binding = match move_source(az, &cap.name) {
             Ok(b) => b,
             Err(e) => {
@@ -102,7 +102,7 @@ impl RegionFrame {
         });
     }
 
-    pub(super) fn finish(self, az: &mut Analyzer) -> ArenaNode {
+    pub(super) fn finish(self, az: &mut Analyzer<'_>) -> ArenaNode {
         restore_shadows(az, self.shadows);
         for cap in self.moved_parents {
             if let Some(b) = az.env.get_mut(&cap) {
@@ -114,7 +114,7 @@ impl RegionFrame {
 }
 
 pub(super) fn resolve_move_captures(
-    az: &Analyzer,
+    az: &Analyzer<'_>,
     body: &Block,
     explicit_captures: Option<&[SpannedName]>,
     param_names: &[String],

@@ -123,6 +123,27 @@ pub(super) struct Env<'a> {
     pub(super) proj_env: Vec<crate::ty::ProjectionPredicate<TyId>>,
     /// Projections whose base type was still unknown when they were met; `var` stands in for them.
     pub(super) projections: Vec<PendingProjection>,
+    /// Unsettled call entries recorded once at call resolution (`INV-12`), materialized in `settle_body`.
+    pub(super) pending_calls: HashMap<AstId, PendingCall>,
+    /// Value-read `Expr::Ident` nodes in this body; those resolving to `FnOnce` enter `effects.fn_once_idents`.
+    pub(super) ident_nodes: Vec<(AstId, TyId)>,
+    /// Compact closure capture summaries built once per closure for `O(V + E)` late-inference settle (`INV-3.6a`).
+    pub(super) closure_summaries: Vec<super::captures::ClosureSummary>,
+    /// Strongest `Fn`/`FnMut` demand accepted for a closure during solving (`INV-3.6`).
+    pub(super) closure_kind_demands: HashMap<u32, (crate::ty::ClosureKind, Option<Span>)>,
+    /// Settled ownership effects emitted by `settle_body` for `sema`.
+    pub(super) effects: super::OwnershipEffects,
+}
+
+/// Call classification recorded at the single `typeck` resolution point (`INV-12`) before `settle_body`.
+pub(super) enum PendingCall {
+    Direct,
+    Value {
+        callee_ty: TyId,
+        param_tys: Vec<TyId>,
+        is_field: bool,
+    },
+    Poisoned,
 }
 
 /// A projection waiting for its base type; solved by `solve::select_where_possible`.
@@ -176,7 +197,42 @@ impl<'a> Env<'a> {
             param_env: Vec::new(),
             proj_env: Vec::new(),
             projections: Vec::new(),
+            pending_calls: HashMap::new(),
+            ident_nodes: Vec::new(),
+            closure_summaries: Vec::new(),
+            closure_kind_demands: HashMap::new(),
+            effects: super::OwnershipEffects::default(),
         }
+    }
+
+    pub(super) fn record_call(&mut self, callee_id: AstId, call: PendingCall) {
+        if callee_id != AstId::DUMMY {
+            self.pending_calls.insert(callee_id, call);
+        }
+    }
+
+    pub(super) fn record_closure_demand(&mut self, cid: u32, need: crate::ty::ClosureKind, span: Option<Span>) {
+        if need < crate::ty::ClosureKind::FnOnce {
+            self.closure_kind_demands
+                .entry(cid)
+                .and_modify(|(existing, existing_span)| {
+                    if need < *existing {
+                        *existing = need;
+                        *existing_span = span;
+                    }
+                })
+                .or_insert((need, span));
+        }
+    }
+
+    /// True when `ty` is callable or could still resolve/substitute to a callable (`Infer`/`Param`/`Projection`).
+    pub(super) fn maybe_callable(&self, ty: TyId) -> bool {
+        let ty = self.infcx.bound_shallow(self.tcx, ty).unwrap_or(ty);
+        self.tcx.is_callable(ty)
+            || matches!(
+                self.tcx.data(ty),
+                crate::ty::TyData::Infer(_) | crate::ty::TyData::Param(_) | crate::ty::TyData::Projection(..)
+            )
     }
 
     /// Reports a user-code touch (`what`: "field `n`", "construction") of an `opaque class` (#350); true when rejected.

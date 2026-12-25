@@ -20,14 +20,26 @@ impl HirExpr {
     /// the name has to be the final one, so this runs when a body's inference variables are solved, and again when an instance replaces its type
     /// parameters. A type that is not known yet, or is no reference, leaves the use as the program asked for it, and a use that is decided stays.
     pub fn settle_use(&mut self, tcx: &TyCtx) {
+        self.settle_use_with(tcx, |ty| tcx.is_fnonce(ty));
+    }
+
+    /// Like [`Self::settle_use`], with a caller-supplied `is_fnonce` predicate so pre-mono `settle_body`
+    /// can also recognize `F: FnOnce` bounds (`INV-3.7`, monotonic: never downgrades `Move`).
+    pub fn settle_use_with(&mut self, tcx: &TyCtx, is_fnonce: impl Fn(TyId) -> bool) {
         #[cfg(test)]
         tests::add(0, 1);
-        if let (HirExprKind::Ident { use_kind, .. }, true) = (&mut self.kind, tcx.is_handle_clone(self.ty)) {
+        let HirExprKind::Ident { use_kind, .. } = &mut self.kind else { return };
+        if tcx.is_handle_clone(self.ty) {
             match use_kind {
                 UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefCopy,
                 // A `promote` is a move to a variable of an outer region (docs/memory-model.md), and the store there makes the handle for that region.
                 UseKind::Move | UseKind::Promote => *use_kind = UseKind::RefMove,
                 UseKind::Copy | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}
+            }
+        } else if is_fnonce(self.ty) {
+            match use_kind {
+                UseKind::Local | UseKind::Shared => *use_kind = UseKind::Move,
+                UseKind::Copy | UseKind::Move | UseKind::Promote | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}
             }
         }
     }

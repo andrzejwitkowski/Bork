@@ -16,7 +16,7 @@ mod branches;
 use branches::{walk_if, walk_if_val, walk_match};
 
 pub(super) fn open_ordinary(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     label: &str,
     body: &Block,
     params: &[RegionParam],
@@ -35,7 +35,7 @@ pub(super) fn open_ordinary(
 }
 
 pub(super) fn open_move(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     label: &str,
     body: &Block,
     explicit_captures: Option<&[SpannedName]>,
@@ -56,7 +56,7 @@ pub(super) fn open_move(
 }
 
 fn open_frame(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     label: String,
     body: &Block,
     compacted: usize,
@@ -77,7 +77,7 @@ fn open_frame(
 }
 
 fn walk_block(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     block: &Block,
     node: &mut ArenaNode,
     shadows: &mut Vec<Shadow>,
@@ -97,7 +97,7 @@ fn walk_block(
 }
 
 fn walk_stmt(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     stmt: &Stmt,
     node: &mut ArenaNode,
     shadows: &mut Vec<Shadow>,
@@ -138,7 +138,7 @@ struct VarDecl<'a> {
     value: &'a Expr,
 }
 
-fn walk_var_decl(az: &mut Analyzer, decl: VarDecl<'_>, node: &mut ArenaNode, shadows: &mut Vec<Shadow>) {
+fn walk_var_decl(az: &mut Analyzer<'_>, decl: VarDecl<'_>, node: &mut ArenaNode, shadows: &mut Vec<Shadow>) {
     let VarDecl { kind, name, name_span, id, value } = decl;
     let inferred = az
         .node_tys
@@ -181,7 +181,7 @@ fn walk_var_decl(az: &mut Analyzer, decl: VarDecl<'_>, node: &mut ArenaNode, sha
     });
 }
 
-fn walk_assign(az: &mut Analyzer, target: &AssignTarget, value: &Expr, node: &mut ArenaNode) {
+fn walk_assign(az: &mut Analyzer<'_>, target: &AssignTarget, value: &Expr, node: &mut ArenaNode) {
     // Bare field inside a method: same path as `this.field = value`.
     let this = "this".to_string();
     let bare_field =
@@ -270,7 +270,7 @@ fn walk_assign(az: &mut Analyzer, target: &AssignTarget, value: &Expr, node: &mu
     walk_typed(az, value, node, Some(&sink), true, target_ty.as_ref());
 }
 
-fn walk_for(az: &mut Analyzer, name: &SpannedName, iter: &Expr, body: &Block, node: &mut ArenaNode) {
+fn walk_for(az: &mut Analyzer<'_>, name: &SpannedName, iter: &Expr, body: &Block, node: &mut ArenaNode) {
     walk(az, iter, node, None, true);
     az.loop_move_ban
         .push(az.env.keys().cloned().collect());
@@ -291,16 +291,17 @@ fn walk_for(az: &mut Analyzer, name: &SpannedName, iter: &Expr, body: &Block, no
     az.loop_move_ban.pop();
 }
 
-fn walk_while(az: &mut Analyzer, cond: &Expr, body: &Block, node: &mut ArenaNode) {
-    walk(az, cond, node, None, true);
+fn walk_while(az: &mut Analyzer<'_>, cond: &Expr, body: &Block, node: &mut ArenaNode) {
+    // INV-3.1a: `while` condition runs on every back-edge, so loop move bans apply to `cond` as well as `body`.
     az.loop_move_ban
         .push(az.env.keys().cloned().collect());
+    walk(az, cond, node, None, true);
     node.children.push(open_ordinary(az, "WhileLoop", body, &[], None));
     az.loop_move_ban.pop();
 }
 
 fn walk_typed(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     expr: &Expr,
     node: &mut ArenaNode,
     transfer: Option<&TransferSink>,
@@ -311,7 +312,29 @@ fn walk_typed(
         for element in elements {
             walk_typed(az, element, node, transfer, record_borrow, Some(elem));
         }
-    } else if matches!(expected, Some(Type::ArenaRef { .. })) {
+    } else if matches!(expected, Some(Type::ArenaRef { .. } | Type::AdapRef { .. }))
+        && !matches!(expr, Expr::Promote { .. })
+    {
+        walk(az, expr, node, Some(&TransferSink::ArenaRef), record_borrow);
+    } else {
+        walk(az, expr, node, transfer, record_borrow);
+    }
+}
+
+/// Like [`walk_typed`], reading the settled `TyId` directly from `az.tcx` without lossy AST conversion (`INV-3.4`).
+fn walk_typed_ty(
+    az: &mut Analyzer<'_>,
+    expr: &Expr,
+    node: &mut ArenaNode,
+    transfer: Option<&TransferSink>,
+    record_borrow: bool,
+    expected: crate::ty::TyId,
+) {
+    if let (Expr::ArrayLit { elements, .. }, Some(elem)) = (expr, az.tcx.array_elem(expected)) {
+        for element in elements {
+            walk_typed_ty(az, element, node, transfer, record_borrow, elem);
+        }
+    } else if az.tcx.is_managed_ref(expected) && !matches!(expr, Expr::Promote { .. }) {
         walk(az, expr, node, Some(&TransferSink::ArenaRef), record_borrow);
     } else {
         walk(az, expr, node, transfer, record_borrow);
@@ -319,14 +342,14 @@ fn walk_typed(
 }
 
 fn walk(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     expr: &Expr,
     node: &mut ArenaNode,
     transfer: Option<&TransferSink>,
     record_borrow: bool,
 ) {
     match expr {
-        Expr::Move { name, span, id } => apply_expr_move(az, name, Some(*span), *id, node),
+        Expr::Move { name, span, id } => apply_expr_move(az, name, Some(*span), *id, node, false),
         Expr::Promote { name, span, id } => apply_expr_promote(az, name, Some(*span), *id, node, transfer),
         Expr::Ident { name, span, id } => walk_ident(az, name, span, id, node, transfer),
         Expr::Some { expr: inner, .. } => walk(az, inner, node, transfer, record_borrow),
@@ -387,11 +410,23 @@ fn walk(
     }
 }
 
-fn walk_ident(az: &mut Analyzer, name: &String, span: &Span, id: &AstId, node: &mut ArenaNode, transfer: Option<&TransferSink>) {
+fn walk_ident(az: &mut Analyzer<'_>, name: &String, span: &Span, id: &AstId, node: &mut ArenaNode, transfer: Option<&TransferSink>) {
     if az.is_bare_field(*id) {
         // Bare field inside a method: a read through the `this` borrow.
         note_use(az, "this", Some(*span), node);
         return;
+    }
+    if !az.effects.fn_once_idents.is_empty() {
+        #[cfg(test)]
+        super::env::SEMA_WORK.with(|w| {
+            let mut v = w.get();
+            v.fnonce_checks += 1;
+            w.set(v);
+        });
+        if az.effects.fn_once_idents.contains(id) {
+            apply_expr_move(az, name, Some(*span), *id, node, true);
+            return;
+        }
     }
     if matches!(transfer, Some(TransferSink::ArenaRef)) {
         if az
@@ -421,7 +456,7 @@ fn walk_ident(az: &mut Analyzer, name: &String, span: &Span, id: &AstId, node: &
 }
 
 fn walk_unary(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     op: &UnaryOp,
     inner: &Expr,
     span: &Span,
@@ -453,23 +488,93 @@ fn walk_unary(
 }
 
 fn walk_call(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     callee: &Expr,
     args: &[Expr],
     node: &mut ArenaNode,
     record_borrow: bool,
 ) {
+    use crate::typeck::CallEntry;
+    let callee_id = match callee {
+        Expr::Ident { id, .. } | Expr::Field { id, .. } if *id != AstId::DUMMY => Some(*id),
+        _ => None,
+    };
+    #[cfg(test)]
+    super::env::SEMA_WORK.with(|w| {
+        let mut v = w.get();
+        v.call_lookups += 1;
+        w.set(v);
+    });
+    let Some(callee_id) = callee_id else {
+        // Non-ident/non-field callee (e.g. `c()()`): already rejected by typeck.
+        walk(az, callee, node, None, record_borrow);
+        for a in args {
+            walk(az, a, node, None, record_borrow);
+        }
+        return;
+    };
+    // INV-12 & INV-3.5a: `typeck` decided the call target once; `sema` never re-resolves by `az.env`.
+    let entry = az.effects.calls.get(&callee_id).cloned();
+    match entry {
+        Some(CallEntry::Value(eff)) => {
+            #[cfg(test)]
+            super::env::SEMA_WORK.with(|w| {
+                let mut v = w.get();
+                v.value_calls += 1;
+                w.set(v);
+            });
+            if eff.consumes_callee {
+                if let Expr::Ident { name, span, id } = callee {
+                    apply_expr_move(az, name, Some(*span), *id, node, true);
+                } else {
+                    walk(az, callee, node, None, record_borrow);
+                }
+            } else {
+                walk(az, callee, node, None, record_borrow);
+            }
+            for (i, a) in args.iter().enumerate() {
+                if let Some(&param_ty) = eff.param_tys.get(i) {
+                    let arg_record_borrow = az.tcx.is_ref(param_ty);
+                    let sink = TransferSink::CallArg { formal: BindingKind::Val };
+                    walk_typed_ty(az, a, node, Some(&sink), arg_record_borrow, param_ty);
+                } else {
+                    walk(az, a, node, None, record_borrow);
+                }
+            }
+            return;
+        }
+        Some(CallEntry::Poisoned) => {
+            // Typeck already reported the call error (and may not have visited `callee`, e.g. `P(1).f()`).
+            for a in args {
+                walk(az, a, node, None, record_borrow);
+            }
+            return;
+        }
+        None => {
+            let span = match callee {
+                Expr::Ident { span, .. } | Expr::Field { span, .. } => Some(*span),
+                _ => None,
+            };
+            az.error(format!("internal error: missing CallEntry for call at {callee_id:?}"), None, span);
+            walk(az, callee, node, None, record_borrow);
+            for a in args {
+                walk(az, a, node, None, record_borrow);
+            }
+            return;
+        }
+        Some(CallEntry::Direct) => {}
+    }
+
     let method = method_call(az, callee);
-    // A binding or a field is called through its value: a function, a class or a builtin with its name says nothing about the arguments.
     let function = match callee {
-        Expr::Ident { name, id, .. } if method.is_none() && !az.env.contains_key(name) && !az.is_bare_field(*id) => Some(name.as_str()),
+        Expr::Ident { name, .. } if method.is_none() => Some(name.as_str()),
         _ => None,
     };
     let (formals, param_tys) = if let Some((receiver, qualified)) = method {
         // `this: Self`: the receiver is an owned first parameter, so the call moves it.
         let consumes = az.fun_param_tys.get(&qualified).and_then(|p| p.first()).is_some_and(|ty| !ty.is_reference());
         match &receiver {
-            Expr::Ident { name, span, id } if consumes => apply_expr_move(az, name, Some(*span), *id, node),
+            Expr::Ident { name, span, id } if consumes => apply_expr_move(az, name, Some(*span), *id, node, false),
             _ => walk_receiver(az, &receiver, node),
         }
         (
@@ -524,7 +629,7 @@ fn walk_call(
 }
 
 /// A closure's region: a child of `node`, labelled `"Closure"` (`region_walk.rs` matches the label).
-fn walk_closure(az: &mut Analyzer, c: &crate::ast::Closure, node: &mut ArenaNode) {
+fn walk_closure(az: &mut Analyzer<'_>, c: &crate::ast::Closure, node: &mut ArenaNode) {
     let params: Vec<RegionParam> = c
         .params
         .iter()
@@ -539,14 +644,24 @@ fn walk_closure(az: &mut Analyzer, c: &crate::ast::Closure, node: &mut ArenaNode
     let mut region = if c.is_move {
         open_move(az, "Closure", &c.body, c.captures.as_deref(), &params)
     } else {
-        open_ordinary(az, "Closure", &c.body, &params, None)
+        let r = open_ordinary(az, "Closure", &c.body, &params, None);
+        // Any outer `FnOnce` capture taken `InPlace` by constructing this plain closure is consumed
+        // even if its use inside the closure body was in a diverging branch.
+        if let Some(consumed) = az.effects.closure_consumed_captures.get(&c.id.numbered()).cloned() {
+            for name in consumed {
+                if az.env.get(&name).is_some_and(|b| !b.moved) {
+                    apply_expr_move(az, &name, c.body.span, c.id.numbered(), node, true);
+                }
+            }
+        }
+        r
     };
     region.closure = Some(c.id.numbered());
     node.children.push(region);
 }
 
 fn apply_expr_promote(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     span: Option<Span>,
     id: crate::span::AstId,
@@ -636,11 +751,12 @@ fn apply_expr_promote(
 }
 
 fn apply_expr_move(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     span: Option<Span>,
     id: crate::span::AstId,
     node: &mut ArenaNode,
+    implicit_fnonce: bool,
 ) {
     if az.is_constant(id) {
         return; // typeck reports `move` of a constant
@@ -671,7 +787,8 @@ fn apply_expr_move(
             return;
         }
     };
-    if matches!(binding.origin, BindingOrigin::Captured) && binding.arena_id == node.id {
+    let captured_here = matches!(binding.origin, BindingOrigin::Captured) && binding.arena_id == node.id;
+    if !implicit_fnonce && captured_here {
         az.error(
             format!("cannot move `{name}`: it was already moved into this region as a capture"),
             Some(name.into()),
@@ -684,8 +801,10 @@ fn apply_expr_move(
         binding.moved = true;
     }
     if binding.arena_id == node.id {
-        if let Some(b) = node.bindings.iter_mut().rev().find(|b| b.name == name) {
-            b.ownership = Ownership::Moved { from };
+        if !captured_here {
+            if let Some(b) = node.bindings.iter_mut().rev().find(|b| b.name == name) {
+                b.ownership = Ownership::Moved { from };
+            }
         }
     } else {
         record_observation(
@@ -698,7 +817,7 @@ fn apply_expr_move(
     }
 }
 
-fn is_view_init(az: &Analyzer, value: &Expr) -> bool {
+fn is_view_init(az: &Analyzer<'_>, value: &Expr) -> bool {
     match value {
         Expr::Unary {
             op: UnaryOp::Borrow { .. },
@@ -714,7 +833,7 @@ fn is_view_init(az: &Analyzer, value: &Expr) -> bool {
 }
 
 /// Receiver expression and `C.m` name when typeck resolved `callee` to a method.
-fn method_call(az: &Analyzer, callee: &Expr) -> Option<(Expr, String)> {
+fn method_call(az: &Analyzer<'_>, callee: &Expr) -> Option<(Expr, String)> {
     let (receiver, id) = match callee {
         Expr::Field { receiver, id, .. } => ((**receiver).clone(), *id),
         // The synthetic `this` shares the callee's span and id, as the callee names the member.
@@ -734,13 +853,13 @@ fn method_call(az: &Analyzer, callee: &Expr) -> Option<(Expr, String)> {
     }
 }
 
-fn receiver_is_vec(az: &Analyzer, receiver: &Expr) -> bool {
+fn receiver_is_vec(az: &Analyzer<'_>, receiver: &Expr) -> bool {
     matches!(receiver, Expr::Ident { name, .. }
         if az.env.get(name).is_some_and(|b| matches!(b.ty.as_option(), Some(Type::Named { name, .. }) if name == "Vec" || name == "SegVec")))
 }
 
 /// A method receiver is borrowed for the call, like an `&T` argument; a field chain borrows its root.
-fn walk_receiver(az: &mut Analyzer, receiver: &Expr, node: &mut ArenaNode) {
+fn walk_receiver(az: &mut Analyzer<'_>, receiver: &Expr, node: &mut ArenaNode) {
     let mut root = receiver;
     while let Expr::Field { receiver, .. } = root {
         root = receiver;
@@ -757,7 +876,7 @@ fn walk_receiver(az: &mut Analyzer, receiver: &Expr, node: &mut ArenaNode) {
 }
 
 fn note_borrow(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     span: Option<Span>,
     node: &mut ArenaNode,
@@ -814,7 +933,7 @@ fn note_borrow(
     );
 }
 
-fn note_use(az: &mut Analyzer, name: &str, span: Option<Span>, node: &mut ArenaNode) {
+fn note_use(az: &mut Analyzer<'_>, name: &str, span: Option<Span>, node: &mut ArenaNode) {
     let Some(b) = az.env.get(name) else {
         return;
     };

@@ -31,7 +31,7 @@ impl Ty {
     }
 
     pub(super) fn is_handle_clone(&self) -> bool {
-        matches!(self, Ty::Known(Type::ArenaRef { .. }))
+        matches!(self, Ty::Known(Type::ArenaRef { .. } | Type::AdapRef { .. }))
     }
 }
 
@@ -74,7 +74,33 @@ pub(super) fn join_branch_moves(env: &mut HashMap<String, EnvBinding>, ends: &[B
     }
 }
 
-pub(super) struct Analyzer {
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct SemaWork {
+    pub call_lookups: usize,
+    pub value_calls: usize,
+    pub fnonce_checks: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SEMA_WORK: std::cell::Cell<SemaWork> = const {
+        std::cell::Cell::new(SemaWork { call_lookups: 0, value_calls: 0, fnonce_checks: 0 })
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_sema_work() {
+    SEMA_WORK.set(SemaWork::default());
+}
+
+#[cfg(test)]
+pub(crate) fn sema_work() -> SemaWork {
+    SEMA_WORK.get()
+}
+
+pub(super) struct Analyzer<'a> {
+    pub(super) tcx: &'a crate::ty::TyCtx,
     pub(super) next_id: usize,
     pub(super) errors: Vec<SemaError>,
     pub(super) env: HashMap<String, EnvBinding>,
@@ -83,17 +109,20 @@ pub(super) struct Analyzer {
     pub(super) classes: HashMap<String, crate::ast::Class>,
     /// Declaration and field assignment types from typeck, keyed by AST node.
     pub(super) node_tys: HashMap<crate::span::AstId, Ty>,
-    /// Outer names banned from moves while inside each enclosing `for`.
+    /// Outer names banned from moves while inside each enclosing loop (`for` body / `while` cond+body).
     pub(super) loop_move_ban: Vec<HashSet<String>>,
     /// Member resolutions from typeck (bare fields, method calls).
     pub(super) members: crate::typeck::MemberResolutions,
     /// Binding names of `if val`s over an `Option`, which typeck checked as a `when`.
     pub(super) option_if_vals: HashSet<crate::span::AstId>,
+    /// Settled ownership effects from `typeck::settle_body` (`INV-3.5a`).
+    pub(super) effects: crate::typeck::OwnershipEffects,
 }
 
-impl Analyzer {
-    pub(super) fn new() -> Self {
+impl<'a> Analyzer<'a> {
+    pub(super) fn new(tcx: &'a crate::ty::TyCtx) -> Self {
         Self {
+            tcx,
             next_id: 0,
             errors: Vec::new(),
             env: HashMap::new(),
@@ -104,6 +133,7 @@ impl Analyzer {
             loop_move_ban: Vec::new(),
             members: Default::default(),
             option_if_vals: HashSet::new(),
+            effects: Default::default(),
         }
     }
 
@@ -152,13 +182,13 @@ impl Analyzer {
 
 pub(super) struct Shadow(pub(super) String, pub(super) Option<EnvBinding>);
 
-pub(super) fn shadow_insert(az: &mut Analyzer, name: String, binding: EnvBinding) -> Shadow {
+pub(super) fn shadow_insert(az: &mut Analyzer<'_>, name: String, binding: EnvBinding) -> Shadow {
     let prev = az.env.insert(name.clone(), binding);
     Shadow(name, prev)
 }
 
 pub(super) fn bind_with(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     arena_id: usize,
     arena_label: &str,
@@ -180,7 +210,7 @@ pub(super) fn bind_with(
     )
 }
 
-pub(super) fn shadow_restore(az: &mut Analyzer, Shadow(name, prev): Shadow) {
+pub(super) fn shadow_restore(az: &mut Analyzer<'_>, Shadow(name, prev): Shadow) {
     match prev {
         Some(prev) => {
             az.env.insert(name, prev);
@@ -191,7 +221,7 @@ pub(super) fn shadow_restore(az: &mut Analyzer, Shadow(name, prev): Shadow) {
     }
 }
 
-pub(super) fn restore_shadows(az: &mut Analyzer, shadows: Vec<Shadow>) {
+pub(super) fn restore_shadows(az: &mut Analyzer<'_>, shadows: Vec<Shadow>) {
     for s in shadows.into_iter().rev() {
         shadow_restore(az, s);
     }

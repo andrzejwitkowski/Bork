@@ -105,7 +105,7 @@ pub(super) enum MoveSourceErr {
     InLoop,
 }
 
-pub(super) fn move_source(az: &Analyzer, name: &str) -> Result<EnvBinding, MoveSourceErr> {
+pub(super) fn move_source(az: &Analyzer<'_>, name: &str) -> Result<EnvBinding, MoveSourceErr> {
     let Some(binding) = az.env.get(name).cloned() else {
         return Err(MoveSourceErr::Unknown);
     };
@@ -121,7 +121,7 @@ pub(super) fn move_source(az: &Analyzer, name: &str) -> Result<EnvBinding, MoveS
 }
 
 pub(super) fn report_move_source_err(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     err: MoveSourceErr,
     span: Option<Span>,

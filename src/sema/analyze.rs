@@ -8,8 +8,8 @@ use crate::ast::{BindingKind, Function, Program, Type};
 
 /// Analyze `program` for arena hierarchy and Copy/Move ownership.
 pub fn analyze(program: &Program) -> (ArenaReport, Vec<SemaError>) {
-    let crate::typeck::Typeck { node_tys, members, option_if_vals, tcx, .. } = crate::typeck::check_with_members(program);
-    analyze_with_members(program, node_tys, members, option_if_vals, &tcx)
+    let crate::typeck::Typeck { node_tys, members, option_if_vals, effects, tcx, .. } = crate::typeck::check_with_members(program);
+    analyze_with_effects(program, node_tys, members, option_if_vals, effects, &tcx)
 }
 
 /// Same as [`analyze`], but reuses `node_tys` from an earlier `typeck::check` (avoids duplicate work).
@@ -18,7 +18,7 @@ pub fn analyze_with_node_tys(
     node_tys: crate::typeck::NodeTypes,
     tcx: &crate::ty::TyCtx,
 ) -> (ArenaReport, Vec<SemaError>) {
-    analyze_with_members(program, node_tys, Default::default(), Default::default(), tcx)
+    analyze_with_effects(program, node_tys, Default::default(), Default::default(), Default::default(), tcx)
 }
 
 /// Same as [`analyze_with_node_tys`], plus typeck's member resolutions for methods.
@@ -29,8 +29,21 @@ pub fn analyze_with_members(
     option_if_vals: std::collections::HashSet<crate::span::AstId>,
     tcx: &crate::ty::TyCtx,
 ) -> (ArenaReport, Vec<SemaError>) {
-    let mut az = Analyzer::new();
+    analyze_with_effects(program, node_tys, members, option_if_vals, Default::default(), tcx)
+}
+
+/// Full entrypoint reusing `typeck`'s settled `OwnershipEffects` (`INV-3.5a`).
+pub fn analyze_with_effects(
+    program: &Program,
+    node_tys: crate::typeck::NodeTypes,
+    members: crate::typeck::MemberResolutions,
+    option_if_vals: std::collections::HashSet<crate::span::AstId>,
+    effects: crate::typeck::OwnershipEffects,
+    tcx: &crate::ty::TyCtx,
+) -> (ArenaReport, Vec<SemaError>) {
+    let mut az = Analyzer::new(tcx);
     az.option_if_vals = option_if_vals;
+    az.effects = effects;
     az.node_tys = node_tys
         .into_iter()
         .map(|(node, ty)| (node, super::walk::ty_from_id(tcx, ty)))
@@ -119,7 +132,7 @@ fn receiver_type(self_ty: Type, receiver_move: bool) -> Type {
 }
 
 /// `owner` is the label prefix (`Class`, or `Trait@index` for an impl) and the type of `this`.
-fn analyze_function(az: &mut Analyzer, func: &Function, owner: Option<(&str, Type)>) -> ArenaNode {
+fn analyze_function(az: &mut Analyzer<'_>, func: &Function, owner: Option<(&str, Type)>) -> ArenaNode {
     let label_owner = owner.as_ref().map(|(label, _)| *label);
     let this = owner.map(|(_, this_ty)| RegionParam {
         name: "this".to_string(),

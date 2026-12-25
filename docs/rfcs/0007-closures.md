@@ -142,3 +142,9 @@ Still to add: `FnOnce`, closure in a `Vec`, closure over a `&rw` capture while t
 ## 11. Mapping to issues
 
 #277 covers the table in section 8. Follow-ups: owned captures with drop registration and `FnOnce` (then removing `Capability::Closure`), closures in fields and `Vec`s, recursion through closures.
+
+## MVP Limitation: Reassigned Callable Local Variables in Closure Bodies (D-M3-7)
+
+Inside a closure body, `captures::analyze` tracks callable local aliases with an `O(1)`-sized lattice (`Local` / `Field` / `Ambiguous`, keyed by lexical binding identity `LocalId`, never by an unbounded alias set or alias graph). Reassigning a closure-local `var` of callable type to a different callable source inside a branch (`if`/`when`) or loop (`for`/`while`) marks that binding `Ambiguous`; calling it, aliasing it, or passing it onward as a value fails closed with a diagnostic. Immutable `val` bindings, straight-line `var` reassignments in the same block, shadowed inner bindings, and non-callable `var`s are unaffected.
+
+**Future removal condition:** Once the MVP arena and adaptive-reference optimization passes establish path-sensitive callable effect summaries, this conservative fail-closed restriction may be relaxed without introducing a general runtime or compile-time alias graph.

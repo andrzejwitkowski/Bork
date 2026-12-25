@@ -118,13 +118,13 @@ fn solve_one(env: &mut Env<'_>, obligation: &Obligation) -> Outcome {
         TyData::Infer(_) => Outcome::Stalled,
         TyData::Param(_) => solve_from_bounds(env, &predicate),
         TyData::Class(..) | TyData::Enum(..) if env.tcx.is_object_type(predicate.self_ty) => solve_from_impls(env, &predicate, obligation),
-        TyData::Closure { .. } | TyData::Func { .. } if env.tcx.is_fn_trait(predicate.trait_ref.trait_id) => solve_callable(env, &predicate),
+        TyData::Closure { .. } | TyData::Func { .. } if env.tcx.is_fn_trait(predicate.trait_ref.trait_id) => solve_callable(env, &predicate, obligation.span),
         _ => Outcome::Failed(unsatisfied(env, &predicate, "only classes and enums implement traits yet")),
     }
 }
 
 /// A closure or function type implements `Fn`, `FnMut` and `FnOnce` for its own signature.
-fn solve_callable(env: &mut Env<'_>, predicate: &Predicate<TyId>) -> Outcome {
+fn solve_callable(env: &mut Env<'_>, predicate: &Predicate<TyId>, span: Option<Span>) -> Outcome {
     let (params, ret) = env.tcx.func_sig(predicate.self_ty).expect("a callable type");
     let sig = env.tcx.func(params, ret);
     let (has, needs) = (env.tcx.closure_kind(predicate.self_ty), env.tcx.fn_trait_kind(predicate.trait_ref.trait_id));
@@ -138,7 +138,12 @@ fn solve_callable(env: &mut Env<'_>, predicate: &Predicate<TyId>) -> Outcome {
     // The bound may name projections (`Fn(I::Item)`) that are known by now (#323).
     let want = predicate.trait_ref.args.first().map(|&w| normalize(env, w, None));
     match want {
-        Some(want) if env.infcx.unify(env.tcx, want, sig).is_ok() => Outcome::Solved(Vec::new()),
+        Some(want) if env.infcx.unify(env.tcx, want, sig).is_ok() => {
+            if let (TyData::Closure { id, .. }, Some(need)) = (env.tcx.data(predicate.self_ty), needs) {
+                env.record_closure_demand(*id, need, span);
+            }
+            Outcome::Solved(Vec::new())
+        }
         _ => Outcome::Failed(unsatisfied(env, predicate, "the function signature differs from the bound")),
     }
 }

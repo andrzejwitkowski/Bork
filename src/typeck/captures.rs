@@ -1,10 +1,12 @@
 //! What a closure body captures and how it uses it (RFC 0007): the capture list, the call contract
-//! (`Fn` reads, `FnMut` also assigns, `FnOnce` also moves a capture out or calls an `FnOnce`), and
-//! the per-variable [`CaptureMode`] (D1).
+//! (`Fn` reads, `FnMut` also assigns, `FnOnce` also moves a capture out or calls/consumes an `FnOnce`),
+//! the per-variable [`CaptureMode`] (D1), `O(1)` alias compression keyed by lexical binding identity
+//! (`LocalId`), and compact [`ClosureSummary`] facts for incremental late-inference propagation (`INV-3.6a`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::hir::{CaptureMode, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirParam, HirPat, HirPatKind, HirStmt, UseKind};
+use crate::span::{AstId, Span};
 use crate::ty::{ClosureKind, TyId};
 
 #[cfg(test)]
@@ -44,37 +46,171 @@ macro_rules! cap_count {
     };
 }
 
+/// Unique identity of one lexical declaration inside a closure body (`INV-3.3a`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LocalId(u32);
+
+/// Bounded `O(1)` alias lattice for closure-local callable bindings (D-M3-7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AliasInfo {
+    /// Unambiguous outer variable or outer function parameter (path-compressed in `O(1)`).
+    Local(String),
+    /// Unambiguous field of an outer object (`val g = this.on`), retaining its field index and type for late settle.
+    Field { root: String, field_index: usize, field_ty: TyId, kind: ClosureKind },
+    /// Fail-closed: closure-local `var` reassigned to a different callable source across a branch/loop.
+    Ambiguous,
+}
+
+/// Compact per-capture summary recorded once during `captures::analyze`, reused by `settle_body`
+/// for `O(V + E)` late-inference contract propagation without re-scanning HIR subtrees (`INV-3.6a`).
+#[derive(Clone, Debug)]
+pub(super) struct CaptureFact {
+    pub(super) name: String,
+    pub(super) ty: TyId,
+    pub(super) assigned: bool,
+    pub(super) moved_explicit: bool,
+    pub(super) called: bool,
+    pub(super) read_value: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FieldCallFact {
+    pub(super) root_idx: usize,
+    pub(super) field_ty: TyId,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ClosureSummary {
+    pub(super) cid: u32,
+    pub(super) ast_id: AstId,
+    pub(super) span: Option<Span>,
+    pub(super) is_move: bool,
+    pub(super) old_kind: ClosureKind,
+    pub(super) captures: Vec<CaptureFact>,
+    pub(super) field_calls: Vec<FieldCallFact>,
+}
+
+impl ClosureSummary {
+    /// Re-evaluates `(CaptureMode per capture, ClosureKind)` from the already-collected summary facts
+    /// using the finalized `is_copy` and `call_kind` queries (`O(|captures| + |field_calls|)`).
+    pub(super) fn evaluate(
+        &self,
+        is_copy: impl Fn(TyId) -> bool,
+        call_kind: impl Fn(TyId) -> ClosureKind,
+    ) -> (Vec<CaptureMode>, ClosureKind) {
+        let mut assigned = vec![false; self.captures.len()];
+        let mut moved_non_copy = vec![false; self.captures.len()];
+        let mut used_up = vec![false; self.captures.len()];
+
+        for (i, c) in self.captures.iter().enumerate() {
+            if c.assigned {
+                assigned[i] = true;
+            }
+            if c.moved_explicit && !is_copy(c.ty) {
+                moved_non_copy[i] = true;
+            }
+            if c.called {
+                match call_kind(c.ty) {
+                    ClosureKind::Fn => {}
+                    ClosureKind::FnMut => assigned[i] = true,
+                    ClosureKind::FnOnce => {
+                        used_up[i] = true;
+                        moved_non_copy[i] = true;
+                    }
+                }
+            }
+            if c.read_value && call_kind(c.ty) == ClosureKind::FnOnce {
+                used_up[i] = true;
+                moved_non_copy[i] = true;
+            }
+        }
+        for fc in &self.field_calls {
+            match call_kind(fc.field_ty) {
+                ClosureKind::Fn => {}
+                ClosureKind::FnMut => assigned[fc.root_idx] = true,
+                ClosureKind::FnOnce => used_up[fc.root_idx] = true,
+            }
+        }
+
+        let any_moved = moved_non_copy.iter().any(|&m| m);
+        let any_used_up = used_up.iter().any(|&u| u);
+        let any_assigned = assigned.iter().any(|&a| a);
+
+        let kind = if any_moved || any_used_up {
+            ClosureKind::FnOnce
+        } else if any_assigned {
+            ClosureKind::FnMut
+        } else {
+            ClosureKind::Fn
+        };
+
+        // D1: pure `FnMut` (and `FnMut` + `FnOnce` field call) keeps `ByAddress` for read-only siblings;
+        // mixed `FnOnce` (moves + writes) uses `ByValue` for read-only, `ByAddress` for written-only, and `InPlace` for moved.
+        let modes = (0..self.captures.len())
+            .map(|i| {
+                if self.is_move || moved_non_copy[i] {
+                    CaptureMode::InPlace
+                } else if assigned[i] || (any_assigned && !any_moved) {
+                    CaptureMode::ByAddress
+                } else {
+                    CaptureMode::ByValue
+                }
+            })
+            .collect();
+        (modes, kind)
+    }
+}
+
+pub(super) struct CaptureAnalysis {
+    pub(super) captures: Vec<(String, TyId, CaptureMode)>,
+    pub(super) kind: ClosureKind,
+    pub(super) facts: Vec<CaptureFact>,
+    pub(super) field_calls: Vec<FieldCallFact>,
+    /// Fail-closed diagnostics for `AliasInfo::Ambiguous` uses (D-M3-7).
+    pub(super) ambiguous_errors: Vec<(String, Option<Span>)>,
+}
+
 #[derive(Default)]
 struct Scan<'a> {
     /// Whether a receiver type is the prelude's `Vec`: only its mutating methods write what they borrow.
     is_vec: Option<&'a dyn Fn(TyId) -> bool>,
     /// What calling a value of a type asks of its owner (`Env::callable_kind`).
     call_kind: Option<&'a dyn Fn(TyId) -> ClosureKind>,
-    declared: HashSet<String>,
-    /// Undo log for `declared`: names newly inserted at the current or inner scope.
-    declared_undo: Vec<String>,
-    /// Every name read or written.
+    /// Whether a value of `ty` is callable or could still resolve to a callable (`Infer`/`Param`/`Projection`).
+    maybe_callable: Option<&'a dyn Fn(TyId) -> bool>,
+    /// Current lexical binding identity for each closure-local name (`INV-3.3a`).
+    declared: HashMap<String, LocalId>,
+    /// Undo log for `declared`: `(name, previous LocalId)` restored on block exit.
+    declared_undo: Vec<(String, Option<LocalId>)>,
+    /// Per-`LocalId` alias lattice entry (`O(1)` indexed).
+    aliases: Vec<Option<AliasInfo>>,
+    /// Undo log for `aliases`: `(LocalId, previous AliasInfo)` — omitted for branch/loop `Ambiguous` escalation.
+    alias_undo: Vec<(LocalId, Option<AliasInfo>)>,
+    /// Branch/loop nesting depth at which each `LocalId` was declared (`O(1)` indexed).
+    decl_branch_depth: Vec<u32>,
+    /// Current branch/loop nesting depth inside the closure body.
+    cur_branch_depth: u32,
+    /// Every outer name read or written.
     used: BTreeSet<String>,
     assigned: HashSet<String>,
-    /// Names moved out, with the moved value's type.
-    moved: Vec<(String, TyId)>,
-    /// Names a `move (..)` block inside the body moves in on entry, which the scan of its body does not show.
+    /// Names explicitly moved out (`move x`, `promote x`, `move` closure/block).
+    moved_explicit: HashSet<String>,
+    /// Names a `move (..)` block inside the body moves in on entry.
     block_moved: Vec<String>,
     /// Nesting depth of `move { ... }` blocks with an omitted capture list.
     implicit_move_depth: usize,
-    /// Names called as a local callable value; calling it is as strong as its kind.
-    called: Vec<String>,
-    /// Names whose closure, or the closure in a field of which, is an `FnOnce` and is called.
-    used_up: HashSet<String>,
-    /// `val alias = captured`: calling the alias calls the captured value.
-    aliases: HashMap<String, String>,
-    /// Undo log for `aliases`: previous entry before each insert or remove.
-    alias_undo: Vec<(String, Option<String>)>,
+    /// Outer names called as a local callable value (directly or through local alias chain).
+    called: HashSet<String>,
+    /// Outer names read as values (e.g. `plainOnce(f)`, `val g = f`, `return f`).
+    read_value: HashSet<String>,
+    /// Field calls on outer objects: `(root_name, field_ty)`.
+    field_calls: Vec<(String, TyId)>,
+    /// Fail-closed errors from calling or escaping an `AliasInfo::Ambiguous` binding.
+    ambiguous_errors: Vec<(String, Option<Span>)>,
 }
 
-/// Names the closure uses from outside (`outer_ty` gives the type of a binding outside it, `None`
-/// for any other name), in name order with each capture's [`CaptureMode`] (D1), and the strongest call
-/// contract its body needs (`ClosureKind`).
+/// Compatibility wrapper used by unit tests.
+#[cfg(test)]
 pub(super) fn analyze(
     is_move: bool,
     params: &[HirParam],
@@ -84,68 +220,83 @@ pub(super) fn analyze(
     call_kind: impl Fn(TyId) -> ClosureKind,
     is_vec: impl Fn(TyId) -> bool,
 ) -> (Vec<(String, TyId, CaptureMode)>, ClosureKind) {
-    let mut scan = Scan { is_vec: Some(&is_vec), call_kind: Some(&call_kind), ..Scan::default() };
+    let res = analyze_detailed(is_move, params, body, outer_ty, is_copy, call_kind, is_vec, |_| true);
+    (res.captures, res.kind)
+}
+
+/// Full capture analysis returning captures, `ClosureKind`, compact `ClosureSummary` facts,
+/// and any fail-closed `AliasInfo::Ambiguous` diagnostics.
+pub(super) fn analyze_detailed(
+    is_move: bool,
+    params: &[HirParam],
+    body: &HirBlock,
+    outer_ty: impl Fn(&str) -> Option<TyId>,
+    is_copy: impl Fn(TyId) -> bool,
+    call_kind: impl Fn(TyId) -> ClosureKind,
+    is_vec: impl Fn(TyId) -> bool,
+    maybe_callable: impl Fn(TyId) -> bool,
+) -> CaptureAnalysis {
+    let mut scan = Scan {
+        is_vec: Some(&is_vec),
+        call_kind: Some(&call_kind),
+        maybe_callable: Some(&maybe_callable),
+        ..Scan::default()
+    };
     for p in params {
         scan.declare(&p.name);
     }
     scan.block(body);
     for name in std::mem::take(&mut scan.block_moved) {
-        if let Some(ty) = outer_ty(&name) {
-            scan.moved.push((name, ty));
+        if outer_ty(&name).is_some() {
+            scan.moved_explicit.insert(name);
         }
     }
-    // The call node carries a plain `Fn` function type; the binding holds the real kind: a closure type, a `Func` written with `FnMut`/`FnOnce`, or a bounded parameter.
-    for name in std::mem::take(&mut scan.called) {
-        let Some(ty) = outer_ty(&name) else { continue };
-        match call_kind(ty) {
-            ClosureKind::Fn => {}
-            ClosureKind::FnMut => {
-                scan.assigned.insert(name);
-            }
-            ClosureKind::FnOnce => {
-                scan.used_up.insert(name.clone());
-                scan.moved.push((name, ty));
-            }
-        }
+
+    let mut facts = Vec::new();
+    let mut idx_by_name: HashMap<String, usize> = HashMap::new();
+    for name in &scan.used {
+        let Some(ty) = outer_ty(name) else { continue };
+        let idx = facts.len();
+        idx_by_name.insert(name.clone(), idx);
+        facts.push(CaptureFact {
+            name: name.clone(),
+            ty,
+            assigned: scan.assigned.contains(name),
+            moved_explicit: scan.moved_explicit.contains(name),
+            called: scan.called.contains(name),
+            read_value: scan.read_value.contains(name),
+        });
     }
-    let used: Vec<(String, TyId)> = scan
-        .used
-        .iter()
-        .filter_map(|name| Some((name.clone(), outer_ty(name)?)))
-        .collect();
-    let captured_names: HashSet<&str> = used.iter().map(|(n, _)| n.as_str()).collect();
-    // Moving a Copy value out of its binding only copies it, which is a read.
-    let moved_non_copy: HashSet<&str> = scan
-        .moved
-        .iter()
-        .filter(|(n, t)| captured_names.contains(n.as_str()) && !is_copy(*t))
-        .map(|(n, _)| n.as_str())
-        .collect();
-    let any_moved = !moved_non_copy.is_empty();
-    let any_assigned = scan.assigned.iter().any(|n| captured_names.contains(n.as_str()));
-    let kind = if any_moved || scan.used_up.iter().any(|n| captured_names.contains(n.as_str())) {
-        ClosureKind::FnOnce
-    } else if any_assigned {
-        ClosureKind::FnMut
-    } else {
-        ClosureKind::Fn
-    };
-    // D1: pure `FnMut` (and `FnMut` + `FnOnce` field call) keeps `ByAddress` for read-only siblings;
-    // mixed `FnOnce` (moves + writes) uses `ByValue` for read-only, `ByAddress` for written-only, and `InPlace` for moved.
-    let captures = used
+    let field_calls: Vec<FieldCallFact> = scan
+        .field_calls
         .into_iter()
-        .map(|(name, ty)| {
-            let mode = if is_move || moved_non_copy.contains(name.as_str()) {
-                CaptureMode::InPlace
-            } else if scan.assigned.contains(&name) || (any_assigned && !any_moved) {
-                CaptureMode::ByAddress
-            } else {
-                CaptureMode::ByValue
-            };
-            (name, ty, mode)
-        })
+        .filter_map(|(root, field_ty)| Some(FieldCallFact { root_idx: *idx_by_name.get(&root)?, field_ty }))
         .collect();
-    (captures, kind)
+
+    let summary = ClosureSummary {
+        cid: 0,
+        ast_id: AstId::DUMMY,
+        span: None,
+        is_move,
+        old_kind: ClosureKind::Fn,
+        captures: facts,
+        field_calls,
+    };
+    let ambiguous_errors = scan.ambiguous_errors;
+    let (modes, kind) = summary.evaluate(is_copy, &call_kind);
+    let captures = summary
+        .captures
+        .iter()
+        .zip(modes)
+        .map(|(c, mode)| (c.name.clone(), c.ty, mode))
+        .collect();
+    CaptureAnalysis {
+        captures,
+        kind,
+        facts: summary.captures,
+        field_calls: summary.field_calls,
+        ambiguous_errors,
+    }
 }
 
 /// The name at the start of a path of fields.
@@ -164,53 +315,101 @@ impl Scan<'_> {
 
     fn restore(&mut self, (declared_mark, alias_mark): (usize, usize)) {
         while self.declared_undo.len() > declared_mark {
-            if let Some(name) = self.declared_undo.pop() {
-                self.declared.remove(&name);
-                cap_count!(undo_ops);
-            }
-        }
-        while self.alias_undo.len() > alias_mark {
-            if let Some((name, prev)) = self.alias_undo.pop() {
+            if let Some((name, prev)) = self.declared_undo.pop() {
                 match prev {
-                    Some(v) => {
-                        self.aliases.insert(name, v);
+                    Some(id) => {
+                        self.declared.insert(name, id);
                     }
                     None => {
-                        self.aliases.remove(&name);
+                        self.declared.remove(&name);
                     }
                 }
                 cap_count!(undo_ops);
             }
         }
-    }
-
-    fn declare(&mut self, name: &str) {
-        cap_count!(declared_ops);
-        if self.declared.insert(name.to_string()) {
-            self.declared_undo.push(name.to_string());
+        while self.alias_undo.len() > alias_mark {
+            if let Some((id, prev)) = self.alias_undo.pop() {
+                self.aliases[id.0 as usize] = prev;
+                cap_count!(undo_ops);
+            }
         }
     }
 
-    fn set_alias(&mut self, name: &str, value: Option<String>) {
+    fn declare(&mut self, name: &str) -> LocalId {
+        cap_count!(declared_ops);
+        let id = LocalId(self.aliases.len() as u32);
+        self.aliases.push(None);
+        self.decl_branch_depth.push(self.cur_branch_depth);
+        let prev = self.declared.insert(name.to_string(), id);
+        self.declared_undo.push((name.to_string(), prev));
+        id
+    }
+
+    fn set_alias(&mut self, id: LocalId, value: Option<AliasInfo>) {
         cap_count!(alias_ops);
-        let prev = match value {
-            Some(v) => self.aliases.insert(name.to_string(), v),
-            None => self.aliases.remove(name),
-        };
-        self.alias_undo.push((name.to_string(), prev));
+        let prev = std::mem::replace(&mut self.aliases[id.0 as usize], value);
+        self.alias_undo.push((id, prev));
+    }
+
+    /// Resolves `value` to an `O(1)` `AliasInfo` (path-compressed for local chains, `Field` for outer fields).
+    /// Non-callable values (`i32`, `String`, `Vec`, objects, refs) never enter the callable alias lattice.
+    fn resolve_alias(&self, value: &HirExpr) -> Option<AliasInfo> {
+        if !self.maybe_callable.is_none_or(|f| f(value.ty)) {
+            return None;
+        }
+        match &value.kind {
+            HirExprKind::Ident { name: from, .. } => {
+                cap_count!(alias_ops);
+                match self.declared.get(from) {
+                    Some(&lid) => self.aliases[lid.0 as usize].clone(),
+                    None => Some(AliasInfo::Local(from.clone())),
+                }
+            }
+            HirExprKind::ObjectField { field_index, .. } => {
+                let r = root(value)?;
+                if self.declared.contains_key(r) {
+                    return None;
+                }
+                cap_count!(alias_ops);
+                let kind = self.call_kind.map_or(ClosureKind::Fn, |f| f(value.ty));
+                Some(AliasInfo::Field { root: r.to_string(), field_index: *field_index, field_ty: value.ty, kind })
+            }
+            _ => None,
+        }
+    }
+
+    /// Fail-closed check when an expression escapes a local binding (call arg, return, construct, capture).
+    fn check_ambiguous_use(&mut self, e: &HirExpr) {
+        if let HirExprKind::Ident { name, .. } = &e.kind {
+            if let Some(&lid) = self.declared.get(name) {
+                if matches!(self.aliases[lid.0 as usize], Some(AliasInfo::Ambiguous)) {
+                    self.ambiguous_errors.push((name.clone(), e.span));
+                }
+            }
+        }
     }
 
     fn block(&mut self, b: &HirBlock) {
-        // Names declared inside a block go out of scope with it, so an outer name or alias it shadowed is back.
         let mark = self.mark();
         b.stmts.iter().for_each(|s| self.stmt(s));
         self.restore(mark);
     }
 
+    fn branch_block(&mut self, b: &HirBlock) {
+        self.cur_branch_depth += 1;
+        self.block(b);
+        self.cur_branch_depth -= 1;
+    }
+
     fn stmt(&mut self, s: &HirStmt) {
         cap_count!(visits);
         match s {
-            HirStmt::Return { value } => value.iter().for_each(|v| self.expr(v)),
+            HirStmt::Return { value } => {
+                if let Some(v) = value {
+                    self.check_ambiguous_use(v);
+                    self.expr(v);
+                }
+            }
             HirStmt::Block(inner) => self.block(inner),
             HirStmt::MoveBlock { captures, body } => {
                 for name in captures.iter().flatten() {
@@ -218,7 +417,6 @@ impl Scan<'_> {
                         self.block_moved.push(name.clone());
                     }
                 }
-                // An omitted list moves in every outer name the body uses (sema's `resolve_move_captures`).
                 if captures.is_none() {
                     self.implicit_move_depth += 1;
                 }
@@ -228,40 +426,60 @@ impl Scan<'_> {
                 }
             }
             HirStmt::VarDecl { name, value, .. } => {
+                // Evaluate RHS first so `val m = m` resolves right-hand `m` against the outer binding.
                 self.expr(value);
-                let alias = match &value.kind {
-                    HirExprKind::Ident { name: from, .. } if !self.declared.contains(from) => Some(from.clone()),
-                    _ => None,
-                };
-                self.declare(name);
-                self.set_alias(name, alias);
+                let alias = self.resolve_alias(value);
+                let lid = self.declare(name);
+                self.set_alias(lid, alias);
             }
             HirStmt::Expr(value) => self.expr(value),
             HirStmt::Assign { target, value } => {
+                self.expr(value);
                 match target {
-                    HirAssignTarget::Name { name } => self.write(name),
+                    HirAssignTarget::Name { name } => {
+                        if let Some(&lid) = self.declared.get(name) {
+                            let new_alias = self.resolve_alias(value);
+                            if self.decl_branch_depth[lid.0 as usize] < self.cur_branch_depth {
+                                // Reassignment of a closure-local `var` inside a branch or loop:
+                                // if it involves an alias to a different callable source, escalate permanently
+                                // on this `LocalId` (NOT pushed to `alias_undo` so branch exit cannot lose it).
+                                let prev = &self.aliases[lid.0 as usize];
+                                if (prev.is_some() || new_alias.is_some()) && *prev != new_alias {
+                                    cap_count!(alias_ops);
+                                    self.aliases[lid.0 as usize] = Some(AliasInfo::Ambiguous);
+                                }
+                            } else {
+                                self.set_alias(lid, new_alias);
+                            }
+                        } else {
+                            self.write(name);
+                        }
+                    }
                     HirAssignTarget::Index { name, index } => {
                         self.write(name);
                         self.expr(index);
                     }
-                    // Storing into a field updates the object the receiver names.
                     HirAssignTarget::Field { receiver, .. } => {
+                        self.check_ambiguous_use(value);
                         self.expr(receiver);
                         self.write_root(receiver);
                     }
                 }
-                self.expr(value);
             }
             HirStmt::For { name, iter, body } => {
                 self.expr(iter);
+                self.cur_branch_depth += 1;
                 let mark = self.mark();
                 self.declare(name);
                 self.block(body);
                 self.restore(mark);
+                self.cur_branch_depth -= 1;
             }
             HirStmt::While { cond, body } => {
+                self.cur_branch_depth += 1;
                 self.expr(cond);
                 self.block(body);
+                self.cur_branch_depth -= 1;
             }
             HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
         }
@@ -269,7 +487,7 @@ impl Scan<'_> {
 
     /// A use of `name` counts only while no declaration inside the closure shadows it.
     fn note(&mut self, name: &str) -> bool {
-        let outer = !self.declared.contains(name);
+        let outer = !self.declared.contains_key(name);
         if outer {
             self.used.insert(name.to_string());
             if self.implicit_move_depth > 0 {
@@ -293,7 +511,9 @@ impl Scan<'_> {
 
     fn pat(&mut self, p: &HirPat) {
         match &p.kind {
-            HirPatKind::Bind { name, .. } => self.declare(&name.name),
+            HirPatKind::Bind { name, .. } => {
+                self.declare(&name.name);
+            }
             HirPatKind::Variant { fields, .. } => fields.iter().for_each(|f| self.pat(f)),
             HirPatKind::Some(inner) => self.pat(inner),
             HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => {}
@@ -306,11 +526,20 @@ impl Scan<'_> {
         match &e.kind {
             K::Int { .. } | K::Float { .. } | K::Str { .. } | K::Bool { .. } | K::None => {}
             K::Ident { name, use_kind } => {
-                if self.note(name) && matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
-                    self.moved.push((name.clone(), e.ty));
+                if self.note(name) {
+                    if matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
+                        self.moved_explicit.insert(name.clone());
+                    } else if !matches!(use_kind, UseKind::Borrow) {
+                        // A non-borrow value read of an outer binding: if it is `FnOnce` (now or after
+                        // late inference), this consumes the capture (`repro6c`, `repro11`).
+                        self.read_value.insert(name.clone());
+                    }
                 }
             }
-            K::ArrayLit { elements } => elements.iter().for_each(|x| self.expr(x)),
+            K::ArrayLit { elements } => elements.iter().for_each(|x| {
+                self.check_ambiguous_use(x);
+                self.expr(x);
+            }),
             K::Index { receiver, index, .. } => {
                 self.expr(receiver);
                 self.expr(index);
@@ -325,10 +554,33 @@ impl Scan<'_> {
                 self.expr(inner);
                 self.write_root(inner);
             }
-            K::Some(inner) | K::RefCreate(inner) | K::ArenaToRef(inner) | K::RefToArena(inner) | K::Unary { expr: inner, .. } => self.expr(inner),
-            K::ObjectConstruct { fields, .. } | K::EnumConstruct { fields, .. } => fields.iter().for_each(|x| self.expr(x)),
-            K::ObjectField { receiver, .. } | K::Field { receiver, .. } => self.expr(receiver),
+            K::Unary { op: crate::ast::UnaryOp::Borrow { rw: false }, expr: inner } => {
+                // `&x` observes `x` without moving or reading `x` by value.
+                if let K::Ident { name, .. } = &inner.kind {
+                    self.note(name);
+                } else {
+                    self.expr(inner);
+                }
+            }
+            K::Some(inner) => {
+                self.check_ambiguous_use(inner);
+                self.expr(inner);
+            }
+            K::RefCreate(inner) | K::ArenaToRef(inner) | K::RefToArena(inner) | K::Unary { expr: inner, .. } => self.expr(inner),
+            K::ObjectConstruct { fields, .. } | K::EnumConstruct { fields, .. } => fields.iter().for_each(|x| {
+                self.check_ambiguous_use(x);
+                self.expr(x);
+            }),
+            K::ObjectField { receiver, .. } | K::Field { receiver, .. } => {
+                // Reading a field on an outer object observes the object, not a value-move of the object.
+                if let K::Ident { name, .. } = &receiver.kind {
+                    self.note(name);
+                } else {
+                    self.expr(receiver);
+                }
+            }
             K::PresenceMatch { bindings, some_block, none_block } => {
+                self.cur_branch_depth += 1;
                 let mark = self.mark();
                 for b in bindings.iter() {
                     self.expr(&b.value);
@@ -337,15 +589,18 @@ impl Scan<'_> {
                 self.block(some_block);
                 self.restore(mark);
                 none_block.iter().for_each(|b| self.block(b));
+                self.cur_branch_depth -= 1;
             }
             K::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
+                self.cur_branch_depth += 1;
                 for arm in arms {
                     let mark = self.mark();
                     self.pat(&arm.pat);
                     self.block(&arm.body);
                     self.restore(mark);
                 }
+                self.cur_branch_depth -= 1;
             }
             K::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
@@ -354,7 +609,32 @@ impl Scan<'_> {
             K::Call { callee, args } => {
                 // A function called by its name is no use of a binding with that name (`Vec::<T>()` calls `vecNew`, whatever the scope has).
                 if callee.direct_callee().is_none() {
-                    self.expr(callee);
+                    // For a bare local/outer callable ident, handle via `called`/alias table rather than
+                    // marking it as a generic `read_value` (which is tracked separately).
+                    if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {
+                        cap_count!(alias_ops);
+                        if let Some(&lid) = self.declared.get(name) {
+                            match self.aliases[lid.0 as usize].clone() {
+                                Some(AliasInfo::Local(from)) => {
+                                    self.note(&from);
+                                    self.called.insert(from);
+                                }
+                                Some(AliasInfo::Field { root, field_ty, .. }) => {
+                                    if self.note(&root) {
+                                        self.field_calls.push((root, field_ty));
+                                    }
+                                }
+                                Some(AliasInfo::Ambiguous) => {
+                                    self.ambiguous_errors.push((name.clone(), callee.span));
+                                }
+                                None => {}
+                            }
+                        } else if self.note(name) {
+                            self.called.insert(name.clone());
+                        }
+                    } else {
+                        self.expr(callee);
+                    }
                 }
                 // A mutating `Vec` method writes the vector it borrows (`{ -> v.push(1) }` is an `FnMut`).
                 if let (K::Ident { name, .. }, Some(receiver)) = (&callee.kind, args.first()) {
@@ -367,41 +647,36 @@ impl Scan<'_> {
                         self.write_root(target);
                     }
                 }
-                // A closure held by a field belongs to the object: calling an `FnMut` writes the object, as an assignment to the field does, and calling an `FnOnce`
-                // uses it up. The callee has the type of the field, so nothing is looked up.
-                if let (K::ObjectField { .. }, Some(object), Some(kind_of)) = (&callee.kind, root(callee), self.call_kind) {
-                    match kind_of(callee.ty) {
-                        ClosureKind::Fn => {}
-                        ClosureKind::FnMut => self.write(object),
-                        ClosureKind::FnOnce => {
-                            if self.note(object) {
-                                self.used_up.insert(object.to_string());
-                            }
-                        }
+                // A closure held by a field belongs to the object: calling an `FnMut` writes the object, and calling an `FnOnce` uses it up.
+                if let (K::ObjectField { .. }, Some(object)) = (&callee.kind, root(callee)) {
+                    if self.note(object) {
+                        self.field_calls.push((object.to_string(), callee.ty));
                     }
                 }
-                if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {
-                    cap_count!(alias_ops);
-                    match self.aliases.get(name) {
-                        Some(from) => self.called.push(from.clone()),
-                        None if !self.declared.contains(name) => self.called.push(name.clone()),
-                        None => {}
-                    }
+                for x in args {
+                    self.check_ambiguous_use(x);
+                    self.expr(x);
                 }
-                args.iter().for_each(|x| self.expr(x));
             }
             K::If { cond, then_block, else_block } => {
                 self.expr(cond);
-                self.block(then_block);
-                else_block.iter().for_each(|b| self.block(b));
+                self.branch_block(then_block);
+                else_block.iter().for_each(|b| self.branch_block(b));
             }
             // A nested closure's captures are uses of this one as well; its own locals stay its own.
-            K::MakeClosure { captures, .. } => captures.iter().for_each(|x| self.expr(x)),
+            K::MakeClosure { captures, .. } => captures.iter().for_each(|x| {
+                self.check_ambiguous_use(x);
+                self.expr(x);
+            }),
             // Building a `move` closure moves its captures out of ours; what its body does then happens to its own copies.
             K::Closure { captures, is_move: true, .. } => {
                 for c in captures {
-                    if self.note(&c.name) {
-                        self.moved.push((c.name.clone(), c.ty));
+                    if let Some(&lid) = self.declared.get(&c.name) {
+                        if matches!(self.aliases[lid.0 as usize], Some(AliasInfo::Ambiguous)) {
+                            self.ambiguous_errors.push((c.name.clone(), e.span));
+                        }
+                    } else if self.note(&c.name) {
+                        self.moved_explicit.insert(c.name.clone());
                     }
                 }
             }
@@ -410,7 +685,6 @@ impl Scan<'_> {
                 let mark = self.mark();
                 for p in params {
                     self.declare(&p.name);
-                    self.set_alias(&p.name, None);
                 }
                 self.block(body);
                 self.restore(mark);
