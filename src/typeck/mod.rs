@@ -600,7 +600,7 @@ fn check_body(env: &mut Env<'_>, function: &Function, return_ty: TyId) -> crate:
 }
 
 /// End of a body: default literals, solve what bounds can be solved, report what is still unknown,
-/// and replace every inference variable in the HIR by its type.
+/// replace every inference variable in the HIR by its type, and decide what each use of a reference does.
 fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir::HirBlock {
     // Defaulting happens once, here; after it no literal variable remains.
     env.infcx.default_literals(env.tcx);
@@ -621,6 +621,7 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
     };
     crate::hir::resolve_types(&mut body, &mut settle);
     env.node_tys.values_mut().for_each(|ty| *ty = settle(*ty));
+    crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| e.settle_use(env.tcx));
     body
 }
 
