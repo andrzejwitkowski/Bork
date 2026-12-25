@@ -2899,3 +2899,64 @@ fn read_only_captures_non_contiguous_locals_and_exhaustive_ops() {
     let known_ro = std::collections::BTreeMap::from([("unknown_clo".to_string(), vec![true])]);
     assert!(!crate::mir::lease::may_capture_arena_ref(&ref_caller, &e.tcx, &known_ro));
 }
+
+#[test]
+fn closure_capture_metadata_requires_one_mode_and_ownership_flag_per_operand() {
+    use crate::hir::CaptureMode::ByValue;
+
+    let mut e = env();
+    let callable = e.tcx.func(vec![], e.int);
+    let mut callee = body(&e, vec![StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(1))))], TermKind::Return);
+    callee.name = "read_capture".into();
+    callee.locals[1] = local(e.int, LocalKind::Arg);
+    callee.env_modes = vec![ByValue];
+    for (mode_count, owned_count) in [(1, 1), (0, 1), (2, 1), (1, 0), (1, 2)] {
+        let closure = Rvalue::Closure {
+            function: callee.name.clone(),
+            captures: vec![Operand::Copy(p(3))],
+            modes: vec![ByValue; mode_count],
+            owned_refs: vec![false; owned_count],
+            arena: ArenaTarget::Current,
+        };
+        let mut caller = body(
+            &e,
+            vec![StmtKind::RegionEnter(RegionId(0)), set(3, 7), StmtKind::Assign(p(1), closure), set(0, 0), StmtKind::RegionExit(RegionId(0))],
+            TermKind::Return,
+        );
+        caller.locals[1] = local(callable, LocalKind::Temp);
+        caller.locals.push(local(e.int, LocalKind::Temp));
+        let summaries = super::Summaries::of([&caller, &callee], &e.tcx);
+        let errors: Vec<_> = verify_with(&caller, &e.tcx, &summaries).into_iter().map(|error| error.message).collect();
+
+        if (mode_count, owned_count) == (1, 1) {
+            assert!(errors.is_empty(), "{errors:?}");
+        } else {
+            has(&errors, &format!("has 1 captures, {mode_count} modes, and {owned_count} owned_refs"));
+        }
+    }
+}
+
+#[test]
+fn closure_capture_read_only_summary_distinguishes_nested_capture_modes() {
+    use crate::hir::CaptureMode::{ByAddress, ByValue, InPlace};
+
+    let e = env();
+    let mut outer = body(
+        &e,
+        vec![StmtKind::Assign(
+            p(1),
+            Rvalue::Closure {
+                function: "nested".into(),
+                captures: vec![Operand::Copy(p(3)), Operand::Copy(p(4)), Operand::Move(p(5))],
+                modes: vec![ByValue, ByAddress, InPlace],
+                owned_refs: vec![false; 3],
+                arena: ArenaTarget::Current,
+            },
+        )],
+        TermKind::Return,
+    );
+    outer.locals.extend((0..3).map(|_| local(e.int, LocalKind::Arg)));
+    outer.env_modes = vec![ByValue, ByAddress, InPlace];
+
+    assert_eq!(super::lease::read_only_captures(&outer, &e.tcx), vec![true, false, false]);
+}

@@ -514,3 +514,47 @@ fn capture_work_scales_linearly_with_undo_stack() {
         "CAPTURE_WORK\ncontrol={ctrl:?}\nw1_100={w1_100:?} w1_1000={w1_1000:?} w1_10000={w1_10000:?}\nw2_100={w2_100:?} w2_1000={w2_1000:?} w2_10000={w2_10000:?}\nw3_50={w3_50:?} w3_100={w3_100:?} w3_200={w3_200:?}\nw4_100={w4_100:?} w4_1000={w4_1000:?} w4_10000={w4_10000:?}\nw5_100={w5_100:?} w5_1000={w5_1000:?} w5_10000={w5_10000:?}"
     );
 }
+
+#[test]
+fn closure_capture_modes_are_independent_of_call_kind() {
+    use crate::hir::CaptureMode::{ByAddress, ByValue, InPlace};
+    use crate::hir::{HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirStmt, Prim, UseKind};
+    use crate::ty::{ClosureKind, TyCtx};
+    use crate::typeck::captures::analyze;
+
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(Prim::I32);
+    let handle = tcx.arena_ref(int);
+    let ident = |name: &str, ty, use_kind| HirExpr::new(HirExprKind::Ident { name: name.into(), use_kind }, ty);
+    let write = |name: &str, value| HirStmt::Assign { target: HirAssignTarget::Name { name: name.into() }, value };
+    let outer_ty = |name: &str| match name {
+        "counter" | "score" => Some(int),
+        "resource" => Some(handle),
+        _ => None,
+    };
+
+    for (label, is_move, writes, takes_handle, kind, expected) in [
+        ("plain read", false, false, false, ClosureKind::Fn, vec![("score", ByValue)]),
+        ("plain write", false, true, false, ClosureKind::FnMut, vec![("counter", ByAddress), ("score", ByAddress)]),
+        ("plain move", false, false, true, ClosureKind::FnOnce, vec![("resource", InPlace), ("score", ByValue)]),
+        ("mixed plain", false, true, true, ClosureKind::FnOnce, vec![("counter", ByAddress), ("resource", InPlace), ("score", ByValue)]),
+        ("owned read", true, false, false, ClosureKind::Fn, vec![("score", InPlace)]),
+        ("owned write", true, true, false, ClosureKind::FnMut, vec![("counter", InPlace), ("score", InPlace)]),
+        ("mixed owned", true, true, true, ClosureKind::FnOnce, vec![("counter", InPlace), ("resource", InPlace), ("score", InPlace)]),
+    ] {
+        // An explicit move of a Copy capture is still a read. Visit the captures out of name order.
+        let mut stmts = vec![HirStmt::Expr(ident("score", int, UseKind::Move))];
+        if takes_handle {
+            stmts.push(HirStmt::Expr(ident("resource", handle, UseKind::RefMove)));
+        }
+        if writes {
+            stmts.push(write("counter", ident("score", int, UseKind::Copy)));
+        }
+        let body = HirBlock { stmts, statement_spans: Vec::new(), span: None, unsafe_: false };
+        let (captures, actual_kind) = analyze(is_move, &[], &body, outer_ty, |ty| ty == int, |_| ClosureKind::Fn, |_| false);
+
+        assert_eq!(actual_kind, kind, "{label}");
+        let actual: Vec<_> = captures.iter().map(|(name, _, mode)| (name.as_str(), *mode)).collect();
+        assert_eq!(actual, expected, "{label}");
+    }
+}
