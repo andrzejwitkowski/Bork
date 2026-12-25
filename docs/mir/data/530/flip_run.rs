@@ -2,8 +2,9 @@
 //! `CORPUS=<tree> OUT=<file> cargo test --release --features codegen --test flip_run`.
 //! Every edited program this version of the verifier *accepts* is compiled as it is and run against the debug runtime, which asserts I5' and Conf when a
 //! handle is made, and audits every lease. This answer does not come from the verifier. It speaks only about what the run does, so it says how often the
-//! edited arena was made. Tab separated: `RUN path body arena class result made detail`; result: `clean`, `VIOLATION`, or `not-run` with the reason.
-//! `made` counts the scoped arenas the run made more than the unedited program, which is the edited one.
+//! edited arena was made. Tab separated: `RUN path body arena class result made detail`; result: `clean`, `VIOLATION`, `not-made` if a run did not reach the
+//! edited arena, or `not-run` with the reason. `made`: how many scoped arenas more than the unedited program each run made, under `off`, `tracing` and
+//! `rc-hybrid`; the edited one is the only that can be more.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -110,7 +111,10 @@ fn one(name: &str, f: &Path, at: &Path, shim: &Path) -> Vec<String> {
                         let got: Vec<_> = modes.iter().map(|(p, e)| run(&exe, p, e)).collect();
                         match got.iter().zip(want.iter()).find_map(|(g, w)| match g { Err(e) => Some(e.clone()), Ok(g) if g.0 != w.0 => Some(format!("another result: {:?}, not {:?}", g.0, w.0)), _ => None }) {
                             Some(e) => ("VIOLATION", "-".into(), clean(e)),
-                            None => ("clean", (got[0].as_ref().unwrap().1 - want[0].1).to_string(), "-".into()),
+                            None => {
+                                let made: Vec<usize> = got.iter().zip(want.iter()).map(|(g, w)| g.as_ref().unwrap().1 - w.1).collect();
+                                (if made.contains(&0) { "not-made" } else { "clean" }, made.iter().map(usize::to_string).collect::<Vec<_>>().join("/"), "-".into())
+                            }
                         }
                     }
                 },

@@ -6,7 +6,7 @@
   EXPECTED      the only programs that may differ, and exactly so: BASE refuses them with `invalid MIR` and `Conf`, NEW builds them. matrix.py runs them.
 ANYTHING else is a FAIL: a program that only one of them builds, a time out, a missing program, an EXPECTED program that does not differ. Exit 1 if there is one."""
 import collections, concurrent.futures as cf, hashlib, os, re, subprocess, sys, tempfile
-EXPECTED = {'programs/build/adaptive_refs/unrelated_scoped_arena.bork', 'programs/build/adaptive_refs/unrelated_scoped_arena_values.bork', 'programs/build/closures/closure_type_argument_flows.bork', 'programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork'}
+EXPECTED = {'programs/build/adaptive_refs/unrelated_scoped_arena.bork', 'programs/build/adaptive_refs/unrelated_scoped_arena_values.bork', 'programs/build/adaptive_refs/closure_type_argument_flows.bork', 'programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork'}
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_')}
 
 def loaded(exe):

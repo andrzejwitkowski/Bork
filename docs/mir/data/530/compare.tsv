@@ -1,8 +1,9 @@
 program	BASE	NEW	result
-programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork	exit 1	exit 0	expected
 programs/build/adaptive_refs/back_to_plain_weak.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork	exit 0	exit 0	same code
+programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork	exit 1	exit 0	expected
+programs/build/adaptive_refs/closure_type_argument_flows.bork	exit 1	exit 0	expected
 programs/build/adaptive_refs/container_in_unreachable_graph.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/conversion_matrix.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork	exit 0	exit 0	same code
@@ -148,7 +149,6 @@ programs/build/closures/closure_ref_loop_and_late_caps.bork	exit 0	exit 0	same c
 programs/build/closures/closure_ref_passed_to_call.bork	exit 0	exit 0	same code
 programs/build/closures/closure_ref_with_object.bork	exit 0	exit 0	same code
 programs/build/closures/closure_type_argument.bork	exit 0	exit 0	same code
-programs/build/closures/closure_type_argument_flows.bork	exit 1	exit 0	expected
 programs/build/closures/doc_example.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string.bork	exit 0	exit 0	same code
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork	exit 0	exit 0	same code

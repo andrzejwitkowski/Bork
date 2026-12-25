@@ -1,5 +1,5 @@
 """matrix.py BORK FILE.. : builds each program for the release and the debug runtime and runs it with the collector off, tracing, rc and rc-hybrid, each also EAGER, the debug one under the lease audit.
-The exit code and the output must be what the `EXPECTED:` line of the program says, or its `stdout:` and `exit:` lines, in every configuration, and the audit must find nothing and nothing outstanding. Exit 1 otherwise."""
+The exit code and the output must be what the `EXPECTED:` line of the program says, in every configuration, and the audit must find nothing and nothing outstanding. Exit 1 otherwise."""
 import concurrent.futures as cf, os, re, subprocess, sys, tempfile
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_')}
 MODES = [('off', '0')]+[(p, e) for p in ('tracing', 'rc', 'rc-hybrid') for e in ('0', '1')]
@@ -10,7 +10,7 @@ def check(bork, source, debug):
 
 def run(bork, source, debug, out):
     text = open(source).read(); rows = []
-    want = re.search(r'^// EXPECTED: stdout "(?P<out>.*)", exit (?P<code>\d+)', text, re.M) or re.search(r'^// stdout: (?P<out>.*)\n// exit: (?P<code>\d+)', text, re.M)
+    want = re.search(r'^// EXPECTED: stdout "(?P<out>.*)", exit (?P<code>\d+)', text, re.M)
     b = subprocess.run([bork, 'build', *(['-g'] if debug else []), '-o', out, source], capture_output=True, text=True, env=CLEAN)
     if b.returncode: return [(source, debug, 'build', b.stderr[:300])]
     for policy, eager in MODES:

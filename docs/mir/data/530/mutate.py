@@ -56,6 +56,7 @@ M = [
     ('types: an unknown pair fits', V, '            _ => false,\n        };\n        if !fits', '            _ => true,\n        };\n        if !fits'),
     ('types: only the first level is compared', V, '        if !fits {\n            return false;\n        }\n', '        return fits;\n'),
     ('types: a refused pair is remembered as a good one', V, '        if !fits {\n            return false;', '        if !fits {\n            agreed.extend(seen);\n            return false;'),
+    ('types: P<closure> and P<() -> T> are two classes for the facts about fields', L, 'Some(args) if instance.contains("->") =>', 'Some(args) if instance.contains("=>") =>'),
     ('types: a borrow at the outermost level is another type', V, 'compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(c), agreed)', 'compatible(tcx, a, c, agreed)'),
     ('T1: terminators are not compared', V, 'self.check_flows(b, None, self.term_flows(&term.kind));', ''),
     ('T1: a call argument is not compared', V, 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).collect();', 'filter_map(|(a, p)| self.flow("call argument", Some(*p), a)).filter(|_| false).collect();'),
