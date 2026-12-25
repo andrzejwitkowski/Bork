@@ -171,7 +171,8 @@ pub(super) fn check_bare_field_call(this: &Expr, field: &str, id: AstId, site: C
     // Recorded as a bare field, so that sema does not look for a function of that name either.
     let ty = env.resolve_bare_field(field, id).expect("the caller found the field");
     if let Some(field_ty) = callable_field(this_ty, field, env) {
-        // shortcut: `this.f(args)` is accepted, as it always was, though nothing shows that it runs only once. Both wait for #555.
+        // shortcut: `this.f(args)` is accepted, as it always was, though nothing shows that it runs only once (#555). Goes when the call of an `FnOnce` field uses up an object that
+        // is proven to be owned; then both ways to write it get the same rule.
         if env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {
             env.error(format!("calling the `FnOnce` field `{field}` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`"), Some(span));
             return poisoned(args, span, return_ty, env);

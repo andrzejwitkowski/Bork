@@ -46,6 +46,7 @@ MUTATIONS = [
     ('field: the type of a closure forgets how it takes its captures', [(C, '    env.tcx.set_closure_capture_kind(ty, capture_kind);\n', '')]),
     ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => root(receiver),')]),
     ('field: an FnOnce may be called by its bare name', [(F, 'if env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {', 'if false && env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {')]),
+    ('an inferred FnOnce may be called', [(C, 'if inferred && env.callable_kind(ty)', 'if false && inferred && env.callable_kind(ty)')]),
     ('field: the MIR verifier asks for the kind and not for how the captures are taken', [('src/mir/lease.rs', 'closure.and_then(|t| tcx.closure_capture_kind(t))', 'closure.and_then(|t| tcx.closure_kind(t))')]),
     # Once
     ('build_call decides again, by name and type', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some_and(|b| callable_sig(b.ty, env).is_some()) { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),

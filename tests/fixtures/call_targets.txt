@@ -1113,3 +1113,32 @@ fun main(): i32 {
     // A copy, as in every closure that does not write; the variable itself.
     return once() * 10 + mut()
 }
+
+=== inferred_fn_once f error=calling `@` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type
+class Cell<T> { value: T }
+fun f(): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val g: FnOnce() -> i32 = @
+        @() + @()
+    })
+    val once: FnOnce() -> i32 = { -> 6 }
+    return c.value(move once)
+}
+
+=== inferred_fn_mut f exit=12
+class Cell<T> { value: T }
+fun f(): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val g: FnMut() -> i32 = @
+        @() + @()
+    })
+    val six: FnMut() -> i32 = { -> 6 }
+    return c.value(move six)
+}
+
+=== fn_once_with_its_type_written_down f exit=12
+fun f(): i32 { return 100 }
+fun go(@: FnOnce() -> i32): i32 { return @() }
+fun main(): i32 { return go({ -> 12 }) }

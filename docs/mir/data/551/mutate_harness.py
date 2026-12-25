@@ -2,7 +2,7 @@
 each, no compiler. Exit 1 if one is not caught."""
 import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
-V, S, C = 'verdict.py', 'search.py', 'compare.py'
+V, S, C, O = 'verdict.py', 'search.py', 'compare.py', 'fnonce.py'
 MUTATIONS = [
     ('an internal error with exit 1 is a refusal', V, "    if ICE.search(said): return 'ice'\n", ''),
     ('any end but 0 is a refusal', V, "    return 'refused' if code == 1 and DIAGNOSTIC.search(said) else 'silent'", "    return 'refused'"),
@@ -26,6 +26,12 @@ MUTATIONS = [
     ('the plan is not counted', S, 'if len(names) != expected or', 'if'),
     ('a missing row is fine', S, 'if [r[0] for r in rows] != names:', 'if False:'),
     ('the list may name what is not planned', S, 'if set(known)-set(names):', 'if False:'),
+    ('FnOnce: a new way is fine', O, 'if accepted == (False, True):', 'if False:'),
+    ('FnOnce: a mistake that is not listed is fine', O, "if (accepted == (True, True) and contract != 'once') != (name in known):", "if (accepted == (True, True) and contract != 'once') < (name in known):"),
+    ('FnOnce: a listed mistake that is gone may stay in the list', O, "if (accepted == (True, True) and contract != 'once') != (name in known):", "if (accepted == (True, True) and contract != 'once') > (name in known):"),
+    ('FnOnce: a listed mistake is right', O, "('RIGHT', '') if contract == 'once' else ('KNOWN_555', f'exit {new[1]}')", "('RIGHT', '')"),
+    ('FnOnce: a right program may be lost', O, "('LOST' if contract == 'once' else 'REFUSED_NOW')", "'REFUSED_NOW'"),
+    ('FnOnce: another result is fine', O, 'if accepted == (True, True) and base != new:', 'if False:'),
     ('the corpus takes any equal end for a refusal', C, "!= 'refused' or source", "== 'none' or source"),
 ]
 

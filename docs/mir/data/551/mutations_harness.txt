@@ -20,5 +20,11 @@ what did not run is not counted: caught by test_a_time_out, test_programs_are_mi
 the plan is not counted: caught by test_programs_are_missing
 a missing row is fine: caught by test_programs_are_missing
 the list may name what is not planned: caught by test_the_listed_programs_of_557
+FnOnce: a new way is fine: caught by test_what_an_fn_once_program_is
+FnOnce: a mistake that is not listed is fine: caught by test_what_an_fn_once_program_is
+FnOnce: a listed mistake that is gone may stay in the list: caught by test_what_an_fn_once_program_is
+FnOnce: a listed mistake is right: caught by test_what_an_fn_once_program_is
+FnOnce: a right program may be lost: caught by test_what_an_fn_once_program_is
+FnOnce: another result is fine: caught by test_what_an_fn_once_program_is
 the corpus takes any equal end for a refusal: caught by test_the_corpus_takes_no_dead_compiler_for_a_refusal
-23 of 23 caught
+29 of 29 caught

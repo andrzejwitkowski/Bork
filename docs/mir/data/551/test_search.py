@@ -1,7 +1,7 @@
 """python3 docs/mir/data/551/test_search.py : what search.py and compare.py make of compilers that lie, die or hang. The compilers are shell scripts, so this takes a second and needs no build."""
 import os, sys, tempfile, unittest
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import compare, search
+import compare, fnonce, search
 
 MIR = 'fn main (parent=false) {\n    _1 = call go(copy _0) -> bb1\n}\nfn go (parent=true) {\n    _2 = call_closure copy _1(copy _0) -> bb1\n}'
 REFUSE = 'echo "$file:3:5: error: type: binding \\`$name\\` is not callable (has type i32)" >&2; exit 1'
@@ -110,6 +110,20 @@ class Compilers(unittest.TestCase):
         self.assertEqual((len(planned), len(set(planned))), (search.PLANNED,)*2)
         self.assertEqual((len(known), len(set(known)-set(planned))), (31, 0))
         self.assertEqual(sorted(known.values()), ['ice']*22+['refused']*9)
+
+    def test_what_an_fn_once_program_is(self):
+        ran, other, no = ('accepted', 6), ('accepted', 60), ('refused', 'p:1:1: error: type: x'); known = {'listed'}
+        for name, contract, base, new, status in (
+            ('p', 'once', ran, ran, 'RIGHT'), ('p', 'once', no, no, 'REFUSED'), ('p', 'once', ran, no, 'LOST'), ('p', 'many', ran, no, 'REFUSED_NOW'), ('p', 'promise', ran, no, 'REFUSED_NOW'),
+            ('listed', 'many', ran, ran, 'KNOWN_555'),
+            ('p', 'many', ran, ran, 'FAIL'), ('p', 'promise', ran, ran, 'FAIL'),  # a mistake that nobody has written down
+            ('listed', 'many', ran, no, 'FAIL'), ('listed', 'many', no, no, 'FAIL'),  # it is gone, so it goes from the list
+            ('p', 'many', no, ran, 'FAIL'), ('p', 'once', no, ran, 'FAIL'), ('listed', 'many', no, ran, 'FAIL'),  # a new way
+            ('p', 'once', ran, other, 'FAIL'), ('listed', 'many', ran, other, 'FAIL'), ('p', None, ran, other, 'FAIL'),
+            ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
+        ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
+        planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
+        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 172, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
 
     def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
         os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')

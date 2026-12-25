@@ -1,8 +1,18 @@
-"""fnonce.py BASE NEW : who may call a closure that a field holds, and how often. Kinds of the field x ways to write the call x what is done with it. NEW may accept a call of an `FnOnce` field only where
-BASE accepts it, and never by its bare name; where both accept, the program ends the same, but for a closure that calls an `FnMut` field, which sees its captures and not copies of them.
-Repo root, under scripts/guarded.sh. Exit 1 if not so."""
-import concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
-sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+"""fnonce.py BASE NEW OUT.tsv : does NEW let an `FnOnce` run more than once where BASE did not? Every way a name or a field comes to hold one (a parameter, a bound, an alias, a field through `this`, bare,
+of an object, of an object in an object, behind a reference, a type found late, ..) x every use of it (twice, in a loop, in a closure, in a closure behind a name, handed on, wrapped in an object, ..).
+What a use does to the contract is written beside it:
+  once     it runs at most once, and is handed on only as an `FnOnce`
+  promise  it runs once here, but is handed on as something that may be called again
+  many     it runs more than once
+  RIGHT          once, and both accept it with the same result
+  KNOWN_555      many or promise, and both accept it: a program of known_555.txt, a mistake of BASE that is still there. This is no pass
+  REFUSED_NOW    many or promise, BASE accepts it and NEW refuses it
+  REFUSED        both refuse it
+  LOST           once, BASE accepts it and NEW refuses it: a right program is lost. FAIL
+  FAIL           NEW accepts what BASE refuses (a new way), another result, a compiler that dies, KNOWN_555 that is not in the list, or a program of the list that is something else
+Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
+import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
+sys.dont_write_bytecode = True; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from verdict import verdict
 HEAD = '''class Node { id: i32 }
 fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
@@ -12,53 +22,105 @@ fun mut2<F: FnMut() -> i32>(h: F): i32 {
     return a * 10 + h()
 }
 fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun once2<F: FnOnce() -> i32>(h: F): i32 { return h() * 10 + h() }
 fun plain(h: () -> i32): i32 { return h() }
 fun plainMut(h: FnMut() -> i32): i32 { return h() }
 fun plainOnce(h: FnOnce() -> i32): i32 { return h() }
-'''
-# `@` is the call, `w` a variable. One call can be right for an `FnOnce`; `many` runs it more than once.
-USES = {
-    'direct': ('return @', 1), 'direct twice': ('return @ * 10 + @', 2), 'in a loop': ('var i = 0\n        while (i < 2) {\n            w = w * 10 + @\n            i = i + 1\n        }\n        return w', 2),
-    'Fn bound': ('return fn2({ -> @ })', 2), 'FnMut bound': ('return mut2({ -> @ })', 2), 'FnOnce bound': ('return once({ -> @ })', 1),
-    '() -> i32': ('return plain({ -> @ })', 1), 'FnMut() -> i32': ('return plainMut({ -> @ })', 1), 'FnOnce() -> i32': ('return plainOnce({ -> @ })', 1),
-    'by name twice': ('val c = { -> @ }\n        return c() * 10 + c()', 2), 'by name, Fn bound': ('val c = { -> @ }\n        return fn2({ -> c() })', 2),
-    'by name, FnMut bound': ('val c = { -> @ }\n        return mut2({ -> c() })', 2), 'by name, FnOnce bound': ('val c = { -> @ }\n        return once({ -> c() })', 1),
-    'nested': ('return mut2({ -> once({ -> @ }) })', 2), 'beside a write': ('val r = once({ ->\n            w = w + 5\n            @\n        })\n        return w * 10 + r', 1),
-    'by name, beside a write': ('val c = { -> @ }\n        val r = once({ ->\n            w = w + 5\n            c()\n        })\n        return w * 10 + r', 1),
-    'copy or variable': ('val c = { -> @ + w }\n        w = 3\n        return c()', 1),
+fun plainOnce2(h: FnOnce() -> i32): i32 { return h() * 10 + h() }
+fun use(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
+class K {
+    o: KIND() -> i32
+    GO
 }
-# The closure in the field uses itself up, or only could.
-HOLDS = {'reads': '{ -> 6 }', 'moves out': 'move { -> take(move n) }'}
-KINDS, FORMS = ('() -> i32', 'FnMut() -> i32', 'FnOnce() -> i32'), {'bare': 'o()', 'this.': 'this.o()', 'object': 'k.o()'}
+class H { k: K }
+class G<T> { o: T }
+class W { w: FnOnce() -> i32 }
+class M { m: FnMut() -> i32 }
+class P { p: () -> i32 }
+class Cell<T> { value: T }
+fun make(): K {
+    val n: Ref<Node> = Node(6)
+    return K(HELD)
+}
+'''
+OUT, READS = 'move { -> take(move n) }', '{ -> 6 }'
+# What stands before the use, the callable, and the body it stands in.
+FIELDS = {
+    'field, this.': ('', 'this.o', 'method'), 'field, bare': ('', 'o', 'method'), 'field of a local': ('val k = make()', 'k.o', 'main'), 'field of a field': ('val h = H(make())', 'h.k.o', 'main'),
+    'field behind an ArenaRef': ('val k0: ArenaRef<K> = make()', 'k.o', 'ref'), 'field behind a Ref': ('val k0: Ref<K> = make()', 'k.o', 'ref'),
+}
+SOURCES = {
+    'parameter': ('', 'f', 'parameter'), 'parameter with a bound': ('', 'f', 'bound'), 'alias of a parameter': ('val g = f', 'g', 'parameter'), 'annotated local': (f'val n: Ref<Node> = Node(6)\n    val f: FnOnce() -> i32 = {OUT}', 'f', 'main'),
+    **FIELDS, 'generic field': ('val f: FnOnce() -> i32 = { -> 6 }\n    val k = G(move f)', 'k.o', 'main'),
+    'alias of a field, this.': ('val g = this.o', 'g', 'method'), 'alias of a field, bare': ('val g = o', 'g', 'method'), 'annotated alias of a field': ('val g: FnOnce() -> i32 = o', 'g', 'method'),
+    'alias of a field of a local': ('val k = make()\n    val g = k.o', 'g', 'main'), 'type found late': ('val g: FnOnce() -> i32 = p', 'p', 'closure'), 'type found late, annotated alias': ('val g: FnOnce() -> i32 = p', 'g', 'closure'),
+    'type found late, alias': ('val g: FnOnce() -> i32 = p\n    val h = p', 'h', 'closure'),
+}
+LOOP = 'var i = 0\n    var s = 0\n    while (i < 2) {\n        s = s * 10 + @()\n        i = i + 1\n    }\n    return s'
+USES = {
+    'once': ('return @()', 'once'), 'either branch': ('return if (true) { @() } else { @() }', 'once'), 'closure, FnOnce bound': ('return once({ -> @() })', 'once'), 'closure, FnOnce parameter': ('return plainOnce({ -> @() })', 'once'),
+    'closure by name, once': ('val c = { -> @() }\n    return c()', 'once'), 'closure by name, FnOnce bound': ('val c = { -> @() }\n    return once({ -> c() })', 'once'), 'handed on': ('return plainOnce(@)', 'once'),
+    'beside a write': ('var w = 0\n    val r = once({ ->\n        w = w + 5\n        @()\n    })\n    return w * 10 + r', 'once'),
+    'closure, Fn parameter': ('return plain({ -> @() })', 'promise'), 'closure, FnMut parameter': ('return plainMut({ -> @() })', 'promise'),
+    'twice': ('return @() * 10 + @()', 'many'), 'loop': (LOOP, 'many'), 'branch, then again': ('val a = if (true) { @() } else { 0 }\n    return a * 10 + @()', 'many'),
+    'closure, FnMut bound': ('return mut2({ -> @() })', 'many'), 'closure, Fn bound': ('return fn2({ -> @() })', 'many'), 'closure in a closure, FnMut bound': ('return mut2({ -> once({ -> @() }) })', 'many'),
+    'closure by name, twice': ('val c = { -> @() }\n    return c() * 10 + c()', 'many'), 'alias of the closure, twice': ('val c = { -> @() }\n    val d = c\n    return d() * 10 + d()', 'many'),
+    'move closure by name, twice': ('val c = move { -> @() }\n    return c() * 10 + c()', 'many'), 'behind a name, FnMut bound': ('val c = { -> @() }\n    return mut2({ -> c() })', 'many'),
+    'behind two names, FnMut bound': ('val c = { -> @() }\n    val d = { -> c() }\n    return mut2({ -> d() })', 'many'), 'handed on, called twice': ('return plainOnce2(@)', 'many'), 'handed on to a bound, called twice': ('return once2(@)', 'many'),
+    'closure handed on, called twice': ('return plainOnce2({ -> @() })', 'many'), 'closure handed on to a bound, called twice': ('return once2({ -> @() })', 'many'),
+    'in an FnOnce field, twice': ('val w = W(move { -> @() })\n    return w.w() * 10 + w.w()', 'many'), 'in an FnMut field, twice': ('val w = M(move { -> @() })\n    return w.m() * 10 + w.m()', 'many'),
+    'in an Fn field, twice': ('val w = P(move { -> @() })\n    return w.p() * 10 + w.p()', 'many'),
+}
+
+def program(source, use, kind='FnOnce', held=OUT):
+    before, call, where = source; body = use[0].replace('@', call); text = (before+'\n    ' if before else '')+body
+    # The last expression is the result of a block.
+    def tail(text): head, _, last = text.rpartition('return '); return head+last
+    go, node = '', '    val n: Ref<Node> = Node(6)\n'
+    if where == 'main': main = f'fun main(): i32 {{\n    {text}\n}}\n'
+    elif where == 'parameter': main = f'fun go(f: FnOnce() -> i32): i32 {{\n    {text}\n}}\nfun main(): i32 {{\n{node}    return go({OUT})\n}}\n'
+    elif where == 'bound': main = f'fun go<F: FnOnce() -> i32>(f: F): i32 {{\n    {text}\n}}\nfun main(): i32 {{\n{node}    return go({OUT})\n}}\n'
+    elif where == 'method': go = f'fun go(): i32 {{\n    {text}\n    }}\n'; main = 'fun main(): i32 {\n    val k = make()\n    return k.go()\n}\n'
+    elif where == 'ref': main = f'fun main(): i32 {{\n    {before}\n    return if val k = k0 {{\n    {tail(body)}\n    }} else {{ 0 }}\n}}\n'
+    elif where == 'closure': main = f'fun main(): i32 {{\n    val c0 = Cell({{ p ->\n    {tail(text)}\n    }})\n    return use(c0.value)\n}}\n'
+    return HEAD.replace('KIND() ->', '() ->' if kind == 'Fn' else kind+'() ->').replace('    GO\n', '    '+go).replace('HELD', held)+main
 
 def programs():
-    for kind, (form, call), (use, (body, times)), (held, closure) in itertools.product(KINDS, FORMS.items(), USES.items(), HOLDS.items()):
-        text = body.replace('@', call); inside = form != 'object'
-        go = f'    fun go(): i32 {{\n        var w = 0\n        {text}\n    }}\n' if inside else ''
-        main = f'    return k.go()\n' if inside else f'    var w = 0\n        {text}\n'
-        yield (kind, form, use, held, times), HEAD+f'class K {{\n    o: {kind}\n{go}}}\nfun main(): i32 {{\n    val n: Ref<Node> = Node(6)\n    val k = K({closure})\n{main}}}\n'
+    """`(name, contract, text)`; for the fields of another kind the contract is None."""
+    for (s, source), (u, use) in itertools.product(SOURCES.items(), USES.items()): yield f'{s} | {u}', use[1], program(source, use)
+    for kind, (s, source), (u, use) in itertools.product(('Fn', 'FnMut'), FIELDS.items(), USES.items()): yield f'{kind} {s} | {u}', None, program(source, use, kind, READS)
 
-def outcome(compiler, text):
+def outcome(compiler, text, timeout=60):
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         with open(t+'/p.bork', 'w') as f: f.write(text)
-        b = subprocess.run([compiler, 'build', '-o', t+'/p', t+'/p.bork'], capture_output=True, text=True, timeout=60); v = verdict(b.returncode, b.stderr)
-        return (v, b.stderr.replace(t, '')) if v != 'accepted' else (v, subprocess.run([t+'/p'], capture_output=True, timeout=30).returncode)
+        b = subprocess.run([compiler, 'build', '-o', t+'/p', t+'/p.bork'], capture_output=True, text=True, timeout=timeout); v = verdict(b.returncode, b.stderr)
+        # That the verifier refuses a program is another matter than a compiler that dies: both compilers have to do so with the same words.
+        if v == 'ice' and b.returncode == 1: return 'refused', b.stderr.replace(t, '')
+        return (v, b.stderr.replace(t, '')) if v != 'accepted' else (v, subprocess.run([t+'/p'], capture_output=True, timeout=timeout).returncode)
+
+def judge(name, contract, base, new, known):
+    if not {base[0], new[0]} <= {'accepted', 'refused'}: return 'FAIL', f'a compiler dies: {base[0]}, {new[0]}'
+    if 'internal error' in str(new[1]) and new != base: return 'FAIL', 'the verifier refuses it, as it did not in BASE'
+    accepted = base[0] == 'accepted', new[0] == 'accepted'
+    if accepted == (True, True) and base != new: return 'FAIL', f'another result: {base[1]}, {new[1]}'
+    if contract is None: return ('RIGHT', '') if all(accepted) else ('REFUSED', '') if not any(accepted) else ('OTHER_KIND', f'{base[0]}, {new[0]}')
+    if accepted == (False, True): return 'FAIL', 'a new way: BASE refuses it'
+    if (accepted == (True, True) and contract != 'once') != (name in known): return 'FAIL', 'not in known_555.txt' if name not in known else 'in known_555.txt, but it is something else now: take it out'
+    if accepted == (True, True): return ('RIGHT', '') if contract == 'once' else ('KNOWN_555', f'exit {new[1]}')
+    if accepted == (True, False): return ('LOST' if contract == 'once' else 'REFUSED_NOW'), new[1].strip().split('error: ')[-1][:120]
+    return 'REFUSED', ''
+
+def listed():
+    with open(HERE+'/known_555.txt') as f: return {l for l in f.read().splitlines() if l and not l.startswith('#')}
 
 if __name__ == '__main__':
-    every = list(programs()); wrong, count = [], {}
-    with cf.ThreadPoolExecutor(8) as ex: got = list(ex.map(lambda p: [outcome(c, p[1]) for c in sys.argv[1:3]], every))
-    print('field\twritten\tuse\tclosure\tBASE\tNEW')
-    for ((kind, form, use, held, times), _), (base, new) in zip(every, got):
-        shown = [f'exit {what}' if v == 'accepted' else v for v, what in (base, new)]; print(kind, form, use, held, *shown, sep='\t')
-        ok = {'accepted', 'refused'} >= {base[0], new[0]}
-        if kind.startswith('FnOnce'):
-            ok &= new[0] == 'refused' or form != 'bare' and base == new
-            # A closure around the call is one that runs once, for everybody who asks for its kind.
-            ok &= not (new[0] == 'accepted' and use in ('Fn bound', 'FnMut bound', '() -> i32', 'FnMut() -> i32', 'by name, Fn bound', 'by name, FnMut bound', 'nested'))
-        elif base[0] == new[0] == 'accepted': ok &= base == new or kind.startswith('FnMut') and use == 'copy or variable'
-        elif form != 'bare': ok &= base[0] == 'accepted' and kind.startswith('FnMut') or base[0] == new[0]
-        if not ok: wrong.append((kind, form, use, held, *shown))
-        key = (kind.split('(')[0] or 'Fn', 'runs once' if times == 1 else 'runs more than once'); a = count.setdefault(key, [0, 0, 0]); a[0] += 1; a[1] += base[0] == 'accepted'; a[2] += new[0] == 'accepted'
-    for (kind, times), (n, b, w) in count.items(): print(f'# {kind} field, {times}: {n} programs, BASE accepts {b}, NEW {w}')
-    for w in wrong: print('FAIL', *w, sep=' | ')
-    print(f'# {len(every)} programs, {len(wrong)} FAIL'); sys.exit(1 if wrong else 0)
+    every, known = list(programs()), listed()
+    with cf.ThreadPoolExecutor(8) as ex: got = list(ex.map(lambda p: [outcome(c, p[2]) for c in sys.argv[1:3]], every))
+    rows = [(name, contract or '-', *judge(name, contract, *g, known)) for (name, contract, _), g in zip(every, got)]
+    with open(sys.argv[3], 'w') as o: o.write('program\tcontract\tstatus\twhy\n'); o.writelines('\t'.join(r)+'\n' for r in rows)
+    count = collections.Counter((r[1], r[2]) for r in rows); fail = [r for r in rows if r[2] in ('FAIL', 'LOST')]
+    for r in fail[:60]: print(*r, sep=' | ')
+    unknown = known-{r[0] for r in rows}
+    if unknown: print(f'FAIL: {len(unknown)} programs of known_555.txt are not planned')
+    for contract in ('once', 'promise', 'many', '-'): print(f'{contract:8}', ', '.join(f'{n} {s}' for (c, s), n in sorted(count.items()) if c == contract))
+    print(f'{len(every)} programs, {len(fail)} FAIL or LOST, {len(known)} known mistakes of #555, which are no pass'); sys.exit(1 if fail or unknown else 0)

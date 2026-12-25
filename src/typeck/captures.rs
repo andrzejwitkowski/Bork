@@ -33,7 +33,7 @@ struct Scan<'a> {
 ///
 /// The last two differ only where the closure uses up an `FnOnce` held by a field: that makes it an `FnOnce` for everybody who calls it, but an `FnOnce` has copies of its
 /// captures today, and what it writes to them is lost (#558). So the captures are taken as if the call were not there.
-// shortcut: a stand-in until how a variable is captured is decided for each variable (#555, #558).
+// shortcut: a stand-in for a way to capture each variable. Goes with #558: then the kind says how often the closure may be called and nothing else.
 pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&str) -> Option<TyId>, is_copy: impl Fn(TyId) -> bool, call_kinds: impl Fn(TyId) -> (ClosureKind, ClosureKind), is_vec: impl Fn(TyId) -> bool) -> (Vec<(String, TyId)>, ClosureKind, ClosureKind) {
     let mut scan = Scan { is_vec: Some(&is_vec), call_kinds: Some(&call_kinds), ..Scan::default() };
     scan.declared.extend(params.iter().map(|p| p.name.clone()));
