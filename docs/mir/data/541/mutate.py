@@ -93,6 +93,8 @@ for w in range(W):
     for f in files:
         if f.startswith('docs/') or not os.path.exists(f): continue
         os.makedirs(os.path.dirname(f'{work}/{w}/{f}'), exist_ok=True)
+        # A link to the checkout's own file would have the mutation written there.
+        if os.path.exists(f'{work}/{w}/{f}') and os.path.samefile(f, f'{work}/{w}/{f}'): sys.exit(f'FAIL: {work}/{w}/{f} is the file of the checkout')
         # Only what differs, and with the time of now: an older time would hide from cargo that a mutation of an earlier run was taken back.
         if not os.path.exists(f'{work}/{w}/{f}') or not filecmp.cmp(f, f'{work}/{w}/{f}', shallow=False): shutil.copy(f, f'{work}/{w}/{f}')
     idle.put(w)

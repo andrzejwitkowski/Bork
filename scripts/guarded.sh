@@ -9,7 +9,8 @@
 #
 # Settings (GiB): GUARD_MEM=6 cap, GUARD_RESERVE=4 left for the rest of the machine, GUARD_DISK=20 kept free on disk;
 # GUARD_WAIT=0 seconds to wait for the lock; GUARD_TMP for temporary files (default: target/guarded of this worktree).
-# The disk is watched where GUARD_TMP and cargo's target directory are, not where else the command may write.
+# The disk is watched where GUARD_TMP and cargo's target directory are, not where else the command may write:
+# cargo's is CARGO_TARGET_DIR or target/; a --target-dir argument or a cargo configuration is not read.
 #
 # It is no promise that the machine never runs out of memory: MemAvailable is read once, before the start, and
 # processes started without the guard are neither limited nor locked out.

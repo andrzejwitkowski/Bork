@@ -31,7 +31,7 @@ check "profile bench leaves it alone" "$(nice) none" "$(env -u CARGO_BUILD_JOBS 
 $g sh -c "touch $dir/started; sleep 60" >"$dir/holder" 2>&1 &
 holder=$!
 for _ in {1..100}; do [ -e "$dir/started" ] && break; kill -0 "$holder" 2>/dev/null || break; sleep 0.1; done
-[ -e "$dir/started" ] || { echo "FAIL  the job that holds the lock did not start:"; cat "$dir/holder"; exit 1; }
+[ -e "$dir/started" ] || { kill "$holder" 2>/dev/null; wait "$holder"; echo "FAIL  the job that holds the lock did not start:"; cat "$dir/holder"; exit 1; }
 check "a second job is refused" 75 "$(code $g true)"
 check "a second job is told who runs" 1 "$(says 'another guarded job runs: .*sleep 60')"
 other=$(git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do [ -d "$w" ] && [ "$w" != "$PWD" ] && echo "$w" && break; done)
