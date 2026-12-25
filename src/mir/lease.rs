@@ -9148,9 +9148,12 @@ class H { cb: () -> i32 }
 fun read(f: () -> i32): i32 { return f() }
 fun main(): i32 {
     val k: ArenaRef<Node> = Node(8)
-    val g: () -> i32 = move (k) { -> k?.id ?: 0 }
     var h = H({ -> 1 })
-    val put = { -> h.cb = move g }
+    val put = { ->
+        val k2 = k
+        val g: () -> i32 = move (k2) { -> k2?.id ?: 0 }
+        h.cb = move g
+    }
     var i = 0
     while (i < 2) {
         put()
