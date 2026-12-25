@@ -788,6 +788,20 @@ Arenas
         ├── cell [Local]
         ├── pr [Local]
         └── probe [Shared ← fun main]
+== programs/build/adaptive_refs/inferred_parameter_passed_on.bork
+Arenas
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun same
+│   └── r [Local]
+└── fun main
+    ├── a [Local]
+    ├── c [Local]
+    └── Closure
+        └── r [Local]
 == programs/build/adaptive_refs/none_ref.bork
 Arenas
 └── fun main
@@ -6044,6 +6058,122 @@ Arenas
 └── fun main
     └── Closure
         └── x [Local]
+== programs/build/closures/inferred_arena_ref_parameter.bork
+Arenas
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun same
+│   └── r [Local]
+├── fun keep
+│   └── x [Moved ← fun keep]
+├── fun main
+│   ├── n [Local]
+│   ├── a [Local]
+│   ├── copies [Local]
+│   ├── moves [Local]
+│   ├── v [Local]
+│   ├── i [Local]
+│   ├── Closure
+│   │   └── r [Local]
+│   ├── Closure
+│   │   └── r [Moved ← Closure]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       ├── v [Borrow ← fun main]
+│       ├── a [Shared ← fun main]
+│       └── IfThen
+│           ├── x [Local]
+│           ├── y [Local]
+│           ├── v [Borrow ← fun main]
+│           └── i [Copy]
+├── fun vecNew (compacted 1 brace)
+├── fun vecWithCapacity
+│   ├── n [Local]
+│   ├── v [Local]
+│   └── IfThen (compacted 1 brace)
+├── fun Vec.reserveExact (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   └── old [Local]
+├── fun Vec.reserveAtLeast
+│   ├── this [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── have [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.reserveAtLeast]
+│   └── IfThen
+│       ├── this [Borrow ← fun Vec.reserveAtLeast]
+│       └── cap [Copy]
+├── fun Vec.push
+│   ├── this [Borrow ← call site]
+│   ├── v [Local]
+│   ├── cap [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.push]
+│   ├── IfThen
+│   │   ├── next [Local]
+│   │   ├── cap [Copy]
+│   │   ├── this [Borrow ← fun Vec.push]
+│   │   ├── IfThen
+│   │   └── IfThen
+│   └── Block
+│       ├── b [Local]
+│       ├── this [Shared ← fun Vec.push]
+│       └── v [Shared ← fun Vec.push]
+├── fun Vec.pop
+│   ├── this [Borrow ← call site]
+│   ├── IfThen
+│   └── Block
+│       ├── b [Local]
+│       └── this [Shared ← fun Vec.pop]
+├── fun Vec.popRef (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.get (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.set (compacted 1 brace)
+│   ├── this [Borrow ← call site]
+│   ├── i [Local]
+│   ├── v [Local]
+│   ├── b [Local]
+│   └── IfThen
+├── fun Vec.assignFrom
+│   ├── this [Borrow ← call site]
+│   ├── src [Borrow ← call site]
+│   ├── cap [Local]
+│   ├── i [Local]
+│   ├── Block
+│   │   └── this [Borrow ← fun Vec.assignFrom]
+│   ├── IfThen
+│   │   ├── this [Borrow ← fun Vec.assignFrom]
+│   │   └── src [Borrow ← fun Vec.assignFrom]
+│   └── WhileLoop
+│       ├── i [Copy]
+│       └── Block
+│           ├── b [Local]
+│           ├── this [Shared ← fun Vec.assignFrom]
+│           ├── i [Copy]
+│           └── src [Borrow ← fun Vec.assignFrom]
+├── fun Vec.len
+│   └── this [Borrow ← call site]
+├── fun Vec.capacity (compacted 1 brace)
+│   └── this [Borrow ← call site]
+└── fun Vec.clear
+    ├── this [Borrow ← call site]
+    ├── i [Local]
+    └── WhileLoop
+        ├── i [Copy]
+        └── Block
+            ├── b [Local]
+            ├── this [Shared ← fun Vec.clear]
+            └── i [Copy]
 == programs/build/closures/local_closure_shadows_global_fn.bork
 Arenas
 ├── fun f

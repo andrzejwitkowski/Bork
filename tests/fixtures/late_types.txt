@@ -1,0 +1,551 @@
+# The shapes of #541: programs in which the type of a reference is known late. Read by tests/late_types.rs and docs/mir/data/541/qualify.py.
+#
+# `«late|typed»` is the text of the version with an inferred type, or a type parameter, and of the one with the type written down; `@R` is `Ref` or `ArenaRef`. After
+# `===`: the name, the exit code, and how many `ref_clone` and `ref_move_out` the program's own functions have (not the prelude's). The numbers were taken from the
+# *typed* version, built by 0b99470: the compiler before #541, which had these right. `plan`: the planner puts an object of a generic class into another arena, before
+# #541 as well, so only the numbers of the two versions are compared.
+
+=== head
+class Node { id: i32 }
+class Cell<T> { value: T }
+class Two<A, B> {
+    a: A
+    b: B
+}
+class Slot { r: @R<Node> }
+enum Held<T> { One(value: T), Nothing }
+fun idOf(r: @R<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(r: @R<Node>): @R<Node> { return r }
+fun see(r: &@R<Node>): i32 { return r?.id ?: 0 }
+
+=== argument exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(same(r)) })
+    return c.value(a)
+}
+
+=== argument_direct exit=12 clone=3 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(r) })
+    return c.value(a)
+}
+
+=== argument_twice exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(r) + idOf(r) - 12 })
+    return c.value(a)
+}
+
+=== result exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> @R<Node>>» = Cell({ r -> r })
+    val b = c.value(a)
+    return idOf(b) + idOf(a) - 12
+}
+
+=== binding exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = r
+        idOf(s) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== move_over_copy exit=12 clone=4 move_out=2
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var s = same(r)
+        s = move r
+        idOf(move s)
+    })
+    return c.value(a)
+}
+
+=== some exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s: Option<@R<Node>> = Some(r)
+        idOf(r)
+    })
+    return c.value(a)
+}
+
+=== move_assignment exit=12 clone=2 move_out=2
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var s: @R<Node> = Node(1)
+        s = move r
+        idOf(move s)
+    })
+    return c.value(a)
+}
+
+=== field exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = Slot(r)
+        idOf(s.r) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== move_field_assigned exit=12 clone=3 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = Slot(Node(1))
+        s.r = move r
+        idOf(s.r)
+    })
+    return c.value(a)
+}
+
+=== constructor_generic exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = Cell(r)
+        idOf(s.value) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== enum exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val h = Held.One(r)
+        idOf(r)
+    })
+    return c.value(a)
+}
+
+=== vec_push exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var v = Vec::<@R<Node>>()
+        v.push(r)
+        idOf(v[0]) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== segvec_push exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var v = SegVec::<@R<Node>>()
+        v.push(r)
+        idOf(v[0]) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== branches exit=12 clone=6 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> if (idOf(r) > 1) { idOf(same(r)) } else { idOf(r) } })
+    return c.value(a)
+}
+
+=== generic_call exit=12 clone=5 move_out=0
+fun pass<T>(x: T): T { return x }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(pass(r)) + idOf(r) - 12 })
+    return c.value(a)
+}
+
+=== method exit=12 clone=5 move_out=0
+class G {
+    k: i32
+    fun idOf(r: @R<Node>): i32 { return if val x = r { x.id } else { 0 } }
+}
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val g = G(1)
+        g.idOf(r) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== nested exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val d = { -> idOf(same(r)) }
+        d() + d() - 12
+    })
+    return c.value(a)
+}
+
+=== nested_param exit=12 clone=6 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val d«|: Cell<(@R<Node>) -> i32>» = Cell({ q -> idOf(same(q)) })
+        d.value(r) + idOf(r) - 12
+    })
+    return c.value(a)
+}
+
+=== nested_move_closure exit=12 clone=5 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val d = move { -> idOf(same(r)) }
+        d()
+    })
+    return c.value(a)
+}
+
+=== called_twice exit=12 clone=6 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(same(r)) })
+    return c.value(a) + c.value(a) - idOf(a)
+}
+
+=== move_argument exit=12 clone=2 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(move r) })
+    return c.value(a)
+}
+
+=== move_binding exit=12 clone=3 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = move r
+        idOf(s)
+    })
+    return c.value(a)
+}
+
+=== move_result exit=12 clone=4 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> @R<Node>>» = Cell({ r -> move r })
+    val b = c.value(a)
+    return idOf(b) + idOf(a) - 12
+}
+
+=== move_field exit=12 clone=3 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val s = Slot(move r)
+        idOf(s.r)
+    })
+    return c.value(a)
+}
+
+=== move_vec_push exit=12 clone=2 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var v = Vec::<@R<Node>>()
+        v.push(move r)
+        idOf(v[0])
+    })
+    return c.value(a)
+}
+
+=== move_segvec_push exit=12 clone=2 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        var v = SegVec::<@R<Node>>()
+        v.push(move r)
+        idOf(v[0])
+    })
+    return c.value(a)
+}
+
+=== move_enum exit=12 clone=1 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val h = Held.One(move r)
+        12
+    })
+    return c.value(a)
+}
+
+=== nested_move exit=12 clone=3 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r ->
+        val d = { -> idOf(move r) }
+        d()
+    })
+    return c.value(a)
+}
+
+=== borrow exit=12 clone=1 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> see(&r) })
+    return c.value(a)
+}
+
+=== borrow_then_copy exit=12 clone=3 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> see(&r) + idOf(r) - 12 })
+    return c.value(a)
+}
+
+=== observe exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> idOf(r) + (if val x = r { x.id } else { 0 }) - 12 })
+    return c.value(a)
+}
+
+=== equal exit=12 clone=6 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c«|: Cell<(@R<Node>) -> i32>» = Cell({ r -> if (r == same(r)) { idOf(r) } else { 0 } })
+    return c.value(a)
+}
+
+=== generic_copy exit=12 clone=3 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): «T|@R<Node>» { return x }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a))
+}
+
+=== generic_move exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val y = Cell(move x)
+ return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_binding exit=12 clone=4 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): «T|@R<Node>» { val y = x
+ return y }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a))
+}
+
+=== generic_move_binding exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val y = move x
+ return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_twice exit=12 clone=3 move_out=2
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val y = move x
+ val z = move y
+ return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_cell exit=12 clone=4 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): Cell<«T|@R<Node>»> { return Cell(x) }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c = f(a)
+    return idOf(c.value)
+}
+
+=== generic_move_cell exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): Cell<«T|@R<Node>»> { return Cell(move x) }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c = f(a)
+    return idOf(c.value)
+}
+
+=== generic_two exit=12 clone=7 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): Two<«T|@R<Node>», «T|@R<Node>»> { val y = x
+ return Two(x, y) }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val c = f(a)
+    return idOf(c.a) + idOf(c.b) - 12
+}
+
+=== generic_move_argument exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { return g(move x) }
+fun g<U>(x: U): i32 { return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_vec exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { var v = Vec::<«T|@R<Node>»>()
+ v.push(move x)
+ return v.len() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_vec exit=12 clone=4 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): i32 { var v = Vec::<«T|@R<Node>»>()
+ v.push(x)
+ return v.len() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_segvec exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { var v = SegVec::<«T|@R<Node>»>()
+ v.push(move x)
+ return v.len() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_enum exit=12 clone=2 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): Held<«T|@R<Node>»> { return Held.One(move x) }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return when (f(a)) {
+        One(v) => { 12 }
+        Nothing => { 0 }
+    }
+}
+
+=== generic_borrow exit=12 clone=3 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): i32 { return g(&x) }
+fun g<U>(x: &U): i32 { return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_borrow_move exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): Cell<«T|@R<Node>»> { val n = g(&x)
+ return Cell(move x) }
+fun g<U>(x: &U): i32 { return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a).value)
+}
+
+=== generic_closure exit=12 clone=3 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): «T|@R<Node>» { val c = { -> x }
+ return c() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a))
+}
+
+=== generic_move_closure exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): «T|@R<Node>» { val c = { -> move x }
+ return c() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a))
+}
+
+=== generic_assign exit=12 clone=4 move_out=3
+fun f«<T>|»(x: «T|@R<Node>», z: «T|@R<Node>»): Cell<«T|@R<Node>»> { var y = move z
+ y = move x
+ return Cell(move y) }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return idOf(f(a, a).value)
+}
+
+=== generic_some exit=12 clone=4 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val y: Option<«T|@R<Node>»> = Some(x)
+ return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_some exit=12 clone=3 move_out=1
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val y: Option<«T|@R<Node>»> = Some(move x)
+ return 1 }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_move_into_closure exit=12 clone=5 move_out=0
+fun f«<T>|»(x: «T|@R<Node>»): i32 { val c = move { ->
+  val y = x
+  1
+ }
+ return c() }
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    return f(a) + idOf(a) - 1
+}
+
+=== generic_method exit=12 clone=5 move_out=1 plan
+class Box«<T>|» {
+    v: «T|@R<Node>»
+    fun put(x: «T|@R<Node>») { this.v = move x }
+}
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    val b = Box(a)
+    b.put(a)
+    return idOf(b.v) + idOf(a) - 12
+}
+
+=== local exit=12 clone=4 move_out=0
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    var v«|: Vec<@R<Node>>» = vecNew()
+    var i = 0
+    var n = 0
+    while (i < 2) {
+        if (i == 1) {
+            val x = v[0]
+            val y = x
+            n = n + 1
+        }
+        v.push(a)
+        i = i + 1
+    }
+    return n + idOf(a) - 1
+}
+
+=== local_move exit=12 clone=3 move_out=1
+fun main(): i32 {
+    val a: @R<Node> = Node(12)
+    var v«|: Vec<@R<Node>>» = vecNew()
+    var i = 0
+    var n = 0
+    while (i < 2) {
+        if (i == 1) {
+            val x = v[0]
+            val y = move x
+            n = n + 1
+        }
+        v.push(a)
+        i = i + 1
+    }
+    return n + idOf(a) - 1
+}

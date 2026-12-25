@@ -112,6 +112,7 @@ programs/build/closures/fnonce_moves_object.bork
 programs/build/closures/fnonce_ref_released_once.bork
 programs/build/closures/generic_closure_instances_differ_by_capture.bork
 programs/build/closures/generic_fn_bound.bork
+programs/build/closures/inferred_arena_ref_parameter.bork
 programs/build/closures/local_closure_shadows_global_fn.bork
 programs/build/closures/loop_env_only_allocation.bork
 programs/build/closures/loop_scalar_closure_call.bork

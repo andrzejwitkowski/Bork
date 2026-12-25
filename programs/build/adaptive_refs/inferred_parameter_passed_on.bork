@@ -1,0 +1,26 @@
+// WHAT THIS TESTS (#541)
+// The program of the issue. The type of `r` is known only from the call `c.value(a)`, after the closure was checked. `same` owns its
+// parameter and releases it, so `r` has to be cloned for it; the closure used to pass `r` itself, and the runtime stopped with
+// `arena strong_count underflow`. Every other shape is in tests/fixtures/late_types.txt.
+// EXPECTED: exit 12 under every collector.
+class Node {
+    id: i32
+}
+
+class Cell<T> {
+    value: T
+}
+
+fun idOf(r: Ref<Node>): i32 {
+    return if val x = r { x.id } else { 0 }
+}
+
+fun same(r: Ref<Node>): Ref<Node> {
+    return r
+}
+
+fun main(): i32 {
+    val a: Ref<Node> = Node(12)
+    val c = Cell({ r -> idOf(same(r)) })
+    return c.value(a)
+}

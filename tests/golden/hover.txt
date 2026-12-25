@@ -2,7 +2,7 @@ programs/build/adaptive_refs/back_to_plain_weak.bork: hits=116 hash=4ca94ddce2df
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork: hits=162 hash=1a00c0eeec30aca2
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork: hits=139 hash=8ee8c89afc9de8b1
 programs/build/adaptive_refs/closure_of_a_callee_keeps_a_ref.bork: hits=140 hash=27ec90dbe2c13874
-programs/build/adaptive_refs/closure_type_argument_flows.bork: hits=317 hash=4bb7638fc05b2ed3
+programs/build/adaptive_refs/closure_type_argument_flows.bork: hits=317 hash=d75f4ffb817fbfae
 programs/build/adaptive_refs/container_in_unreachable_graph.bork: hits=171 hash=679834ec0803dc79
 programs/build/adaptive_refs/conversion_matrix.bork: hits=69 hash=ea9997b47f52d030
 programs/build/adaptive_refs/conversion_none_and_returned_live.bork: hits=14 hash=7a549cdde489e59c
@@ -12,6 +12,7 @@ programs/build/adaptive_refs/enum_payload_ref_cycle.bork: hits=99 hash=964ba0b99
 programs/build/adaptive_refs/epoch_containers_in_live_graph.bork: hits=158 hash=86a82c219faa9058
 programs/build/adaptive_refs/forward_strong_ref.bork: hits=27 hash=34ea2ef668fabd48
 programs/build/adaptive_refs/generic_ref_field.bork: hits=121 hash=25f8c029af2ef820
+programs/build/adaptive_refs/inferred_parameter_passed_on.bork: hits=19 hash=267f7c62ec0996bd
 programs/build/adaptive_refs/none_ref.bork: hits=22 hash=1741d4ab821545e8
 programs/build/adaptive_refs/not_lowered.bork: hits=1 hash=66002dd665de066e
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork: hits=96 hash=eeeb1b1f31b97fe0
@@ -157,6 +158,7 @@ programs/build/closures/fnonce_moves_object.bork: hits=8 hash=bc6451f2af4baae8
 programs/build/closures/fnonce_ref_released_once.bork: hits=80 hash=b5e84e732d25aa92
 programs/build/closures/generic_closure_instances_differ_by_capture.bork: hits=5 hash=9e554215461e34d8
 programs/build/closures/generic_fn_bound.bork: hits=15 hash=a73e5603a7afbc81
+programs/build/closures/inferred_arena_ref_parameter.bork: hits=125 hash=48d1c8040002d8f4
 programs/build/closures/local_closure_shadows_global_fn.bork: hits=14 hash=39a4f9515a68cbdf
 programs/build/closures/loop_env_only_allocation.bork: hits=23 hash=7ec5e067e39daadf
 programs/build/closures/loop_scalar_closure_call.bork: hits=22 hash=1a7991a5b546245c
