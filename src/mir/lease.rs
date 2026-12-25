@@ -683,7 +683,7 @@ struct Ctx<'a> {
     audit: Option<std::cell::RefCell<FieldAudit>>,
     /// #440 case 4 interners of `BufKey::Field`: monomorphized class-instance name -> id; exact (class id, field index, ...)
     /// path -> id; (terminal class id, terminal field index) -> alias class id.
-    classes: std::cell::RefCell<BTreeMap<String, u32>>,
+    classes: std::cell::RefCell<BTreeMap<ClassKey, u32>>,
     paths: std::cell::RefCell<BTreeMap<Vec<u32>, u32>>,
     aliases: std::cell::RefCell<BTreeMap<(u32, u32), u32>>,
 }
@@ -727,10 +727,37 @@ pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePo
     run(body, tcx, Some(live), sums).0
 }
 
-/// #489: canonical identity of a monomorphized class field (class instance name, field index).
+/// What a class instance is called where facts about its fields are kept. One object may be seen as a `P<closure>` and as a `P<() -> i32>`
+/// (`verify::compatible`), so all instances made with a callable are one: a fact is dropped for more objects, never for less (#539).
+/// A type of its own, so the name of an instance cannot be compared with it by mistake.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct ClassKey(String);
+
+impl ClassKey {
+    /// Only names of callables have an arrow in them.
+    fn of(instance: &str) -> &str {
+        match instance.find('<') {
+            Some(args) if instance.contains("->") => &instance[..args],
+            _ => instance,
+        }
+    }
+
+    /// Whether an object made as `instance` is one of these.
+    fn is(&self, instance: &str) -> bool {
+        self.0 == Self::of(instance)
+    }
+}
+
+impl From<&str> for ClassKey {
+    fn from(instance: &str) -> ClassKey {
+        ClassKey(ClassKey::of(instance).to_string())
+    }
+}
+
+/// #489: canonical identity of a monomorphized class field (class instance, field index).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct FieldId {
-    pub(super) class: String,
+    pub(super) class: ClassKey,
     pub(super) index: u32,
 }
 
@@ -1220,7 +1247,7 @@ fn build_final_summaries(
 fn class_field_id(body: &Body, tcx: &TyCtx, p: &Place) -> Option<FieldId> {
     let ([Proj::Field(i)] | [Proj::Deref, Proj::Field(i)]) = p.proj.as_slice() else { return None };
     let class = body.local(p.local).and_then(|d| crate::mono::class_instance_name(tcx, tcx.deref_ty(d.ty)))?;
-    Some(FieldId { class, index: *i })
+    Some(FieldId { class: class.as_str().into(), index: *i })
 }
 
 /// #489: true for single-step non-class slots (enum variant payload, nullable payload, array element) with a known type.
@@ -2363,7 +2390,7 @@ impl Ctx<'_> {
                 Proj::Deref => {}
                 Proj::Field(i) => {
                     let class = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty))?;
-                    let class_id = Self::intern(&self.classes, class.clone());
+                    let class_id = Self::intern(&self.classes, class.as_str().into());
                     ty = *self.body.classes.get(&class)?.get(*i as usize)?;
                     sig.extend([class_id, *i]);
                     terminal = Some((class_id, *i));
@@ -2393,7 +2420,7 @@ impl Ctx<'_> {
                 continue;
             }
             if let Some(n) = crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(t)) {
-                let cid = Self::intern(&self.classes, n.clone());
+                let cid = Self::intern(&self.classes, n.as_str().into());
                 let fs = self.body.classes.get(&n)?;
                 out.extend((0..fs.len() as u32).map(|i| Self::intern(&self.aliases, (cid, i))));
                 work.extend(fs.iter().copied());
@@ -2545,10 +2572,10 @@ impl Ctx<'_> {
         }
     }
 
-    /// The class name of the object a place's holder names, for a write to `p` (`None`: not a class field).
-    fn holder_class(&self, p: &Place) -> Option<String> {
+    /// The class of the object a place's holder names, for a write to `p` (`None`: not a class field).
+    fn holder_class(&self, p: &Place) -> Option<ClassKey> {
         let prefix = Place { local: p.local, proj: p.proj[..p.proj.len().saturating_sub(1)].to_vec() };
-        crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(self.place_ty(&prefix)?))
+        crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(self.place_ty(&prefix)?)).map(|c| c.as_str().into())
     }
 
     /// Drops what a write to `p` may change in `fo`. A write whose holder has a proven single site changes only that field of
@@ -2568,7 +2595,7 @@ impl Ctx<'_> {
         }
         let class = self.holder_class(p);
         let classes = &self.site_class;
-        fo.retain(|(site, k), _| !(fields.contains(k) && class.as_ref().is_none_or(|c| classes.get(site).is_none_or(|sc| sc == c))));
+        fo.retain(|(site, k), _| !(fields.contains(k) && class.as_ref().is_none_or(|c| classes.get(site).is_none_or(|sc| c.is(sc)))));
     }
 
     /// #489: invalidates `fo`/`fo_old` and marks `fo_poison` for every site (tracked or untracked) that may correspond to `field`.
@@ -2576,14 +2603,14 @@ impl Ctx<'_> {
     /// (`Summaries::field_is_contained`), the exact `fo`/`fo_old` fact is still dropped, while `fo_poison` is not added because every
     /// write to that field in the verified callee preserves the containment invariant.
     fn invalidate_field_id(&self, st: &mut S, field: &FieldId) {
-        let matches_site = |site: u32| self.site_class.get(&site).is_none_or(|sc| sc == &field.class);
+        let matches_site = |site: u32| self.site_class.get(&site).is_none_or(|sc| field.class.is(sc));
         st.fo.retain(|(site, k), _| !(*k == field.index && matches_site(*site)));
         st.fo_old.retain(|(site, k)| !(*k == field.index && matches_site(*site)));
         if self.sums.field_is_contained(field) {
             return;
         }
         for (&site, sc) in &self.site_class {
-            if sc == &field.class {
+            if field.class.is(sc) {
                 st.fo_poison.insert((site, field.index));
             }
         }
@@ -2750,20 +2777,20 @@ impl Ctx<'_> {
 
     /// #470: the `fo_poison` site key for fields of untracked objects of one class (a hash of the class name; a collision only marks
     /// more). Real sites are below `TERM_SITE`.
-    fn untracked_key(class: &Option<String>) -> u32 {
-        let h = class.as_deref().unwrap_or("").bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    fn untracked_key(class: &Option<ClassKey>) -> u32 {
+        let h = class.as_ref().map_or("", |c| &c.0).bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
         0xC000_0000 | (h & 0x3FFF_FFFF)
     }
 
     /// #470: the sites a write of an unproven value into a field of `holder` marks, matching what `fo_write` invalidates: the one site of
     /// an exactly identified holder; otherwise every site `holder` may name, every site of the holder's class (all sites when the class
     /// is unknown) and the untracked objects of that class.
-    fn poison_sites(&self, st: &S, holder: Local, class: &Option<String>) -> BTreeSet<u32> {
+    fn poison_sites(&self, st: &S, holder: Local, class: &Option<ClassKey>) -> BTreeSet<u32> {
         if let Some(site) = Self::site_of(st, holder) {
             return BTreeSet::from([site]);
         }
         let mut out: BTreeSet<u32> = st.pts.get(&holder).into_iter().flatten().copied().filter(|s| *s != UNTRACKED).collect();
-        out.extend(self.site_class.iter().filter(|(_, c)| class.as_ref().is_none_or(|k| k == *c)).map(|(s, _)| *s));
+        out.extend(self.site_class.iter().filter(|(_, c)| class.as_ref().is_none_or(|k| k.is(c))).map(|(s, _)| *s));
         out.insert(Self::untracked_key(class));
         out
     }
@@ -2771,7 +2798,7 @@ impl Ctx<'_> {
     /// #470: whether field `k` of an object `holder` may name could hold a value that was stored with an arena claim `pv` did not prove:
     /// the exactly identified site, else any site `pts` names, plus the untracked objects of the class when `holder` may be untracked
     /// or has no points-to set.
-    fn field_may_be_poisoned(&self, st: &S, holder: Local, class: &Option<String>, k: u32) -> bool {
+    fn field_may_be_poisoned(&self, st: &S, holder: Local, class: &Option<ClassKey>, k: u32) -> bool {
         if let Some(site) = Self::site_of(st, holder) {
             return st.fo_poison.contains(&(site, k));
         }
@@ -2782,7 +2809,7 @@ impl Ctx<'_> {
         // A holder that may be untracked (an alias loaded out of a field carries no points-to set) may be any object of its class,
         // tracked ones included: the same footprint as `fo_write`.
         pts.is_none_or(|m| m.contains(&UNTRACKED))
-            && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| x == c) && st.fo_poison.contains(&(*site, k))))
+            && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| x.is(c)) && st.fo_poison.contains(&(*site, k))))
     }
 
     /// #489: a stored value whose provenance is unproven (missing `pv`, empty `Pv`, `pairs: None`, `poison: true`) or that claims
@@ -2983,7 +3010,7 @@ impl Ctx<'_> {
     }
 
     fn site_field_id(&self, site: u32, index: u32) -> Option<FieldId> {
-        Some(FieldId { class: self.site_class.get(&site)?.clone(), index })
+        Some(FieldId { class: self.site_class.get(&site)?.as_str().into(), index })
     }
 
     fn fobjs_poisoned(&self, st: &S, site: u32, field: u32) -> bool {
@@ -3043,7 +3070,7 @@ impl Ctx<'_> {
             let fields = self.body.classes.get(class)?;
             for (idx, &fty) in fields.iter().enumerate() {
                 let k = idx as u32;
-                let fid = FieldId { class: class.clone(), index: k };
+                let fid = FieldId { class: class.as_str().into(), index: k };
                 if self.tcx.is_managed_ref(fty) {
                     if st.frefs_untracked_all
                         || st.frefs_untracked_fields.contains(&fid)
@@ -3279,14 +3306,14 @@ impl Ctx<'_> {
                 }
                 if let Some(class) = self.site_class.get(&s) {
                     for f in &st.fcaps_poison_fields {
-                        if f.class == *class {
+                        if f.class.is(class) {
                             out.extend(self.widened_fcaps(st, Some(f.index)));
                         }
                     }
-                    if st.fcaps_opaque_fields.iter().any(|f| f.class == *class) {
+                    if st.fcaps_opaque_fields.iter().any(|f| f.class.is(class)) {
                         opaque = true;
                     }
-                    if st.fobjs_poison_all || st.fobjs_poison_closure || st.fobjs_poison_fields.iter().any(|f| f.class == *class) {
+                    if st.fobjs_poison_all || st.fobjs_poison_closure || st.fobjs_poison_fields.iter().any(|f| f.class.is(class)) {
                         out.extend(self.widened_fcaps(st, None));
                         if st.fobjs_poison_closure {
                             out.extend(st.fcaps_closure_extra.iter().copied());
@@ -6803,12 +6830,12 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // An untracked holder: the mark goes to the untracked key, and a holder with no points-to set reads it.
             let mut st = protected_holder(holder, &[UNTRACKED]);
             store_claim(cx, &mut st, x, store, None);
-            let key = Ctx::untracked_key(&Some("Parent".to_string()));
+            let key = Ctx::untracked_key(&Some("Parent".into()));
             assert_eq!(st.fo_poison, BTreeSet::from([(key, 0)]));
             st.pts.remove(&holder);
             assert!(unproven_read(cx, &mut st, x, load), "no points-to set is an untracked holder");
             let mut st = protected_holder(holder, &[7]);
-            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".into())), 0));
             run_stmt(cx, &mut st, load);
             assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked, unrelated holder is not poisoned (still unproven without a proof)");
             // A positive fact for one possible object does not hide the poison of another.
@@ -6907,8 +6934,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     fn the_untracked_poison_is_kept_per_class() {
         with_field_fixture(|cx, _, _, _, _| {
             let mut st = s();
-            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".to_string())), 0));
-            let (holder, parent, other) = (Local(1), Some("Parent".to_string()), Some("Other".to_string()));
+            st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".into())), 0));
+            let (holder, parent, other) = (Local(1), Some(ClassKey::from("Parent")), Some(ClassKey::from("Other")));
             assert!(cx.field_may_be_poisoned(&st, holder, &parent, 0));
             assert!(!cx.field_may_be_poisoned(&st, holder, &other, 0), "an untracked object of another class with the same field index");
             assert!(!cx.field_may_be_poisoned(&st, holder, &parent, 1));
@@ -6987,12 +7014,12 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         with_field_fixture_in(classes, |cx, holder, _, _, _| {
             let mut st = s();
             st.pts.insert(holder, BTreeSet::from([7, 8]));
-            let sites = cx.poison_sites(&st, holder, &Some("Parent".to_string()));
+            let sites = cx.poison_sites(&st, holder, &Some("Parent".into()));
             // Every `Parent` site (9 too: `fo_write` drops its fact), the untracked `Parent` objects, not the other class.
-            assert_eq!(sites, BTreeSet::from([7, 8, 9, Ctx::untracked_key(&Some("Parent".to_string()))]));
+            assert_eq!(sites, BTreeSet::from([7, 8, 9, Ctx::untracked_key(&Some("Parent".into()))]));
             // An exactly identified holder marks its own site only.
             st.pts.insert(holder, BTreeSet::from([7]));
-            assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".to_string())), BTreeSet::from([7]));
+            assert_eq!(cx.poison_sites(&st, holder, &Some("Parent".into())), BTreeSet::from([7]));
         });
     }
 
@@ -7308,7 +7335,7 @@ fun main(): i32 {
 }
 "#;
         let (_tcx, _bodies, sums) = check_src_bodies(src);
-        let fid = |c: &str, i: u32| FieldId { class: c.to_string(), index: i };
+        let fid = |c: &str, i: u32| FieldId { class: c.into(), index: i };
         assert!(sums.field_effects("pure").is_empty(), "pure function has empty field effects");
         assert_eq!(sums.field_effects("write_a_f"), FieldEffects::Known(BTreeSet::from([fid("A", 0)])));
         assert_eq!(sums.field_effects("write_a_g"), FieldEffects::Known(BTreeSet::from([fid("A", 1)])));
@@ -7330,16 +7357,16 @@ fun main(): i32 {
             st.fo.insert((7, 1), Own::Dyn(Local(A)));
             st.fo.insert((8, 0), Own::Dyn(Local(A)));
             // Invalidating `Parent.1` leaves `Parent.0` and `Other.0` intact.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 1 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".into(), index: 1 });
             assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
             assert!(!st.fo.contains_key(&(7, 1)) && st.fo_poison.contains(&(7, 1)));
             assert_eq!(st.fo.get(&(8, 0)), Some(&Own::Dyn(Local(A))));
             // Invalidating `Other.0` leaves `Parent.0` intact.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Other".to_string(), index: 0 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Other".into(), index: 0 });
             assert_eq!(st.fo.get(&(7, 0)), Some(&Own::Dyn(Local(A))));
             assert!(!st.fo.contains_key(&(8, 0)) && st.fo_poison.contains(&(8, 0)));
             // Invalidating `Parent.0` drops it and poisons it.
-            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".to_string(), index: 0 });
+            cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".into(), index: 0 });
             assert!(!st.fo.contains_key(&(7, 0)) && st.fo_poison.contains(&(7, 0)));
             run_stmt(cx, &mut st, load);
             assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
@@ -7356,7 +7383,7 @@ fun main(): i32 {
         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
         let body = bodies.iter().find(|b| b.name == "main").unwrap();
         let mut sums = Summaries::default();
-        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
+        sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
         let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let load = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap();
         let (holder, x) = match &load.kind {
@@ -7782,7 +7809,7 @@ fun main(): i32 {
         let load = Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }))), debug: None, region: RegionId(1) };
         let reset_r1 = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(1), dst: Local(0) }, debug: None, region: RegionId(1) };
         let mut sums = Summaries::default();
-        sums.contained_fields.insert(FieldId { class: "Parent".to_string(), index: 0 });
+        sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
         let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".to_string())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
 
         // Case 1: dynamic holder rooted by `r1` loses its root at `RegionReset(r1)`; subsequent read via `contained_fields`

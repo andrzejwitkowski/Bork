@@ -1270,6 +1270,19 @@ fn a_closure_type_as_a_type_argument_is_the_function_type_of_its_signature() {
     assert_clean(include_str!("../programs/build/adaptive_refs/closure_type_argument_flows.bork"));
 }
 
+/// One object, two types: `P<closure>` where it is made and `P<() -> i32>` in the callee. What the callee writes reaches the facts of the caller (#539).
+#[test]
+fn a_callee_that_sees_a_closure_as_a_function_still_changes_the_fields_of_the_object() {
+    let functions = |of: &str| format!("class P<T> {{\n    f: T\n    link: ArenaRef<N>\n    strong: Ref<N>\n}}\nfun up(p: &rw P<{of}>) {{ p.strong = p.link }}");
+    let body = |value: &str| format!("        val n: ArenaRef<N> = N(1)\n        var p = P({value}, n, None)\n        up(&rw p)\n        val r: Ref<N> = p.strong");
+    for (of, value) in [("i32", "7"), ("() -> i32", "{ -> 1 }"), ("FnMut() -> i32", "{ -> 1 }")] {
+        let source = adapting(&functions(of), &body(value));
+        assert_clean(&source);
+        let f = findings_with(&source, scope_class("N"));
+        assert!(f.iter().any(|m| m.starts_with("fn main") && m.contains("scoped arena")), "P<{of}>: {f:#?}");
+    }
+}
+
 /// What a function that calls a closure adapts is known only after every closure body was analysed, also for its callers and through recursion.
 #[test]
 fn a_function_that_calls_a_closure_adapts_nothing_if_no_closure_does() {

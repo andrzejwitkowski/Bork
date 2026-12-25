@@ -2569,7 +2569,7 @@ fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
 /// the type checker answer the same, in both directions. What differs on purpose is named at the end.
 #[test]
 fn the_flows_compare_types_as_the_type_checker_does() {
-    use super::verify::{compatible, Agreed};
+    use super::{lease::ClassKey, verify::{compatible, Agreed}};
     use crate::ty::{ClosureKind, ParamIdx, TyData};
     let mut t = crate::frontend::check("class Cell<T> { value: T }\nclass Box<T> { value: T }\nenum Slot<T> { Empty, Held(value: T) }\nenum Pair<T> { Empty, Held(value: T) }\nclass N { id: i32 }\nfun f(a: Cell<i32>, b: Box<i32>, c: Slot<i32>, d: Pair<i32>, n: N) {}\nfun main() {}\n").tcx;
     let def = |t: &TyCtx, name: &str| t.def_named(name).unwrap_or_else(|| panic!("no {name}"));
@@ -2605,6 +2605,12 @@ fn the_flows_compare_types_as_the_type_checker_does() {
             let want = infer.unify(&mut t, a, b).is_ok();
             let got = [(a, b), (b, a)].map(|(a, b)| compatible(&t, a, b, &mut Agreed::new()));
             assert_eq!(got, [want; 2], "{} and {}", t.display(a), t.display(b));
+            // Two classes that fit each other are one for the facts about their fields. A name without a callable in it is a key of its own.
+            if let (Some(x), Some(y)) = (crate::mono::class_instance_name(&t, a), crate::mono::class_instance_name(&t, b)) {
+                let one = ClassKey::from(x.as_str()) == ClassKey::from(y.as_str());
+                assert!(!want || one, "{x} and {y}");
+                assert!(x == y || !one || x.contains("->") && y.contains("->"), "{x} and {y}");
+            }
             (asked, fit) = (asked + 1, fit + usize::from(want && a != b));
         }
     }
