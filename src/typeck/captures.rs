@@ -1,10 +1,48 @@
-//! What a closure body captures and how it uses it (RFC 0007): the capture list and the kind
-//! (`Fn` reads, `FnMut` also assigns, `FnOnce` also moves a capture out).
+//! What a closure body captures and how it uses it (RFC 0007): the capture list, the call contract
+//! (`Fn` reads, `FnMut` also assigns, `FnOnce` also moves a capture out or calls an `FnOnce`), and
+//! the per-variable [`CaptureMode`] (D1).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::hir::{HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirParam, HirPat, HirPatKind, HirStmt, UseKind};
+use crate::hir::{CaptureMode, HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirParam, HirPat, HirPatKind, HirStmt, UseKind};
 use crate::ty::{ClosureKind, TyId};
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct CaptureWork {
+    pub visits: usize,
+    pub declared_ops: usize,
+    pub alias_ops: usize,
+    pub undo_ops: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CAPTURE_WORK: std::cell::Cell<CaptureWork> = const {
+        std::cell::Cell::new(CaptureWork { visits: 0, declared_ops: 0, alias_ops: 0, undo_ops: 0 })
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_capture_work() {
+    CAPTURE_WORK.set(CaptureWork::default());
+}
+
+#[cfg(test)]
+pub(crate) fn capture_work() -> CaptureWork {
+    CAPTURE_WORK.get()
+}
+
+macro_rules! cap_count {
+    ($field:ident) => {
+        #[cfg(test)]
+        {
+            let mut w = CAPTURE_WORK.get();
+            w.$field += 1;
+            CAPTURE_WORK.set(w);
+        }
+    };
+}
 
 #[derive(Default)]
 struct Scan<'a> {
@@ -13,6 +51,8 @@ struct Scan<'a> {
     /// What calling a value of a type asks of its owner, and what of that decides how the owner is captured (`TyCtx::closure_capture_kind`).
     call_kinds: Option<&'a dyn Fn(TyId) -> (ClosureKind, ClosureKind)>,
     declared: HashSet<String>,
+    /// Undo log for `declared`: names newly inserted at the current or inner scope.
+    declared_undo: Vec<String>,
     /// Every name read or written.
     used: BTreeSet<String>,
     assigned: HashSet<String>,
@@ -20,23 +60,34 @@ struct Scan<'a> {
     moved: Vec<(String, TyId)>,
     /// Names a `move (..)` block inside the body moves in on entry, which the scan of its body does not show.
     block_moved: Vec<String>,
-    /// Names called as a local callable value, calling it is as strong as its kind.
+    /// Nesting depth of `move { ... }` blocks with an omitted capture list.
+    implicit_move_depth: usize,
+    /// Names called as a local callable value; calling it is as strong as its kind.
     called: Vec<String>,
     /// Names whose closure, or the closure in a field of which, is an `FnOnce` and is called.
     used_up: HashSet<String>,
     /// `val alias = captured`: calling the alias calls the captured value.
-    aliases: std::collections::HashMap<String, String>,
+    aliases: HashMap<String, String>,
+    /// Undo log for `aliases`: previous entry before each insert or remove.
+    alias_undo: Vec<(String, Option<String>)>,
 }
 
 /// Names the closure uses from outside (`outer_ty` gives the type of a binding outside it, `None`
-/// for any other name), in name order, the strongest kind its body needs, and the kind that decides how it takes its captures.
-///
-/// The last two differ only where the closure uses up an `FnOnce` held by a field: that makes it an `FnOnce` for everybody who calls it, but an `FnOnce` has copies of its
-/// captures today, and what it writes to them is lost (#558). So the captures are taken as if the call were not there.
-// shortcut: a stand-in for a way to capture each variable. Goes with #558: then the kind says how often the closure may be called and nothing else.
-pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&str) -> Option<TyId>, is_copy: impl Fn(TyId) -> bool, call_kinds: impl Fn(TyId) -> (ClosureKind, ClosureKind), is_vec: impl Fn(TyId) -> bool) -> (Vec<(String, TyId)>, ClosureKind, ClosureKind) {
+/// for any other name), in name order with each capture's [`CaptureMode`] (D1), the strongest call
+/// contract its body needs, and the temporary `capture_kind` kept until the HIR/MIR/LLVM wiring commit.
+pub(super) fn analyze(
+    is_move: bool,
+    params: &[HirParam],
+    body: &HirBlock,
+    outer_ty: impl Fn(&str) -> Option<TyId>,
+    is_copy: impl Fn(TyId) -> bool,
+    call_kinds: impl Fn(TyId) -> (ClosureKind, ClosureKind),
+    is_vec: impl Fn(TyId) -> bool,
+) -> (Vec<(String, TyId, CaptureMode)>, ClosureKind, ClosureKind) {
     let mut scan = Scan { is_vec: Some(&is_vec), call_kinds: Some(&call_kinds), ..Scan::default() };
-    scan.declared.extend(params.iter().map(|p| p.name.clone()));
+    for p in params {
+        scan.declare(&p.name);
+    }
     scan.block(body);
     for name in std::mem::take(&mut scan.block_moved) {
         if let Some(ty) = outer_ty(&name) {
@@ -58,21 +109,48 @@ pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&s
             ClosureKind::FnOnce => scan.moved.push((name, ty)),
         }
     }
-    let captures: Vec<(String, TyId)> = scan
+    let used: Vec<(String, TyId)> = scan
         .used
         .iter()
         .filter_map(|name| Some((name.clone(), outer_ty(name)?)))
         .collect();
-    let captured = |name: &String| captures.iter().any(|(c, _)| c == name);
+    let captured_names: HashSet<&str> = used.iter().map(|(n, _)| n.as_str()).collect();
     // Moving a Copy value out of its binding only copies it, which is a read.
-    let capture_kind = if scan.moved.iter().any(|(n, t)| captured(n) && !is_copy(*t)) {
+    let moved_non_copy: HashSet<&str> = scan
+        .moved
+        .iter()
+        .filter(|(n, t)| captured_names.contains(n.as_str()) && !is_copy(*t))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let any_moved = !moved_non_copy.is_empty();
+    let any_assigned = scan.assigned.iter().any(|n| captured_names.contains(n.as_str()));
+    let capture_kind = if any_moved {
         ClosureKind::FnOnce
-    } else if scan.assigned.iter().any(captured) {
+    } else if any_assigned {
         ClosureKind::FnMut
     } else {
         ClosureKind::Fn
     };
-    let kind = if scan.used_up.iter().any(captured) { ClosureKind::FnOnce } else { capture_kind };
+    let kind = if scan.used_up.iter().any(|n| captured_names.contains(n.as_str())) {
+        ClosureKind::FnOnce
+    } else {
+        capture_kind
+    };
+    // D1: pure `FnMut` (and `FnMut` + `FnOnce` field call) keeps `ByAddress` for read-only siblings;
+    // mixed `FnOnce` (moves + writes) uses `ByValue` for read-only, `ByAddress` for written-only, and `InPlace` for moved.
+    let captures = used
+        .into_iter()
+        .map(|(name, ty)| {
+            let mode = if is_move || moved_non_copy.contains(name.as_str()) {
+                CaptureMode::InPlace
+            } else if scan.assigned.contains(&name) || (any_assigned && !any_moved) {
+                CaptureMode::ByAddress
+            } else {
+                CaptureMode::ByValue
+            };
+            (name, ty, mode)
+        })
+        .collect();
     (captures, kind, capture_kind)
 }
 
@@ -86,14 +164,57 @@ fn root(e: &HirExpr) -> Option<&str> {
 }
 
 impl Scan<'_> {
+    fn mark(&self) -> (usize, usize) {
+        (self.declared_undo.len(), self.alias_undo.len())
+    }
+
+    fn restore(&mut self, (declared_mark, alias_mark): (usize, usize)) {
+        while self.declared_undo.len() > declared_mark {
+            if let Some(name) = self.declared_undo.pop() {
+                self.declared.remove(&name);
+                cap_count!(undo_ops);
+            }
+        }
+        while self.alias_undo.len() > alias_mark {
+            if let Some((name, prev)) = self.alias_undo.pop() {
+                match prev {
+                    Some(v) => {
+                        self.aliases.insert(name, v);
+                    }
+                    None => {
+                        self.aliases.remove(&name);
+                    }
+                }
+                cap_count!(undo_ops);
+            }
+        }
+    }
+
+    fn declare(&mut self, name: &str) {
+        cap_count!(declared_ops);
+        if self.declared.insert(name.to_string()) {
+            self.declared_undo.push(name.to_string());
+        }
+    }
+
+    fn set_alias(&mut self, name: &str, value: Option<String>) {
+        cap_count!(alias_ops);
+        let prev = match value {
+            Some(v) => self.aliases.insert(name.to_string(), v),
+            None => self.aliases.remove(name),
+        };
+        self.alias_undo.push((name.to_string(), prev));
+    }
+
     fn block(&mut self, b: &HirBlock) {
         // Names declared inside a block go out of scope with it, so an outer name or alias it shadowed is back.
-        let (declared, aliases) = (self.declared.clone(), self.aliases.clone());
+        let mark = self.mark();
         b.stmts.iter().for_each(|s| self.stmt(s));
-        (self.declared, self.aliases) = (declared, aliases);
+        self.restore(mark);
     }
 
     fn stmt(&mut self, s: &HirStmt) {
+        cap_count!(visits);
         match s {
             HirStmt::Return { value } => value.iter().for_each(|v| self.expr(v)),
             HirStmt::Block(inner) => self.block(inner),
@@ -103,13 +224,14 @@ impl Scan<'_> {
                         self.block_moved.push(name.clone());
                     }
                 }
-                let outer = std::mem::take(&mut self.used);
-                self.block(body);
                 // An omitted list moves in every outer name the body uses (sema's `resolve_move_captures`).
                 if captures.is_none() {
-                    self.block_moved.extend(self.used.iter().cloned());
+                    self.implicit_move_depth += 1;
                 }
-                self.used.extend(outer);
+                self.block(body);
+                if captures.is_none() {
+                    self.implicit_move_depth -= 1;
+                }
             }
             HirStmt::VarDecl { name, value, .. } => {
                 self.expr(value);
@@ -117,11 +239,8 @@ impl Scan<'_> {
                     HirExprKind::Ident { name: from, .. } if !self.declared.contains(from) => Some(from.clone()),
                     _ => None,
                 };
-                self.declared.insert(name.clone());
-                match alias {
-                    Some(from) => self.aliases.insert(name.clone(), from),
-                    None => self.aliases.remove(name),
-                };
+                self.declare(name);
+                self.set_alias(name, alias);
             }
             HirStmt::Expr(value) => self.expr(value),
             HirStmt::Assign { target, value } => {
@@ -141,10 +260,10 @@ impl Scan<'_> {
             }
             HirStmt::For { name, iter, body } => {
                 self.expr(iter);
-                let declared = self.declared.clone();
-                self.declared.insert(name.clone());
+                let mark = self.mark();
+                self.declare(name);
                 self.block(body);
-                self.declared = declared;
+                self.restore(mark);
             }
             HirStmt::While { cond, body } => {
                 self.expr(cond);
@@ -159,6 +278,9 @@ impl Scan<'_> {
         let outer = !self.declared.contains(name);
         if outer {
             self.used.insert(name.to_string());
+            if self.implicit_move_depth > 0 {
+                self.block_moved.push(name.to_string());
+            }
         }
         outer
     }
@@ -177,9 +299,7 @@ impl Scan<'_> {
 
     fn pat(&mut self, p: &HirPat) {
         match &p.kind {
-            HirPatKind::Bind { name, .. } => {
-                self.declared.insert(name.name.clone());
-            }
+            HirPatKind::Bind { name, .. } => self.declare(&name.name),
             HirPatKind::Variant { fields, .. } => fields.iter().for_each(|f| self.pat(f)),
             HirPatKind::Some(inner) => self.pat(inner),
             HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => {}
@@ -187,6 +307,7 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &HirExpr) {
+        cap_count!(visits);
         use HirExprKind as K;
         match &e.kind {
             K::Int { .. } | K::Float { .. } | K::Str { .. } | K::Bool { .. } | K::None => {}
@@ -214,22 +335,22 @@ impl Scan<'_> {
             K::ObjectConstruct { fields, .. } | K::EnumConstruct { fields, .. } => fields.iter().for_each(|x| self.expr(x)),
             K::ObjectField { receiver, .. } | K::Field { receiver, .. } => self.expr(receiver),
             K::PresenceMatch { bindings, some_block, none_block } => {
-                let declared = self.declared.clone();
+                let mark = self.mark();
                 for b in bindings.iter() {
                     self.expr(&b.value);
-                    self.declared.insert(b.name.name.clone());
+                    self.declare(&b.name.name);
                 }
                 self.block(some_block);
-                self.declared = declared;
+                self.restore(mark);
                 none_block.iter().for_each(|b| self.block(b));
             }
             K::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {
-                    let declared = self.declared.clone();
+                    let mark = self.mark();
                     self.pat(&arm.pat);
                     self.block(&arm.body);
-                    self.declared = declared;
+                    self.restore(mark);
                 }
             }
             K::Binary { lhs, rhs, .. } => {
@@ -264,6 +385,7 @@ impl Scan<'_> {
                     }
                 }
                 if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {
+                    cap_count!(alias_ops);
                     match self.aliases.get(name) {
                         Some(from) => self.called.push(from.clone()),
                         None if !self.declared.contains(name) => self.called.push(name.clone()),
@@ -289,11 +411,13 @@ impl Scan<'_> {
             }
             // A plain closure works on our bindings: what its body does to one it does to ours. Its parameters and locals stay its own.
             K::Closure { params, body, .. } => {
-                let (declared, aliases) = (self.declared.clone(), self.aliases.clone());
-                self.declared.extend(params.iter().map(|p| p.name.clone()));
-                params.iter().for_each(|p| drop(self.aliases.remove(&p.name)));
+                let mark = self.mark();
+                for p in params {
+                    self.declare(&p.name);
+                    self.set_alias(&p.name, None);
+                }
                 self.block(body);
-                (self.declared, self.aliases) = (declared, aliases);
+                self.restore(mark);
             }
         }
     }

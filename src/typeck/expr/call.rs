@@ -338,8 +338,8 @@ pub(super) fn finish_call(
     super::super::solve::select_where_possible(env);
 
     for arg in &checked_args {
-        if let HirExprKind::Closure { captures, capture_kind: kind, is_move: false, .. } = &arg.kind {
-            check_closure_borrows(&name, receiver.as_ref(), &checked_args, captures, *kind, env, arg.span);
+        if let HirExprKind::Closure { captures, is_move: false, .. } = &arg.kind {
+            check_closure_borrows(&name, receiver.as_ref(), &checked_args, captures, env, arg.span);
         }
     }
 
@@ -545,11 +545,12 @@ fn check_closure_body(
     env.loop_depth = outer_loops;
 
     env.mismatch("closure body", body_ty, closure_ret, None);
-    let (used, kind, capture_kind) = super::super::captures::analyze(&params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
+    let (used, kind, capture_kind) = super::super::captures::analyze(closure.is_move, &params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
     if let Some(listed) = &closure.captures {
-        check_capture_list(listed, &used, env);
+        let names: Vec<(String, TyId)> = used.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+        check_capture_list(listed, &names, env);
     }
-    let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty)| HirCapture { name, ty }).collect();
+    let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty, mode)| HirCapture { name, ty, mode }).collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
     env.tcx.set_closure_capture_kind(ty, capture_kind);
@@ -760,13 +761,14 @@ fn borrowed_root(hir: &HirExpr) -> Option<(&str, bool)> {
     }
 }
 
-/// A plain closure argument views what it captures (and writes it when it is `FnMut`), so a capture of a name
-/// that another operand of the same call borrows `&rw` (or `&` while the closure writes) is aliased (#288).
-fn check_closure_borrows(name: &str, receiver: Option<&Checked>, args: &[Checked], captures: &[HirCapture], kind: crate::ty::ClosureKind, env: &mut Env<'_>, span: Option<Span>) {
-    let writes = kind != crate::ty::ClosureKind::Fn;
+/// A plain closure argument views what it captures (and writes the specific captures taken `ByAddress`),
+/// so a capture of a name that another operand of the same call borrows `&rw` (or `&` while that capture is
+/// written) is aliased (#288, #558).
+fn check_closure_borrows(name: &str, receiver: Option<&Checked>, args: &[Checked], captures: &[HirCapture], env: &mut Env<'_>, span: Option<Span>) {
     for checked in receiver.into_iter().chain(args) {
         let Some((root, rw)) = borrowed_root(&checked.hir) else { continue };
-        if (rw || writes) && captures.iter().any(|c| c.name == root) {
+        let Some(cap) = captures.iter().find(|c| c.name == root) else { continue };
+        if rw || cap.mode == crate::hir::CaptureMode::ByAddress {
             let mode = if rw { format!("`&rw {root}`") } else { format!("`&{root}`") };
             env.error(format!("the closure passed to `{name}` captures `{root}`, which an operand borrows ({mode})"), span);
             return;

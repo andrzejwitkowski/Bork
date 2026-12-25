@@ -189,11 +189,12 @@ pub enum CaptureMode {
     InPlace,
 }
 
-/// An outer binding a closure uses; `ty` is the binding's type.
+/// An outer binding a closure uses; `ty` is the binding's type and `mode` says how the closure takes it (RFC 0007, D1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirCapture {
     pub name: String,
     pub ty: TyId,
+    pub mode: CaptureMode,
 }
 
 pub use crate::ty::ClosureKind;
