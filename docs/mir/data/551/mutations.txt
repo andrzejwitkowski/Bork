@@ -10,8 +10,19 @@ a bound Fn* is not looked at: caught by a_binding_with_the_name_of_something_els
 a number counts as an unknown type: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 an unknown type is said to be not callable: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 a wrong binding is reported again: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
-an unknown type is reported again at the end: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the kind of a closure known late is not looked up: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+every call of a binding of unknown type is reported: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing, reporting_unknown_types_takes_linear_work
+an unknown type is reported again at the end: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+a report hides the other open types: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing
+a report hides what is wrong with a type found later: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing
+a report is kept by the variable of that moment: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing
+every report walks over all open types: caught by reporting_unknown_types_takes_linear_work
+a report takes the open types of that kind off the list: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing, reporting_unknown_types_takes_linear_work
+field: the closure it holds is not asked for its kind: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: an FnMut is an Fn: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: an Fn is an FnMut: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
+field: an FnOnce is an FnMut: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
+field: only a field of the captured object itself: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
 build_call decides again, by name and type: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
 build_call decides again, by the scope alone: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 build_call takes every call for a direct one: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
@@ -31,4 +42,4 @@ the arena of what is printed: by the name: caught by a_binding_with_the_name_of_
 the arena of a vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of a returned vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of what is pushed: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
-33 of 33 caught
+44 of 44 caught

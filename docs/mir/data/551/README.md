@@ -3,11 +3,12 @@
     KEEP
     CAUSE: which function a call calls was asked three times or more, by name and by type: for the signature, for the HIR, and again after the type checker. A binding whose type did not (yet) say "callable" was passed over
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
-    PROGRAMS: 98, each with a name something else has and with a name nothing has. c99c1a3 gets 45 wrong, now none
-    SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument, each reached from `main`. With c99c1a3 2208 differ between the two names, now none. In 31 the compiler stops with an internal error, with either name and with both compilers: #557
-    CORPUS: 825 programs: 535 with the same machine code, 285 refused with the same words, 5 expected fixes, which are the five new programs
-    MUTATIONS: 33 of 33 caught. The first run caught 27; the six others were gaps in the programs, and closing them found one more mistake in the change (a bare field call was not one for sema)
-    WORK: no new walk. Time for 1000 to 4000 calls in one function as before
+    PROGRAMS: 105, each with a name something else has and with a name nothing has. c99c1a3 gets 51 wrong, now none
+    SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument. All were compared, 5513 are decided and right: 757 SAME_MIR, 2557 SAME_REFUSAL,
+            2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error, with either name and with both compilers. That is no pass
+    CORPUS: 826 programs: 535 with the same machine code, 285 refused with the same words, 6 expected fixes, which are the six new programs
+    MUTATIONS: 44 of 44 of the compiler and 20 of 20 of the scripts caught
+    WORK: no new walk. An unknown type that is called costs 25 lookups, for 100, 1000 and 10,000 of them; the first version of this change needed n²/2
     SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`. Both with any name
 
 BASE is c99c1a3, one runtime archive for both (sha256 e997f09815c5cd90..). No change to the runtime, the ABI, or what HIR and MIR look like.
@@ -47,8 +48,23 @@ How each path found its target in BASE. A: calls the wrong thing silently. B: re
 - `check_call` asks the scope first: a binding goes to `check_local_call` and never comes back; a method or a field goes to `this`; the rest of the function sees only names of the top level, so the checks for a local in four places are gone. `check_function_call` is the one way to a function, for a name and for the factory of a vector.
 - `CallTarget` (`Local`, `Direct`) goes from there through `finish_call` to `build_call`, which writes it down as before (`UseKind::Copy` for a local). Whether it is a builtin with overloads is asked of the target.
 - `HirExpr::direct_callee` is the one question afterwards: `captures`, `return_rules`, `escape`, `mono`, the MIR builder. Sema works on the AST and asks its own scope and the members typeck recorded.
-- The type of a binding is settled before it is asked. If it is an inference variable the call is refused: ``cannot call `f`: its type is not known here; annotate the binding with a function type``, once, and nothing is added at the end of the body. A number that is still a literal is "not callable (has type i32)".
+- The type of a binding is settled before it is asked. If it is an inference variable the call is refused: ``cannot call `f`: its type is not known here; annotate the binding with a function type``. More below. A number that is still a literal is "not callable (has type i32)".
 - The kind of a closure whose type was found on the way is looked up (`callable_kind`), or an `FnMut` called in a closure would have made that an `Fn`.
+
+### An unknown type is reported once
+
+The report belongs to the binding (`Binding::unknown_call`), so a second call of it says nothing new. The open type goes on a list, and at the end of the body `report_uninferred`, which walks over all
+open types anyway, leaves out its message for those on it. It compares what stands for each type **then**: two open types may have become one since, and one that was found later is no longer open.
+Only the message is left out. Every entry is checked as before (a type parameter that turned out to be a borrow is still an error), a parameter that nobody calls is still reported, and two parameters
+that get the same type later are two mistakes.
+
+The first version took the entries of that type out of the list at each report. That walked over all of them (n²/2) and dropped the later check with them.
+
+### The closure around a call of a field
+
+`captures.rs` asked for the kind of a called closure only if a name holds it. `{ -> this.on(1) }` was an `Fn` with an `FnMut` in `on`, on c99c1a3 as well; the bare `on(1)` of this change would have been a
+second way to write the mistake. Now an `FnMut` held by a field counts as an assignment to that field, which made the closure an `FnMut` already, and an `FnOnce` uses the object up. The callee in the HIR has
+the type of the field, so there is nothing to look up. An object the closure makes itself is its own. What remains of #555: an alias (`val g = this.on; g(1)`), the arguments, an `FnOnce` called twice.
 
 **What was accepted and is refused now.** Each called or judged the wrong thing before; no program of the corpus does any of it:
 
@@ -56,7 +72,8 @@ How each path found its target in BASE. A: calls the wrong thing silently. B: re
 - a call of a binding whose type is not known there, where a function of that name exists;
 - type arguments for a local or a field, `f::<i32>(1)`, where a generic function `f` exists;
 - `s = concat(t, "c")` with a local `concat`, where the bytes of the result may live in an arena that ends before `s`: it was taken for the builtin, which makes a new string;
-- a closure for an `Fn` bound that calls a captured `FnMut`, if the type of that one was found on the way (it called the global function before).
+- a closure for an `Fn` bound that calls a captured `FnMut`, if the type of that one was found on the way (it called the global function before);
+- a closure for an `Fn` bound that calls an `FnMut` or an `FnOnce` held by a field, and one for an `FnMut` bound that calls an `FnOnce` there. This is not about the name.
 
 ## The tests
 
@@ -67,16 +84,32 @@ How each path found its target in BASE. A: calls the wrong thing silently. B: re
    In HIR `direct_callee` says the same (`the_callee_of_a_call_says_what_is_called`).
 3. `bork FILE` and `bork build` accept and refuse the same programs with the same words; the programs end with their exit code, on the release runtime and on the debug runtime under the lease audit.
 
-`programs.tsv` is what both compilers make of each program (`programs.py`). `search.py` makes 5544 more. Sema was asked separately whether its scope knows every kind of binding and forgets it at the right place (block, `for`, `while`, `if val`, `when`, closure, `move` block, another function): 17 programs, three of them are in the fixture. `search.py` for the new compiler says
+`programs.tsv` is what both compilers make of each program (`programs.py`). `search.py` makes 5544 more. Sema was asked separately whether its scope knows every kind of binding and forgets it at the right place (block, `for`, `while`, `if val`, `when`, closure, `move` block, another function): 17 programs, three of them are in the fixture. ### The search
 
-    {'same': 5544, 'accepted': 1302, 'free name: compiler dies': 31, 'compiler dies (taken name)': 31, 'compiler dies (free name)': 31, 'refused': 4211}
+`search.py` gives a verdict for every program and ends with 0 only if all 5544 have one and none is FAIL, BLOCKED or NOT_RUN. It compares both names with NEW, the free name with BASE, and looks for the
+call through the value in the MIR of `go`. A compiler that dies, says "internal error" with whatever exit code, or refuses without a diagnostic has refused nothing (`verdict.py`, also used by `compare.py`
+and `programs.py`). The 31 programs of #557 are listed by name in `known_557.txt` with the exact error: a new one is a FAIL also if an old one is gone, and an old one that ends in another way is a
+FAIL until it is taken off the list. `search.tsv.gz` has the row of each program, and of the fixes what BASE did.
 
-and for c99c1a3 `'same': 3336`, with 8 programs accepted that the free name shows to be wrong. An accepted program counts only if its MIR has the call through the value. (The first version of the search
-never called the function in question from `main`, so its MIR was not there to compare; the review found that. The numbers are those of the version that does.)
+`test_search.py` runs the scripts with compilers that are shell scripts: killed, the same panic twice, an internal error with exit 1, no diagnostic, a time out, a MIR without the call or with the call
+elsewhere, another result, programs missing, the listed error and a new one in its place. `mutate_harness.py` takes the checks out one at a time.
+
+(The first version never called the function in question from `main`, so there was no MIR to compare. The review found that.)
 
 ## The work
 
-The scope is asked once for a call of a local, where it was asked twice to four times. In a method a call of a top-level name also looks through the fields of the class, as every bare name does. The report about an unknown type looks through the open type parameters of the function; this happens only for a program that is refused.
+The scope is asked once for a call of a local, where it was asked twice to four times. In a method a call of a top-level name also looks through the fields of the class, as every bare name does.
+
+Reports about unknown types, counted (`reporting_unknown_types_takes_linear_work`): `n` closures in one function, each with a parameter of unknown type, in the whole type checker.
+
+| lookups of a type | n = 100 | 1000 | 2000 | 10,000 |
+|---|---|---|---|---|
+| first version, the parameter is not called | 2,606 | 26,006 | 52,006 | |
+| first version, it is called | 7,156 | 521,506 | 2,043,006 | |
+| now, it is not called | 2,602 | 26,002 | | 260,002 |
+| now, it is called | 2,502 | 25,002 | | 250,002 |
+
+(The program of the first two rows has one variable more.) Every entry of the list that is visited costs one lookup, so the difference between the first two rows is the visits: about n²/2. A program without such a call pays for an empty list.
 
 | `bork FILE`, calls in one function | 1000 | 2000 | 4000 |
 |---|---|---|---|
@@ -89,10 +122,12 @@ Dev profile, best of three. That four times the calls take ten times as long is 
 ## Limits
 
 - A signature is not inferred from a call. `Cell({ f -> f(1) })` needs an annotation, also where only one type is possible.
-- A call through a value does not check who owns its arguments, an `FnOnce` can be called twice, and an `FnMut` in a field does not make the closure that calls it an `FnMut`: #555, on BASE with any name.
+- A call through a value does not check who owns its arguments, an `FnOnce` can be called twice, and an alias of a field hides its kind: #555, on BASE with any name.
 - A number that is read after `move` is an internal compiler error: #557, on BASE too.
 - `None(..)` is the literal `None` in a call, also with a binding `None`: refused with "only named functions can be called".
 
 ## Files
 
-`compare.py`, `compare.tsv`: the corpus, with the old and the new outcome of the expected fixes written down. `programs.py`, `programs.tsv`: the programs. `search.py`: the combinations. `mutate.py`, `mutations.txt`: the mutations with the tests that caught them.
+`compare.py`, `compare.tsv`: the corpus, with the old and the new outcome of the expected fixes written down. `programs.py`, `programs.tsv`: the programs. `search.py`, `known_557.txt`, `search.tsv.gz`: the
+combinations. `verdict.py`: how a run of a compiler ended. `test_search.py`, `mutate_harness.py`, `mutations_harness.txt`: the tests of the scripts. `mutate.py`, `mutations.txt`: the mutations of the
+compiler with the tests that caught them. CI does not run what is in this directory.
