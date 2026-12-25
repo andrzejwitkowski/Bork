@@ -343,6 +343,7 @@ impl<'a> FnBuilder<'a> {
                     .chain(self.mono.hir.enums.iter().flat_map(|e| e.variants.iter().enumerate().map(|(i, v)| (format!("{}@{i}", e.name), v.fields.iter().map(|f| f.ty).collect()))))
                     .collect(),
             ),
+            env_modes: function.env_modes.clone(),
         })
     }
 

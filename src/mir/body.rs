@@ -380,6 +380,8 @@ pub struct Body {
     pub ret: Local,
     /// Field types of every class instance by mono name, so the verifier can type a projected place (#412).
     pub classes: std::rc::Rc<std::collections::HashMap<String, Vec<TyId>>>,
+    /// Per-capture modes of a lifted closure body (empty for ordinary functions; `INV-2.1`, `#558`).
+    pub env_modes: Vec<crate::hir::CaptureMode>,
 }
 
 impl Body {

@@ -54,6 +54,7 @@ fn body(e: &Env, stmts: Vec<StmtKind>, t: TermKind) -> Body {
         abi: CallAbi::default(),
         ret: Local(0),
         classes: Default::default(),
+        env_modes: Vec::new(),
     }
 }
 
@@ -369,6 +370,7 @@ fn lbody(e: &Env, blocks: Vec<Vec<(RegionId, StmtKind)>>, terms: Vec<TermKind>) 
         abi: CallAbi::default(),
         ret: Local(0),
         classes: Default::default(),
+        env_modes: Vec::new(),
     }
 }
 

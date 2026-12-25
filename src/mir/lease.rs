@@ -868,8 +868,22 @@ pub struct Summaries {
     views: BTreeMap<String, String>,
     /// #530: the parameter types and the return type of each uniquely named body (`verify::check_flows`).
     sigs: BTreeMap<String, (Vec<TyId>, TyId)>,
+    /// #558: per-capture modes of each lifted closure body (`INV-2.1`, checked by `verify.rs`).
+    env_modes: BTreeMap<String, Vec<crate::hir::CaptureMode>>,
     /// #558: whether each capture parameter of a lifted closure body is never written/borrowed `&rw` in that body.
     read_only_captures: BTreeMap<String, Vec<bool>>,
+}
+
+impl Summaries {
+    /// Per-capture modes recorded for lifted closure `function` (`INV-2.1`, `#558`).
+    pub fn env_modes(&self, function: &str) -> Option<&[crate::hir::CaptureMode]> {
+        self.env_modes.get(function).map(Vec::as_slice)
+    }
+
+    /// Whether capture `i` of lifted closure `function` is never written, mutably borrowed, or passed `ByAddress`.
+    pub fn capture_read_only(&self, function: &str, i: usize) -> Option<bool> {
+        self.read_only_captures.get(function).and_then(|v| v.get(i).copied())
+    }
 }
 
 /// Whether lifted closure `body` never writes, mutably borrows, or passes `ByAddress` its capture argument `i`.
@@ -1012,6 +1026,10 @@ impl Summaries {
         let sig_of = |b: &Body| Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty));
         let sigs = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
+        effect_only.env_modes = closure_bodies
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), unique.get(name)?.env_modes.clone())))
+            .collect();
         effect_only.read_only_captures = closure_bodies
             .iter()
             .filter_map(|&name| {
@@ -1163,6 +1181,7 @@ fn build_final_summaries(
         // Without Phase B its other premises were dropped, and this one with them.
         closures_keep: effect_only.closures_keep && phase_b.is_some(),
         captures_refs_only: effect_only.captures_refs_only.clone(),
+        env_modes: effect_only.env_modes.clone(),
         read_only_captures: effect_only.read_only_captures.clone(),
         views: effect_only.views.clone(),
         sigs: effect_only.sigs.clone(),
