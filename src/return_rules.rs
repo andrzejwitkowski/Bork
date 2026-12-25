@@ -76,10 +76,7 @@ impl ReturnForm<'_> {
     /// `Some`, `!!`, `?:`, `if`, or `when` whose branch ends in one.
     fn is_fresh_string(&self, expr: &HirExpr) -> bool {
         match &expr.kind {
-            HirExprKind::Call { callee, .. } => matches!(
-                &callee.kind,
-                HirExprKind::Ident { name, .. } if builtins::is_string_alloc(name)
-            ),
+            HirExprKind::Call { callee, .. } => callee.direct_callee().is_some_and(builtins::is_string_alloc),
             HirExprKind::Some(inner)
             | HirExprKind::Unary { expr: inner, .. } => self.is_fresh_string(inner),
             HirExprKind::Binary { op: BinOp::Elvis, lhs, rhs } => {

@@ -1,0 +1,174 @@
+# Programs of fnonce.py in which an `FnOnce` runs more than once, or is handed on as something that may: accepted by c99c1a3 and still accepted. Mistakes, tracked in #555, and no pass. By name: a new one
+# is a FAIL, and so is one of these that is refused, until it is taken out here. The list has to be empty before #555 is closed.
+parameter | twice
+parameter | loop
+parameter | branch, then again
+parameter | closure by name, twice
+parameter | alias of the closure, twice
+parameter | move closure by name, twice
+parameter | handed on, called twice
+parameter | handed on to a bound, called twice
+parameter | closure handed on, called twice
+parameter | closure handed on to a bound, called twice
+parameter with a bound | twice
+parameter with a bound | loop
+parameter with a bound | branch, then again
+parameter with a bound | closure by name, twice
+parameter with a bound | alias of the closure, twice
+parameter with a bound | move closure by name, twice
+parameter with a bound | handed on to a bound, called twice
+parameter with a bound | closure handed on, called twice
+parameter with a bound | closure handed on to a bound, called twice
+parameter with a bound | in an FnOnce field, twice
+alias of a parameter | twice
+alias of a parameter | loop
+alias of a parameter | branch, then again
+alias of a parameter | closure by name, twice
+alias of a parameter | alias of the closure, twice
+alias of a parameter | move closure by name, twice
+alias of a parameter | handed on, called twice
+alias of a parameter | handed on to a bound, called twice
+alias of a parameter | closure handed on, called twice
+alias of a parameter | closure handed on to a bound, called twice
+annotated local | twice
+annotated local | loop
+annotated local | branch, then again
+annotated local | closure by name, twice
+annotated local | alias of the closure, twice
+annotated local | move closure by name, twice
+annotated local | handed on, called twice
+annotated local | handed on to a bound, called twice
+annotated local | closure handed on, called twice
+annotated local | closure handed on to a bound, called twice
+annotated local | in an FnOnce field, twice
+field, this. | twice
+field, this. | loop
+field, this. | branch, then again
+field, this. | closure by name, twice
+field, this. | alias of the closure, twice
+field, this. | move closure by name, twice
+field, this. | handed on, called twice
+field, this. | handed on to a bound, called twice
+field, this. | closure handed on, called twice
+field, this. | closure handed on to a bound, called twice
+field, bare | handed on, called twice
+field, bare | handed on to a bound, called twice
+field of a local | twice
+field of a local | loop
+field of a local | branch, then again
+field of a local | closure by name, twice
+field of a local | alias of the closure, twice
+field of a local | move closure by name, twice
+field of a local | handed on, called twice
+field of a local | handed on to a bound, called twice
+field of a local | closure handed on, called twice
+field of a local | closure handed on to a bound, called twice
+field of a local | in an FnOnce field, twice
+field of a field | twice
+field of a field | loop
+field of a field | branch, then again
+field of a field | closure by name, twice
+field of a field | alias of the closure, twice
+field of a field | move closure by name, twice
+field of a field | handed on, called twice
+field of a field | handed on to a bound, called twice
+field of a field | closure handed on, called twice
+field of a field | closure handed on to a bound, called twice
+field of a field | in an FnOnce field, twice
+field behind an ArenaRef | twice
+field behind an ArenaRef | loop
+field behind an ArenaRef | branch, then again
+field behind an ArenaRef | closure by name, twice
+field behind an ArenaRef | alias of the closure, twice
+field behind an ArenaRef | move closure by name, twice
+field behind an ArenaRef | handed on, called twice
+field behind an ArenaRef | handed on to a bound, called twice
+field behind an ArenaRef | closure handed on, called twice
+field behind an ArenaRef | closure handed on to a bound, called twice
+field behind a Ref | twice
+field behind a Ref | loop
+field behind a Ref | branch, then again
+field behind a Ref | closure by name, twice
+field behind a Ref | alias of the closure, twice
+field behind a Ref | move closure by name, twice
+field behind a Ref | handed on, called twice
+field behind a Ref | handed on to a bound, called twice
+field behind a Ref | closure handed on, called twice
+field behind a Ref | closure handed on to a bound, called twice
+generic field | twice
+generic field | loop
+generic field | branch, then again
+generic field | closure by name, twice
+generic field | alias of the closure, twice
+generic field | move closure by name, twice
+generic field | handed on, called twice
+generic field | handed on to a bound, called twice
+generic field | closure handed on, called twice
+generic field | closure handed on to a bound, called twice
+generic field | in an FnOnce field, twice
+alias of a field, this. | twice
+alias of a field, this. | loop
+alias of a field, this. | branch, then again
+alias of a field, this. | closure by name, twice
+alias of a field, this. | alias of the closure, twice
+alias of a field, this. | move closure by name, twice
+alias of a field, this. | handed on, called twice
+alias of a field, this. | handed on to a bound, called twice
+alias of a field, this. | closure handed on, called twice
+alias of a field, this. | closure handed on to a bound, called twice
+alias of a field, this. | in an FnOnce field, twice
+alias of a field, bare | twice
+alias of a field, bare | loop
+alias of a field, bare | branch, then again
+alias of a field, bare | closure by name, twice
+alias of a field, bare | alias of the closure, twice
+alias of a field, bare | move closure by name, twice
+alias of a field, bare | handed on, called twice
+alias of a field, bare | handed on to a bound, called twice
+alias of a field, bare | closure handed on, called twice
+alias of a field, bare | closure handed on to a bound, called twice
+alias of a field, bare | in an FnOnce field, twice
+annotated alias of a field | twice
+annotated alias of a field | loop
+annotated alias of a field | branch, then again
+annotated alias of a field | closure by name, twice
+annotated alias of a field | alias of the closure, twice
+annotated alias of a field | move closure by name, twice
+annotated alias of a field | handed on, called twice
+annotated alias of a field | handed on to a bound, called twice
+annotated alias of a field | closure handed on, called twice
+annotated alias of a field | closure handed on to a bound, called twice
+annotated alias of a field | in an FnOnce field, twice
+alias of a field of a local | twice
+alias of a field of a local | loop
+alias of a field of a local | branch, then again
+alias of a field of a local | closure by name, twice
+alias of a field of a local | alias of the closure, twice
+alias of a field of a local | move closure by name, twice
+alias of a field of a local | handed on, called twice
+alias of a field of a local | handed on to a bound, called twice
+alias of a field of a local | closure handed on, called twice
+alias of a field of a local | closure handed on to a bound, called twice
+alias of a field of a local | in an FnOnce field, twice
+type found late | handed on, called twice
+type found late | handed on to a bound, called twice
+type found late, annotated alias | twice
+type found late, annotated alias | loop
+type found late, annotated alias | branch, then again
+type found late, annotated alias | closure by name, twice
+type found late, annotated alias | alias of the closure, twice
+type found late, annotated alias | move closure by name, twice
+type found late, annotated alias | handed on, called twice
+type found late, annotated alias | handed on to a bound, called twice
+type found late, annotated alias | closure handed on, called twice
+type found late, annotated alias | closure handed on to a bound, called twice
+type found late, alias | twice
+type found late, alias | loop
+type found late, alias | branch, then again
+type found late, alias | closure by name, twice
+type found late, alias | alias of the closure, twice
+type found late, alias | move closure by name, twice
+type found late, alias | handed on, called twice
+type found late, alias | handed on to a bound, called twice
+type found late, alias | closure handed on, called twice
+type found late, alias | closure handed on to a bound, called twice

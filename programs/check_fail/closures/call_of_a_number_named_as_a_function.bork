@@ -1,0 +1,10 @@
+// diag: binding `f` is not callable (has type i32)
+// at: 9:12
+// #551: the global `f` used to be called instead.
+fun f(n: i32): i32 {
+    return 100
+}
+fun main(): i32 {
+    val f = 5
+    return f(1)
+}

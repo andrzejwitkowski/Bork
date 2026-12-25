@@ -8,7 +8,7 @@ use crate::ty::{FnSig, Predicate, TraitRef, TyId};
 
 use super::super::env::{Checked, Env};
 use super::super::MemberRef;
-use super::call::{finish_call, fresh_params, subst_sig, CallSite};
+use super::call::{finish_call, fresh_params, subst_sig, CallSite, CallTarget};
 use super::{check_ident, synthesize};
 
 /// `receiver.method(args)`; the receiver is borrowed for the call.
@@ -77,11 +77,7 @@ pub(super) fn check_method_call_on(
     }
     let Some(class) = inherent else {
         if let Some(field_ty) = callable_field(checked.ty, method, env).filter(|_| !has_trait_method.unwrap_or_else(|| !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty())) {
-            if env.tcx.is_nullable(field_ty) {
-                env.error(format!("field `{method}` is nullable; check it for presence before calling it"), Some(span));
-                return poisoned(args, span, return_ty, env);
-            }
-            return check_field_call(receiver, checked.ty, method, id, site, env);
+            return check_field_call(receiver, checked.ty, (method, field_ty), id, site, env);
         }
         return check_trait_method_call(receiver, checked, method, id, site, env);
     };
@@ -132,7 +128,7 @@ pub(super) fn check_method_call_on(
     } else {
         consume(receiver_expr, checked, span, env)
     };
-    let result = finish_call(name, params, ret, Some(receiver), site, env);
+    let result = finish_call(name, CallTarget::Direct, params, ret, Some(receiver), site, env);
     if is_vec && matches!(method, "push" | "set") {
         super::vec::check_stored_closure(receiver_expr, &result, span, env);
     }
@@ -149,18 +145,43 @@ fn callable_field(receiver_ty: TyId, name: &str, env: &mut Env<'_>) -> Option<Ty
 }
 
 /// `recv.field(args)` where `field` holds a closure: the call goes through the field's value.
-fn check_field_call(receiver: &Expr, receiver_ty: TyId, field: &str, id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+fn check_field_call(receiver: &Expr, receiver_ty: TyId, (field, field_ty): (&str, TyId), id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
     let CallSite { span, return_ty, .. } = site;
+    if env.tcx.is_nullable(field_ty) {
+        env.error(format!("field `{field}` is nullable; check it for presence before calling it"), Some(span));
+        return poisoned(site.args, span, return_ty, env);
+    }
     let access = Expr::Field { receiver: Box::new(receiver.clone()), name: field.to_string(), safe: false, span, id };
     let callee = synthesize(&access, return_ty, env);
     let callee_ty = env.settle(callee.ty);
     let Some((params, ret)) = super::call::callable_sig(env.tcx.base(callee_ty), env) else { unreachable!("the field was checked to be callable") };
     let class = env.tcx.record_def(env.tcx.ref_inner(receiver_ty).unwrap_or(receiver_ty)).map(|c| env.tcx.class_name(c).to_string()).unwrap_or_default();
-    let mut call = finish_call(format!("{class}.{field}"), params, ret, None, site, env);
+    // The callee is the field's value, put in below: the name is for diagnostics, and it is no function's.
+    let mut call = finish_call(format!("{class}.{field}"), CallTarget::Local, params, ret, None, site, env);
     if let HirExprKind::Call { callee: slot, .. } = &mut call.hir.kind {
         **slot = callee.hir;
     }
     call
+}
+
+/// `f(args)` in a method, where `f` is a field of the class: `this.f(args)`. If the field cannot be called, nothing else of that name is looked for.
+pub(super) fn check_bare_field_call(this: &Expr, field: &str, id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+    let CallSite { span, args, return_ty } = site;
+    let this_ty = synthesize(this, return_ty, env).ty;
+    // Recorded as a bare field, so that sema does not look for a function of that name either.
+    let ty = env.resolve_bare_field(field, id).expect("the caller found the field");
+    if let Some(field_ty) = callable_field(this_ty, field, env) {
+        // shortcut: `this.f(args)` is accepted, as it always was, though nothing shows that it runs only once (#555). Goes when the call of an `FnOnce` field uses up an object that
+        // is proven to be owned; then both ways to write it get the same rule.
+        if env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {
+            env.error(format!("calling the `FnOnce` field `{field}` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`"), Some(span));
+            return poisoned(args, span, return_ty, env);
+        }
+        return check_field_call(this, this_ty, (field, field_ty), AstId::DUMMY, site, env);
+    }
+    let ty = env.member_ty(this_ty, ty);
+    env.error(format!("field `{field}` is not callable (has type {})", env.show(ty)), Some(span));
+    poisoned(args, span, return_ty, env)
 }
 
 /// A trait that provides the method being called, with the trait arguments of the bound or impl.
@@ -198,7 +219,7 @@ fn check_trait_method_call(
     env.members.insert(id.numbered(), MemberRef::Method { class: trait_name, name: method.to_string(), signature });
     let receiver_move = env.traits[&trait_id].methods.iter().any(|m| m.name == method && m.receiver_move);
     let receiver = if receiver_move { consume(receiver_expr, checked, span, env) } else { borrow(checked, env) };
-    finish_call(name, params, ret, Some(receiver), site, env)
+    finish_call(name, CallTarget::Direct, params, ret, Some(receiver), site, env)
 }
 
 /// `Trait.method` instantiated for `self_ty`: its name, parameters (receiver first) and return type.

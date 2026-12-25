@@ -1,0 +1,1144 @@
+# #551: what a call calls is decided by scope, never by a type. In each program `@` is the name of a local binding (a parameter, a `val`) or of a field. It is built twice:
+# with the name in the header, which something else in the program or the language has too, and with a name nothing has. Both have to be the same program.
+# `=== program name exit=N` runs and ends with N; `=== program name error=text` is refused, and every diagnostic has `text` (`@` is the name).
+
+=== issue_551 f error=cannot call `@`: its type is not known here
+class Cell<T> { value: T }
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ -> @(1) })
+    return c.value({ n -> n + 11 })
+}
+
+=== no_function_of_that_name nothing error=cannot call `@`: its type is not known here
+class Cell<T> { value: T }
+fun main(): i32 {
+    val c = Cell({ @ -> @(1) })
+    return c.value({ n -> n + 11 })
+}
+
+=== never_known f error=cannot call `@`: its type is not known here
+class Cell<T> { value: T }
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ -> @(1) })
+    return 0
+}
+
+=== known_after_the_call f error=cannot call `@`: its type is not known here
+class Cell<T> { value: T }
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val r = @(1)
+        val g: (i32) -> i32 = @
+        r
+    })
+    return c.value({ n -> n + 11 })
+}
+
+=== known_by_its_own_argument f error=cannot call `@`: its type is not known here
+class Cell<T> { value: T }
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        @(if (true) {
+            val g: (i32) -> i32 = @
+            1
+        } else { 2 })
+    })
+    return c.value({ n -> n + 11 })
+}
+
+=== known_before_the_call f exit=12
+class Cell<T> { value: T }
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val g: (i32) -> i32 = @
+        @(1)
+    })
+    return c.value({ n -> n + 11 })
+}
+
+=== int_literal f error=binding `@` is not callable (has type i32)
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @ = 5
+    return @(1)
+}
+
+=== float_literal f error=binding `@` is not callable (has type f64)
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @ = 5.0
+    return @(1)
+}
+
+=== bool f error=binding `@` is not callable (has type bool)
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @ = true
+    return @(1)
+}
+
+=== string f error=binding `@` is not callable (has type String)
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @ = "a"
+    return @(1)
+}
+
+=== wrong_binding f error=unknown binding `nope`
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @ = nope
+    return @(1)
+}
+
+=== type_parameter_without_a_bound f error=binding `@` is not callable (has type T)
+fun f(n: i32): i32 { return 100 }
+fun go<T>(@: T): i32 { return @(1) }
+fun main(): i32 { return go(3) }
+
+=== parameter f exit=12
+fun f(n: i32): i32 { return 100 }
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== local_closure f exit=12
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val k = 11
+    val @: (i32) -> i32 = { n -> n + k }
+    return @(1)
+}
+
+=== alias f exit=12
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val k = 11
+    val g: (i32) -> i32 = { n -> n + k }
+    val @ = g
+    return @(1)
+}
+
+=== captured f exit=12
+fun f(n: i32): i32 { return 100 }
+fun run(h: () -> i32): i32 { return h() }
+fun main(): i32 {
+    val @: (i32) -> i32 = { n -> n + 11 }
+    return run({ -> @(1) })
+}
+
+=== captured_two_deep f exit=12
+fun f(n: i32): i32 { return 100 }
+fun run(h: () -> i32): i32 { return h() }
+fun main(): i32 {
+    val @: (i32) -> i32 = { n -> n + 11 }
+    return run({ -> run({ -> @(1) }) })
+}
+
+=== inner_closure_parameter f exit=12
+fun f(n: i32): i32 { return 100 }
+fun with(g: (i32) -> i32, h: ((i32) -> i32) -> i32): i32 { return h(g) }
+fun main(): i32 {
+    return with({ n -> n + 1 }, { @ -> with({ n -> n + 11 }, { @ -> @(1) }) })
+}
+
+=== fn_bound f exit=12
+fun f(n: i32): i32 { return 100 }
+fun go<F: Fn(i32) -> i32>(@: F): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== fn_mut_bound f exit=12
+fun f(n: i32): i32 { return 100 }
+fun go<F: FnMut(i32) -> i32>(@: F): i32 {
+    val first = @(1)
+    return @(1)
+}
+fun main(): i32 {
+    var sum = 10
+    return go({ n ->
+        sum = sum + n
+        sum
+    })
+}
+
+=== fn_once_bound f exit=12
+class Node { id: i32 }
+fun f(): i32 { return 100 }
+fun take(n: Node): i32 { return n.id }
+fun go<F: FnOnce() -> i32>(@: F): i32 { return @() }
+fun main(): i32 {
+    val n = Node(12)
+    return go() { -> take(move n) }
+}
+
+=== kind_known_late f error=Fn
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() }
+fun hold<T>(x: T): i32 { return 0 }
+fun first<T>(a: T, b: T): i32 { return 0 }
+fun main(): i32 {
+    var sum = 0
+    val counter = { n ->
+        sum = sum + n
+        sum
+    }
+    val one = counter(1)
+    return one + hold({ @ ->
+        val same = first(counter, @)
+        run({ -> @(1) })
+    })
+}
+
+=== trailing_closure f exit=12
+fun f(n: i32, g: (i32) -> i32): i32 { return 100 }
+fun go(@: (i32, (i32) -> i32) -> i32): i32 { return @(1) { n -> n + 11 } }
+fun main(): i32 { return go({ n, g -> g(n) }) }
+
+=== other_signature f exit=12
+fun f(a: String, b: bool): String { return "global" }
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== other_signature_global_call f error=argument 1 to `@`
+fun f(a: String): i32 { return 100 }
+fun go(@: (i32) -> i32): i32 { return @("a") }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== generic_function f exit=12
+fun f<T>(x: T): T { return x }
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== generic_function_other_arity f exit=12
+fun f<T>(x: T): T { return x }
+fun go(@: (i32, i32) -> i32): i32 { return @(1, 11) }
+fun main(): i32 { return go({ a, b -> a + b }) }
+
+=== generic_function_other_types f exit=12
+fun f<T>(x: T): T { return x }
+fun go(@: (String) -> i32): i32 { return @("a") }
+fun main(): i32 { return go({ s -> s.length + 11 }) }
+
+=== generic_function_result_is_no_hint f error=expected i32
+fun f<T>(x: i32): T { return f(x) }
+fun go(@: (i32) -> String): i32 {
+    val r: i32 = @(1)
+    return r
+}
+fun main(): i32 { return go({ n -> "a" }) }
+
+=== generic_function_type_arguments f error=`@` is not generic; it takes no explicit type arguments
+fun f<T>(x: T): T { return x }
+fun go(@: (i32) -> i32): i32 { return @::<i32>(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== type_arguments_on_a_number f error=binding `@` is not callable (has type i32)
+fun f<T>(x: T): T { return x }
+fun main(): i32 {
+    val @ = 5
+    return @::<i32>(1)
+}
+
+=== nearest_binding f exit=12
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @: (i32) -> i32 = { n -> n + 50 }
+    if (true) {
+        val @: (i32) -> i32 = { n -> n + 11 }
+        return @(1)
+    }
+    return @(1)
+}
+
+=== binding_of_the_outer_block f exit=12
+fun f(n: i32): i32 { return 100 }
+fun main(): i32 {
+    val @: (i32) -> i32 = { n -> n + 11 }
+    if (true) {
+        val @ = 5
+        println(@)
+    }
+    return @(1)
+}
+
+=== reads_an_owned_argument_twice f error=s
+fun f(s: &String): i32 { return s.length }
+fun go(@: (String) -> i32): i32 {
+    val s = "a"
+    val n = @(move s)
+    return n + s.length
+}
+fun main(): i32 { return go({ s -> s.length }) }
+
+=== passes_an_owned_argument f exit=12
+fun f(s: &String): i32 { return 100 }
+fun go(@: (String) -> i32): i32 {
+    val s = "a"
+    return @(move s)
+}
+fun main(): i32 { return go({ s -> s.length + 11 }) }
+
+=== passes_a_borrow f exit=12
+fun f(s: String): i32 { return 100 }
+fun go(@: (&String) -> i32): i32 {
+    val s = "a"
+    return @(&s) + s.length
+}
+fun main(): i32 { return go({ s -> s.length + 10 }) }
+
+=== parameter_named_as_a_method m exit=12
+class K {
+    x: i32
+    fun m(n: i32): i32 { return 100 }
+    fun go(@: (i32) -> i32): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(0)
+    return k.go({ n -> n + 11 })
+}
+
+=== number_named_as_a_method m error=binding `@` is not callable (has type i32)
+class K {
+    x: i32
+    fun m(n: i32): i32 { return 100 }
+    fun go(@: i32): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(0)
+    return k.go(1)
+}
+
+=== class_same_arguments P exit=12
+class P { x: i32 }
+fun make(n: i32): P { return P(n + 11) }
+fun go(@: (i32) -> P): i32 {
+    val p = @(1)
+    return p.x
+}
+fun main(): i32 { return go({ n -> make(n) }) }
+
+=== class_other_result P exit=12
+class P { x: i32 }
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== class_owned_argument P exit=12
+class P { s: String }
+fun go(@: (String) -> i32): i32 {
+    val s = "a"
+    return @(move s)
+}
+fun main(): i32 { return go({ s -> s.length + 11 }) }
+
+=== generic_class P exit=12
+class P<T> { x: T }
+fun make(n: i32): P<i32> { return P(n + 11) }
+fun go(@: (i32) -> P<i32>): i32 {
+    val p = @(1)
+    return p.x
+}
+fun main(): i32 { return go({ n -> make(n) }) }
+
+=== number_named_as_a_class P error=binding `@` is not callable (has type i32)
+class P { x: i32 }
+fun main(): i32 {
+    val @ = 5
+    val p = @(1)
+    return 0
+}
+
+=== vec_type_arguments Vec error=`@` is not generic; it takes no explicit type arguments
+fun go(@: (i32) -> i32): i32 { return @::<i32>(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== vec_factory vecNew exit=12
+fun go(@: () -> i32): i32 {
+    var v = Vec::<i32>()
+    v.push(@())
+    return v[0]
+}
+fun main(): i32 { return go({ -> 12 }) }
+
+=== vec_factory_capacity vecWithCapacity exit=12
+fun go(@: (i32) -> i32): i32 {
+    var v = Vec::<i32>(4)
+    v.push(@(1))
+    return v[0]
+}
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== segvec_factory segVecNew exit=12
+fun go(@: () -> i32): i32 {
+    var v = SegVec::<i32>()
+    v.push(@())
+    return v[0]
+}
+fun main(): i32 { return go({ -> 12 }) }
+
+=== segvec_factory_capacity segVecWithCapacity exit=12
+fun go(@: (i32) -> i32): i32 {
+    var v = SegVec::<i32>(4)
+    v.push(@(1))
+    return v[0]
+}
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== vec_factory_number vecNew exit=12
+fun main(): i32 {
+    val @ = 5
+    var v = Vec::<i32>()
+    v.push(@ + 7)
+    return v[0]
+}
+
+=== vec_factory_in_a_closure vecNew exit=12
+fun run(h: () -> i32): i32 { return h() }
+fun main(): i32 {
+    val @ = "a"
+    val n = run(move () { ->
+        var v = Vec::<i32>()
+        v.push(11)
+        v[0]
+    })
+    return n + @.length
+}
+
+=== vec_from_a_local vecNew exit=12
+fun make(): Vec<i32> {
+    var v = Vec::<i32>()
+    v.push(12)
+    return v
+}
+fun go(@: () -> Vec<i32>): i32 {
+    val v = @()
+    return v[0]
+}
+fun main(): i32 { return go({ -> make() }) }
+
+=== operator_eq eq exit=12
+class P { x: i32 }
+impl Eq for P {
+    fun eq(other: &P): bool { return x == other.x }
+}
+fun go(@: (i32) -> i32): i32 {
+    val a = P(1)
+    val b = P(1)
+    return if (a == b) { @(1) } else { 0 }
+}
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== operator_trait Eq exit=12
+class P { x: i32 }
+impl Eq for P {
+    fun eq(other: &P): bool { return x == other.x }
+}
+fun go(@: (i32) -> i32): i32 {
+    val a = P(1)
+    val b = P(1)
+    return if (a == b) { @(1) } else { 0 }
+}
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== explicit_method m exit=12
+class K {
+    x: i32
+    fun m(n: i32): i32 { return x + n }
+}
+fun go(@: (i32) -> i32): i32 {
+    val k = K(5)
+    return k.m(1) + @(1)
+}
+fun main(): i32 { return go({ n -> n + 5 }) }
+
+=== function_in_a_field on exit=12
+class K { on: (i32) -> i32 }
+fun go(@: (i32) -> i32): i32 {
+    val k = K({ n -> n + 5 })
+    return k.on(1) + @(1)
+}
+fun main(): i32 { return go({ n -> n + 5 }) }
+
+=== enum_variant E exit=12
+enum E { A(n: i32), B }
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== print print exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== println_overload println error=argument 1 to `@`
+fun go(@: (i32) -> ()): i32 {
+    @("a")
+    return 12
+}
+fun main(): i32 { return go({ n -> print(n) }) }
+
+=== println_string println exit=12
+fun go(@: (String) -> i32): i32 { return @("a") }
+fun main(): i32 { return go({ s -> s.length + 11 }) }
+
+=== concat_string concat exit=12
+fun go(@: (String, String) -> String): i32 {
+    val s = @("a", "b")
+    return s.length
+}
+fun main(): i32 { return go({ a, b -> "twelve chars" }) }
+
+=== concat_returned concat exit=12
+fun go(@: (String, String) -> String): String { return @("a", "b") }
+fun main(): i32 {
+    val s = go({ a, b -> "twelve chars" })
+    return s.length
+}
+
+=== concat_wrong_type concat error=to `@` has type String, expected i32
+fun go(@: (i32, i32) -> i32): i32 { return @("a", "b") }
+fun main(): i32 { return go({ a, b -> 12 }) }
+
+=== strong_count strongCount exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== strong_count_same_types strongCount exit=12
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun go(@: (ArenaRef<Node>) -> i32): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    return @(a)
+}
+fun main(): i32 { return go({ r -> idOf(r) }) }
+
+=== strong_count_of_a_moved strongCount error=a
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun go(@: (ArenaRef<Node>) -> i32): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val n = @(move a)
+    return n + idOf(a)
+}
+fun main(): i32 { return go({ r -> idOf(r) }) }
+
+=== weak_count_same_types weakCount exit=12
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun go(@: (ArenaRef<Node>) -> i32): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    return @(a)
+}
+fun main(): i32 { return go({ r -> idOf(r) }) }
+
+=== number_named_as_a_builtin strongCount error=binding `@` is not callable (has type i32)
+class Node { id: i32 }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val @ = 5
+    return @(a)
+}
+
+=== string_from_utf8 stringFromUtf8 exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== buffer_builtin abort exit=12
+fun go(@: () -> i32): i32 { return @() }
+fun main(): i32 { return go({ -> 12 }) }
+
+=== prelude_function iter exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== prelude_generic_function fold exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 {
+    var v = Vec::<i32>()
+    v.push(4)
+    return go({ n -> n + 7 }) + fold(iter(move v), 0, { a, x -> a + x })
+}
+
+=== some Some exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== function_again_after_the_block f exit=12
+fun f<T>(x: T): T { return x }
+fun main(): i32 {
+    if (true) {
+        val @ = 5
+        println(@)
+    }
+    val r: i32 = f::<i32>(5)
+    return r + f(7)
+}
+
+=== result_type_of_a_generic_function f exit=12
+fun f<T>(): T? { return None }
+fun main(): i32 {
+    if (true) {
+        val @ = 5
+        println(@)
+    }
+    val r: i32? = f()
+    return r ?: 12
+}
+
+=== vec_from_a_local_returned vecNew exit=12
+fun make(): Vec<i32> {
+    var v = Vec::<i32>()
+    v.push(12)
+    return v
+}
+fun go(@: () -> Vec<i32>): Vec<i32> {
+    var n = 0
+    while (n < 2) {
+        val w = @()
+        n = n + w.len()
+    }
+    val v = @()
+    return v
+}
+fun main(): i32 {
+    val v = go({ -> make() })
+    return v[0]
+}
+
+=== function_field f exit=12
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_in_a_closure f exit=12
+fun f(n: i32): i32 { return 100 }
+fun run(h: () -> i32): i32 { return h() }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return run({ -> @(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_of_a_generic_class f exit=12
+fun f(n: i32): i32 { return 100 }
+class K<T> {
+    x: T
+    @: (T) -> i32
+    fun go(y: T): i32 { return @(move y) }
+}
+fun main(): i32 {
+    val k = K("abc", { s -> s.length + 11 })
+    return k.go("a")
+}
+
+=== function_field_owned_argument f error=use of `s` after move
+fun f(s: &String): i32 { return s.length }
+class K {
+    @: (String) -> i32
+    fun go(): i32 {
+        val s = "a"
+        val n = @(move s)
+        return n + s.length
+    }
+}
+fun main(): i32 {
+    val k = K({ s -> s.length })
+    return k.go()
+}
+
+=== function_field_named_as_a_class P exit=12
+class P { x: i32 }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_named_as_a_builtin strongCount exit=12
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+class K {
+    @: (ArenaRef<Node>) -> i32
+    fun go(): i32 {
+        val a: ArenaRef<Node> = Node(12)
+        return @(a)
+    }
+}
+fun main(): i32 {
+    val k = K({ r -> idOf(r) })
+    return k.go()
+}
+
+=== number_field f error=field `@` is not callable (has type i32)
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(5)
+    return k.go()
+}
+
+=== nullable_function_field f error=field `@` is nullable; check it for presence before calling it
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: ((i32) -> i32)?
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(None)
+    return k.go()
+}
+
+=== type_arguments_on_a_field f error=`@` is not generic; it takes no explicit type arguments
+fun f<T>(x: T): T { return x }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @::<i32>(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== parameter_before_a_field f exit=12
+fun f(n: i32): i32 { return 100 }
+class K {
+    f: (i32) -> i32
+    q: (i32) -> i32
+    fun go(@: (i32) -> i32): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 50 }, { n -> n + 50 })
+    return k.go({ n -> n + 11 })
+}
+
+=== copies_a_reference f exit=12
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f<T>(x: T): i32 { return 100 }
+fun go(@: (Ref<Node>) -> i32): i32 {
+    var a: Ref<Node> = Node(6)
+    return @(a) + idOf(move a)
+}
+fun main(): i32 { return go({ r -> idOf(r) }) }
+
+=== function_field_copies_a_reference f exit=12
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f<T>(x: T): i32 { return 100 }
+class K {
+    @: (Ref<Node>) -> i32
+    fun go(): i32 {
+        var a: Ref<Node> = Node(6)
+        return @(a) + idOf(move a)
+    }
+}
+fun main(): i32 {
+    val k = K({ r -> idOf(r) })
+    return k.go()
+}
+
+=== string_of_an_inner_block concat error=assigning a value whose bytes live in an inner region to `s`
+fun go(@: (String, String) -> String): i32 {
+    val bytes: [u8; 2] = [97, 98]
+    var s = "x"
+    if (true) {
+        val t = stringFromUtf8(&bytes, 0, 2) ?: "c"
+        s = @(move t, "c")
+    }
+    return s.length
+}
+fun main(): i32 { return go({ a, b -> a }) }
+
+=== object_for_an_assigned_object print exit=12
+class P { v: i32 }
+fun go(@: (P) -> i32): i32 {
+    var n = 0
+    n = @(P(1))
+    var s = "x"
+    s = concat("a", "b")
+    return n
+}
+fun main(): i32 { return go({ p -> p.v + 11 }) }
+
+=== object_for_an_assigned_reference print exit=12
+class P { v: i32 }
+fun idOf(r: ArenaRef<P>): i32 { return if val x = r { x.v } else { 0 } }
+fun go(@: (P) -> P): i32 {
+    var p = P(0)
+    p = @(P(12))
+    return p.v
+}
+fun main(): i32 { return go({ p -> p }) }
+
+=== vector_of_a_branch vecNew exit=12
+fun make(): Vec<i32> {
+    var v = Vec::<i32>()
+    v.push(12)
+    return v
+}
+fun go(@: () -> Vec<i32>, b: bool): Vec<i32> {
+    val v = if (b) { @() } else { @() }
+    return v
+}
+fun main(): i32 {
+    val v = go({ -> make() }, true)
+    return v[0]
+}
+
+=== closure_beside_a_returned_vector push exit=12
+class P { v: i32 }
+fun go(@: (&rw Vec<() -> i32>, () -> i32) -> i32): Vec<() -> i32> {
+    val p = P(1)
+    var v = Vec::<() -> i32>()
+    v.push({ -> 12 })
+    val g = move (p) { -> p.v }
+    @(&rw v, g)
+    return v
+}
+fun main(): i32 {
+    val v = go({ a, b -> b() })
+    val g = v.get(0)
+    return g()
+}
+
+=== owned_argument_after_the_block f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun main(): i32 {
+    var s = "a"
+    if (true) {
+        val @ = 5
+        println(@)
+    }
+    return f(s) + s.length
+}
+
+=== owned_argument_after_a_closure f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun run(g: (i32) -> i32): i32 { return g(1) }
+fun main(): i32 {
+    var s = "a"
+    println(run({ @ -> @ + 1 }))
+    return f(s) + s.length
+}
+
+=== owned_argument_after_a_loop f error=use `move s` to pass ownership
+fun f(s: String): i32 { return s.length }
+fun main(): i32 {
+    var s = "a"
+    for (@ in 0..2) {
+        println(@)
+    }
+    return f(s) + s.length
+}
+
+=== string_from_utf8_same_types stringFromUtf8 exit=12
+fun go(@: (&[u8; 2], i32, i32) -> String?): i32 {
+    val bytes: [u8; 2] = [97, 98]
+    val s = @(&bytes, 0, 2)
+    return if (s == None) { 12 } else { 0 }
+}
+fun main(): i32 { return go({ b, i, n -> None }) }
+
+=== weak_count weakCount exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== segvec_name SegVec exit=12
+fun go(@: (i32) -> i32): i32 { return @(1) }
+fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== fn_mut_field f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> @(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_written_with_this f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> this.@(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_of_an_object f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K<G> { @: G }
+fun main(): i32 {
+    var s = 10
+    val k = K(move (s) { n ->
+        s = s + n
+        s
+    })
+    return run({ -> k.@(1) })
+}
+
+=== fn_mut_field_in_nested_closures f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+fun runMut<F: FnMut() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> runMut({ -> @(1) }) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_keeps_its_state f exit=24
+fun f(n: i32): i32 { return 100 }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a + h()
+}
+class K {
+    @: FnMut(i32) -> i32
+    fun bare(): i32 { return twice({ -> @(1) }) }
+    fun written(): i32 { return twice({ -> this.@(1) }) }
+    fun nested(): i32 { return twice({ -> twice({ -> @(1) }) }) }
+}
+fun main(): i32 {
+    var s = 0
+    val k = K(move (s) { n ->
+        s = s + n
+        s
+    })
+    // 1 + 2, 3 + 4
+    val a = k.bare() + k.written()
+    // 5 + 6 + 7 + 8
+    val b = k.nested()
+    return b - a + 8
+}
+
+=== function_with_the_name_of_a_fn_mut_field f exit=12
+fun g(n: i32): i32 { return n + 5 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    g: FnMut(i32) -> i32
+    x: i32
+}
+fun main(): i32 {
+    val k = K({ n -> n }, { n -> n }, 0)
+    return run({ -> g(1) + k.x })
+}
+
+=== write_beside_a_call_of_an_fn_mut_field f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K { @: FnMut(i32) -> i32 }
+fun main(): i32 {
+    var sum = 0
+    val k = K({ n -> n + 1 })
+    val r = once({ -> once({ ->
+        sum = sum + 5
+        k.@(1)
+    }) })
+    return sum * 10 + r
+}
+
+=== captures_beside_a_call_of_a_field f exit=152
+class Node { id: i32 }
+fun idOf(r: Ref<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnMut(i32) -> i32
+    o: FnOnce(i32) -> i32
+    r: Ref<Node>
+}
+fun main(): i32 {
+    val r: Ref<Node> = Node(3)
+    val s = concat("ab", "c")
+    var v = Vec::<i32>()
+    v.push(4)
+    val k = K({ n -> n + 1 }, { n -> n - 1 }, Node(2))
+    val a = once({ -> k.@(1) + k.o(1) + idOf(r) + s.length + v[0] + idOf(k.r) })
+    v.push(5)
+    return a * 10 + idOf(r) + s.length + v.len() + idOf(k.r) + strongCount(r)
+}
+
+=== fn_once_field f exit=12
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    x: i32
+    fun go(): i32 { return once({ -> this.@(1) }) + x }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 }, 5)
+    return k.go()
+}
+
+=== fn_once_field_called_bare f error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go() + k.go()
+}
+
+=== fn_once_field_called_bare_in_a_closure f error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 {
+        val c: FnOnce() -> i32 = { -> @(1) }
+        return c()
+    }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go()
+}
+
+=== fn_once_field_for_an_fn f error=the closure is `FnOnce` (it moves a captured value out), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 { return run({ -> this.@(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go()
+}
+
+=== fn_once_field_used_up_twice f error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow
+class Node { id: i32 }
+fun f(): i32 { return 100 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a * 10 + h()
+}
+class K { @: FnOnce() -> i32 }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val k = K(move { -> take(move n) })
+    return twice({ -> k.@() })
+}
+
+=== fn_once_field_behind_a_name f error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow
+fun f(n: i32): i32 { return 100 }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a + h()
+}
+class K { @: FnOnce(i32) -> i32 }
+fun main(): i32 {
+    val k = K({ n -> n + 1 })
+    val c = { -> k.@(1) }
+    return twice({ -> c() })
+}
+
+=== write_beside_a_call_of_an_fn_once_field f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 {
+        var sum = 0
+        val r = once({ ->
+            sum = sum + 5
+            this.@(1)
+        })
+        return sum * 10 + r
+    }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 1 })
+    return k.go()
+}
+
+=== write_beside_a_call_of_an_fn_once_field_behind_a_name f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K { @: FnOnce(i32) -> i32 }
+fun main(): i32 {
+    var sum = 0
+    val k = K({ n -> n + 1 })
+    val c = { -> k.@(1) }
+    val r = once({ ->
+        sum = sum + 5
+        c()
+    })
+    return sum * 10 + r
+}
+
+=== captures_of_a_closure_that_calls_a_field f exit=15
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnMut(i32) -> i32
+    o: FnOnce(i32) -> i32
+}
+fun main(): i32 {
+    var x = 1
+    val k = K({ n -> n }, { n -> n })
+    val once = { -> k.o(x) }
+    val mut = { -> k.@(x) }
+    x = 5
+    // A copy, as in every closure that does not write; the variable itself.
+    return once() * 10 + mut()
+}
+
+=== inferred_fn_once f error=calling `@` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type
+class Cell<T> { value: T }
+fun f(): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val g: FnOnce() -> i32 = @
+        @() + @()
+    })
+    val once: FnOnce() -> i32 = { -> 6 }
+    return c.value(move once)
+}
+
+=== inferred_fn_mut f exit=12
+class Cell<T> { value: T }
+fun f(): i32 { return 100 }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        val g: FnMut() -> i32 = @
+        @() + @()
+    })
+    val six: FnMut() -> i32 = { -> 6 }
+    return c.value(move six)
+}
+
+=== fn_once_with_its_type_written_down f exit=12
+fun f(): i32 { return 100 }
+fun go(@: FnOnce() -> i32): i32 { return @() }
+fun main(): i32 { return go({ -> 12 }) }

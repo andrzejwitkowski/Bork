@@ -61,15 +61,12 @@ fn user_span(source: Option<&'static str>, span: Span) -> Option<Span> {
 /// The storing method name (`"push"` / `"set"`) when `callee(args)` is a static call to the
 /// prelude's `Vec.{push,set}` or `SegVec.{push,set}` on a verified vector receiver.
 fn vec_store_method(tcx: &TyCtx, callee: &HirExpr, args: &[HirExpr]) -> Option<&'static str> {
-    let HirExprKind::Ident { name, use_kind } = &callee.kind else { return None };
-    if *use_kind == hir::UseKind::Copy {
-        return None;
-    }
+    let name = callee.direct_callee()?;
     let recv_ty = tcx.deref_ty(args.first()?.ty);
     if !tcx.is_vec(recv_ty) {
         return None;
     }
-    match (tcx.is_segvec(recv_ty), name.as_str()) {
+    match (tcx.is_segvec(recv_ty), name) {
         (false, "Vec.push") | (true, "SegVec.push") if args.len() == 2 => Some("push"),
         (false, "Vec.set") | (true, "SegVec.set") if args.len() == 3 => Some("set"),
         _ => None,

@@ -64,6 +64,12 @@ pub struct InferCtxt {
     obligations: Vec<Obligation>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a type was looked up, for the tests that bound the work (#551): any walk over open variables has to ask for each of them.
+    pub(crate) static RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl InferCtxt {
     pub fn new() -> InferCtxt {
         InferCtxt::default()
@@ -147,6 +153,8 @@ impl InferCtxt {
     /// Follows variable links until a non-variable type or an unbound variable (as its class
     /// representative). Does not look inside the type.
     pub fn resolve_shallow(&self, tcx: &mut TyCtx, mut ty: TyId) -> TyId {
+        #[cfg(test)]
+        RESOLVED.set(RESOLVED.get() + 1);
         loop {
             let TyData::Infer(var) = *tcx.data(ty) else {
                 return ty;

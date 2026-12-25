@@ -367,6 +367,8 @@ class Holder size=16 align=8 fields=[0]
 class Node size=4 align=4 fields=[0]
 == programs/build/calls/fresh_result_two_call_sites.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/classes/bare_call_of_a_function_field.bork
+class Button size=8 align=8 fields=[0]
 == programs/build/classes/call_arg.bork
 class Point size=8 align=4 fields=[0, 4]
 == programs/build/classes/mutable_field.bork
@@ -385,6 +387,8 @@ enum Option<i32> size=8 align=4 variants=[[0, 4], [0]]
 class Label size=16 align=8 fields=[0]
 == programs/build/classes/walkthrough_point.bork
 class Point size=24 align=8 fields=[0, 16, 20]
+== programs/build/closures/binding_shadows_class_and_generic_function.bork
+class P size=4 align=4 fields=[0]
 == programs/build/closures/capture_unit_option.bork
 enum Option<unit> size=4 align=4 variants=[[0, 4], [0]]
 == programs/build/closures/closure_field_bounded_param_in_impl.bork
@@ -439,6 +443,8 @@ class Vec<ArenaRef<Node>> size=24 align=8 fields=[0, 16]
 class Cell<ArenaRef<Node>> size=24 align=8 fields=[0]
 class Cell<closure#1(ArenaRef<Node>)->i32> size=8 align=8 fields=[0]
 class Cell<closure#0(ArenaRef<Node>)->i32> size=8 align=8 fields=[0]
+== programs/build/closures/late_typed_parameter_shadows_function.bork
+class Cell<closure#0((i32)->i32)->i32> size=8 align=8 fields=[0]
 == programs/build/closures/move_assigned_to_outer_var.bork
 class Vec<i32> size=24 align=8 fields=[0, 16]
 == programs/build/closures/move_nullable_capture.bork

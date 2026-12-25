@@ -837,6 +837,9 @@ programs/build/calls/fresh_result_two_call_sites.bork::keep(k: i32) -> Node
 programs/build/calls/fresh_result_two_call_sites.bork::peek(k: i32) -> i32
 programs/build/calls/fresh_result_two_call_sites.bork::churn(k: i32) -> i32
 programs/build/calls/fresh_result_two_call_sites.bork::main() -> i32
+programs/build/classes/bare_call_of_a_function_field.bork::on(n: i32) -> i32
+programs/build/classes/bare_call_of_a_function_field.bork::main() -> i32
+programs/build/classes/bare_call_of_a_function_field.bork::Button.press(this: &Button) -> i32
 programs/build/classes/call_arg.bork::take(p: Point) -> i32
 programs/build/classes/call_arg.bork::main() -> i32
 programs/build/classes/mutable_field.bork::main() -> i32
@@ -846,6 +849,12 @@ programs/build/classes/safe_ref_field.bork::main() -> i32
 programs/build/classes/string_field.bork::main() -> i32
 programs/build/classes/walkthrough_point.bork::sum(p: &Point) -> i32
 programs/build/classes/walkthrough_point.bork::main() -> i32
+programs/build/closures/binding_shadows_class_and_generic_function.bork::make(n: i32) -> P
+programs/build/closures/binding_shadows_class_and_generic_function.bork::twice(x: T0) -> T0
+programs/build/closures/binding_shadows_class_and_generic_function.bork::constructed(P: (i32)->P) -> i32
+programs/build/closures/binding_shadows_class_and_generic_function.bork::generic(twice: (i32, i32)->i32) -> i32
+programs/build/closures/binding_shadows_class_and_generic_function.bork::builtin(print: (String, i32)->i32) -> i32
+programs/build/closures/binding_shadows_class_and_generic_function.bork::main() -> i32
 programs/build/closures/capture_unit_option.bork::main() -> i32
 programs/build/closures/closure_field_bounded_param_in_impl.bork::main() -> i32
 programs/build/closures/closure_field_bounded_param_in_impl.bork::Runner@0.run(this: &Holder<T0>, x: i32) -> i32
@@ -927,6 +936,8 @@ programs/build/closures/inferred_arena_ref_parameter.bork::Vec.assignFrom(this: 
 programs/build/closures/inferred_arena_ref_parameter.bork::Vec.len(this: &Vec<T0>) -> i32
 programs/build/closures/inferred_arena_ref_parameter.bork::Vec.capacity(this: &Vec<T0>) -> i32
 programs/build/closures/inferred_arena_ref_parameter.bork::Vec.clear(this: &Vec<T0>) -> unit
+programs/build/closures/late_typed_parameter_shadows_function.bork::f(n: i32) -> i32
+programs/build/closures/late_typed_parameter_shadows_function.bork::main() -> i32
 programs/build/closures/local_closure_shadows_global_fn.bork::f(x: i32) -> i32
 programs/build/closures/local_closure_shadows_global_fn.bork::apply(f: (i32)->i32) -> i32
 programs/build/closures/local_closure_shadows_global_fn.bork::main() -> i32

@@ -1,5 +1,6 @@
 use crate::ast::UnaryOp;
 use crate::ast::{BindingKind, Closure, Expr, Type};
+use crate::builtins::Builtin;
 use crate::hir::{HirCapture, HirExpr, HirExprKind, HirParam, Prim, UseKind};
 use crate::span::Span;
 use crate::infer::VarKind;
@@ -10,45 +11,21 @@ use super::{dispatch, synthesize};
 use super::control::check_value_block_in_current_scope;
 use super::object::check_construct;
 
-/// Formal parameter types of a callee, or `None` when the callee is not callable.
-fn callee_signature(
-    callee: &Expr,
-    type_args: &[Type],
-    env: &mut Env<'_>,
-) -> Option<(String, Span, Vec<TyId>, TyId)> {
-    let Expr::Ident { name, span, .. } = callee else {
-        env.error("only named functions can be called", None);
-        return None;
-    };
-    // A local callable (a closure parameter or `val`) shadows a global function of the same name.
-    if let Some((params, ret)) = local_callable_sig(name, env) {
-        return Some((name.clone(), *span, params, ret));
-    }
-    if let Some(signature) = env.fun_sig(name).cloned() {
-        let (params, ret) = instantiate(name, *span, &signature, type_args, env)?;
-        return Some((name.clone(), *span, params, ret));
-    }
-    match env.binding(name).map(|binding| binding.ty) {
-        Some(ty) => {
-            if !env.tcx.is_unknown(ty) {
-                env.error(
-                    format!("binding `{name}` is not callable (has type {})", env.show(ty)),
-                    Some(*span),
-                );
-            }
-            None
-        }
-        None => {
-            env.error(format!("unknown function `{name}`"), Some(*span));
-            None
-        }
-    }
+/// What a call calls. The scope or the construct that makes the call decides it, once: `check_call` for a name the program wrote, the caller of
+/// `finish_call` for a method, an operator or a factory. It is handed on from there, and no later step asks the name or a type again (RFC 0002, INV-12).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallTarget {
+    /// The value of a local binding, whatever else has its name.
+    Local,
+    /// The function, method or builtin of that name.
+    Direct,
 }
 
-/// The signature of the local binding `name` when it is callable: a function or closure type, or a
-/// type parameter bounded by `Fn*`.
-fn local_callable_sig(name: &str, env: &Env<'_>) -> Option<(Vec<TyId>, TyId)> {
-    callable_sig(env.binding(name)?.ty, env)
+impl CallTarget {
+    /// The builtin that is called: only a direct call can be one.
+    fn builtin(self, name: &str) -> Option<Builtin> {
+        (self == CallTarget::Direct).then(|| crate::builtins::resolve(name)).flatten()
+    }
 }
 
 /// The signature of a value of type `ty` that can be called: a function or closure type, or a
@@ -140,6 +117,21 @@ pub(super) fn check_call(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
+    // A name is a local or a parameter first, then a method or a field of the class, then what the top level has (docs/language.md).
+    if let Expr::Ident { name, span, id } = callee {
+        let site = CallSite { span: *span, args, return_ty };
+        if let Some(ty) = env.binding(name).map(|binding| binding.ty) {
+            return check_local_call(name, ty, type_args, site, env);
+        }
+        let method = env.implicit_method(name).is_some();
+        if method || env.implicit_field(name).is_some() {
+            if !type_args.is_empty() {
+                reject_type_args(name, *span, env);
+            }
+            let this = Expr::Ident { name: "this".to_string(), span: *span, id: *id };
+            return if method { super::method::check_method_call(&this, name, false, *id, site, env) } else { super::method::check_bare_field_call(&this, name, *id, site, env) };
+        }
+    }
     // `Vec::<T>()` / `Vec::<T>(capacity)` (the Bork `Vec`): the factory function builds it.
     if let (Expr::Ident { name, span, .. }, [_]) = (callee, type_args) {
         if env.defs.lookup_class(name).is_some_and(|c| env.defs.is_vec_def(c)) {
@@ -159,13 +151,12 @@ pub(super) fn check_call(
                 (true, true) => "segVecNew",
                 (true, false) => "segVecWithCapacity",
             };
-            return check_factory_call(factory, *span, type_args, args, expected, return_ty, env);
+            return check_function_call(factory, type_args, CallSite { span: *span, args, return_ty }, expected, env);
         }
     }
     // Before the type-argument check below: `bufAlloc::<T>(..)` is generic though it has no `FunSig`.
-    // A local or a method of the same name shadows the primitive (neither gets the redefine-builtin clash).
     if let Expr::Ident { name, span, .. } = callee {
-        if crate::builtins::is_buf_primitive(name) && env.binding(name).is_none() && env.implicit_method(name).is_none() {
+        if crate::builtins::is_buf_primitive(name) {
             return check_buf_primitive(name, type_args, CallSite { span: *span, args, return_ty }, env);
         }
     }
@@ -178,9 +169,7 @@ pub(super) fn check_call(
                     Some(*span),
                 );
             }
-            Expr::Ident { name, span, .. } => {
-                env.error(format!("`{name}` is not generic; it takes no explicit type arguments"), Some(*span));
-            }
+            Expr::Ident { name, span, .. } => reject_type_args(name, *span, env),
             _ => env.error("only generic functions take explicit type arguments", None),
         }
     }
@@ -204,17 +193,6 @@ pub(super) fn check_call(
         let site = CallSite { span: *span, args, return_ty };
         return super::method::check_method_call(receiver, name, *safe, *id, site, env);
     }
-    if let Expr::Ident { name, span, id } = callee {
-        if env.implicit_method(name).is_some() {
-            let this = Expr::Ident {
-                name: "this".to_string(),
-                span: *span,
-                id: *id,
-            };
-            let site = CallSite { span: *span, args, return_ty };
-            return super::method::check_method_call(&this, name, false, *id, site, env);
-        }
-    }
     if let Expr::Ident { name, span, .. } = callee {
         if let Some(class) = env.class_named(name).cloned() {
             return check_construct(class, *span, args, expected, return_ty, env);
@@ -230,82 +208,72 @@ pub(super) fn check_call(
             return check_string_from_utf8(name, CallSite { span: *span, args, return_ty }, env);
         }
     }
-    let Some((name, span, params, call_return_ty)) = callee_signature(callee, type_args, env) else {
-        let unknown = env.tcx.error();
-        let checked_callee = match callee {
-            Expr::Ident { name, span, .. } => env.expr_at(
-                HirExprKind::Ident {
-                    name: name.clone(),
-                    use_kind: UseKind::Local,
-                },
-                unknown,
-                *span,
-            ),
-            other => synthesize(other, return_ty, env),
-        };
-        let args = args
-            .iter()
-            .map(|arg| synthesize(arg, return_ty, env).hir)
-            .collect();
-        return env.expr(
-            HirExprKind::Call {
-                callee: Box::new(checked_callee.hir),
-                args,
-            },
-            unknown,
-        );
+    let Expr::Ident { name, span, .. } = callee else {
+        env.error("only named functions can be called", None);
+        let span = synthesize(callee, return_ty, env).span.unwrap_or_default();
+        return super::method::poisoned(args, span, return_ty, env);
     };
+    check_function_call(name, type_args, CallSite { span: *span, args, return_ty }, expected, env)
+}
 
+fn reject_type_args(name: &str, span: Span, env: &mut Env<'_>) {
+    env.error(format!("`{name}` is not generic; it takes no explicit type arguments"), Some(span));
+}
+
+/// A call of the local binding `name` of type `ty`. The type says whether it can be called and how; if it cannot, nothing else of that name is looked for.
+fn check_local_call(name: &str, ty: TyId, type_args: &[Type], site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+    let CallSite { span, args, return_ty } = site;
+    let inferred = matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_));
+    let ty = env.settle(ty);
+    if let Some((params, ret)) = callable_sig(ty, env) {
+        // shortcut: nothing counts the calls of an `FnOnce` yet (#555). One whose type is written down may be called twice, as it always could; before #551 an inferred one could not
+        // be called at all, and stays so. Goes when the call of an `FnOnce` moves it.
+        if inferred && env.callable_kind(ty) == crate::ty::ClosureKind::FnOnce {
+            env.error(format!("calling `{name}` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type"), Some(span));
+            return super::method::poisoned(args, span, return_ty, env);
+        }
+        if !type_args.is_empty() {
+            reject_type_args(name, span, env);
+        }
+        return finish_call(name.to_string(), CallTarget::Local, params, ret, None, site, env);
+    }
+    if env.is_literal_var(ty, VarKind::General) {
+        if env.first_unknown_call(name, ty) {
+            env.error(format!("cannot call `{name}`: its type is not known here; annotate the binding with a function type"), Some(span));
+        }
+    } else if !env.tcx.is_unknown(ty) {
+        env.error(format!("binding `{name}` is not callable (has type {})", env.show(ty)), Some(span));
+    }
+    super::method::poisoned(args, span, return_ty, env)
+}
+
+/// A call of the function `name` of the top level, which the caller has settled on: a name no local and no member has, or the prelude factory
+/// `Vec::<T>(..)` expands to.
+fn check_function_call(name: &str, type_args: &[Type], site: CallSite<'_>, expected: Option<TyId>, env: &mut Env<'_>) -> Checked {
+    let CallSite { span, args, return_ty } = site;
+    let Some(signature) = env.fun_sig(name).cloned() else {
+        env.error(format!("unknown function `{name}`"), Some(span));
+        return super::method::poisoned(args, span, return_ty, env);
+    };
+    let Some((params, ret)) = instantiate(name, span, &signature, type_args, env) else {
+        return super::method::poisoned(args, span, return_ty, env);
+    };
     // The expected type fixes the type parameters before the arguments are read. It is a hint, so a
     // failed unification leaves everything as it was and the caller reports the mismatch.
     // A return type that is still a pending `T::Item` is not a type parameter: only the impl fixes it.
-    let pending_projection = env.projections.iter().any(|p| p.var == call_return_ty);
-    if let Some(expected) = expected.filter(|_| is_generic_fn(callee, env) && !pending_projection) {
-        env.same(call_return_ty, expected);
-    }
-    finish_call(name, params, call_return_ty, None, CallSite { span, args, return_ty }, env)
-}
-
-/// A call of the prelude factory `Vec::<T>(..)` expands to, resolved by the global function and never by scope:
-/// a local (or a method) named like the factory must not capture it.
-fn check_factory_call(
-    factory: &str,
-    span: Span,
-    type_args: &[Type],
-    args: &[Expr],
-    expected: Option<TyId>,
-    return_ty: TyId,
-    env: &mut Env<'_>,
-) -> Checked {
-    let Some(signature) = env.fun_sig(factory).cloned() else {
-        env.error(format!("prelude function `{factory}` is missing"), Some(span));
-        return super::method::poisoned(args, span, return_ty, env);
-    };
-    let Some((params, ret)) = instantiate(factory, span, &signature, type_args, env) else {
-        return super::method::poisoned(args, span, return_ty, env);
-    };
-    // A hint, as in `check_call`: only a generic factory, and not while its return type is a pending projection.
     let pending_projection = env.projections.iter().any(|p| p.var == ret);
     if let Some(expected) = expected.filter(|_| !signature.generics.is_empty() && !pending_projection) {
         env.same(ret, expected);
     }
-    let mut call = finish_call(factory.to_string(), params, ret, None, CallSite { span, args, return_ty }, env);
-    // `build_call` marks a call through a same-named local closure as `Copy`; this one is the global function.
-    if let HirExprKind::Call { callee, .. } = &mut call.hir.kind {
-        if let HirExprKind::Ident { use_kind, .. } = &mut callee.kind {
-            *use_kind = UseKind::Local;
-        }
-    }
-    call
+    finish_call(name.to_string(), CallTarget::Direct, params, ret, None, site, env)
 }
 
-/// Whether `callee` names a user function with type parameters (not shadowed by a method or class).
+/// Whether `callee`, which is no local and no member, names a user function with type parameters (a class of that name comes first).
 fn is_generic_fn(callee: &Expr, env: &Env<'_>) -> bool {
     let Expr::Ident { name, .. } = callee else {
         return false;
     };
-    env.implicit_method(name).is_none()
-        && env.class_named(name).is_none()
+    env.class_named(name).is_none()
         && env.fun_sig(name).is_some_and(|sig| !sig.generics.is_empty())
 }
 
@@ -321,6 +289,7 @@ pub(super) struct CallSite<'a> {
 /// Checks explicit `args` against `params` (after the receiver, if any) and builds the call.
 pub(super) fn finish_call(
     name: String,
+    target: CallTarget,
     params: Vec<TyId>,
     call_return_ty: TyId,
     receiver: Option<Checked>,
@@ -330,20 +299,22 @@ pub(super) fn finish_call(
     let CallSite { span, args, return_ty } = site;
     let errors_before = env.diagnostics.len();
     let explicit = if receiver.is_some() { &params[1..] } else { &params[..] };
+    let builtin = target.builtin(&name);
+    let is_print = matches!(builtin, Some(Builtin::Print | Builtin::Println));
 
     // Each argument is checked before the next is read, so an earlier one can fix the type a later closure is checked against.
     let mut checked_args = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let expected = explicit.get(index).copied();
         // print is overloaded (i32 | i64 | String); its declared `i32` must not leak into a generic argument.
-        let hint = if crate::builtins::is_print(&name) { None } else { expected };
+        let hint = if is_print { None } else { expected };
         // Earlier arguments may have fixed a type parameter whose projection types the closure's parameters (#323).
         if matches!(arg, Expr::Closure(..)) {
             super::super::solve::select_where_possible(env);
         }
         let checked = dispatch(arg, hint, return_ty, env);
         if let Some(expected) = expected {
-            check_argument(&name, index, &checked, expected, env);
+            check_argument(&name, builtin, index, &checked, expected, env);
         }
         checked_args.push(checked);
     }
@@ -367,12 +338,12 @@ pub(super) fn finish_call(
     super::super::solve::select_where_possible(env);
 
     for arg in &checked_args {
-        if let HirExprKind::Closure { captures, kind, is_move: false, .. } = &arg.kind {
+        if let HirExprKind::Closure { captures, capture_kind: kind, is_move: false, .. } = &arg.kind {
             check_closure_borrows(&name, receiver.as_ref(), &checked_args, captures, *kind, env, arg.span);
         }
     }
 
-    let callee_params = if crate::builtins::is_print(&name) && checked_args.len() == 1 {
+    let callee_params = if is_print && checked_args.len() == 1 {
         vec![checked_args[0].ty]
     } else {
         params
@@ -387,6 +358,7 @@ pub(super) fn finish_call(
     build_call(
         env,
         name,
+        target,
         span,
         callee_ty,
         checked_args,
@@ -396,16 +368,16 @@ pub(super) fn finish_call(
 
 /// Checks argument `index` (0-based) of a call to `name` against its parameter type: borrows
 /// must be written `&…`, a borrow cannot fill an owned parameter, and the types must agree
-/// (builtin `print`/`concat` overloads aside).
-fn check_argument(name: &str, index: usize, argument: &Checked, expected: TyId, env: &mut Env<'_>) {
+/// (the overloads of the builtins `print` and `concat` aside: `builtin` is what is really called).
+fn check_argument(name: &str, builtin: Option<Builtin>, index: usize, argument: &Checked, expected: TyId, env: &mut Env<'_>) {
     // An argument typed by a bound inference variable (`p.b` of a generic `Pair<A, B>`) must be
     // looked at through its binding to match a builtin overload.
     let argument_ty = env.settle(argument.ty);
-    let matches_builtin_overload =
-        (crate::builtins::is_print(name) && crate::builtins::supports_print_arg(env.tcx, argument_ty))
-        || (crate::builtins::is_concat(name)
-            && env.tcx.is_string(argument_ty)
-            && !env.tcx.is_nullable(argument_ty));
+    let matches_builtin_overload = match builtin {
+        Some(Builtin::Print | Builtin::Println) => crate::builtins::supports_print_arg(env.tcx, argument_ty),
+        Some(Builtin::Concat) => env.tcx.is_string(argument_ty) && !env.tcx.is_nullable(argument_ty),
+        _ => false,
+    };
     if env.tcx.is_ref(expected)
         && !matches!(
             &argument.kind,
@@ -452,13 +424,17 @@ fn check_argument(name: &str, index: usize, argument: &Checked, expected: TyId, 
 pub(super) fn build_call(
     env: &Env<'_>,
     name: String,
+    target: CallTarget,
     span: Span,
     callee_ty: TyId,
     args: Vec<HirExpr>,
     return_ty: TyId,
 ) -> Checked {
-    // `Copy` marks a call through a local closure value: it is not the global function of that name.
-    let use_kind = if local_callable_sig(&name, env).is_some() { UseKind::Copy } else { UseKind::Local };
+    // `HirExpr::direct_callee` reads it back.
+    let use_kind = match target {
+        CallTarget::Local => UseKind::Copy,
+        CallTarget::Direct => UseKind::Local,
+    };
     let callee = env.expr_at(
         HirExprKind::Ident {
             name,
@@ -569,14 +545,15 @@ fn check_closure_body(
     env.loop_depth = outer_loops;
 
     env.mismatch("closure body", body_ty, closure_ret, None);
-    let (used, kind) = super::super::captures::analyze(&params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kind(ty), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
+    let (used, kind, capture_kind) = super::super::captures::analyze(&params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
     if let Some(listed) = &closure.captures {
         check_capture_list(listed, &used, env);
     }
     let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty)| HirCapture { name, ty }).collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
-    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures, kind }, ty)
+    env.tcx.set_closure_capture_kind(ty, capture_kind);
+    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures, capture_kind }, ty)
 }
 
 fn arg_matches_param(tcx: &TyCtx, got: TyId, expected: TyId) -> bool {
@@ -619,7 +596,7 @@ fn check_builtin_call(
     validate(&checked, env);
     let callee_ty = env.tcx.func(checked.iter().map(|arg| arg.ty).collect(), result);
     let args = checked.into_iter().map(|arg| arg.hir).collect();
-    build_call(env, name.to_string(), span, callee_ty, args, result)
+    build_call(env, name.to_string(), CallTarget::Direct, span, callee_ty, args, result)
 }
 
 /// `strongCount(ref): i32` / `weakCount(ref): i32`: the argument is any `ArenaRef<T>`.
@@ -641,7 +618,6 @@ fn check_ref_count(name: &str, site: CallSite<'_>, env: &mut Env<'_>) -> Checked
 /// `slotLoad<T>(&b, i): T`, `slotStore<T>(&b, i, v: T)`, `bufGrow<T>(&b, newCap): Buf<T>`, `abort()`,
 /// `arenaOf(this): Arena`. `b` is written `&b` for a `Buf<T>` (or a borrow of one).
 fn check_buf_primitive(name: &str, type_args: &[Type], site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
-    use crate::builtins::Builtin;
     let span = site.span;
     if !env.in_unsafe() {
         env.error(format!("`{name}` requires an `unsafe` context"), Some(span));

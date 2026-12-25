@@ -65,7 +65,7 @@ impl<'a> FnBuilder<'a> {
                 let planned = self.planned_sinks.get(&value.id).cloned();
                 let (sink, v) = match planned {
                     // A call result outside a loop is allocated in the result sink (`call_result_sink`), so the binding lives there.
-                    None if matches!(&value.kind, HirExprKind::Call { callee, .. } if matches!(&callee.kind, HirExprKind::Ident { name, .. } if super::expr::is_vec_factory_call_of(self.tcx, name, value.ty))) => (self.sink.clone(), self.expr(value)?),
+                    None if matches!(&value.kind, HirExprKind::Call { callee, .. } if callee.direct_callee().is_some_and(|name| super::expr::is_vec_factory_call_of(self.tcx, name, value.ty))) => (self.sink.clone(), self.expr(value)?),
                     None if matches!(value.kind, HirExprKind::Call { .. }) => (self.call_result_sink(value.id, value.ty), self.expr(value)?),
                     None => (self.sink.clone(), self.expr(value)?),
                     Some(Sink::Local) => (self.sink.clone(), self.expr(value)?),

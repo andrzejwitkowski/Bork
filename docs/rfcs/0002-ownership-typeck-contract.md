@@ -148,6 +148,17 @@ Each invariant has a number and, where it can be checked, a check site. Tests an
 | INV-9 | The LLVM `Ref` handle struct has the layout of the runtime `RefHandle`. | codegen / runtime | Two hand-written definitions (`llvm/context.rs:151`, `crates/bork_runtime/src/refs.rs:12`); `ref_handle_layout_matches_runtime` asserts size, alignment and offsets (#76). |
 | INV-10 | A generic body accepted pre-mono passes ownership for every instance. Checkable: debug builds re-run the ownership check per instance and assert acceptance. | mono | Pre-mono side checked since #46 by `tests/generic_ownership.rs`, which substitutes `i32`, `String`, a class and `ArenaRef<Class>` textually; `mono::monomorphize` (#47) now runs escape and the memory plan on every instance, so a body accepted pre-mono that failed for some instance would surface there as an error. Type-level constraints (`ArenaRef<T>` target, `Vec<T>` element, class fields) are not checked pre-mono: `mono::check_instances` enforces them per reachable instance (#138, #145); bounds on type parameters would move that earlier. |
 | INV-11 | Arena and sink are open inside emitted function bodies. | codegen | Asserted ad hoc (`emit_fn.rs:107,114,186,236`, `llvm/arena.rs:68`). |
+| INV-12 | What a call calls is decided once, by the scope or by the construct that makes the call, and no type and no later step changes it. | typeck -> everything after | `CallTarget` in `typeck/expr/call.rs` carries it to `build_call`; in HIR `HirExpr::direct_callee` is the one question. `tests/call_targets.rs` compares each program with the one in which the binding has a name of its own (#551). |
+
+### The target of a call (INV-12)
+
+1. A name in a call is a local or a parameter, then a method or a field of the class, then a class, builtin or function of the top level: the order of `docs/language.md`. The first that exists is the target.
+2. The type of the target says whether the call is right, never which target it is. A binding that is not callable is an error.
+3. An unknown type is no reason to look further. If the type of a binding is still an inference variable, the call is an error that asks for an annotation; typeck does not infer a signature from the arguments.
+4. A call the compiler makes (the factory behind `Vec::<T>(..)`, the trait method behind an operator, a method, `this.f(..)` for a bare field) has its target from the construct. A binding with the name of that function is neither called nor captured.
+5. Type arguments, the expected result as a hint, the overloads of `print` and `concat`, the borrowed argument of `strongCount` and the arena of a new string or vector belong to the target, so they are asked of it and not of the name.
+
+In HIR the callee of a call through a local has `UseKind::Copy`, as before; `direct_callee` returns `None` for it and for a field. Sema walks the AST and asks its own scope and the members typeck recorded.
 
 ### Principles
 

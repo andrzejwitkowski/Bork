@@ -1,0 +1,13 @@
+// diag: cannot call `f`: its type is not known here; annotate the binding with a function type
+// at: 11:25
+// #551: the global `f` used to be called instead.
+class Cell<T> {
+    value: T
+}
+fun f(n: i32): i32 {
+    return 100
+}
+fun main(): i32 {
+    val c = Cell({ f -> f(1) })
+    return c.value({ n -> n + 11 })
+}

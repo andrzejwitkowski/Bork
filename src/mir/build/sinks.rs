@@ -471,10 +471,7 @@ fn collect_vec_pushes<'a>(block: &'a HirBlock, tcx: &TyCtx, out: &mut Vec<(Strin
     for stmt in &block.stmts {
         if let HirStmt::Expr(e) = stmt {
             if let HirExprKind::Call { callee, args } = &e.kind {
-                let is_store = matches!(
-                    &callee.kind,
-                    HirExprKind::Ident { name, .. } if matches!(name.as_str(), "push" | "set") || name.starts_with("Vec.push") || name.starts_with("Vec.set")
-                );
+                let is_store = callee.direct_callee().is_some_and(|name| matches!(name, "push" | "set") || name.starts_with("Vec.push") || name.starts_with("Vec.set"));
                 if is_store && args.len() > 1 {
                     let recv = match &args[0].kind {
                         HirExprKind::Unary { expr, .. } => expr.as_ref(),
@@ -542,7 +539,7 @@ fn mark_decls(block: &HirBlock, tcx: &TyCtx, used: &[String], in_loop: bool, out
 
 /// `vecNew()` / `vecWithCapacity(n)`: a construct for `result_hoists` (the vector is allocated where it is declared).
 fn is_vec_factory_call(tcx: &TyCtx, e: &HirExpr) -> bool {
-    matches!(&e.kind, HirExprKind::Call { callee, .. } if matches!(&callee.kind, HirExprKind::Ident { name, .. } if super::expr::is_vec_factory_call_of(tcx, name, e.ty)))
+    matches!(&e.kind, HirExprKind::Call { callee, .. } if callee.direct_callee().is_some_and(|name| super::expr::is_vec_factory_call_of(tcx, name, e.ty)))
 }
 
 pub(crate) fn nested_blocks(stmt: &HirStmt) -> Vec<&HirBlock> {

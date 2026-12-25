@@ -5613,6 +5613,16 @@ Arenas
     ├── i [Local]
     └── WhileLoop
         └── i [Copy]
+== programs/build/classes/bare_call_of_a_function_field.bork
+Arenas
+├── fun on
+│   └── n [Local]
+├── fun main
+│   ├── b [Local]
+│   └── Closure
+│       └── n [Local]
+└── fun Button.press
+    └── this [Borrow ← call site]
 == programs/build/classes/call_arg.bork
 Arenas
 ├── fun take
@@ -5647,6 +5657,28 @@ Arenas
 │   └── p [Borrow ← call site]
 └── fun main
     └── p [Local]
+== programs/build/closures/binding_shadows_class_and_generic_function.bork
+Arenas
+├── fun make
+│   └── n [Local]
+├── fun twice
+│   └── x [Local]
+├── fun constructed
+│   ├── P [Local]
+│   └── p [Local]
+├── fun generic
+│   └── twice [Local]
+├── fun builtin
+│   └── print [Local]
+└── fun main
+    ├── Closure
+    │   └── n [Local]
+    ├── Closure
+    │   ├── a [Local]
+    │   └── b [Local]
+    └── Closure
+        ├── s [Local]
+        └── n [Local]
 == programs/build/closures/capture_unit_option.bork
 Arenas
 └── fun main
@@ -6217,6 +6249,17 @@ Arenas
             ├── b [Local]
             ├── this [Shared ← fun Vec.clear]
             └── i [Copy]
+== programs/build/closures/late_typed_parameter_shadows_function.bork
+Arenas
+├── fun f
+│   └── n [Local]
+└── fun main
+    ├── c [Local]
+    ├── Closure
+    │   ├── f [Local]
+    │   └── g [Local]
+    └── Closure
+        └── n [Local]
 == programs/build/closures/local_closure_shadows_global_fn.bork
 Arenas
 ├── fun f
@@ -24750,6 +24793,24 @@ Arenas
         ├── r [Local]
         ├── i [Copy]
         └── Closure
+== programs/check_fail/closures/call_of_a_number_named_as_a_function.bork
+Type Error [196..197] binding `f` is not callable (has type i32)
+Arenas
+├── fun f
+│   └── n [Local]
+└── fun main
+    └── f [Local]
+== programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork
+Type Error [271..272] cannot call `f`: its type is not known here; annotate the binding with a function type
+Arenas
+├── fun f
+│   └── n [Local]
+└── fun main
+    ├── c [Local]
+    ├── Closure
+    │   └── f [Local]
+    └── Closure
+        └── n [Local]
 == programs/check_fail/closures/closure_field_call_arity.bork
 Type Error [146..150] function `Btn.on` expects 1 arguments, got 0
 Arenas
@@ -24762,6 +24823,21 @@ Type Error [159..163] field `on` is nullable; check it for presence before calli
 Arenas
 └── fun main
     └── b [Local]
+== programs/check_fail/closures/fnmut_field_to_fn_bound.bork
+Type Error [529..534] the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+Arenas
+├── fun twice
+│   └── h [Local]
+├── fun main
+│   ├── n [Local]
+│   ├── c [Local]
+│   └── Closure (move)
+│       ├── x [Local]
+│       └── n [Moved ← fun main]
+└── fun Counter.go
+    ├── this [Borrow ← call site]
+    └── Closure
+        └── this [Shared ← fun Counter.go]
 == programs/check_fail/closures/fnmut_to_fn_bound.bork
 Type Error [115..120] the trait bound `closure#0()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
 Arenas

@@ -1,0 +1,30 @@
+an internal error with exit 1 is a refusal: caught by test_an_internal_error_with_exit_0, test_an_internal_error_with_exit_1, test_base_and_the_taken_name_of_a_listed_program, test_the_corpus_takes_no_dead_compiler_for_a_refusal, test_the_listed_programs_of_557
+any end but 0 is a refusal: caught by test_an_expected_fix_of_the_corpus_ends_as_a_refusal, test_no_diagnostic, test_the_corpus_takes_no_dead_compiler_for_a_refusal
+a refusal needs no diagnostic: caught by test_no_diagnostic, test_the_corpus_takes_no_dead_compiler_for_a_refusal
+a signal is a refusal: caught by test_an_expected_fix_of_the_corpus_ends_as_a_refusal, test_both_killed, test_the_corpus_takes_no_dead_compiler_for_a_refusal
+any internal error with both names is a known one: caught by test_a_new_error_does_not_take_the_place_of_a_listed_one, test_an_internal_error_with_exit_0, test_an_internal_error_with_exit_1, test_base_and_the_taken_name_of_a_listed_program, test_the_error_of_557_in_a_program_that_is_not_listed, test_the_listed_programs_of_557, test_the_same_panic_twice
+as many internal errors as are listed are fine: caught by test_a_new_error_does_not_take_the_place_of_a_listed_one, test_the_listed_programs_of_557
+a listed program may stop with any internal error: caught by test_base_and_the_taken_name_of_a_listed_program, test_the_listed_programs_of_557
+a listed program may do anything: caught by test_a_new_error_does_not_take_the_place_of_a_listed_one, test_base_and_the_taken_name_of_a_listed_program, test_the_listed_programs_of_557
+BASE is not asked about a listed program: caught by test_base_and_the_taken_name_of_a_listed_program
+BASE with the taken name of a listed program may do anything: caught by test_base_and_the_taken_name_of_a_listed_program
+an internal error with exit 0 is a program: caught by test_an_internal_error_with_exit_0
+an expected fix may end in any way: caught by test_an_expected_fix_of_the_corpus_ends_as_a_refusal
+a MIR without the call is fine: caught by test_a_mir_without_the_call
+the call may be in any function: caught by test_a_mir_without_the_call
+another result with another name is fine: caught by test_another_result_with_another_name
+another result than BASE is fine: caught by test_another_result_than_base
+a fix is not told from no change: caught by test_a_fix_is_no_failure
+a time out is a refusal: caught by test_a_time_out
+what did not run is not counted: caught by test_a_time_out, test_programs_are_missing
+the plan is not counted: caught by test_programs_are_missing
+a missing row is fine: caught by test_programs_are_missing
+the list may name what is not planned: caught by test_the_listed_programs_of_557
+FnOnce: a new way is fine: caught by test_what_an_fn_once_program_is
+FnOnce: a mistake that is not listed is fine: caught by test_what_an_fn_once_program_is
+FnOnce: a listed mistake that is gone may stay in the list: caught by test_what_an_fn_once_program_is
+FnOnce: a listed mistake is right: caught by test_what_an_fn_once_program_is
+FnOnce: a right program may be lost: caught by test_what_an_fn_once_program_is
+FnOnce: another result is fine: caught by test_what_an_fn_once_program_is
+the corpus takes any equal end for a refusal: caught by test_the_corpus_takes_no_dead_compiler_for_a_refusal
+29 of 29 caught
