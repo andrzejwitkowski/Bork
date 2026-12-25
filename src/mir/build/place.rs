@@ -309,7 +309,7 @@ impl ArrayUses<'_> {
             ChildMut::Block(b) => return self.block(b, name),
             ChildMut::Expr(e) => e,
         };
-        if let HirExprKind::MakeClosure { function, captures, kind: ClosureKind::FnMut, is_move: false } = &e.kind {
+        if let HirExprKind::MakeClosure { function, captures, capture_kind: ClosureKind::FnMut, is_move: false } = &e.kind {
             if captures.iter().any(|c| matches!(&c.kind, HirExprKind::Ident { name: n, .. } if n == name)) {
                 self.function(function, name)?;
             }

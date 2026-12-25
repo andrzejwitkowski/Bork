@@ -109,8 +109,8 @@ pub struct TyCtx {
     /// The prelude's Bork `Vec` class (`Vec` until the switch, #285), when the program has it.
     vec_class: Option<DefId>,
     segvec_class: Option<DefId>,
-    /// The kind and `move`-ness of each `TyData::Closure`, by its id.
-    closure_kinds: Vec<(ClosureKind, bool)>,
+    /// The kind and `move`-ness of each `TyData::Closure`, and the kind that decides how it takes its captures, by its id.
+    closure_kinds: Vec<(ClosureKind, bool, ClosureKind)>,
     /// The prelude's `Fn`, `FnMut`, `FnOnce` (RFC 0007), found by origin, not name.
     fn_traits: [Option<DefId>; 3],
 }

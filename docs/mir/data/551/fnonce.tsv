@@ -1,0 +1,314 @@
+field	written	use	closure	BASE	NEW
+() -> i32	bare	direct	reads	refused	exit 6
+() -> i32	bare	direct	moves out	refused	refused
+() -> i32	bare	direct twice	reads	refused	exit 66
+() -> i32	bare	direct twice	moves out	refused	refused
+() -> i32	bare	in a loop	reads	refused	exit 66
+() -> i32	bare	in a loop	moves out	refused	refused
+() -> i32	bare	Fn bound	reads	refused	exit 66
+() -> i32	bare	Fn bound	moves out	refused	refused
+() -> i32	bare	FnMut bound	reads	refused	exit 66
+() -> i32	bare	FnMut bound	moves out	refused	refused
+() -> i32	bare	FnOnce bound	reads	refused	exit 6
+() -> i32	bare	FnOnce bound	moves out	refused	refused
+() -> i32	bare	() -> i32	reads	refused	exit 6
+() -> i32	bare	() -> i32	moves out	refused	refused
+() -> i32	bare	FnMut() -> i32	reads	refused	exit 6
+() -> i32	bare	FnMut() -> i32	moves out	refused	refused
+() -> i32	bare	FnOnce() -> i32	reads	refused	exit 6
+() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
+() -> i32	bare	by name twice	reads	refused	exit 66
+() -> i32	bare	by name twice	moves out	refused	refused
+() -> i32	bare	by name, Fn bound	reads	refused	exit 66
+() -> i32	bare	by name, Fn bound	moves out	refused	refused
+() -> i32	bare	by name, FnMut bound	reads	refused	exit 66
+() -> i32	bare	by name, FnMut bound	moves out	refused	refused
+() -> i32	bare	by name, FnOnce bound	reads	refused	exit 6
+() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
+() -> i32	bare	nested	reads	refused	exit 66
+() -> i32	bare	nested	moves out	refused	refused
+() -> i32	bare	beside a write	reads	refused	exit 56
+() -> i32	bare	beside a write	moves out	refused	refused
+() -> i32	bare	by name, beside a write	reads	refused	exit 56
+() -> i32	bare	by name, beside a write	moves out	refused	refused
+() -> i32	bare	copy or variable	reads	refused	exit 6
+() -> i32	bare	copy or variable	moves out	refused	refused
+() -> i32	this.	direct	reads	exit 6	exit 6
+() -> i32	this.	direct	moves out	refused	refused
+() -> i32	this.	direct twice	reads	exit 66	exit 66
+() -> i32	this.	direct twice	moves out	refused	refused
+() -> i32	this.	in a loop	reads	exit 66	exit 66
+() -> i32	this.	in a loop	moves out	refused	refused
+() -> i32	this.	Fn bound	reads	exit 66	exit 66
+() -> i32	this.	Fn bound	moves out	refused	refused
+() -> i32	this.	FnMut bound	reads	exit 66	exit 66
+() -> i32	this.	FnMut bound	moves out	refused	refused
+() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
+() -> i32	this.	FnOnce bound	moves out	refused	refused
+() -> i32	this.	() -> i32	reads	exit 6	exit 6
+() -> i32	this.	() -> i32	moves out	refused	refused
+() -> i32	this.	FnMut() -> i32	reads	exit 6	exit 6
+() -> i32	this.	FnMut() -> i32	moves out	refused	refused
+() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
+() -> i32	this.	FnOnce() -> i32	moves out	refused	refused
+() -> i32	this.	by name twice	reads	exit 66	exit 66
+() -> i32	this.	by name twice	moves out	refused	refused
+() -> i32	this.	by name, Fn bound	reads	exit 66	exit 66
+() -> i32	this.	by name, Fn bound	moves out	refused	refused
+() -> i32	this.	by name, FnMut bound	reads	exit 66	exit 66
+() -> i32	this.	by name, FnMut bound	moves out	refused	refused
+() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
+() -> i32	this.	by name, FnOnce bound	moves out	refused	refused
+() -> i32	this.	nested	reads	exit 66	exit 66
+() -> i32	this.	nested	moves out	refused	refused
+() -> i32	this.	beside a write	reads	exit 56	exit 56
+() -> i32	this.	beside a write	moves out	refused	refused
+() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
+() -> i32	this.	by name, beside a write	moves out	refused	refused
+() -> i32	this.	copy or variable	reads	exit 6	exit 6
+() -> i32	this.	copy or variable	moves out	refused	refused
+() -> i32	object	direct	reads	exit 6	exit 6
+() -> i32	object	direct	moves out	refused	refused
+() -> i32	object	direct twice	reads	exit 66	exit 66
+() -> i32	object	direct twice	moves out	refused	refused
+() -> i32	object	in a loop	reads	exit 66	exit 66
+() -> i32	object	in a loop	moves out	refused	refused
+() -> i32	object	Fn bound	reads	exit 66	exit 66
+() -> i32	object	Fn bound	moves out	refused	refused
+() -> i32	object	FnMut bound	reads	exit 66	exit 66
+() -> i32	object	FnMut bound	moves out	refused	refused
+() -> i32	object	FnOnce bound	reads	exit 6	exit 6
+() -> i32	object	FnOnce bound	moves out	refused	refused
+() -> i32	object	() -> i32	reads	exit 6	exit 6
+() -> i32	object	() -> i32	moves out	refused	refused
+() -> i32	object	FnMut() -> i32	reads	exit 6	exit 6
+() -> i32	object	FnMut() -> i32	moves out	refused	refused
+() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
+() -> i32	object	FnOnce() -> i32	moves out	refused	refused
+() -> i32	object	by name twice	reads	exit 66	exit 66
+() -> i32	object	by name twice	moves out	refused	refused
+() -> i32	object	by name, Fn bound	reads	exit 66	exit 66
+() -> i32	object	by name, Fn bound	moves out	refused	refused
+() -> i32	object	by name, FnMut bound	reads	exit 66	exit 66
+() -> i32	object	by name, FnMut bound	moves out	refused	refused
+() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
+() -> i32	object	by name, FnOnce bound	moves out	refused	refused
+() -> i32	object	nested	reads	exit 66	exit 66
+() -> i32	object	nested	moves out	refused	refused
+() -> i32	object	beside a write	reads	exit 56	exit 56
+() -> i32	object	beside a write	moves out	refused	refused
+() -> i32	object	by name, beside a write	reads	exit 56	exit 56
+() -> i32	object	by name, beside a write	moves out	refused	refused
+() -> i32	object	copy or variable	reads	exit 6	exit 6
+() -> i32	object	copy or variable	moves out	refused	refused
+FnMut() -> i32	bare	direct	reads	refused	exit 6
+FnMut() -> i32	bare	direct	moves out	refused	refused
+FnMut() -> i32	bare	direct twice	reads	refused	exit 66
+FnMut() -> i32	bare	direct twice	moves out	refused	refused
+FnMut() -> i32	bare	in a loop	reads	refused	exit 66
+FnMut() -> i32	bare	in a loop	moves out	refused	refused
+FnMut() -> i32	bare	Fn bound	reads	refused	refused
+FnMut() -> i32	bare	Fn bound	moves out	refused	refused
+FnMut() -> i32	bare	FnMut bound	reads	refused	exit 66
+FnMut() -> i32	bare	FnMut bound	moves out	refused	refused
+FnMut() -> i32	bare	FnOnce bound	reads	refused	exit 6
+FnMut() -> i32	bare	FnOnce bound	moves out	refused	refused
+FnMut() -> i32	bare	() -> i32	reads	refused	refused
+FnMut() -> i32	bare	() -> i32	moves out	refused	refused
+FnMut() -> i32	bare	FnMut() -> i32	reads	refused	exit 6
+FnMut() -> i32	bare	FnMut() -> i32	moves out	refused	refused
+FnMut() -> i32	bare	FnOnce() -> i32	reads	refused	exit 6
+FnMut() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
+FnMut() -> i32	bare	by name twice	reads	refused	exit 66
+FnMut() -> i32	bare	by name twice	moves out	refused	refused
+FnMut() -> i32	bare	by name, Fn bound	reads	refused	refused
+FnMut() -> i32	bare	by name, Fn bound	moves out	refused	refused
+FnMut() -> i32	bare	by name, FnMut bound	reads	refused	exit 66
+FnMut() -> i32	bare	by name, FnMut bound	moves out	refused	refused
+FnMut() -> i32	bare	by name, FnOnce bound	reads	refused	exit 6
+FnMut() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
+FnMut() -> i32	bare	nested	reads	refused	exit 66
+FnMut() -> i32	bare	nested	moves out	refused	refused
+FnMut() -> i32	bare	beside a write	reads	refused	exit 56
+FnMut() -> i32	bare	beside a write	moves out	refused	refused
+FnMut() -> i32	bare	by name, beside a write	reads	refused	exit 56
+FnMut() -> i32	bare	by name, beside a write	moves out	refused	refused
+FnMut() -> i32	bare	copy or variable	reads	refused	exit 9
+FnMut() -> i32	bare	copy or variable	moves out	refused	refused
+FnMut() -> i32	this.	direct	reads	exit 6	exit 6
+FnMut() -> i32	this.	direct	moves out	refused	refused
+FnMut() -> i32	this.	direct twice	reads	exit 66	exit 66
+FnMut() -> i32	this.	direct twice	moves out	refused	refused
+FnMut() -> i32	this.	in a loop	reads	exit 66	exit 66
+FnMut() -> i32	this.	in a loop	moves out	refused	refused
+FnMut() -> i32	this.	Fn bound	reads	exit 66	refused
+FnMut() -> i32	this.	Fn bound	moves out	refused	refused
+FnMut() -> i32	this.	FnMut bound	reads	exit 66	exit 66
+FnMut() -> i32	this.	FnMut bound	moves out	refused	refused
+FnMut() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
+FnMut() -> i32	this.	FnOnce bound	moves out	refused	refused
+FnMut() -> i32	this.	() -> i32	reads	exit 6	refused
+FnMut() -> i32	this.	() -> i32	moves out	refused	refused
+FnMut() -> i32	this.	FnMut() -> i32	reads	exit 6	exit 6
+FnMut() -> i32	this.	FnMut() -> i32	moves out	refused	refused
+FnMut() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
+FnMut() -> i32	this.	FnOnce() -> i32	moves out	refused	refused
+FnMut() -> i32	this.	by name twice	reads	exit 66	exit 66
+FnMut() -> i32	this.	by name twice	moves out	refused	refused
+FnMut() -> i32	this.	by name, Fn bound	reads	exit 66	refused
+FnMut() -> i32	this.	by name, Fn bound	moves out	refused	refused
+FnMut() -> i32	this.	by name, FnMut bound	reads	exit 66	exit 66
+FnMut() -> i32	this.	by name, FnMut bound	moves out	refused	refused
+FnMut() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
+FnMut() -> i32	this.	by name, FnOnce bound	moves out	refused	refused
+FnMut() -> i32	this.	nested	reads	exit 66	exit 66
+FnMut() -> i32	this.	nested	moves out	refused	refused
+FnMut() -> i32	this.	beside a write	reads	exit 56	exit 56
+FnMut() -> i32	this.	beside a write	moves out	refused	refused
+FnMut() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
+FnMut() -> i32	this.	by name, beside a write	moves out	refused	refused
+FnMut() -> i32	this.	copy or variable	reads	exit 6	exit 9
+FnMut() -> i32	this.	copy or variable	moves out	refused	refused
+FnMut() -> i32	object	direct	reads	exit 6	exit 6
+FnMut() -> i32	object	direct	moves out	refused	refused
+FnMut() -> i32	object	direct twice	reads	exit 66	exit 66
+FnMut() -> i32	object	direct twice	moves out	refused	refused
+FnMut() -> i32	object	in a loop	reads	exit 66	exit 66
+FnMut() -> i32	object	in a loop	moves out	refused	refused
+FnMut() -> i32	object	Fn bound	reads	exit 66	refused
+FnMut() -> i32	object	Fn bound	moves out	refused	refused
+FnMut() -> i32	object	FnMut bound	reads	exit 66	exit 66
+FnMut() -> i32	object	FnMut bound	moves out	refused	refused
+FnMut() -> i32	object	FnOnce bound	reads	exit 6	exit 6
+FnMut() -> i32	object	FnOnce bound	moves out	refused	refused
+FnMut() -> i32	object	() -> i32	reads	exit 6	refused
+FnMut() -> i32	object	() -> i32	moves out	refused	refused
+FnMut() -> i32	object	FnMut() -> i32	reads	exit 6	exit 6
+FnMut() -> i32	object	FnMut() -> i32	moves out	refused	refused
+FnMut() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
+FnMut() -> i32	object	FnOnce() -> i32	moves out	refused	refused
+FnMut() -> i32	object	by name twice	reads	exit 66	exit 66
+FnMut() -> i32	object	by name twice	moves out	refused	refused
+FnMut() -> i32	object	by name, Fn bound	reads	exit 66	refused
+FnMut() -> i32	object	by name, Fn bound	moves out	refused	refused
+FnMut() -> i32	object	by name, FnMut bound	reads	exit 66	exit 66
+FnMut() -> i32	object	by name, FnMut bound	moves out	refused	refused
+FnMut() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
+FnMut() -> i32	object	by name, FnOnce bound	moves out	refused	refused
+FnMut() -> i32	object	nested	reads	exit 66	exit 66
+FnMut() -> i32	object	nested	moves out	refused	refused
+FnMut() -> i32	object	beside a write	reads	exit 56	exit 56
+FnMut() -> i32	object	beside a write	moves out	refused	refused
+FnMut() -> i32	object	by name, beside a write	reads	exit 56	exit 56
+FnMut() -> i32	object	by name, beside a write	moves out	refused	refused
+FnMut() -> i32	object	copy or variable	reads	exit 6	exit 9
+FnMut() -> i32	object	copy or variable	moves out	refused	refused
+FnOnce() -> i32	bare	direct	reads	refused	refused
+FnOnce() -> i32	bare	direct	moves out	refused	refused
+FnOnce() -> i32	bare	direct twice	reads	refused	refused
+FnOnce() -> i32	bare	direct twice	moves out	refused	refused
+FnOnce() -> i32	bare	in a loop	reads	refused	refused
+FnOnce() -> i32	bare	in a loop	moves out	refused	refused
+FnOnce() -> i32	bare	Fn bound	reads	refused	refused
+FnOnce() -> i32	bare	Fn bound	moves out	refused	refused
+FnOnce() -> i32	bare	FnMut bound	reads	refused	refused
+FnOnce() -> i32	bare	FnMut bound	moves out	refused	refused
+FnOnce() -> i32	bare	FnOnce bound	reads	refused	refused
+FnOnce() -> i32	bare	FnOnce bound	moves out	refused	refused
+FnOnce() -> i32	bare	() -> i32	reads	refused	refused
+FnOnce() -> i32	bare	() -> i32	moves out	refused	refused
+FnOnce() -> i32	bare	FnMut() -> i32	reads	refused	refused
+FnOnce() -> i32	bare	FnMut() -> i32	moves out	refused	refused
+FnOnce() -> i32	bare	FnOnce() -> i32	reads	refused	refused
+FnOnce() -> i32	bare	FnOnce() -> i32	moves out	refused	refused
+FnOnce() -> i32	bare	by name twice	reads	refused	refused
+FnOnce() -> i32	bare	by name twice	moves out	refused	refused
+FnOnce() -> i32	bare	by name, Fn bound	reads	refused	refused
+FnOnce() -> i32	bare	by name, Fn bound	moves out	refused	refused
+FnOnce() -> i32	bare	by name, FnMut bound	reads	refused	refused
+FnOnce() -> i32	bare	by name, FnMut bound	moves out	refused	refused
+FnOnce() -> i32	bare	by name, FnOnce bound	reads	refused	refused
+FnOnce() -> i32	bare	by name, FnOnce bound	moves out	refused	refused
+FnOnce() -> i32	bare	nested	reads	refused	refused
+FnOnce() -> i32	bare	nested	moves out	refused	refused
+FnOnce() -> i32	bare	beside a write	reads	refused	refused
+FnOnce() -> i32	bare	beside a write	moves out	refused	refused
+FnOnce() -> i32	bare	by name, beside a write	reads	refused	refused
+FnOnce() -> i32	bare	by name, beside a write	moves out	refused	refused
+FnOnce() -> i32	bare	copy or variable	reads	refused	refused
+FnOnce() -> i32	bare	copy or variable	moves out	refused	refused
+FnOnce() -> i32	this.	direct	reads	exit 6	exit 6
+FnOnce() -> i32	this.	direct	moves out	exit 6	exit 6
+FnOnce() -> i32	this.	direct twice	reads	exit 66	exit 66
+FnOnce() -> i32	this.	direct twice	moves out	exit 60	exit 60
+FnOnce() -> i32	this.	in a loop	reads	exit 66	exit 66
+FnOnce() -> i32	this.	in a loop	moves out	exit 60	exit 60
+FnOnce() -> i32	this.	Fn bound	reads	exit 66	refused
+FnOnce() -> i32	this.	Fn bound	moves out	exit 60	refused
+FnOnce() -> i32	this.	FnMut bound	reads	exit 66	refused
+FnOnce() -> i32	this.	FnMut bound	moves out	exit 60	refused
+FnOnce() -> i32	this.	FnOnce bound	reads	exit 6	exit 6
+FnOnce() -> i32	this.	FnOnce bound	moves out	exit 6	exit 6
+FnOnce() -> i32	this.	() -> i32	reads	exit 6	refused
+FnOnce() -> i32	this.	() -> i32	moves out	exit 6	refused
+FnOnce() -> i32	this.	FnMut() -> i32	reads	exit 6	refused
+FnOnce() -> i32	this.	FnMut() -> i32	moves out	exit 6	refused
+FnOnce() -> i32	this.	FnOnce() -> i32	reads	exit 6	exit 6
+FnOnce() -> i32	this.	FnOnce() -> i32	moves out	exit 6	exit 6
+FnOnce() -> i32	this.	by name twice	reads	exit 66	exit 66
+FnOnce() -> i32	this.	by name twice	moves out	exit 60	exit 60
+FnOnce() -> i32	this.	by name, Fn bound	reads	exit 66	refused
+FnOnce() -> i32	this.	by name, Fn bound	moves out	exit 60	refused
+FnOnce() -> i32	this.	by name, FnMut bound	reads	exit 66	refused
+FnOnce() -> i32	this.	by name, FnMut bound	moves out	exit 60	refused
+FnOnce() -> i32	this.	by name, FnOnce bound	reads	exit 6	exit 6
+FnOnce() -> i32	this.	by name, FnOnce bound	moves out	exit 6	exit 6
+FnOnce() -> i32	this.	nested	reads	exit 66	refused
+FnOnce() -> i32	this.	nested	moves out	exit 60	refused
+FnOnce() -> i32	this.	beside a write	reads	exit 56	exit 56
+FnOnce() -> i32	this.	beside a write	moves out	exit 56	exit 56
+FnOnce() -> i32	this.	by name, beside a write	reads	exit 56	exit 56
+FnOnce() -> i32	this.	by name, beside a write	moves out	exit 56	exit 56
+FnOnce() -> i32	this.	copy or variable	reads	exit 6	exit 6
+FnOnce() -> i32	this.	copy or variable	moves out	exit 6	exit 6
+FnOnce() -> i32	object	direct	reads	exit 6	exit 6
+FnOnce() -> i32	object	direct	moves out	exit 6	exit 6
+FnOnce() -> i32	object	direct twice	reads	exit 66	exit 66
+FnOnce() -> i32	object	direct twice	moves out	exit 60	exit 60
+FnOnce() -> i32	object	in a loop	reads	exit 66	exit 66
+FnOnce() -> i32	object	in a loop	moves out	exit 60	exit 60
+FnOnce() -> i32	object	Fn bound	reads	exit 66	refused
+FnOnce() -> i32	object	Fn bound	moves out	exit 60	refused
+FnOnce() -> i32	object	FnMut bound	reads	exit 66	refused
+FnOnce() -> i32	object	FnMut bound	moves out	exit 60	refused
+FnOnce() -> i32	object	FnOnce bound	reads	exit 6	exit 6
+FnOnce() -> i32	object	FnOnce bound	moves out	exit 6	exit 6
+FnOnce() -> i32	object	() -> i32	reads	exit 6	refused
+FnOnce() -> i32	object	() -> i32	moves out	exit 6	refused
+FnOnce() -> i32	object	FnMut() -> i32	reads	exit 6	refused
+FnOnce() -> i32	object	FnMut() -> i32	moves out	exit 6	refused
+FnOnce() -> i32	object	FnOnce() -> i32	reads	exit 6	exit 6
+FnOnce() -> i32	object	FnOnce() -> i32	moves out	exit 6	exit 6
+FnOnce() -> i32	object	by name twice	reads	exit 66	exit 66
+FnOnce() -> i32	object	by name twice	moves out	exit 60	exit 60
+FnOnce() -> i32	object	by name, Fn bound	reads	exit 66	refused
+FnOnce() -> i32	object	by name, Fn bound	moves out	exit 60	refused
+FnOnce() -> i32	object	by name, FnMut bound	reads	exit 66	refused
+FnOnce() -> i32	object	by name, FnMut bound	moves out	exit 60	refused
+FnOnce() -> i32	object	by name, FnOnce bound	reads	exit 6	exit 6
+FnOnce() -> i32	object	by name, FnOnce bound	moves out	exit 6	exit 6
+FnOnce() -> i32	object	nested	reads	exit 66	refused
+FnOnce() -> i32	object	nested	moves out	exit 60	refused
+FnOnce() -> i32	object	beside a write	reads	exit 56	exit 56
+FnOnce() -> i32	object	beside a write	moves out	exit 56	exit 56
+FnOnce() -> i32	object	by name, beside a write	reads	exit 56	exit 56
+FnOnce() -> i32	object	by name, beside a write	moves out	exit 56	exit 56
+FnOnce() -> i32	object	copy or variable	reads	exit 6	exit 6
+FnOnce() -> i32	object	copy or variable	moves out	exit 6	exit 6
+# Fn field, runs once: 54 programs, BASE accepts 18, NEW 27
+# Fn field, runs more than once: 48 programs, BASE accepts 16, NEW 24
+# FnMut field, runs once: 54 programs, BASE accepts 18, NEW 24
+# FnMut field, runs more than once: 48 programs, BASE accepts 16, NEW 18
+# FnOnce field, runs once: 54 programs, BASE accepts 36, NEW 28
+# FnOnce field, runs more than once: 48 programs, BASE accepts 32, NEW 12
+# 306 programs, 0 FAIL

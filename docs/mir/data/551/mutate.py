@@ -9,7 +9,6 @@ TARGET = '    let use_kind = match target {'
 GENERIC = '        if !type_args.is_empty() {\n            reject_type_args(name, span, env);\n        }\n        return finish_call(name.to_string(), CallTarget::Local'
 DIRECT = 'finish_call(name.to_string(), CallTarget::Direct, params, ret, None, site, env)'
 NAMED = 'method.is_none() && !az.env.contains_key(name) && !az.is_bare_field(*id)'
-FIELD = 'if matches!(callee.kind, K::ObjectField { .. }) && self.call_kind.is_some_and(|kind| kind(callee.ty) != ClosureKind::Fn) {'
 def by_name(path, old, new): return [(path, old, new)]
 MUTATIONS = [
     # The scope decides
@@ -26,7 +25,7 @@ MUTATIONS = [
     ('a number counts as an unknown type', [(C, 'if env.is_literal_var(ty, VarKind::General) {', 'if matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_)) {')]),
     ('an unknown type is said to be not callable', [(C, 'if env.is_literal_var(ty, VarKind::General) {', 'if false {')]),
     ('a wrong binding is reported again', [(C, '} else if !env.tcx.is_unknown(ty) {', '} else {')]),
-    ('the kind of a closure known late is not looked up', [(C, 'env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty))', 'env.callable_kind(ty)')]),
+    ('the kind of a closure known late is not looked up', [(C, 'env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty))', 'env.callable_kinds(ty)')]),
     # What is said about an unknown type
     ('every call of a binding of unknown type is reported', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) || true {')]),
     ('an unknown type is reported again at the end', [(M, 'if !reported.contains(&ty) {', 'if !reported.contains(&ty) || true {')]),
@@ -36,12 +35,18 @@ MUTATIONS = [
     ('every report walks over all open types', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let pending = std::mem::take(&mut env.pending);\n            let _ = pending.iter().filter(|p| env.settle(p.var) == ty).count();\n            env.pending = pending;')]),
     ('a report takes the open types of that kind off the list', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let mut pending = std::mem::take(&mut env.pending);\n            pending.retain(|p| env.settle(p.var) != ty);\n            env.pending = pending;')]),
     # The closure around a call of a field
-    ('field: the closure it holds is not asked for its kind', [(K, FIELD, 'if false && '+FIELD[3:])]),
-    ('field: an FnMut is an Fn', [(K, FIELD, FIELD.replace('!= ClosureKind::Fn', '== ClosureKind::FnOnce'))]),
-    ('field: an FnOnce is an Fn', [(K, FIELD, FIELD.replace('!= ClosureKind::Fn', '== ClosureKind::FnMut'))]),
-    ('field: an Fn is an FnMut', [(K, FIELD, FIELD.replace('kind(callee.ty) != ClosureKind::Fn', '{ let _ = kind(callee.ty); true }'))]),
-    ('field: an FnOnce makes the closure own its captures', [(K, FIELD+'\n', FIELD+'\n                    if let (Some(ClosureKind::FnOnce), K::ObjectField { receiver, .. }) = (self.call_kind.map(|kind| kind(callee.ty)), &callee.kind) {\n                        if let K::Ident { name, .. } = &receiver.kind { self.moved.push((name.clone(), callee.ty)); }\n                    }\n')]),
-    ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => self.write_root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => self.write_root(receiver),')]),
+    ('field: the closure it holds is not asked for its kind', [(K, 'root(callee), self.call_kinds) {', 'root(callee), self.call_kinds.filter(|_| false)) {')]),
+    ('field: an FnMut is an Fn', [(K, 'if capture_kind == ClosureKind::FnMut {', 'if false && capture_kind == ClosureKind::FnMut {')]),
+    ('field: an Fn is an FnMut', [(K, 'if capture_kind == ClosureKind::FnMut {', 'if capture_kind != ClosureKind::FnOnce {')]),
+    ('field: an FnOnce is an Fn', [(K, 'if kind == ClosureKind::FnOnce && self.note(object) {', 'if false && kind == ClosureKind::FnOnce && self.note(object) {')]),
+    ('field: an FnOnce is an FnMut', [(K, 'if capture_kind == ClosureKind::FnMut {', 'if capture_kind != ClosureKind::Fn {'), (K, 'if kind == ClosureKind::FnOnce && self.note(object) {', 'if false && kind == ClosureKind::FnOnce && self.note(object) {')]),
+    ('field: an FnOnce makes the captures copies', [(K, '    (captures, kind, capture_kind)\n', '    let _ = capture_kind;\n    (captures, kind, kind)\n')]),
+    ('field: an FnOnce behind a name is forgotten', [(K, 'if kind == ClosureKind::FnOnce {\n            scan.used_up', 'if false && kind == ClosureKind::FnOnce {\n            scan.used_up')]),
+    ('field: an FnOnce behind a name makes the captures copies', [(K, '        match capture_kind {\n', '        let _ = capture_kind;\n        match kind {\n')]),
+    ('field: the type of a closure forgets how it takes its captures', [(C, '    env.tcx.set_closure_capture_kind(ty, capture_kind);\n', '')]),
+    ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => root(receiver),')]),
+    ('field: an FnOnce may be called by its bare name', [(F, 'if env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {', 'if false && env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {')]),
+    ('field: the MIR verifier asks for the kind and not for how the captures are taken', [('src/mir/lease.rs', 'closure.and_then(|t| tcx.closure_capture_kind(t))', 'closure.and_then(|t| tcx.closure_kind(t))')]),
     # Once
     ('build_call decides again, by name and type', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some_and(|b| callable_sig(b.ty, env).is_some()) { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),
     ('build_call decides again, by the scope alone', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some() { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),
@@ -69,5 +74,5 @@ MUTATIONS = [
 machinery = open('docs/mir/data/541/mutate.py').read()
 exec(machinery[machinery.index('import concurrent'):machinery.index('H, T, E, M, V, B')])
 rest = machinery[machinery.index('GROUPS = ')+len('GROUPS = '):]
-GROUPS = [['--test', 'call_targets'], ['--lib', 'typeck::tests']]
+GROUPS = [['--test', 'call_targets'], ['--lib', 'typeck::tests'], ['--test', 'executable_gate', 'a_closure_a_callee_made']]
 exec(rest[rest.index('\n'):])

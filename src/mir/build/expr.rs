@@ -47,7 +47,7 @@ impl<'a> FnBuilder<'a> {
             HirExprKind::Binary { op, lhs, rhs } => self.binary(e, op, lhs, rhs),
             HirExprKind::Unary { op, expr } => self.unary(e, op, expr),
             HirExprKind::Call { callee, args } => self.call(e, callee, args),
-            HirExprKind::MakeClosure { function, captures, kind, is_move } => self.make_closure(e, function, captures, *kind, *is_move),
+            HirExprKind::MakeClosure { function, captures, capture_kind, is_move } => self.make_closure(e, function, captures, *capture_kind, *is_move),
             HirExprKind::Closure { .. } => Err(BuildError::Internal("a closure expression survived mono lifting".into())),
             HirExprKind::If { cond, then_block, else_block } => self.if_expr(e, cond, then_block, else_block.as_ref()),
             HirExprKind::Index { .. } => self.index(e),

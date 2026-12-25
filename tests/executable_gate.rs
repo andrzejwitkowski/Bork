@@ -1280,6 +1280,11 @@ fun hold(r: Ref<N>): () -> i32 {\n    val c: ArenaRef<N> = r\n    return move (c
         };
         assert!(findings_with(&source, by_address).iter().any(|m| m.starts_with("fn main") && m.contains("passed to a call")), "by address, {what}");
     }
+    // One that uses up an `FnOnce` held by a field is an `FnOnce` for its callers, but it still only reads what it captured (#551).
+    let once = "class J { o: FnOnce() -> i32 }\nfun run(f: FnOnce() -> i32): i32 { return f() }\nfun seed(): H { return H(None, None) }";
+    let source = adapting(once, "        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val j = J({ -> 1 })\n        val c: ArenaRef<N> = g.strong\n        val f = move (c, j) { -> j.o() + (if val x = c { x.id } else { 0 }) }\n        val b = run(move f)\n        val r: Ref<N> = None");
+    assert_clean(&source);
+    assert_eq!(findings_with(&source, scope_class("N")), Vec::<String>::new(), "read only, beside a call of an `FnOnce` field");
     // The closure converts what it was given, so what it keeps now may be anything.
     let writes = "fun seed(): H { return H(None, None) }\nfun run(f: FnMut(&H) -> i32): i32 { return 0 }\nfun hold(r: Ref<N>): FnMut(&H) -> i32 {\n    var c: Ref<N> = move r\n    return move (c) { hh ->\n        c = hh.link\n        1\n    }\n}";
     let source = adapting(writes, "        val g = seed()\n        val n: ArenaRef<N> = N(1)\n        val h = H(n, None)\n        var f = hold(g.strong)\n        val a = f(&h)\n        val b = run(move f)\n        val r: Ref<N> = None");

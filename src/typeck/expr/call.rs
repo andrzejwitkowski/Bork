@@ -331,7 +331,7 @@ pub(super) fn finish_call(
     super::super::solve::select_where_possible(env);
 
     for arg in &checked_args {
-        if let HirExprKind::Closure { captures, kind, is_move: false, .. } = &arg.kind {
+        if let HirExprKind::Closure { captures, capture_kind: kind, is_move: false, .. } = &arg.kind {
             check_closure_borrows(&name, receiver.as_ref(), &checked_args, captures, *kind, env, arg.span);
         }
     }
@@ -538,14 +538,15 @@ fn check_closure_body(
     env.loop_depth = outer_loops;
 
     env.mismatch("closure body", body_ty, closure_ret, None);
-    let (used, kind) = super::super::captures::analyze(&params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
+    let (used, kind, capture_kind) = super::super::captures::analyze(&params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kinds(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
     if let Some(listed) = &closure.captures {
         check_capture_list(listed, &used, env);
     }
     let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty)| HirCapture { name, ty }).collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
-    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures, kind }, ty)
+    env.tcx.set_closure_capture_kind(ty, capture_kind);
+    HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures, capture_kind }, ty)
 }
 
 fn arg_matches_param(tcx: &TyCtx, got: TyId, expected: TyId) -> bool {

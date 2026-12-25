@@ -938,19 +938,6 @@ fun main(): i32 {
     return b - a + 8
 }
 
-=== fn_once_field f exit=12
-fun f(n: i32): i32 { return 100 }
-fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
-class K {
-    @: FnOnce(i32) -> i32
-    x: i32
-    fun go(): i32 { return once({ -> @(1) }) + x }
-}
-fun main(): i32 {
-    val k = K({ n -> n + 6 }, 5)
-    return k.go()
-}
-
 === function_with_the_name_of_a_fn_mut_field f exit=12
 fun g(n: i32): i32 { return n + 5 }
 fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
@@ -962,37 +949,6 @@ class K {
 fun main(): i32 {
     val k = K({ n -> n }, { n -> n }, 0)
     return run({ -> g(1) + k.x })
-}
-
-=== fn_once_field_for_an_fn f error=which the bound `Fn` does not allow
-fun f(n: i32): i32 { return 100 }
-fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
-class K {
-    @: FnOnce(i32) -> i32
-    fun go(): i32 { return run({ -> @(1) }) }
-}
-fun main(): i32 {
-    val k = K({ n -> n + 6 })
-    return k.go()
-}
-
-=== write_beside_a_call_of_an_fn_once_field f exit=52
-fun f(n: i32): i32 { return 100 }
-fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
-class K {
-    @: FnOnce(i32) -> i32
-    fun go(): i32 {
-        var sum = 0
-        val r = once({ ->
-            sum = sum + 5
-            @(1)
-        })
-        return sum * 10 + r
-    }
-}
-fun main(): i32 {
-    val k = K({ n -> n + 1 })
-    return k.go()
 }
 
 === write_beside_a_call_of_an_fn_mut_field f exit=52
@@ -1028,4 +984,132 @@ fun main(): i32 {
     val a = once({ -> k.@(1) + k.o(1) + idOf(r) + s.length + v[0] + idOf(k.r) })
     v.push(5)
     return a * 10 + idOf(r) + s.length + v.len() + idOf(k.r) + strongCount(r)
+}
+
+=== fn_once_field f exit=12
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    x: i32
+    fun go(): i32 { return once({ -> this.@(1) }) + x }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 }, 5)
+    return k.go()
+}
+
+=== fn_once_field_called_bare f error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go() + k.go()
+}
+
+=== fn_once_field_called_bare_in_a_closure f error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 {
+        val c: FnOnce() -> i32 = { -> @(1) }
+        return c()
+    }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go()
+}
+
+=== fn_once_field_for_an_fn f error=the closure is `FnOnce` (it moves a captured value out), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 { return run({ -> this.@(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 })
+    return k.go()
+}
+
+=== fn_once_field_used_up_twice f error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow
+class Node { id: i32 }
+fun f(): i32 { return 100 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a * 10 + h()
+}
+class K { @: FnOnce() -> i32 }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val k = K(move { -> take(move n) })
+    return twice({ -> k.@() })
+}
+
+=== fn_once_field_behind_a_name f error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow
+fun f(n: i32): i32 { return 100 }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a + h()
+}
+class K { @: FnOnce(i32) -> i32 }
+fun main(): i32 {
+    val k = K({ n -> n + 1 })
+    val c = { -> k.@(1) }
+    return twice({ -> c() })
+}
+
+=== write_beside_a_call_of_an_fn_once_field f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    fun go(): i32 {
+        var sum = 0
+        val r = once({ ->
+            sum = sum + 5
+            this.@(1)
+        })
+        return sum * 10 + r
+    }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 1 })
+    return k.go()
+}
+
+=== write_beside_a_call_of_an_fn_once_field_behind_a_name f exit=52
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K { @: FnOnce(i32) -> i32 }
+fun main(): i32 {
+    var sum = 0
+    val k = K({ n -> n + 1 })
+    val c = { -> k.@(1) }
+    val r = once({ ->
+        sum = sum + 5
+        c()
+    })
+    return sum * 10 + r
+}
+
+=== captures_of_a_closure_that_calls_a_field f exit=15
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: FnMut(i32) -> i32
+    o: FnOnce(i32) -> i32
+}
+fun main(): i32 {
+    var x = 1
+    val k = K({ n -> n }, { n -> n })
+    val once = { -> k.o(x) }
+    val mut = { -> k.@(x) }
+    x = 5
+    // A copy, as in every closure that does not write; the variable itself.
+    return once() * 10 + mut()
 }

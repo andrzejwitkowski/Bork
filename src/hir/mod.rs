@@ -434,7 +434,8 @@ pub enum HirExprKind {
     MakeClosure {
         function: String,
         captures: Vec<HirExpr>,
-        kind: ClosureKind,
+        /// How it takes its captures. What it is for its callers its type says (`TyCtx::closure_kind`).
+        capture_kind: ClosureKind,
         is_move: bool,
     },
     /// A closure body kept from source (RFC 0007); monomorphization lifts it into a function.
@@ -446,7 +447,8 @@ pub enum HirExprKind {
         is_move: bool,
         /// Outer bindings the body uses, in name order.
         captures: Vec<HirCapture>,
-        kind: ClosureKind,
+        /// How it takes its captures. What it is for its callers its type says (`TyCtx::closure_kind`).
+        capture_kind: ClosureKind,
     },
     If {
         cond: Box<HirExpr>,

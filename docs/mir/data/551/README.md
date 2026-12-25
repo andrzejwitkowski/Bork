@@ -3,12 +3,12 @@
     KEEP
     CAUSE: which function a call calls was asked three times or more, by name and by type: for the signature, for the HIR, and again after the type checker. A binding whose type did not (yet) say "callable" was passed over
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
-    PROGRAMS: 109, each with a name something else has and with a name nothing has. c99c1a3 gets 53 wrong, now none
+    PROGRAMS: 115, each with a name something else has and with a name nothing has. c99c1a3 gets 53 wrong, now none
     SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument. All were compared, 5513 are decided and right: 757 SAME_MIR, 2557 SAME_REFUSAL,
             2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error with either name, and so did c99c1a3 (with the taken name in 22; it refused the other 9 by the
             mistake of #551). That is no pass
     CORPUS: 826 programs: 535 with the same machine code, 285 refused with the same words, 6 expected fixes, which are the six new programs
-    MUTATIONS: 45 of 45 of the compiler and 23 of 23 of the scripts caught
+    MUTATIONS: 51 of 51 of the compiler and 23 of 23 of the scripts caught
     WORK: no new walk. An unknown type that is called costs 25 lookups, for 100, 1000 and 10,000 of them; the first version of this change needed n²/2
     SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`; #558, a closure that writes and moves loses the write. All with any name
 
@@ -63,19 +63,25 @@ The first version took the entries of that type out of the list at each report. 
 
 ### The closure around a call of a field
 
-`captures.rs` asked for the kind of a called closure only if a name holds it. `{ -> this.on(1) }` was an `Fn` with an `FnMut` in `on`, on c99c1a3 as well; the bare `on(1)` of this change would have been a
-second way to write the mistake. Now a call of a field that is no `Fn` counts as an assignment to that field, which made the closure an `FnMut` already. The callee in the HIR has the type of the field, so
-there is nothing to look up. An object the closure makes itself is its own.
+RFC 0007 §3.2: calling a captured callable makes the closure at least as strong as that one. `captures.rs` did so only if a name holds the callable. `{ -> this.on(1) }` was an `Fn` with an `FnMut` in `on`,
+on c99c1a3 as well; the bare `on(1)` of this change would have been a second way to write the mistake. Now the callee is asked for its kind, which is in its type, so there is nothing to look up. An object
+the closure makes itself is its own.
 
-The kind of a closure decides more than the bounds it satisfies: an `FnMut` has its captures by address, an `Fn` and an `FnOnce` have copies. Two things follow.
+- **`FnMut`:** the closure is an `FnMut` and has its captures by address, as one that assigns to the field. **A changed result:** in `var x = 1  val c = { -> k.on(x) }  x = 5  c()` the call sees 5; it saw a copy, 1. With
+  a parameter `on: FnMut(..)` it is 5 on c99c1a3 too. No program of the corpus does it.
+- **`FnOnce`:** the closure is an `FnOnce`: an `Fn` or `FnMut` bound refuses it, also behind the name of another closure. **How it takes its captures is what it was on c99c1a3.** The kind decides that as well, and an
+  `FnOnce` has copies of everything, so what it writes is lost (#558). One commit made these closures `FnOnce` in both senses and `{ -> sum = sum + 5  k.once(1) }` ended with 2 for 52; the next one made
+  them `FnMut` in both, which let them run twice. Now the type has the kind, for the callers, and `capture_kind` has the other half, for the MIR. They differ only here. This is a stand-in until how a variable
+  is captured is decided for each variable; RFC 0007 is not changed.
+- **A bare call of an `FnOnce` field is refused, for now:** ``calling the `FnOnce` field `o` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this` ``. Nothing shows that it
+  runs once: the method may be called twice. `K(move { -> take(move n) })` and two calls of `k.o()` end with 60, 6 and then nothing, where the second call should be an error. Written `this.o()` or `k.o()` that is
+  accepted on c99c1a3 and still is, outside of a closure and in one that is called by its name: #555.
 
-- An `FnOnce` in a field does **not** make the closure an `FnOnce`. It did for one commit, and `{ -> sum = sum + 5  k.once(1) }` lost its write without a word: 52 became 2. A parameter that is an `FnOnce` does
-  that on c99c1a3 too, and so does any plain closure that writes one capture and moves another: #558, not changed here.
-- **A changed result:** in `var x = 1  val c = { -> k.on(x) }  x = 5  c()`, with an `FnMut` or an `FnOnce` in `on`, the call sees 5. It saw 1, a copy. With a parameter `on: FnMut(..)` it sees 5 on c99c1a3 as
-  well, and `docs/language.md` says that a plain closure borrows what it captures. No program of the corpus does it.
+`fnonce.py` tries 306 programs: three kinds of field, three ways to write the call, 17 uses, a closure that uses itself up and one that does not. Of the 102 with an `FnOnce` field c99c1a3 accepts 68 and this
+change 40, all of them among the 68 and with the same result. 12 of the 40 run the `FnOnce` more than once: `this.o()` or `k.o()` twice in a row, in a loop, and in a closure called twice by its name.
 
-What remains of #555: an alias (`val g = this.on; g(1)`), a call through a `Ref` (`if val x = k { x.on(1) }`, which leaves the closure an `Fn`, as an assignment through a `Ref` does), the owned arguments, an
-`FnOnce` that is called twice.
+What remains of #555: those 12, an alias (`val g = this.on; g(1)`), a call through a `Ref` (`if val x = k { x.on(1) }`, which leaves the closure an `Fn`, as an assignment through a `Ref` does), the owned
+arguments.
 
 **What was accepted and is refused now.** Each called or judged the wrong thing before; no program of the corpus does any of it:
 
@@ -84,9 +90,9 @@ What remains of #555: an alias (`val g = this.on; g(1)`), a call through a `Ref`
 - type arguments for a local or a field, `f::<i32>(1)`, where a generic function `f` exists;
 - `s = concat(t, "c")` with a local `concat`, where the bytes of the result may live in an arena that ends before `s`: it was taken for the builtin, which makes a new string;
 - a closure for an `Fn` bound that calls a captured `FnMut`, if the type of that one was found on the way (it called the global function before);
-- a closure that calls an `FnMut` or an `FnOnce` held by a field, where it is now an `FnMut`. This is not about the name. It does not satisfy an `Fn` bound, it is no `() -> i32` for a parameter or an annotated
-  `val` (`FnMut() -> i32` is), and passed to a method of the same object, `this.twice({ -> this.on(1) })`, it writes `this` while the call borrows it. An assignment to the field in the place of the
-  call is refused in the same three places.
+- a closure that calls an `FnMut` held by a field, where an `Fn` is asked for: an `Fn` bound, a parameter or annotated `val` of type `() -> i32`. It is refused as well where it is passed to a method of the
+  same object, `this.twice({ -> this.on(1) })`: it writes `this` while the call borrows it. An assignment to the field in the place of the call is refused in the same places. This is not about the name;
+- a closure that calls an `FnOnce` held by a field, where an `Fn` or an `FnMut` is asked for. Nor is this.
 
 ## The tests
 
@@ -143,5 +149,5 @@ Dev profile, best of three. That four times the calls take ten times as long is 
 ## Files
 
 `compare.py`, `compare.tsv`: the corpus, with the old and the new outcome of the expected fixes written down. `programs.py`, `programs.tsv`: the programs. `search.py`, `known_557.txt`, `search.tsv.gz`: the
-combinations. `verdict.py`: how a run of a compiler ended. `test_search.py`, `mutate_harness.py`, `mutations_harness.txt`: the tests of the scripts. `mutate.py`, `mutations.txt`: the mutations of the
+combinations. `verdict.py`: how a run of a compiler ended. `test_search.py`, `mutate_harness.py`, `mutations_harness.txt`: the tests of the scripts. `fnonce.py`, `fnonce.tsv`: the calls of a closure held by a field. `mutate.py`, `mutations.txt`: the mutations of the
 compiler with the tests that caught them. CI does not run what is in this directory.

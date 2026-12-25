@@ -30,51 +30,57 @@ fn the_callee_of_a_call_says_what_is_called() {
 
 const HEAD: &str = "class K {\n    f: (i32) -> i32\n    m: FnMut(i32) -> i32\n    o: FnOnce(i32) -> i32\n    n: i32\n    fun go() {\n        val c = { -> BODY }\n    }\n}\nfun g(x: i32): i32 { return x }\nfun m(x: i32): i32 { return x }\nfun o(x: i32): i32 { return x }\n";
 
-/// The kind of the closure bound to `c`.
-fn kind_of(src: &str) -> ClosureKind {
+/// The kind of the closure bound to `c`, which its type has, and how it takes its captures, which the HIR has.
+fn kinds_of(src: &str) -> (ClosureKind, ClosureKind) {
     use crate::hir::{HirExprKind, HirStmt};
-    let hir = hir_of(src);
+    let (hir, tcx) = checked_of(src);
     let mut kinds = hir.functions.iter().flat_map(|f| &f.body.stmts).filter_map(|s| match s {
         HirStmt::VarDecl { name, value, .. } if name == "c" => match value.kind {
-            HirExprKind::Closure { kind, .. } => Some(kind),
+            HirExprKind::Closure { capture_kind, .. } => Some((tcx.closure_kind(value.ty).unwrap(), capture_kind)),
             _ => None,
         },
         _ => None,
     });
-    let kind = kinds.next().unwrap_or_else(|| panic!("no closure `c` in {src}"));
+    let found = kinds.next().unwrap_or_else(|| panic!("no closure `c` in {src}"));
     assert!(kinds.next().is_none());
-    kind
+    found
 }
 
-/// A closure that calls a closure held by a field writes the object, unless that one is an `Fn`, however the field is written. An `FnOnce` in a field makes it no `FnOnce`: that
-/// would give it copies of its captures.
+/// A closure that calls a closure held by a field is at least as strong as that one (RFC 0007 section 3.2), however the field is written. An `FnOnce` there says nothing about how
+/// the other captures are taken: it does not make them copies.
 #[test]
-fn a_call_of_a_field_writes_the_object_unless_the_field_is_an_fn() {
-    use ClosureKind::{Fn, FnMut};
-    for (field, kind) in [("f", Fn), ("m", FnMut), ("o", FnMut)] {
-        for call in [format!("{field}(1)"), format!("this.{field}(1)")] {
-            assert_eq!(kind_of(&HEAD.replace("BODY", &call)), kind, "{call}");
-            assert_eq!(kind_of(&HEAD.replace("BODY", &format!("g({call})"))), kind, "{call} as an argument");
-            assert_eq!(kind_of(&HEAD.replace("BODY", &format!("if (n > 0) {{ {call} }} else {{ 0 }}"))), kind, "{call} in a branch");
+fn a_call_of_a_field_makes_the_closure_as_strong_as_the_field() {
+    use ClosureKind::{Fn, FnMut, FnOnce};
+    let head = |body: &str| HEAD.replace("BODY", body);
+    let without = HEAD.replace("val c = { -> BODY }", "");
+    for (field, kinds) in [("f", (Fn, Fn)), ("m", (FnMut, FnMut)), ("o", (FnOnce, Fn))] {
+        let written = format!("this.{field}(1)");
+        for body in [written.clone(), format!("g({written})"), format!("if (n > 0) {{ {written} }} else {{ 0 }}")] {
+            assert_eq!(kinds_of(&head(&body)), kinds, "{body}");
         }
-        // Through any path of fields, and of an object the closure captures.
-        let outer = format!("{}class H {{ k: K }}\nfun other(h: H, k: K) {{\n    val d = {{ -> h.k.{field}(1) }}\n    val e = {{ -> k.{field}(1) }}\n}}", HEAD.replace("val c = { -> BODY }", ""));
-        for (name, other) in [("d", "e"), ("e", "d")] {
-            assert_eq!(kind_of(&outer.replace(&format!("val {name} ="), "val c =").replace(&format!("val {other} ="), "val x =")), kind, "{field} of {name}");
+        if field != "o" {
+            assert_eq!(kinds_of(&head(&format!("{field}(1)"))), kinds, "{field}, bare");
         }
+        // Through a path of fields, of an object the closure captures, and through the name of another closure.
+        let other = |body: &str| format!("{without}class H {{ k: K }}\nfun other(h: H, k: K) {{\n    {body}\n}}");
+        assert_eq!(kinds_of(&other(&format!("val c = {{ -> h.k.{field}(1) }}"))), kinds, "h.k.{field}");
+        assert_eq!(kinds_of(&other(&format!("val c = {{ -> k.{field}(1) }}"))), kinds, "k.{field}");
+        assert_eq!(kinds_of(&other(&format!("val d = {{ -> k.{field}(1) }}\n    val c = {{ -> d() }}"))), kinds, "k.{field}, through a name");
+        // With a write beside it the captures are taken by address, whatever the field holds.
+        assert_eq!(kinds_of(&other(&format!("var w = 0\n    val c = {{ ->\n        w = w + 1\n        k.{field}(1)\n    }}"))), (kinds.0.max(FnMut), FnMut), "a write beside k.{field}");
     }
     // The function of the top level with the name of a field, a number of the same object, and an object the closure makes itself.
-    let top = |body: &str| format!("{}fun other(k: K) {{\n    val c = {{ -> {body} }}\n}}", HEAD.replace("val c = { -> BODY }", ""));
-    assert_eq!(kind_of(&top("m(1) + o(1) + k.n")), Fn);
-    assert_eq!(kind_of(&top("\n        val own = K({ x -> x }, { x -> x }, { x -> x }, 1)\n        own.m(1) + own.o(1)\n    ")), Fn);
+    let top = |body: &str| format!("{without}fun other(k: K) {{\n    val c = {{ -> {body} }}\n}}");
+    assert_eq!(kinds_of(&top("m(1) + o(1) + k.n")), (Fn, Fn));
+    assert_eq!(kinds_of(&top("\n        val own = K({ x -> x }, { x -> x }, { x -> x }, 1)\n        own.m(1) + own.o(1)\n    ")), (Fn, Fn));
 }
 
 /// The type of the field may be a type parameter's, known where the object is made, and still an inference variable's while the closure is checked.
 #[test]
 fn a_call_of_a_generic_field_goes_by_what_it_holds() {
     let src = |stored: &str| format!("class K<G> {{ on: G }}\nfun main() {{\n    var n = 1\n    val k = K({stored})\n    val c = {{ -> k.on(2) }}\n    val y: i32 = c()\n}}");
-    assert_eq!(kind_of(&src("move (n) { x -> x + n }")), ClosureKind::Fn);
-    assert_eq!(kind_of(&src("move (n) { x ->\n        n = n + x\n        n\n    }")), ClosureKind::FnMut);
+    assert_eq!(kinds_of(&src("move (n) { x -> x + n }")).0, ClosureKind::Fn);
+    assert_eq!(kinds_of(&src("move (n) { x ->\n        n = n + x\n        n\n    }")).0, ClosureKind::FnMut);
 }
 
 fn said(src: &str) -> Vec<String> {

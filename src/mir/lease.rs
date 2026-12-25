@@ -882,9 +882,9 @@ fn may_hold_arena_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {
     may_hold(body, tcx, ty, |c, t| c.is_arena_ref(t) || c.any_buf_elem(t).is_some())
 }
 
-/// #530: whether what this closure captured by value stays what it was: an `Fn` closure only reads its captures, the type checker sees to that.
+/// #530: whether what this closure captured by value stays what it was: a closure that takes its captures as an `Fn` does only reads them, the type checker sees to that.
 fn only_reads(tcx: &TyCtx, closure: Option<TyId>, by_ref: bool) -> bool {
-    !by_ref && closure.and_then(|t| tcx.closure_kind(t)) == Some(crate::ty::ClosureKind::Fn)
+    !by_ref && closure.and_then(|t| tcx.closure_capture_kind(t)) == Some(crate::ty::ClosureKind::Fn)
 }
 
 /// #530: a closure that captures an `ArenaRef`, alone or in an object, may write another one there without making a `Ref`; an `Fn` closure

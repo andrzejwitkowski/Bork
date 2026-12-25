@@ -293,11 +293,11 @@ fun main(): i32 {
 }
 ```
 
-What a closure uses from the outside decides its kind: it only reads captures (`Fn`), it assigns to one, calls a mutating `Vec` method on it, or calls it or a field of it that is an `FnMut` (`FnMut`; an `FnOnce` in a field counts as one), or it moves one out (`FnOnce`). A closure satisfies a bound of its own kind or a weaker one (`FnMut` does not satisfy `Fn`).
+What a closure uses from the outside decides its kind: it only reads captures (`Fn`), it assigns to one or calls a mutating `Vec` method on it (`FnMut`), or it moves one out (`FnOnce`). A closure satisfies a bound of its own kind or a weaker one (`FnMut` does not satisfy `Fn`). A closure that calls another one, by a name it captures or in a field of an object it captures, is at least as strong as that one.
 
 - A plain closure **borrows** what it captures, so it is a view like `&T`: it can be a `val`, a parameter or an argument, but not a `var` initializer or assignment, a field, an enum payload, an array element, or a return value. The compiler follows a view through names, annotations and calls that are handed one (`forward({ -> n })` is still a view). It cannot follow it through a function parameter whose body stores or returns it (`fun forward(f: () -> i32): () -> i32 { return f }` compiles); that gap is listed in RFC 0007. A plain closure that captures nothing has no such limit.
 - A `move (a, b) { ... }` closure **owns** its captures: it may be returned (`return move (n) { x -> x + n }`) and keeps its own state (a `move` closure that assigns to a capture updates its own copy).
-- A closure is not Copy. Calling one is `f(args)` on a name, or `h.on(args)` for a closure in a field (`on(args)` in a method of its class). Any other expression cannot be called (`only named functions can be called`). The type of the name has to be known at the call: a closure parameter whose type follows only from a later statement needs an annotation (`cannot call `f`: its type is not known here`).
+- A closure is not Copy. Calling one is `f(args)` on a name, or `h.on(args)` for a closure in a field (`on(args)` in a method of its class, not yet for an `FnOnce`). Any other expression cannot be called (`only named functions can be called`). The type of the name has to be known at the call: a closure parameter whose type follows only from a later statement needs an annotation (`cannot call `f`: its type is not known here`).
 - A closure cannot call itself.
 
 [RFC 0007](rfcs/0007-closures.md) has the design.
