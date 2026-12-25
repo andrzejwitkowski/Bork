@@ -76,11 +76,7 @@ pub(super) fn check_method_call_on(
         }
     }
     let Some(class) = inherent else {
-        if let Some(field_ty) = callable_field(checked.ty, method, env).filter(|_| !has_trait_method.unwrap_or_else(|| !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty())) {
-            if env.tcx.is_nullable(field_ty) {
-                env.error(format!("field `{method}` is nullable; check it for presence before calling it"), Some(span));
-                return poisoned(args, span, return_ty, env);
-            }
+        if callable_field(checked.ty, method, env).filter(|_| !has_trait_method.unwrap_or_else(|| !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty())).is_some() {
             return check_field_call(receiver, checked.ty, method, id, site, env);
         }
         return check_trait_method_call(receiver, checked, method, id, site, env);
@@ -154,6 +150,10 @@ fn check_field_call(receiver: &Expr, receiver_ty: TyId, field: &str, id: AstId, 
     let access = Expr::Field { receiver: Box::new(receiver.clone()), name: field.to_string(), safe: false, span, id };
     let callee = synthesize(&access, return_ty, env);
     let callee_ty = env.settle(callee.ty);
+    if env.tcx.is_nullable(callee_ty) {
+        env.error(format!("field `{field}` is nullable; check it for presence before calling it"), Some(span));
+        return poisoned(site.args, span, return_ty, env);
+    }
     let Some((params, ret)) = super::call::callable_sig(env.tcx.base(callee_ty), env) else { unreachable!("the field was checked to be callable") };
     let class = env.tcx.record_def(env.tcx.ref_inner(receiver_ty).unwrap_or(receiver_ty)).map(|c| env.tcx.class_name(c).to_string()).unwrap_or_default();
     // The callee is the field's value, put in below: the name is for diagnostics, and it is no function's.
@@ -162,6 +162,19 @@ fn check_field_call(receiver: &Expr, receiver_ty: TyId, field: &str, id: AstId, 
         **slot = callee.hir;
     }
     call
+}
+
+/// `f(args)` in a method, where `f` is a field of the class: `this.f(args)`. If the field cannot be called, nothing else of that name is looked for.
+pub(super) fn check_bare_field_call(this: &Expr, field: &str, id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+    let CallSite { span, args, return_ty } = site;
+    let this_ty = synthesize(this, return_ty, env).ty;
+    if callable_field(this_ty, field, env).is_some() {
+        return check_field_call(this, this_ty, field, id, site, env);
+    }
+    let (_, _, ty) = env.implicit_field(field).expect("the caller found the field");
+    let ty = env.member_ty(this_ty, ty);
+    env.error(format!("field `{field}` is not callable (has type {})", env.show(ty)), Some(span));
+    poisoned(args, span, return_ty, env)
 }
 
 /// A trait that provides the method being called, with the trait arguments of the bound or impl.

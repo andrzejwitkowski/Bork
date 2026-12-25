@@ -1,6 +1,6 @@
-# #551: what a call calls is decided by scope, never by a type. In each program `@` is the name of a local binding (a parameter, a `val`). It is built twice:
+# #551: what a call calls is decided by scope, never by a type. In each program `@` is the name of a local binding (a parameter, a `val`) or of a field. It is built twice:
 # with the name in the header, which something else in the program or the language has too, and with a name nothing has. Both have to be the same program.
-# `=== program name-of-the-binding exit=N` runs and ends with N; `=== program name error=text` is refused, and every diagnostic has `text` (`@` is the name).
+# `=== program name exit=N` runs and ends with N; `=== program name error=text` is refused, and every diagnostic has `text` (`@` is the name).
 
 === issue_551 f error=cannot call `@`: its type is not known here
 class Cell<T> { value: T }
@@ -627,4 +627,125 @@ fun main(): i32 {
     val v = go({ a, b -> b })
     val g = v.get(0)
     return g()
+}
+
+=== function_field f exit=12
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_in_a_closure f exit=12
+fun f(n: i32): i32 { return 100 }
+fun run(h: () -> i32): i32 { return h() }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return run({ -> @(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_of_a_generic_class f exit=12
+fun f(n: i32): i32 { return 100 }
+class K<T> {
+    x: T
+    @: (T) -> i32
+    fun go(y: T): i32 { return @(move y) }
+}
+fun main(): i32 {
+    val k = K("abc", { s -> s.length + 11 })
+    return k.go("a")
+}
+
+=== function_field_owned_argument f error=use of `s` after move
+fun f(s: &String): i32 { return s.length }
+class K {
+    @: (String) -> i32
+    fun go(): i32 {
+        val s = "a"
+        val n = @(move s)
+        return n + s.length
+    }
+}
+fun main(): i32 {
+    val k = K({ s -> s.length })
+    return k.go()
+}
+
+=== function_field_named_as_a_class P exit=12
+class P { x: i32 }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== function_field_named_as_a_builtin strongCount exit=12
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+class K {
+    @: (ArenaRef<Node>) -> i32
+    fun go(): i32 {
+        val a: ArenaRef<Node> = Node(12)
+        return @(a)
+    }
+}
+fun main(): i32 {
+    val k = K({ r -> idOf(r) })
+    return k.go()
+}
+
+=== number_field f error=field `@` is not callable (has type i32)
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: i32
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(5)
+    return k.go()
+}
+
+=== nullable_function_field f error=field `@` is nullable; check it for presence before calling it
+fun f(n: i32): i32 { return 100 }
+class K {
+    @: ((i32) -> i32)?
+    fun go(): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K(None)
+    return k.go()
+}
+
+=== type_arguments_on_a_field f error=`@` is not generic; it takes no explicit type arguments
+fun f<T>(x: T): T { return x }
+class K {
+    @: (i32) -> i32
+    fun go(): i32 { return @::<i32>(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== parameter_before_a_field f exit=12
+fun f(n: i32): i32 { return 100 }
+class K {
+    f: (i32) -> i32
+    q: (i32) -> i32
+    fun go(@: (i32) -> i32): i32 { return @(1) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 50 }, { n -> n + 50 })
+    return k.go({ n -> n + 11 })
 }

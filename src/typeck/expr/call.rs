@@ -117,18 +117,19 @@ pub(super) fn check_call(
     return_ty: TyId,
     env: &mut Env<'_>,
 ) -> Checked {
-    // A name is a local or a parameter first, then a method of the class, then what the top level has (docs/language.md).
+    // A name is a local or a parameter first, then a method or a field of the class, then what the top level has (docs/language.md).
     if let Expr::Ident { name, span, id } = callee {
         let site = CallSite { span: *span, args, return_ty };
         if let Some(ty) = env.binding(name).map(|binding| binding.ty) {
             return check_local_call(name, ty, type_args, site, env);
         }
-        if env.implicit_method(name).is_some() {
+        let method = env.implicit_method(name).is_some();
+        if method || env.implicit_field(name).is_some() {
             if !type_args.is_empty() {
                 reject_type_args(name, *span, env);
             }
             let this = Expr::Ident { name: "this".to_string(), span: *span, id: *id };
-            return super::method::check_method_call(&this, name, false, *id, site, env);
+            return if method { super::method::check_method_call(&this, name, false, *id, site, env) } else { super::method::check_bare_field_call(&this, name, *id, site, env) };
         }
     }
     // `Vec::<T>()` / `Vec::<T>(capacity)` (the Bork `Vec`): the factory function builds it.

@@ -13,7 +13,7 @@ mod common;
 
 struct Case {
     name: &'static str,
-    /// The name of the binding that something else has as well.
+    /// The name of the binding or the field, which something else has as well.
     taken: &'static str,
     want: Want,
     text: &'static str,
@@ -37,7 +37,7 @@ fn cases() -> Vec<Case> {
         Case { name, taken, want, text }
     };
     let cases: Vec<Case> = include_str!("fixtures/call_targets.txt").split("\n=== ").skip(1).map(case).collect();
-    assert!(cases.len() >= 77, "{} cases", cases.len());
+    assert!(cases.len() >= 87, "{} cases", cases.len());
     cases
 }
 
