@@ -16,6 +16,7 @@ use crate::sema::ArenaReport;
 use crate::span::Span;
 use crate::ty::{subst, TyCtx, TyData, TyId};
 
+pub(crate) mod affinity;
 mod lift;
 
 /// Deepest type argument an instance may have. A polymorphic recursion such as
@@ -617,6 +618,7 @@ impl<'a> Collector<'a> {
                 }
             }
         });
+        let mut has_fnonce = false;
         let mut substitute = |ty: TyId| {
             let ty = subst(tcx, ty, args).unwrap_or_else(|_| {
                 nested_nullable = true;
@@ -626,6 +628,9 @@ impl<'a> Collector<'a> {
                 unnormalized.push(message);
                 tcx.error()
             });
+            if !has_fnonce && tcx.is_fnonce(ty) {
+                has_fnonce = true;
+            }
             if checked.insert(ty) {
                 ill_formed.extend(tcx.ill_formed(ty).filter(|rule| !ill_formed.contains(rule)));
             }
@@ -639,7 +644,7 @@ impl<'a> Collector<'a> {
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
             let at = visit;
             visit += 1;
-            // The type checker could not know that `T` is a reference.
+            // The type checker could not know that `T` is a reference or an `FnOnce`.
             e.settle_use(tcx);
             if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
                 if let (Some(recv), Some(arg)) = (args.first(), args.last()) {
@@ -653,6 +658,17 @@ impl<'a> Collector<'a> {
                 }
             }
         });
+        if has_fnonce {
+            let mut diags = affinity::check_fnonce_instance(tcx, function);
+            if let Some(span) = call_span {
+                for d in &mut diags {
+                    if d.span.is_none() {
+                        d.span = Some(span);
+                    }
+                }
+            }
+            self.diagnostics.extend(diags);
+        }
         if nested_nullable {
             let message = format!("type arguments of `{}` would make a nullable of a nullable", function.name);
             self.diagnostics.push(error(message, Some(function.name_span)));

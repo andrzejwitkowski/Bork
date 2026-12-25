@@ -335,6 +335,12 @@ impl Verifier<'_> {
         let block = &body.blocks[bi];
         for (si, s) in block.stmts.iter().enumerate() {
             self.apply_values(st, |f| s.kind.walk(f)).into_iter().for_each(|m| on_err(Some(si), m));
+            // Re-homing a bare FnOnce temporary consumes it so it cannot be copied twice.
+            if let StmtKind::CopyInto { src, .. } = &s.kind {
+                if self.is_fnonce_bare(src) {
+                    st.moved.insert(src.local);
+                }
+            }
         }
         let Some(term) = &block.term else { return };
         self.apply_values(st, |f| term.kind.walk(f)).into_iter().for_each(|m| on_err(None, m));
@@ -536,6 +542,7 @@ impl Verifier<'_> {
                 if self.errors.len() == before {
                     self.check_flows(b, Some(si), self.stmt_flows(&s.kind));
                     self.check_takes(b, Some(si), stmt_takes(&s.kind));
+                    self.check_stmt_fnonce(&s.kind, b, si);
                 }
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
@@ -554,6 +561,7 @@ impl Verifier<'_> {
             let Some(term) = &block.term else { continue };
             self.check_flows(b, None, self.term_flows(&term.kind));
             self.check_takes(b, None, term_takes(&term.kind));
+            self.check_term_fnonce(&term.kind, b);
             let mut events = Vec::new();
             let mut arenas = Vec::new();
             term.kind.walk(&mut |u| {
@@ -696,6 +704,81 @@ impl Verifier<'_> {
             if self.slot_ref_ty(p).is_some() && !(moved && self.is_ref_local(p, &[LocalKind::Temp])) {
                 self.err(Some(b), s, format!("T1: {what} takes over the lease of `{p:?}`, which keeps it; only a Ref temporary hands one on"));
             }
+        }
+    }
+
+    fn is_fnonce_bare(&self, p: &Place) -> bool {
+        p.is_bare() && self.body.local(p.local).is_some_and(|d| self.tcx.is_fnonce(d.ty))
+    }
+
+    fn check_fnonce_op(&mut self, what: &str, op: &Operand, b: BlockId, s: Option<usize>) {
+        if let Operand::Copy(p) = op {
+            if self.is_fnonce_bare(p) {
+                self.err(
+                    Some(b),
+                    s,
+                    format!("FnOnce: {what} copies bare FnOnce local `_{}` instead of moving it", p.local.0),
+                );
+            }
+        }
+    }
+
+    /// Independent MIR second line of defense (`INV-3.8`): every consuming operation on a bare local
+    /// of `FnOnce` type must use `Operand::Move` (never `Copy` or `CopyInto`), and `Rvalue::Closure`
+    /// captures of a bare `FnOnce` local must use `CaptureMode::InPlace`. Combined with `check_values`,
+    /// this proves no double-call, use-after-move, loop reuse, or alias copy can survive in MIR.
+    fn check_stmt_fnonce(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
+        match kind {
+            StmtKind::Assign(_, Rvalue::Use(op)) => self.check_fnonce_op("Assign", op, b, Some(si)),
+            StmtKind::CopyInto { src, .. } if self.is_fnonce_bare(src) => {
+                // Re-homing a temporary FnOnce (e.g. `materialize_returned_local`) consumes that temp
+                // in `run_block`; a bare named FnOnce (`Arg`/`Val`/`Var`) must be moved out first.
+                let is_temp = self.body.local(src.local).is_some_and(|d| d.kind == LocalKind::Temp);
+                if !is_temp {
+                    self.err(
+                        Some(b),
+                        Some(si),
+                        format!("FnOnce: CopyInto copies bare FnOnce local `_{}` without moving it", src.local.0),
+                    );
+                }
+            }
+            StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) => {
+                for (i, (c, &mode)) in captures.iter().zip(modes).enumerate() {
+                    self.check_fnonce_op("closure capture", c, b, Some(si));
+                    if c.place().is_some_and(|p| self.is_fnonce_bare(p)) && mode != crate::hir::CaptureMode::InPlace {
+                        self.err(
+                            Some(b),
+                            Some(si),
+                            format!(
+                                "FnOnce: closure `{function}` capture {i} takes bare FnOnce local with mode {mode:?}, expected InPlace"
+                            ),
+                        );
+                    }
+                }
+            }
+            StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => {
+                if let Some(v) = args.get(2) {
+                    self.check_fnonce_op("SlotStore", v, b, Some(si));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_term_fnonce(&mut self, kind: &TermKind, b: BlockId) {
+        match kind {
+            TermKind::Call { args, .. } => {
+                for a in args {
+                    self.check_fnonce_op("call argument", a, b, None);
+                }
+            }
+            TermKind::CallClosure { callee, args, .. } => {
+                self.check_fnonce_op("CallClosure callee", callee, b, None);
+                for a in args {
+                    self.check_fnonce_op("CallClosure argument", a, b, None);
+                }
+            }
+            _ => {}
         }
     }
 

@@ -25,11 +25,17 @@ pub(super) fn is_vec_factory(name: &str) -> bool {
 }
 
 impl<'a> FnBuilder<'a> {
-    /// Evaluates `e`. An owned `Ref` temporary comes back as `Move` so its single consumer is checkable.
+    /// Evaluates `e`. An owned `Ref` or `FnOnce` temporary comes back as `Move` so its single consumer is checkable.
     pub(super) fn expr(&mut self, e: &HirExpr) -> Res<Operand> {
         let op = self.expr_inner(e)?;
         match op {
-            Operand::Copy(p) if p.is_bare() && self.tcx.is_managed_ref(e.ty) && self.locals[p.local.0 as usize].kind == LocalKind::Temp => {
+            Operand::Copy(p)
+                if p.is_bare()
+                    && self.locals[p.local.0 as usize].kind == LocalKind::Temp
+                    && (self.tcx.is_managed_ref(e.ty)
+                        || self.tcx.is_fnonce(e.ty)
+                        || self.tcx.is_fnonce(self.locals[p.local.0 as usize].ty)) =>
+            {
                 Ok(Operand::Move(p))
             }
             other => Ok(other),
@@ -202,11 +208,41 @@ impl<'a> FnBuilder<'a> {
             if self.tcx.func_sig(self.tcx.base(callee.ty)).is_none() {
                 return Err(BuildError::unsupported(Capability::IndirectCall, span));
             }
-            let ops = self.with_sink(ArenaTarget::Current, |b| b.exprs(args))?;
+            // INV-3.9: evaluate callee expression BEFORE args (strict left-to-right).
+            // Do not wrap a projected field place in an extra temp copy, which would lose multi-field
+            // provenance in `mir::lease` (e.g. `c.value.value(n)`).
             let callee_op = self.with_sink(ArenaTarget::Current, |b| b.expr(callee))?;
+            let ops = self.with_sink(ArenaTarget::Current, |b| b.exprs(args))?;
             return Ok(self.call_closure(e, callee_op, ops));
         };
         let through_value = *use_kind == UseKind::Copy;
+        if through_value {
+            if self.tcx.func_sig(self.tcx.base(callee.ty)).is_none() {
+                return Err(BuildError::unsupported(Capability::IndirectCall, span));
+            }
+            let local = self.lookup(name, span)?;
+            let local_ty = self.locals[local.0 as usize].ty;
+            let is_once = self.tcx.is_fnonce(local_ty) || self.tcx.is_fnonce(callee.ty);
+            let raw_callee = if is_once {
+                Operand::Move(Place::local(local))
+            } else {
+                Operand::Copy(Place::local(local))
+            };
+            // INV-3.9: materialize callee BEFORE evaluating `args` so moves/reassignments in `args` see left-to-right order.
+            let callee_op = if args.is_empty() {
+                raw_callee
+            } else {
+                let tmp = self.temp(local_ty);
+                self.stmt(StmtKind::Assign(Place::local(tmp), Rvalue::Use(raw_callee)), span, Some(callee.id));
+                if is_once {
+                    Operand::Move(Place::local(tmp))
+                } else {
+                    Operand::Copy(Place::local(tmp))
+                }
+            };
+            let ops = self.with_sink(ArenaTarget::Current, |b| b.exprs(args))?;
+            return Ok(self.call_closure(e, callee_op, ops));
+        }
         // `Buf.cap` is matched by name: a user class `Buf` with its own `cap` must not take the intrinsic path.
         let buf_cap = matches!(name.as_str(), "Buf.cap" | "SegBuf.cap") && args.first().is_some_and(|recv| self.tcx.any_buf_elem(recv.ty).is_some());
         if !through_value && (builtins::is_buf_primitive(name) || buf_cap) {

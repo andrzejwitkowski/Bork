@@ -254,6 +254,15 @@ impl<'a> FnBuilder<'a> {
     }
 
     pub(super) fn copy_into(&mut self, op: Operand, ty: TyId, arena: &ArenaTarget, span: Span) -> Operand {
+        if self.tcx.is_fnonce(ty) {
+            // Move out of `op` first so a named FnOnce local is consumed, then re-home the temp into
+            // `arena` and return a moving operand (`INV-3.8`).
+            let moved = self.temp(ty);
+            self.stmt(StmtKind::Assign(Place::local(moved), Rvalue::Use(op)), span, None);
+            let dst = self.temp(ty);
+            self.stmt(StmtKind::CopyInto { dst: Place::local(dst), src: Place::local(moved), arena: arena.clone() }, span, None);
+            return Operand::Move(Place::local(dst));
+        }
         let src = self.operand_place(op, ty, span);
         let dst = self.temp(ty);
         self.stmt(StmtKind::CopyInto { dst: Place::local(dst), src, arena: arena.clone() }, span, None);
