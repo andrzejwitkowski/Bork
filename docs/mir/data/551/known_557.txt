@@ -1,5 +1,6 @@
-# The programs of search.py that stop with the internal error of #557, a number read after `move`, with any name and also with c99c1a3. By name: a new one is a FAIL, also if one of these
-# is gone, and one of these that ends in another way is a FAIL until it is taken out here.
+# The programs of search.py that stop with the internal error of #557, a number read after `move`: NEW with both names, BASE (c99c1a3) with the free name. BASE does so with the taken name too, or
+# refuses the program there, because of what else has the name (#551): that is written behind the program. By name: a new one is a FAIL, also if one of these is gone, and one of these that ends in
+# another way is a FAIL until it is taken out here.
 fun i32 | (i32) | @(move x) | used later
 fun String | (i32) | @(move x) | used later
 fun &String | (i32) | @(move x) | used later
@@ -19,15 +20,15 @@ fun &rw Vec<i32> | (i32) | @(move x) | used later
 fun [i32; 2] | (i32) | @(move x) | used later
 fun &[i32; 2] | (i32) | @(move x) | used later
 fun &rw [i32; 2] | (i32) | @(move x) | used later
-class i32 | (i32) | @(move x) | used later
-class String | (i32) | @(move x) | used later
-class Node | (i32) | @(move x) | used later
-class ArenaRef<Node> | (i32) | @(move x) | used later
-class Ref<Node> | (i32) | @(move x) | used later
-class Vec<i32> | (i32) | @(move x) | used later
-class [i32; 2] | (i32) | @(move x) | used later
+class i32 | (i32) | @(move x) | used later	BASE refuses the taken name
+class String | (i32) | @(move x) | used later	BASE refuses the taken name
+class Node | (i32) | @(move x) | used later	BASE refuses the taken name
+class ArenaRef<Node> | (i32) | @(move x) | used later	BASE refuses the taken name
+class Ref<Node> | (i32) | @(move x) | used later	BASE refuses the taken name
+class Vec<i32> | (i32) | @(move x) | used later	BASE refuses the taken name
+class [i32; 2] | (i32) | @(move x) | used later	BASE refuses the taken name
 print | (i32) | @(move x) | used later
-strongCount | (i32) | @(move x) | used later
-stringFromUtf8 | (i32) | @(move x) | used later
+strongCount | (i32) | @(move x) | used later	BASE refuses the taken name
+stringFromUtf8 | (i32) | @(move x) | used later	BASE refuses the taken name
 concat | (i32) | @(move x) | used later
 generic | (i32) | @(move x) | used later

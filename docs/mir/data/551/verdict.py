@@ -7,6 +7,6 @@ DIAGNOSTIC = re.compile(r'^[^\n]*?error: (?:parse|type|ownership|codegen): \S', 
 def verdict(code, said):
     """accepted, refused (exit 1 with a diagnostic), ice (it says that it is at fault, whatever the exit code), crash (a signal), silent (any other end)"""
     if code < 0: return 'crash'
-    if code == 0: return 'accepted'
     if ICE.search(said): return 'ice'
+    if code == 0: return 'accepted'
     return 'refused' if code == 1 and DIAGNOSTIC.search(said) else 'silent'

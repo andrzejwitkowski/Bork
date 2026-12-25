@@ -21,8 +21,8 @@ class Compilers(unittest.TestCase):
         os.chmod(path, 0o755); return path
 
     def search(self, base, new, known=(), planned=(('one', 'f', 'local @\n'),), expected=None, timeout=20):
-        rows = search.search(base, new, list(planned), set(known), timeout)
-        lines, code = search.report(rows, list(planned), set(known), len(planned) if expected is None else expected)
+        known = known if isinstance(known, dict) else dict.fromkeys(known, 'ice'); rows = search.search(base, new, list(planned), known, timeout)
+        lines, code = search.report(rows, list(planned), known, len(planned) if expected is None else expected)
         return [r[1] for r in rows], code, '\n'.join(lines)
 
     def both(self, body, **kw): c = self.compiler(body); return self.search(c, c, **kw)
@@ -87,6 +87,17 @@ class Compilers(unittest.TestCase):
         # New only: BASE is right with the free name.
         self.assertEqual(self.search(self.compiler(SHOW), self.compiler(ICE_557), known=['one'])[:2], (['FAIL'], 1))
 
+    def test_base_and_the_taken_name_of_a_listed_program(self):
+        new, refuses, another = self.compiler(ICE_557), self.compiler(ICE_557, f=REFUSE), self.compiler(ICE_557, f=OTHER_ICE)
+        self.assertEqual(self.search(another, new, known=['one'])[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(refuses, new, known=['one'])[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(refuses, new, known={'one': 'refused'})[:2], (['KNOWN_ICE_557'], 0))
+        self.assertEqual(self.search(new, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(another, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
+
+    def test_an_internal_error_with_exit_0(self):
+        self.assertEqual(self.both(SHOW+'; echo "internal compiler error: x" >&2; exit 0')[:2], (['FAIL'], 1))
+
     def test_a_new_error_does_not_take_the_place_of_a_listed_one(self):
         # `g` stops with the error of #557, `f`, the listed one, does not any more: as many errors as before.
         planned = [('old', 'f', 'local @\n'), ('new', 'gg', 'local @\n')]
@@ -97,7 +108,8 @@ class Compilers(unittest.TestCase):
         planned = [p[0] for p in search.programs()]
         known = search.listed_557()
         self.assertEqual((len(planned), len(set(planned))), (search.PLANNED,)*2)
-        self.assertEqual((len(known), len(known-set(planned))), (31, 0))
+        self.assertEqual((len(known), len(set(known)-set(planned))), (31, 0))
+        self.assertEqual(sorted(known.values()), ['ice']*22+['refused']*9)
 
     def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
         os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')
@@ -105,5 +117,13 @@ class Compilers(unittest.TestCase):
             c = self.compiler(body); source = self.dir.name+'/p.bork'
             with open(source, 'w') as f: f.write('local f\n')
             self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, body)
+
+    def test_an_expected_fix_of_the_corpus_ends_as_a_refusal(self):
+        os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')
+        source = self.dir.name+'/p.bork'
+        with open(source, 'w') as f: f.write('local f\n')
+        said = ":3:5: error: type: binding `f` is not callable (has type i32)\n"; compare.FIXES[source] = (said, said); self.addCleanup(compare.FIXES.pop, source)
+        for end, status in (('exit 1', 'EXPECTED_FIX'), ('exit 2', 'FAIL'), ('kill -9 $$', 'FAIL')):
+            c = self.compiler(REFUSE.replace('exit 1', end)); self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, end)
 
 if __name__ == '__main__': unittest.main()

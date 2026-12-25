@@ -5,9 +5,10 @@
     CONTRACT: INV-12 (RFC 0002 §6): the scope or the construct that makes the call decides the target, once. The type says only whether the call is right
     PROGRAMS: 109, each with a name something else has and with a name nothing has. c99c1a3 gets 53 wrong, now none
     SEARCH: 5544 combinations of a signature of the global, a type of the parameter and a way to pass the argument. All were compared, 5513 are decided and right: 757 SAME_MIR, 2557 SAME_REFUSAL,
-            2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error, with either name and with both compilers. That is no pass
+            2199 EXPECTED_FIX. The other 31 are KNOWN_ICE_557: the compiler stops with an internal error with either name, and so did c99c1a3 (with the taken name in 22; it refused the other 9 by the
+            mistake of #551). That is no pass
     CORPUS: 826 programs: 535 with the same machine code, 285 refused with the same words, 6 expected fixes, which are the six new programs
-    MUTATIONS: 45 of 45 of the compiler and 20 of 20 of the scripts caught
+    MUTATIONS: 45 of 45 of the compiler and 23 of 23 of the scripts caught
     WORK: no new walk. An unknown type that is called costs 25 lookups, for 100, 1000 and 10,000 of them; the first version of this change needed n²/2
     SEPARATE: #555, calls through a value do not check the ownership of their arguments; #557, a number read after `move`; #558, a closure that writes and moves loses the write. All with any name
 
@@ -100,10 +101,10 @@ What remains of #555: an alias (`val g = this.on; g(1)`), a call through a `Ref`
 
 `search.py` gives a verdict for every program and ends with 0 only if all 5544 have one and none is FAIL, BLOCKED or NOT_RUN. It compares both names with NEW, the free name with BASE, and looks for the
 call through the value in the MIR of `go`. A compiler that dies, says "internal error" with whatever exit code, or refuses without a diagnostic has refused nothing (`verdict.py`, also used by `compare.py`
-and `programs.py`). The 31 programs of #557 are listed by name in `known_557.txt` with the exact error: a new one is a FAIL also if an old one is gone, and an old one that ends in another way is a
+and `programs.py`). The 31 programs of #557 are listed by name in `known_557.txt`, with what BASE does with the taken name, and the error has to be the exact one: a new one is a FAIL also if an old one is gone, and an old one that ends in another way is a
 FAIL until it is taken off the list. `search.tsv.gz` has the row of each program, and of the fixes what BASE did.
 
-`test_search.py` runs the scripts with compilers that are shell scripts: killed, the same panic twice, an internal error with exit 1, no diagnostic, a time out, a MIR without the call or with the call
+`test_search.py` runs the scripts with compilers that are shell scripts: killed, the same panic twice, an internal error with exit 1, no diagnostic, an internal error with exit 0, a time out, a MIR without the call or with the call
 elsewhere, another result, programs missing, the listed error and a new one in its place. `mutate_harness.py` takes the checks out one at a time.
 
 (The first version never called the function in question from `main`, so there was no MIR to compare. The review found that.)

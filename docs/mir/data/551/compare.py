@@ -21,11 +21,15 @@ FIXES = {
     'programs/check_fail/closures/fnmut_field_to_fn_bound.bork': ((23, ''), ':12:16: error: type: the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow\n'),
 }
 
+def ended(state, said):
+    """The verdict on what `same.build` gives: `exit N`, or `no program` for an exit 0 that left none."""
+    return verdict(int(state.removeprefix('exit ')), said) if state.startswith('exit ') else 'silent'
+
 def outcome(compiler, source):
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         state, said, code = same.build(compiler, source, t+'/p')
         if state == 'timed out': raise TimeoutError
-        if code is None: return said.replace(source, '')
+        if code is None: return said.replace(source, '') if ended(state, said) == 'refused' else f'{state}, no refusal: {said[:200]!r}'
         r = subprocess.run([t+'/p'], capture_output=True, text=True, timeout=60, env=same.CLEAN); return r.returncode, r.stdout
 
 def row(base, new, source):
@@ -40,7 +44,7 @@ def row(base, new, source):
         if a[2] and b[2]: result = 'SAME_CODE' if a == b else 'FAIL: sections '+', '.join(x[0] for x, y in zip(a[2], b[2]) if x != y)+f' {a[1][:120]!r} {b[1][:120]!r}'
         elif a != b: result = f'FAIL: {a[0]} {a[1][:120]!r} and {b[0]} {b[1][:120]!r}'
         # Two compilers that die alike, report an error of their own or stop without a word have refused nothing, and a program of build/ is there to be built.
-        elif verdict(int(a[0].removeprefix('exit ')) if a[0].startswith('exit ') else 0, a[1]) != 'refused' or source.startswith('programs/build/'): result = f'FAIL: no refusal: {a[0]} {a[1][:120]!r}'
+        elif ended(*a[:2]) != 'refused' or source.startswith('programs/build/'): result = f'FAIL: no refusal: {a[0]} {a[1][:120]!r}'
         else: result = 'SAME_REFUSAL'
         return source, a[0], b[0], result
     except (TimeoutError, subprocess.TimeoutExpired): return source, '', '', 'BLOCKED'

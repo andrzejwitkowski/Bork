@@ -3,7 +3,8 @@ global, a type of the local's parameter, a way to pass the argument and a later 
   SAME_MIR       NEW gives one MIR for both names, with the call through the value in `go`; so did BASE
   SAME_REFUSAL   NEW refuses both with the same diagnostics; so did BASE
   EXPECTED_FIX   as one of these two with NEW; BASE made a difference between the names
-  KNOWN_ICE_557  a program of known_557.txt, and the error of #557 with both names and both compilers. Nothing was decided about the name: this is no pass
+  KNOWN_ICE_557  a program of known_557.txt, and the error of #557: with both names from NEW, with the free name from BASE, and with the taken name from BASE too unless the list says that BASE
+                 refuses it there. Nothing was decided about the name: this is no pass
   FAIL           anything else: another result with another name, another result than BASE with the free name, an internal error, a signal, an end without a diagnostic, a MIR that does not
                  show the call, a program of known_557.txt that does something else
   BLOCKED        a compiler did not end in time
@@ -24,7 +25,9 @@ fun idR(r: Ref<Node>): i32 { return if val n = r { n.id } else { 0 } }
 '''
 
 def listed_557():
-    with open(HERE+'/known_557.txt') as f: return {l for l in f.read().splitlines() if l and not l.startswith('#')}
+    """Each listed program with the verdict on BASE and the taken name."""
+    with open(HERE+'/known_557.txt') as f: lines = [l.split('\t') for l in f.read().splitlines() if l and not l.startswith('#')]
+    return {what: {'': 'ice', 'BASE refuses the taken name': 'refused'}[''.join(note)] for what, *note in lines}
 
 def programs():
     """`(what, the name that is taken, text)`, with `@` for the name of the local."""
@@ -54,7 +57,7 @@ def judge(what, base, new, known):
     outcomes = [*base, *new]
     if any(v == 'blocked' for v, _ in outcomes): return 'BLOCKED', 'a compiler did not end in time'
     if what in known:
-        same = all(v == 'ice' and ERROR_557.search(said) for v, said in (base[1], *new))
+        same = all(v == 'ice' and ERROR_557.search(said) for v, said in outcomes[known[what] == 'refused':]) and base[0][0] == known[what]
         return ('KNOWN_ICE_557', '') if same else ('FAIL', 'listed for #557, but it ends in another way: '+' / '.join(v for v, _ in outcomes))
     for who, (v, said) in zip(('taken', 'free'), new):
         if v not in ('accepted', 'refused'): return 'FAIL', f'{v} with the {who} name: {said.strip()[:200]!r}'
@@ -86,7 +89,7 @@ def report(rows, planned, known, expected):
     wrong = []
     if len(names) != expected or len(set(names)) != len(names): wrong.append(f'{len(set(names))} different programs are planned, not {expected}')
     if [r[0] for r in rows] != names: wrong.append(f'{len(set(names)-{r[0] for r in rows})} planned programs have no row')
-    if known-set(names): wrong.append(f'{len(known-set(names))} programs of known_557.txt are not planned')
+    if set(known)-set(names): wrong.append(f'{len(set(known)-set(names))} programs of known_557.txt are not planned')
     lines += ['FAIL: '+w for w in wrong]
     decided = sum(count[s] for s in ('SAME_MIR', 'SAME_REFUSAL', 'EXPECTED_FIX')); compared = decided+count['KNOWN_ICE_557']+count['FAIL']
     lines.append(', '.join(f'{count[s]} {s}' for s in ('SAME_MIR', 'SAME_REFUSAL', 'EXPECTED_FIX', 'KNOWN_ICE_557', 'FAIL', 'BLOCKED', 'NOT_RUN')))

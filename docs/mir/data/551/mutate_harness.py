@@ -12,7 +12,10 @@ MUTATIONS = [
     ('as many internal errors as are listed are fine', S, "    lines += ['FAIL: '+w for w in wrong]", "    ices = [r for r in rows if r[1] == 'KNOWN_ICE_557' or r[2].startswith('ice with')]; others = [r for r in rows if r[1] == 'FAIL' and not r[2].startswith(('ice with', 'listed'))]\n    if 0 < len(ices) <= len(known) and not others and not wrong: return lines, 0\n    lines += ['FAIL: '+w for w in wrong]"),
     ('a listed program may stop with any internal error', S, "v == 'ice' and ERROR_557.search(said) for", "v == 'ice' for"),
     ('a listed program may do anything', S, "if same else ('FAIL', 'listed for #557, but it ends in another way: '+' / '.join(v for v, _ in outcomes))", "if same else ('KNOWN_ICE_557', '')"),
-    ('BASE is not asked about a listed program', S, 'for v, said in (base[1], *new))', 'for v, said in new)'),
+    ('BASE is not asked about a listed program', S, "for v, said in outcomes[known[what] == 'refused':])", 'for v, said in new)'),
+    ('BASE with the taken name of a listed program may do anything', S, "in outcomes[known[what] == 'refused':]) and base[0][0] == known[what]", 'in outcomes[1:])'),
+    ('an internal error with exit 0 is a program', V, "    if ICE.search(said): return 'ice'\n    if code == 0: return 'accepted'\n", "    if code == 0: return 'accepted'\n    if ICE.search(said): return 'ice'\n"),
+    ('an expected fix may end in any way', C, "if ended(state, said) == 'refused' else", 'if True else'),
     ('a MIR without the call is fine', S, "    return bool(go) and 'call_closure ' in go[0]", '    return True'),
     ('the call may be in any function', S, "'call_closure ' in go[0]", "'call_closure ' in mir"),
     ('another result with another name is fine', S, 'if new[0] != new[1]:', 'if False:'),
@@ -22,7 +25,7 @@ MUTATIONS = [
     ('what did not run is not counted', S, "decided+count['KNOWN_ICE_557'] != expected", "count['FAIL']"),
     ('the plan is not counted', S, 'if len(names) != expected or', 'if'),
     ('a missing row is fine', S, 'if [r[0] for r in rows] != names:', 'if False:'),
-    ('the list may name what is not planned', S, 'if known-set(names):', 'if False:'),
+    ('the list may name what is not planned', S, 'if set(known)-set(names):', 'if False:'),
     ('the corpus takes any equal end for a refusal', C, "!= 'refused' or source", "== 'none' or source"),
 ]
 
