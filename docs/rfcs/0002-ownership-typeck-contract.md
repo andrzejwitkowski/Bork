@@ -50,8 +50,8 @@ Each dimension is a separate question with one owner. Code must not answer one b
 |---|---|---|---|---|
 | identity, per-expression type | typeck, into HIR | sema, escape, memory, codegen | HIR `ty`; `NodeTypes` keyed by `AstId` (3 write sites: `typeck/stmt/mod.rs:133`, `stmt/assign.rs:132`, `expr/control.rs:146`) read only by sema | #35, #36, #37 |
 | copyability | one capability query (`is_copy`) | typeck, mono, codegen | `TyCtx::is_trivially_copy` (`src/ty/caps.rs`, #60); the AST twin `ast::Type::is_copy` (`src/ast.rs`) stays until #37 and is pinned to it by `sema/tests/caps.rs`; codegen (`llvm/presence.rs`) calls the same query; `typeck/expr/pat.rs` adds a pattern binding-mode rule (`unit` binds by borrow) on top | #37 (AST twin) |
-| ownership (`UseKind`), pre-mono | typeck | sema (consume), escape, codegen, region_walk, hoist, gate | typeck sets `UseKind` (`typeck/expr/mod.rs:258-273`); sema **recomputes** it from AST types (`sema/policy.rs:14-43`, `walk.rs:673,757,891`); `Ownership` (`sema/report.rs:7`) is read only by `dump.rs` and `lsp.rs` | #37, #46 |
-| ownership (`UseKind`), post-mono | monomorphizer (#47), via the same capability query | escape sink check, memory, codegen | n/a | #47, #60 |
+| ownership (`UseKind`), pre-mono | typeck | sema (consume), escape, codegen, region_walk, hoist, gate | typeck writes down what the program asks for (`check_ident`), and decides what that does to a reference once the body's types are solved (`settle_body`, #541); sema **recomputes** it from AST types (`sema/policy.rs:14-43`, `walk.rs:673,757,891`); `Ownership` (`sema/report.rs:7`) is read only by `dump.rs` and `lsp.rs` | #37, #46 |
+| ownership (`UseKind`), post-mono | monomorphizer (#47), via the same capability query | escape sink check, memory, codegen | `HirExpr::settle_use`, the function typeck uses, on every use of an instance (#541) | #47, #60 |
 | handle clone / `Ref` move or copy | typeck picks `RefMove` / `RefCopy` / `RefCreate`; strength is a runtime fact | codegen (`llvm/managed_ref.rs`), runtime (`RefHandle`, `classify_internal`) | sema re-decides "managed ref is always shared" (`policy.rs:35,62`) | #37, #62 |
 | borrow permission, type-shape rules | typeck | none (rejects) | no `&T` field (`typeck/mod.rs:172`), no `&T?` (`lower.rs:94`), ref param must be `val` (`mod.rs:353`), no assign through borrow (`stmt/assign.rs:173-188`) | stays |
 | borrow permission, flow rules | ownership pass (sema) | none (rejects) | moving a borrow (`policy.rs:77`); `var` bound to a borrow is checked in **both** `typeck/stmt/mod.rs:117` and `sema/walk.rs:143` | #37 (delete one) |
@@ -67,6 +67,9 @@ Each dimension is a separate question with one owner. Code must not answer one b
 Per-pass rules that follow from the table:
 
 - **Post-mono producers.** The monomorphizer produces the post-mono `UseKind` by calling the same capability query as typeck. It is a separate row so it is not a second copy of the logic.
+- **What is asked for, and what it does (#541).** What an ownership operation is asked to do has to be kept until the type is known that decides how it is done. `check_ident` sees types that may still be inference variables or type parameters, so it only records the
+  request: a read, `move`, `promote`, `&`. `HirExpr::settle_use` turns a read of a reference into `RefCopy` and a `move` of one into `RefMove`; `settle_body` calls it when the body's variables are solved, and the monomorphizer when an instance has its types. A type
+  parameter, an unknown type and any other type leave the request as it is. A decided use stays, so asking again changes nothing, and `promote` and `&` are never changed.
 - **`escape` is split in two.** The user-facing rules (returned references, guard escape) run pre-mono and treat an opaque `T` conservatively. The sink-placement consistency check runs post-mono and can only raise an ICE.
 - **`memory::plan` diagnostics** become ICE-only post-mono.
 - **The gate is a stated exception** (see section 4): codegen-support limitations are reported at the instantiation site, with a note on the parameter. They are not language errors and shrink as #67 lands.
@@ -134,7 +137,7 @@ Each invariant has a number and, where it can be checked, a check site. Tests an
 | # | Invariant | Holds at | Today |
 |---|---|---|---|
 | INV-1 | After typeck succeeds, HIR contains no `Unknown` or inference type. **Target**, owned by #33 and #41. | typeck -> sema | Builtin callee idents now carry a function type (`check_builtin_call`, #85). |
-| INV-2 | Every HIR expression has a `UseKind` consistent with its type's capabilities (`Copy` implies copyable). Holds after typeck and again after mono. | typeck -> sema; mono -> codegen | Unchecked. |
+| INV-2 | Every HIR expression has a `UseKind` consistent with its type's capabilities (`Copy` implies copyable). Holds after typeck and again after mono. | typeck -> sema; mono -> codegen | For references, `settle_use` establishes it at both points, and the MIR verifier refuses a reference handed on without a lease of its own (RFC 0008 §5.5, #541). Else unchecked. |
 | INV-2b | Post-mono passes (escape sink check, memory plan, stamp, codegen) emit no user diagnostics; failure is an ICE. The gate is the exception. | mono -> codegen | `memory::plan` returns diagnostics (`memory.rs:60-68`). |
 | INV-3 | A `&T` never appears in a class field, a return type, or a `var` binding, until region parameters exist; the v1 list is [RFC 0003](0003-borrows-regions-generics.md) section 6 (#61). | typeck, escape | One site per rule since #196: fields and enum payloads `typeck/mod.rs`, `var` binding `typeck/stmt/mod.rs`, returns `escape.rs`; `tests/restriction_sites.rs` guards it. |
 | INV-4 | No `T??` (RFC 0001 section 3). | type lowering | Unrepresentable today. |
