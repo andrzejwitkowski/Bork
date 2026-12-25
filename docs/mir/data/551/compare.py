@@ -37,7 +37,7 @@ def row(base, new, source):
     except (TimeoutError, subprocess.TimeoutExpired): return source, '', '', 'BLOCKED'
 
 def main(base, new, out):
-    corpus = [f for f in subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', 'programs'], capture_output=True, text=True, check=True).stdout.split('\n') if f.endswith('.bork')]
+    corpus = sorted(f for f in subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', 'programs'], capture_output=True, text=True, check=True).stdout.split('\n') if f.endswith('.bork'))
     if not set(FIXES) <= set(corpus) or len(corpus) < 820+len(FIXES) or len(set(corpus)) != len(corpus): sys.exit(f'FAIL: a corpus of {len(corpus)}')
     with cf.ThreadPoolExecutor(8) as ex: rows = list(ex.map(lambda f: row(base, new, f), corpus))
     with open(out, 'w') as o: o.write('program\tBASE\tNEW\tresult\n'); o.writelines('\t'.join(r)+'\n' for r in rows)

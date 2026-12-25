@@ -1,9 +1,4 @@
 program	BASE	NEW	result
-programs/build/classes/bare_call_of_a_function_field.bork	(100, '')	(12, '')	EXPECTED_FIX
-programs/build/closures/binding_shadows_class_and_generic_function.bork	(0, '1\n24\n36\n')	(0, '12\n24\n36\n')	EXPECTED_FIX
-programs/build/closures/late_typed_parameter_shadows_function.bork	(100, '')	(12, '')	EXPECTED_FIX
-programs/check_fail/closures/call_of_a_number_named_as_a_function.bork	(100, '')	':9:12: error: type: binding `f` is not callable (has type i32)\n'	EXPECTED_FIX
-programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork	(100, '')	':11:25: error: type: cannot call `f`: its type is not known here; annotate the binding with a function type\n'	EXPECTED_FIX
 programs/build/adaptive_refs/back_to_plain_weak.bork	exit 0	exit 0	SAME_CODE
 programs/build/adaptive_refs/buf_holds_ref_cycle.bork	exit 0	exit 0	SAME_CODE
 programs/build/adaptive_refs/closure_captures_ref_cycle.bork	exit 0	exit 0	SAME_CODE
@@ -136,6 +131,7 @@ programs/build/calls/closure_overwritten_before_call.bork	exit 0	exit 0	SAME_COD
 programs/build/calls/closure_param_same_scope_control.bork	exit 0	exit 0	SAME_CODE
 programs/build/calls/closure_param_scalar_arg_from_inner_object.bork	exit 0	exit 0	SAME_CODE
 programs/build/calls/fresh_result_two_call_sites.bork	exit 0	exit 0	SAME_CODE
+programs/build/classes/bare_call_of_a_function_field.bork	(100, '')	(12, '')	EXPECTED_FIX
 programs/build/classes/call_arg.bork	exit 0	exit 0	SAME_CODE
 programs/build/classes/mutable_field.bork	exit 0	exit 0	SAME_CODE
 programs/build/classes/nested_field.bork	exit 0	exit 0	SAME_CODE
@@ -143,6 +139,7 @@ programs/build/classes/nullable_field_assign.bork	exit 0	exit 0	SAME_CODE
 programs/build/classes/safe_ref_field.bork	exit 0	exit 0	SAME_CODE
 programs/build/classes/string_field.bork	exit 0	exit 0	SAME_CODE
 programs/build/classes/walkthrough_point.bork	exit 0	exit 0	SAME_CODE
+programs/build/closures/binding_shadows_class_and_generic_function.bork	(0, '1\n24\n36\n')	(0, '12\n24\n36\n')	EXPECTED_FIX
 programs/build/closures/capture_unit_option.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/closure_field_bounded_param_in_impl.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/closure_field_ref_outer_block.bork	exit 0	exit 0	SAME_CODE
@@ -166,6 +163,7 @@ programs/build/closures/fnonce_ref_released_once.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/generic_closure_instances_differ_by_capture.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/generic_fn_bound.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/inferred_arena_ref_parameter.bork	exit 0	exit 0	SAME_CODE
+programs/build/closures/late_typed_parameter_shadows_function.bork	(100, '')	(12, '')	EXPECTED_FIX
 programs/build/closures/local_closure_shadows_global_fn.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/loop_env_only_allocation.bork	exit 0	exit 0	SAME_CODE
 programs/build/closures/loop_scalar_closure_call.bork	exit 0	exit 0	SAME_CODE
@@ -619,6 +617,8 @@ programs/check_fail/classes/owned_layout_cycle.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/classes/ref_dot.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/annotated_view_moved_into_var.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/break_in_closure.bork	exit 1	exit 1	SAME_REFUSAL
+programs/check_fail/closures/call_of_a_number_named_as_a_function.bork	(100, '')	':9:12: error: type: binding `f` is not callable (has type i32)\n'	EXPECTED_FIX
+programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork	(100, '')	':11:25: error: type: cannot call `f`: its type is not known here; annotate the binding with a function type\n'	EXPECTED_FIX
 programs/check_fail/closures/closure_field_call_arity.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/closure_field_call_nullable.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/fnmut_to_fn_bound.bork	exit 1	exit 1	SAME_REFUSAL
