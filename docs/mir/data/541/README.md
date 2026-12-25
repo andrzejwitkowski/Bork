@@ -10,7 +10,7 @@
     MUTATIONS: 42 of 42 caught. The first run caught 36 of 39; the three others were gaps in the tests, closed since
     WORK: one walk of a body for its types and one for its uses, up to 10,000 uses; an instance is decided once
     ALSO: a `promote` of a `Ref` released the handle twice, whatever was known about the type (#547). The rule of the verifier refuses that MIR, so it is put right here
-    NOT IN HERE: three kinds of valid programs that are refused (#548, #549, #550), and a call of a late parameter that finds a global function (#551)
+    NOT IN HERE: four kinds of valid programs that are refused (#548, #549, #550, #552), and a call of a late parameter that finds a global function (#551)
 
 Compared: base 0b99470, new 197981f, one runtime archive (sha256 e997f09815c5cd90..). The contract is in RFC 0002 (§3, INV-2) and RFC 0008 §5.5, "Who gives the lease".
 
@@ -63,7 +63,7 @@ Other decisions about ownership, or that `UseKind` carries, on a type that may n
 
 **`promote` is a move (#547).** `docs/memory-model.md` says so: it relocates into the arena of an outer variable and "then invalidate[s] the source (move semantics)", and RFC 0006 §3 calls it a plain transfer for handles. For a reference the relocation is the `Store` into that
 variable. `check_ident` left `Promote` as it was for every type, so the variable itself was stored, and released again when its region ended: with 0b99470 the program stops, except when the reference is `None`. The new rule of the verifier refuses that MIR. Left alone, this change would have turned
-the program with `None`, which worked, into an internal error. Now the MIR of `outer = promote r` is that of `outer = move r` (`a_promote_of_a_reference_is_a_move`). For a written `ArenaRef` sema refuses `promote`, as before.
+the program with `None`, which worked, into an internal error. Now the MIR of `outer = promote r` is that of `outer = move r` (`a_promote_of_a_reference_is_a_move`), and `promote_of_a_reference.bork` runs in the 14 configurations of `../530/matrix.py`. For a written `ArenaRef` sema refuses `promote`, as before; a `T` that is an `ArenaRef` may be promoted.
 
 **Nothing is left undecided.** After `settle_body` no body has an inference variable (`report_uninferred` makes it an error), after the monomorphization none has a type parameter. Should a use slip through all the same, the verifier refuses its MIR before LLVM; it does not fall back to a copy.
 
@@ -87,7 +87,7 @@ message is the new one. By who took the lease: 268 calls, 114 drops, 44 stores, 
 The rule was written first and run on the compiler without the fix. Of the shapes it refused exactly those that stopped in the runtime, and it changed nothing in the corpus. It also refused one valid program that neither has, the `promote` of a `None` above.
 Four older tests have MIR made by hand that breaks the rule. Two now make it as the builder does (`d2_a_call_result_aliasing_its_own_argument_..`, `a_projected_ref_field_is_possibly_scoped_..`) and ask what they asked; for the two about the types of flows, those messages come first.
 
-What it does not say: it does not ask which operation made the temporary, and nothing about references inside an enum, an array or a closure that is copied or moved as a whole. #533, #540, #542, #543, #544 and #546 are as open as before.
+What it does not say: it does not ask which operation made the temporary (the payload that a `Match` binds is no temporary with a lease, and the older rule refuses it, #552), and nothing about references inside an enum, an array or a closure that is copied or moved as a whole. #533, #540, #542, #543, #544 and #546 are as open as before.
 
 ## The work
 
