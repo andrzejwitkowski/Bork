@@ -56,11 +56,11 @@ explicit_method	m	exit=12	right	right
 function_in_a_field	on	exit=12	right	right
 enum_variant	E	exit=12	right	right
 print	print	exit=12	right	right
-println_overload	println	error=argument 1 to `@`	wrong, LLVM panics: thread 'main' (3652142) panicked at src/codegen/llvm/lower.rs:1018:25: / Found StructValue(StructValue { struct_value: Value { name: "", address: 0x5d	right
+println_overload	println	error=argument 1 to `@`	wrong, LLVM panics: thread 'main' (3816892) panicked at src/codegen/llvm/lower.rs:1018:25: / Found StructValue(StructValue { struct_value: Value { name: "", address: 0x61	right
 println_string	println	exit=12	right	right
 concat_string	concat	exit=12	right	right
 concat_returned	concat	exit=12	wrong, refused: 1:61: error: ownership: returning the result of `@` or `stringFromUtf8` is not supported yet: returned `String` bytes must outlive the callee arena	right
-concat_wrong_type	concat	error=to `@` has type String, expected i32	wrong, LLVM panics: thread 'main' (3652165) panicked at src/codegen/llvm/lower.rs:1018:25: / Found StructValue(StructValue { struct_value: Value { name: "", address: 0x59	right
+concat_wrong_type	concat	error=to `@` has type String, expected i32	wrong, LLVM panics: thread 'main' (3816908) panicked at src/codegen/llvm/lower.rs:1018:25: / Found StructValue(StructValue { struct_value: Value { name: "", address: 0x5b	right
 strong_count	strongCount	exit=12	wrong, refused: 1:49: error: type: `@` expects an `ArenaRef<T>` or `Ref<T>`, got i32	right
 strong_count_same_types	strongCount	exit=12	right	right
 strong_count_of_a_moved	strongCount	error=a	right	right
@@ -104,4 +104,8 @@ fn_mut_field_in_nested_closures	f	error=the closure is `FnMut` (it assigns to a 
 fn_mut_field_keeps_its_state	f	exit=24	wrong, exit 205	right
 fn_once_field	f	exit=12	wrong, exit 105	right
 function_with_the_name_of_a_fn_mut_field	f	exit=12	right	right
-# 105 programs. Not right: BASE 51, NEW 0
+fn_once_field_for_an_fn	f	error=which the bound `Fn` does not allow	wrong, exit 200	right
+write_beside_a_call_of_an_fn_once_field	f	exit=52	wrong, exit 150	right
+write_beside_a_call_of_an_fn_mut_field	f	exit=52	right	right
+captures_beside_a_call_of_a_field	f	exit=152	right	right
+# 109 programs. Not right: BASE 53, NEW 0
