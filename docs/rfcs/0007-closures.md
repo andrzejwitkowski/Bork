@@ -52,7 +52,16 @@ After monomorphization the node is gone: `mono/lift.rs` turns each closure into 
 ## 5. Captures, regions and escape
 
 - **`move (caps)`** moves each non-Copy capture into the closure and copies each Copy one. The source binding is dead afterwards (as for any `move`). An explicit list names exactly the outer bindings the body uses: a name the body uses but the list lacks, or a listed binding the body never uses, is an error (`check_capture_list`). An omitted list means the bindings the body uses.
-- **Plain closure** captures by view. The closure type is a view (`stores_borrow` is true when it has any capture), the same as a `&T`: it lives in `val` locals and parameters, and returning one is rejected (`check_return` in typeck, "cannot return a closure that borrows its captures"; `return_rules::returns_reference` is the backstop in the escape check). A plain closure without captures stores nothing and may be returned.
+- **Plain closure** captures by view (this is a *lifetime/type* statement, `stores_borrow` / INV-C1: the closure may not outlive its captured bindings). How each variable's value enters the environment is specified separately in section 6.2 — it is *not* one uniform rule across `Fn`, `FnMut`, and `FnOnce`.
+- **Target contract for `#558` / `#555` (M1, not yet implemented on `main`):** five concepts are strictly separated:
+  1. **Call contract** (`ClosureKind`: `Fn` | `FnMut` | `FnOnce`) — governs call multiplicity, bounds, and coercions only.
+  2. **Per-variable capture mode** (`ByValue` | `ByAddress` | `InPlace`, per capture) — how the closure body accesses that variable.
+  3. **Ownership operation on capture** — bitwise copy (primitives), borrowed handle copy (`ByValue` of a handle with no `ref_clone` / `ref_register_drop`), frame address + `capture_home` (`ByAddress`), direct managed-ref clone+store+register (`owned_refs[i] == true` only for direct `Ref<T>`/`ArenaRef<T>` in `InPlace`), or value move/materialize (`copy_value_into` for `String`, arrays, `Vec`, objects, enums, `Option<ArenaRef<T>>`). Physical `InPlace` layout alone is *not* proof of ownership transfer.
+  4. **Call ownership effects** (`CallEffects`) — whether a call consumes its callee/receiver and each argument's ownership mode. Type-substitution-dependent effects must be qualified per monomorphized instance or follow a sound parametric contract (`bork check` == `bork build`).
+  5. **Physical environment layout** (LLVM struct `[code, copy_glue, CLOSURE_ENV_ARENA, slots..., homes...]`).
+  - **D1 (per-variable modes):** plain `Fn` reads via `ByValue`; plain `FnMut` reads and writes via `ByAddress` (preserving existing program semantics); mixed plain `FnOnce` uses `ByValue` for read-only captures, `ByAddress` for mutated-only captures, and `InPlace` (own) for actually moved captures (a variable that is both mutated and moved is `InPlace` — its updates live in the closure's owned slot and do not reach the caller).
+  - **D2 (nested `FnOnce` fields):** calls such as `h.k.o()` are conservatively rejected. Proving ownership of root `h` does not prove exclusive ownership of `h.k`. *Removal condition:* separate approved plan for partial field moves or field-exclusivity tracking (no new alias-tracking system or arena ownership model change is part of `#558`/`#555`).
+  - **D3 (first-level `FnOnce` fields):** allowed only when the existing ownership model proves correctness by consuming the whole object, with no special syntactic exception for `val k = K(..); k.o()`. Otherwise rejected at compile time.
 - **Move closure.** `stores_borrow` is true only if one of its captures stores a borrow, so it is an ordinary owned value. Its environment goes to the arena of the expression that builds it: the result sink for a returned closure (`return move (..) {..}`), the current region otherwise (a temporary in a loop does not accumulate in the caller's arena).
 - **Region.** The closure gets the region sema already opens (`open_move` / `open_ordinary`).
 - **Type arguments.** A closure passed for a type parameter (`F: Fn`) is exempt from "a type argument cannot store a borrow" (`first_borrow_arg`): it lives for the call. Returning such a generic value is not checked yet.
@@ -70,6 +79,8 @@ After monomorphization the node is gone: `mono/lift.rs` turns each closure into 
 
 The environment parameter replaces the captures in the LLVM signature; the prologue loads them (or takes their address) from it.
 
+> **Known mismatch fixed by `#558` (M1 contract):** today `env_mode` is one value per closure, and section 6.5 overrides it to `InPlace` for *all* `FnOnce` closures (even plain ones), so a plain closure that writes one variable and moves another silently loses the write (`#558`). Under the `#558` target contract, `env_modes` is stored **per capture**: `ByValue` (shallow copy made when the closure is built, reloaded on each call), `ByAddress` (address of the outer slot + trailing `capture_home` if homed), or `InPlace` (environment owns the slot and updates it there). An environment holding any `ByAddress` capture is a view and emits no `closure_copy_glue`; omitting `closure_copy_glue` does **not** waive `ref_register_drop` / destruction of its `InPlace` elements (copyability and element destruction are independent invariants).
+
 **6.3 Layout.** A closure value is one pointer to the environment `{ code pointer, captures... }`. With no captures it is a constant global, so it may outlive any region. A call loads the code pointer from the environment and passes the environment as the first non-hidden argument. Functions that return a `Func` use the result-sink ABI (`uses_arena_storage` is true for function types).
 
 **6.4 Calls.** A call through a `Func` or closure value becomes `CallClosure`. A generic `F: Fn` is monomorphized per closure type (`apply<closure#0(i32)->i32>`), so it is a call through the environment, not a direct call.
@@ -79,6 +90,7 @@ The environment parameter replaces the captures in the LLVM signature; the prolo
 - a `Ref` is cloned into the environment by `RefOp::Store`'s protocol and its slot registered for release (`Rvalue::Closure.owned_refs`); the lifted body does not register its capture parameters;
 - an object or enum is a handle to memory its original arena frees; a returned closure holding one is rejected by the escape check;
 - `FnOnce` bodies use `CaptureMode::InPlace`: moving a `Ref` out nulls the environment's slot, so the registered release does not run twice, and a closure that is never called releases it with its arena;
+  *(Note: this currently applies to the whole closure and causes `#558`; under the `#558` target contract, `InPlace` and `owned_refs[i] == true` apply only to the specific moved/owned direct `Ref<T>`/`ArenaRef<T>` captures. Nested/container types such as `Option<ArenaRef<T>>` — which `supports_nullable_payload` leaves as an ordinary enum, so `is_managed_ref` is `false` — `Vec<Ref<T>>`, objects, enums, and arrays keep `owned_refs[i] == false` and use `materialize` / `copy_value_into` and their own drop glue.)*
 - a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena).
 
 ## 7. Invariants
@@ -88,6 +100,10 @@ The environment parameter replaces the captures in the LLVM signature; the prolo
 - INV-C2: a lifted function's capture parameters equal the closure's `captures` (same order), and the `MakeClosure` operand count equals `env_params`; codegen's `supported` check rejects a mismatch.
 - INV-C3 (changed): the closure type's captures equal what the HIR scan found; the old AST `free_vars` is independent and unchanged.
 - INV-C4: a lifted closure function has the same report root as its closure node (checked by mono: closures and report nodes must match in number).
+- **Target invariants for `#558` (M1 contract, verified in M2):**
+  - INV-C5 (copyability vs destruction): omitting `closure_copy_glue` because an environment holds a `ByAddress` capture does **not** waive accounting, slot zeroing, or destruction of any `InPlace` element in the same environment. `ByValue` borrowed handle copies must remain bounded by the captured source's lifetime.
+  - INV-C6 (direct managed-ref `owned_refs`): `owned_refs[i] == true` iff `modes[i] == InPlace` and `tcx.is_managed_ref(capture_ty[i])` (direct `Ref<T>` / `ArenaRef<T>` only; `Option<ArenaRef<T>>`, `Vec<Ref<T>>`, objects, enums, and arrays have `owned_refs[i] == false`).
+  - INV-C7 (monomorphization): per-variable capture modes and ownership operations remain valid for ownership and lease verification after monomorphization (checked in M2, not deferred to M3).
 
 ## 8. Implementation status
 
