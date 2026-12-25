@@ -9,6 +9,8 @@
 //! - **Value facts**, joined as a fixpoint over the CFG: a bare local is not read after it was moved (maybe-moved,
 //!   union at joins) or before it was initialised (definitely-initialised, intersection at joins).
 //!
+//! - **Who gives a lease** (RFC 0008 5.5, #541): what takes over the lease of a reference gets it from a `Ref` temporary (`check_takes`).
+//!
 //! - **Lease ownership** (RFC 0008 5.4, 5.5, #412): `Buf` owner provenance for grow and slot stores, observation pin
 //!   confinement, and Conf for leases into `DynamicScoped` arenas.
 //!
@@ -151,6 +153,39 @@ pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> B
 
 /// What flows where, and the types of the destination and the source (`None`: not a typed place).
 type Flow = (&'static str, Option<TyId>, Option<TyId>);
+
+/// Who takes over the lease of a reference, whether the operand is a `Move`, and the place it comes from.
+type Take<'a> = (&'static str, bool, &'a Place);
+
+fn take<'a>(what: &'static str, op: &'a Operand) -> Option<Take<'a>> {
+    op.place().map(|p| (what, matches!(op, Operand::Move(_)), p))
+}
+
+/// The operands a statement takes over, if they are references. Not here, because they only look: `Observe`, `IsNone`, the source of a `Clone`, and a
+/// capture that the environment does not own. A raw copy into a field or a slot has a message of its own (`check_t1`).
+fn stmt_takes(kind: &StmtKind) -> Vec<Take<'_>> {
+    let one = |what, op| take(what, op).into_iter().collect();
+    match kind {
+        StmtKind::Assign(d, Rvalue::Use(v)) if d.is_bare() => one("an assignment", v),
+        StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) => captures.iter().zip(owned_refs).filter(|(_, owned)| **owned).filter_map(|(c, _)| take("a closure", c)).collect(),
+        StmtKind::Move { src, .. } => vec![("a move", true, src)],
+        StmtKind::Ref(RefOp::Store { value, .. }) => one("a store", value),
+        StmtKind::Ref(RefOp::Rehome { value, .. }) => one("a rehome", value),
+        StmtKind::Ref(RefOp::Drop(value)) => one("a drop", value),
+        StmtKind::Ref(RefOp::Count { value, .. }) => one("a count", value),
+        StmtKind::Ref(RefOp::Eq { lhs, rhs, .. }) => take("a comparison", lhs).into_iter().chain(take("a comparison", rhs)).collect(),
+        StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => args.get(2).and_then(|v| take("a slot store", v)).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The arguments of a call. A parameter of type `Ref` belongs to the callee, which releases it; for a `&Ref` parameter the operand is a borrow, not a `Ref`.
+fn term_takes(kind: &TermKind) -> Vec<Take<'_>> {
+    match kind {
+        TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter_map(|a| take("a call", a)).collect(),
+        _ => Vec::new(),
+    }
+}
 
 /// Region stack and live `Ref` temporaries at a point of the CFG.
 #[derive(Clone, PartialEq, Eq)]
@@ -500,6 +535,7 @@ impl Verifier<'_> {
                 self.check_t1(&s.kind, b, si);
                 if self.errors.len() == before {
                     self.check_flows(b, Some(si), self.stmt_flows(&s.kind));
+                    self.check_takes(b, Some(si), stmt_takes(&s.kind));
                 }
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
@@ -517,6 +553,7 @@ impl Verifier<'_> {
             }
             let Some(term) = &block.term else { continue };
             self.check_flows(b, None, self.term_flows(&term.kind));
+            self.check_takes(b, None, term_takes(&term.kind));
             let mut events = Vec::new();
             let mut arenas = Vec::new();
             term.kind.walk(&mut |u| {
@@ -614,6 +651,19 @@ impl Verifier<'_> {
         }
         if let Some(m) = problem {
             self.err(Some(b), Some(si), format!("T1: {m}"));
+        }
+    }
+
+    /// RFC 0008 5.5 T1, the giving side (#541): what takes over the lease of a reference gets it from a `Ref` temporary. Whatever made the temporary gave it
+    /// one lease of its own, and `apply_temps` proves that it is live and handed on once. A variable, a parameter or a field keeps its lease and
+    /// releases it at the end of its region, so neither a copy nor a move of that place itself hands one on (`Clone` and `MoveOut` do).
+    /// Which operation made the temporary is not asked, and nothing is said about references inside an enum, an array or a closure.
+    fn check_takes(&mut self, b: BlockId, s: Option<usize>, takes: Vec<Take<'_>>) {
+        for (what, moved, p) in takes {
+            count!(takes, 1);
+            if self.slot_ref_ty(p).is_some() && !(moved && self.is_ref_local(p, &[LocalKind::Temp])) {
+                self.err(Some(b), s, format!("T1: {what} takes over the lease of `{p:?}`, which keeps it; only a Ref temporary hands one on"));
+            }
         }
     }
 

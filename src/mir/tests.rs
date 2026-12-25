@@ -2033,11 +2033,13 @@ fn d2_a_call_result_into_a_slot_with_an_open_or_registered_obligation_does_not_l
 
 #[test]
 fn d2_a_call_result_aliasing_its_own_argument_keeps_one_obligation_for_the_new_value() {
-    // `_4 = g(move _4)`: the argument is read before the result is written. The old value is consumed by the call, the new one
+    // `_4 = g(move_out _4)`: the argument is read before the result is written. The old value is consumed by the call, the new one
     // owes exactly one registration.
-    let before = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None))))];
-    assert_eq!(call_dest(before.clone(), vec![Operand::Move(p(4))], 4, vec![reg_slot(4)]), Vec::<String>::new());
-    has(&call_dest(before, vec![Operand::Move(p(4))], 4, vec![]), "never registered");
+    let before = vec![(R1, StmtKind::Assign(p(4), Rvalue::Use(Operand::Const(Const::None)))), (R1, StmtKind::Ref(RefOp::MoveOut { dst: p(10), src: p(4) }))];
+    assert_eq!(call_dest(before.clone(), vec![Operand::Move(p(10))], 4, vec![reg_slot(4)]), Vec::<String>::new());
+    has(&call_dest(before.clone(), vec![Operand::Move(p(10))], 4, vec![]), "never registered");
+    // The variable itself is not handed over (#541): it would still be released at the end of its region.
+    has(&call_dest(before[..1].to_vec(), vec![Operand::Move(p(4))], 4, vec![reg_slot(4)]), "T1: a call takes over the lease of");
 }
 
 #[test]
