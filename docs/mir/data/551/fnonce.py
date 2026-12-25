@@ -22,12 +22,10 @@ fun mut2<F: FnMut() -> i32>(h: F): i32 {
     return a * 10 + h()
 }
 fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
-fun once2<F: FnOnce() -> i32>(h: F): i32 { return h() * 10 + h() }
-fun plain(h: () -> i32): i32 { return h() }
+__ONCE2__fun plain(h: () -> i32): i32 { return h() }
 fun plainMut(h: FnMut() -> i32): i32 { return h() }
 fun plainOnce(h: FnOnce() -> i32): i32 { return h() }
-fun plainOnce2(h: FnOnce() -> i32): i32 { return h() * 10 + h() }
-fun use(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
+__PLAIN_ONCE2__fun use(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
 class K {
     o: KIND() -> i32
     GO
@@ -53,8 +51,8 @@ SOURCES = {
     'parameter': ('', 'f', 'parameter'), 'parameter with a bound': ('', 'f', 'bound'), 'alias of a parameter': ('val g = f', 'g', 'parameter'), 'annotated local': (f'val n: Ref<Node> = Node(6)\n    val f: FnOnce() -> i32 = {OUT}', 'f', 'main'),
     **FIELDS, 'generic field': ('val f: FnOnce() -> i32 = { -> 6 }\n    val k = G(move f)', 'k.o', 'main'),
     'alias of a field, this.': ('val g = this.o', 'g', 'method'), 'alias of a field, bare': ('val g = o', 'g', 'method'), 'annotated alias of a field': ('val g: FnOnce() -> i32 = o', 'g', 'method'),
-    'alias of a field of a local': ('val k = make()\n    val g = k.o', 'g', 'main'), 'type found late': ('val g: FnOnce() -> i32 = p', 'p', 'closure'), 'type found late, annotated alias': ('val g: FnOnce() -> i32 = p', 'g', 'closure'),
-    'type found late, alias': ('val g: FnOnce() -> i32 = p\n    val h = p', 'h', 'closure'),
+    'alias of a field of a local': ('val k = make()\n    val g = k.o', 'g', 'main'), 'type found late': ('if (false) { return plainOnce(p) }', 'p', 'closure'), 'type found late, annotated alias': ('val g: FnOnce() -> i32 = p', 'g', 'closure'),
+    'type found late, alias': ('val g: FnOnce() -> i32 = p\n    val h = g', 'h', 'closure'),
 }
 LOOP = 'var i = 0\n    var s = 0\n    while (i < 2) {\n        s = s * 10 + @()\n        i = i + 1\n    }\n    return s'
 USES = {
@@ -83,7 +81,9 @@ def program(source, use, kind='FnOnce', held=OUT):
     elif where == 'method': go = f'fun go(): i32 {{\n    {text}\n    }}\n'; main = 'fun main(): i32 {\n    val k = make()\n    return k.go()\n}\n'
     elif where == 'ref': main = f'fun main(): i32 {{\n    {before}\n    return if val k = k0 {{\n    {tail(body)}\n    }} else {{ 0 }}\n}}\n'
     elif where == 'closure': main = f'fun main(): i32 {{\n    val c0 = Cell({{ p ->\n    {tail(text)}\n    }})\n    return use(c0.value)\n}}\n'
-    return HEAD.replace('KIND() ->', '() ->' if kind == 'Fn' else kind+'() ->').replace('    GO\n', '    '+go).replace('HELD', held)+main
+    once2 = 'fun once2<F: FnOnce() -> i32>(h: F): i32 { return h() * 10 + h() }\n' if 'once2(' in body else ''
+    plain_once2 = 'fun plainOnce2(h: FnOnce() -> i32): i32 { return h() * 10 + h() }\n' if 'plainOnce2(' in body else ''
+    return HEAD.replace('__PLAIN_ONCE2__', plain_once2).replace('__ONCE2__', once2).replace('KIND() ->', '() ->' if kind == 'Fn' else kind+'() ->').replace('    GO\n', '    '+go).replace('HELD', held)+main
 
 def programs():
     """`(name, contract, text)`; for the fields of another kind the contract is None."""

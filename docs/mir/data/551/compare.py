@@ -1,8 +1,8 @@
-"""compare.py BASE NEW OUT.tsv : do two compilers do the same with every program of programs/? BORK_RUNTIME_LIB names the one runtime archive both link. Repo root, under scripts/guarded.sh.
+"""compare.py [--base-551] BASE NEW OUT.tsv : do two compilers do the same with every program of programs/? BORK_RUNTIME_LIB names the one runtime archive both link. Repo root, under scripts/guarded.sh.
   SAME_CODE     both build it and every section that is loaded is the same, byte for byte (the comparison of ../530/compare.py)
   SAME_REFUSAL  both refuse it with exit 1 and the same words
-  EXPECTED_FIX  a program of FIXES: with BASE and with NEW it does exactly what is written there
-  FAIL          anything else, also a program of FIXES that does something else, or a missing one
+  EXPECTED_FIX  a program of the active manifest: with BASE and with NEW it does exactly what is written there
+  FAIL          anything else, also a manifest program that does something else, or a missing one
   BLOCKED       a compiler or a program did not finish in time, so nothing was compared
 Exit 1 if there is a FAIL or a BLOCKED."""
 import collections, concurrent.futures as cf, hashlib, importlib.util, os, subprocess, sys, tempfile
@@ -10,8 +10,8 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from verdict import verdict
 _spec = importlib.util.spec_from_file_location('compare530', HERE+'/../530/compare.py'); same = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(same)
-# `(exit code, stdout)` of the program, or the diagnostics after the file name. Every program is new, and BASE makes a program of each that does something else.
-FIXES = {
+# Historical #551 manifest (when BASE is pre-#551 c99c1a3); against origin/main (0f497d2+) use FIXES_FROM_MAIN.
+FIXES_551 = {
     'programs/build/closures/late_typed_parameter_shadows_function.bork': ((100, ''), (12, '')),
     'programs/build/closures/binding_shadows_class_and_generic_function.bork': ((0, '1\n24\n36\n'), (0, '12\n24\n36\n')),
     'programs/build/classes/bare_call_of_a_function_field.bork': ((100, ''), (12, '')),
@@ -20,6 +20,16 @@ FIXES = {
     # Not about the name: the closure around a call of an `FnMut` field was an `Fn` (#555).
     'programs/check_fail/closures/fnmut_field_to_fn_bound.bork': ((23, ''), ':12:16: error: type: the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow\n'),
 }
+# Explicit expectation manifest relative to origin/main (0f497d2): every expected diff must be named here; any unlisted diff exits 1.
+FIXES_FROM_MAIN = {
+    # M3 (#555 A): `CallEntry::Poisoned` stops sema from walking the poisoned desugared `?it.next()` callee,
+    # eliminating the cascading `?it` ownership error while keeping both real type errors.
+    'programs/check_fail/loops/for_not_iterator.bork': (
+        ':5:15: error: ownership: `?it` is not Copy; move it into `WhileLoop` with `move`\n:5:15: error: type: for-loop iterator must be a range or implement `Iterator`\n:5:15: error: type: class `Box` has no method `next`\n',
+        ':5:15: error: type: for-loop iterator must be a range or implement `Iterator`\n:5:15: error: type: class `Box` has no method `next`\n',
+    ),
+}
+FIXES = FIXES_FROM_MAIN
 
 def ended(state, said):
     """The verdict on what `same.build` gives: `exit N`, or `no program` for an exit 0 that left none."""
@@ -61,4 +71,9 @@ def main(base, new, out):
     print(f'runtime {sha(os.environ["BORK_RUNTIME_LIB"])}, BASE {sha(base)}, NEW {sha(new)}; corpus {len(corpus)}: '+', '.join(f'{count[k]} {k}' for k in ('SAME_CODE', 'SAME_REFUSAL', 'EXPECTED_FIX', 'FAIL', 'BLOCKED')))
     return 1 if count['FAIL'] or count['BLOCKED'] else 0
 
-if __name__ == '__main__': sys.exit(main(*sys.argv[1:4]))
+if __name__ == '__main__':
+    args = sys.argv[1:]
+    if args and args[0] == '--base-551':
+        FIXES = FIXES_551
+        args = args[1:]
+    sys.exit(main(*args[:3]))
