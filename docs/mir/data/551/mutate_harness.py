@@ -1,0 +1,45 @@
+"""python3 docs/mir/data/551/mutate_harness.py : verdict.py, search.py and compare.py with one check taken out at a time. test_search.py has to fail for each; the tests that do are named. Two seconds
+each, no compiler. Exit 1 if one is not caught."""
+import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+V, S, C = 'verdict.py', 'search.py', 'compare.py'
+MUTATIONS = [
+    ('an internal error with exit 1 is a refusal', V, "    if ICE.search(said): return 'ice'\n", ''),
+    ('any end but 0 is a refusal', V, "    return 'refused' if code == 1 and DIAGNOSTIC.search(said) else 'silent'", "    return 'refused'"),
+    ('a refusal needs no diagnostic', V, 'code == 1 and DIAGNOSTIC.search(said)', 'code == 1'),
+    ('a signal is a refusal', V, "if code < 0: return 'crash'", "if code < 0: return 'refused'"),
+    ('any internal error with both names is a known one', S, 'if what in known:', "if new[0][0] == new[1][0] == 'ice': return 'KNOWN_ICE_557', ''\n    if what in known:"),
+    ('as many internal errors as are listed are fine', S, "    lines += ['FAIL: '+w for w in wrong]", "    ices = [r for r in rows if r[1] == 'KNOWN_ICE_557' or r[2].startswith('ice with')]; others = [r for r in rows if r[1] == 'FAIL' and not r[2].startswith(('ice with', 'listed'))]\n    if 0 < len(ices) <= len(known) and not others and not wrong: return lines, 0\n    lines += ['FAIL: '+w for w in wrong]"),
+    ('a listed program may stop with any internal error', S, "v == 'ice' and ERROR_557.search(said) for", "v == 'ice' for"),
+    ('a listed program may do anything', S, "if same else ('FAIL', 'listed for #557, but it ends in another way: '+' / '.join(v for v, _ in outcomes))", "if same else ('KNOWN_ICE_557', '')"),
+    ('BASE is not asked about a listed program', S, 'for v, said in (base[1], *new))', 'for v, said in new)'),
+    ('a MIR without the call is fine', S, "    return bool(go) and 'call_closure ' in go[0]", '    return True'),
+    ('the call may be in any function', S, "'call_closure ' in go[0]", "'call_closure ' in mir"),
+    ('another result with another name is fine', S, 'if new[0] != new[1]:', 'if False:'),
+    ('another result than BASE is fine', S, 'if new[1] != base[1]:', 'if False:'),
+    ('a fix is not told from no change', S, 'if base[0] != base[1]:', 'if False:'),
+    ('a time out is a refusal', S, "return 'blocked', ''", "return 'refused', ''"),
+    ('what did not run is not counted', S, "decided+count['KNOWN_ICE_557'] != expected", "count['FAIL']"),
+    ('the plan is not counted', S, 'if len(names) != expected or', 'if'),
+    ('a missing row is fine', S, 'if [r[0] for r in rows] != names:', 'if False:'),
+    ('the list may name what is not planned', S, 'if known-set(names):', 'if False:'),
+    ('the corpus takes any equal end for a refusal', C, "!= 'refused' or source", "== 'none' or source"),
+]
+
+def one(mutation):
+    what, name, old, new = mutation
+    with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
+        shutil.copytree(HERE, t+'/551', ignore=shutil.ignore_patterns('*.tsv', '__pycache__')); shutil.copytree(HERE+'/../530', t+'/530', ignore=shutil.ignore_patterns('*.tsv', '__pycache__'))
+        with open(f'{t}/551/{name}') as f: text = f.read()
+        if text.count(old) != 1: return f'{what}: BROKEN, {text.count(old)} places'
+        with open(f'{t}/551/{name}', 'w') as f: f.write(text.replace(old, new))
+        r = subprocess.run([sys.executable, t+'/551/test_search.py'], capture_output=True, text=True, timeout=120)
+    # A test that stops with an exception of Python shows that the mutation is no program, not that it was caught.
+    failed, broken = (re.findall(rf'^{k}: (\w+)', r.stderr, re.M) for k in ('FAIL', 'ERROR'))
+    if broken or not re.search(r'^Ran [1-9]\d* tests', r.stderr, re.M): return f'{what}: BROKEN, {r.stderr[-300:]!r}'
+    return f'{what}: '+('caught by '+', '.join(failed) if failed else 'NOT CAUGHT')
+
+if __name__ == '__main__':
+    if one(('nothing changed', V, 'ICE = ', 'ICE = '))[-10:] != 'NOT CAUGHT': sys.exit('FAIL without a mutation')
+    with cf.ThreadPoolExecutor(6) as ex: out = list(ex.map(one, MUTATIONS))
+    bad = sum(': caught by ' not in x for x in out); print('\n'.join(out)); print(f'{len(out)-bad} of {len(out)} caught'); sys.exit(1 if bad else 0)

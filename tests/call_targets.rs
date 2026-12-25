@@ -38,7 +38,7 @@ fn cases() -> Vec<Case> {
         Case { name, taken, want, text }
     };
     let cases: Vec<Case> = include_str!("fixtures/call_targets.txt").split("\n=== ").skip(1).map(case).collect();
-    assert!(cases.len() >= 98, "{} cases", cases.len());
+    assert!(cases.len() >= 105, "{} cases", cases.len());
     cases
 }
 

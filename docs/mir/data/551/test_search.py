@@ -1,0 +1,109 @@
+"""python3 docs/mir/data/551/test_search.py : what search.py and compare.py make of compilers that lie, die or hang. The compilers are shell scripts, so this takes a second and needs no build."""
+import os, sys, tempfile, unittest
+sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compare, search
+
+MIR = 'fn main (parent=false) {\n    _1 = call go(copy _0) -> bb1\n}\nfn go (parent=true) {\n    _2 = call_closure copy _1(copy _0) -> bb1\n}'
+REFUSE = 'echo "$file:3:5: error: type: binding \\`$name\\` is not callable (has type i32)" >&2; exit 1'
+ICE_557 = 'echo "thread \'main\' (12) panicked at src/mir/safepoint.rs:232:9:" >&2; echo "internal compiler error: invalid MIR for \\`go\\`:" >&2; echo "  bb1[1]: _3 is read after it was moved" >&2; echo "fn go (parent=true) {" >&2; exit 101'
+OTHER_ICE = 'echo "thread \'main\' (12) panicked at src/mono.rs:1:1: internal compiler error: something else" >&2; exit 101'
+SHOW = f"echo '{MIR}'"
+
+class Compilers(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')); self.addCleanup(self.dir.cleanup)
+
+    def compiler(self, body, **by_name):
+        """A script that does `body`, or what `by_name` has for the name of the local in the program."""
+        path = f'{self.dir.name}/c{len(os.listdir(self.dir.name))}'
+        cases = ''.join(f'  {name}) {what} ;;\n' for name, what in by_name.items())
+        with open(path, 'w') as f: f.write(f'#!/bin/bash\nfor file in "$@"; do :; done\nname=$(sed -n "s/^local //p" "$file")\ncase "$name" in\n{cases}  *) {body} ;;\nesac\n')
+        os.chmod(path, 0o755); return path
+
+    def search(self, base, new, known=(), planned=(('one', 'f', 'local @\n'),), expected=None, timeout=20):
+        rows = search.search(base, new, list(planned), set(known), timeout)
+        lines, code = search.report(rows, list(planned), set(known), len(planned) if expected is None else expected)
+        return [r[1] for r in rows], code, '\n'.join(lines)
+
+    def both(self, body, **kw): c = self.compiler(body); return self.search(c, c, **kw)
+
+    def test_a_right_run(self):
+        self.assertEqual(self.both(SHOW)[:2], (['SAME_MIR'], 0))
+        self.assertEqual(self.both(REFUSE)[:2], (['SAME_REFUSAL'], 0))
+        planned = [(str(i), 'f', 'local @\n') for i in range(20)]
+        self.assertEqual(self.both(SHOW, planned=planned)[:2], (['SAME_MIR']*20, 0))
+
+    def test_a_fix_is_no_failure(self):
+        base = self.compiler(SHOW, f='echo "p:1:1: error: type: wrong" >&2; exit 1')
+        status, code, said = self.search(base, self.compiler(SHOW))
+        self.assertEqual((status, code), (['EXPECTED_FIX'], 0)); self.assertIn('1 EXPECTED_FIX', said)
+
+    def test_both_killed(self): self.assertEqual(self.both('kill -9 $$')[:2], (['FAIL'], 1))
+    def test_the_same_panic_twice(self): self.assertEqual(self.both(OTHER_ICE)[:2], (['FAIL'], 1))
+    def test_an_internal_error_with_exit_1(self): self.assertEqual(self.both('echo "p: error: codegen: internal error: invalid MIR for \\`go\\`" >&2; exit 1')[:2], (['FAIL'], 1))
+    def test_the_error_of_557_in_a_program_that_is_not_listed(self): self.assertEqual(self.both(ICE_557)[:2], (['FAIL'], 1))
+    def test_no_diagnostic(self):
+        self.assertEqual(self.both('exit 1')[:2], (['FAIL'], 1))
+        self.assertEqual(self.both('echo something >&2; exit 1')[:2], (['FAIL'], 1))
+        self.assertEqual(self.both('echo "p:1:1: error: type: x" >&2; exit 2')[:2], (['FAIL'], 1))
+
+    def test_a_mir_without_the_call(self):
+        self.assertEqual(self.both('echo "fn main () {"; echo "}"')[:2], (['FAIL'], 1))
+        # The call is there, but in another function.
+        self.assertEqual(self.both('echo "fn go () {"; echo "}"; echo "fn main () {"; echo "  _2 = call_closure copy _1()"; echo "}"')[:2], (['FAIL'], 1))
+        self.assertEqual(self.both('true')[:2], (['FAIL'], 1))
+
+    def test_a_time_out(self):
+        status, code, said = self.both('sleep 20', timeout=0.3)
+        self.assertEqual((status, code), (['BLOCKED'], 1)); self.assertIn('0 compared', said)
+
+    def test_another_result_with_another_name(self):
+        good = self.compiler(SHOW)
+        self.assertEqual(self.search(good, self.compiler(SHOW, f=SHOW.replace('_1(copy _0)', '_1(move _0)')))[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(good, self.compiler(SHOW, f=REFUSE))[:2], (['FAIL'], 1))
+
+    def test_another_result_than_base(self):
+        self.assertEqual(self.search(self.compiler(SHOW), self.compiler(REFUSE))[:2], (['FAIL'], 1))
+
+    def test_programs_are_missing(self):
+        status, code, said = self.both(SHOW, expected=2)
+        self.assertEqual(code, 1); self.assertIn('1 different programs are planned, not 2', said)
+        planned = [(n, 'f', 'local @\n') for n in 'ab']; rows = search.search(*[self.compiler(SHOW)]*2, planned, set())
+        self.assertEqual(search.report(rows[:1], planned, set(), 2)[1], 1)
+        self.assertEqual(search.report(rows, planned, set(), 2)[1], 0)
+        # A row twice does not stand for the one that is missing.
+        self.assertEqual(search.report([rows[0]]*2, planned, set(), 2)[1], 1)
+        self.assertEqual(self.search('/nowhere/bork', '/nowhere/bork')[:2], (['NOT_RUN'], 1))
+
+    def test_the_listed_programs_of_557(self):
+        status, code, said = self.both(ICE_557, known=['one'])
+        self.assertEqual((status, code), (['KNOWN_ICE_557'], 0)); self.assertIn('1 compared, 0 decided', said)
+        self.assertEqual(self.both(OTHER_ICE, known=['one'])[:2], (['FAIL'], 1))
+        # A second error beside the known one.
+        self.assertEqual(self.both(ICE_557.replace('echo "fn go', 'echo "  bb2[0]: _4 is read after it was moved" >&2; echo "fn go'), known=['one'])[:2], (['FAIL'], 1))
+        self.assertEqual(self.both(SHOW, known=['one'])[:2], (['FAIL'], 1))
+        self.assertEqual(self.both('kill -9 $$', known=['one'])[:2], (['FAIL'], 1))
+        self.assertEqual(self.both(SHOW, known=['not planned'])[1], 1)
+        # New only: BASE is right with the free name.
+        self.assertEqual(self.search(self.compiler(SHOW), self.compiler(ICE_557), known=['one'])[:2], (['FAIL'], 1))
+
+    def test_a_new_error_does_not_take_the_place_of_a_listed_one(self):
+        # `g` stops with the error of #557, `f`, the listed one, does not any more: as many errors as before.
+        planned = [('old', 'f', 'local @\n'), ('new', 'gg', 'local @\n')]
+        c = self.compiler(SHOW, gg=ICE_557, qq=ICE_557)
+        self.assertEqual(self.search(c, c, known=['old'], planned=planned)[:2], (['FAIL', 'FAIL'], 1))
+
+    def test_the_list_and_the_plan(self):
+        planned = [p[0] for p in search.programs()]
+        known = search.listed_557()
+        self.assertEqual((len(planned), len(set(planned))), (search.PLANNED,)*2)
+        self.assertEqual((len(known), len(known-set(planned))), (31, 0))
+
+    def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
+        os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')
+        for body, status in ((REFUSE, 'SAME_REFUSAL'), ('kill -9 $$', 'FAIL'), (OTHER_ICE, 'FAIL'), ('echo "p: error: codegen: internal error: x" >&2; exit 1', 'FAIL'), ('exit 1', 'FAIL')):
+            c = self.compiler(body); source = self.dir.name+'/p.bork'
+            with open(source, 'w') as f: f.write('local f\n')
+            self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, body)
+
+if __name__ == '__main__': unittest.main()

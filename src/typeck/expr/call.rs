@@ -231,11 +231,9 @@ fn check_local_call(name: &str, ty: TyId, type_args: &[Type], site: CallSite<'_>
         return finish_call(name.to_string(), CallTarget::Local, params, ret, None, site, env);
     }
     if env.is_literal_var(ty, VarKind::General) {
-        env.error(format!("cannot call `{name}`: its type is not known here; annotate the binding with a function type"), Some(span));
-        // Said once: the end of the body has nothing to add about the same type.
-        let mut pending = std::mem::take(&mut env.pending);
-        pending.retain(|p| env.settle(p.var) != ty);
-        env.pending = pending;
+        if env.first_unknown_call(name, ty) {
+            env.error(format!("cannot call `{name}`: its type is not known here; annotate the binding with a function type"), Some(span));
+        }
     } else if !env.tcx.is_unknown(ty) {
         env.error(format!("binding `{name}` is not callable (has type {})", env.show(ty)), Some(span));
     }

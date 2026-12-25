@@ -8,6 +8,7 @@ mod constants;
 mod assoc;
 mod bounds;
 mod buf;
+mod calls;
 mod coherence;
 mod defs;
 mod dispatch;

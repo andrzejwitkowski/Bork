@@ -620,6 +620,7 @@ programs/check_fail/closures/call_of_a_number_named_as_a_function.bork: hits=3 h
 programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork: hits=12 hash=5ddfa5b5723651df
 programs/check_fail/closures/closure_field_call_arity.bork: hits=6 hash=c8b205777156366c
 programs/check_fail/closures/closure_field_call_nullable.bork: hits=2 hash=9a2cba042da60a18
+programs/check_fail/closures/fnmut_field_to_fn_bound.bork: hits=24 hash=3bcd1c8f4fa6a7bd
 programs/check_fail/closures/fnmut_to_fn_bound.bork: hits=3 hash=8a6ecd6bfbfccf09
 programs/check_fail/closures/func_param_returned.bork: hits=6 hash=212067c0955e168b
 programs/check_fail/closures/func_param_stored_in_field.bork: hits=3 hash=c556741c7e55731b

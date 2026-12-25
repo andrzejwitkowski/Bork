@@ -862,3 +862,104 @@ fun main(): i32 { return go({ n -> n + 11 }) }
 === segvec_name SegVec exit=12
 fun go(@: (i32) -> i32): i32 { return @(1) }
 fun main(): i32 { return go({ n -> n + 11 }) }
+
+=== fn_mut_field f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> @(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_written_with_this f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> this.@(1) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_of_an_object f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K<G> { @: G }
+fun main(): i32 {
+    var s = 10
+    val k = K(move (s) { n ->
+        s = s + n
+        s
+    })
+    return run({ -> k.@(1) })
+}
+
+=== fn_mut_field_in_nested_closures f error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+fun f(n: i32): i32 { return 100 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+fun runMut<F: FnMut() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnMut(i32) -> i32
+    fun go(): i32 { return run({ -> runMut({ -> @(1) }) }) }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 11 })
+    return k.go()
+}
+
+=== fn_mut_field_keeps_its_state f exit=24
+fun f(n: i32): i32 { return 100 }
+fun twice<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a + h()
+}
+class K {
+    @: FnMut(i32) -> i32
+    fun bare(): i32 { return twice({ -> @(1) }) }
+    fun written(): i32 { return twice({ -> this.@(1) }) }
+    fun nested(): i32 { return twice({ -> twice({ -> @(1) }) }) }
+}
+fun main(): i32 {
+    var s = 0
+    val k = K(move (s) { n ->
+        s = s + n
+        s
+    })
+    // 1 + 2, 3 + 4
+    val a = k.bare() + k.written()
+    // 5 + 6 + 7 + 8
+    val b = k.nested()
+    return b - a + 8
+}
+
+=== fn_once_field f exit=12
+fun f(n: i32): i32 { return 100 }
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+class K {
+    @: FnOnce(i32) -> i32
+    x: i32
+    fun go(): i32 { return once({ -> @(1) }) + x }
+}
+fun main(): i32 {
+    val k = K({ n -> n + 6 }, 5)
+    return k.go()
+}
+
+=== function_with_the_name_of_a_fn_mut_field f exit=12
+fun g(n: i32): i32 { return n + 5 }
+fun run<F: Fn() -> i32>(h: F): i32 { return h() + h() }
+class K {
+    @: FnMut(i32) -> i32
+    g: FnMut(i32) -> i32
+    x: i32
+}
+fun main(): i32 {
+    val k = K({ n -> n }, { n -> n }, 0)
+    return run({ -> g(1) + k.x })
+}

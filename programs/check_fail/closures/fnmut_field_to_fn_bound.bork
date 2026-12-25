@@ -1,0 +1,22 @@
+// diag: the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+// at: 12:16
+// Calling an `FnMut` that a field holds writes into its environment, which belongs to the object: the closure around the call is an `FnMut` too, as with a
+// parameter (#555, found in the review of #551). `twice` used to get it as an `Fn`, and the program ended with 23.
+fun twice<F: Fn() -> i32>(h: F): i32 {
+    return h() + h()
+}
+class Counter {
+    next: FnMut(i32) -> i32
+
+    fun go(): i32 {
+        return twice({ -> this.next(1) })
+    }
+}
+fun main(): i32 {
+    var n = 10
+    val c = Counter(move (n) { x ->
+        n = n + x
+        n
+    })
+    return c.go()
+}

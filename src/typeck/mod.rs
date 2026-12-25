@@ -635,8 +635,10 @@ fn report_borrow_type_arg(env: &mut Env<'_>, fixed: TyId, pending: &PendingParam
 }
 
 /// A type parameter instantiated at a call and fixed by nothing is an error, and is then poisoned
-/// so its dependents report nothing further.
+/// so its dependents report nothing further. Each is checked, also if a call of a binding of that type was reported already: only the message is left out.
 fn report_uninferred(env: &mut Env<'_>) {
+    // By what stands for the type now: two open types may have become one since the report, and one that is known by now is no longer among them.
+    let reported: HashSet<TyId> = std::mem::take(&mut env.unknown_calls).into_iter().map(|ty| env.infcx.resolve_shallow(env.tcx, ty)).collect();
     for pending in std::mem::take(&mut env.pending) {
         let ty = env.infcx.resolve_shallow(env.tcx, pending.var);
         if !matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_)) {
@@ -645,20 +647,18 @@ fn report_uninferred(env: &mut Env<'_>) {
             }
             continue;
         }
-        let PendingParam { span, callee, param, .. } = pending;
-        if callee.is_empty() {
-            env.error(format!("cannot infer the type of closure parameter `{param}`; annotate the binding with a function type"), Some(span));
-            let unknown = env.tcx.error();
-            let _ = env.infcx.unify(env.tcx, ty, unknown);
-            continue;
+        if !reported.contains(&ty) {
+            let PendingParam { span, callee, param, .. } = pending;
+            let message = if callee.is_empty() {
+                format!("cannot infer the type of closure parameter `{param}`; annotate the binding with a function type")
+            } else if env.fun_sig(&callee).is_some() {
+                // Only functions take explicit type arguments; constructors and methods are fixed by annotation.
+                format!("cannot infer type parameter `{param}` of `{callee}`; specify it explicitly, e.g. `{callee}::<..>(..)`")
+            } else {
+                format!("cannot infer type parameter `{param}` of `{callee}`; annotate the binding with its type to fix it")
+            };
+            env.error(message, Some(span));
         }
-        // Only functions take explicit type arguments; constructors and methods are fixed by annotation.
-        let hint = if env.fun_sig(&callee).is_some() {
-            format!("specify it explicitly, e.g. `{callee}::<..>(..)`")
-        } else {
-            "annotate the binding with its type to fix it".to_string()
-        };
-        env.error(format!("cannot infer type parameter `{param}` of `{callee}`; {hint}"), Some(span));
         let unknown = env.tcx.error();
         let _ = env.infcx.unify(env.tcx, ty, unknown);
     }

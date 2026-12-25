@@ -621,6 +621,7 @@ programs/check_fail/closures/call_of_a_number_named_as_a_function.bork	(100, '')
 programs/check_fail/closures/call_of_a_parameter_of_unknown_type.bork	(100, '')	':11:25: error: type: cannot call `f`: its type is not known here; annotate the binding with a function type\n'	EXPECTED_FIX
 programs/check_fail/closures/closure_field_call_arity.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/closure_field_call_nullable.bork	exit 1	exit 1	SAME_REFUSAL
+programs/check_fail/closures/fnmut_field_to_fn_bound.bork	(23, '')	':12:16: error: type: the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow\n'	EXPECTED_FIX
 programs/check_fail/closures/fnmut_to_fn_bound.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/func_param_returned.bork	exit 1	exit 1	SAME_REFUSAL
 programs/check_fail/closures/func_param_stored_in_field.bork	exit 1	exit 1	SAME_REFUSAL

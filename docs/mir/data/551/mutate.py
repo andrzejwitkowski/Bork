@@ -2,7 +2,7 @@
 counts as caught only if the mutant compiled, tests started and one of them failed, and that test is named. WORD: only the mutations with it in their name. Repo root, under
 scripts/guarded.sh. Exit 1 if one is not caught."""
 import sys
-C, F, S, H = 'src/typeck/expr/call.rs', 'src/typeck/expr/method.rs', 'src/sema/walk.rs', 'src/hir/mod.rs'
+C, F, S, H, M, K = 'src/typeck/expr/call.rs', 'src/typeck/expr/method.rs', 'src/sema/walk.rs', 'src/hir/mod.rs', 'src/typeck/mod.rs', 'src/typeck/captures.rs'
 LOCAL = 'if let Some(ty) = env.binding(name).map(|binding| binding.ty) {'
 def local(extra): return [(C, LOCAL, LOCAL[:-2]+f'.filter({extra}) {{')]
 TARGET = '    let use_kind = match target {'
@@ -25,8 +25,21 @@ MUTATIONS = [
     ('a number counts as an unknown type', [(C, 'if env.is_literal_var(ty, VarKind::General) {', 'if matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_)) {')]),
     ('an unknown type is said to be not callable', [(C, 'if env.is_literal_var(ty, VarKind::General) {', 'if false {')]),
     ('a wrong binding is reported again', [(C, '} else if !env.tcx.is_unknown(ty) {', '} else {')]),
-    ('an unknown type is reported again at the end', [(C, 'pending.retain(|p| env.settle(p.var) != ty);', 'pending.retain(|_| true);')]),
     ('the kind of a closure known late is not looked up', [(C, 'env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty))', 'env.callable_kind(ty)')]),
+    # What is said about an unknown type
+    ('every call of a binding of unknown type is reported', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) || true {')]),
+    ('an unknown type is reported again at the end', [(M, 'if !reported.contains(&ty) {', 'if !reported.contains(&ty) || true {')]),
+    ('a report hides the other open types', [(M, 'if !reported.contains(&ty) {', 'if reported.is_empty() {')]),
+    ('a report hides what is wrong with a type found later', [(M, 'if !pending.callee.is_empty() {', 'if !pending.callee.is_empty() && reported.is_empty() {')]),
+    ('a report is kept by the variable of that moment', [(M, '.map(|ty| env.infcx.resolve_shallow(env.tcx, ty)).collect()', '.collect()')]),
+    ('every report walks over all open types', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let pending = std::mem::take(&mut env.pending);\n            let _ = pending.iter().filter(|p| env.settle(p.var) == ty).count();\n            env.pending = pending;')]),
+    ('a report takes the open types of that kind off the list', [(C, 'if env.first_unknown_call(name, ty) {', 'if env.first_unknown_call(name, ty) {\n            let mut pending = std::mem::take(&mut env.pending);\n            pending.retain(|p| env.settle(p.var) != ty);\n            env.pending = pending;')]),
+    # The closure around a call of a field
+    ('field: the closure it holds is not asked for its kind', [(K, 'match self.call_kind.map(|kind| kind(callee.ty)) {', 'match self.call_kind.map(|_| ClosureKind::Fn) {')]),
+    ('field: an FnMut is an Fn', [(K, 'Some(ClosureKind::FnMut) => self.write(object),', 'Some(ClosureKind::FnMut) => {}')]),
+    ('field: an Fn is an FnMut', [(K, 'Some(ClosureKind::FnMut) => self.write(object),', 'Some(ClosureKind::Fn | ClosureKind::FnMut) => self.write(object),')]),
+    ('field: an FnOnce is an FnMut', [(K, 'Some(ClosureKind::FnOnce) if self.note(object) => self.moved.push((object.to_string(), callee.ty)),', 'Some(ClosureKind::FnOnce) if self.note(object) => self.write(object),')]),
+    ('field: only a field of the captured object itself', [(K, 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),', 'HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } if matches!(receiver.kind, HirExprKind::Ident { .. }) => root(receiver),')]),
     # Once
     ('build_call decides again, by name and type', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some_and(|b| callable_sig(b.ty, env).is_some()) { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),
     ('build_call decides again, by the scope alone', [(C, TARGET, '    let _ = target;\n    let target = if env.binding(&name).is_some() { CallTarget::Local } else { CallTarget::Direct };\n'+TARGET)]),

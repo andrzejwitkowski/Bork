@@ -10,6 +10,8 @@ use crate::ty::{ClosureKind, TyId};
 struct Scan<'a> {
     /// Whether a receiver type is the prelude's `Vec`: only its mutating methods write what they borrow.
     is_vec: Option<&'a dyn Fn(TyId) -> bool>,
+    /// What calling a value of a type asks of its owner.
+    call_kind: Option<&'a dyn Fn(TyId) -> ClosureKind>,
     declared: HashSet<String>,
     /// Every name read or written.
     used: BTreeSet<String>,
@@ -27,7 +29,7 @@ struct Scan<'a> {
 /// Names the closure uses from outside (`outer_ty` gives the type of a binding outside it, `None`
 /// for any other name), in name order, and the strongest kind its body needs.
 pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&str) -> Option<TyId>, is_copy: impl Fn(TyId) -> bool, call_kind: impl Fn(TyId) -> ClosureKind, is_vec: impl Fn(TyId) -> bool) -> (Vec<(String, TyId)>, ClosureKind) {
-    let mut scan = Scan { is_vec: Some(&is_vec), ..Scan::default() };
+    let mut scan = Scan { is_vec: Some(&is_vec), call_kind: Some(&call_kind), ..Scan::default() };
     scan.declared.extend(params.iter().map(|p| p.name.clone()));
     scan.block(body);
     for name in std::mem::take(&mut scan.block_moved) {
@@ -61,6 +63,15 @@ pub(super) fn analyze(params: &[HirParam], body: &HirBlock, outer_ty: impl Fn(&s
         ClosureKind::Fn
     };
     (captures, kind)
+}
+
+/// The name at the start of a path of fields.
+fn root(e: &HirExpr) -> Option<&str> {
+    match &e.kind {
+        HirExprKind::Ident { name, .. } => Some(name),
+        HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => root(receiver),
+        _ => None,
+    }
 }
 
 impl Scan<'_> {
@@ -148,10 +159,8 @@ impl Scan<'_> {
     }
 
     fn write_root(&mut self, e: &HirExpr) {
-        match &e.kind {
-            HirExprKind::Ident { name, .. } => self.write(name),
-            HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => self.write_root(receiver),
-            _ => {}
+        if let Some(name) = root(e) {
+            self.write(name);
         }
     }
 
@@ -230,6 +239,15 @@ impl Scan<'_> {
                     let is_vec = self.is_vec.is_some_and(|f| f(target.ty));
                     if is_vec && crate::mir::borrows::vec_method_name(name).is_some_and(crate::mir::borrows::vec_mutates) {
                         self.write_root(target);
+                    }
+                }
+                // A closure held by a field belongs to the object: calling an `FnMut` writes the object, as an assignment to a field does, and calling
+                // an `FnOnce` uses it up. The callee has the type of the field, so nothing is looked up.
+                if let (K::ObjectField { .. }, Some(object)) = (&callee.kind, root(callee)) {
+                    match self.call_kind.map(|kind| kind(callee.ty)) {
+                        Some(ClosureKind::FnMut) => self.write(object),
+                        Some(ClosureKind::FnOnce) if self.note(object) => self.moved.push((object.to_string(), callee.ty)),
+                        _ => {}
                     }
                 }
                 if let K::Ident { name, use_kind: UseKind::Copy } = &callee.kind {

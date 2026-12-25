@@ -24823,6 +24823,21 @@ Type Error [159..163] field `on` is nullable; check it for presence before calli
 Arenas
 └── fun main
     └── b [Local]
+== programs/check_fail/closures/fnmut_field_to_fn_bound.bork
+Type Error [529..534] the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
+Arenas
+├── fun twice
+│   └── h [Local]
+├── fun main
+│   ├── n [Local]
+│   ├── c [Local]
+│   └── Closure (move)
+│       ├── x [Local]
+│       └── n [Moved ← fun main]
+└── fun Counter.go
+    ├── this [Borrow ← call site]
+    └── Closure
+        └── this [Shared ← fun Counter.go]
 == programs/check_fail/closures/fnmut_to_fn_bound.bork
 Type Error [115..120] the trait bound `closure#0()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow
 Arenas

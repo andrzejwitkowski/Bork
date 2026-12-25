@@ -36,6 +36,8 @@ pub(super) struct Binding {
     pub(super) view_closure: bool,
     /// A `Func`-to-be parameter: its type is still an inference variable, so it is a view only once it resolves to a callable.
     pub(super) maybe_view: bool,
+    /// Was called while its type was open, and that was reported.
+    pub(super) unknown_call: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +112,8 @@ pub(super) struct Env<'a> {
     pub(super) tparams: Vec<(String, crate::ty::ParamIdx)>,
     /// Type parameters instantiated at calls; any still unbound at the end of the body are errors.
     pub(super) pending: Vec<PendingParam>,
+    /// The open type of each binding that was called and reported. `report_uninferred` does not report it a second time.
+    pub(super) unknown_calls: Vec<TyId>,
     /// Traits and impls the solver selects from (#56).
     pub(super) traits: &'a HashMap<DefId, super::traits::TraitInfo>,
     pub(super) impls: &'a super::traits::ImplTable,
@@ -166,6 +170,7 @@ impl<'a> Env<'a> {
             infcx: InferCtxt::new(),
             tparams: Vec::new(),
             pending: Vec::new(),
+            unknown_calls: Vec::new(),
             traits,
             impls,
             param_env: Vec::new(),
@@ -207,6 +212,7 @@ impl<'a> Env<'a> {
                     explicit_ref,
                     view_closure: false,
                     maybe_view: false,
+                    unknown_call: false,
                 },
             );
     }
@@ -264,6 +270,16 @@ impl<'a> Env<'a> {
     /// Read before the alias is bound, since `val f = f` shadows the source.
     pub(super) fn is_maybe_view_alias(&self, value: &HirExpr) -> bool {
         matches!(&value.kind, HirExprKind::Ident { name, .. } if self.binding(name).is_some_and(|b| b.maybe_view))
+    }
+
+    /// A call of the binding `name`, whose type `ty` is still open. True for the first one: more calls of the same binding say nothing new.
+    pub(super) fn first_unknown_call(&mut self, name: &str, ty: TyId) -> bool {
+        let binding = self.scopes.iter_mut().rev().find_map(|scope| scope.get_mut(name));
+        let first = binding.is_some_and(|b| !std::mem::replace(&mut b.unknown_call, true));
+        if first {
+            self.unknown_calls.push(ty);
+        }
+        first
     }
 
     pub(super) fn mark_maybe_view(&mut self, name: &str) {
