@@ -214,7 +214,7 @@ impl<'a> FnBuilder<'a> {
         }
         // Arguments are gathered without the assignment's sink (only `print` keeps it), so nested
         // temporaries do not land in the destination's arena (`call_gathers_without_sink`).
-        let arg_sink = if builtins::is_print(name) { self.sink.clone() } else { ArenaTarget::Current };
+        let arg_sink = if !through_value && builtins::is_print(name) { self.sink.clone() } else { ArenaTarget::Current };
         // A closure passed to a method of the Bork `Vec` has its environment allocated in the vector's arena, so it outlives
         // the pushing scope (as `vec_op_expr` does for the compiler `Vec`).
         let vec_home = match args.first().map(|r| match &r.kind {

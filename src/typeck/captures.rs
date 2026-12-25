@@ -217,7 +217,10 @@ impl Scan<'_> {
                 self.expr(rhs);
             }
             K::Call { callee, args } => {
-                self.expr(callee);
+                // A function called by its name is no use of a binding with that name (`Vec::<T>()` calls `vecNew`, whatever the scope has).
+                if callee.direct_callee().is_none() {
+                    self.expr(callee);
+                }
                 // A mutating `Vec` method writes the vector it borrows (`{ -> v.push(1) }` is an `FnMut`).
                 if let (K::Ident { name, .. }, Some(receiver)) = (&callee.kind, args.first()) {
                     let target = match &receiver.kind {

@@ -374,10 +374,7 @@ impl<'h> Escape<'h, '_> {
         args: &'h [HirExpr],
         sink: Option<usize>,
     ) -> usize {
-        let concat = matches!(
-            &callee.kind,
-            HirExprKind::Ident { name, .. } if builtins::is_string_alloc(name)
-        );
+        let concat = callee.direct_callee().is_some_and(builtins::is_string_alloc);
         self.place(callee, None);
         if self.tcx.is_string(expr.ty) && concat {
             for arg in args {

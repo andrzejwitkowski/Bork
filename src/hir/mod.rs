@@ -337,6 +337,14 @@ impl HirExpr {
             kind,
         }
     }
+
+    /// For the callee of a call: the function, method or builtin that is called. `None` for a call through a value, whose name says nothing about what runs.
+    pub fn direct_callee(&self) -> Option<&str> {
+        match &self.kind {
+            HirExprKind::Ident { name, use_kind } if *use_kind != UseKind::Copy => Some(name),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

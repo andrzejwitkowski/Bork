@@ -459,7 +459,13 @@ fn walk_call(
     node: &mut ArenaNode,
     record_borrow: bool,
 ) {
-    let (formals, param_tys) = if let Some((receiver, qualified)) = method_call(az, callee) {
+    let method = method_call(az, callee);
+    // A binding or a field is called through its value: a function, a class or a builtin with its name says nothing about the arguments.
+    let function = match callee {
+        Expr::Ident { name, id, .. } if method.is_none() && !az.env.contains_key(name) && !az.is_bare_field(*id) => Some(name.as_str()),
+        _ => None,
+    };
+    let (formals, param_tys) = if let Some((receiver, qualified)) = method {
         // `this: Self`: the receiver is an owned first parameter, so the call moves it.
         let consumes = az.fun_param_tys.get(&qualified).and_then(|p| p.first()).is_some_and(|ty| !ty.is_reference());
         match &receiver {
@@ -472,8 +478,8 @@ fn walk_call(
         )
     } else {
         walk(az, callee, node, None, record_borrow);
-        match callee {
-            Expr::Ident { name, .. } => {
+        match function {
+            Some(name) => {
                 if let Some(class) = az.classes.get(name) {
                     (
                         None,
@@ -486,12 +492,11 @@ fn walk_call(
                     )
                 }
             }
-            _ => (None, None),
+            None => (None, None),
         }
     };
     for (i, a) in args.iter().enumerate() {
-        let builtin_borrow = matches!(callee, Expr::Ident { name, .. }
-            if crate::builtins::is_borrowed_arg(name, i));
+        let builtin_borrow = function.is_some_and(|name| crate::builtins::is_borrowed_arg(name, i));
         let arg_record_borrow = builtin_borrow
             || param_tys
             .as_ref()

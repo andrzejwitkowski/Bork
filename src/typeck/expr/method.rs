@@ -8,7 +8,7 @@ use crate::ty::{FnSig, Predicate, TraitRef, TyId};
 
 use super::super::env::{Checked, Env};
 use super::super::MemberRef;
-use super::call::{finish_call, fresh_params, subst_sig, CallSite};
+use super::call::{finish_call, fresh_params, subst_sig, CallSite, CallTarget};
 use super::{check_ident, synthesize};
 
 /// `receiver.method(args)`; the receiver is borrowed for the call.
@@ -132,7 +132,7 @@ pub(super) fn check_method_call_on(
     } else {
         consume(receiver_expr, checked, span, env)
     };
-    let result = finish_call(name, params, ret, Some(receiver), site, env);
+    let result = finish_call(name, CallTarget::Direct, params, ret, Some(receiver), site, env);
     if is_vec && matches!(method, "push" | "set") {
         super::vec::check_stored_closure(receiver_expr, &result, span, env);
     }
@@ -156,7 +156,8 @@ fn check_field_call(receiver: &Expr, receiver_ty: TyId, field: &str, id: AstId, 
     let callee_ty = env.settle(callee.ty);
     let Some((params, ret)) = super::call::callable_sig(env.tcx.base(callee_ty), env) else { unreachable!("the field was checked to be callable") };
     let class = env.tcx.record_def(env.tcx.ref_inner(receiver_ty).unwrap_or(receiver_ty)).map(|c| env.tcx.class_name(c).to_string()).unwrap_or_default();
-    let mut call = finish_call(format!("{class}.{field}"), params, ret, None, site, env);
+    // The callee is the field's value, put in below: the name is for diagnostics, and it is no function's.
+    let mut call = finish_call(format!("{class}.{field}"), CallTarget::Local, params, ret, None, site, env);
     if let HirExprKind::Call { callee: slot, .. } = &mut call.hir.kind {
         **slot = callee.hir;
     }
@@ -198,7 +199,7 @@ fn check_trait_method_call(
     env.members.insert(id.numbered(), MemberRef::Method { class: trait_name, name: method.to_string(), signature });
     let receiver_move = env.traits[&trait_id].methods.iter().any(|m| m.name == method && m.receiver_move);
     let receiver = if receiver_move { consume(receiver_expr, checked, span, env) } else { borrow(checked, env) };
-    finish_call(name, params, ret, Some(receiver), site, env)
+    finish_call(name, CallTarget::Direct, params, ret, Some(receiver), site, env)
 }
 
 /// `Trait.method` instantiated for `self_ty`: its name, parameters (receiver first) and return type.
