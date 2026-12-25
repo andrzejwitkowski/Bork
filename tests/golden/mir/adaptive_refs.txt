@@ -6007,6 +6007,384 @@ fn main (parent=false, sink=false) {
     return
 }
 
+== adaptive_refs/promote_of_a_reference.bork
+fn main (parent=false, sink=false) {
+  let _0: unit [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: Node [Temp]
+  let _4: Node [Val] n
+  let _5: Ref<Node> [Temp]
+  let _6: Ref<Node> [Val] a
+  let _7: Ref<Node> [Var] out
+  let _8: unit [Hidden(DebugScope)]
+  let _9: Ref<Node> [Temp]
+  let _10: Ref<Node> [Val] r
+  let _11: Ref<Node> [Temp]
+  let _12: Ref<Node> [Temp]
+  let _13: i32 [Temp]
+  let _14: unit [Hidden(DynamicArena)]
+  let _15: Node [Temp]
+  let _16: Ref<Node> [Temp]
+  let _17: Ref<Node> [Var] none
+  let _18: unit [Hidden(DebugScope)]
+  let _19: Ref<Node> [Val] r
+  let _20: Ref<Node> [Temp]
+  let _21: Ref<Node> [Temp]
+  let _22: i32 [Temp]
+  let _23: unit [Hidden(DynamicArena)]
+  let _24: closure#0(Ref<Node>)->i32 [Temp]
+  let _25: Cell<closure#0(Ref<Node>)->i32> [Temp]
+  let _26: Cell<closure#0(Ref<Node>)->i32> [Val] c
+  let _27: Ref<Node> [Temp]
+  let _28: i32 [Temp]
+  let _29: Ref<Node> [Temp]
+  let _30: Ref<Node> [Temp]
+  let _31: Cell<Ref<Node>> [Temp]
+  let _32: Ref<Node> [Temp]
+  let _33: i32 [Temp]
+  let _34: ArenaRef<Node> [Temp]
+  let _35: ArenaRef<Node> [Val] b
+  let _36: ArenaRef<Node> [Temp]
+  let _37: ArenaRef<Node> [Temp]
+  let _38: Cell<ArenaRef<Node>> [Temp]
+  let _39: ArenaRef<Node> [Temp]
+  let _40: i32 [Temp]
+  let _41: Ref<Node> [Temp]
+  let _42: i32 [Temp]
+  region r0 Block
+  region r1 Block in r0
+  region r2 Block in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "Node" } in fresh2  // label "Node": Node
+    _3.0 = 12  // label "Node.id": i32 decl owner=fresh2
+    _4 = copy _3  // label "n": Node decl
+    _5 = ref_create_adaptive source=current target=object_arena(_4) copy _4
+    _6 = move _5  // label "a": Ref<Node> decl
+    register_drop current _6 RefSlot
+    _7 = none  // label "out": Ref<Node> decl
+    register_drop current _7 RefSlot
+    region_enter r1
+    storage_live _8
+    _9 = ref_clone copy _6
+    _10 = move _9  // label "r": Ref<Node> decl
+    register_drop current _10 RefSlot
+    _11 = ref_move_out _10
+    ref_store_adaptive _7 owner=home(_7) move _11
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    _12 = ref_move_out _7
+    _13 = call idOf(move _12) +current -> bb1
+  bb1:
+    intrinsic PrintlnInt(copy _13)
+    _14 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _14
+    _15 = alloc Object { class: "Node" } in fresh14  // label "Node": Node
+    _15.0 = 1  // label "Node.id": i32 decl owner=fresh14
+    _16 = ref_create_adaptive source=current target=object_arena(_15) copy _15
+    _17 = move _16  // label "none": Ref<Node> decl
+    register_drop current _17 RefSlot
+    region_enter r2
+    storage_live _18
+    _19 = none  // label "r": Ref<Node> decl
+    register_drop current _19 RefSlot
+    _20 = ref_move_out _19
+    ref_store_adaptive _17 owner=home(_17) move _20
+    storage_dead _18
+    region_exit r2
+    collection_safepoint
+    _21 = ref_move_out _17
+    _22 = call idOf(move _21) +current -> bb2
+  bb2:
+    intrinsic PrintlnInt(copy _22)
+    _23 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _23
+    _24 = closure main$closure0() in current
+    _25 = alloc Object { class: "Cell<closure#0(Ref<Node>)->i32>" } in fresh23  // label "Cell<closure#0(Ref<Node>)->i32>": Cell<closure#0(Ref<Node>)->i32>
+    _25.0 = copy _24  // label "Cell<closure#0(Ref<Node>)->i32>.value": closure#0(Ref<Node>)->i32 decl owner=fresh23
+    _26 = copy _25  // label "c": Cell<closure#0(Ref<Node>)->i32> decl
+    _27 = ref_clone copy _6
+    _28 = call_closure copy _26.0(move _27) +current -> bb3
+  bb3:
+    intrinsic PrintlnInt(copy _28)
+    _29 = ref_clone copy _6
+    _30 = ref_clone copy _6
+    _31 = call lift<Ref<Node>>(move _29, move _30) +current +current -> bb4
+  bb4:
+    _32 = ref_clone copy _31.0
+    _33 = call idOf(move _32) +current -> bb5
+  bb5:
+    intrinsic PrintlnInt(copy _33)
+    _34 = ref_create source=current target=object_arena(_4) copy _4
+    _35 = move _34  // label "b": ArenaRef<Node> decl
+    register_drop current _35 RefSlot
+    _36 = ref_clone copy _35
+    _37 = ref_clone copy _35
+    _38 = call lift<ArenaRef<Node>>(move _36, move _37) +current +current -> bb6
+  bb6:
+    _39 = ref_clone copy _38.0
+    _40 = call arenaIdOf(move _39) +current -> bb7
+  bb7:
+    intrinsic PrintlnInt(copy _40)
+    _41 = ref_clone copy _6
+    _42 = ref_count move _41
+    intrinsic PrintlnInt(copy _42)
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn idOf (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Ref<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  let _4: Ref<Node> [Temp]
+  let _5: unit [Temp]
+  let _6: &Node [Val]
+  let _7: bool [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _4 = ref_clone copy _1
+    (_5, _6, _7) = observe copy _4
+    ref_drop move _4
+    switch copy _7 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _9
+    _3 = 0
+    storage_dead _9
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _8
+    observation_register current _5
+    _3 = copy _6.0
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    goto bb1
+}
+
+fn same (parent=true, sink=true) {
+  let _0: Ref<Node> [Return]
+  let _1: Ref<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Ref<Node> [Temp]
+  let _4: Ref<Node> [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _3 = ref_clone copy _1
+    _4 = ref_rehome_adaptive owner=result_sink move _3
+    _0 = move _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn lift<Ref<Node>> (parent=true, sink=true) {
+  let _0: Cell<Ref<Node>> [Return]
+  let _1: Ref<Node> [Arg] x
+  let _2: Ref<Node> [Arg] y
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Ref<Node> [Temp]
+  let _5: Ref<Node> [Var] out
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Ref<Node> [Temp]
+  let _8: Ref<Node> [Val] inner
+  let _9: Ref<Node> [Temp]
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: Ref<Node> [Temp]
+  let _12: Cell<Ref<Node>> [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _3
+    region_enter r0
+    register_drop current _1 RefSlot
+    register_drop current _2 RefSlot
+    _4 = ref_move_out _2
+    _5 = move _4  // label "out": Ref<Node> decl
+    register_drop current _5 RefSlot
+    region_enter r1
+    storage_live _6
+    _7 = ref_move_out _1
+    _8 = move _7  // label "inner": Ref<Node> decl
+    register_drop current _8 RefSlot
+    _9 = ref_move_out _8
+    ref_store_adaptive _5 owner=home(_5) move _9
+    storage_dead _6
+    region_exit r1
+    collection_safepoint
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _10
+    _11 = ref_move_out _5
+    _12 = alloc Object { class: "Cell<Ref<Node>>" } in fresh10  // label "Cell<Ref<Node>>": Cell<Ref<Node>>
+    ref_store_fresh_adaptive _12.0 owner=fresh10 move _11  // label "Cell<Ref<Node>>.value": Ref<Node> decl owner=fresh10
+    register_drop fresh10 _12.0 RefSlot
+    _0 = copy _12
+    storage_dead _3
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn lift<ArenaRef<Node>> (parent=true, sink=true) {
+  let _0: Cell<ArenaRef<Node>> [Return]
+  let _1: ArenaRef<Node> [Arg] x
+  let _2: ArenaRef<Node> [Arg] y
+  let _3: unit [Hidden(DebugScope)]
+  let _4: ArenaRef<Node> [Temp]
+  let _5: ArenaRef<Node> [Var] out
+  let _6: unit [Hidden(DebugScope)]
+  let _7: ArenaRef<Node> [Temp]
+  let _8: ArenaRef<Node> [Val] inner
+  let _9: ArenaRef<Node> [Temp]
+  let _10: ArenaRef<Node> [Temp]
+  let _11: Cell<ArenaRef<Node>> [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _3
+    region_enter r0
+    register_drop current _1 RefSlot
+    register_drop current _2 RefSlot
+    _4 = ref_move_out _2
+    _5 = move _4  // label "out": ArenaRef<Node> decl
+    register_drop current _5 RefSlot
+    region_enter r1
+    storage_live _6
+    _7 = ref_move_out _1
+    _8 = move _7  // label "inner": ArenaRef<Node> decl
+    register_drop current _8 RefSlot
+    _9 = ref_move_out _8
+    ref_store _5 owner=home(_5) move _9
+    storage_dead _6
+    region_exit r1
+    collection_safepoint
+    _10 = ref_move_out _5
+    _11 = alloc Object { class: "Cell<ArenaRef<Node>>" } in result_sink  // label "Cell<ArenaRef<Node>>": Cell<ArenaRef<Node>>
+    ref_store_fresh _11.0 owner=result_sink move _10  // label "Cell<ArenaRef<Node>>.value": ArenaRef<Node> decl owner=result_sink
+    register_drop result_sink _11.0 RefSlot
+    _0 = copy _11
+    storage_dead _3
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn arenaIdOf (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  let _4: ArenaRef<Node> [Temp]
+  let _5: unit [Temp]
+  let _6: &Node [Val]
+  let _7: bool [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _4 = ref_clone copy _1
+    (_5, _6, _7) = observe copy _4
+    ref_drop move _4
+    switch copy _7 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _9
+    _3 = 0
+    storage_dead _9
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _8
+    observation_register current _5
+    _3 = copy _6.0
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    goto bb1
+}
+
+fn main$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: Ref<Node> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Ref<Node> [Temp]
+  let _4: Ref<Node> [Temp]
+  let _5: Ref<Node> [Var] s
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Ref<Node> [Temp]
+  let _8: Ref<Node> [Val] t
+  let _9: Ref<Node> [Temp]
+  let _10: Ref<Node> [Temp]
+  let _11: i32 [Temp]
+  region r0 Block
+  region r1 Block in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    register_drop current _1 RefSlot
+    _3 = ref_clone copy _1
+    _4 = call same(move _3) +current +current -> bb1
+  bb1:
+    _5 = move _4  // label "s": Ref<Node> decl
+    register_drop current _5 RefSlot
+    region_enter r1
+    storage_live _6
+    _7 = ref_move_out _1
+    _8 = move _7  // label "t": Ref<Node> decl
+    register_drop current _8 RefSlot
+    _9 = ref_move_out _8
+    ref_store_adaptive _5 owner=home(_5) move _9
+    storage_dead _6
+    region_exit r1
+    collection_safepoint
+    _10 = ref_move_out _5
+    _11 = call idOf(move _10) +current -> bb2
+  bb2:
+    _0 = copy _11
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
 == adaptive_refs/ref_to_arenaref_shortens_life.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

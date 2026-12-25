@@ -72,6 +72,11 @@ programs/build/adaptive_refs/generic_ref_field.bork: 1118..1122 Cell<Ref<Node>> 
 programs/build/adaptive_refs/inferred_parameter_passed_on.bork: 652..656 Node Dynamic Program
 programs/build/adaptive_refs/inferred_parameter_passed_on.bork: 673..677 Cell<closure#0(Ref<Node>)->i32> Dynamic Program
 programs/build/adaptive_refs/none_ref.bork: 321..325 Node Dynamic Program
+programs/build/adaptive_refs/promote_of_a_reference.bork: 885..889 Cell<ArenaRef<Node>> Lexical LexicalScope(7)
+programs/build/adaptive_refs/promote_of_a_reference.bork: 885..889 Cell<Ref<Node>> Dynamic Program
+programs/build/adaptive_refs/promote_of_a_reference.bork: 928..932 Node Dynamic Program
+programs/build/adaptive_refs/promote_of_a_reference.bork: 1100..1104 Node Dynamic Program
+programs/build/adaptive_refs/promote_of_a_reference.bork: 1218..1222 Cell<closure#0(Ref<Node>)->i32> Dynamic Program
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork: 460..464 Node Dynamic Program
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork: 490..494 Node Dynamic Program
 programs/build/adaptive_refs/repeated_conversions.bork: 476..480 Node Dynamic Program

@@ -83,6 +83,17 @@ fun same
 fun idOf
 class Node
 class Cell<closure#0(Ref<Node>)->i32>
+== programs/build/adaptive_refs/promote_of_a_reference.bork
+fun main
+fun idOf
+fun same
+fun lift<Ref<Node>>
+fun lift<ArenaRef<Node>>
+fun arenaIdOf
+class Node
+class Cell<ArenaRef<Node>>
+class Cell<Ref<Node>>
+class Cell<closure#0(Ref<Node>)->i32>
 == programs/build/adaptive_refs/segvec_grow_through_forwarding_call.bork
 fun main
 fun segVecNew<Ref<Node>>

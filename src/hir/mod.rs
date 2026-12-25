@@ -76,7 +76,7 @@ pub enum UseKind {
     Borrow,
     /// A read of a reference: it clones the handle.
     RefCopy,
-    /// `move` of a reference: it takes the handle out of the variable.
+    /// `move` or `promote` of a reference: it takes the handle out of the variable.
     RefMove,
 }
 

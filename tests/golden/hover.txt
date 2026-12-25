@@ -15,6 +15,7 @@ programs/build/adaptive_refs/generic_ref_field.bork: hits=121 hash=25f8c029af2ef
 programs/build/adaptive_refs/inferred_parameter_passed_on.bork: hits=19 hash=267f7c62ec0996bd
 programs/build/adaptive_refs/none_ref.bork: hits=22 hash=1741d4ab821545e8
 programs/build/adaptive_refs/not_lowered.bork: hits=1 hash=66002dd665de066e
+programs/build/adaptive_refs/promote_of_a_reference.bork: hits=136 hash=1eb8109431294b2a
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork: hits=96 hash=eeeb1b1f31b97fe0
 programs/build/adaptive_refs/repeated_conversions.bork: hits=39 hash=c737b69ef3ff5872
 programs/build/adaptive_refs/rooted_cycle_abc.bork: hits=170 hash=091af5f3da0ac037

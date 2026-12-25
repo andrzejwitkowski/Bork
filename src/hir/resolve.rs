@@ -16,7 +16,7 @@ pub fn rewrite(body: &mut HirBlock, f: &mut impl FnMut(TyId) -> TyId, on_expr: &
 }
 
 impl HirExpr {
-    /// Decides what a use of a name does if the name is a reference: a read clones the handle, a `move` takes it out of the variable (#541). The type of
+    /// Decides what a use of a name does if the name is a reference: a read clones the handle, a `move` or `promote` takes it out of the variable (#541). The type of
     /// the name has to be the final one, so this runs when a body's inference variables are solved, and again when an instance replaces its type
     /// parameters. A type that is not known yet, or is no reference, leaves the use as the program asked for it, and a use that is decided stays.
     pub fn settle_use(&mut self, tcx: &TyCtx) {
@@ -25,8 +25,9 @@ impl HirExpr {
         if let (HirExprKind::Ident { use_kind, .. }, true) = (&mut self.kind, tcx.is_handle_clone(self.ty)) {
             match use_kind {
                 UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefCopy,
-                UseKind::Move => *use_kind = UseKind::RefMove,
-                UseKind::Copy | UseKind::Promote | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}
+                // A `promote` is a move to a variable of an outer region (docs/memory-model.md), and the store there makes the handle for that region.
+                UseKind::Move | UseKind::Promote => *use_kind = UseKind::RefMove,
+                UseKind::Copy | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}
             }
         }
     }
@@ -116,7 +117,7 @@ mod tests {
         let references = [tcx.arena_ref(node), tcx.adap_ref(node)];
         for ty in references {
             use UseKind::*;
-            let want = [RefCopy, RefCopy, Copy, RefMove, Promote, Borrow, RefCopy, RefMove];
+            let want = [RefCopy, RefCopy, Copy, RefMove, RefMove, Borrow, RefCopy, RefMove];
             for (asked, want) in KINDS.into_iter().zip(want) {
                 assert_eq!(settled(&tcx, ty, asked, 1), want, "{asked:?} of `{}`", tcx.display(ty));
                 assert_eq!(settled(&tcx, ty, asked, 2), want, "{asked:?} of `{}`, twice", tcx.display(ty));

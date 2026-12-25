@@ -381,6 +381,7 @@ mod cli {
         Row { retained_off: true, min_collections: (20, 50), ..row("epoch_containers_in_live_graph.bork", 66, "36\n6\n6\n", true) },
         // #530: a `Ref` read out of a field or a container beside an object in a scoped arena. Acyclic: drained in every configuration.
         row("inferred_parameter_passed_on.bork", 12, "", false),
+        row("promote_of_a_reference.bork", 0, "12\n0\n12\n12\n12\n5\n", true),
         row("closure_type_argument_flows.bork", 0, "1\n6\n7\n11\n12\n15\n21\n5\n9\n3\n8\n14\n4\n", true),
         row("closure_of_a_callee_keeps_a_ref.bork", 10, "2\n4\n3\n1\n", true),
         row("unrelated_scoped_arena.bork", 21, "2\n3\n2\n3\n2\n3\n3\n2\n1\n", true),
@@ -401,11 +402,11 @@ mod cli {
         unique.dedup();
         assert_eq!(unique, rows, "duplicate row names");
         assert_eq!(on_disk, rows, "fixtures and rows differ");
-        assert_eq!(ROWS.len(), 46, "the public adaptive corpus has 46 fixtures");
+        assert_eq!(ROWS.len(), 47, "the public adaptive corpus has 47 fixtures");
     }
 
     /// Every row in every configuration; ALL mismatches are collected (not just the first), so a mutation run shows exactly
-    /// which rows detect it. 46 fixtures × 2 runtimes × 3 collector configurations = 276 unique configuration keys.
+    /// which rows detect it. 47 fixtures × 2 runtimes × 3 collector configurations = 282 unique configuration keys.
     #[test]
     fn adaptive_fixtures_match_their_rows_in_every_configuration() {
         let mut failures = Vec::new();
@@ -432,7 +433,7 @@ mod cli {
         }
         assert!(failures.is_empty(), "{} configuration(s) failed:\n{}", failures.len(), failures.join("\n"));
         assert_eq!(seen.len(), ROWS.len() * 2 * 3, "configuration key count");
-        assert_eq!(seen.len(), 276, "the complete adaptive matrix is exactly 276 unique configurations");
+        assert_eq!(seen.len(), 282, "the complete adaptive matrix is exactly 282 unique configurations");
         // Durable evidence of a fully successful matrix: only written when every configuration passed and
         // BORK_ADAPTIVE_MATRIX_REPORT names a file (BORK_ADAPTIVE_MATRIX_SHA records the tested revision).
         if let Some(path) = std::env::var_os("BORK_ADAPTIVE_MATRIX_REPORT") {

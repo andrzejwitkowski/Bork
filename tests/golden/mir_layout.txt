@@ -59,6 +59,11 @@ class Cell<closure#0(Ref<Node>)->i32> size=8 align=8 fields=[0]
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/not_lowered.bork
 class Node size=4 align=4 fields=[0]
+== programs/build/adaptive_refs/promote_of_a_reference.bork
+class Node size=4 align=4 fields=[0]
+class Cell<ArenaRef<Node>> size=24 align=8 fields=[0]
+class Cell<Ref<Node>> size=24 align=8 fields=[0]
+class Cell<closure#0(Ref<Node>)->i32> size=8 align=8 fields=[0]
 == programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork
 class Node size=32 align=8 fields=[0, 8]
 == programs/build/adaptive_refs/repeated_conversions.bork

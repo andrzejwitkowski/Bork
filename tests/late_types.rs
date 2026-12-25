@@ -198,6 +198,20 @@ fn the_verifier_refuses_a_field_copied_into_a_field() {
     assert!(matches!(&found[..], [m] if m.starts_with("T1: an assignment takes over the lease of ")), "{found:?}");
 }
 
+/// #547: `promote` of a reference is a `move` into a variable of an outer region, so the MIR is the same.
+#[test]
+fn a_promote_of_a_reference_is_a_move() {
+    let program = |word: &str| {
+        format!("class Node {{ id: i32 }}\nclass Cell<T> {{ value: T }}\nfun same(r: Ref<Node>): Ref<Node> {{ return r }}\nfun lift<T>(x: T, y: T): Cell<T> {{\n    var out = move y\n    {{\n        val inner = move x\n        out = {word} inner\n    }}\n    return Cell(move out)\n}}\n\
+fun main() {{\n    val a: Ref<Node> = Node(1)\n    var out: Ref<Node> = None\n    {{\n        val r = a\n        out = {word} r\n    }}\n    val c = Cell({{ r ->\n        var s = same(r)\n        {{\n            val t = move r\n            s = {word} t\n        }}\n        1\n    }})\n    c.value(a)\n    val b: ArenaRef<Node> = Node(2)\n    lift(a, a)\n    lift(b, b)\n}}\n")
+    };
+    let [promoted, moved] = ["promote", "move"].map(|word| build(word, &program(word)));
+    let [a, b] = [&promoted, &moved].map(|(bodies, tcx)| bodies.iter().map(|(b, _)| text(b, tcx)).collect::<Vec<_>>());
+    assert_eq!(a, b);
+    // One in `main`, two in the closure, three in each instance of `lift`, one more where each cell takes its value.
+    assert_eq!(count(&promoted.0, |s| matches!(s, StmtKind::Ref(RefOp::MoveOut { .. }))), 1 + 2 + 2 * 4);
+}
+
 /// One generic function with several type arguments in one program: each instance is what it is alone, and one without a reference has no operation on references.
 #[test]
 fn an_instance_does_not_depend_on_the_others() {

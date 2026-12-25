@@ -814,6 +814,49 @@ Arenas
 Arenas
 └── fun main
     └── r [Local]
+== programs/build/adaptive_refs/promote_of_a_reference.bork
+Arenas
+├── fun idOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun arenaIdOf
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun same
+│   └── r [Local]
+├── fun lift
+│   ├── x [Local]
+│   ├── y [Moved ← fun lift]
+│   ├── out [Moved ← fun lift]
+│   └── Block
+│       ├── inner [Local]
+│       ├── x [Moved ← fun lift]
+│       └── inner [Moved ← Block]
+└── fun main
+    ├── n [Local]
+    ├── a [Local]
+    ├── out [Moved ← fun main]
+    ├── none [Moved ← fun main]
+    ├── c [Local]
+    ├── b [Local]
+    ├── Block
+    │   ├── r [Local]
+    │   ├── a [Shared ← fun main]
+    │   └── r [Moved ← Block]
+    ├── Block
+    │   ├── r [Local]
+    │   └── r [Moved ← Block]
+    └── Closure
+        ├── r [Local]
+        ├── s [Moved ← Closure]
+        └── Block
+            ├── t [Local]
+            ├── r [Moved ← Closure]
+            └── t [Moved ← Block]
 == programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork
 Arenas
 └── fun main

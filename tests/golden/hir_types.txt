@@ -121,6 +121,11 @@ programs/build/adaptive_refs/inferred_parameter_passed_on.bork::same(r: Ref<Node
 programs/build/adaptive_refs/inferred_parameter_passed_on.bork::main() -> i32
 programs/build/adaptive_refs/none_ref.bork::main() -> i32
 programs/build/adaptive_refs/not_lowered.bork::main() -> i32
+programs/build/adaptive_refs/promote_of_a_reference.bork::idOf(r: Ref<Node>) -> i32
+programs/build/adaptive_refs/promote_of_a_reference.bork::arenaIdOf(r: ArenaRef<Node>) -> i32
+programs/build/adaptive_refs/promote_of_a_reference.bork::same(r: Ref<Node>) -> Ref<Node>
+programs/build/adaptive_refs/promote_of_a_reference.bork::lift(x: T0, y: T0) -> Cell<T0>
+programs/build/adaptive_refs/promote_of_a_reference.bork::main() -> unit
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork::main() -> i32
 programs/build/adaptive_refs/repeated_conversions.bork::main() -> i32
 programs/build/adaptive_refs/rooted_cycle_abc.bork::make3() -> ArenaRef<Node>

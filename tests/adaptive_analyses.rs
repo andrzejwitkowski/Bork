@@ -150,7 +150,7 @@ fn adaptive_programs_build_in_the_lifetime_modes() {
         }
         built += 1;
     }
-    assert_eq!(built, 47, "1 check/adaptive_refs + 46 build/adaptive_refs fixtures");
+    assert_eq!(built, 48, "1 check/adaptive_refs + 47 build/adaptive_refs fixtures");
 }
 
 /// `ref_expiry` predicts an expired field only for a plain `ArenaRef` store. The same program with an adaptive `Ref` field
