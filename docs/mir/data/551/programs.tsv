@@ -102,10 +102,16 @@ fn_mut_field_written_with_this	f	error=the closure is `FnMut` (it assigns to a c
 fn_mut_field_of_an_object	f	error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow	wrong, exit 23	right
 fn_mut_field_in_nested_closures	f	error=the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow	wrong, exit 200	right
 fn_mut_field_keeps_its_state	f	exit=24	wrong, exit 205	right
-fn_once_field	f	exit=12	wrong, exit 105	right
 function_with_the_name_of_a_fn_mut_field	f	exit=12	right	right
-fn_once_field_for_an_fn	f	error=which the bound `Fn` does not allow	wrong, exit 200	right
-write_beside_a_call_of_an_fn_once_field	f	exit=52	wrong, exit 150	right
 write_beside_a_call_of_an_fn_mut_field	f	exit=52	right	right
 captures_beside_a_call_of_a_field	f	exit=152	right	right
-# 109 programs. Not right: BASE 53, NEW 0
+fn_once_field	f	exit=12	right	right
+fn_once_field_called_bare	f	error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`	wrong, exit 200	right
+fn_once_field_called_bare_in_a_closure	f	error=calling the `FnOnce` field `@` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`	wrong, exit 100	right
+fn_once_field_for_an_fn	f	error=the closure is `FnOnce` (it moves a captured value out), which the bound `Fn` does not allow	wrong, exit 14	right
+fn_once_field_used_up_twice	f	error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow	wrong, exit 60	right
+fn_once_field_behind_a_name	f	error=the closure is `FnOnce` (it moves a captured value out), which the bound `FnMut` does not allow	wrong, exit 4	right
+write_beside_a_call_of_an_fn_once_field	f	exit=52	right	right
+write_beside_a_call_of_an_fn_once_field_behind_a_name	f	exit=52	right	right
+captures_of_a_closure_that_calls_a_field	f	exit=15	wrong, exit 11	right
+# 115 programs. Not right: BASE 56, NEW 0

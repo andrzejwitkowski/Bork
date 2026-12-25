@@ -20,10 +20,16 @@ every report walks over all open types: caught by reporting_unknown_types_takes_
 a report takes the open types of that kind off the list: caught by an_unknown_type_is_reported_once_for_a_binding_and_hides_nothing, reporting_unknown_types_takes_linear_work
 field: the closure it holds is not asked for its kind: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 field: an FnMut is an Fn: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
-field: an FnOnce is an Fn: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 field: an Fn is an FnMut: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
-field: an FnOnce makes the closure own its captures: caught by a_call_of_a_field_writes_the_object_unless_the_field_is_an_fn
-field: only a field of the captured object itself: caught by a_call_of_a_field_writes_the_object_unless_the_field_is_an_fn
+field: an FnOnce is an Fn: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: an FnOnce is an FnMut: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: an FnOnce makes the captures copies: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
+field: an FnOnce behind a name is forgotten: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: an FnOnce behind a name makes the captures copies: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
+field: the type of a closure forgets how it takes its captures: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
+field: only a field of the captured object itself: caught by a_call_of_a_field_makes_the_closure_as_strong_as_the_field
+field: an FnOnce may be called by its bare name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
+field: the MIR verifier asks for the kind and not for how the captures are taken: caught by a_closure_a_callee_made_of_a_ref_keeps_what_is_known_about_it
 build_call decides again, by name and type: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
 build_call decides again, by the scope alone: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 build_call takes every call for a direct one: caught by a_binding_with_the_name_of_something_else_gives_the_same_program, a_call_of_a_binding_is_a_call_through_a_value
@@ -43,4 +49,4 @@ the arena of what is printed: by the name: caught by a_binding_with_the_name_of_
 the arena of a vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of a returned vector: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
 the arena of what is pushed: by the name: caught by a_binding_with_the_name_of_something_else_gives_the_same_program
-45 of 45 caught
+51 of 51 caught
