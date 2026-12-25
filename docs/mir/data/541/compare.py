@@ -9,12 +9,13 @@ import compare as same
 EXPECTED = {
     'programs/build/adaptive_refs/inferred_parameter_passed_on.bork': 'the program of #541: a closure passes its inferred `Ref` parameter on without a clone',
     'programs/build/closures/inferred_arena_ref_parameter.bork': '#541 with an `ArenaRef`: a closure that copies, one that moves, a generic `move`, a late variable',
+    'programs/build/adaptive_refs/promote_of_a_reference.bork': '#547: a `promote` of a `Ref` left the handle in the variable as well',
 }
 same.EXPECTED = set()
 
 def fixed(base, new, source):
     text = open(source).read(); bad, ends = [], []
-    exit, out = re.search(r'^// (?:EXPECTED: )?exit:? (\d+)', text, re.M), re.search(r'^// stdout: (.*)$', text, re.M)
+    exit, out = re.search(r'^// .*\bexit:? (\d+)', text, re.M), re.search(r'^// (?:EXPECTED: )?stdout:? "?(.*?)"?(?:, exit.*)?$', text, re.M)
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         built = [same.build(c, source, f'{t}/{i}') for i, c in enumerate((base, new))]
         if any(b[2] is None for b in built): return source, built[0][0], built[1][0], ['both were to build it'], ''
@@ -26,7 +27,7 @@ def fixed(base, new, source):
 
 def main(base, new, out):
     corpus = [f for f in subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', 'programs'], capture_output=True, text=True, check=True).stdout.split('\n') if f.endswith('.bork')]
-    if not set(EXPECTED) <= set(corpus) or len(corpus) < 819 or len(set(corpus)) != len(corpus): sys.exit(f'FAIL: a corpus of {len(corpus)}')
+    if not set(EXPECTED) <= set(corpus) or len(corpus) < 820 or len(set(corpus)) != len(corpus): sys.exit(f'FAIL: a corpus of {len(corpus)}')
     with cf.ThreadPoolExecutor(6) as ex: rows = list(ex.map(lambda f: (fixed if f in EXPECTED else same.compare)(base, new, f), corpus))
     with open(out, 'w') as o: o.write('program\tBASE\tNEW\tresult\n'); o.writelines(f'{s}\t{a}\t{b}\t{"FAIL: "+"; ".join(bad) if bad else what}\n' for s, a, b, bad, what in rows)
     failed = [r for r in rows if r[3]]

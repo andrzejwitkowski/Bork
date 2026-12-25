@@ -16,6 +16,7 @@ programs/build/adaptive_refs/generic_ref_field.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/inferred_parameter_passed_on.bork	exit 0	exit 0	expected: the program of #541: a closure passes its inferred `Ref` parameter on without a clone
 programs/build/adaptive_refs/none_ref.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/not_lowered.bork	exit 0	exit 0	same code
+programs/build/adaptive_refs/promote_of_a_reference.bork	exit 0	exit 0	expected: #547: a `promote` of a `Ref` left the handle in the variable as well
 programs/build/adaptive_refs/ref_to_arenaref_shortens_life.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/repeated_conversions.bork	exit 0	exit 0	same code
 programs/build/adaptive_refs/rooted_cycle_abc.bork	exit 0	exit 0	same code

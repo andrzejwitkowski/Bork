@@ -68,8 +68,8 @@ Per-pass rules that follow from the table:
 
 - **Post-mono producers.** The monomorphizer produces the post-mono `UseKind` by calling the same capability query as typeck. It is a separate row so it is not a second copy of the logic.
 - **What is asked for, and what it does (#541).** What an ownership operation is asked to do has to be kept until the type is known that decides how it is done. `check_ident` sees types that may still be inference variables or type parameters, so it only records the
-  request: a read, `move`, `promote`, `&`. `HirExpr::settle_use` turns a read of a reference into `RefCopy` and a `move` of one into `RefMove`; `settle_body` calls it when the body's variables are solved, and the monomorphizer when an instance has its types. A type
-  parameter, an unknown type and any other type leave the request as it is. A decided use stays, so asking again changes nothing, and `promote` and `&` are never changed.
+  request: a read, `move`, `promote`, `&`. `HirExpr::settle_use` turns a read of a reference into `RefCopy` and a `move` or `promote` of one into `RefMove`; `settle_body` calls it when the body's variables are solved, and the monomorphizer when an instance has its types. A type
+  parameter, an unknown type and any other type leave the request as it is. A decided use stays, so asking again changes nothing, and `&` is never changed.
 - **`escape` is split in two.** The user-facing rules (returned references, guard escape) run pre-mono and treat an opaque `T` conservatively. The sink-placement consistency check runs post-mono and can only raise an ICE.
 - **`memory::plan` diagnostics** become ICE-only post-mono.
 - **The gate is a stated exception** (see section 4): codegen-support limitations are reported at the instantiation site, with a note on the parameter. They are not language errors and shrink as #67 lands.

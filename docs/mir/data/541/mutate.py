@@ -4,8 +4,8 @@ their name. Repo root, under scripts/guarded.sh. Exit 1 if one is not caught. WO
 import concurrent.futures as cf, os, queue, re, shutil, subprocess, sys
 H, T, E, M, V, B = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/typeck/expr/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/refs.rs'
 SETTLE = '    crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| e.settle_use(env.tcx));\n'
-READ, MOVE = 'UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefCopy,', 'UseKind::Move => *use_kind = UseKind::RefMove,'
-REST = 'UseKind::Copy | UseKind::Promote | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}'
+READ, MOVE = 'UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefCopy,', 'UseKind::Move | UseKind::Promote => *use_kind = UseKind::RefMove,'
+REST = 'UseKind::Copy | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}'
 CLONE = '                self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(dst), src: Operand::Copy(place) }), span, Some(e.id));\n                Ok(Operand::Copy(Place::local(dst)))\n'
 RESOLVE = '    crate::hir::resolve_types(&mut body, &mut settle);\n'
 MUTATIONS = [
@@ -15,14 +15,16 @@ MUTATIONS = [
     ('settle_body decides before the types are there', [(T, RESOLVE, '    crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| e.settle_use(tcx));\n    let mut settle = |ty: TyId| infcx.resolve(tcx, ty).unwrap();\n'+RESOLVE), (T, SETTLE, '')]),
     ('the monomorphization decides nothing', [(M, '            e.settle_use(tcx);\n', '')]),
     # What is decided
-    ('a move is left out', [(H, MOVE, 'UseKind::Move => {}')]),
+    ('a move is left out', [(H, MOVE, 'UseKind::Promote => *use_kind = UseKind::RefMove,\n                UseKind::Move => {}')]),
     ('a read is left out', [(H, READ, 'UseKind::Local | UseKind::Shared => {}')]),
     ('a read of a val is left out', [(H, READ, 'UseKind::Local => *use_kind = UseKind::RefCopy,\n                UseKind::Shared => {}')]),
     ('a read of a var is left out', [(H, READ, 'UseKind::Shared => *use_kind = UseKind::RefCopy,\n                UseKind::Local => {}')]),
     ('a read moves', [(H, READ, 'UseKind::Local | UseKind::Shared => *use_kind = UseKind::RefMove,')]),
-    ('a move copies', [(H, MOVE, 'UseKind::Move => *use_kind = UseKind::RefCopy,')]),
-    ('a borrow clones', [(H, REST, 'UseKind::Borrow => *use_kind = UseKind::RefCopy,\n                UseKind::Copy | UseKind::Promote | UseKind::RefCopy | UseKind::RefMove => {}')]),
-    ('a second decision turns a move into a copy', [(H, REST, 'UseKind::RefMove => *use_kind = UseKind::RefCopy,\n                UseKind::Copy | UseKind::Promote | UseKind::Borrow | UseKind::RefCopy => {}')]),
+    ('a move copies', [(H, MOVE, 'UseKind::Promote => *use_kind = UseKind::RefMove,\n                UseKind::Move => *use_kind = UseKind::RefCopy,')]),
+    ('a promote is left out', [(H, MOVE, 'UseKind::Move => *use_kind = UseKind::RefMove,\n                UseKind::Promote => {}')]),
+    ('a promote copies', [(H, MOVE, 'UseKind::Move => *use_kind = UseKind::RefMove,\n                UseKind::Promote => *use_kind = UseKind::RefCopy,')]),
+    ('a borrow clones', [(H, REST, 'UseKind::Borrow => *use_kind = UseKind::RefCopy,\n                UseKind::Copy | UseKind::RefCopy | UseKind::RefMove => {}')]),
+    ('a second decision turns a move into a copy', [(H, REST, 'UseKind::RefMove => *use_kind = UseKind::RefCopy,\n                UseKind::Copy | UseKind::Borrow | UseKind::RefCopy => {}')]),
     ('only Ref is a reference', [(H, 'tcx.is_handle_clone(self.ty)', 'tcx.is_adap_ref(self.ty)')]),
     ('only ArenaRef is a reference', [(H, 'tcx.is_handle_clone(self.ty)', 'tcx.is_arena_ref(self.ty)')]),
     ('every type is a reference', [(H, 'tcx.is_handle_clone(self.ty)', '{ let _ = tcx; true }')]),
