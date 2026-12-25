@@ -625,6 +625,8 @@ impl Verifier<'_> {
             // #558: independent semantic checks for per-capture modes and `owned_refs` (`INV-2.1`–`INV-2.3`).
             StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, owned_refs, .. }) => {
                 use crate::hir::CaptureMode;
+                count!(verify_closures, 1);
+                count!(verify_closure_captures, captures.len());
                 if modes.len() != captures.len() || owned_refs.len() != captures.len() {
                     problem = Some(format!("closure `{function}` has {} captures, {} modes, and {} owned_refs", captures.len(), modes.len(), owned_refs.len()));
                 } else if let Some(callee_modes) = self.sums.env_modes(function).filter(|cm| *cm != modes.as_slice()) {

@@ -652,6 +652,45 @@ fun main(): i32 {
         }
     });
     assert!(e9.iter().any(|m| m.contains("do not match callee env_modes")), "{e9:?}");
+
+    // 10. P1 provenance: `owned_refs=true` + `Operand::Move(tmp)` where `tmp` came from `Rvalue::Use(Operand::Copy(var))`
+    // instead of `RefOp::Clone` — already rejected by `check_takes` (`verify.rs:169, 698`), no redundant mechanism needed.
+    let e10a = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Ref(bork::mir::RefOp::Clone { dst, src }) = s.kind.clone() {
+                    s.kind = StmtKind::Assign(dst, Rvalue::Use(src));
+                }
+            }
+        }
+    });
+    assert!(e10a.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e10a:?}");
+
+    // 10b. P1 provenance: `owned_refs=true` + `Operand::Move(var)` (non-temp local) — also rejected by `check_takes`.
+    let e10b = verify_mutated(src, |bodies| {
+        for b in bodies.iter_mut() {
+            let mut clone_src = None;
+            for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                if let StmtKind::Ref(bork::mir::RefOp::Clone { dst, src }) = &s.kind {
+                    clone_src = Some((dst.local, src.clone()));
+                }
+            }
+            if let Some((tmp, orig)) = clone_src {
+                if let Some(op_place) = orig.place().cloned() {
+                    for s in b.blocks.iter_mut().flat_map(|bl| &mut bl.stmts) {
+                        if let StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) = &mut s.kind {
+                            for (c, o) in captures.iter_mut().zip(owned_refs.iter()) {
+                                if *o && c.place().is_some_and(|p| p.local == tmp) {
+                                    *c = Operand::Move(op_place.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    assert!(e10b.iter().any(|m| m.contains("takes over the lease") && m.contains("only a Ref temporary")), "{e10b:?}");
 }
 
 #[test]

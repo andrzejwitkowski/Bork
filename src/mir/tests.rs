@@ -2695,3 +2695,172 @@ fn a_flow_between_types_that_differ_inside_is_refused() {
         }
     }
 }
+
+#[test]
+fn read_only_captures_scales_linearly_and_handles_all_cases() {
+    use crate::hir::CaptureMode;
+    let e = env();
+    let mk_closure = |name: &str, n_caps: usize, n_extra_args: usize, body_stmts: Vec<StmtKind>, env_modes: Vec<CaptureMode>| {
+        let mut locals = vec![local(e.int, LocalKind::Return)];
+        for _ in 0..(n_caps + n_extra_args) {
+            locals.push(local(e.int, LocalKind::Arg));
+        }
+        let temp_local = Local(locals.len() as u32);
+        locals.push(local(e.int, LocalKind::Temp));
+        (
+            Body {
+                name: name.into(),
+                locals,
+                blocks: vec![Block { stmts: body_stmts.into_iter().map(stmt).collect(), term: term(TermKind::Return) }],
+                regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+                abi: CallAbi::default(),
+                ret: Local(0),
+                classes: Default::default(),
+                env_modes,
+            },
+            temp_local,
+        )
+    };
+    let mk_caller = |callee: &str, n_caps: usize, modes: Vec<CaptureMode>| {
+        let mut locals = vec![local(e.int, LocalKind::Return), local(e.handle, LocalKind::Temp)];
+        let mut caps = Vec::with_capacity(n_caps);
+        for _ in 0..n_caps {
+            let l = Local(locals.len() as u32);
+            locals.push(local(e.int, LocalKind::Val));
+            caps.push(Operand::Copy(p(l.0)));
+        }
+        Body {
+            name: "main".into(),
+            locals,
+            blocks: vec![Block {
+                stmts: vec![stmt(StmtKind::Assign(p(1), Rvalue::Closure { function: callee.into(), captures: caps, modes, owned_refs: vec![false; n_caps], arena: ArenaTarget::Current }))],
+                term: term(TermKind::Return),
+            }],
+            regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+            abi: CallAbi::default(),
+            ret: Local(0),
+            classes: Default::default(),
+            env_modes: Vec::new(),
+        }
+    };
+    let measure = |bodies: &[Body]| {
+        crate::mir::reset_work();
+        let sums = crate::mir::Summaries::of(bodies, &e.tcx);
+        for b in bodies {
+            let _ = verify_with(b, &e.tcx, &sums);
+        }
+        (sums, crate::mir::work())
+    };
+
+    // #1: N captures and N statements, all read-only.
+    let w1 = |n: usize| {
+        let modes = vec![CaptureMode::InPlace; n];
+        let mut stmts = Vec::with_capacity(n);
+        let tmp = (n + 1) as u32;
+        for i in 0..n {
+            stmts.push(StmtKind::Assign(p(tmp), Rvalue::Use(Operand::Copy(p((i + 1) as u32)))));
+        }
+        let (clo, _) = mk_closure("clo", n, 0, stmts, modes.clone());
+        let caller = mk_caller("clo", n, modes);
+        let (sums, w) = measure(&[caller, clo]);
+        assert_eq!(sums.capture_read_only("clo", 0), Some(true));
+        assert_eq!(sums.capture_read_only("clo", n - 1), Some(true));
+        w
+    };
+    let (w1_100, w1_1000, w1_10000) = (w1(100), w1(1000), w1(10000));
+    assert!(w1_10000.capture_ro_stmts <= w1_1000.capture_ro_stmts * 12, "w1 stmts: {w1_100:?} {w1_1000:?} {w1_10000:?}");
+    assert!(w1_10000.capture_ro_ops <= w1_1000.capture_ro_ops * 12, "w1 ops: {w1_100:?} {w1_1000:?} {w1_10000:?}");
+    assert!(w1_10000.verify_closure_captures <= w1_1000.verify_closure_captures * 12, "w1 verify: {w1_1000:?} {w1_10000:?}");
+    assert_eq!(w1_10000.capture_ro_bodies, 1);
+
+    // #2: N captures modified at the end of a large closure body.
+    let w2 = |n: usize| {
+        let modes = vec![CaptureMode::InPlace; n];
+        let tmp = (n + 1) as u32;
+        let mut stmts = Vec::with_capacity(2 * n);
+        for _ in 0..n {
+            stmts.push(StmtKind::Assign(p(tmp), Rvalue::Use(Operand::Const(Const::Int(1)))));
+        }
+        for i in 0..n {
+            stmts.push(StmtKind::Assign(p((i + 1) as u32), Rvalue::Use(Operand::Const(Const::Int(2)))));
+        }
+        let (clo, _) = mk_closure("clo", n, 0, stmts, modes.clone());
+        let caller = mk_caller("clo", n, modes);
+        let (sums, w) = measure(&[caller, clo]);
+        assert_eq!(sums.capture_read_only("clo", 0), Some(false));
+        assert_eq!(sums.capture_read_only("clo", n - 1), Some(false));
+        w
+    };
+    let (w2_100, w2_1000, w2_10000) = (w2(100), w2(1000), w2(10000));
+    assert!(w2_10000.capture_ro_stmts <= w2_1000.capture_ro_stmts * 12, "w2 stmts: {w2_100:?} {w2_1000:?} {w2_10000:?}");
+    assert!(w2_10000.capture_ro_ops <= w2_1000.capture_ro_ops * 12, "w2 ops: {w2_100:?} {w2_1000:?} {w2_10000:?}");
+
+    // #3: N ordinary parameters and only 2 captures (ordinary parameters are NOT classified).
+    let w3 = |n_extra: usize| {
+        let modes = vec![CaptureMode::InPlace, CaptureMode::ByValue];
+        let (clo, _) = mk_closure("clo", 2, n_extra, vec![StmtKind::Assign(p(1), Rvalue::Use(Operand::Const(Const::Int(1))))], modes.clone());
+        let caller = mk_caller("clo", 2, modes);
+        let (sums, w) = measure(&[caller, clo]);
+        assert_eq!(sums.capture_read_only("clo", 0), Some(false));
+        assert_eq!(sums.capture_read_only("clo", 1), Some(true));
+        assert_eq!(sums.capture_read_only("clo", 2), None);
+        assert_eq!(w.capture_ro_captures, 2);
+        w
+    };
+    let (w3_100, w3_1000, w3_10000) = (w3(100), w3(1000), w3(10000));
+    assert_eq!((w3_100.capture_ro_captures, w3_1000.capture_ro_captures, w3_10000.capture_ro_captures), (2, 2, 2));
+
+    // #4 & #5: nested closures with mixed modes and many inner operands.
+    let w5 = |n: usize| {
+        let modes = vec![CaptureMode::InPlace; n];
+        let inner_modes: Vec<_> = (0..n).map(|i| if i % 2 == 0 { CaptureMode::ByAddress } else { CaptureMode::ByValue }).collect();
+        let inner_caps: Vec<_> = (0..n).map(|i| Operand::Copy(p((i + 1) as u32))).collect();
+        let tmp = (n + 1) as u32;
+        let stmts = vec![StmtKind::Assign(p(tmp), Rvalue::Closure { function: "inner".into(), captures: inner_caps, modes: inner_modes.clone(), owned_refs: vec![false; n], arena: ArenaTarget::Current })];
+        let (outer, _) = mk_closure("outer", n, 0, stmts, modes.clone());
+        let (inner, _) = mk_closure("inner", n, 0, vec![], inner_modes);
+        let caller = mk_caller("outer", n, modes);
+        let (sums, w) = measure(&[caller, outer, inner]);
+        assert_eq!(sums.capture_read_only("outer", 0), Some(false));
+        assert_eq!(sums.capture_read_only("outer", 1), Some(true));
+        w
+    };
+    let (w5_100, w5_1000, w5_10000) = (w5(100), w5(1000), w5(10000));
+    assert!(w5_10000.capture_ro_ops <= w5_1000.capture_ro_ops * 12, "w5 ops: {w5_100:?} {w5_1000:?} {w5_10000:?}");
+    assert!(w5_10000.summaries_env_modes <= w5_1000.summaries_env_modes * 12, "w5 env_modes: {w5_1000:?} {w5_10000:?}");
+
+    eprintln!(
+        "MIR_CAPTURE_WORK\nw1_100={w1_100:?}\nw1_1000={w1_1000:?}\nw1_10000={w1_10000:?}\nw2_1000={w2_1000:?}\nw2_10000={w2_10000:?}\nw3_10000={w3_10000:?}\nw5_1000={w5_1000:?}\nw5_10000={w5_10000:?}"
+    );
+}
+
+#[test]
+fn read_only_captures_non_contiguous_locals_and_exhaustive_ops() {
+    use crate::hir::CaptureMode;
+    let e = env();
+    // Place an unrelated Temp between capture Arg locals to prove we do NOT rely on `Local(i + 1)`.
+    let locals = vec![
+        local(e.int, LocalKind::Return), // 0
+        local(e.int, LocalKind::Temp),   // 1 (unrelated temp)
+        local(e.int, LocalKind::Arg),    // 2 -> capture 0
+        local(e.int, LocalKind::Temp),   // 3 (unrelated temp)
+        local(e.int, LocalKind::Arg),    // 4 -> capture 1
+        local(e.int, LocalKind::Arg),    // 5 -> capture 2
+    ];
+    let stmts = vec![
+        stmt(StmtKind::Move { dst: p(1), src: p(2) }),
+        stmt(StmtKind::Ref(RefOp::Drop(Operand::Copy(p(4))))),
+        stmt(StmtKind::Intrinsic { dst: None, op: IntrinsicOp::PrintInt, args: vec![Operand::Copy(p(5))], arena: None }),
+    ];
+    let b = Body {
+        name: "non_contig".into(),
+        locals,
+        blocks: vec![Block { stmts, term: term(TermKind::Return) }],
+        regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+        abi: CallAbi::default(),
+        ret: Local(0),
+        classes: Default::default(),
+        env_modes: vec![CaptureMode::InPlace, CaptureMode::InPlace, CaptureMode::ByValue],
+    };
+    assert_eq!(crate::mir::lease::read_only_captures(&b, &e.tcx), vec![false, false, true]);
+}

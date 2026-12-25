@@ -1272,12 +1272,45 @@ fun hold(r: Ref<N>): () -> i32 {\n    val c: ArenaRef<N> = r\n    return move (c
         assert_clean(&source);
         assert_eq!(findings_with(&source, scope_class("N")), Vec::<String>::new(), "read only, {what}");
         // The builder gives a closure an address only if it writes. If it had one here, others could write the variable.
+        // Update `env_modes`, `owned_refs`, and replace the `Clone` temporary with its source so the edited MIR stays
+        // verifier-valid and exercises `lease::check` directly.
         let by_address = |b: &mut bork::mir::Body| {
             scope_class("N")(b);
-            for s in b.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
-                if let bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { modes, .. }) = &mut s.kind {
-                    modes.fill(bork::hir::CaptureMode::ByAddress);
+            if !b.env_modes.is_empty() {
+                b.env_modes.fill(bork::hir::CaptureMode::ByAddress);
+            }
+            let mut drop_clones = std::collections::HashSet::new();
+            let mut clone_srcs = std::collections::HashMap::new();
+            for (bi, bl) in b.blocks.iter().enumerate() {
+                for (si, s) in bl.stmts.iter().enumerate() {
+                    if let bork::mir::StmtKind::Ref(bork::mir::RefOp::Clone { dst, src }) = &s.kind {
+                        clone_srcs.insert(dst.local, (bi, si, src.clone()));
+                    }
                 }
+            }
+            for s in b.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
+                if let bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { captures, modes, owned_refs, .. }) = &mut s.kind {
+                    modes.fill(bork::hir::CaptureMode::ByAddress);
+                    for (cap, owned) in captures.iter_mut().zip(owned_refs.iter_mut()) {
+                        if *owned {
+                            *owned = false;
+                            if let Some(p) = cap.place() {
+                                if let Some((bi, si, src)) = clone_srcs.get(&p.local) {
+                                    *cap = src.clone();
+                                    drop_clones.insert((*bi, *si));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (bi, bl) in b.blocks.iter_mut().enumerate() {
+                let mut idx = 0usize;
+                bl.stmts.retain(|_| {
+                    let keep = !drop_clones.contains(&(bi, idx));
+                    idx += 1;
+                    keep
+                });
             }
         };
         assert!(findings_with(&source, by_address).iter().any(|m| m.starts_with("fn main") && m.contains("passed to a call")), "by address, {what}");

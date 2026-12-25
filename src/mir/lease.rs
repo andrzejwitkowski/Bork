@@ -56,6 +56,7 @@ fn fixpoint<S: Clone + PartialEq>(
     let mut at: HashMap<usize, S> = HashMap::from([(0, entry)]);
     let mut work = VecDeque::from([0usize]);
     while let Some(bi) = work.pop_front() {
+        count!(lease_iters, 1);
         let mut st = at[&bi].clone();
         step(bi, &mut st, &mut |_, _| {});
         for (next, edge) in edges(bi, &st) {
@@ -886,21 +887,231 @@ impl Summaries {
     }
 }
 
-/// Whether lifted closure `body` never writes, mutably borrows, or passes `ByAddress` its capture argument `i`.
-fn capture_is_read_only(body: &Body, i: usize) -> bool {
-    let target = Local((i + 1) as u32);
-    !body.blocks.iter().flat_map(|b| &b.stmts).any(|s| match &s.kind {
-        StmtKind::Assign(dst, _) if dst.local == target => true,
-        StmtKind::Borrow { src, rw: true, .. } if src.local == target => true,
-        StmtKind::Move { src, .. } if src.local == target => true,
-        StmtKind::Ref(RefOp::Store { slot, .. }) if slot.local == target => true,
-        StmtKind::Ref(RefOp::Rehome { dst, .. }) if dst.local == target => true,
-        StmtKind::Ref(RefOp::Create { dst, .. }) if dst.local == target => true,
-        StmtKind::Assign(_, Rvalue::Closure { captures, modes, .. }) => {
-            captures.iter().zip(modes).any(|(c, m)| *m == crate::hir::CaptureMode::ByAddress && c.place().is_some_and(|p| p.local == target))
+/// Single-pass `O(S + C + E)` classifier for the capture parameters of a lifted closure body (#558).
+///
+/// Tracks binding/handle immutability (not deep immutability of object contents): a capture `i` stays
+/// `true` only if its local slot is never overwritten, moved/consumed, mutably borrowed (`&rw`),
+/// passed `ByAddress` to a nested closure, or mutated through a mutating buffer intrinsic or `&rw`
+/// reborrow. Only the leading `body.env_modes.len()` `Arg` locals are classified; ordinary parameters
+/// are never added to `cap_of` or inspected as captures. Absent entries remain fail-closed (`false`).
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
+    let capture_count = body.env_modes.len();
+    if capture_count == 0 {
+        return Vec::new();
+    }
+    count!(capture_ro_bodies, 1);
+    count!(capture_ro_captures, capture_count);
+    // Build `Local -> capture index` directly from `body.locals` (no brittle `Local(i + 1)` assumption).
+    let mut cap_of: Vec<Option<usize>> = vec![None; body.locals.len()];
+    for (idx, (local_i, _)) in body
+        .locals
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.kind == LocalKind::Arg)
+        .take(capture_count)
+        .enumerate()
+    {
+        cap_of[local_i] = Some(idx);
+    }
+    let mut ro = vec![true; capture_count];
+    let mark = |l: Local, ro: &mut [bool]| {
+        count!(capture_ro_ops, 1);
+        if let Some(Some(i)) = cap_of.get(l.0 as usize) {
+            ro[*i] = false;
         }
-        _ => false,
-    })
+    };
+    let mark_op_if_move = |op: &Operand, ro: &mut [bool]| {
+        count!(capture_ro_ops, 1);
+        if let Operand::Move(p) = op {
+            if let Some(Some(i)) = cap_of.get(p.local.0 as usize) {
+                ro[*i] = false;
+            }
+        }
+    };
+    let mark_op_if_rw_reborrow = |op: &Operand, ro: &mut [bool]| {
+        if let Operand::Reborrow(p) = op {
+            let is_rw = place_ty(body, tcx, p).is_some_and(|t| tcx.is_rw_ref(t));
+            if is_rw {
+                mark(p.local, ro);
+            }
+        }
+    };
+    for block in &body.blocks {
+        for stmt in &block.stmts {
+            count!(capture_ro_stmts, 1);
+            match &stmt.kind {
+                StmtKind::Assign(dst, rv) => {
+                    mark(dst.local, &mut ro);
+                    match rv {
+                        Rvalue::Closure { captures, modes, .. } => {
+                            for (c, &mode) in captures.iter().zip(modes) {
+                                count!(capture_ro_ops, 1);
+                                if mode == crate::hir::CaptureMode::ByAddress || matches!(c, Operand::Move(_)) {
+                                    if let Some(p) = c.place() {
+                                        mark(p.local, &mut ro);
+                                    }
+                                }
+                            }
+                        }
+                        Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) => mark_op_if_move(o, &mut ro),
+                        Rvalue::Binary(_, l, r) => {
+                            mark_op_if_move(l, &mut ro);
+                            mark_op_if_move(r, &mut ro);
+                        }
+                        Rvalue::Slice { base, lo, hi } => {
+                            mark_op_if_move(base, &mut ro);
+                            mark_op_if_move(lo, &mut ro);
+                            mark_op_if_move(hi, &mut ro);
+                        }
+                        Rvalue::Len(_) => {}
+                    }
+                }
+                StmtKind::Alloc { dst, .. }
+                | StmtKind::CopyInto { dst, .. }
+                | StmtKind::Promote { dst, .. } => mark(dst.local, &mut ro),
+                StmtKind::ArenaCreateDynamic { dst, .. }
+                | StmtKind::RegionReset { dst, .. } => mark(*dst, &mut ro),
+                StmtKind::Borrow { dst, src, rw } => {
+                    mark(dst.local, &mut ro);
+                    if *rw {
+                        mark(src.local, &mut ro);
+                    }
+                }
+                StmtKind::Move { dst, src } => {
+                    mark(dst.local, &mut ro);
+                    mark(src.local, &mut ro);
+                }
+                StmtKind::Ref(op) => match op {
+                    RefOp::Create { dst, object, .. } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(object, &mut ro);
+                    }
+                    RefOp::Clone { dst, src } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(src, &mut ro);
+                    }
+                    RefOp::MoveOut { dst, src } => {
+                        mark(dst.local, &mut ro);
+                        mark(src.local, &mut ro);
+                    }
+                    RefOp::Store { slot, value, .. } => {
+                        mark(slot.local, &mut ro);
+                        mark_op_if_move(value, &mut ro);
+                    }
+                    RefOp::Rehome { dst, value, .. } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(value, &mut ro);
+                    }
+                    RefOp::Drop(v) => {
+                        count!(capture_ro_ops, 1);
+                        if let Some(p) = v.place() {
+                            mark(p.local, &mut ro);
+                        }
+                    }
+                    RefOp::Eq { dst, lhs, rhs } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(lhs, &mut ro);
+                        mark_op_if_move(rhs, &mut ro);
+                    }
+                    RefOp::Count { dst, value, .. } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(value, &mut ro);
+                    }
+                    RefOp::IsNone { dst, value } => {
+                        mark(dst.local, &mut ro);
+                        mark_op_if_move(value, &mut ro);
+                    }
+                },
+                StmtKind::Observe { obs, object, absent, value } => {
+                    mark(*obs, &mut ro);
+                    mark(*object, &mut ro);
+                    mark(*absent, &mut ro);
+                    mark_op_if_move(value, &mut ro);
+                }
+                StmtKind::Intrinsic { dst, op, args, .. } => {
+                    if let Some(d) = dst {
+                        mark(d.local, &mut ro);
+                    }
+                    match op {
+                        IntrinsicOp::SlotStore
+                        | IntrinsicOp::SlotTake
+                        | IntrinsicOp::SlotDrop
+                        | IntrinsicOp::BufGrow
+                        | IntrinsicOp::SegGrow => {
+                            if let Some(p) = args.first().and_then(Operand::place) {
+                                mark(p.local, &mut ro);
+                            }
+                        }
+                        IntrinsicOp::SlotViewRw => {
+                            if let Some(p) = args.get(1).and_then(Operand::place) {
+                                mark(p.local, &mut ro);
+                            }
+                        }
+                        IntrinsicOp::PrintInt
+                        | IntrinsicOp::PrintlnInt
+                        | IntrinsicOp::PrintStr
+                        | IntrinsicOp::PrintlnStr
+                        | IntrinsicOp::StringEq
+                        | IntrinsicOp::Utf8Valid
+                        | IntrinsicOp::StringFromUtf8
+                        | IntrinsicOp::Concat
+                        | IntrinsicOp::StrongCount
+                        | IntrinsicOp::WeakCount
+                        | IntrinsicOp::BufAlloc
+                        | IntrinsicOp::BufEmpty
+                        | IntrinsicOp::SlotLoad
+                        | IntrinsicOp::SlotView
+                        | IntrinsicOp::BufCap
+                        | IntrinsicOp::ArenaOf => {}
+                    }
+                    for a in args {
+                        mark_op_if_move(a, &mut ro);
+                    }
+                }
+                StmtKind::RegisterStrongRoot { .. }
+                | StmtKind::ObservationRegister { .. }
+                | StmtKind::ObservationRelease(_)
+                | StmtKind::RegisterDrop { .. }
+                | StmtKind::RegionEnter(_)
+                | StmtKind::RegionExit(_)
+                | StmtKind::StorageLive(_)
+                | StmtKind::StorageDead(_)
+                | StmtKind::CollectionSafepoint => {}
+            }
+        }
+        if let Some(term) = &block.term {
+            count!(capture_ro_stmts, 1);
+            match &term.kind {
+                TermKind::Call { args, dest, .. } => {
+                    mark(dest.local, &mut ro);
+                    for a in args {
+                        mark_op_if_move(a, &mut ro);
+                        mark_op_if_rw_reborrow(a, &mut ro);
+                    }
+                }
+                TermKind::CallClosure { callee, args, dest, .. } => {
+                    mark(dest.local, &mut ro);
+                    mark_op_if_move(callee, &mut ro);
+                    mark_op_if_rw_reborrow(callee, &mut ro);
+                    for a in args {
+                        mark_op_if_move(a, &mut ro);
+                        mark_op_if_rw_reborrow(a, &mut ro);
+                    }
+                }
+                TermKind::Switch { value, .. } => mark_op_if_move(value, &mut ro),
+                TermKind::Match { arms, .. } => {
+                    for arm in arms {
+                        for (l, _) in &arm.bindings {
+                            mark(*l, &mut ro);
+                        }
+                    }
+                }
+                TermKind::Goto(_) | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => {}
+            }
+        }
+    }
+    ro
 }
 
 /// #530: a closure that captures a variable holding a handle by address may write it when it is called, and the facts of the variable do not
@@ -1026,16 +1237,20 @@ impl Summaries {
         let sig_of = |b: &Body| Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty));
         let sigs = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
+        count!(summaries_bodies, bodies.len());
         effect_only.env_modes = closure_bodies
             .iter()
-            .filter_map(|&name| Some((name.to_string(), unique.get(name)?.env_modes.clone())))
+            .filter_map(|&name| {
+                let modes = unique.get(name)?.env_modes.clone();
+                count!(summaries_env_modes, modes.len());
+                Some((name.to_string(), modes))
+            })
             .collect();
         effect_only.read_only_captures = closure_bodies
             .iter()
             .filter_map(|&name| {
                 let cb = unique.get(name)?;
-                let n = cb.locals.iter().filter(|l| l.kind == LocalKind::Arg).count();
-                Some((name.to_string(), (0..n).map(|i| capture_is_read_only(cb, i)).collect()))
+                Some((name.to_string(), read_only_captures(cb, tcx)))
             })
             .collect();
         effect_only.views = super::verify::views(&bodies, tcx, &effect_only);

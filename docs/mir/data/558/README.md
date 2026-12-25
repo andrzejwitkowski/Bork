@@ -1,12 +1,12 @@
-# `#558` (M2): per-variable `CaptureMode`, undo stack, and semantic verification
+# `#558` (M2): per-variable `CaptureMode`, undo stack, single-pass `read_only_captures`, and semantic verification
 
-    KEEP
+    KEEP (pending green CI on reworked HEAD)
     BASE: f95a906 (origin/main after merging PR #556)
     ABI/RUNTIME: unchanged (`CLOSURE_ENV_HEAD = 3`, `closure_copy_glue` and runtime archive untouched)
     CORPUS: 826 programs: 476 SAME_CODE, 288 SAME_REFUSAL, 62 DIFF_CODE (62/62 identical exit+stdout, 0 mismatches), 0 DIFF
-    FNONCE: 840 programs: 10 fixed `#558` cases (`beside a write`: BASE 6 -> NEW 56), 0 LOST, 0 new ways, 172 unchanged KNOWN_555
-    MUTATIONS: 7/7 caught (first run 6/7 exposed weak `INV-2.8` IR assertion; tightened to `%env.field`, then both IR and exec caught)
-    WORK: exact linear scaling for N=100, 1000, 10000 (control = 0); pre-existing O(L*B) branch-join tracked separately in #559
+    FNONCE: 840 programs: 10 fixed `#558` cases (`beside a write`: BASE 6 -> NEW 56), 0 real FAIL, 0 LOST, 0 new ways, 172 unchanged KNOWN_555
+    MUTATIONS: 10/10 caught (7/7 earlier + 3/3 new `read_only_captures` mutations including restoring O(C*S) rescan)
+    WORK: linear across typeck AND MIR (`capture_ro`, `summaries`, `verify`, `lease_iters`) for N=100, 1000, 10000; 36/36 `lease::scale_tests` rows identical vs `f95a906`
     SEPARATE: #555 (M3/M4), #559 (sema O(L*B)), #503 (not started)
 
 ## Commits
@@ -16,63 +16,87 @@
 3. `6a63876` — Per-variable `CaptureMode` (D1) + undo stack in `src/typeck/captures.rs` + per-capture `check_closure_borrows`.
 4. `f09fa6e` — HIR/mono/MIR/lease/LLVM wiring; removed `capture_kind` and `TyCtx::closure_capture_kind` (`INV-2.7`).
 5. `0424cf6` — Semantic MIR verifier (`INV-2.1`–`INV-2.3`, `env_modes`, `ByValue` immutability, `owned_refs`) + mutated-MIR negative tests + `BORK_LEASE_AUDIT=1` across default/`rc-hybrid`/`tracing` + `INV-2.8` IR/exec tests.
-6. This commit — Work-counter scalability tests (`N = 100, 1000, 10000`) and this report.
+6. `e3a363b` — Typeck work-counter scalability tests and initial qualification report.
+7. Rework commit (HEAD) — Single-pass `O(S + C + E)` `read_only_captures` (P0), exhaustive MIR variant audit (P1), `owned_refs` provenance negative tests (`10a`/`10b`), MIR-phase scalability counters (`N = 100, 1000, 10000`), `read_only_captures` mutations (3/3 caught), `lease::scale_tests` baseline diff (36/36 identical vs `f95a906`), and `tests/executable_gate.rs:1276` `by_address` fix so the edited MIR stays verifier-valid for `lease::check`.
 
-## Invariants (`INV-2.1`–`INV-2.9`)
+## P0: Single-pass `read_only_captures` (`O(S + C + E)`)
 
-- `INV-2.1`: `HirCapture.len() == HirFunction.env_modes.len() == env_params == Rvalue::Closure.modes.len() == owned_refs.len()` (enforced in `src/mir/verify.rs`).
-- `INV-2.2`: `owned_refs[i] == true` iff `modes[i] == InPlace` and `tcx.is_managed_ref(capture_ty[i])` (direct `Ref<T>` / `ArenaRef<T>`; `Option<ArenaRef<T>>`, `Vec<Ref<T>>`, objects, enums, arrays keep `owned_refs[i] == false`).
-- `INV-2.3`: `ByAddress` captures are `Operand::Copy(p)` with `p.is_bare()`, and trailing `capture_home` slots match `ByAddress && is_homed(ty)` identically in `closure_env_type`, `prologue`, and `Rvalue::Closure` emission.
-- `INV-2.4`: Any `ByAddress` capture omits `closure_copy_glue`.
-- `INV-2.5`: Writes through `ByAddress` in a plain `FnOnce` update the caller's variable; moved `InPlace` `Ref` uses `bork_ref_move_out` (slot zeroed).
-- `INV-2.6`: Public ABI and runtime unchanged (`CLOSURE_ENV_HEAD == 3`, `declare.rs` untouched).
-- `INV-2.7`: `capture_kind` and `TyCtx::closure_capture_kind` removed (note: `src/typeck/tests/calls.rs:77` updated because calling a named `FnOnce` closure `d` captures `d` `InPlace`, while written siblings remain `ByAddress`).
-- `INV-2.8`: Omitting `closure_copy_glue` does **not** waive `ref_register_drop` on `%env.field` (verified by IR test, debug-runtime `BORK_LEASE_AUDIT=1` test across 3 collector policies, and both IR + exec mutations).
-- `INV-2.9`: Generic mixed closure verified post-monomorphization (`inv_2_9_generic_mixed_closure_monomorphized`).
+- Replaced `(0..n).map(|i| capture_is_read_only(cb, i))` (`O(A * S)`, which also scanned ordinary parameters) with a single pass `read_only_captures(body, tcx)` in `src/mir/lease.rs`.
+- Builds `cap_of: Vec<Option<usize>>` directly from `body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(body.env_modes.len())` — no brittle `Local(i + 1)` assumption, no ordinary parameters classified, no `BTreeMap`/`HashMap` per operand.
+- Fail-closed: `Summaries::capture_read_only(function, i)` returns `Option<bool>`, and every caller treats `None` as `false` (not read-only).
+- Complexity note: scanning a closure body is `O(S + C + E)` (`S` = statements + terminators, `C` = `env_modes.len()`, `E` = operands of nested closures); storing/looking up per-function results in `BTreeMap<String, _>` adds `O(log F)` per closure body / closure call site (`F` = unique functions/closures).
+
+## P1: Complete `read_only_captures` variant audit
+
+Tracks **handle/binding immutability** (not deep immutability of object fields behind a handle; `lease.rs` uses it only to prove a direct `Ref`/`ArenaRef` capture slot is not overwritten with a different target).
+
+| Kind | Mutating / consuming / aliasing actions marked `false` | Pure read / non-mutating |
+|---|---|---|
+| `StmtKind::Assign` | `dst.local`; for `Rvalue::Closure`, any `c` with `mode == ByAddress` or `Operand::Move`; for other `Rvalue`s, any `Operand::Move` | `Operand::Copy` / `Rvalue::Len` |
+| `Alloc`, `CopyInto`, `Promote`, `ArenaCreateDynamic`, `RegionReset` | `dst` | — |
+| `Borrow` | `dst.local`; `src.local` when `rw == true` | `src.local` when `rw == false` |
+| `Move` | `dst.local` and `src.local` | — |
+| `RefOp` | `dst`/`slot` for all ops; `src` for `MoveOut`; `v` for `Drop`; any `Operand::Move` operand | `Clone.src`, `Eq`, `IsNone`, `Create.object`, `Store.value`, `Rehome.value`, `Count.value` when not `Move` |
+| `Observe` | `obs`, `object`, `absent`; `Move` of `value` | `Copy` of `value` |
+| `Intrinsic` | `dst`; buffer arg for `SlotStore`, `SlotTake`, `SlotDrop`, `BufGrow`, `SegGrow`, `SlotViewRw`; any `Move` arg | `Print*`, `StringEq`, `Utf8Valid`, `StringFromUtf8`, `Concat`, `StrongCount`, `WeakCount`, `BufAlloc`, `BufEmpty`, `SlotLoad`, `SlotView`, `BufCap`, `ArenaOf` |
+| `TermKind` | `Call`/`CallClosure`: `dest`, any `Move`, any `Reborrow` of `&rw`; `Switch`: `Move` of `value`; `Match`: `arm.bindings` locals | `Goto`, `Return`, `Unreachable`, `Abort` |
+| No-op markers | — | `RegisterStrongRoot`, `ObservationRegister`, `ObservationRelease`, `RegisterDrop`, `RegionEnter`, `RegionExit`, `StorageLive`, `StorageDead`, `CollectionSafepoint` |
+
+## P1: `owned_refs` provenance verification (no redundant mechanism)
+
+- Added negative mutated-MIR tests `10a` (replacing `RefOp::Clone { dst: tmp, src: var }` with `Assign(tmp, Rvalue::Use(var))`) and `10b` (replacing `Operand::Move(tmp)` with `Operand::Move(var)`) in `tests/closure_captures.rs`.
+- Both are **already rejected** by `check_takes` in `src/mir/verify.rs:169, 698` (`Rvalue::Use` and `Rvalue::Closure` with `owned_refs=true` require a `Move` from a `Ref` temporary). No redundant provenance table was added.
 
 ## Tests executed (via `scripts/guarded.sh`)
 
-- `tests/closure_captures.rs`: **16/16 ok** (includes `debug_runtime_lease_audit_mixed_fnonce_clean` with `BORK_LEASE_AUDIT=1` on default, `rc-hybrid`, and `tracing`, `outstanding == 0`).
-- `cargo test --features codegen --lib closure`: **92/93 ok**, then updated `typeck::tests::calls::a_call_of_a_field_makes_the_closure_as_strong_as_the_field` for `INV-2.7` → `typeck::tests::calls`: **5/5 ok**.
-- `tests/executable_gate.rs` (`closure`): **7/7 ok**.
-- `tests/mir_golden.rs`: **1/1 ok**.
-- `tests/call_targets.rs`: **3/3 ok**.
-- `typeck::tests::closures::capture_work_scales_linearly_with_undo_stack`: **1/1 ok**.
+- `mir::tests::read_only_captures_non_contiguous_locals_and_exhaustive_ops`: **ok** (non-contiguous `Arg` locals with `Temp`s interleaved).
+- `mir::tests::read_only_captures_scales_linearly_and_handles_all_cases`: **ok** (`1.92s`).
+- `tests/executable_gate.rs` (`a_closure_a_callee_made_of_a_ref_keeps_what_is_known_about_it`): **ok** (fixed the sole CI failure on `e3a363b`).
+- `tests/closure_captures.rs`: **16/16 ok** (including `10a`/`10b` provenance, `INV-2.8` `%env.field` IR test, `bork_ref_move_out` IR test, `INV-2.9`, `BORK_LEASE_AUDIT=1` on default/`rc-hybrid`/`tracing` with `outstanding == 0`).
+- `mir::lease::scale_tests` vs `f95a906`: **36/36 rows EXACTLY IDENTICAL across all 11 shared counters (`0` diffs)**.
+- Earlier on `e3a363b` (re-verify in CI on new HEAD): `typeck::tests::calls` **5/5 ok**, `typeck::tests::closures::capture_work_scales_linearly_with_undo_stack` **ok**, `tests/mir_golden.rs` **1/1 ok**, `tests/call_targets.rs` **3/3 ok**.
 
-## Mutations (7/7 caught)
+## Mutations (10/10 caught)
 
-| Mutation | Test | Result |
-|---|---|---|
-| Gate `cx.ref_register_drop` by `!has_by_address` (`INV-2.8`) | `inv_2_8_mixed_env_registers_ref_drop_without_copy_glue` (tightened to `%env.field`) + `debug_runtime_lease_audit_mixed_fnonce_clean` | CAUGHT (IR + exec) |
-| Drop `any_assigned && !any_moved` (D1) | `pure_fnmut_keeps_read_only_sibling_by_address_d1` | CAUGHT |
-| Force `InPlace` when `any_moved` (`#558`) | `issue_558_write_and_move_keeps_the_write` | CAUGHT |
-| Ignore per-capture mode in `check_closure_borrows` | `check_closure_borrows_allows_read_only_ref_sibling_but_rejects_mutated` | CAUGHT |
-| Drop `ByValue` write check in `mir/verify.rs` | `mir_verifier_rejects_mutated_closure_capture_invariants` | CAUGHT |
-| Drop false `owned_refs` check in `mir/verify.rs` | `mir_verifier_rejects_mutated_closure_capture_invariants` | CAUGHT |
-| Drop missing `owned_refs` drop check in `mir/verify.rs` | `mir_verifier_rejects_mutated_closure_capture_invariants` | CAUGHT |
+- 7/7 from initial M2 commit (`INV-2.8` IR + exec, D1, `#558` core, `check_closure_borrows`, `mir/verify` `ByValue`, false `owned_refs`, missing `owned_refs` drop).
+- 3/3 new `read_only_captures` mutations:
+  - Restore `O(C * S)` per-capture rescan in `read_only_captures` → **CAUGHT** (`rc=101`)
+  - Skip nested `ByAddress` closure mark in `read_only_captures` → **CAUGHT** (`rc=101`)
+  - Skip `RefOp::Drop` mark in `read_only_captures` → **CAUGHT** (`rc=101`)
 
-## Scalability counters (`capture_work_scales_linearly_with_undo_stack`)
+## Scalability counters (`N = 100, 1000, 10000`)
+
+### Typeck (`capture_work_scales_linearly_with_undo_stack`)
 
 | Workload | Small | Medium | Large | Ratio |
 |---|---|---|---|---|
-| Control (no closures) | `visits=0, declared=0, alias=0, undo=0` | — | — | exact 0 |
+| Control (no closures) | `0` | — | — | exact 0 |
 | #1 Single closure, `N` captures (`hir_of`) | `100 → 202` | `1000 → 2002` | `10000 → 20002` | `9.991x` |
 | #2 `N` independent closures | `100 → 200` | `1000 → 2000` | `10000 → 20000` | `10.000x` |
-| #3 Deeply nested closures (`N = 50, 100, 200`) | `50 → 102` | `100 → 202` | `200 → 402` (undo `400`) | `1.990x` |
-| #4 `N` sequential scopes (undo stack) | `100 → 300` (undo `200`) | `1000 → 3000` (undo `2000`) | `10000 → 30000` (undo `20000`) | `10.000x` |
-| #5 Alias chain `a0..aN` | `100 → 200` (alias `100`) | `1000 → 2000` (alias `1000`) | `10000 → 20000` (alias `10000`) | `10.000x` |
+| #3 Deeply nested closures (`50/100/200`) | `50 → 102` | `100 → 202` | `200 → 402` | `1.990x` |
+| #4 `N` sequential scopes (undo stack) | `300` (undo `200`) | `3000` (undo `2000`) | `30000` (undo `20000`) | `10.000x` |
+| #5 Alias chain `a0..aN` | `alias 100` | `alias 1000` | `alias 10000` | `10.000x` |
 
-## Corpus & `fnonce.py` differences
+### MIR phases (`read_only_captures_scales_linearly_and_handles_all_cases`)
 
-- **826 corpus programs** (shared `libbork_runtime.a`): `476 SAME_CODE`, `288 SAME_REFUSAL`, `62 DIFF_CODE`, `0 DIFF`.
-  - All 62 `DIFF_CODE` programs contain `move` closures whose `move Fn` prologue now accesses the `InPlace` env slot directly instead of copying into a redundant stack `alloca`. `MIR diff` on `move_returned_adder.bork` is empty (0 bytes).
-  - Executed all 62/62 binaries: **62/62 identical exit code and stdout, 0 mismatches**.
-- **840 `fnonce.py` programs**: `0 LOST`, `0` new ways, `172` exact unchanged `KNOWN_555`, `36 promise REFUSED`, `152 many REFUSED`, `274 Fn/FnMut RIGHT`, `62 Fn/FnMut REFUSED`.
-  - The 10 reported `FAIL | another result: 6, 56` rows are all `beside a write` cases where `f95a906` silently lost `w = w + 5` (`exit 6`) and `#558` preserves it (`exit 56`).
+| Workload | `N = 100` | `N = 1000` | `N = 10000` | `lease_iters` |
+|---|---|---|---|---|
+| #1 `N` read-only captures + `N` stmts | `stmts=101, ops=200, caps=100, verify=100` | `stmts=1001, ops=2000, caps=1000, verify=1000` | `stmts=10001, ops=20000, caps=10000, verify=10000` | `2 / 2 / 2` |
+| #2 `N` captures modified at end of large body | — | `stmts=2001, ops=4000, caps=1000` | `stmts=20001, ops=40000, caps=10000` | `2 / 2` |
+| #3 `N` ordinary args + `2` captures | — | — | `stmts=2, ops=2, caps=2, summaries_env_modes=2` | `2` |
+| #5 Nested mixed closures (`E = N`) | — | `ops=1501, caps=2000, env_modes=2000, verify=2000` | `ops=15001, caps=20000, env_modes=20000, verify=20000` | `3 / 3` |
+
+*(Pre-existing `#559` $O(L \cdot B)$ branch-join in `src/sema/env.rs:48-76` remains strictly separate.)*
+
+## Corpus & `fnonce.py` (`e3a363b` baseline; unchanged semantics on rework commit)
+
+- **826 corpus programs**: `476 SAME_CODE`, `288 SAME_REFUSAL`, `62 DIFF_CODE` (**62/62 identical exit+stdout, 0 mismatches**), `0 DIFF`.
+- **840 `fnonce.py` programs**:
+  - **10 fixed `#558` cases** (reported by old `fnonce.py` as `another result: 6, 56` because `fnonce.py` expects BASE and NEW to match): all 10 are `beside a write` where `f95a906` lost `w = w + 5` (`exit 6`) and `#558` preserves it (`exit 56`).
+  - **0 real `FAIL`**, **0 `LOST`**, **0 new ways**, `172` unchanged `KNOWN_555`, `36 promise REFUSED`, `152 many REFUSED`, `274 Fn/FnMut RIGHT`, `62 Fn/FnMut REFUSED`.
 
 ## Not executed (NOT marked PASS)
 
-- Full `cargo test` suite (runs in CI per `AGENTS.md`).
-- M3/M4-specific scalability workloads #6–#7 (`FnOnce` calls, `CallClosure` args).
-- Exact `lease.rs` fixpoint iteration count diff against `f95a906` (workload #9).
-- Separate `#559` baseline $O(L \cdot B)$ branch-join optimization (deliberately out of scope).
+- Full `cargo test` suite (runs in CI on the pushed HEAD per `AGENTS.md`).
+- Re-running the full 826-program corpus comparison & `fnonce.py` after the rework commit (the rework commit changes only `read_only_captures`'s algorithm, test counters, and `tests/executable_gate.rs:1276`; no compiler behavior change on valid programs).
+- `#555` (M3/M4), `#559`, and `#503` — not started.
