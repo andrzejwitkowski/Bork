@@ -92,6 +92,22 @@ fn mangle_ty(tcx: &TyCtx, ty: TyId) -> String {
     if captures.is_empty() { shown } else { format!("{shown}[{}]", captures.join(",")) }
 }
 
+/// `ty` with every callable in it as its signature alone. Which closure it is, what it captured and its kind are left out: one object may be seen with
+/// each of them (`mir::verify::compatible`), as a closure fits a function type of any kind that allows as much.
+pub(crate) fn signature_name(tcx: &TyCtx, ty: TyId) -> String {
+    let show = |t: &TyId| signature_name(tcx, *t);
+    let list = |ts: &[TyId]| ts.iter().map(show).collect::<Vec<_>>().join(",");
+    match tcx.data(ty) {
+        TyData::Func { params, ret, .. } | TyData::Closure { params, ret, .. } => format!("({})->{}", list(params), show(ret)),
+        TyData::Class(def, args) | TyData::Enum(def, args) if !args.is_empty() => format!("{}<{}>", tcx.class_name(*def), list(args)),
+        TyData::Array { elem, len } => format!("[{};{len}]", show(elem)),
+        TyData::Ref(t, rw) => format!("&{}{}", if *rw { "rw " } else { "" }, show(t)),
+        TyData::ArenaRef(t) => format!("ArenaRef<{}>", show(t)),
+        TyData::AdapRef(t) => format!("Ref<{}>", show(t)),
+        _ => tcx.display(ty).to_string(),
+    }
+}
+
 /// The mangled capture types of every closure in `ty`, at any depth (`Holder<closure>` shows no captures).
 fn nested_captures(tcx: &TyCtx, ty: TyId, out: &mut Vec<String>) {
     match tcx.data(ty) {

@@ -6449,6 +6449,40 @@ Arenas
     ├── IfThen
     ├── IfThen
     └── IfThen
+== programs/build/closures/objects_with_different_callables.bork
+Arenas
+├── fun see
+│   └── p [Borrow ← call site]
+├── fun touch
+│   └── q [Borrow ← call site]
+├── fun seeAny
+│   └── p [Borrow ← call site]
+├── fun touchAny
+│   └── q [Borrow ← call site]
+├── fun idOf
+│   ├── a [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun signatures
+│   ├── n [Local]
+│   ├── o [Local]
+│   ├── p [Local]
+│   ├── q [Local]
+│   ├── a [Local]
+│   ├── Closure
+│   └── Closure
+│       └── x [Local]
+├── fun closures
+│   ├── n [Local]
+│   ├── o [Local]
+│   ├── p [Local]
+│   ├── q [Local]
+│   ├── a [Local]
+│   ├── Closure
+│   └── Closure
+└── fun main
+    └── n [Local]
 == programs/build/closures/outer_name_before_shadowing_decl.bork
 Arenas
 └── fun main

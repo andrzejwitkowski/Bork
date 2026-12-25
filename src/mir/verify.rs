@@ -15,7 +15,7 @@
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use super::body::*;
@@ -99,6 +99,40 @@ pub(super) fn compatible(tcx: &TyCtx, a: TyId, b: TyId, agreed: &mut Agreed) -> 
     }
     agreed.extend(seen);
     true
+}
+
+/// The class instances that some flow of the program takes for another one, and a name they share (#539). An object that is made as a `P<closure>` is a
+/// `P<() -> i32>` in a callee that asks for that; what is known about its fields has to be known under one name. Instances that never meet in a flow
+/// are never one object, and keep their own.
+pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> BTreeMap<String, String> {
+    use crate::mono::{class_instance_name, enum_instance_name, signature_name};
+    let mut met = Agreed::new();
+    for body in bodies {
+        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+        for block in &body.blocks {
+            let flows = block.stmts.iter().flat_map(|s| v.stmt_flows(&s.kind)).chain(block.term.iter().flat_map(|t| v.term_flows(&t.kind)));
+            for (_, dst, src) in flows {
+                if let (Some(a), Some(b)) = (dst, src) {
+                    compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(b), &mut met);
+                }
+            }
+        }
+    }
+    // What two such classes hold in one field is seen as each other too.
+    let fields = |t| class_instance_name(tcx, t).or_else(|| enum_instance_name(tcx, t)).and_then(|n| bodies[0].classes.get(&n));
+    let mut views = BTreeMap::new();
+    let mut work: Vec<_> = met.iter().copied().collect();
+    while let Some((a, b)) = work.pop() {
+        if let (Some(x), Some(y)) = (fields(a), fields(b)) {
+            for (f, g) in x.iter().zip(y) {
+                let mut inside = Agreed::new();
+                compatible(tcx, *f, *g, &mut inside);
+                work.extend(inside.into_iter().filter(|pair| met.insert(*pair)));
+            }
+        }
+        views.extend([a, b].into_iter().filter_map(|t| Some((class_instance_name(tcx, t)?, signature_name(tcx, t)))));
+    }
+    views
 }
 
 /// What flows where, and the types of the destination and the source (`None`: not a typed place).

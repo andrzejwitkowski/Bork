@@ -2569,7 +2569,8 @@ fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
 /// the type checker answer the same, in both directions. What differs on purpose is named at the end.
 #[test]
 fn the_flows_compare_types_as_the_type_checker_does() {
-    use super::{lease::ClassKey, verify::{compatible, Agreed}};
+    use super::verify::{compatible, Agreed};
+    use crate::mono::signature_name;
     use crate::ty::{ClosureKind, ParamIdx, TyData};
     let mut t = crate::frontend::check("class Cell<T> { value: T }\nclass Box<T> { value: T }\nenum Slot<T> { Empty, Held(value: T) }\nenum Pair<T> { Empty, Held(value: T) }\nclass N { id: i32 }\nfun f(a: Cell<i32>, b: Box<i32>, c: Slot<i32>, d: Pair<i32>, n: N) {}\nfun main() {}\n").tcx;
     let def = |t: &TyCtx, name: &str| t.def_named(name).unwrap_or_else(|| panic!("no {name}"));
@@ -2605,16 +2606,25 @@ fn the_flows_compare_types_as_the_type_checker_does() {
             let want = infer.unify(&mut t, a, b).is_ok();
             let got = [(a, b), (b, a)].map(|(a, b)| compatible(&t, a, b, &mut Agreed::new()));
             assert_eq!(got, [want; 2], "{} and {}", t.display(a), t.display(b));
-            // Two classes that fit each other are one for the facts about their fields. A name without a callable in it is a key of its own.
-            if let (Some(x), Some(y)) = (crate::mono::class_instance_name(&t, a), crate::mono::class_instance_name(&t, b)) {
-                let one = ClassKey::from(x.as_str()) == ClassKey::from(y.as_str());
-                assert!(!want || one, "{x} and {y}");
-                assert!(x == y || !one || x.contains("->") && y.contains("->"), "{x} and {y}");
-            }
+            // Two types that fit each other have one name for the facts about their fields (`verify::views`).
+            assert!(!want || signature_name(&t, a) == signature_name(&t, b), "{} and {}", t.display(a), t.display(b));
             (asked, fit) = (asked + 1, fit + usize::from(want && a != b));
         }
     }
     assert!(asked > 50_000 && fit > 200, "{asked} pairs, {fit} of two types fit");
+    // Of a callable that name leaves out the closure, its captures and the kind, at any depth, and keeps the signature.
+    let alike = [t.closure(vec![], int, ClosureKind::Fn, false, vec![]), t.closure(vec![], int, ClosureKind::FnMut, false, vec![adap]), t.func_of(ClosureKind::Fn, vec![], int), t.func_of(ClosureKind::FnOnce, vec![], int)];
+    let others = [t.func_of(ClosureKind::Fn, vec![int], int), t.func_of(ClosureKind::Fn, vec![], boolean), t.func_of(ClosureKind::Fn, vec![], adap), t.func_of(ClosureKind::Fn, vec![], plain), int, adap, plain];
+    let mut name = |x| {
+        let x = t.array(x, 2);
+        let x = t.enum_ty(slot, vec![x]);
+        let x = t.class(cell, vec![x]);
+        signature_name(&t, x)
+    };
+    let one = name(alike[0]);
+    assert!(alike.iter().all(|x| name(*x) == one));
+    let all: std::collections::BTreeSet<String> = others.iter().map(|x| name(*x)).chain([one]).collect();
+    assert_eq!(all.len(), others.len() + 1, "{all:?}");
     // Not an equality: both fit the function type, and not each other.
     let (f, g) = (t.closure(vec![], int, ClosureKind::Fn, false, vec![]), t.closure(vec![], int, ClosureKind::Fn, false, vec![]));
     let function = t.func_of(ClosureKind::Fn, vec![], int);

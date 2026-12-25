@@ -565,6 +565,13 @@ programs/build/closures/move_vec_capture.bork: 588..592 Node Dynamic Program
 programs/build/closures/move_vec_capture.bork: 3685..3688 Vec<ArenaRef<Node>> Lexical LexicalScope(8)
 programs/build/closures/move_vec_capture.bork: 3685..3688 Vec<i32> Lexical LexicalScope(8)
 programs/build/closures/non_move_ref_capture.bork: 345..349 Node Dynamic Program
+programs/build/closures/objects_with_different_callables.bork: 763..768 Other Dynamic LexicalScope(7)
+programs/build/closures/objects_with_different_callables.bork: 798..799 P<()->i32> Lexical LexicalScope(7)
+programs/build/closures/objects_with_different_callables.bork: 842..843 P<(i32)->i32> Lexical LexicalScope(7)
+programs/build/closures/objects_with_different_callables.bork: 991..996 Other Dynamic LexicalScope(10)
+programs/build/closures/objects_with_different_callables.bork: 1012..1013 P<closure#2()->i32> Lexical LexicalScope(10)
+programs/build/closures/objects_with_different_callables.bork: 1039..1040 P<closure#3()->i32> Lexical LexicalScope(10)
+programs/build/closures/objects_with_different_callables.bork: 1186..1187 N Dynamic Program
 programs/build/closures/owned_values_with_refs.bork: 822..826 Node Dynamic Program
 programs/build/closures/owned_values_with_refs.bork: 955..963 Link Lexical LexicalScope(8)
 programs/build/closures/owned_values_with_refs.bork: 1218..1224 Holder Lexical LexicalScope(8)

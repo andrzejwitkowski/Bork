@@ -219,3 +219,18 @@ fn a_body_compares_a_pair_of_types_once_for_all_its_flows() {
         }
     }
 }
+
+/// Only instances that meet in a flow share a name, with what they hold in one field: `inner` is given a `Wrap<() -> i32>`, and the `P<() -> i32>` in it is a
+/// type no flow has on its own. `Q` is made with two callables that never meet.
+#[test]
+fn instances_a_flow_takes_for_each_other_share_a_name_and_so_does_what_they_hold() {
+    let source = "class P<T> { f: T }\nclass Wrap<T> { p: ArenaRef<P<T>> }\nclass Q<T> { f: T }\nfun inner(w: &Wrap<() -> i32>) {}\nfun any<T>(q: &Q<T>) {}\n\
+fun main() {\n    val w = Wrap(P({ -> 1 }))\n    inner(&w)\n    val a = Q({ -> 1 })\n    val b = Q({ -> 2 })\n    val c: Q<() -> i32> = Q({ -> 3 })\n    any(&a)\n    any(&b)\n    any(&c)\n}\n";
+    let (tcx, bodies) = build(source);
+    let views = Summaries::of(&bodies, &tcx).views;
+    let of = |class: &str| views.iter().filter(|(k, _)| k.starts_with(class)).map(|(k, v)| (k.split('#').next().unwrap(), v.as_str())).collect::<Vec<_>>();
+    for class in ["P", "Wrap"] {
+        assert_eq!(of(&format!("{class}<")), [(&*format!("{class}<()->i32>"), &*format!("{class}<()->i32>")), (&*format!("{class}<closure"), &*format!("{class}<()->i32>"))], "{views:?}");
+    }
+    assert_eq!(of("Q<"), [], "{views:?}");
+}

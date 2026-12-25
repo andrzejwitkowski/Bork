@@ -962,6 +962,14 @@ programs/build/closures/nested_fnmut_assigns_fresh_string.bork::main() -> i32
 programs/build/closures/nested_fnmut_updates_outer.bork::main() -> i32
 programs/build/closures/non_move_ref_capture.bork::apply(f: ()->i32) -> i32
 programs/build/closures/non_move_ref_capture.bork::main() -> i32
+programs/build/closures/objects_with_different_callables.bork::see(p: &P<()->i32>) -> i32
+programs/build/closures/objects_with_different_callables.bork::touch(q: &rw P<(i32)->i32>) -> unit
+programs/build/closures/objects_with_different_callables.bork::seeAny(p: &P<T0>) -> i32
+programs/build/closures/objects_with_different_callables.bork::touchAny(q: &rw P<T0>) -> unit
+programs/build/closures/objects_with_different_callables.bork::idOf(a: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::signatures(n: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::closures(n: ArenaRef<N>) -> i32
+programs/build/closures/objects_with_different_callables.bork::main() -> i32
 programs/build/closures/outer_name_before_shadowing_decl.bork::main() -> i32
 programs/build/closures/owned_values_with_refs.bork::apply(f: ()->i32) -> i32
 programs/build/closures/owned_values_with_refs.bork::once(f: T0) -> i32

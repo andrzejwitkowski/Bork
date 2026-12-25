@@ -6541,6 +6541,368 @@ fn main$closure0 (parent=true, sink=false) {
     }
 }
 
+== closures/objects_with_different_callables.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: ArenaRef<N> [Temp]
+  let _5: ArenaRef<N> [Val] n
+  let _6: ArenaRef<N> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<N> [Temp]
+  let _9: i32 [Temp]
+  let _10: i32 [Temp]
+  let _11: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 7  // label "N.id": i32 decl owner=fresh2
+    _4 = ref_create source=current target=object_arena(_3) copy _3
+    _5 = move _4  // label "n": ArenaRef<N> decl
+    register_drop current _5 RefSlot
+    _6 = ref_clone copy _5
+    _7 = call signatures(move _6) +current -> bb1
+  bb1:
+    _8 = ref_clone copy _5
+    _9 = call closures(move _8) +current -> bb2
+  bb2:
+    _10 = add(copy _7, copy _9)
+    _11 = add(copy _10, 2)
+    _0 = copy _11
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn signatures (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<N> [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Other [Temp]
+  let _5: ArenaRef<Other> [Temp]
+  let _6: ArenaRef<Other> [Val] o
+  let _7: closure#0()->i32 [Temp]
+  let _8: ArenaRef<N> [Temp]
+  let _9: P<()->i32> [Temp]
+  let _10: P<()->i32> [Val] p
+  let _11: closure#1(i32)->i32 [Temp]
+  let _12: ArenaRef<N> [Temp]
+  let _13: P<(i32)->i32> [Temp]
+  let _14: P<(i32)->i32> [Var] q
+  let _15: &P<()->i32> [Temp]
+  let _16: i32 [Temp]
+  let _17: i32 [Val] a
+  let _18: &rw P<(i32)->i32> [Temp]
+  let _19: unit [Temp]
+  let _20: ArenaRef<N> [Temp]
+  let _21: i32 [Temp]
+  let _22: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    register_drop current _1 RefSlot
+    _3 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _3
+    _4 = alloc Object { class: "Other" } in fresh3  // label "Other": Other
+    _4.0 = 1  // label "Other.id": i32 decl owner=fresh3
+    _5 = ref_create source=current target=object_arena(_4) copy _4
+    _6 = move _5  // label "o": ArenaRef<Other> decl
+    register_drop current _6 RefSlot
+    _7 = closure signatures$closure0() in current
+    _8 = ref_clone copy _1
+    _9 = alloc Object { class: "P<()->i32>" } in current  // label "P<()->i32>": P<()->i32>
+    _9.0 = copy _7  // label "P<()->i32>.f": ()->i32 decl owner=current
+    ref_store_fresh _9.1 owner=current move _8  // label "P<()->i32>.link": ArenaRef<N> decl owner=current
+    register_drop current _9.1 RefSlot
+    _10 = copy _9  // label "p": P<()->i32> decl
+    _11 = closure signatures$closure1() in current
+    _12 = ref_clone copy _1
+    _13 = alloc Object { class: "P<(i32)->i32>" } in current  // label "P<(i32)->i32>": P<(i32)->i32>
+    _13.0 = copy _11  // label "P<(i32)->i32>.f": (i32)->i32 decl owner=current
+    ref_store_fresh _13.1 owner=current move _12  // label "P<(i32)->i32>.link": ArenaRef<N> decl owner=current
+    register_drop current _13.1 RefSlot
+    _14 = copy _13  // label "q": P<(i32)->i32> decl
+    _15 = borrow _10
+    _16 = call see(copy _15) +current -> bb1
+  bb1:
+    _17 = copy _16  // label "a": i32 decl
+    _18 = borrow_rw _14
+    _19 = call touch(copy _18) +current -> bb2
+  bb2:
+    _20 = ref_clone copy _10.1
+    _21 = call idOf(move _20) +current -> bb3
+  bb3:
+    _22 = add(copy _17, copy _21)
+    _0 = copy _22
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn closures (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<N> [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Other [Temp]
+  let _5: ArenaRef<Other> [Temp]
+  let _6: ArenaRef<Other> [Val] o
+  let _7: closure#2()->i32 [Temp]
+  let _8: ArenaRef<N> [Temp]
+  let _9: P<closure#2()->i32> [Temp]
+  let _10: P<closure#2()->i32> [Val] p
+  let _11: closure#3()->i32 [Temp]
+  let _12: ArenaRef<N> [Temp]
+  let _13: P<closure#3()->i32> [Temp]
+  let _14: P<closure#3()->i32> [Var] q
+  let _15: &P<closure#2()->i32> [Temp]
+  let _16: i32 [Temp]
+  let _17: i32 [Val] a
+  let _18: &rw P<closure#3()->i32> [Temp]
+  let _19: unit [Temp]
+  let _20: ArenaRef<N> [Temp]
+  let _21: i32 [Temp]
+  let _22: i32 [Temp]
+  let _23: i32 [Temp]
+  let _24: i32 [Temp]
+  let _25: i32 [Temp]
+  let _26: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    register_drop current _1 RefSlot
+    _3 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _3
+    _4 = alloc Object { class: "Other" } in fresh3  // label "Other": Other
+    _4.0 = 1  // label "Other.id": i32 decl owner=fresh3
+    _5 = ref_create source=current target=object_arena(_4) copy _4
+    _6 = move _5  // label "o": ArenaRef<Other> decl
+    register_drop current _6 RefSlot
+    _7 = closure closures$closure0() in current
+    _8 = ref_clone copy _1
+    _9 = alloc Object { class: "P<closure#2()->i32>" } in current  // label "P<closure#2()->i32>": P<closure#2()->i32>
+    _9.0 = copy _7  // label "P<closure#2()->i32>.f": closure#2()->i32 decl owner=current
+    ref_store_fresh _9.1 owner=current move _8  // label "P<closure#2()->i32>.link": ArenaRef<N> decl owner=current
+    register_drop current _9.1 RefSlot
+    _10 = copy _9  // label "p": P<closure#2()->i32> decl
+    _11 = closure closures$closure1() in current
+    _12 = ref_clone copy _1
+    _13 = alloc Object { class: "P<closure#3()->i32>" } in current  // label "P<closure#3()->i32>": P<closure#3()->i32>
+    _13.0 = copy _11  // label "P<closure#3()->i32>.f": closure#3()->i32 decl owner=current
+    ref_store_fresh _13.1 owner=current move _12  // label "P<closure#3()->i32>.link": ArenaRef<N> decl owner=current
+    register_drop current _13.1 RefSlot
+    _14 = copy _13  // label "q": P<closure#3()->i32> decl
+    _15 = borrow _10
+    _16 = call seeAny<closure#2()->i32>(copy _15) +current -> bb1
+  bb1:
+    _17 = copy _16  // label "a": i32 decl
+    _18 = borrow_rw _14
+    _19 = call touchAny<closure#3()->i32>(copy _18) +current -> bb2
+  bb2:
+    _20 = ref_clone copy _10.1
+    _21 = call idOf(move _20) +current -> bb3
+  bb3:
+    _22 = add(copy _17, copy _21)
+    _23 = call_closure copy _10.0() +current -> bb4
+  bb4:
+    _24 = add(copy _22, copy _23)
+    _25 = call_closure copy _14.0() +current -> bb5
+  bb5:
+    _26 = add(copy _24, copy _25)
+    _0 = copy _26
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn see (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: &P<()->i32> [Arg] p
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<N> [Temp]
+  let _4: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = ref_clone copy _1.1
+    _4 = call idOf(move _3) +current -> bb1
+  bb1:
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn touch (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: &rw P<(i32)->i32> [Arg] q
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    ref_store _1.1 owner=object_arena(_1) none
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn idOf (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<N> [Arg] a
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  let _4: ArenaRef<N> [Temp]
+  let _5: unit [Temp]
+  let _6: &N [Val]
+  let _7: bool [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _4 = ref_clone copy _1
+    (_5, _6, _7) = observe copy _4
+    ref_drop move _4
+    switch copy _7 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _9
+    _3 = 0
+    storage_dead _9
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _8
+    observation_register current _5
+    _3 = copy _6.0
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    goto bb1
+}
+
+fn seeAny<closure#2()->i32> (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: &P<closure#2()->i32> [Arg] p
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<N> [Temp]
+  let _4: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = ref_clone copy _1.1
+    _4 = call idOf(move _3) +current -> bb1
+  bb1:
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn touchAny<closure#3()->i32> (parent=true, sink=false) {
+  let _0: unit [Return]
+  let _1: &rw P<closure#3()->i32> [Arg] q
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    ref_store _1.1 owner=object_arena(_1) none
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn signatures$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _0 = 1
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn signatures$closure1 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] x
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _0 = copy _1
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn closures$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _0 = 1
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn closures$closure1 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    _0 = 2
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
 == closures/outer_name_before_shadowing_decl.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]

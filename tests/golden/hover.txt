@@ -174,6 +174,7 @@ programs/build/closures/move_vec_capture.bork: hits=104 hash=05a0f04d7370ed45
 programs/build/closures/nested_fnmut_assigns_fresh_string.bork: hits=59 hash=c2c2db9ab11d57d3
 programs/build/closures/nested_fnmut_updates_outer.bork: hits=39 hash=1bbf6b0413abf5a7
 programs/build/closures/non_move_ref_capture.bork: hits=164 hash=b050f665d0d5755b
+programs/build/closures/objects_with_different_callables.bork: hits=61 hash=fb5763953a28c197
 programs/build/closures/outer_name_before_shadowing_decl.bork: hits=18 hash=32de009bebc3569e
 programs/build/closures/owned_values_with_refs.bork: hits=138 hash=c8c2b01d20626e46
 programs/build/closures/trailing_with_capture.bork: hits=26 hash=8e762c9b32a32c8a
