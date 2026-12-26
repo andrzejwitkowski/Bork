@@ -558,3 +558,104 @@ fn closure_capture_modes_are_independent_of_call_kind() {
         assert_eq!(actual, expected, "{label}");
     }
 }
+
+#[test]
+fn p1_5_topo_order_dag_valid_shapes_and_cycle_rejection() {
+    use crate::typeck::topo_order_dag;
+
+    // Linear chain: 0 -> 1 -> 2 -> 3 (dependencies appear before dependents).
+    let linear = vec![vec![1], vec![2], vec![3], vec![]];
+    assert_eq!(topo_order_dag(&linear), Ok(vec![3, 2, 1, 0]));
+
+    // Wide fan-out: 0 -> {1, 2, 3, 4}.
+    let wide = vec![vec![1, 2, 3, 4], vec![], vec![], vec![], vec![]];
+    let ord = topo_order_dag(&wide).expect("wide DAG ok");
+    assert_eq!(ord.last(), Some(&0));
+    assert_eq!(ord.len(), 5);
+
+    // Diamond: 0 -> {1, 2}, 1 -> 3, 2 -> 3.
+    let diamond = vec![vec![1, 2], vec![3], vec![3], vec![]];
+    let ord = topo_order_dag(&diamond).expect("diamond DAG ok");
+    let pos = |x: usize| ord.iter().position(|&v| v == x).unwrap();
+    assert!(pos(3) < pos(1) && pos(3) < pos(2) && pos(1) < pos(0) && pos(2) < pos(0));
+
+    // Deep chain (10,000 nodes, proves iterative DFS zero stack overflow).
+    let n = 10_000;
+    let mut deep: Vec<Vec<usize>> = (1..n).map(|i| vec![i]).collect();
+    deep.push(vec![]);
+    let ord = topo_order_dag(&deep).expect("deep DAG ok");
+    assert_eq!(ord.len(), n);
+    assert_eq!(ord[0], n - 1);
+    assert_eq!(ord[n - 1], 0);
+
+    // Self-edge rejected.
+    assert_eq!(topo_order_dag(&[vec![0]]), Err((0, 0)));
+    // 2-cycle rejected.
+    assert_eq!(topo_order_dag(&[vec![1], vec![0]]), Err((1, 0)));
+    // 3-cycle rejected.
+    assert_eq!(topo_order_dag(&[vec![1], vec![2], vec![0]]), Err((2, 0)));
+}
+
+#[test]
+fn p1_5_late_capture_mode_update_runs_when_closure_kind_stays_unchanged() {
+    use crate::constants::ConstantTable;
+    use crate::defs::DefTable;
+    use crate::hir::{CaptureMode, Prim};
+    use crate::span::AstId;
+    use crate::ty::{ClosureKind, TyCtx};
+    use crate::typeck::captures::{CaptureFact, ClosureSummary};
+    use crate::typeck::env::Env;
+    use crate::typeck::propagate_late_closure_summaries;
+    use std::collections::HashMap;
+
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(Prim::I32);
+    let fn_mut_ty = tcx.func_of(ClosureKind::FnMut, vec![], int);
+    let clo_ty = tcx.closure(vec![], int, ClosureKind::FnOnce, false, vec![int, fn_mut_ty, int]);
+    let crate::ty::TyData::Closure { id: cid, .. } = *tcx.data(clo_ty) else { unreachable!() };
+    let ast_id = AstId(42);
+
+    let defs = DefTable::build(&crate::ast::Program {
+        constants: vec![],
+        classes: vec![],
+        enums: vec![],
+        functions: vec![],
+        traits: vec![],
+        impls: vec![],
+    });
+    let fun_sigs = HashMap::new();
+    let classes = HashMap::new();
+    let enums = HashMap::new();
+    let traits = HashMap::new();
+    let impls = HashMap::new();
+    let constants = ConstantTable::default();
+    let mut env = Env::new(&defs, &mut tcx, &fun_sigs, &classes, &enums, &traits, &impls, &constants);
+
+    // Closure was already `FnOnce` due to `c` (moved_explicit). After settle, `a` resolved to `FnMut`,
+    // keeping `ClosureKind::FnOnce` UNCHANGED while requiring `a` to change `ByValue -> ByAddress`!
+    env.closure_summaries.push(ClosureSummary {
+        cid,
+        ast_id,
+        span: None,
+        is_move: false,
+        old_kind: ClosureKind::FnOnce,
+        old_modes: vec![CaptureMode::InPlace, CaptureMode::ByValue, CaptureMode::ByValue],
+        captures: vec![
+            CaptureFact { name: "c".into(), ty: int, assigned: false, moved_explicit: true, called: false, read_value: false },
+            CaptureFact { name: "a".into(), ty: fn_mut_ty, assigned: false, moved_explicit: false, called: true, read_value: false },
+            CaptureFact { name: "b".into(), ty: int, assigned: false, moved_explicit: false, called: false, read_value: false },
+        ],
+        field_calls: vec![],
+    });
+    // Note: `c` is non-copy so `moved_non_copy` stays true; use a `Ref<i32>` so `is_trivially_copy` is false!
+    let ref_ty = env.tcx.arena_ref(int);
+    env.closure_summaries[0].captures[0].ty = ref_ty;
+
+    let updated = propagate_late_closure_summaries(&mut env);
+    assert!(env.diagnostics.is_empty(), "unexpected diagnostics: {:?}", env.diagnostics);
+    assert_eq!(
+        updated.get(&ast_id),
+        Some(&vec![CaptureMode::InPlace, CaptureMode::ByAddress, CaptureMode::ByValue]),
+        "CaptureMode must update even when ClosureKind stays FnOnce"
+    );
+}

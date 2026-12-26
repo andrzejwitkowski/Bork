@@ -42,6 +42,7 @@ pub(crate) struct AffinityWork {
     pub aux_struct_count: usize,
     pub heap_realloc_events: usize,
     pub max_aux_bytes: usize,
+    pub active_frames_peak_bytes: usize,
 }
 
 #[cfg(test)]
@@ -63,6 +64,7 @@ thread_local! {
             aux_struct_count: 0,
             heap_realloc_events: 0,
             max_aux_bytes: 0,
+            active_frames_peak_bytes: 0,
         })
     };
 }
@@ -238,6 +240,8 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
         LoopOuter,
         /// Short-circuit `lhs && rhs`: pops `rhs_ft` and `lhs_ft`, pushes `lhs_ft`.
         CombineShortCircuit,
+        /// Discards `n` booleans from `vals` (for `PresenceMatch` tail guards guarded by `head`).
+        Discard(usize),
     }
 
     let mut arm_ft: Vec<bool> = Vec::new();
@@ -256,7 +260,7 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
             FtTask::BlockExit(n) => {
                 let mut ok = true;
                 for _ in 0..n {
-                    ok &= vals.pop().unwrap_or(true);
+                    ok &= vals.pop().expect("BlockExit vals stack underflow");
                 }
                 vals.push(ok);
             }
@@ -385,8 +389,7 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
                 }
                 HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
                     let n_arms = if none_block.is_some() { 2 } else { 1 };
-                    let hdr_count = 1 + bindings.tail.len();
-                    stack.push(FtTask::CombineAnd(hdr_count + 1));
+                    stack.push(FtTask::CombineAnd(2));
                     stack.push(FtTask::CombineBranch { n_arms, has_implicit_empty_else: none_block.is_none() });
                     if let Some(nb) = none_block {
                         stack.push(FtTask::ExitArm);
@@ -396,8 +399,13 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
                     stack.push(FtTask::ExitArm);
                     stack.push(FtTask::BlockEnter(some_block));
                     stack.push(FtTask::EnterArm);
-                    for b in bindings.tail.iter().rev() {
-                        stack.push(FtTask::Expr(&b.value));
+                    if !bindings.tail.is_empty() {
+                        // Tail guards run conditionally after `head`, so their booleans do not make
+                        // the whole `PresenceMatch` diverge; only reserve/match their inner arm slots.
+                        stack.push(FtTask::Discard(bindings.tail.len()));
+                        for b in bindings.tail.iter().rev() {
+                            stack.push(FtTask::Expr(&b.value));
+                        }
                     }
                     stack.push(FtTask::Expr(&bindings.head.value));
                 }
@@ -419,34 +427,40 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
             }
             FtTask::ExitArm => {
                 let slot = active_slots.pop().expect("active arm slot");
-                let ft = *vals.last().unwrap_or(&true);
+                let ft = *vals.last().expect("ExitArm vals stack underflow");
                 arm_ft[slot] = ft;
             }
             FtTask::CombineAnd(n) => {
                 let mut ok = true;
                 for _ in 0..n {
-                    ok &= vals.pop().unwrap_or(true);
+                    ok &= vals.pop().expect("CombineAnd vals stack underflow");
                 }
                 vals.push(ok);
             }
             FtTask::CombineBranch { n_arms, has_implicit_empty_else } => {
                 let mut any = has_implicit_empty_else;
                 for _ in 0..n_arms {
-                    any |= vals.pop().unwrap_or(true);
+                    any |= vals.pop().expect("CombineBranch vals stack underflow");
                 }
                 vals.push(any);
             }
             FtTask::CombineShortCircuit => {
-                let _rhs_ft = vals.pop().unwrap_or(true);
-                let lhs_ft = vals.pop().unwrap_or(true);
+                let _rhs_ft = vals.pop().expect("CombineShortCircuit rhs underflow");
+                let lhs_ft = vals.pop().expect("CombineShortCircuit lhs underflow");
                 vals.push(lhs_ft);
             }
+            FtTask::Discard(n) => {
+                for _ in 0..n {
+                    let _ = vals.pop().expect("Discard vals stack underflow");
+                }
+            }
             FtTask::LoopOuter => {
-                let _ = vals.pop();
+                let _ = vals.pop().expect("LoopOuter vals stack underflow");
                 vals.push(true);
             }
         }
     }
+    debug_assert_eq!(vals.len(), 1, "compute_falls_through unbalanced vals stack");
     arm_ft
 }
 
@@ -474,9 +488,13 @@ enum WorkItem<'a> {
     Declare(&'a str, TyId),
     /// Declares all `HirPat::Bind` names in a pattern.
     DeclarePat(&'a HirPat),
-    /// Loop control markers.
+    /// Loop control markers (`saved_unreachable` is pushed at `EnterLoop`, so `For` saves AFTER `iter`).
     EnterLoop,
-    ExitLoop { saved_unreachable: bool, shadow_mark: usize },
+    ExitLoop { shadow_mark: usize },
+    /// Saves `(shadow_mark, unreachable)` across `PresenceMatch` tail guards so `head` shadows outer names
+    /// during tail evaluation without leaking into `none_block` or making `PresenceMatch` diverge.
+    EnterPresenceTail,
+    ExitPresenceTail,
     /// Branch lifecycle markers.
     BeginBranch { has_implicit_empty_else: bool },
     EnterArm,
@@ -491,6 +509,13 @@ struct BranchFrame {
     active_arm: Option<ArmFrame>,
 }
 
+struct Frame<'a> {
+    checker: AffinityChecker<'a>,
+    work: Vec<WorkItem<'a>>,
+    #[cfg(test)]
+    last_bytes: usize,
+}
+
 struct AffinityChecker<'a> {
     tcx: &'a TyCtx,
     fn_name: &'a str,
@@ -502,17 +527,21 @@ struct AffinityChecker<'a> {
     cur_div: Option<ArmId>,
     div_undo: Vec<(BindingId, Option<ArmId>, Option<ArmId>)>,
     cur_loop_depth: u32,
+    loop_saved_unreachable: Vec<bool>,
+    presence_tail_saved: Vec<(usize, bool)>,
     arm_ft: Vec<bool>,
     arm_ft_cursor: usize,
     unreachable: bool,
     branch_stack: Vec<BranchFrame>,
-    diagnostics: Vec<Diagnostic>,
+    /// Incremental byte capacity of all `BranchFrame::falling_arms` vectors (`O(1)` accounting, `P1-7`).
+    #[cfg(test)]
+    branch_falling_bytes: usize,
 }
 
 impl<'a> AffinityChecker<'a> {
     fn new(tcx: &'a TyCtx, fn_name: &'a str, arm_ft: Vec<bool>) -> Self {
         aff_add!(instances_checked, 1);
-        aff_add!(aux_struct_count, 7);
+        aff_add!(aux_struct_count, 8);
         Self {
             tcx,
             fn_name,
@@ -524,30 +553,32 @@ impl<'a> AffinityChecker<'a> {
             cur_div: None,
             div_undo: Vec::new(),
             cur_loop_depth: 0,
+            loop_saved_unreachable: Vec::new(),
+            presence_tail_saved: Vec::new(),
             arm_ft,
             arm_ft_cursor: 0,
             unreachable: false,
             branch_stack: Vec::new(),
-            diagnostics: Vec::new(),
+            #[cfg(test)]
+            branch_falling_bytes: 0,
         }
     }
 
     #[cfg(test)]
-    fn record_aux_bytes(&self, work_cap: usize) {
-        let pending_arms_bytes: usize = self
-            .branch_stack
-            .iter()
-            .map(|b| b.falling_arms.capacity() * std::mem::size_of::<ArmId>())
-            .sum::<usize>()
-            + self.branch_stack.capacity() * std::mem::size_of::<BranchFrame>();
-        let total = self.bindings.capacity() * std::mem::size_of::<BindingState>()
+    fn own_aux_bytes(&self, work_cap: usize) -> usize {
+        let name_map_bytes =
+            self.name_to_id.capacity() * (std::mem::size_of::<&'a str>() + std::mem::size_of::<BindingId>() + 1);
+        self.bindings.capacity() * std::mem::size_of::<BindingState>()
+            + name_map_bytes
             + self.uf.aux_bytes()
             + self.shadow_undo.capacity() * std::mem::size_of::<(&'a str, Option<BindingId>)>()
             + self.div_undo.capacity() * std::mem::size_of::<(BindingId, Option<ArmId>, Option<ArmId>)>()
+            + self.loop_saved_unreachable.capacity() * std::mem::size_of::<bool>()
+            + self.presence_tail_saved.capacity() * std::mem::size_of::<(usize, bool)>()
             + self.arm_ft.capacity() * std::mem::size_of::<bool>()
             + work_cap * std::mem::size_of::<WorkItem<'a>>()
-            + pending_arms_bytes;
-        aff_max!(max_aux_bytes, total);
+            + self.branch_stack.capacity() * std::mem::size_of::<BranchFrame>()
+            + self.branch_falling_bytes
     }
 
     fn is_moved(&mut self, id: BindingId) -> bool {
@@ -611,20 +642,20 @@ impl<'a> AffinityChecker<'a> {
         }
     }
 
-    fn consume(&mut self, name: &'a str, span: Option<Span>) {
+    fn consume(&mut self, name: &'a str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) {
         if self.unreachable {
             return;
         }
         let Some(&id) = self.name_to_id.get(name) else { return };
         if self.is_moved(id) {
-            self.diagnostics.push(super::error(
+            diagnostics.push(super::error(
                 format!("use of `FnOnce` `{name}` after move in `{}`", self.fn_name),
                 span,
             ));
             return;
         }
         if self.bindings[id.0 as usize].loop_depth < self.cur_loop_depth {
-            self.diagnostics.push(super::error(
+            diagnostics.push(super::error(
                 format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name),
                 span,
             ));
@@ -643,293 +674,403 @@ impl<'a> AffinityChecker<'a> {
         self.bindings[id.0 as usize].moved_in = Some(self.cur_arm);
     }
 
-    fn run_block(&mut self, root: &'a HirBlock) {
-        let mut work: Vec<WorkItem<'a>> = vec![WorkItem::Block(root)];
-        while let Some(item) = work.pop() {
-            #[cfg(test)]
-            self.record_aux_bytes(work.capacity());
-            match item {
-                WorkItem::Block(b) => {
-                    let mark = self.shadow_undo.len();
-                    push_tracked(&mut work, WorkItem::PopScope(mark));
-                    for s in b.stmts.iter().rev() {
-                        push_tracked(&mut work, WorkItem::Stmt(s));
-                    }
+    fn step_work(
+        &mut self,
+        item: WorkItem<'a>,
+        work: &mut Vec<WorkItem<'a>>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Frame<'a>> {
+        match item {
+            WorkItem::Block(b) => {
+                let mark = self.shadow_undo.len();
+                push_tracked(work, WorkItem::PopScope(mark));
+                for s in b.stmts.iter().rev() {
+                    push_tracked(work, WorkItem::Stmt(s));
                 }
-                WorkItem::PopScope(mark) => self.restore_shadows(mark),
-                WorkItem::Stmt(s) => {
-                    aff_add!(hir_nodes_visited, 1);
-                    match s {
-                        HirStmt::Return { value } => {
-                            push_tracked(&mut work, WorkItem::MarkUnreachable);
-                            if let Some(v) = value {
-                                push_tracked(&mut work, WorkItem::Expr(v));
+            }
+            WorkItem::PopScope(mark) => self.restore_shadows(mark),
+            WorkItem::Stmt(s) => {
+                aff_add!(hir_nodes_visited, 1);
+                match s {
+                    HirStmt::Return { value } => {
+                        push_tracked(work, WorkItem::MarkUnreachable);
+                        if let Some(v) = value {
+                            push_tracked(work, WorkItem::Expr(v));
+                        }
+                    }
+                    HirStmt::Break { .. } | HirStmt::Continue { .. } => self.unreachable = true,
+                    HirStmt::Block(b) => push_tracked(work, WorkItem::Block(b)),
+                    HirStmt::MoveBlock { captures, body } => {
+                        push_tracked(work, WorkItem::Block(body));
+                        if let Some(caps) = captures {
+                            for name in caps.iter().rev() {
+                                push_tracked(work, WorkItem::ConsumeIdent(name, body.span));
                             }
                         }
-                        HirStmt::Break { .. } | HirStmt::Continue { .. } => self.unreachable = true,
-                        HirStmt::Block(b) => push_tracked(&mut work, WorkItem::Block(b)),
-                        HirStmt::MoveBlock { captures, body } => {
-                            push_tracked(&mut work, WorkItem::Block(body));
-                            if let Some(caps) = captures {
-                                for name in caps.iter().rev() {
-                                    push_tracked(&mut work, WorkItem::ConsumeIdent(name, body.span));
+                    }
+                    HirStmt::VarDecl { name, ty, value, .. } => {
+                        push_tracked(work, WorkItem::Declare(name, *ty));
+                        push_tracked(work, WorkItem::Expr(value));
+                    }
+                    HirStmt::Expr(e) => push_tracked(work, WorkItem::Expr(e)),
+                    HirStmt::Assign { target, value } => {
+                        push_tracked(work, WorkItem::Expr(value));
+                        if let Some(idx) = target.index() {
+                            push_tracked(work, WorkItem::Expr(idx));
+                        }
+                        if let Some(recv) = target.receiver() {
+                            push_tracked(work, WorkItem::Expr(recv));
+                        }
+                    }
+                    HirStmt::For { name, iter, body } => {
+                        // INV-3.1a: `iter` runs ONCE at outer loop_depth; `EnterLoop` saves `unreachable`
+                        // AFTER `iter` runs (matching `compute_falls_through`), then `body` runs at `cur_loop_depth + 1`.
+                        let shadow_mark = self.shadow_undo.len();
+                        push_tracked(work, WorkItem::ExitLoop { shadow_mark });
+                        push_tracked(work, WorkItem::Block(body));
+                        // `for` loop variable is `i32` (never `FnOnce`), still declare to respect shadowing!
+                        push_tracked(work, WorkItem::Declare(name, self.tcx.prim_id(crate::hir::Prim::I32)));
+                        push_tracked(work, WorkItem::EnterLoop);
+                        push_tracked(work, WorkItem::Expr(iter));
+                    }
+                    HirStmt::While { cond, body } => {
+                        // INV-3.1a: `while` condition runs on EVERY back-edge, so `cur_loop_depth += 1` BEFORE `cond`!
+                        let shadow_mark = self.shadow_undo.len();
+                        push_tracked(work, WorkItem::ExitLoop { shadow_mark });
+                        push_tracked(work, WorkItem::Block(body));
+                        push_tracked(work, WorkItem::Expr(cond));
+                        push_tracked(work, WorkItem::EnterLoop);
+                    }
+                }
+            }
+            WorkItem::Expr(e) => {
+                aff_add!(hir_nodes_visited, 1);
+                match &e.kind {
+                    HirExprKind::Int { .. }
+                    | HirExprKind::Float { .. }
+                    | HirExprKind::Bool { .. }
+                    | HirExprKind::Str { .. }
+                    | HirExprKind::None => {}
+                    HirExprKind::Ident { name, use_kind } => {
+                        if !matches!(use_kind, UseKind::Borrow) {
+                            self.consume(name, e.span, diagnostics);
+                        }
+                    }
+                    HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, .. } => {
+                        // Borrowing observes without consuming `FnOnce`.
+                    }
+                    HirExprKind::Some(inner)
+                    | HirExprKind::RefCreate(inner)
+                    | HirExprKind::ArenaToRef(inner)
+                    | HirExprKind::RefToArena(inner)
+                    | HirExprKind::Unary { expr: inner, .. }
+                    | HirExprKind::ObjectField { receiver: inner, .. }
+                    | HirExprKind::Field { receiver: inner, .. } => {
+                        push_tracked(work, WorkItem::Expr(inner));
+                    }
+                    HirExprKind::Index { receiver, index, .. } => {
+                        push_tracked(work, WorkItem::Expr(index));
+                        push_tracked(work, WorkItem::Expr(receiver));
+                    }
+                    HirExprKind::Slice { receiver, lo, hi } => {
+                        push_tracked(work, WorkItem::Expr(hi));
+                        push_tracked(work, WorkItem::Expr(lo));
+                        push_tracked(work, WorkItem::Expr(receiver));
+                    }
+                    HirExprKind::Binary { op: BinOp::And | BinOp::Or | BinOp::Elvis, lhs, rhs } => {
+                        // INV-3.1a: `lhs` unconditional, `rhs` conditional with implicit empty else!
+                        push_tracked(work, WorkItem::EndBranch);
+                        push_tracked(work, WorkItem::ExitArm);
+                        push_tracked(work, WorkItem::Expr(rhs));
+                        push_tracked(work, WorkItem::EnterArm);
+                        push_tracked(work, WorkItem::BeginBranch { has_implicit_empty_else: true });
+                        push_tracked(work, WorkItem::Expr(lhs));
+                    }
+                    HirExprKind::Binary { lhs, rhs, .. } => {
+                        push_tracked(work, WorkItem::Expr(rhs));
+                        push_tracked(work, WorkItem::Expr(lhs));
+                    }
+                    HirExprKind::ArrayLit { elements }
+                    | HirExprKind::ObjectConstruct { fields: elements, .. }
+                    | HirExprKind::EnumConstruct { fields: elements, .. }
+                    | HirExprKind::MakeClosure { captures: elements, .. } => {
+                        for el in elements.iter().rev() {
+                            push_tracked(work, WorkItem::Expr(el));
+                        }
+                    }
+                    HirExprKind::Call { callee, args } => {
+                        // Left-to-right: callee BEFORE args (`INV-3.9`).
+                        for a in args.iter().rev() {
+                            push_tracked(work, WorkItem::Expr(a));
+                        }
+                        if callee.direct_callee().is_none() {
+                            push_tracked(work, WorkItem::Expr(callee));
+                        }
+                    }
+                    HirExprKind::If { cond, then_block, else_block } => {
+                        push_tracked(work, WorkItem::EndBranch);
+                        if let Some(eb) = else_block {
+                            push_tracked(work, WorkItem::ExitArm);
+                            push_tracked(work, WorkItem::Block(eb));
+                            push_tracked(work, WorkItem::EnterArm);
+                        }
+                        push_tracked(work, WorkItem::ExitArm);
+                        push_tracked(work, WorkItem::Block(then_block));
+                        push_tracked(work, WorkItem::EnterArm);
+                        push_tracked(work, WorkItem::BeginBranch { has_implicit_empty_else: else_block.is_none() });
+                        push_tracked(work, WorkItem::Expr(cond));
+                    }
+                    HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                        push_tracked(work, WorkItem::EndBranch);
+                        if let Some(nb) = none_block {
+                            push_tracked(work, WorkItem::ExitArm);
+                            push_tracked(work, WorkItem::Block(nb));
+                            push_tracked(work, WorkItem::EnterArm);
+                        }
+                        push_tracked(work, WorkItem::ExitArm);
+                        push_tracked(work, WorkItem::Block(some_block));
+                        for b in bindings.tail.iter().rev() {
+                            push_tracked(work, WorkItem::Declare(&b.name.name, b.binding_ty));
+                        }
+                        push_tracked(work, WorkItem::Declare(&bindings.head.name.name, bindings.head.binding_ty));
+                        push_tracked(work, WorkItem::EnterArm);
+                        push_tracked(work, WorkItem::BeginBranch { has_implicit_empty_else: none_block.is_none() });
+                        if !bindings.tail.is_empty() {
+                            // Evaluate tail guards with `head` (and earlier tails) in scope so shadowing
+                            // matches `sema/walk/branches.rs`, while propagating tail moves into both arms
+                            // and restoring `unreachable` and shadows before `BeginBranch` (`P1-6`).
+                            push_tracked(work, WorkItem::ExitPresenceTail);
+                            for b in bindings.tail.iter().rev() {
+                                push_tracked(work, WorkItem::Declare(&b.name.name, b.binding_ty));
+                                push_tracked(work, WorkItem::Expr(&b.value));
+                            }
+                            push_tracked(work, WorkItem::Declare(&bindings.head.name.name, bindings.head.binding_ty));
+                            push_tracked(work, WorkItem::EnterPresenceTail);
+                        }
+                        push_tracked(work, WorkItem::Expr(&bindings.head.value));
+                    }
+                    HirExprKind::Match { scrutinee, arms } => {
+                        push_tracked(work, WorkItem::EndBranch);
+                        for arm in arms.iter().rev() {
+                            push_tracked(work, WorkItem::ExitArm);
+                            push_tracked(work, WorkItem::Block(&arm.body));
+                            push_tracked(work, WorkItem::DeclarePat(&arm.pat));
+                            push_tracked(work, WorkItem::EnterArm);
+                        }
+                        push_tracked(work, WorkItem::BeginBranch { has_implicit_empty_else: false });
+                        push_tracked(work, WorkItem::Expr(scrutinee));
+                    }
+                    HirExprKind::Closure { params, body, is_move, captures, .. } => {
+                        let kind = self.tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
+                        // 1. Check outer captures consumed by creating this closure & detect Fn/FnMut capturing FnOnce (`repro12`).
+                        for cap in captures {
+                            if self.tcx.is_fnonce(cap.ty) {
+                                if kind < ClosureKind::FnOnce {
+                                    diagnostics.push(super::error(
+                                        format!(
+                                            "`{kind:?}` closure cannot capture `FnOnce` `{}` in `{}` (would allow calling or copying it more than once)",
+                                            cap.name, self.fn_name
+                                        ),
+                                        e.span.or(body.span),
+                                    ));
+                                } else if *is_move || cap.mode == CaptureMode::InPlace {
+                                    self.consume(&cap.name, e.span.or(body.span), diagnostics);
                                 }
                             }
                         }
-                        HirStmt::VarDecl { name, ty, value, .. } => {
-                            push_tracked(&mut work, WorkItem::Declare(name, *ty));
-                            push_tracked(&mut work, WorkItem::Expr(value));
+                        // 2. Push isolated child closure frame onto explicit heap stack (zero recursion, `P0-3`).
+                        let inner_ft = compute_falls_through(body);
+                        let mut inner = AffinityChecker::new(self.tcx, self.fn_name, inner_ft);
+                        for cap in captures {
+                            inner.declare(&cap.name, cap.ty);
                         }
-                        HirStmt::Expr(e) => push_tracked(&mut work, WorkItem::Expr(e)),
-                        HirStmt::Assign { target, value } => {
-                            push_tracked(&mut work, WorkItem::Expr(value));
-                            if let Some(idx) = target.index() {
-                                push_tracked(&mut work, WorkItem::Expr(idx));
-                            }
-                            if let Some(recv) = target.receiver() {
-                                push_tracked(&mut work, WorkItem::Expr(recv));
-                            }
+                        for p in params {
+                            inner.declare(&p.name, p.ty);
                         }
-                        HirStmt::For { name, iter, body } => {
-                            // INV-3.1a: `iter` runs ONCE at outer loop_depth, THEN `body` runs at `cur_loop_depth + 1`.
-                            let saved_unreachable = self.unreachable;
-                            let shadow_mark = self.shadow_undo.len();
-                            push_tracked(&mut work, WorkItem::ExitLoop { saved_unreachable, shadow_mark });
-                            push_tracked(&mut work, WorkItem::Block(body));
-                            // `for` loop variable is `i32` (never `FnOnce`), still declare to respect shadowing!
-                            push_tracked(&mut work, WorkItem::Declare(name, self.tcx.prim_id(crate::hir::Prim::I32)));
-                            push_tracked(&mut work, WorkItem::EnterLoop);
-                            push_tracked(&mut work, WorkItem::Expr(iter));
-                        }
-                        HirStmt::While { cond, body } => {
-                            // INV-3.1a: `while` condition runs on EVERY back-edge, so `cur_loop_depth += 1` BEFORE `cond`!
-                            let saved_unreachable = self.unreachable;
-                            let shadow_mark = self.shadow_undo.len();
-                            push_tracked(&mut work, WorkItem::ExitLoop { saved_unreachable, shadow_mark });
-                            push_tracked(&mut work, WorkItem::Block(body));
-                            push_tracked(&mut work, WorkItem::Expr(cond));
-                            push_tracked(&mut work, WorkItem::EnterLoop);
-                        }
+                        let inner_work = vec![WorkItem::Block(body)];
+                        return Some(Frame {
+                            checker: inner,
+                            work: inner_work,
+                            #[cfg(test)]
+                            last_bytes: 0,
+                        });
                     }
                 }
-                WorkItem::Expr(e) => {
-                    aff_add!(hir_nodes_visited, 1);
-                    match &e.kind {
-                        HirExprKind::Int { .. }
-                        | HirExprKind::Float { .. }
-                        | HirExprKind::Bool { .. }
-                        | HirExprKind::Str { .. }
-                        | HirExprKind::None => {}
-                        HirExprKind::Ident { name, use_kind } => {
-                            if !matches!(use_kind, UseKind::Borrow) {
-                                self.consume(name, e.span);
-                            }
-                        }
-                        HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, .. } => {
-                            // Borrowing observes without consuming `FnOnce`.
-                        }
-                        HirExprKind::Some(inner)
-                        | HirExprKind::RefCreate(inner)
-                        | HirExprKind::ArenaToRef(inner)
-                        | HirExprKind::RefToArena(inner)
-                        | HirExprKind::Unary { expr: inner, .. }
-                        | HirExprKind::ObjectField { receiver: inner, .. }
-                        | HirExprKind::Field { receiver: inner, .. } => {
-                            push_tracked(&mut work, WorkItem::Expr(inner));
-                        }
-                        HirExprKind::Index { receiver, index, .. } => {
-                            push_tracked(&mut work, WorkItem::Expr(index));
-                            push_tracked(&mut work, WorkItem::Expr(receiver));
-                        }
-                        HirExprKind::Slice { receiver, lo, hi } => {
-                            push_tracked(&mut work, WorkItem::Expr(hi));
-                            push_tracked(&mut work, WorkItem::Expr(lo));
-                            push_tracked(&mut work, WorkItem::Expr(receiver));
-                        }
-                        HirExprKind::Binary { op: BinOp::And | BinOp::Or | BinOp::Elvis, lhs, rhs } => {
-                            // INV-3.1a: `lhs` unconditional, `rhs` conditional with implicit empty else!
-                            push_tracked(&mut work, WorkItem::EndBranch);
-                            push_tracked(&mut work, WorkItem::ExitArm);
-                            push_tracked(&mut work, WorkItem::Expr(rhs));
-                            push_tracked(&mut work, WorkItem::EnterArm);
-                            push_tracked(&mut work, WorkItem::BeginBranch { has_implicit_empty_else: true });
-                            push_tracked(&mut work, WorkItem::Expr(lhs));
-                        }
-                        HirExprKind::Binary { lhs, rhs, .. } => {
-                            push_tracked(&mut work, WorkItem::Expr(rhs));
-                            push_tracked(&mut work, WorkItem::Expr(lhs));
-                        }
-                        HirExprKind::ArrayLit { elements }
-                        | HirExprKind::ObjectConstruct { fields: elements, .. }
-                        | HirExprKind::EnumConstruct { fields: elements, .. }
-                        | HirExprKind::MakeClosure { captures: elements, .. } => {
-                            for el in elements.iter().rev() {
-                                push_tracked(&mut work, WorkItem::Expr(el));
-                            }
-                        }
-                        HirExprKind::Call { callee, args } => {
-                            // Left-to-right: callee BEFORE args (`INV-3.9`).
-                            for a in args.iter().rev() {
-                                push_tracked(&mut work, WorkItem::Expr(a));
-                            }
-                            if callee.direct_callee().is_none() {
-                                push_tracked(&mut work, WorkItem::Expr(callee));
-                            }
-                        }
-                        HirExprKind::If { cond, then_block, else_block } => {
-                            push_tracked(&mut work, WorkItem::EndBranch);
-                            if let Some(eb) = else_block {
-                                push_tracked(&mut work, WorkItem::ExitArm);
-                                push_tracked(&mut work, WorkItem::Block(eb));
-                                push_tracked(&mut work, WorkItem::EnterArm);
-                            }
-                            push_tracked(&mut work, WorkItem::ExitArm);
-                            push_tracked(&mut work, WorkItem::Block(then_block));
-                            push_tracked(&mut work, WorkItem::EnterArm);
-                            push_tracked(&mut work, WorkItem::BeginBranch { has_implicit_empty_else: else_block.is_none() });
-                            push_tracked(&mut work, WorkItem::Expr(cond));
-                        }
-                        HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
-                            push_tracked(&mut work, WorkItem::EndBranch);
-                            if let Some(nb) = none_block {
-                                push_tracked(&mut work, WorkItem::ExitArm);
-                                push_tracked(&mut work, WorkItem::Block(nb));
-                                push_tracked(&mut work, WorkItem::EnterArm);
-                            }
-                            push_tracked(&mut work, WorkItem::ExitArm);
-                            push_tracked(&mut work, WorkItem::Block(some_block));
-                            for b in bindings.tail.iter().rev() {
-                                push_tracked(&mut work, WorkItem::Declare(&b.name.name, b.binding_ty));
-                            }
-                            push_tracked(&mut work, WorkItem::Declare(&bindings.head.name.name, bindings.head.binding_ty));
-                            push_tracked(&mut work, WorkItem::EnterArm);
-                            push_tracked(&mut work, WorkItem::BeginBranch { has_implicit_empty_else: none_block.is_none() });
-                            for b in bindings.tail.iter().rev() {
-                                push_tracked(&mut work, WorkItem::Expr(&b.value));
-                            }
-                            push_tracked(&mut work, WorkItem::Expr(&bindings.head.value));
-                        }
-                        HirExprKind::Match { scrutinee, arms } => {
-                            push_tracked(&mut work, WorkItem::EndBranch);
-                            for arm in arms.iter().rev() {
-                                push_tracked(&mut work, WorkItem::ExitArm);
-                                push_tracked(&mut work, WorkItem::Block(&arm.body));
-                                push_tracked(&mut work, WorkItem::DeclarePat(&arm.pat));
-                                push_tracked(&mut work, WorkItem::EnterArm);
-                            }
-                            push_tracked(&mut work, WorkItem::BeginBranch { has_implicit_empty_else: false });
-                            push_tracked(&mut work, WorkItem::Expr(scrutinee));
-                        }
-                        HirExprKind::Closure { params, body, is_move, captures, .. } => {
-                            let kind = self.tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
-                            // 1. Check outer captures consumed by creating this closure & detect Fn/FnMut capturing FnOnce (`repro12`).
-                            for cap in captures {
-                                if self.tcx.is_fnonce(cap.ty) {
-                                    if kind < ClosureKind::FnOnce {
-                                        self.diagnostics.push(super::error(
-                                            format!(
-                                                "`{kind:?}` closure cannot capture `FnOnce` `{}` in `{}` (would allow calling or copying it more than once)",
-                                                cap.name, self.fn_name
-                                            ),
-                                            e.span.or(body.span),
-                                        ));
-                                    } else if *is_move || cap.mode == CaptureMode::InPlace {
-                                        self.consume(&cap.name, e.span.or(body.span));
-                                    }
-                                }
-                            }
-                            // 2. Independently verify the closure's own body (its own parameters + captures).
-                            let inner_ft = compute_falls_through(body);
-                            let mut inner = AffinityChecker::new(self.tcx, self.fn_name, inner_ft);
-                            for cap in captures {
-                                inner.declare(&cap.name, cap.ty);
-                            }
-                            for p in params {
-                                inner.declare(&p.name, p.ty);
-                            }
-                            inner.run_block(body);
-                            self.diagnostics.extend(inner.diagnostics);
+            }
+            WorkItem::ConsumeIdent(name, span) => self.consume(name, span, diagnostics),
+            WorkItem::MarkUnreachable => self.unreachable = true,
+            WorkItem::Declare(name, ty) => self.declare(name, ty),
+            WorkItem::DeclarePat(pat) => self.declare_pat(pat),
+            WorkItem::EnterLoop => {
+                self.cur_loop_depth += 1;
+                push_tracked(&mut self.loop_saved_unreachable, self.unreachable);
+            }
+            WorkItem::ExitLoop { shadow_mark } => {
+                self.cur_loop_depth -= 1;
+                self.restore_shadows(shadow_mark);
+                self.unreachable = self.loop_saved_unreachable.pop().expect("loop_saved_unreachable");
+            }
+            WorkItem::EnterPresenceTail => {
+                push_tracked(&mut self.presence_tail_saved, (self.shadow_undo.len(), self.unreachable));
+            }
+            WorkItem::ExitPresenceTail => {
+                let (mark, saved_unreachable) = self.presence_tail_saved.pop().expect("presence_tail_saved");
+                self.restore_shadows(mark);
+                self.unreachable = saved_unreachable;
+            }
+            WorkItem::BeginBranch { has_implicit_empty_else } => {
+                push_tracked(
+                    &mut self.branch_stack,
+                    BranchFrame {
+                        parent_arm: self.cur_arm,
+                        has_implicit_empty_else,
+                        falling_arms: Vec::new(),
+                        active_arm: None,
+                    },
+                );
+            }
+            WorkItem::EnterArm => {
+                let arm_ft = *self
+                    .arm_ft
+                    .get(self.arm_ft_cursor)
+                    .expect("arm_ft cursor out of bounds (INV-3.1a)");
+                self.arm_ft_cursor += 1;
+                let arm = self.uf.new_arm(ArmStatus::Active);
+                let frame = ArmFrame {
+                    arm,
+                    arm_ft,
+                    prev_arm: self.cur_arm,
+                    prev_div: self.cur_div,
+                    prev_div_mark: self.div_undo.len(),
+                    prev_shadow_mark: self.shadow_undo.len(),
+                    prev_unreachable: self.unreachable,
+                };
+                self.cur_arm = arm;
+                if !arm_ft {
+                    self.cur_div = Some(arm);
+                }
+                self.branch_stack.last_mut().expect("active branch").active_arm = Some(frame);
+            }
+            WorkItem::ExitArm => {
+                let bf = self.branch_stack.last_mut().expect("active branch");
+                let frame = bf.active_arm.take().expect("active arm");
+                self.restore_shadows(frame.prev_shadow_mark);
+                self.cur_arm = frame.prev_arm;
+                self.cur_div = frame.prev_div;
+                self.unreachable = frame.prev_unreachable;
+                if !frame.arm_ft {
+                    while self.div_undo.len() > frame.prev_div_mark {
+                        if let Some((id, old_moved, old_saved)) = self.div_undo.pop() {
+                            aff_add!(rollback_ops, 1);
+                            self.bindings[id.0 as usize].moved_in = old_moved;
+                            self.bindings[id.0 as usize].saved_at_div = old_saved;
                         }
                     }
-                }
-                WorkItem::ConsumeIdent(name, span) => self.consume(name, span),
-                WorkItem::MarkUnreachable => self.unreachable = true,
-                WorkItem::Declare(name, ty) => self.declare(name, ty),
-                WorkItem::DeclarePat(pat) => self.declare_pat(pat),
-                WorkItem::EnterLoop => {
-                    self.cur_loop_depth += 1;
-                }
-                WorkItem::ExitLoop { saved_unreachable, shadow_mark } => {
-                    self.cur_loop_depth -= 1;
-                    self.restore_shadows(shadow_mark);
-                    self.unreachable = saved_unreachable;
-                }
-                WorkItem::BeginBranch { has_implicit_empty_else } => {
-                    push_tracked(
-                        &mut self.branch_stack,
-                        BranchFrame {
-                            parent_arm: self.cur_arm,
-                            has_implicit_empty_else,
-                            falling_arms: Vec::new(),
-                            active_arm: None,
-                        },
-                    );
-                }
-                WorkItem::EnterArm => {
-                    let arm_ft = self.arm_ft.get(self.arm_ft_cursor).copied().unwrap_or(true);
-                    self.arm_ft_cursor += 1;
-                    let arm = self.uf.new_arm(ArmStatus::Active);
-                    let frame = ArmFrame {
-                        arm,
-                        arm_ft,
-                        prev_arm: self.cur_arm,
-                        prev_div: self.cur_div,
-                        prev_div_mark: self.div_undo.len(),
-                        prev_shadow_mark: self.shadow_undo.len(),
-                        prev_unreachable: self.unreachable,
-                    };
-                    self.cur_arm = arm;
-                    if !arm_ft {
-                        self.cur_div = Some(arm);
-                    }
-                    self.branch_stack.last_mut().expect("active branch").active_arm = Some(frame);
-                }
-                WorkItem::ExitArm => {
+                    let c = self.uf.canon(frame.arm);
+                    self.uf.status[c.0 as usize] = ArmStatus::Discarded;
+                } else {
+                    let c = self.uf.canon(frame.arm);
+                    self.uf.status[c.0 as usize] = ArmStatus::SiblingPending;
                     let bf = self.branch_stack.last_mut().expect("active branch");
-                    let frame = bf.active_arm.take().expect("active arm");
-                    self.restore_shadows(frame.prev_shadow_mark);
-                    self.cur_arm = frame.prev_arm;
-                    self.cur_div = frame.prev_div;
-                    self.unreachable = frame.prev_unreachable;
-                    if !frame.arm_ft {
-                        while self.div_undo.len() > frame.prev_div_mark {
-                            if let Some((id, old_moved, old_saved)) = self.div_undo.pop() {
-                                aff_add!(rollback_ops, 1);
-                                self.bindings[id.0 as usize].moved_in = old_moved;
-                                self.bindings[id.0 as usize].saved_at_div = old_saved;
-                            }
-                        }
-                        let c = self.uf.canon(frame.arm);
-                        self.uf.status[c.0 as usize] = ArmStatus::Discarded;
-                    } else {
-                        let c = self.uf.canon(frame.arm);
-                        self.uf.status[c.0 as usize] = ArmStatus::SiblingPending;
-                        push_tracked(&mut self.branch_stack.last_mut().unwrap().falling_arms, frame.arm);
-                    }
-                }
-                WorkItem::EndBranch => {
-                    let bf = self.branch_stack.pop().expect("active branch");
-                    if bf.falling_arms.is_empty() && !bf.has_implicit_empty_else {
-                        self.unreachable = true;
-                    } else {
-                        for a in bf.falling_arms {
-                            self.uf.merge_into(a, bf.parent_arm);
+                    #[cfg(test)]
+                    let old_cap = bf.falling_arms.capacity();
+                    push_tracked(&mut bf.falling_arms, frame.arm);
+                    #[cfg(test)]
+                    {
+                        let new_cap = bf.falling_arms.capacity();
+                        if new_cap != old_cap {
+                            self.branch_falling_bytes += (new_cap - old_cap) * std::mem::size_of::<ArmId>();
                         }
                     }
                 }
             }
+            WorkItem::EndBranch => {
+                let bf = self.branch_stack.pop().expect("active branch");
+                #[cfg(test)]
+                {
+                    self.branch_falling_bytes -= bf.falling_arms.capacity() * std::mem::size_of::<ArmId>();
+                }
+                if bf.falling_arms.is_empty() && !bf.has_implicit_empty_else {
+                    self.unreachable = true;
+                } else {
+                    for a in bf.falling_arms {
+                        self.uf.merge_into(a, bf.parent_arm);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Runs `root_checker` on `root_body` using an explicit heap `frames` stack (zero call-stack recursion, `P0-3`).
+fn run_frames<'a>(
+    root_checker: AffinityChecker<'a>,
+    root_body: &'a HirBlock,
+    keep_root: bool,
+) -> (Option<AffinityChecker<'a>>, Vec<Diagnostic>) {
+    let mut diagnostics = Vec::new();
+    let root_work = vec![WorkItem::Block(root_body)];
+    #[cfg(test)]
+    let root_bytes = root_checker.own_aux_bytes(root_work.capacity());
+    let mut frames = vec![Frame {
+        checker: root_checker,
+        work: root_work,
+        #[cfg(test)]
+        last_bytes: root_bytes,
+    }];
+    #[cfg(test)]
+    let mut active_frames_bytes = root_bytes;
+    #[cfg(test)]
+    {
+        let total = active_frames_bytes + frames.capacity() * std::mem::size_of::<Frame<'a>>();
+        aff_max!(active_frames_peak_bytes, total);
+        aff_max!(max_aux_bytes, total);
+    }
+
+    let mut finished_root = None;
+    while let Some(top) = frames.last_mut() {
+        let Some(item) = top.work.pop() else {
+            let done = frames.pop().expect("top frame");
+            assert_eq!(
+                done.checker.arm_ft_cursor,
+                done.checker.arm_ft.len(),
+                "arm_ft cursor mismatch at frame exit (INV-3.1a)"
+            );
+            #[cfg(test)]
+            {
+                active_frames_bytes -= done.last_bytes;
+            }
+            if frames.is_empty() && keep_root {
+                finished_root = Some(done.checker);
+            }
+            continue;
+        };
+        let spawned = top.checker.step_work(item, &mut top.work, &mut diagnostics);
+        #[cfg(test)]
+        {
+            let new_bytes = top.checker.own_aux_bytes(top.work.capacity());
+            active_frames_bytes = active_frames_bytes - top.last_bytes + new_bytes;
+            top.last_bytes = new_bytes;
+        }
+        #[allow(unused_mut)]
+        if let Some(mut child) = spawned {
+            #[cfg(test)]
+            {
+                let child_bytes = child.checker.own_aux_bytes(child.work.capacity());
+                child.last_bytes = child_bytes;
+                active_frames_bytes += child_bytes;
+            }
+            push_tracked(&mut frames, child);
+        }
+        #[cfg(test)]
+        {
+            let total = active_frames_bytes + frames.capacity() * std::mem::size_of::<Frame<'a>>();
+            aff_max!(active_frames_peak_bytes, total);
+            aff_max!(max_aux_bytes, total);
         }
     }
+    (finished_root, diagnostics)
 }
 
 /// Checks `FnOnce` affinity on one specialized concrete `HirFunction` instance (`INV-3.2`).
@@ -939,8 +1080,8 @@ pub(crate) fn check_fnonce_instance(tcx: &TyCtx, function: &HirFunction) -> Vec<
     for p in &function.params {
         checker.declare(&p.name, p.ty);
     }
-    checker.run_block(&function.body);
-    checker.diagnostics
+    let (_, diagnostics) = run_frames(checker, &function.body, false);
+    diagnostics
 }
 
 // ============================================================================
@@ -1133,6 +1274,33 @@ mod oracle_tests {
                 }
                 *st = oracle_join(st, &results);
             }
+            HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                oracle_expr(tcx, &bindings.head.value, st, trace);
+                if !bindings.tail.is_empty() {
+                    let saved_reach = st.reachable;
+                    st.scopes.push(BTreeMap::new());
+                    st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                    for b in &bindings.tail {
+                        oracle_expr(tcx, &b.value, st, trace);
+                        st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                    }
+                    st.scopes.pop();
+                    st.reachable = saved_reach;
+                }
+                let mut s_st = st.clone();
+                s_st.scopes.push(BTreeMap::new());
+                s_st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                for b in &bindings.tail {
+                    s_st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                }
+                oracle_block(tcx, some_block, &mut s_st, trace);
+                s_st.scopes.pop();
+                let mut n_st = st.clone();
+                if let Some(nb) = none_block {
+                    oracle_block(tcx, nb, &mut n_st, trace);
+                }
+                *st = oracle_join(st, &[s_st, n_st]);
+            }
             HirExprKind::Closure { params, body, is_move, captures, .. } => {
                 let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                 let site = e.span.map_or(0, |s| s.start);
@@ -1165,9 +1333,10 @@ mod oracle_tests {
         for p in &func.params {
             checker.declare(&p.name, p.ty);
         }
-        checker.run_block(&func.body);
+        let (finished, diagnostics) = run_frames(checker, &func.body, true);
+        let mut checker = finished.expect("root checker");
         let mut errors_by_site: BTreeMap<usize, Decision> = BTreeMap::new();
-        for d in &checker.diagnostics {
+        for d in &diagnostics {
             let site = d.span.map_or(0, |s| s.start);
             let dec = if d.message.contains("after move") {
                 Decision::AlreadyMoved
@@ -1468,5 +1637,491 @@ mod oracle_tests {
             }
         }
         assert_eq!(count, 625);
+    }
+
+    // ========================================================================
+    // P1-8: Extended RefOracle — checkpoints of ALL live bindings, nested
+    // closures with mixed CaptureMode, shadowing, concrete vs generic contracts,
+    // PresenceMatch multi-binding, and diverging For.iter!
+    // ========================================================================
+
+    type Checkpoint = (usize, Decision, BTreeMap<String, bool>);
+
+    fn snapshot_oracle(st: &RefState) -> BTreeMap<String, bool> {
+        let mut out = BTreeMap::new();
+        for scope in &st.scopes {
+            for (name, opt) in scope {
+                match opt {
+                    Some(id) => {
+                        out.insert(name.clone(), *st.moved.get(id).unwrap_or(&false));
+                    }
+                    None => {
+                        out.remove(name);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn snapshot_prod(checker: &mut AffinityChecker<'_>) -> BTreeMap<String, bool> {
+        let entries: Vec<(String, BindingId)> = checker
+            .name_to_id
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect();
+        let mut out = BTreeMap::new();
+        for (name, id) in entries {
+            out.insert(name, checker.is_moved(id));
+        }
+        out
+    }
+
+    fn oracle_cp_expr(tcx: &TyCtx, e: &HirExpr, st: &mut RefState, cps: &mut Vec<Checkpoint>) {
+        match &e.kind {
+            HirExprKind::Int { .. } | HirExprKind::Bool { .. } | HirExprKind::None => {}
+            HirExprKind::Ident { name, use_kind } => {
+                if !matches!(use_kind, UseKind::Borrow) && st.reachable {
+                    let site = e.span.map_or(0, |s| s.start);
+                    if let Some(id) = st.lookup(name) {
+                        let snap = snapshot_oracle(st);
+                        let dec = if *st.moved.get(&id).unwrap_or(&false) {
+                            Decision::AlreadyMoved
+                        } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
+                            Decision::InLoop
+                        } else {
+                            st.moved.insert(id, true);
+                            Decision::Ok
+                        };
+                        cps.push((site, dec, snap));
+                    }
+                }
+            }
+            HirExprKind::Binary { op: BinOp::And | BinOp::Or | BinOp::Elvis, lhs, rhs } => {
+                oracle_cp_expr(tcx, lhs, st, cps);
+                let mut rhs_st = st.clone();
+                oracle_cp_expr(tcx, rhs, &mut rhs_st, cps);
+                let skip_st = st.clone();
+                *st = oracle_join(st, &[rhs_st, skip_st]);
+            }
+            HirExprKind::Binary { lhs, rhs, .. } => {
+                oracle_cp_expr(tcx, lhs, st, cps);
+                oracle_cp_expr(tcx, rhs, st, cps);
+            }
+            HirExprKind::Call { callee, args } => {
+                if callee.direct_callee().is_none() {
+                    oracle_cp_expr(tcx, callee, st, cps);
+                }
+                for a in args {
+                    oracle_cp_expr(tcx, a, st, cps);
+                }
+            }
+            HirExprKind::If { cond, then_block, else_block } => {
+                oracle_cp_expr(tcx, cond, st, cps);
+                let mut t_st = st.clone();
+                oracle_cp_block(tcx, then_block, &mut t_st, cps);
+                let mut e_st = st.clone();
+                if let Some(eb) = else_block {
+                    oracle_cp_block(tcx, eb, &mut e_st, cps);
+                }
+                *st = oracle_join(st, &[t_st, e_st]);
+            }
+            HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                oracle_cp_expr(tcx, &bindings.head.value, st, cps);
+                if !bindings.tail.is_empty() {
+                    let saved_reach = st.reachable;
+                    st.scopes.push(BTreeMap::new());
+                    st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                    for b in &bindings.tail {
+                        oracle_cp_expr(tcx, &b.value, st, cps);
+                        st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                    }
+                    st.scopes.pop();
+                    st.reachable = saved_reach;
+                }
+                let mut s_st = st.clone();
+                s_st.scopes.push(BTreeMap::new());
+                s_st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                for b in &bindings.tail {
+                    s_st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                }
+                oracle_cp_block(tcx, some_block, &mut s_st, cps);
+                s_st.scopes.pop();
+                let mut n_st = st.clone();
+                if let Some(nb) = none_block {
+                    oracle_cp_block(tcx, nb, &mut n_st, cps);
+                }
+                *st = oracle_join(st, &[s_st, n_st]);
+            }
+            HirExprKind::Match { scrutinee, arms } => {
+                oracle_cp_expr(tcx, scrutinee, st, cps);
+                let mut results = Vec::new();
+                for arm in arms {
+                    let mut a_st = st.clone();
+                    oracle_cp_block(tcx, &arm.body, &mut a_st, cps);
+                    results.push(a_st);
+                }
+                *st = oracle_join(st, &results);
+            }
+            HirExprKind::Closure { params, body, is_move, captures, .. } => {
+                let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
+                let site = e.span.map_or(0, |s| s.start);
+                for c in captures {
+                    if tcx.is_fnonce(c.ty) {
+                        if kind < ClosureKind::FnOnce {
+                            cps.push((site, Decision::FnClosureCapturesFnOnce, snapshot_oracle(st)));
+                        } else if (*is_move || c.mode == CaptureMode::InPlace) && st.reachable {
+                            if let Some(id) = st.lookup(&c.name) {
+                                let snap = snapshot_oracle(st);
+                                let dec = if *st.moved.get(&id).unwrap_or(&false) {
+                                    Decision::AlreadyMoved
+                                } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
+                                    Decision::InLoop
+                                } else {
+                                    st.moved.insert(id, true);
+                                    Decision::Ok
+                                };
+                                cps.push((site, dec, snap));
+                            }
+                        }
+                    }
+                }
+                let mut inner = RefState::new();
+                for c in captures {
+                    inner.declare(&c.name, tcx.is_fnonce(c.ty));
+                }
+                for p in params {
+                    inner.declare(&p.name, tcx.is_fnonce(p.ty));
+                }
+                oracle_cp_block(tcx, body, &mut inner, cps);
+            }
+            _ => {}
+        }
+    }
+
+    fn oracle_cp_block(tcx: &TyCtx, b: &HirBlock, st: &mut RefState, cps: &mut Vec<Checkpoint>) {
+        st.scopes.push(BTreeMap::new());
+        for s in &b.stmts {
+            match s {
+                HirStmt::Return { value } => {
+                    if let Some(v) = value {
+                        oracle_cp_expr(tcx, v, st, cps);
+                    }
+                    st.reachable = false;
+                }
+                HirStmt::Break { .. } | HirStmt::Continue { .. } => st.reachable = false,
+                HirStmt::Block(inner) | HirStmt::MoveBlock { body: inner, .. } => oracle_cp_block(tcx, inner, st, cps),
+                HirStmt::VarDecl { name, ty, value, .. } => {
+                    oracle_cp_expr(tcx, value, st, cps);
+                    st.declare(name, tcx.is_fnonce(*ty));
+                }
+                HirStmt::Expr(e) => oracle_cp_expr(tcx, e, st, cps),
+                HirStmt::Assign { value, .. } => oracle_cp_expr(tcx, value, st, cps),
+                HirStmt::For { name, iter, body } => {
+                    oracle_cp_expr(tcx, iter, st, cps);
+                    let saved_reach = st.reachable;
+                    let mut inner = st.clone();
+                    inner.cur_loop_depth += 1;
+                    inner.scopes.push(BTreeMap::new());
+                    inner.declare(name, false);
+                    oracle_cp_block(tcx, body, &mut inner, cps);
+                    st.reachable = saved_reach;
+                }
+                HirStmt::While { cond, body } => {
+                    let saved_reach = st.reachable;
+                    let mut inner = st.clone();
+                    inner.cur_loop_depth += 1;
+                    oracle_cp_expr(tcx, cond, &mut inner, cps);
+                    oracle_cp_block(tcx, body, &mut inner, cps);
+                    st.reachable = saved_reach;
+                }
+            }
+        }
+        st.scopes.pop();
+    }
+
+    fn run_prod_checkpoints(tcx: &TyCtx, func: &HirFunction) -> Vec<Checkpoint> {
+        let arm_ft = compute_falls_through(&func.body);
+        let mut root_checker = AffinityChecker::new(tcx, &func.name, arm_ft);
+        for p in &func.params {
+            root_checker.declare(&p.name, p.ty);
+        }
+        let mut cps = Vec::new();
+        let mut diagnostics = Vec::new();
+        let mut frames = vec![Frame {
+            checker: root_checker,
+            work: vec![WorkItem::Block(&func.body)],
+            last_bytes: 0,
+        }];
+        while let Some(top) = frames.last_mut() {
+            let Some(item) = top.work.pop() else {
+                let done = frames.pop().unwrap();
+                assert_eq!(done.checker.arm_ft_cursor, done.checker.arm_ft.len());
+                continue;
+            };
+            // Snapshot live bindings + capture diagnostic delta right before each consumption site.
+            let mut cp_site: Option<usize> = None;
+            let mut pre_snap: Option<BTreeMap<String, bool>> = None;
+            let mut clo_sites: Vec<usize> = Vec::new();
+            let mut pre_clo_snap: Option<BTreeMap<String, bool>> = None;
+            if let WorkItem::Expr(e) = &item {
+                match &e.kind {
+                    HirExprKind::Ident { name, use_kind }
+                        if !matches!(use_kind, UseKind::Borrow)
+                            && !top.checker.unreachable
+                            && top.checker.name_to_id.contains_key(name.as_str()) =>
+                    {
+                        cp_site = Some(e.span.map_or(0, |s| s.start));
+                        pre_snap = Some(snapshot_prod(&mut top.checker));
+                    }
+                    HirExprKind::Closure { captures, is_move, .. } => {
+                        let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
+                        let site = e.span.map_or(0, |s| s.start);
+                        for c in captures {
+                            if tcx.is_fnonce(c.ty) {
+                                if kind < ClosureKind::FnOnce
+                                    || ((*is_move || c.mode == CaptureMode::InPlace)
+                                        && !top.checker.unreachable
+                                        && top.checker.name_to_id.contains_key(c.name.as_str()))
+                                {
+                                    clo_sites.push(site);
+                                }
+                            }
+                        }
+                        if !clo_sites.is_empty() {
+                            pre_clo_snap = Some(snapshot_prod(&mut top.checker));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let prev_diags = diagnostics.len();
+            let spawned = top.checker.step_work(item, &mut top.work, &mut diagnostics);
+            if let (Some(site), Some(snap)) = (cp_site, pre_snap) {
+                let dec = if diagnostics.len() > prev_diags {
+                    let msg = &diagnostics[prev_diags].message;
+                    if msg.contains("after move") {
+                        Decision::AlreadyMoved
+                    } else if msg.contains("inside a loop") {
+                        Decision::InLoop
+                    } else {
+                        Decision::FnClosureCapturesFnOnce
+                    }
+                } else {
+                    Decision::Ok
+                };
+                cps.push((site, dec, snap));
+            } else if let Some(snap) = pre_clo_snap {
+                for (k, site) in clo_sites.into_iter().enumerate() {
+                    let dec = if let Some(d) = diagnostics.get(prev_diags + k) {
+                        if d.message.contains("after move") {
+                            Decision::AlreadyMoved
+                        } else if d.message.contains("inside a loop") {
+                            Decision::InLoop
+                        } else {
+                            Decision::FnClosureCapturesFnOnce
+                        }
+                    } else {
+                        Decision::Ok
+                    };
+                    cps.push((site, dec, snap.clone()));
+                }
+            }
+            #[allow(unused_mut)]
+        if let Some(mut child) = spawned {
+                frames.push(child);
+            }
+        }
+        cps
+    }
+
+    fn verify_checkpoints(tcx: &TyCtx, func: &HirFunction, label: &str) {
+        let prod = run_prod_checkpoints(tcx, func);
+        let mut st = RefState::new();
+        for p in &func.params {
+            st.declare(&p.name, tcx.is_fnonce(p.ty));
+        }
+        let mut oracle = Vec::new();
+        oracle_cp_block(tcx, &func.body, &mut st, &mut oracle);
+        assert_eq!(prod, oracle, "{label}: checkpoint mismatch!\nprod:   {prod:?}\noracle: {oracle:?}");
+    }
+
+    #[test]
+    fn oracle_extended_closures_shadowing_checkpoints_presence_and_generic_contracts() {
+        let mut tcx = TyCtx::new(&Default::default());
+        let int_ty = tcx.prim_id(crate::hir::Prim::I32);
+        let bool_ty = tcx.prim_id(crate::hir::Prim::Bool);
+        let fnonce_ty = tcx.func_of(ClosureKind::FnOnce, vec![], int_ty);
+        let fn_ty = tcx.func_of(ClosureKind::Fn, vec![], int_ty);
+        let ref_int = tcx.arena_ref(int_ty);
+
+        let clo_once = tcx.closure(vec![], int_ty, ClosureKind::FnOnce, false, vec![fnonce_ty]);
+        let clo_fn = tcx.closure(vec![], int_ty, ClosureKind::Fn, false, vec![fnonce_ty]);
+        let clo_move_once = tcx.closure(vec![], int_ty, ClosureKind::FnOnce, true, vec![fnonce_ty]);
+
+        let mk_fn = |name: &str, params: Vec<(&str, TyId)>, body: HirBlock| HirFunction {
+            name: name.to_string(),
+            generics: Vec::new(),
+            name_span: Span::default(),
+            source: None,
+            params: params.into_iter().map(|(n, ty)| HirParam { kind: BindingKind::Val, name: n.to_string(), ty }).collect(),
+            env_params: None,
+            env_modes: Vec::new(),
+            return_ty: int_ty,
+            callable_rets: Vec::new(),
+            body,
+        };
+
+        // 1. Nested closures with mixed CaptureMode (ByValue + ByAddress + InPlace) and outer FnOnce consumption.
+        let mut site = 0usize;
+        let inner_body = HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)), HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() };
+        let nested_body = HirBlock {
+            stmts: vec![
+                HirStmt::Expr(HirExpr::spanned(
+                    HirExprKind::Closure {
+                        id: crate::span::AstId::DUMMY,
+                        params: vec![HirParam { kind: BindingKind::Val, name: "p".into(), ty: fnonce_ty }],
+                        body: inner_body,
+                        is_move: false,
+                        captures: vec![
+                            crate::hir::HirCapture { name: "x".into(), ty: int_ty, mode: CaptureMode::ByValue },
+                            crate::hir::HirCapture { name: "w".into(), ty: int_ty, mode: CaptureMode::ByAddress },
+                            crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace },
+                        ],
+                    },
+                    clo_once,
+                    Span { start: 100, end: 101 },
+                )),
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_checkpoints(&tcx, &mk_fn("nested_mixed", vec![("f0", fnonce_ty), ("x", int_ty), ("w", int_ty)], nested_body), "nested_mixed");
+
+        // 2. Fn closure capturing FnOnce rejected + move FnOnce closure consumes outer binding.
+        let mut site = 200usize;
+        let bad_fn_cap = HirBlock {
+            stmts: vec![
+                HirStmt::Expr(HirExpr::spanned(
+                    HirExprKind::Closure {
+                        id: crate::span::AstId::DUMMY,
+                        params: vec![],
+                        body: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() },
+                        is_move: false,
+                        captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::ByValue }],
+                    },
+                    clo_fn,
+                    Span { start: 210, end: 211 },
+                )),
+                HirStmt::Expr(HirExpr::spanned(
+                    HirExprKind::Closure {
+                        id: crate::span::AstId::DUMMY,
+                        params: vec![],
+                        body: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f1", fnonce_ty, &mut site))], ..HirBlock::default() },
+                        is_move: true,
+                        captures: vec![crate::hir::HirCapture { name: "f1".into(), ty: fnonce_ty, mode: CaptureMode::InPlace }],
+                    },
+                    clo_move_once,
+                    Span { start: 220, end: 221 },
+                )),
+                HirStmt::Expr(mk_consume("f1", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_checkpoints(&tcx, &mk_fn("fn_cap_and_move", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], bad_fn_cap), "fn_cap_and_move");
+
+        // 3. Shadowing FnOnce with non-FnOnce and back with FnOnce inside branches + checkpoints.
+        let mut site = 300usize;
+        let shadow_body = HirBlock {
+            stmts: vec![
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+                HirStmt::Block(HirBlock {
+                    stmts: vec![
+                        HirStmt::VarDecl { kind: BindingKind::Val, name: "f0".into(), ty: int_ty, value: HirExpr::new(HirExprKind::Int { value: 1 }, int_ty) },
+                        HirStmt::Expr(mk_consume("f0", int_ty, &mut site)),
+                        HirStmt::VarDecl { kind: BindingKind::Val, name: "f0".into(), ty: fnonce_ty, value: HirExpr::new(HirExprKind::Int { value: 2 }, int_ty) },
+                        HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+                    ],
+                    ..HirBlock::default()
+                }),
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_checkpoints(&tcx, &mk_fn("shadow_cp", vec![("f0", fnonce_ty)], shadow_body), "shadow_cp");
+
+        // 4. Concrete Fn vs generic FnOnce specialization check on the same body shape.
+        let mut site = 400usize;
+        let body_fn = HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fn_ty, &mut site)), HirStmt::Expr(mk_consume("f0", fn_ty, &mut site))], ..HirBlock::default() };
+        verify_checkpoints(&tcx, &mk_fn("spec_fn", vec![("f0", fn_ty)], body_fn), "spec_fn");
+        let mut site = 400usize;
+        let body_once = HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)), HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() };
+        verify_checkpoints(&tcx, &mk_fn("spec_once", vec![("f0", fnonce_ty)], body_once), "spec_once");
+
+        // 5. Diverging `For.iter` leaves post-loop unreachable (P1-6).
+        let mut site = 500usize;
+        let div_for_body = HirBlock {
+            stmts: vec![
+                HirStmt::For {
+                    name: "i".into(),
+                    iter: HirExpr::new(
+                        HirExprKind::If {
+                            cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
+                            then_block: HirBlock { stmts: vec![HirStmt::Return { value: Some(HirExpr::new(HirExprKind::Int { value: 0 }, int_ty)) }], ..HirBlock::default() },
+                            else_block: Some(HirBlock { stmts: vec![HirStmt::Return { value: Some(HirExpr::new(HirExprKind::Int { value: 1 }, int_ty)) }], ..HirBlock::default() }),
+                        },
+                        int_ty,
+                    ),
+                    body: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() },
+                },
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_checkpoints(&tcx, &mk_fn("div_for_iter", vec![("f0", fnonce_ty)], div_for_body), "div_for_iter");
+
+        // 6. Multi-binding `PresenceMatch` where tail consumes `f0` and `head` shadows `f1` + diverging tail.
+        let mut site = 600usize;
+        let pm_body = HirBlock {
+            stmts: vec![
+                HirStmt::Expr(HirExpr::new(
+                    HirExprKind::PresenceMatch {
+                        bindings: crate::hir::HirConditionalBindings {
+                            head: Box::new(crate::hir::HirConditionalBinding {
+                                name: crate::span::SpannedName { name: "f1".into(), span: Span::default(), id: crate::span::AstId::DUMMY },
+                                value: mk_consume("f0", ref_int, &mut site),
+                                binding_ty: int_ty,
+                            }),
+                            tail: vec![crate::hir::HirConditionalBinding {
+                                name: crate::span::SpannedName { name: "t".into(), span: Span::default(), id: crate::span::AstId::DUMMY },
+                                value: HirExpr::new(
+                                    HirExprKind::If {
+                                        cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
+                                        then_block: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f1", fnonce_ty, &mut site)), HirStmt::Return { value: Some(HirExpr::new(HirExprKind::Int { value: 1 }, int_ty)) }], ..HirBlock::default() },
+                                        else_block: Some(HirBlock { stmts: vec![HirStmt::Return { value: Some(HirExpr::new(HirExprKind::Int { value: 0 }, int_ty)) }], ..HirBlock::default() }),
+                                    },
+                                    ref_int,
+                                ),
+                                binding_ty: int_ty,
+                            }],
+                        },
+                        some_block: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() },
+                        none_block: Some(HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() }),
+                    },
+                    int_ty,
+                )),
+                HirStmt::Expr(mk_consume("f1", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_checkpoints(&tcx, &mk_fn("presence_tail_shadow", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], pm_body), "presence_tail_shadow");
+
+        // 7. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
+        for seed in 0u64..1_000 {
+            let mut rng = SplitMix64(0xCAFE_555A_0000u64.wrapping_add(seed));
+            let mut site = 0usize;
+            let body = gen_block(&mut rng, 4, false, fnonce_ty, int_ty, bool_ty, &mut site);
+            verify_checkpoints(&tcx, &mk_fn(&format!("cp_{seed}"), vec![("f0", fnonce_ty), ("f1", fnonce_ty), ("f2", fnonce_ty)], body), &format!("cp_{seed}"));
+        }
     }
 }

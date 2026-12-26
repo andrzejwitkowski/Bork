@@ -209,9 +209,25 @@ impl<'a> FnBuilder<'a> {
                 return Err(BuildError::unsupported(Capability::IndirectCall, span));
             }
             // INV-3.9: evaluate callee expression BEFORE args (strict left-to-right).
-            // Do not wrap a projected field place in an extra temp copy, which would lose multi-field
-            // provenance in `mir::lease` (e.g. `c.value.value(n)`).
-            let callee_op = self.with_sink(ArenaTarget::Current, |b| b.expr(callee))?;
+            // Materialize a non-bare field place into a temp before impure args so mutations/side effects
+            // in args cannot change the callee; pure args (e.g. `c.value.value(n)`) stay unwrapped because
+            // LLVM loads `env`/`code` before reading arg operands, preserving nested-field provenance in `mir::lease`.
+            let raw_callee = self.with_sink(ArenaTarget::Current, |b| b.expr(callee))?;
+            let callee_op = if !args.is_empty()
+                && !args.iter().all(|a| crate::typeck::is_pure_arg(self.tcx, a))
+                && raw_callee.place().is_some_and(|p| !p.is_bare())
+            {
+                let was_move = matches!(raw_callee, Operand::Move(_));
+                let tmp = self.temp(callee.ty);
+                self.stmt(StmtKind::Assign(Place::local(tmp), Rvalue::Use(raw_callee)), span, Some(callee.id));
+                if was_move {
+                    Operand::Move(Place::local(tmp))
+                } else {
+                    Operand::Copy(Place::local(tmp))
+                }
+            } else {
+                raw_callee
+            };
             let ops = self.with_sink(ArenaTarget::Current, |b| b.exprs(args))?;
             return Ok(self.call_closure(e, callee_op, ops));
         };

@@ -899,6 +899,272 @@ fun main(): i32 {
         // 7 + 7 + 10 = 24
         run_all_modes("adap_ref_and_fnonce", src, 24);
     }
+
+    // ========================================================================
+    // P0-4 (INV-3.9): field callee evaluation order before arguments
+    // ========================================================================
+
+    #[test]
+    fn runtime_p0_4_field_callee_evaluated_before_mutating_arg() {
+        let src = r#"
+class H { cb: (i32) -> i32 }
+fun main(): i32 {
+    val h = H({ x -> x + 10 })
+    val swap: FnMut() -> i32 = { ->
+        h.cb = { x -> x + 100 }
+        5
+    }
+    // Left-to-right: h.cb loaded BEFORE swap() -> old h.cb(5) == 15, then new h.cb(1) == 101 -> 116
+    val a = h.cb(swap())
+    val b = h.cb(1)
+    return a + b
+}
+"#;
+        run_all_modes("p0_4_field_mut_cb", src, 116);
+    }
+
+    #[test]
+    fn runtime_p0_4_field_callee_evaluated_before_mutating_receiver() {
+        let src = r#"
+class H { cb: (i32) -> i32 }
+fun main(): i32 {
+    var h = H({ x -> x + 10 })
+    val swap: FnMut() -> i32 = { ->
+        h = H({ x -> x + 100 })
+        5
+    }
+    // Left-to-right: h.cb loaded from old H BEFORE swap() replaces h -> 15 + 101 = 116
+    val a = h.cb(swap())
+    val b = h.cb(1)
+    return a + b
+}
+"#;
+        run_all_modes("p0_4_field_mut_recv", src, 116);
+    }
+
+    #[test]
+    fn runtime_p0_4_ref_and_arena_ref_receiver_field_callee_before_arg() {
+        let src = r#"
+class H { cb: (i32) -> i32 }
+fun run_ref(): i32 {
+    var r: Ref<H> = H({ x -> x + 10 })
+    val swap: FnMut() -> i32 = { ->
+        if val y = r { y.cb = { x -> x + 100 } }
+        5
+    }
+    val a = if val x = r { x.cb(swap()) } else { 0 }
+    val b = if val x = r { x.cb(1) } else { 0 }
+    return a + b
+}
+fun run_arena(): i32 {
+    var r: ArenaRef<H> = H({ x -> x + 10 })
+    val swap: FnMut() -> i32 = { ->
+        if val y = r { y.cb = { x -> x + 100 } }
+        5
+    }
+    val a = if val x = r { x.cb(swap()) } else { 0 }
+    val b = if val x = r { x.cb(1) } else { 0 }
+    return a + b
+}
+fun main(): i32 {
+    return run_ref() + run_arena()
+}
+"#;
+        // 116 + 116 = 232 (i32 exit code wraps mod 256, 232 fits cleanly!)
+        run_all_modes("p0_4_ref_arena_recv", src, 232);
+    }
+
+    #[test]
+    fn runtime_p0_4_nested_field_callee_before_mutating_arg() {
+        // Documented base miscompile (before PR #561): returned 206 instead of 116 because `swap()`
+        // ran before loading `o.inner.cb`. Temporarily rejected with a clean user diagnostic under
+        // Option A until issue #562 (Option C) proves multi-level/rooted callee provenance.
+        let src = r#"
+class Inner { cb: (i32) -> i32 }
+class Outer { inner: Inner }
+fun main(): i32 {
+    val o = Outer(Inner({ x -> x + 10 }))
+    val swap: FnMut() -> i32 = { ->
+        o.inner.cb = { x -> x + 100 }
+        5
+    }
+    val a = o.inner.cb(swap())
+    val b = o.inner.cb(1)
+    return a + b
+}
+"#;
+        let check_res = super::check(src);
+        assert!(
+            check_res.diagnostics.iter().any(|d| d.message.contains("#562") && !d.message.contains("internal error")),
+            "expected clean #562 diagnostic in bork check, got: {:?}",
+            check_res.diagnostics
+        );
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("m3_qual_p0_4_nested_rejected_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.bork");
+        let out = dir.join("main");
+        fs::write(&path, src).expect("write");
+        let cli_check = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .arg(path.to_str().unwrap())
+            .output()
+            .expect("bork check");
+        assert!(!cli_check.status.success(), "bork check CLI must reject #562 case");
+        let cli_check_err = String::from_utf8_lossy(&cli_check.stderr);
+        assert!(
+            cli_check_err.contains("#562") && !cli_check_err.contains("internal error"),
+            "bork check CLI must emit clean #562 diagnostic, got: {cli_check_err}"
+        );
+        let build = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", path.to_str().unwrap(), "-o", out.to_str().unwrap()])
+            .output()
+            .expect("bork build");
+        assert!(!build.status.success(), "bork build must reject #562 case");
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("#562") && !stderr.contains("internal error"),
+            "bork build must match bork check with clean #562 diagnostic, got: {stderr}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_p0_4_nested_field_workaround_and_pure_arg_lease_audit() {
+        let src_bind_inner = r#"
+class Inner { cb: (i32) -> i32 }
+class Outer { inner: Inner }
+fun main(): i32 {
+    val o = Outer(Inner({ x -> x + 10 }))
+    val swap: FnMut() -> i32 = { ->
+        o.inner.cb = { x -> x + 100 }
+        5
+    }
+    val inner = o.inner
+    val a = inner.cb(swap())
+    val b = o.inner.cb(1)
+    return a + b
+}
+"#;
+        run_all_modes("p0_4_workaround_mut_cb", src_bind_inner, 116);
+
+        let src_replace_gc = r#"
+class Inner { cb: (i32) -> i32 }
+class Outer { inner: Inner }
+class Junk { x: i32 }
+fun churn(): i32 {
+    var acc = 0
+    for (i in 0..200) {
+        val j = Junk(i)
+        acc = acc + j.x
+    }
+    return acc
+}
+fun main(): i32 {
+    val o = Outer(Inner({ x -> x + 10 }))
+    val swap: FnMut() -> i32 = { ->
+        o.inner = Inner({ x -> x + 100 })
+        val _c = churn()
+        5
+    }
+    val inner = o.inner
+    val a = inner.cb(swap())
+    val b = o.inner.cb(1)
+    return a + b
+}
+"#;
+        run_all_modes("p0_4_workaround_replace_gc", src_replace_gc, 116);
+
+        let src_ref_field = r#"
+class Inner { cb: (i32) -> i32 }
+class Outer { inner: Ref<Inner> }
+fun main(): i32 {
+    val o = Outer(Inner({ x -> x + 10 }))
+    val swap: FnMut() -> i32 = { ->
+        if val y = o.inner { y.cb = { x -> x + 100 } }
+        5
+    }
+    val a = if val inner = o.inner { inner.cb(swap()) } else { 0 }
+    val b = if val inner = o.inner { inner.cb(1) } else { 0 }
+    return a + b
+}
+"#;
+        run_all_modes("p0_4_workaround_ref_field", src_ref_field, 116);
+
+        let src_pure = r#"
+class Cell<T> { value: T }
+fun main(): i32 {
+    val c: Cell<Cell<(i32) -> i32>> = Cell(Cell({ x -> x + 10 }))
+    val n = 5
+    return c.value.value(n) + c.value.value(1)
+}
+"#;
+        run_all_modes("p0_4_nested_pure_arg", src_pure, 26);
+    }
+
+    #[test]
+    fn p0_4_is_pure_arg_conservative_on_non_prim_args() {
+        let non_pure_cases: &[(&str, &str)] = &[
+            (
+                "ref_arg",
+                "class N { v: i32 }\nclass I { cb: (Ref<N>) -> i32 }\nclass O { i: I }\nfun main(): i32 {\n    val o = O(I({ r -> if val x = r { x.v } else { 0 } }))\n    val r: Ref<N> = N(1)\n    return o.i.cb(r)\n}\n",
+            ),
+            (
+                "borrow_arg",
+                "class N { v: i32 }\nclass I { cb: (&N) -> i32 }\nclass O { i: I }\nfun main(): i32 {\n    val o = O(I({ r -> r.v }))\n    val n = N(1)\n    return o.i.cb(&n)\n}\n",
+            ),
+            (
+                "move_obj_arg",
+                "class N { v: i32 }\nclass I { cb: (N) -> i32 }\nclass O { i: I }\nfun main(): i32 {\n    val o = O(I({ r -> r.v }))\n    val n = N(1)\n    return o.i.cb(move n)\n}\n",
+            ),
+            (
+                "string_local_arg",
+                "class I { cb: (String) -> i32 }\nclass O { i: I }\nfun main(): i32 {\n    val o = O(I({ s -> s.len() }))\n    val s = \"hi\"\n    return o.i.cb(s)\n}\n",
+            ),
+            (
+                "obj_local_arg",
+                "class N { v: i32 }\nclass I { cb: (N) -> i32 }\nclass O { i: I }\nfun main(): i32 {\n    val o = O(I({ r -> r.v }))\n    val n = N(1)\n    return o.i.cb(n)\n}\n",
+            ),
+        ];
+        for &(name, src) in non_pure_cases {
+            let r = super::check(src);
+            assert!(
+                r.diagnostics.iter().any(|d| d.message.contains("#562")),
+                "{name}: expected conservative #562 diagnostic, got: {:?}",
+                r.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_p0_4_arg_side_effect_order_and_return_fnonce_inplace_ref() {
+        let src = r#"
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun make_once(v: i32): FnOnce() -> i32 {
+    val n: Ref<Node> = Node(v)
+    return move { -> take(move n) }
+}
+class H { cb: (i32, i32) -> i32 }
+fun main(): i32 {
+    var log = 0
+    val h = H({ a, b -> a * 10 + b })
+    val f1: FnMut() -> i32 = { ->
+        log = log * 10 + 1
+        h.cb = { a, b -> 99 }
+        2
+    }
+    val f2: FnMut() -> i32 = { ->
+        log = log * 10 + 2
+        3
+    }
+    val res = h.cb(f1(), f2())
+    val g = make_once(7)
+    // res=23, log=12, g()=7 -> 42
+    return res + log + g()
+}
+"#;
+        run_all_modes("p0_4_side_effects_and_fnonce_ret", src, 42);
+    }
 }
 
 
@@ -937,4 +1203,92 @@ fun use_it(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
         );
         check_err(&format!("d_m3_4_type_found_late_alias_{name}"), &src, "already moved");
     }
+}
+
+// ============================================================================
+// 9. PR #561 rework regression tests (P1-5 CaptureMode & P1-6 affinity audit)
+// ============================================================================
+
+#[test]
+fn p1_5_late_fnmut_capture_mode_updates_when_closure_kind_stays_same() {
+    // NOTE: Direct call of an inferred `p` is intentionally rejected by #556 (D-M3-2 stays active until M6);
+    // the exact `CaptureMode` update when `ClosureKind` stays unchanged is tested directly on
+    // `propagate_late_closure_summaries` in `typeck::tests::closures::p1_5_*` (alongside DAG cycle detection).
+    let src = r#"
+class Cell<T> { value: T }
+fun plainOnce(h: FnOnce() -> i32): i32 { return h() }
+fun use_it(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
+fun main(): i32 {
+    val c0 = Cell({ p ->
+        val c: FnOnce() -> i32 = { -> plainOnce(p) }
+        c()
+    })
+    return use_it(c0.value)
+}
+"#;
+    let res = check(src);
+    assert!(res.is_ok(), "p1_5_late_fnonce_mode check failed: {:?}", res.diagnostics);
+}
+
+#[test]
+fn p1_6_reinit_fnonce_var_after_move_and_branch_reinit_rules() {
+    // Audited P1-6: Bork's `sema` treats `move` on a lexical `var` as permanent (`src/sema/walk.rs:254-258`);
+    // `mono::affinity` matches `sema` and does NOT clear `moved_in` on `Assign`.
+    let straight_reinit_rejected = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun reinit<T>(var x: T, y: T, run: (T) -> i32): i32 {
+    val a = run(move x)
+    x = move y
+    val b = run(move x)
+    return a + b
+}
+fun main(): i32 {
+    val f1: FnOnce() -> i32 = { -> 1 }
+    val f2: FnOnce() -> i32 = { -> 2 }
+    return reinit(move f1, move f2, { g -> invoke(g) })
+}
+"#;
+    check_err("p1_6_reinit_after_move", straight_reinit_rejected, "after move");
+
+    let bad_single_arm_reinit = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun reinit_one_arm<T>(var x: T, y: T, c: bool, run: (T) -> i32): i32 {
+    val a = run(move x)
+    if (c) {
+        x = move y
+    }
+    val b = run(move x)
+    return a + b
+}
+fun main(): i32 {
+    val f1: FnOnce() -> i32 = { -> 1 }
+    val f2: FnOnce() -> i32 = { -> 2 }
+    return reinit_one_arm(move f1, move f2, true, { g -> invoke(g) })
+}
+"#;
+    check_err("p1_6_reinit_one_arm_still_rejected", bad_single_arm_reinit, "after move");
+}
+
+#[test]
+fn p1_6_for_iter_diverging_and_presence_match_tail_binding() {
+    // Exercises `PresenceMatch` multi-binding `if val (f = a, k = b)` over `Ref<Node>` where `tail`
+    // is evaluated with `head` in scope (matching `sema/walk/branches.rs:58`).
+    let ok_presence = r#"
+class Node { id: i32 }
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun take_once<T>(x: T, run: (T) -> i32): i32 {
+    val a: Ref<Node> = Node(1)
+    val b: Ref<Node> = Node(2)
+    return if val (n1 = a, n2 = b) {
+        run(x) + n1.id + n2.id
+    } else {
+        0
+    }
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 5 }
+    return take_once(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p1_6_presence_match_multi_binding", ok_presence);
 }

@@ -609,6 +609,7 @@ fn check_closure_body(
             span: closure.body.span,
             is_move: closure.is_move,
             old_kind: kind,
+            old_modes: captures.iter().map(|c| c.mode).collect(),
             captures: analysis.facts,
             field_calls: analysis.field_calls,
         });

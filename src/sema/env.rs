@@ -43,6 +43,8 @@ pub(super) struct EnvBinding {
     pub(super) kind: BindingKind,
     pub(super) moved: bool,
     pub(super) origin: BindingOrigin,
+    /// Direct slot in the owning `ArenaNode::bindings` (`None` if not tracked there), avoiding `O(N)` scans (`P0-1`).
+    pub(super) binding_index: Option<usize>,
 }
 
 pub(super) fn moved_names(env: &HashMap<String, EnvBinding>) -> HashSet<String> {
@@ -80,12 +82,13 @@ pub(crate) struct SemaWork {
     pub call_lookups: usize,
     pub value_calls: usize,
     pub fnonce_checks: usize,
+    pub binding_visits: usize,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static SEMA_WORK: std::cell::Cell<SemaWork> = const {
-        std::cell::Cell::new(SemaWork { call_lookups: 0, value_calls: 0, fnonce_checks: 0 })
+        std::cell::Cell::new(SemaWork { call_lookups: 0, value_calls: 0, fnonce_checks: 0, binding_visits: 0 })
     };
 }
 
@@ -195,6 +198,7 @@ pub(super) fn bind_with(
     ty: Ty,
     kind: BindingKind,
     origin: BindingOrigin,
+    binding_index: Option<usize>,
 ) -> Shadow {
     shadow_insert(
         az,
@@ -206,6 +210,7 @@ pub(super) fn bind_with(
             kind,
             moved: false,
             origin,
+            binding_index,
         },
     )
 }

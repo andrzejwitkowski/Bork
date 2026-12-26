@@ -49,6 +49,7 @@ impl RegionFrame {
             Ty::Known(ty) if ty.is_reference() => BindingOrigin::View,
             _ => BindingOrigin::Declared,
         };
+        let binding_index = self.node.bindings.len();
         self.shadows.push(bind_with(
             az,
             &param.name,
@@ -57,6 +58,7 @@ impl RegionFrame {
             param.ty.clone(),
             param.kind,
             origin,
+            Some(binding_index),
         ));
         let ownership = match &param.ty {
             Ty::Known(ty) if ty.is_reference() => Ownership::Borrow {
@@ -83,6 +85,7 @@ impl RegionFrame {
         self.moved_parents.push(cap.name.clone());
         let label = self.node.label.clone();
         let id = self.node.id;
+        let binding_index = self.node.bindings.len();
         self.shadows.push(bind_with(
             az,
             &cap.name,
@@ -91,6 +94,7 @@ impl RegionFrame {
             binding.ty.clone(),
             binding.kind,
             BindingOrigin::Captured,
+            Some(binding_index),
         ));
         self.node.bindings.push(BindingInfo {
             name: cap.name.clone(),

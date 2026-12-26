@@ -160,6 +160,7 @@ fn walk_var_decl(az: &mut Analyzer<'_>, decl: VarDecl<'_>, node: &mut ArenaNode,
     );
     let view =
         is_view_init(az, value) || matches!(&inferred, Ty::Known(ty) if ty.is_reference());
+    let binding_index = node.bindings.len();
     shadows.push(bind_with(
         az,
         name,
@@ -172,6 +173,7 @@ fn walk_var_decl(az: &mut Analyzer<'_>, decl: VarDecl<'_>, node: &mut ArenaNode,
         } else {
             BindingOrigin::Declared
         },
+        Some(binding_index),
     ));
     node.bindings.push(BindingInfo {
         name: name.clone(),
@@ -802,8 +804,17 @@ fn apply_expr_move(
     }
     if binding.arena_id == node.id {
         if !captured_here {
-            if let Some(b) = node.bindings.iter_mut().rev().find(|b| b.name == name) {
-                b.ownership = Ownership::Moved { from };
+            if let Some(idx) = binding.binding_index {
+                #[cfg(test)]
+                super::env::SEMA_WORK.with(|w| {
+                    let mut v = w.get();
+                    v.binding_visits += 1;
+                    w.set(v);
+                });
+                if let Some(b) = node.bindings.get_mut(idx) {
+                    debug_assert_eq!(b.name, name);
+                    b.ownership = Ownership::Moved { from };
+                }
             }
         }
     } else {

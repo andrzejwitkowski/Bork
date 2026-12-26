@@ -88,6 +88,10 @@ pub(crate) struct LateInferWork {
     pub captures_rechecked: usize,
     pub contracts_propagated: usize,
     pub demands_checked: usize,
+    pub edges_processed: usize,
+    pub fn_bound_index_entries_scanned: usize,
+    pub fn_bound_lookups: usize,
+    pub ty_resolutions: usize,
 }
 
 #[cfg(test)]
@@ -99,6 +103,10 @@ thread_local! {
             captures_rechecked: 0,
             contracts_propagated: 0,
             demands_checked: 0,
+            edges_processed: 0,
+            fn_bound_index_entries_scanned: 0,
+            fn_bound_lookups: 0,
+            ty_resolutions: 0,
         })
     };
 }
@@ -642,6 +650,7 @@ fn enter_function(
     signature: FnSig<TyId>,
 ) -> Vec<HirParam> {
     env.param_env = signature.predicates;
+    env.rebuild_fn_bounds();
     match owner {
         Some(Owner::Class(class)) => env.self_class = Some(*class),
         // Only a class has fields to reach by bare name; an enum impl still has `this`.
@@ -694,15 +703,23 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
     }
 
     let (infcx, tcx, errors) = (&env.infcx, &mut *env.tcx, &mut env.diagnostics);
-    let mut settle = |ty: TyId| match infcx.resolve(tcx, ty) {
-        Ok(ty) => {
-            // After an error a variable may stay free (a failed unify binds nothing).
-            debug_assert!(!errors.is_empty() || !has_infer(tcx, ty), "unresolved inference variable reached HIR");
-            ty
-        }
-        Err(_) => {
-            errors.push(type_error("a type argument would make a nullable of a nullable", None));
-            tcx.error()
+    let mut settle = |ty: TyId| {
+        #[cfg(test)]
+        LATE_INFER_WORK.with(|w| {
+            let mut v = w.get();
+            v.ty_resolutions += 1;
+            w.set(v);
+        });
+        match infcx.resolve(tcx, ty) {
+            Ok(ty) => {
+                // After an error a variable may stay free (a failed unify binds nothing).
+                debug_assert!(!errors.is_empty() || !has_infer(tcx, ty), "unresolved inference variable reached HIR");
+                ty
+            }
+            Err(_) => {
+                errors.push(type_error("a type argument would make a nullable of a nullable", None));
+                tcx.error()
+            }
         }
     };
     crate::hir::resolve_types(&mut body, &mut settle);
@@ -731,23 +748,23 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
         *ty = settle(*ty);
     }
 
-    // Incremental O(V + E) topological propagation over `ClosureSummary` (INV-3.6a, zero HIR re-scan).
+    // `env.param_env` is immutable after `enter_function`, so `env.fn_bounds` is exact here (`P0-2`).
+    debug_assert!(env.param_env.iter().all(|p| !has_infer(env.tcx, p.self_ty)));
     let mut updated_modes = propagate_late_closure_summaries(env);
 
     // Single existing HIR rewrite pass: apply any updated capture modes and settle every `UseKind`.
-    let param_env = &env.param_env;
+    let fn_bounds = &env.fn_bounds;
     let tcx_ref: &TyCtx = env.tcx;
     let is_fnonce = |ty: TyId| -> bool {
-        if tcx_ref.is_fnonce(ty) {
-            return true;
-        }
-        param_env
-            .iter()
-            .filter(|p| p.self_ty == ty)
-            .filter_map(|p| tcx_ref.fn_trait_kind(p.trait_ref.trait_id))
-            .min()
-            == Some(crate::ty::ClosureKind::FnOnce)
+        #[cfg(test)]
+        LATE_INFER_WORK.with(|w| {
+            let mut v = w.get();
+            v.fn_bound_lookups += 1;
+            w.set(v);
+        });
+        tcx_ref.is_fnonce(ty) || fn_bounds.get(&ty).copied() == Some(crate::ty::ClosureKind::FnOnce)
     };
+    let mut nested_callee_errors: Vec<Option<Span>> = Vec::new();
     crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| {
         if let crate::hir::HirExprKind::Closure { id, captures, .. } = &mut e.kind {
             if let Some(modes) = updated_modes.remove(id) {
@@ -757,8 +774,18 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
             }
         }
         e.settle_use_with(tcx_ref, &is_fnonce);
+        // Temporary fail-closed restriction (#562, PR #561 Option A): `bork check` and `bork build` agree.
+        if let crate::hir::HirExprKind::Call { callee, args } = &e.kind {
+            if !args.is_empty()
+                && !tcx_ref.is_unknown(callee.ty)
+                && !args.iter().any(|a| tcx_ref.is_unknown(a.ty))
+                && is_uncontained_callee(callee)
+                && !args.iter().all(|a| is_pure_arg(tcx_ref, a))
+            {
+                nested_callee_errors.push(e.span.or(callee.span));
+            }
+        }
     });
-
     // Materialize settled `OwnershipEffects` for `sema` (INV-3.5a).
     let mut calls = HashMap::with_capacity(pending_calls.len());
     for (callee_id, call) in pending_calls {
@@ -780,40 +807,19 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
     }
     env.effects.calls = calls;
     env.effects.fn_once_idents = fn_once_idents;
+    for span in nested_callee_errors {
+        env.error(
+            "calling a nested callable field with non-pure arguments is not supported yet (#562): bind the immediate owner in a local `val` first (e.g. `val inner = o.inner`)",
+            span,
+        );
+    }
     body
 }
 
-/// Propagates late-settled capture types across all `ClosureSummary` entries in a single
-/// iterative topological DFS post-order (`O(V + E) <= O(C)`), without re-scanning HIR subtrees (`INV-3.6a`).
-fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<crate::hir::CaptureMode>> {
-    let summaries = std::mem::take(&mut env.closure_summaries);
-    if summaries.is_empty() {
-        return HashMap::new();
-    }
-    let n = summaries.len();
-    let cid_to_idx: HashMap<u32, usize> = summaries.iter().enumerate().map(|(i, s)| (s.cid, i)).collect();
-
-    // Build dependency edges `u -> v` when closure `u` captures or field-calls closure `v` of this body.
-    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (u, s) in summaries.iter().enumerate() {
-        let mut add_ty_dep = |ty: TyId| {
-            if let crate::ty::TyData::Closure { id: dep_cid, .. } = *env.tcx.data(ty) {
-                if let Some(&v) = cid_to_idx.get(&dep_cid) {
-                    if v != u {
-                        deps[u].push(v);
-                    }
-                }
-            }
-        };
-        for cap in &s.captures {
-            add_ty_dep(cap.ty);
-        }
-        for fc in &s.field_calls {
-            add_ty_dep(fc.field_ty);
-        }
-    }
-
-    // Iterative post-order topological sort (`0` = unvisited, `1` = on stack, `2` = done).
+/// Iterative post-order topological sort over a DAG (`0` = unvisited, `1` = on stack, `2` = done).
+/// Fails closed with `Err((from, to))` on any self-edge or back-edge (`P1-5`, `INV-3.6a`).
+pub(super) fn topo_order_dag(deps: &[Vec<usize>]) -> Result<Vec<usize>, (usize, usize)> {
+    let n = deps.len();
     let mut state = vec![0u8; n];
     let mut order = Vec::with_capacity(n);
     let mut stack: Vec<(usize, usize)> = Vec::new();
@@ -827,6 +833,15 @@ fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<cra
             if next < deps[u].len() {
                 stack.push((u, next + 1));
                 let v = deps[u][next];
+                #[cfg(test)]
+                LATE_INFER_WORK.with(|w| {
+                    let mut c = w.get();
+                    c.edges_processed += 1;
+                    w.set(c);
+                });
+                if state[v] == 1 {
+                    return Err((u, v));
+                }
                 if state[v] == 0 {
                     state[v] = 1;
                     stack.push((v, 0));
@@ -837,6 +852,51 @@ fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<cra
             }
         }
     }
+    Ok(order)
+}
+
+/// Propagates late-settled capture types across all `ClosureSummary` entries in a single
+/// iterative topological DFS post-order (`O(V + E) <= O(C)`), without re-scanning HIR subtrees (`INV-3.6a`).
+fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<crate::hir::CaptureMode>> {
+    let summaries = std::mem::take(&mut env.closure_summaries);
+    if summaries.is_empty() {
+        return HashMap::new();
+    }
+    let n = summaries.len();
+    let cid_to_idx: HashMap<u32, usize> = summaries.iter().enumerate().map(|(i, s)| (s.cid, i)).collect();
+
+    // Build dependency edges `u -> v` when closure `u` captures or field-calls closure `v` of this body.
+    // Self-edges are retained so `topo_order_dag` enforces the DAG invariant (`P1-5`).
+    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (u, s) in summaries.iter().enumerate() {
+        let mut add_ty_dep = |ty: TyId| {
+            if let crate::ty::TyData::Closure { id: dep_cid, .. } = *env.tcx.data(ty) {
+                if let Some(&v) = cid_to_idx.get(&dep_cid) {
+                    deps[u].push(v);
+                }
+            }
+        };
+        for cap in &s.captures {
+            add_ty_dep(cap.ty);
+        }
+        for fc in &s.field_calls {
+            add_ty_dep(fc.field_ty);
+        }
+    }
+
+    let order = match topo_order_dag(&deps) {
+        Ok(order) => order,
+        Err((u, v)) => {
+            env.error(
+                format!(
+                    "internal error: cyclic ClosureSummary dependency between closure #{} and #{} (INV-3.6a DAG invariant violated)",
+                    summaries[u].cid, summaries[v].cid
+                ),
+                summaries[u].span,
+            );
+            return HashMap::new();
+        }
+    };
 
     let mut updated_modes: HashMap<AstId, Vec<crate::hir::CaptureMode>> = HashMap::new();
     for idx in order {
@@ -893,8 +953,8 @@ fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<cra
                 env.effects.closure_consumed_captures.insert(s.ast_id, consumed);
             }
         }
-        // Apply updated capture modes whenever contract upgraded or an InPlace `FnOnce` capture appeared.
-        if upgraded || s.captures.iter().zip(&modes).any(|(c, m)| *m == crate::hir::CaptureMode::InPlace && env.callable_kind(c.ty) == crate::ty::ClosureKind::FnOnce) {
+        // Apply updated capture modes whenever contract upgraded or any CaptureMode changed (`P1-5`).
+        if upgraded || modes != s.old_modes {
             updated_modes.insert(s.ast_id, modes);
         }
     }
@@ -1082,6 +1142,48 @@ fn validate_owned_layouts(classes: &ClassTable, enums: &EnumTable, tcx: &mut TyC
 
 #[cfg(test)]
 mod tests;
+
+/// True when evaluating `e` cannot mutate memory, move/drop values, allocate, or trigger a safepoint.
+/// Shared by `typeck::settle_body` (#562) and `mir::build::expr` (`INV-3.9`).
+pub(crate) fn is_pure_arg(tcx: &TyCtx, e: &crate::hir::HirExpr) -> bool {
+    use crate::hir::{HirExprKind, UseKind};
+    match &e.kind {
+        HirExprKind::Int { .. }
+        | HirExprKind::Float { .. }
+        | HirExprKind::Bool { .. }
+        | HirExprKind::Str { .. } => true,
+        HirExprKind::Ident { use_kind: UseKind::Copy | UseKind::Local | UseKind::Shared, .. } => {
+            tcx.is_trivially_copy(e.ty)
+        }
+        _ => false,
+    }
+}
+
+/// Conservative HIR mirror of `mir::lease::contained`: true when calling `e` crosses `>= 2`
+/// class fields or an index projection, so materializing `e` across impure argument safepoints
+/// cannot prove provenance in `mir::lease` (#562).
+pub(crate) fn is_uncontained_callee(e: &crate::hir::HirExpr) -> bool {
+    use crate::hir::HirExprKind;
+    if e.direct_callee().is_some() {
+        return false;
+    }
+    let mut cur = e;
+    let mut classes = 0usize;
+    loop {
+        match &cur.kind {
+            HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => {
+                classes += 1;
+                if classes >= 2 {
+                    return true;
+                }
+                cur = receiver;
+            }
+            HirExprKind::Index { .. } => return true,
+            HirExprKind::Unary { op: crate::ast::UnaryOp::NotNullAssert, expr } => cur = expr,
+            _ => return false,
+        }
+    }
+}
 
 /// Whether `ty` still contains an inference variable.
 pub(super) fn has_infer(tcx: &TyCtx, ty: TyId) -> bool {

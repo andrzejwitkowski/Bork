@@ -86,6 +86,8 @@ pub(super) struct ClosureSummary {
     pub(super) span: Option<Span>,
     pub(super) is_move: bool,
     pub(super) old_kind: ClosureKind,
+    /// Per-capture modes recorded before `settle_body`, so mode-only updates still rewrite HIR (`P1-5`).
+    pub(super) old_modes: Vec<CaptureMode>,
     pub(super) captures: Vec<CaptureFact>,
     pub(super) field_calls: Vec<FieldCallFact>,
 }
@@ -279,6 +281,7 @@ pub(super) fn analyze_detailed(
         span: None,
         is_move,
         old_kind: ClosureKind::Fn,
+        old_modes: Vec::new(),
         captures: facts,
         field_calls,
     };

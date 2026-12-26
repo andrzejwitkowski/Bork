@@ -155,6 +155,7 @@ mod tests {
             kind,
             moved,
             origin: BindingOrigin::Declared,
+            binding_index: None,
         }
     }
 
@@ -263,6 +264,7 @@ mod tests {
             kind: BindingKind::Var,
             moved: false,
             origin: BindingOrigin::Captured,
+            binding_index: None,
         };
         assert!(bare_ident_move_message(
             &b,

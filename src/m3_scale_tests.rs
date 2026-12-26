@@ -594,3 +594,211 @@ fn gate_w13_late_infer_closure_chain_zero_rescan_and_linear_propagation() {
     assert!(lw.contracts_propagated >= 100, "W13 deep D=100 propagated {}", lw.contracts_propagated);
     eprintln!("W13(deep D=100): {:?}", lw);
 }
+
+// ============================================================================
+// W16 (P0-3): Deeply nested closures (D = 100, 1000, 10000) in mono::affinity
+// Proves ZERO call-stack recursion and iterative HIR construction/drop!
+// ============================================================================
+
+fn drop_closure_hir_iteratively(mut block: HirBlock) {
+    let mut stack = std::mem::take(&mut block.stmts);
+    while let Some(stmt) = stack.pop() {
+        match stmt {
+            HirStmt::Expr(e) | HirStmt::VarDecl { value: e, .. } => {
+                if let HirExprKind::Closure { mut body, .. } = e.kind {
+                    stack.append(&mut body.stmts);
+                }
+            }
+            HirStmt::Return { value: Some(e) } => {
+                if let HirExprKind::Closure { mut body, .. } = e.kind {
+                    stack.append(&mut body.stmts);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn build_w16_nested_closures_hir(depth: usize) -> (TyCtx, HirFunction) {
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(crate::hir::Prim::I32);
+    let clo_ty = tcx.func_of(ClosureKind::FnOnce, vec![], int);
+    let mut cur_body = mk_block(vec![HirStmt::Expr(mk_expr(HirExprKind::Int { value: 0 }, int))]);
+    for i in (0..depth).rev() {
+        let clo = mk_expr(
+            HirExprKind::Closure {
+                id: crate::span::AstId::DUMMY,
+                params: vec![],
+                body: cur_body,
+                is_move: true,
+                captures: vec![],
+            },
+            clo_ty,
+        );
+        cur_body = mk_block(vec![HirStmt::VarDecl {
+            kind: BindingKind::Val,
+            name: format!("c{i}"),
+            ty: clo_ty,
+            value: clo,
+        }]);
+    }
+    (tcx, mk_dummy_fn("w16", vec![], cur_body.stmts, int))
+}
+
+#[test]
+fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
+    let mut results = Vec::new();
+    for &d in &[100usize, 1_000, 10_000] {
+        let (tcx, mut func) = build_w16_nested_closures_hir(d);
+        reset_affinity_work();
+        let diags = check_fnonce_instance(&tcx, &func);
+        let w = affinity_work();
+        drop_closure_hir_iteratively(std::mem::take(&mut func.body));
+        assert!(diags.is_empty(), "W16 D={d} unexpected diags: {diags:?}");
+        assert_eq!(w.state_elems_copied, 0, "W16 D={d} must copy 0 state elems");
+        assert!(w.active_frames_peak_bytes > 0, "W16 D={d} must track active_frames_peak_bytes");
+        results.push((d, w));
+    }
+    let r_nodes = ratio(results[2].1.hir_nodes_visited, results[1].1.hir_nodes_visited);
+    assert!(r_nodes <= 12.0, "W16 hir_nodes_visited ratio 1000->10000 = {r_nodes:.2}");
+    eprintln!("W16 nested closures: D=100 {:?} | D=1000 {:?} | D=10000 {:?}", results[0].1, results[1].1, results[2].1);
+}
+
+// ============================================================================
+// W14 (P0-1): Sema direct binding_index lookup (`binding_visits == O(N)`)
+// N = 100, 1000, 10000 across forward, reverse, random, shadowing, move chains
+// ============================================================================
+
+#[test]
+fn gate_w14_sema_binding_index_linear_visits() {
+    let mut fwd = Vec::new();
+    let mut rev = Vec::new();
+    let mut rnd = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        // 1. Forward order: N declarations, then N calls in declaration order (O(N^2) with `.rev().find(...)`).
+        let mut s_fwd = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    var acc = 0\n");
+        for i in 0..n {
+            s_fwd.push_str(&format!("    val c{i} = mk()\n"));
+        }
+        for i in 0..n {
+            s_fwd.push_str(&format!("    acc = acc + c{i}()\n"));
+        }
+        s_fwd.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r = check_with(&s_fwd, false);
+        assert!(r.is_ok(), "W14 fwd N={n}: {:?}", r.diagnostics);
+        let sw = sema_work();
+        assert_eq!(sw.binding_visits, n, "W14 fwd N={n} must visit exactly N slots, got {}", sw.binding_visits);
+        fwd.push(sw);
+
+        // 2. Reverse order.
+        let mut s_rev = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    var acc = 0\n");
+        for i in 0..n {
+            s_rev.push_str(&format!("    val c{i} = mk()\n"));
+        }
+        for i in (0..n).rev() {
+            s_rev.push_str(&format!("    acc = acc + c{i}()\n"));
+        }
+        s_rev.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r = check_with(&s_rev, false);
+        assert!(r.is_ok(), "W14 rev N={n}: {:?}", r.diagnostics);
+        let sw = sema_work();
+        assert_eq!(sw.binding_visits, n, "W14 rev N={n} binding_visits={}", sw.binding_visits);
+        rev.push(sw);
+
+        // 3. Deterministic pseudo-random permutation (coprime stride).
+        let mut s_rnd = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    var acc = 0\n");
+        for i in 0..n {
+            s_rnd.push_str(&format!("    val c{i} = mk()\n"));
+        }
+        let stride = 97usize; // gcd(97, 10^k) == 1
+        for k in 0..n {
+            let idx = (k * stride + 13) % n;
+            s_rnd.push_str(&format!("    acc = acc + c{idx}()\n"));
+        }
+        s_rnd.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r = check_with(&s_rnd, false);
+        assert!(r.is_ok(), "W14 rnd N={n}: {:?}", r.diagnostics);
+        let sw = sema_work();
+        assert_eq!(sw.binding_visits, n, "W14 rnd N={n} binding_visits={}", sw.binding_visits);
+        rnd.push(sw);
+    }
+    assert!(ratio(fwd[2].binding_visits, fwd[1].binding_visits) <= 10.5);
+    assert!(ratio(rev[2].binding_visits, rev[1].binding_visits) <= 10.5);
+    assert!(ratio(rnd[2].binding_visits, rnd[1].binding_visits) <= 10.5);
+
+    // 4. Shadowing + move chains at N = 1,000.
+    let n = 1_000usize;
+    let mut s_shad = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    var acc = 0\n");
+    for _ in 0..n {
+        s_shad.push_str("    val x = mk()\n    acc = acc + x()\n");
+    }
+    s_shad.push_str("    return acc\n}\n");
+    reset_sema_work();
+    let r = check_with(&s_shad, false);
+    assert!(r.is_ok(), "W14 shadow: {:?}", r.diagnostics);
+    assert_eq!(sema_work().binding_visits, n);
+
+    let mut s_chain = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    val x0 = mk()\n");
+    for i in 1..n {
+        s_chain.push_str(&format!("    val x{i} = move x{}\n", i - 1));
+    }
+    s_chain.push_str(&format!("    return x{}()\n}}\n", n - 1));
+    reset_sema_work();
+    let r = check_with(&s_chain, false);
+    assert!(r.is_ok(), "W14 move chain: {:?}", r.diagnostics);
+    assert_eq!(sema_work().binding_visits, n);
+
+    eprintln!("W14 fwd: {:?} | rev: {:?} | rnd: {:?}", fwd, rev, rnd);
+}
+
+// ============================================================================
+// W15 (P0-2): Typeck `fn_bounds` index — simultaneous growth of P bounds & U uses
+// Proves O(P + U), NOT O(P * U) `param_env` scanning!
+// ============================================================================
+
+#[test]
+fn gate_w15_typeck_fn_bounds_simultaneous_p_and_u() {
+    let mut results = Vec::new();
+    for &p in &[20usize, 100, 400] {
+        // P generic `FnOnce` type params AND U = P calls using them in one function body.
+        let mut s = String::from("fun go<");
+        for i in 0..p {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&format!("F{i}: FnOnce() -> i32"));
+        }
+        s.push_str(">(");
+        for i in 0..p {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&format!("f{i}: F{i}"));
+        }
+        s.push_str("): i32 {\n    var acc = 0\n");
+        for i in 0..p {
+            s.push_str(&format!("    acc = acc + f{i}()\n"));
+        }
+        s.push_str("    return acc\n}\nfun main(): i32 { return 0 }\n");
+        reset_late_infer_work();
+        let r = check_with(&s, false);
+        assert!(r.is_ok(), "W15 P={p}: {:?}", r.diagnostics);
+        let lw = late_infer_work();
+        assert_eq!(
+            lw.fn_bound_index_entries_scanned, p,
+            "W15 P={p} must scan param_env exactly once (P entries), got {}",
+            lw.fn_bound_index_entries_scanned
+        );
+        results.push((p, lw));
+    }
+    let r_idx = ratio(results[2].1.fn_bound_index_entries_scanned, results[1].1.fn_bound_index_entries_scanned);
+    let r_lkp = ratio(results[2].1.fn_bound_lookups, results[1].1.fn_bound_lookups);
+    let r_res = ratio(results[2].1.ty_resolutions, results[1].1.ty_resolutions);
+    assert!(r_idx <= 4.5, "W15 index scan ratio 100->400 = {r_idx:.2}");
+    assert!(r_lkp <= 4.5, "W15 bound lookups ratio 100->400 = {r_lkp:.2}");
+    assert!(r_res <= 4.5, "W15 ty_resolutions ratio 100->400 = {r_res:.2}");
+    eprintln!("W15 simultaneous P=U: {:?}", results);
+}

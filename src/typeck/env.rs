@@ -119,6 +119,8 @@ pub(super) struct Env<'a> {
     pub(super) impls: &'a super::traits::ImplTable,
     /// The bounds of the function being checked: what its type parameters are known to implement.
     pub(super) param_env: Vec<crate::ty::Predicate<TyId>>,
+    /// Indexed weakest `Fn`/`FnMut`/`FnOnce` bound per `self_ty` from `param_env` (`O(1)` lookup, `P0-2`).
+    pub(super) fn_bounds: HashMap<TyId, crate::ty::ClosureKind>,
     /// The equality bounds (`T: Container<Item = i32>`) of the function being checked.
     pub(super) proj_env: Vec<crate::ty::ProjectionPredicate<TyId>>,
     /// Projections whose base type was still unknown when they were met; `var` stands in for them.
@@ -195,6 +197,7 @@ impl<'a> Env<'a> {
             traits,
             impls,
             param_env: Vec::new(),
+            fn_bounds: HashMap::new(),
             proj_env: Vec::new(),
             projections: Vec::new(),
             pending_calls: HashMap::new(),
@@ -390,13 +393,41 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Builds `fn_bounds` from `param_env`, keeping the weakest bound (`Fn < FnMut < FnOnce`) per `self_ty`.
+    pub(super) fn rebuild_fn_bounds(&mut self) {
+        self.fn_bounds.clear();
+        for p in &self.param_env {
+            #[cfg(test)]
+            super::LATE_INFER_WORK.with(|w| {
+                let mut v = w.get();
+                v.fn_bound_index_entries_scanned += 1;
+                w.set(v);
+            });
+            if let Some(kind) = self.tcx.fn_trait_kind(p.trait_ref.trait_id) {
+                self.fn_bounds
+                    .entry(p.self_ty)
+                    .and_modify(|k| {
+                        if kind < *k {
+                            *k = kind;
+                        }
+                    })
+                    .or_insert(kind);
+            }
+        }
+    }
+
     /// What calling a value of type `ty` requires of its owner: a closure's own kind, or the weakest `Fn*`
     /// bound of a type parameter. Anything else counts as `Fn`.
     pub(super) fn callable_kind(&self, ty: TyId) -> crate::ty::ClosureKind {
-        self.tcx.closure_kind(ty).unwrap_or_else(|| {
-            let bound = |p: &&crate::ty::Predicate<TyId>| p.self_ty == ty;
-            self.param_env.iter().filter(bound).filter_map(|p| self.tcx.fn_trait_kind(p.trait_ref.trait_id)).min().unwrap_or(crate::ty::ClosureKind::Fn)
-        })
+        #[cfg(test)]
+        super::LATE_INFER_WORK.with(|w| {
+            let mut v = w.get();
+            v.fn_bound_lookups += 1;
+            w.set(v);
+        });
+        self.tcx
+            .closure_kind(ty)
+            .unwrap_or_else(|| self.fn_bounds.get(&ty).copied().unwrap_or(crate::ty::ClosureKind::Fn))
     }
 
     /// A `Func`-typed parameter may be handed a view closure (a plain closure borrowing its captures); its type does
