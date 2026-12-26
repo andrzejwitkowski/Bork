@@ -319,12 +319,14 @@ impl<'a> FnBuilder<'a> {
         Ok(Operand::Copy(Place::local(result)))
     }
 
-    /// `Match` of a nullable into its `Some` (binding `inner` to the payload) and `None` arms.
-    fn nullable_match(&mut self, place: &Place, inner: Local, some_b: BlockId, none_b: BlockId, span: Span, e: &HirExpr) {
+    /// `Match` of a nullable into its `Some` (binding `inner`, if there is one, to the payload) and `None` arms.
+    fn nullable_match(&mut self, place: &Place, inner: impl Into<Option<Local>>, some_b: BlockId, none_b: BlockId, span: Span, e: &HirExpr) {
         let mut payload = place.clone();
         payload.proj.push(Proj::Some);
+        let inner = inner.into();
+        let pat = if inner.is_some() { MirPat::Bind } else { MirPat::Wildcard };
         let arms = vec![
-            MirArm { pat: MirPat::Some(Box::new(MirPat::Bind)), bindings: vec![(inner, payload)], target: some_b },
+            MirArm { pat: MirPat::Some(Box::new(pat)), bindings: inner.map(|l| (l, payload)).into_iter().collect(), target: some_b },
             MirArm { pat: MirPat::None, bindings: Vec::new(), target: none_b },
         ];
         self.terminate(TermKind::Match { scrutinee: place.clone(), arms }, span, Some(e.id));
@@ -444,7 +446,9 @@ impl<'a> FnBuilder<'a> {
                     return Err(BuildError::unsupported(Capability::UnitPayloadBind, span));
                 }
                 self.locals[lx.0 as usize].ty = payload;
-                self.nullable_match(nullable, lx, l_some, l_none, span, e);
+                // An `FnOnce` is not even bound: that would take it out of the optional (#555).
+                let bound = (!self.tcx.is_fnonce(payload)).then_some(lx);
+                self.nullable_match(nullable, bound, l_some, l_none, span, e);
                 self.cur = l_some;
                 set(self, false);
                 self.goto(end, span);
