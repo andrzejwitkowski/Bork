@@ -554,7 +554,7 @@ fn walk_call(
                         } else {
                             Ownership::Shared { from: binding.arena_label.clone() }
                         };
-                        record_observation(node, "this", own, binding.ty.as_option(), Some(*span));
+                        record_observation(az, node, "this", own, binding.ty.as_option(), Some(*span));
                     }
                 } else if let Some(binding) = az.env.get(name) {
                     let own = if binding.arena_id == node.id {
@@ -562,7 +562,7 @@ fn walk_call(
                     } else {
                         Ownership::Shared { from: binding.arena_label.clone() }
                     };
-                    record_observation(node, name, own, binding.ty.as_option(), Some(*span));
+                    record_observation(az, node, name, own, binding.ty.as_option(), Some(*span));
                 }
             }
             for a in args {
@@ -762,6 +762,7 @@ fn apply_expr_promote(
         binding.moved = true;
     }
     record_observation(
+        az,
         node,
         name,
         Ownership::Moved { from },
@@ -837,6 +838,7 @@ fn apply_expr_move(
             // Keep hover available at implicit FnOnce consuming call/transfer sites.
             if implicit_fnonce {
                 record_observation(
+                    az,
                     node,
                     name,
                     Ownership::Moved { from },
@@ -847,6 +849,7 @@ fn apply_expr_move(
         }
     } else {
         record_observation(
+            az,
             node,
             name,
             Ownership::Moved { from },
@@ -944,6 +947,7 @@ fn note_borrow(
             return;
         }
         record_observation(
+            az,
             node,
             name,
             Ownership::Borrow {
@@ -962,6 +966,7 @@ fn note_borrow(
         return;
     }
     record_observation(
+        az,
         node,
         name,
         Ownership::Borrow {
@@ -978,7 +983,7 @@ fn note_use(az: &mut Analyzer<'_>, name: &str, span: Option<Span>, node: &mut Ar
     };
     match classify_use(b, node.id, &node.label, name) {
         UseOutcome::Observe(ownership) => {
-            record_observation(node, name, ownership, b.ty.as_option(), span)
+            record_observation(az, node, name, ownership, b.ty.as_option(), span)
         }
         UseOutcome::Error { message } => {
             az.error(message, Some(name.to_string()), span);
@@ -987,22 +992,22 @@ fn note_use(az: &mut Analyzer<'_>, name: &str, span: Option<Span>, node: &mut Ar
 }
 
 fn record_observation(
+    az: &mut Analyzer<'_>,
     node: &mut ArenaNode,
     name: &str,
     ownership: Ownership,
     ty: Option<Type>,
     span: Option<Span>,
 ) {
-    let dup = node.observations.iter().any(|x| {
-        if x.name != name {
-            return false;
-        }
-        match (&ownership, &x.ownership) {
-            (Ownership::Local, Ownership::Local) => x.span == span,
-            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
-        }
+    #[cfg(test)]
+    super::env::SEMA_WORK.with(|w| {
+        let mut v = w.get();
+        v.obs_dedup_ops += 1;
+        w.set(v);
     });
-    if dup {
+    let disc = std::mem::discriminant(&ownership);
+    let span_key = if matches!(ownership, Ownership::Local) { span } else { None };
+    if !az.obs_seen.insert((node.id, name.to_string(), disc, span_key)) {
         return;
     }
     node.observations.push(BindingInfo {

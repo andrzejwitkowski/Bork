@@ -85,12 +85,13 @@ pub(crate) struct SemaWork {
     pub value_calls: usize,
     pub fnonce_checks: usize,
     pub binding_visits: usize,
+    pub obs_dedup_ops: usize,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static SEMA_WORK: std::cell::Cell<SemaWork> = const {
-        std::cell::Cell::new(SemaWork { call_lookups: 0, value_calls: 0, fnonce_checks: 0, binding_visits: 0 })
+        std::cell::Cell::new(SemaWork { call_lookups: 0, value_calls: 0, fnonce_checks: 0, binding_visits: 0, obs_dedup_ops: 0 })
     };
 }
 
@@ -123,6 +124,8 @@ pub(super) struct Analyzer<'a> {
     pub(super) option_if_vals: HashSet<crate::span::AstId>,
     /// Settled ownership effects from `typeck::settle_body` (`INV-3.5a`).
     pub(super) effects: crate::typeck::OwnershipEffects,
+    /// `O(1)` observation deduplication index: `(node_id, name, ownership_disc, span_if_local)`.
+    pub(super) obs_seen: HashSet<(usize, String, std::mem::Discriminant<super::report::Ownership>, Option<Span>)>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -140,6 +143,7 @@ impl<'a> Analyzer<'a> {
             members: Default::default(),
             option_if_vals: HashSet::new(),
             effects: Default::default(),
+            obs_seen: HashSet::new(),
         }
     }
 

@@ -12,12 +12,20 @@ pub fn dump_arenas(report: &ArenaReport) -> String {
 }
 
 fn dump_lines(node: &ArenaNode) -> Vec<&BindingInfo> {
+    let moved_decls: std::collections::HashSet<(&str, &str)> = node
+        .bindings
+        .iter()
+        .filter_map(|b| match &b.ownership {
+            Ownership::Moved { from } => Some((b.name.as_str(), from.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut lines: Vec<_> = node.bindings.iter().collect();
-    lines.extend(
-        node.observations
-            .iter()
-            .filter(|b| !matches!(b.ownership, Ownership::Local)),
-    );
+    lines.extend(node.observations.iter().filter(|b| match &b.ownership {
+        Ownership::Local => false,
+        Ownership::Moved { from } => !moved_decls.contains(&(b.name.as_str(), from.as_str())),
+        _ => true,
+    }));
     lines
 }
 

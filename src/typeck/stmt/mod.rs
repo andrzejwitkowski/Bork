@@ -96,16 +96,21 @@ pub(super) fn check(stmt: &Stmt, return_ty: TyId, env: &mut Env<'_>) -> HirStmt 
             }
             HirStmt::Continue { span: *span }
         }
-        Stmt::MoveBlock { captures, body } => HirStmt::MoveBlock {
-            captures: captures.as_ref().map(|names| {
-                env.reject_field_captures(names);
-                names
-                    .iter()
-                    .map(|capture| capture.name.clone())
-                    .collect::<Vec<_>>()
-            }),
-            body: check_block(body, return_ty, env, true),
-        },
+        Stmt::MoveBlock { captures, body } => {
+            if captures.is_none() {
+                env.has_implicit_move = true;
+            }
+            HirStmt::MoveBlock {
+                captures: captures.as_ref().map(|names| {
+                    env.reject_field_captures(names);
+                    names
+                        .iter()
+                        .map(|capture| capture.name.clone())
+                        .collect::<Vec<_>>()
+                }),
+                body: check_block(body, return_ty, env, true),
+            }
+        }
     }
 }
 

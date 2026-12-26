@@ -1769,3 +1769,228 @@ fun main(): i32 {
 "#;
     check_err("p0_2_implicit_diverging_branch_still_consumes_outer", bad_div_branch, "`f` after move");
 }
+
+#[test]
+fn cr_duplicate_move_of_copy_scalar_lowers_to_copy_and_passes_mir() {
+    let src = r#"
+fun pair(a: i32, b: i32): i32 { return a + b }
+fun main(): i32 {
+    val n = 21
+    return pair(move n, move n)
+}
+"#;
+    check_and_verify_mir("cr_pair_move_scalar", src);
+}
+
+#[test]
+fn p0_1_copy_scalar_move_matrix_and_runtime() {
+    // 1. Check + MIR verify across Copy scalar types, `val a = move n; val b = n`, generic T=i32,
+    //    direct call & CallClosure, closure capture, conditional & loop.
+    let src_matrix = r#"
+fun pair_i32(a: i32, b: i32): i32 { return a + b }
+fun pair_i64(a: i64, b: i64): i64 { return a + b }
+fun pair_f64(a: f64, b: f64): f64 { return a + b }
+fun pair_bool(a: bool, b: bool): i32 { return if (a && b) { 1 } else { 0 } }
+fun pair_gen<T>(a: T, b: T, add: (T, T) -> i32): i32 { return add(move a, move b) }
+fun main(): i32 {
+    val n: i32 = 5
+    val a = move n
+    val b = n
+    val s1 = pair_i32(move n, move n) + a + b
+    val m: i64 = 3
+    val s2 = pair_i64(move m, move m)
+    val f: f64 = 1.5
+    val s3 = pair_f64(move f, move f)
+    val flag = true
+    val s4 = pair_bool(move flag, move flag)
+    val cb: (i32, i32) -> i32 = { x, y -> x + y }
+    val s5 = cb(move n, move n)
+    val s6 = pair_gen(2, 3, { x, y -> x + y })
+    val cap = move { -> (move n) + (move n) }
+    var acc = 0
+    for (i in 0..2) {
+        if (i == 0) {
+            acc = acc + pair_i32(move n, move n)
+        } else {
+            acc = acc + cap()
+        }
+    }
+    if (s2 > 0 && s3 > 0.0) {
+        return s1 + s4 + s5 + s6 + acc
+    }
+    return 0
+}
+"#;
+    check_and_verify_mir("p0_1_copy_matrix", src_matrix);
+
+    // Runtime exit verification: 20 + 1 + 10 + 5 + 20 = 56
+    #[cfg(feature = "codegen")]
+    {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("m3_p0_1_copy_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.bork");
+        std::fs::write(&input, src_matrix).unwrap();
+        let bin = dir.join("bin");
+        let bout = std::process::Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "-o", bin.to_str().unwrap(), input.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(bout.status.code(), Some(0), "build failed:\n{}", String::from_utf8_lossy(&bout.stderr));
+        let rout = std::process::Command::new(&bin).output().unwrap();
+        assert_eq!(rout.status.code(), Some(56), "wrong exit code for p0_1_copy_matrix");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 2. Negative tests: non-Copy String and FnOnce MUST still reject double move.
+    let bad_str = r#"
+fun pair_s(a: String, b: String): i32 { return a.length + b.length }
+fun main(): i32 {
+    val s = "hi"
+    return pair_s(move s, move s)
+}
+"#;
+    check_err("p0_1_neg_string_double_move", bad_str, "already moved");
+
+    let bad_fnonce = r#"
+fun pair_f(a: FnOnce() -> i32, b: FnOnce() -> i32): i32 { return a() + b() }
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 1 }
+    return pair_f(move f, move f)
+}
+"#;
+    check_err("p0_1_neg_fnonce_double_move", bad_fnonce, "already moved");
+}
+
+#[test]
+fn p0_3_implicit_move_block_differential_matrix() {
+    // End-to-end differential tests covering F: FnOnce, unconstrained T, conditional/unexecuted branch,
+    // return path, break/continue, short-circuit, nested explicit/implicit, shadowing, and closures.
+    let ok_bound = r#"
+fun call_once<F: FnOnce() -> i32>(f: F, cond: bool): i32 {
+    move {
+        if (cond) { return f() }
+        return 0
+    }
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 7 }
+    return call_once(move f, true)
+}
+"#;
+    check_and_verify_mir("p0_3_fnonce_bound_implicit_move", ok_bound);
+
+    let bad_bound_outer = r#"
+fun call_once<F: FnOnce() -> i32>(f: F, cond: bool): i32 {
+    move {
+        if (cond) { return f() }
+    }
+    return f()
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 7 }
+    return call_once(move f, false)
+}
+"#;
+    check_err("p0_3_fnonce_bound_outer_after_div", bad_bound_outer, "`f`: already moved");
+
+    let ok_unexecuted_branch = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_u<T>(f: T, r1: (T) -> i32): i32 {
+    var out = 0
+    move {
+        if (false) { out = r1(f) }
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 3 }
+    return run_u(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_3_unexecuted_branch_ok", ok_unexecuted_branch);
+
+    let bad_unexecuted_branch_outer = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_u<T>(f: T, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    var out = 0
+    move {
+        if (false) { out = r1(f) }
+    }
+    return out + r2(f)
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 3 }
+    return run_u(move f, { g -> invoke(g) }, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_3_unexecuted_branch_outer_rejected", bad_unexecuted_branch_outer, "`f` after move");
+
+    let ok_short_circuit = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_sc<T>(f: T, flag: bool, r1: (T) -> i32): i32 {
+    move {
+        if (flag && r1(f) > 0) { return 1 }
+        return 0
+    }
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 3 }
+    return run_sc(move f, true, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_3_short_circuit_ok", ok_short_circuit);
+
+    let ok_mixed_nested = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_mix<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move {
+        move (f) {
+            out = run(f)
+        }
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 5 }
+    return run_mix(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_3_mixed_implicit_explicit_ok", ok_mixed_nested);
+
+    let bad_closure_inside_implicit = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_clo<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move {
+        val c = move { -> run(f) }
+        out = c()
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 8 }
+    return run_clo(move f, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_3_closure_inside_implicit_fn_rejected", bad_closure_inside_implicit, "cannot capture `FnOnce`");
+
+    let ok_closure_inside_implicit = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_clo<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move {
+        val c = { -> run(f) }
+        out = c()
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 8 }
+    return run_clo(move f, { g -> invoke(g) })
+}
+"#;
+    // Plain closure reading `T = FnOnce` as a value is also conservatively rejected as `Fn`.
+    check_err("p0_3_plain_closure_inside_implicit_fn_rejected", ok_closure_inside_implicit, "cannot capture `FnOnce`");
+}

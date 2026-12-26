@@ -96,8 +96,24 @@ pub(super) fn dispatch(
             expr,
             span,
         } => check_borrow_operand(expr, *span, *rw, expected, return_ty, env),
-        Expr::Move { name, span, id } => check_ident(name, *span, *id, UseKind::Move, env),
-        Expr::Promote { name, span, id } => check_ident(name, *span, *id, UseKind::Promote, env),
+        Expr::Move { name, span, id } => {
+            let mut c = check_ident(name, *span, *id, UseKind::Move, env);
+            if *id != AstId::DUMMY {
+                let nid = crate::hir::NodeId::from_raw(id.0);
+                c.hir.id = nid;
+                env.source_moves.insert(nid);
+            }
+            c
+        }
+        Expr::Promote { name, span, id } => {
+            let mut c = check_ident(name, *span, *id, UseKind::Promote, env);
+            if *id != AstId::DUMMY {
+                let nid = crate::hir::NodeId::from_raw(id.0);
+                c.hir.id = nid;
+                env.source_moves.insert(nid);
+            }
+            c
+        }
         // A local, constant or function of the same name wins over the prelude's `None` / `Some`.
         Expr::None { span, id } if none_is_shadowed(env) => {
             check_ident("None", *span, *id, UseKind::Local, env)

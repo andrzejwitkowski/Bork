@@ -255,215 +255,6 @@ fn borrow_subexprs(inner: &HirExpr) -> Vec<&HirExpr> {
     rev
 }
 
-/// Iterative free-variable collector for implicit `MoveBlock { captures: None, body }`.
-/// Returns tracked `FnOnce` outer names referenced free in `body` (deterministic first-use order),
-/// matching `sema::free_vars` without call-stack recursion or `HashSet` cloning.
-///
-/// shortcut: iterative free-var scan per implicit MoveBlock matches sema::free_vars
-/// (O(size * implicit_move_depth) for nested implicit move blocks); upgrade to a bottom-up
-/// free-var summary if deep implicit MoveBlock nesting becomes hot.
-fn collect_free_fnonce_names<'a>(body: &'a HirBlock, tracked: &HashMap<&'a str, BindingId>) -> Vec<&'a str> {
-    if tracked.is_empty() {
-        return Vec::new();
-    }
-    enum FreeTask<'a> {
-        BlockEnter(&'a HirBlock),
-        Stmt(&'a HirStmt),
-        Expr(&'a HirExpr),
-        Bind(&'a str),
-        Restore(usize),
-    }
-    let mut stack: Vec<FreeTask<'a>> = vec![FreeTask::BlockEnter(body)];
-    let mut bound: HashMap<&'a str, u32> = HashMap::new();
-    let mut undo: Vec<&'a str> = Vec::new();
-    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
-    let mut out: Vec<&'a str> = Vec::new();
-
-    let mut note = |name: &'a str, bound: &HashMap<&'a str, u32>| {
-        if tracked.contains_key(name) && !bound.contains_key(name) && seen.insert(name) {
-            out.push(name);
-        }
-    };
-    let push_pat = |p: &'a HirPat, stack: &mut Vec<FreeTask<'a>>| {
-        let mut pat_stack = vec![p];
-        while let Some(cur) = pat_stack.pop() {
-            match &cur.kind {
-                HirPatKind::Bind { name, .. } => stack.push(FreeTask::Bind(&name.name)),
-                HirPatKind::Variant { fields, .. } => {
-                    for f in fields.iter().rev() {
-                        pat_stack.push(f);
-                    }
-                }
-                HirPatKind::Some(inner) => pat_stack.push(inner),
-                HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => {}
-            }
-        }
-    };
-
-    while let Some(task) = stack.pop() {
-        match task {
-            FreeTask::BlockEnter(b) => {
-                stack.push(FreeTask::Restore(undo.len()));
-                for s in b.stmts.iter().rev() {
-                    stack.push(FreeTask::Stmt(s));
-                }
-            }
-            FreeTask::Bind(name) => {
-                *bound.entry(name).or_insert(0) += 1;
-                undo.push(name);
-            }
-            FreeTask::Restore(mark) => {
-                while undo.len() > mark {
-                    if let Some(name) = undo.pop() {
-                        if let Some(c) = bound.get_mut(name) {
-                            *c -= 1;
-                            if *c == 0 {
-                                bound.remove(name);
-                            }
-                        }
-                    }
-                }
-            }
-            FreeTask::Stmt(s) => match s {
-                HirStmt::Return { value } => {
-                    if let Some(v) = value {
-                        stack.push(FreeTask::Expr(v));
-                    }
-                }
-                HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
-                HirStmt::Block(b) => stack.push(FreeTask::BlockEnter(b)),
-                HirStmt::MoveBlock { captures, body } => {
-                    stack.push(FreeTask::Restore(undo.len()));
-                    stack.push(FreeTask::BlockEnter(body));
-                    if let Some(caps) = captures {
-                        for c in caps.iter().rev() {
-                            note(c.as_str(), &bound);
-                            stack.push(FreeTask::Bind(c.as_str()));
-                        }
-                    }
-                }
-                HirStmt::VarDecl { name, value, .. } => {
-                    stack.push(FreeTask::Bind(name.as_str()));
-                    stack.push(FreeTask::Expr(value));
-                }
-                HirStmt::Expr(e) => stack.push(FreeTask::Expr(e)),
-                HirStmt::Assign { target, value } => {
-                    match target {
-                        crate::hir::HirAssignTarget::Name { name } => note(name.as_str(), &bound),
-                        crate::hir::HirAssignTarget::Index { name, index } => {
-                            note(name.as_str(), &bound);
-                            stack.push(FreeTask::Expr(index));
-                        }
-                        crate::hir::HirAssignTarget::Field { receiver, .. } => stack.push(FreeTask::Expr(receiver)),
-                    }
-                    stack.push(FreeTask::Expr(value));
-                }
-                HirStmt::For { name, iter, body } => {
-                    stack.push(FreeTask::Restore(undo.len()));
-                    stack.push(FreeTask::BlockEnter(body));
-                    stack.push(FreeTask::Bind(name.as_str()));
-                    stack.push(FreeTask::Expr(iter));
-                }
-                HirStmt::While { cond, body } => {
-                    stack.push(FreeTask::BlockEnter(body));
-                    stack.push(FreeTask::Expr(cond));
-                }
-            },
-            FreeTask::Expr(e) => match &e.kind {
-                HirExprKind::Int { .. }
-                | HirExprKind::Float { .. }
-                | HirExprKind::Bool { .. }
-                | HirExprKind::Str { .. }
-                | HirExprKind::None => {}
-                HirExprKind::Ident { name, use_kind } => {
-                    // Explicit `move x` / `promote x` transfers at the expression itself, not at MoveBlock entry.
-                    if !matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
-                        note(name.as_str(), &bound);
-                    }
-                }
-                HirExprKind::Unary { expr: inner, .. }
-                | HirExprKind::Some(inner)
-                | HirExprKind::RefCreate(inner)
-                | HirExprKind::ArenaToRef(inner)
-                | HirExprKind::RefToArena(inner)
-                | HirExprKind::ObjectField { receiver: inner, .. }
-                | HirExprKind::Field { receiver: inner, .. } => stack.push(FreeTask::Expr(inner)),
-                HirExprKind::Index { receiver, index, .. } => {
-                    stack.push(FreeTask::Expr(index));
-                    stack.push(FreeTask::Expr(receiver));
-                }
-                HirExprKind::Slice { receiver, lo, hi } => {
-                    stack.push(FreeTask::Expr(hi));
-                    stack.push(FreeTask::Expr(lo));
-                    stack.push(FreeTask::Expr(receiver));
-                }
-                HirExprKind::Binary { lhs, rhs, .. } => {
-                    stack.push(FreeTask::Expr(rhs));
-                    stack.push(FreeTask::Expr(lhs));
-                }
-                HirExprKind::ArrayLit { elements }
-                | HirExprKind::ObjectConstruct { fields: elements, .. }
-                | HirExprKind::EnumConstruct { fields: elements, .. }
-                | HirExprKind::MakeClosure { captures: elements, .. } => {
-                    for el in elements.iter().rev() {
-                        stack.push(FreeTask::Expr(el));
-                    }
-                }
-                HirExprKind::Call { callee, args } => {
-                    for a in args.iter().rev() {
-                        stack.push(FreeTask::Expr(a));
-                    }
-                    if callee.direct_callee().is_none() {
-                        stack.push(FreeTask::Expr(callee));
-                    }
-                }
-                HirExprKind::If { cond, then_block, else_block } => {
-                    if let Some(eb) = else_block {
-                        stack.push(FreeTask::BlockEnter(eb));
-                    }
-                    stack.push(FreeTask::BlockEnter(then_block));
-                    stack.push(FreeTask::Expr(cond));
-                }
-                HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
-                    if let Some(nb) = none_block {
-                        stack.push(FreeTask::BlockEnter(nb));
-                    }
-                    stack.push(FreeTask::Restore(undo.len()));
-                    stack.push(FreeTask::BlockEnter(some_block));
-                    for b in bindings.tail.iter().rev() {
-                        stack.push(FreeTask::Bind(b.name.name.as_str()));
-                        stack.push(FreeTask::Expr(&b.value));
-                    }
-                    stack.push(FreeTask::Bind(bindings.head.name.name.as_str()));
-                    stack.push(FreeTask::Expr(&bindings.head.value));
-                }
-                HirExprKind::Match { scrutinee, arms } => {
-                    for arm in arms.iter().rev() {
-                        stack.push(FreeTask::Restore(undo.len()));
-                        stack.push(FreeTask::BlockEnter(&arm.body));
-                        push_pat(&arm.pat, &mut stack);
-                    }
-                    stack.push(FreeTask::Expr(scrutinee));
-                }
-                HirExprKind::Closure { params, captures, body, is_move, .. } => {
-                    if *is_move {
-                        for c in captures {
-                            note(c.name.as_str(), &bound);
-                        }
-                    } else {
-                        stack.push(FreeTask::Restore(undo.len()));
-                        stack.push(FreeTask::BlockEnter(body));
-                        for p in params.iter().rev() {
-                            stack.push(FreeTask::Bind(p.name.as_str()));
-                        }
-                    }
-                }
-            },
-        }
-    }
-    out
-}
-
 enum FtTask<'a> {
     BlockEnter(&'a HirBlock),
     BlockExit(usize),
@@ -982,9 +773,17 @@ impl<'a> AffinityChecker<'a> {
                     HirStmt::Break { .. } | HirStmt::Continue { .. } => self.unreachable = true,
                     HirStmt::Block(b) => push_tracked(work, WorkItem::Block(b)),
                     HirStmt::MoveBlock { captures, body } => {
-                        let caps: Vec<&'a str> = match captures {
-                            Some(explicit) => explicit.iter().map(String::as_str).collect(),
-                            None => collect_free_fnonce_names(body, &self.name_to_id),
+                        let Some(caps) = captures else {
+                            // `typeck::move_caps` normalizes every implicit `MoveBlock` pre-`settle_use` (`P0-3`/`P0-4`).
+                            diagnostics.push(Diagnostic {
+                                phase: crate::diag::Phase::Type,
+                                severity: crate::diag::Severity::Error,
+                                message: format!("internal error: unnormalized implicit MoveBlock in `{}`", self.fn_name),
+                                span: body.span,
+                                notes: Vec::new(),
+                            });
+                            push_tracked(work, WorkItem::Block(body));
+                            return None;
                         };
                         if !caps.is_empty() {
                             // Consume outer bindings first, then bind fresh inner captured bindings
@@ -2680,14 +2479,21 @@ mod oracle_tests {
         };
         verify_against_oracle(&tcx, &mk_fn("move_block_fresh", vec![("f0", fnonce_ty)], mb_body), "move_block_fresh");
 
-        // Direct test of implicit MoveBlock (`captures: None`) using `UseKind::Copy` (matching `f0()` / `run(f0)` in HIR;
-        // explicit `UseKind::Move` is excluded from implicit MoveBlock capture, matching `sema::free_vars`).
+        // P0-3: Simulate `typeck::move_caps` normalizing implicit `MoveBlock` PRE-`settle_use`,
+        // then `settle_use` rewriting plain `UseKind::Local` reads to `UseKind::Move`!
         let mk_copy_use = |name: &str, site: &mut usize| {
             *site += 1;
             HirExpr::spanned(HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Copy }, fnonce_ty, Span { start: *site, end: *site + 1 })
         };
+        let mk_local_use_settled_to_move = |name: &str, id: crate::hir::NodeId, site: &mut usize| {
+            *site += 1;
+            let mut e = HirExpr::spanned(HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Local }, fnonce_ty, Span { start: *site, end: *site + 1 });
+            e.id = id;
+            e
+        };
         let mut site = 850usize;
-        let mb_imp_body = HirBlock {
+        let plain_id = crate::hir::NodeId::synthetic(4242);
+        let mut mb_imp_body = HirBlock {
             stmts: vec![
                 HirStmt::MoveBlock {
                     captures: None,
@@ -2696,7 +2502,7 @@ mod oracle_tests {
                             HirExprKind::If {
                                 cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
                                 then_block: HirBlock {
-                                    stmts: vec![HirStmt::Return { value: Some(mk_copy_use("f0", &mut site)) }],
+                                    stmts: vec![HirStmt::Return { value: Some(mk_local_use_settled_to_move("f0", plain_id, &mut site)) }],
                                     ..HirBlock::default()
                                 },
                                 else_block: None,
@@ -2711,18 +2517,54 @@ mod oracle_tests {
             ],
             ..HirBlock::default()
         };
+        // Snapshot unnormalized copy for independent oracle BEFORE `typeck::move_caps` runs.
+        let mb_imp_unnorm = mb_imp_body.clone();
+        // Run pre-settle normalization (`source_moves` is empty: `plain_id` is NOT a source `move`!),
+        // then run `settle_use` which turns `plain_id` into `UseKind::Move`!
+        let _ = crate::typeck::move_caps::test_resolve(&mut mb_imp_body, &[HirParam { name: "f0".into(), ty: fnonce_ty, kind: crate::ast::BindingKind::Val }], &Default::default());
+        crate::hir::rewrite(&mut mb_imp_body, &mut |t| t, &mut |e| e.settle_use(&tcx));
         let mb_imp_fn = mk_fn("move_block_implicit_div", vec![("f0", fnonce_ty)], mb_imp_body);
-        verify_against_oracle(&tcx, &mb_imp_fn, "move_block_implicit_div");
+        let mb_imp_oracle_fn = mk_fn("move_block_implicit_div", vec![("f0", fnonce_ty)], mb_imp_unnorm);
+        // Compare production (normalized + settled) against independent RefOracle (unnormalized).
+        let (o_errs, _) = run_oracle(&tcx, &mb_imp_oracle_fn);
         let mb_imp_diags = check_fnonce_instance(&tcx, &mb_imp_fn);
         assert!(
+            o_errs.iter().any(|(_, d)| *d == Decision::AlreadyMoved),
+            "oracle must reject outer `f0` after implicit MoveBlock even on diverging branch: {o_errs:?}"
+        );
+        assert!(
             mb_imp_diags.iter().any(|d| d.message.contains("after move")),
-            "implicit MoveBlock (`captures: None`) must consume outer `f0` at entry even on diverging branch, got {mb_imp_diags:?}"
+            "implicit MoveBlock normalized pre-settle_use must still consume outer `f0` after settle_use rewrites to UseKind::Move, got {mb_imp_diags:?}"
         );
 
-        // Additional implicit MoveBlock cases verified against independent RefOracle:
+        // Verify unnormalized `MoveBlock { captures: None }` fails closed in mono::affinity.
+        let unnorm_fn = mk_fn(
+            "move_block_unnorm_fail_closed",
+            vec![("f0", fnonce_ty)],
+            HirBlock { stmts: vec![HirStmt::MoveBlock { captures: None, body: HirBlock::default() }], ..HirBlock::default() },
+        );
+        let unnorm_diags = check_fnonce_instance(&tcx, &unnorm_fn);
+        assert!(
+            unnorm_diags.iter().any(|d| d.message.contains("unnormalized implicit MoveBlock")),
+            "mono::affinity must fail closed on unnormalized MoveBlock, got {unnorm_diags:?}"
+        );
+
+        // Additional implicit MoveBlock cases normalized via `move_caps` and verified against independent RefOracle:
         // double inner + outer, nested implicit MoveBlocks, and shadowing.
+        let run_imp_case = |label: &str, params: Vec<(&str, TyId)>, mut body: HirBlock| {
+            let unnorm = body.clone();
+            let hir_params: Vec<HirParam> = params.iter().map(|(n, ty)| HirParam { name: (*n).into(), ty: *ty, kind: crate::ast::BindingKind::Val }).collect();
+            let _ = crate::typeck::move_caps::test_resolve(&mut body, &hir_params, &Default::default());
+            crate::hir::rewrite(&mut body, &mut |t| t, &mut |e| e.settle_use(&tcx));
+            let f_norm = mk_fn(label, params.clone(), body);
+            let f_unnorm = mk_fn(label, params, unnorm);
+            let (o_errs, _) = run_oracle(&tcx, &f_unnorm);
+            let p_diags = check_fnonce_instance(&tcx, &f_norm);
+            assert_eq!(p_diags.len(), o_errs.len(), "{label}: diag count mismatch prod={p_diags:?} oracle={o_errs:?}");
+        };
+
         let mut site = 900usize;
-        let mb_imp_twice = HirBlock {
+        run_imp_case("move_block_implicit_twice", vec![("f0", fnonce_ty)], HirBlock {
             stmts: vec![
                 HirStmt::MoveBlock {
                     captures: None,
@@ -2735,37 +2577,33 @@ mod oracle_tests {
                 HirStmt::Expr(mk_copy_use("f0", &mut site)),
             ],
             ..HirBlock::default()
-        };
-        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_twice", vec![("f0", fnonce_ty)], mb_imp_twice), "move_block_implicit_twice");
+        });
 
         let mut site = 950usize;
-        let mb_imp_nested = HirBlock {
-            stmts: vec![
-                HirStmt::MoveBlock {
-                    captures: None,
-                    body: HirBlock {
-                        stmts: vec![
-                            HirStmt::MoveBlock {
-                                captures: None,
-                                body: HirBlock {
-                                    stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site))],
-                                    span: Some(Span { start: 960, end: 961 }),
-                                    ..HirBlock::default()
-                                },
+        run_imp_case("move_block_implicit_nested", vec![("f0", fnonce_ty)], HirBlock {
+            stmts: vec![HirStmt::MoveBlock {
+                captures: None,
+                body: HirBlock {
+                    stmts: vec![
+                        HirStmt::MoveBlock {
+                            captures: None,
+                            body: HirBlock {
+                                stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site))],
+                                span: Some(Span { start: 960, end: 961 }),
+                                ..HirBlock::default()
                             },
-                            HirStmt::Expr(mk_copy_use("f0", &mut site)),
-                        ],
-                        span: Some(Span { start: 955, end: 956 }),
-                        ..HirBlock::default()
-                    },
+                        },
+                        HirStmt::Expr(mk_copy_use("f0", &mut site)),
+                    ],
+                    span: Some(Span { start: 955, end: 956 }),
+                    ..HirBlock::default()
                 },
-            ],
+            }],
             ..HirBlock::default()
-        };
-        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_nested", vec![("f0", fnonce_ty)], mb_imp_nested), "move_block_implicit_nested");
+        });
 
         let mut site = 980usize;
-        let mb_imp_shadow = HirBlock {
+        run_imp_case("move_block_implicit_shadow", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], HirBlock {
             stmts: vec![
                 HirStmt::MoveBlock {
                     captures: None,
@@ -2781,8 +2619,37 @@ mod oracle_tests {
                 HirStmt::Expr(mk_copy_use("f0", &mut site)),
             ],
             ..HirBlock::default()
+        });
+
+        // P0-3 differential: explicit `move f0` (in `source_moves`) vs plain `f0` rewritten to `UseKind::Move` by `settle_use`.
+        let mut site = 1000usize;
+        let explicit_id = crate::hir::NodeId::synthetic(7777);
+        let mut exp_move_expr = HirExpr::spanned(HirExprKind::Ident { name: "f0".into(), use_kind: UseKind::Move }, fnonce_ty, Span { start: 1001, end: 1002 });
+        exp_move_expr.id = explicit_id;
+        let mut mb_exp_src = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: None,
+                    body: HirBlock {
+                        stmts: vec![HirStmt::Expr(HirExpr::new(
+                            HirExprKind::If {
+                                cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
+                                then_block: HirBlock { stmts: vec![HirStmt::Return { value: Some(exp_move_expr) }], ..HirBlock::default() },
+                                else_block: None,
+                            },
+                            int_ty,
+                        ))],
+                        span: Some(Span { start: 1005, end: 1006 }),
+                        ..HirBlock::default()
+                    },
+                },
+                HirStmt::Expr(mk_copy_use("f0", &mut site)),
+            ],
+            ..HirBlock::default()
         };
-        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_shadow", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], mb_imp_shadow), "move_block_implicit_shadow");
+        let sm: std::collections::HashSet<_> = [explicit_id].into_iter().collect();
+        let _ = crate::typeck::move_caps::test_resolve(&mut mb_exp_src, &[HirParam { name: "f0".into(), ty: fnonce_ty, kind: crate::ast::BindingKind::Val }], &sm);
+        assert!(matches!(&mb_exp_src.stmts[0], HirStmt::MoveBlock { captures: Some(c), .. } if c.is_empty()), "source `move f0` must NOT be pre-captured at MoveBlock entry");
 
         // 8. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
         for seed in 0u64..1_000 {

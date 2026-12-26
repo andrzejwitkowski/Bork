@@ -135,6 +135,10 @@ pub(super) struct Env<'a> {
     pub(super) closure_kind_demands: HashMap<u32, (crate::ty::ClosureKind, Option<Span>)>,
     /// Settled ownership effects emitted by `settle_body` for `sema`.
     pub(super) effects: super::OwnershipEffects,
+    /// HIR node IDs (pre-`number_nodes`) of source-syntax `move x` / `promote x` expressions (distinct from `settle_use` rewrites, `P0-3`).
+    pub(super) source_moves: HashSet<crate::hir::NodeId>,
+    /// True if the current function body contains any `MoveBlock { captures: None }` (`O(1)` fast-path skip).
+    pub(super) has_implicit_move: bool,
 }
 
 /// Call classification recorded at the single `typeck` resolution point (`INV-12`) before `settle_body`.
@@ -205,6 +209,8 @@ impl<'a> Env<'a> {
             closure_summaries: Vec::new(),
             closure_kind_demands: HashMap::new(),
             effects: super::OwnershipEffects::default(),
+            source_moves: HashSet::new(),
+            has_implicit_move: false,
         }
     }
 

@@ -900,6 +900,7 @@ fn gate_w14_sema_binding_index_linear_visits() {
         assert!(r.is_ok(), "W14 fwd N={n}: {:?}", r.diagnostics);
         let sw = sema_work();
         assert_eq!(sw.binding_visits, n, "W14 fwd N={n} must visit exactly N slots, got {}", sw.binding_visits);
+        assert!(sw.obs_dedup_ops >= n && sw.obs_dedup_ops <= n * 5, "W14 fwd N={n} obs_dedup_ops={}", sw.obs_dedup_ops);
         fwd.push(sw);
 
         // 2. Reverse order.
@@ -1012,4 +1013,253 @@ fn gate_w15_typeck_fn_bounds_simultaneous_p_and_u() {
     assert!(r_lkp <= 4.5, "W15 bound lookups ratio 100->400 = {r_lkp:.2}");
     assert!(r_res <= 4.5, "W15 ty_resolutions ratio 100->400 = {r_res:.2}");
     eprintln!("W15 simultaneous P=U: {:?}", results);
+}
+
+// ============================================================================
+// W18 (P0-2): Sema O(1) observation deduplication (`obs_dedup_ops`, `obs_seen`)
+// N = 100, 1000, 10000 across all 6 required workloads
+// ============================================================================
+
+#[test]
+fn gate_w18_sema_obs_dedup_scales_linearly() {
+    let mut distinct_res = Vec::new();
+    let mut same_res = Vec::new();
+    let mut shadow_res = Vec::new();
+    let mut regions_res = Vec::new();
+    let mut lsp_res = Vec::new();
+    let mut mixed_res = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        // 1. N distinct local FnOnce bindings consumed in one region (was N*(N-1)/2 = 49,995,000!).
+        let mut s1 = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    var acc = 0\n");
+        for i in 0..n {
+            s1.push_str(&format!("    val c{i} = mk()\n"));
+        }
+        for i in 0..n {
+            s1.push_str(&format!("    acc = acc + c{i}()\n"));
+        }
+        s1.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r1 = check_with(&s1, false);
+        assert!(r1.is_ok(), "W18 distinct N={n}: {:?}", r1.diagnostics);
+        let w1 = sema_work();
+        assert!(w1.obs_dedup_ops >= n && w1.obs_dedup_ops <= n * 5, "W18 distinct N={n}: {w1:?}");
+        distinct_res.push((n, w1));
+
+        // 2. N observations of the same binding.
+        let mut s2 = String::from("fun main(): i32 {\n    val x = 1\n    var acc = 0\n");
+        for _ in 0..n {
+            s2.push_str("    acc = acc + x\n");
+        }
+        s2.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r2 = check_with(&s2, false);
+        assert!(r2.is_ok(), "W18 same N={n}: {:?}", r2.diagnostics);
+        let w2 = sema_work();
+        assert!(w2.obs_dedup_ops >= n && w2.obs_dedup_ops <= n * 5, "W18 same N={n}: {w2:?}");
+        same_res.push((n, w2));
+
+        // 3. N bindings with identical name in sibling scopes.
+        let mut s3 = String::from("fun main(): i32 {\n    var acc = 0\n");
+        for _ in 0..n {
+            s3.push_str("    {\n        val x = 1\n        acc = acc + x\n    }\n");
+        }
+        s3.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r3 = check_with(&s3, false);
+        assert!(r3.is_ok(), "W18 shadow N={n}: {:?}", r3.diagnostics);
+        let w3 = sema_work();
+        assert!(w3.obs_dedup_ops >= n && w3.obs_dedup_ops <= n * 5, "W18 shadow N={n}: {w3:?}");
+        shadow_res.push((n, w3));
+
+        // 4. N distinct regions each observing an outer binding.
+        let mut s4 = String::from("fun main(): i32 {\n    val outer = 1\n    var acc = 0\n");
+        for _ in 0..n {
+            s4.push_str("    {\n        val y = outer\n        acc = acc + y\n    }\n");
+        }
+        s4.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r4 = check_with(&s4, false);
+        assert!(r4.is_ok(), "W18 regions N={n}: {:?}", r4.diagnostics);
+        let w4 = sema_work();
+        assert!(w4.obs_dedup_ops >= n && w4.obs_dedup_ops <= n * 5, "W18 regions N={n}: {w4:?}");
+        regions_res.push((n, w4));
+
+        // 5. N distinct source spans observed by LSP (separate local reads on distinct lines).
+        let mut s5 = String::from("fun main(): i32 {\n    val v = 1\n    var acc = 0\n");
+        for _ in 0..n {
+            s5.push_str("    acc = acc + v\n");
+        }
+        s5.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r5 = check_with(&s5, false);
+        assert!(r5.is_ok(), "W18 lsp N={n}: {:?}", r5.diagnostics);
+        let w5 = sema_work();
+        assert!(w5.obs_dedup_ops >= n && w5.obs_dedup_ops <= n * 5, "W18 lsp N={n}: {w5:?}");
+        lsp_res.push((n, w5));
+
+        // 6. Mixed ownership observation kinds (Local + Shared + Moved).
+        let mut s6 = String::from("fun mk(): FnOnce() -> i32 { return { -> 1 } }\nfun main(): i32 {\n    val sh = 1\n    var acc = 0\n");
+        for i in 0..n {
+            s6.push_str(&format!("    val f{i} = mk()\n    {{ acc = acc + sh }}\n    acc = acc + f{i}()\n"));
+        }
+        s6.push_str("    return acc\n}\n");
+        reset_sema_work();
+        let r6 = check_with(&s6, false);
+        assert!(r6.is_ok(), "W18 mixed N={n}: {:?}", r6.diagnostics);
+        let w6 = sema_work();
+        assert!(w6.obs_dedup_ops >= n * 2 && w6.obs_dedup_ops <= n * 10, "W18 mixed N={n}: {w6:?}");
+        mixed_res.push((n, w6));
+    }
+    for (lbl, arr) in [
+        ("distinct", &distinct_res),
+        ("same", &same_res),
+        ("shadow", &shadow_res),
+        ("regions", &regions_res),
+        ("lsp", &lsp_res),
+        ("mixed", &mixed_res),
+    ] {
+        let r = ratio(arr[2].1.obs_dedup_ops, arr[1].1.obs_dedup_ops);
+        assert!(r <= 12.0, "W18 {lbl} obs_dedup_ops ratio 1000->10000 = {r:.2}: {arr:?}");
+        eprintln!("W18 {lbl}: N=100 {} | N=1000 {} | N=10000 {} (ratio={r:.2})", arr[0].1.obs_dedup_ops, arr[1].1.obs_dedup_ops, arr[2].1.obs_dedup_ops);
+    }
+}
+
+// ============================================================================
+// W19 (P0-4): Single-pass O(N + C) iterative `typeck::move_caps` resolver
+// N = 100, 1000, 10000 across all 9 required workloads
+// ============================================================================
+
+#[test]
+fn gate_w19_move_caps_implicit_move_blocks_linear() {
+    use crate::hir::Prim;
+    use crate::typeck::move_caps::test_resolve;
+
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(Prim::I32);
+    let fnonce = tcx.func_of(ClosureKind::FnOnce, vec![], int);
+    let ident_expr = |n: &str| mk_expr(HirExprKind::Ident { name: n.into(), use_kind: UseKind::Local }, fnonce);
+    let param = |n: &str| HirParam { name: n.into(), ty: fnonce, kind: BindingKind::Val };
+    let drop_hir = |mut root: HirBlock| {
+        let mut stack = std::mem::take(&mut root.stmts);
+        while let Some(st) = stack.pop() {
+            match st {
+                HirStmt::Block(mut b) | HirStmt::MoveBlock { body: mut b, .. } => stack.append(&mut b.stmts),
+                HirStmt::Expr(e) => {
+                    if let HirExprKind::Closure { mut body, .. } = e.kind {
+                        stack.append(&mut body.stmts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+
+    // 1. N nested implicit move blocks with 1 outer capture at the bottom (`O(N + C)` with `C = N`).
+    let mut nested1 = Vec::new();
+    // 2. N nested implicit move blocks with 0 captures (`C = 0`, `O(N)`).
+    let mut nested0 = Vec::new();
+    // 3. N flat implicit move blocks each referencing 1 outer binding.
+    let mut flat = Vec::new();
+    // 4. N flat blocks with many distinct outer captures (1 each).
+    let mut many = Vec::new();
+    // 5. Repeated uses of the same binding inside 1 implicit move block.
+    let mut repeat = Vec::new();
+    // 6. Shadowing + mixed explicit/implicit + nested plain closures.
+    let mut mixed = Vec::new();
+
+    for &n in &[100usize, 1_000, 10_000] {
+        // 1. nested1
+        let mut cur = mk_block(vec![HirStmt::Expr(ident_expr("x"))]);
+        for _ in 0..n {
+            cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: cur }]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 2 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 nested1 N={n}: {w:?}");
+        nested1.push((n, w));
+
+        // 2. nested0
+        let mut cur = mk_block(vec![HirStmt::Expr(mk_expr(HirExprKind::Int { value: 1 }, int))]);
+        for _ in 0..n {
+            cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: cur }]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 2 && w.cap_propagations == 0 && w.caps_emitted == 0 && w.elems_copied == 0, "W19 nested0 N={n}: {w:?}");
+        nested0.push((n, w));
+
+        // 3. flat
+        let mut stmts = Vec::with_capacity(n);
+        for _ in 0..n {
+            stmts.push(HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) });
+        }
+        let mut b = mk_block(stmts);
+        let w = test_resolve(&mut b, &[param("x")], &Default::default());
+        assert!(w.hir_nodes_visited >= n * 3 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 flat N={n}: {w:?}");
+        flat.push((n, w));
+
+        // 4. many distinct captures
+        let mut ps = Vec::with_capacity(n);
+        let mut stmts = Vec::with_capacity(n);
+        for i in 0..n {
+            let nm = format!("v{i}");
+            ps.push(param(&nm));
+            stmts.push(HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr(&nm))]) });
+        }
+        let mut b = mk_block(stmts);
+        let w = test_resolve(&mut b, &ps, &Default::default());
+        assert!(w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 many N={n}: {w:?}");
+        many.push((n, w));
+
+        // 5. repeated uses of same binding inside 1 implicit move block
+        let mut inner = Vec::with_capacity(n);
+        for _ in 0..n {
+            inner.push(HirStmt::Expr(ident_expr("x")));
+        }
+        let mut b = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(inner) }]);
+        let w = test_resolve(&mut b, &[param("x")], &Default::default());
+        assert!(w.binding_lookups == n && w.cap_propagations == 1 && w.caps_emitted == 1 && w.elems_copied == 0, "W19 repeat N={n}: {w:?}");
+        repeat.push((n, w));
+
+        // 6. shadowing + mixed explicit/implicit + nested plain closure
+        let mut stmts = Vec::with_capacity(n);
+        for i in 0..n {
+            let body = if i % 3 == 0 {
+                // Shadow `x`: must NOT capture outer `x`.
+                mk_block(vec![
+                    HirStmt::VarDecl { kind: BindingKind::Val, name: "x".into(), ty: fnonce, value: ident_expr("y") },
+                    HirStmt::Expr(ident_expr("x")),
+                ])
+            } else if i % 3 == 1 {
+                // Explicit inner MoveBlock capturing `x`.
+                mk_block(vec![HirStmt::MoveBlock { captures: Some(vec!["x".into()]), body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }])
+            } else {
+                // Nested plain closure reading `x`.
+                mk_block(vec![HirStmt::Expr(mk_expr(
+                    HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]), is_move: false, captures: vec![] },
+                    fnonce,
+                ))])
+            };
+            stmts.push(HirStmt::MoveBlock { captures: None, body });
+        }
+        let mut b = mk_block(stmts);
+        let w = test_resolve(&mut b, &[param("x"), param("y")], &Default::default());
+        assert!(w.hir_nodes_visited >= n * 3 && w.caps_emitted >= n && w.elems_copied == 0, "W19 mixed N={n}: {w:?}");
+        mixed.push((n, w));
+    }
+
+    for (lbl, arr) in [
+        ("nested1", &nested1),
+        ("nested0", &nested0),
+        ("flat", &flat),
+        ("many", &many),
+        ("repeat", &repeat),
+        ("mixed", &mixed),
+    ] {
+        let r_nodes = ratio(arr[2].1.hir_nodes_visited, arr[1].1.hir_nodes_visited);
+        let r_mem = ratio(arr[2].1.aux_peak_bytes, arr[1].1.aux_peak_bytes);
+        assert!(r_nodes <= 12.0, "W19 {lbl} nodes ratio 1000->10000 = {r_nodes:.2}: {arr:?}");
+        assert!(r_mem <= 20.0, "W19 {lbl} aux_peak_bytes ratio 1000->10000 = {r_mem:.2}: {arr:?}");
+        eprintln!("W19 {lbl}: N=100 {:?} | N=1000 {:?} | N=10000 {:?}", arr[0].1, arr[1].1, arr[2].1);
+    }
 }

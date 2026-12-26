@@ -141,4 +141,30 @@ class Compilers(unittest.TestCase):
         for end, status in (('exit 1', 'EXPECTED_FIX'), ('exit 2', 'FAIL'), ('kill -9 $$', 'FAIL')):
             c = self.compiler(REFUSE.replace('exit 1', end)); self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, end)
 
+    def test_an_expected_codegen_change_requires_exact_output_and_clean_audit(self):
+        import unittest.mock
+        source = self.dir.name+'/cg.bork'
+        with open(source, 'w') as f: f.write('local f\n')
+        good_bin = self.dir.name+'/good_bin'
+        with open(good_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0" >&2; fi\nexit 0\n')
+        os.chmod(good_bin, 0o755)
+        bad_audit_bin = self.dir.name+'/bad_audit_bin'
+        with open(bad_audit_bin, 'w') as f: f.write('#!/bin/bash\necho hi\necho "BORK_LEASE_AUDIT ordered_leases=0 outstanding=1" >&2\nexit 0\n')
+        os.chmod(bad_audit_bin, 0o755)
+        mk = lambda target: self.dir.name+f'/cg_{os.path.basename(target)}'
+        for target in (good_bin, bad_audit_bin):
+            p = mk(target)
+            with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {target} "$out"\nexit 0\n')
+            os.chmod(p, 0o755)
+        def fake_build(compiler, src, out):
+            import subprocess
+            subprocess.run([compiler, '-o', out, src], check=True)
+            return ('exit 0', '', [('text', b'fake')])
+        compare.CODEGEN_CHANGES[source] = (0, 'hi\n', '', 'P0-4 test'); self.addCleanup(compare.CODEGEN_CHANGES.pop, source)
+        with unittest.mock.patch.object(compare.same, 'build', side_effect=fake_build):
+            self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'EXPECTED_CODEGEN_CHANGE')
+            self.assertEqual(compare.row(mk(good_bin), mk(bad_audit_bin), source)[3].split(':')[0], 'FAIL')
+            compare.CODEGEN_CHANGES[source] = (0, 'wrong\n', '', 'P0-4 test')
+            self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'FAIL')
+
 if __name__ == '__main__': unittest.main()

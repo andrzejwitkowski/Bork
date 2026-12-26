@@ -5,6 +5,7 @@ mod exhaustive;
 mod expr;
 mod generics;
 mod lower;
+pub(crate) mod move_caps;
 mod solve;
 mod stmt;
 mod traits;
@@ -589,7 +590,10 @@ fn check_function(checker: &mut FunctionChecker<'_>, function: &Function, owner:
     signature.ret = solve::normalize(&mut env, signature.ret, span);
     let return_ty = signature.ret;
     let params = enter_function(&mut env, function, owner.as_ref(), &generics, signature);
-    let body = check_body(&mut env, function, return_ty);
+    let mut body = check_body(&mut env, function, return_ty);
+    if env.has_implicit_move {
+        move_caps::resolve_implicit_move_captures(&mut body, &params, &env.source_moves);
+    }
     let body = settle_body(&mut env, body);
     env.tcx.set_param_names(Vec::new());
     diagnostics.append(&mut env.diagnostics);
