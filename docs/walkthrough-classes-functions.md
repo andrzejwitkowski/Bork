@@ -51,8 +51,8 @@ pipeline'u wygląda tak samo jak dla `sum` poniżej.
 src/main.rs                     bork build plik.bork
 └── frontend::check             src/frontend.rs
     ├── parse                   src/lib.rs + src/parser.lalrpop  -> ast::Program
-    ├── typeck::check           src/typeck/                      -> HirProgram + NodeTypes
-    ├── sema::analyze_with_members   src/sema/                   -> ArenaReport (+ błędy własności)
+    ├── typeck::check_with_members -> typeck::Typeck (HirProgram, NodeTypes, OwnershipEffects, ...)
+    ├── sema::analyze_with_effects -> ArenaReport (+ błędy własności)
     └── escape::check_function  src/escape.rs                    (tylko diagnostyki)
 └── codegen::build              src/codegen/mod.rs
     ├── mono::monomorphize      src/mono.rs                      -> instancje + plan z MIR
@@ -68,9 +68,10 @@ src/main.rs                     bork build plik.bork
 gdy typeck i sema nie zgłosiły żadnej diagnostyki.
 
 ~~~rust
-let (hir, node_tys, members, mut type_diagnostics) = typeck::check_with_members(&program);
-let (mut report, ownership_errors) =
-    crate::sema::analyze_with_members(&program, node_tys, members.clone());
+let typeck::Typeck { mut hir, node_tys, members, option_if_vals, effects, diagnostics: mut type_diagnostics, tcx } =
+    typeck::check_with_members(&program);
+let (report, ownership_errors) =
+    crate::sema::analyze_with_effects(&program, node_tys, members.clone(), option_if_vals, effects, &tcx);
 ...
 let mut hir = diagnostics.is_empty().then_some(hir);
 ~~~
@@ -340,12 +341,26 @@ zaraz po parsowaniu), z których korzysta sema.
 
 ## 3. Sema: własność i drzewo aren
 
-Sema (`src/sema/`) pracuje na AST, nie na HIR, ale dostaje typy z typecku:
+Sema (`src/sema/`) pracuje na AST, nie na HIR, ale dostaje spójny komplet wyników z typecku
+(`node_tys`, `members`, `option_if_vals`, `effects: OwnershipEffects` i `tcx`), zachowując
+jednorazowe rozstrzygnięcie celu wywołania (`INV-12` / `INV-3.5a`):
 
 ~~~rust
-pub fn analyze_with_node_tys(program: &Program, node_tys: NodeTypes)
-    -> (ArenaReport, Vec<SemaError>)
+pub fn analyze(program: &Program) -> (ArenaReport, Vec<SemaError>)
+
+pub fn analyze_with_effects(
+    program: &Program,
+    node_tys: crate::typeck::NodeTypes,
+    members: crate::typeck::MemberResolutions,
+    option_if_vals: std::collections::HashSet<crate::span::AstId>,
+    effects: crate::typeck::OwnershipEffects,
+    tcx: &crate::ty::TyCtx,
+) -> (ArenaReport, Vec<SemaError>)
 ~~~
+
+Starsze wrappery `analyze_with_node_tys` i `analyze_with_members` zostały usunięte,
+ponieważ przekazywały puste `OwnershipEffects` i naruszały kontrakt `CallEntry`.
+Wywołujący bez gotowych wyników `typeck` używają `sema::analyze`.
 
 Dla każdej funkcji zapisuje rodzaje parametrów i ich typy, a potem otwiera
 region funkcji przez `open_ordinary` (`src/sema/walk.rs`). Parametr `&Point`

@@ -108,8 +108,8 @@ class Compilers(unittest.TestCase):
         planned = [p[0] for p in search.programs()]
         known = search.listed_557()
         self.assertEqual((len(planned), len(set(planned))), (search.PLANNED,)*2)
-        self.assertEqual((len(known), len(set(known)-set(planned))), (31, 0))
-        self.assertEqual(sorted(known.values()), ['ice']*22+['refused']*9)
+        # All 31 #557 entries were resolved by M3's `is_trivially_copy` Move -> Copy normalization.
+        self.assertEqual((len(known), len(set(known)-set(planned))), (0, 0))
 
     def test_what_an_fn_once_program_is(self):
         ran, other, no = ('accepted', 6), ('accepted', 60), ('refused', 'p:1:1: error: type: x'); known = {'listed'}
@@ -142,19 +142,19 @@ class Compilers(unittest.TestCase):
             c = self.compiler(REFUSE.replace('exit 1', end)); self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, end)
 
     def test_an_expected_codegen_change_requires_exact_output_and_clean_audit(self):
-        import unittest.mock
+        import shlex, unittest.mock
         source = self.dir.name+'/cg.bork'
         with open(source, 'w') as f: f.write('local f\n')
         good_bin = self.dir.name+'/good_bin'
         with open(good_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0" >&2; fi\nexit 0\n')
         os.chmod(good_bin, 0o755)
         bad_audit_bin = self.dir.name+'/bad_audit_bin'
-        with open(bad_audit_bin, 'w') as f: f.write('#!/bin/bash\necho hi\necho "BORK_LEASE_AUDIT ordered_leases=0 outstanding=1" >&2\nexit 0\n')
+        with open(bad_audit_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=1 unowned_handles=0" >&2; fi\nexit 0\n')
         os.chmod(bad_audit_bin, 0o755)
         mk = lambda target: self.dir.name+f'/cg_{os.path.basename(target)}'
         for target in (good_bin, bad_audit_bin):
             p = mk(target)
-            with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {target} "$out"\nexit 0\n')
+            with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {shlex.quote(target)} "$out" || exit $?\n')
             os.chmod(p, 0o755)
         def fake_build(compiler, src, out):
             import subprocess
@@ -163,8 +163,33 @@ class Compilers(unittest.TestCase):
         compare.CODEGEN_CHANGES[source] = (0, 'hi\n', '', 'P0-4 test'); self.addCleanup(compare.CODEGEN_CHANGES.pop, source)
         with unittest.mock.patch.object(compare.same, 'build', side_effect=fake_build):
             self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'EXPECTED_CODEGEN_CHANGE')
-            self.assertEqual(compare.row(mk(good_bin), mk(bad_audit_bin), source)[3].split(':')[0], 'FAIL')
+            bad_res = compare.row(mk(good_bin), mk(bad_audit_bin), source)[3]
+            self.assertTrue(bad_res.startswith('FAIL: audit nonzero:'), bad_res)
+            self.assertIn("'outstanding': '1'", bad_res)
             compare.CODEGEN_CHANGES[source] = (0, 'wrong\n', '', 'P0-4 test')
             self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'FAIL')
+
+    def test_codegen_change_wrapper_handles_spaces_and_cp_failure(self):
+        import shlex, subprocess, unittest.mock
+        with tempfile.TemporaryDirectory(prefix='bork space ', dir=os.environ.get('TMPDIR')) as sdir:
+            source = os.path.join(sdir, 'cg.bork')
+            with open(source, 'w') as f: f.write('local f\n')
+            good_bin = os.path.join(sdir, 'good bin')
+            with open(good_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0" >&2; fi\nexit 0\n')
+            os.chmod(good_bin, 0o755)
+            missing_bin = os.path.join(sdir, 'missing bin')
+            mk = lambda target, tag: os.path.join(sdir, f'wrap {tag}')
+            for target, tag in ((good_bin, 'ok'), (missing_bin, 'miss')):
+                p = mk(target, tag)
+                with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {shlex.quote(target)} "$out" || exit $?\n')
+                os.chmod(p, 0o755)
+            def fake_build(compiler, src, out):
+                subprocess.run([compiler, '-o', out, src], check=True)
+                return ('exit 0', '', [('text', b'fake')])
+            compare.CODEGEN_CHANGES[source] = (0, 'hi\n', '', 'space test'); self.addCleanup(compare.CODEGEN_CHANGES.pop, source)
+            with unittest.mock.patch.object(compare.same, 'build', side_effect=fake_build):
+                self.assertEqual(compare.row(mk(good_bin, 'ok'), mk(good_bin, 'ok'), source)[3].split(':')[0], 'EXPECTED_CODEGEN_CHANGE')
+                with self.assertRaises(subprocess.CalledProcessError):
+                    compare.row(mk(good_bin, 'ok'), mk(missing_bin, 'miss'), source)
 
 if __name__ == '__main__': unittest.main()

@@ -2274,3 +2274,63 @@ fun main(): i32 {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn issue_557_copy_move_direct_and_closure_exit_14() {
+    let direct = r#"
+fun g(a: i32): i32 { return a }
+fun main(): i32 {
+    var x: i32 = 7
+    val n = g(move x)
+    return n + x
+}
+"#;
+    let closure = r#"
+fun go(f: (i32) -> i32): i32 {
+    var x: i32 = 7
+    val n = f(move x)
+    return n + x
+}
+fun main(): i32 { return go({ a -> a }) }
+"#;
+    check_and_verify_mir("issue_557_direct", direct);
+    check_and_verify_mir("issue_557_closure", closure);
+
+    #[cfg(feature = "codegen")]
+    {
+        for (name, src) in [("direct", direct), ("closure", closure)] {
+            let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("m3_issue_557_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let input = dir.join("main.bork");
+            std::fs::write(&input, src).unwrap();
+            let bin = dir.join("bin");
+            let bout = std::process::Command::new(env!("CARGO_BIN_EXE_bork"))
+                .args(["build", "-o", bin.to_str().unwrap(), input.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert_eq!(bout.status.code(), Some(0), "issue_557_{name} build failed:\n{}", String::from_utf8_lossy(&bout.stderr));
+            let rout = std::process::Command::new(&bin).output().unwrap();
+            assert_eq!(rout.status.code(), Some(14), "issue_557_{name} wrong exit code");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // Real moves of non-Copy types (`String`, `Ref<T>`, `FnOnce`) must remain rejected.
+    check_err(
+        "issue_557_neg_ref",
+        "class Node { id: i32 }\nfun g(a: Ref<Node>): i32 { return if val n = a { n.id } else { 0 } }\nfun main(): i32 {\n    var x: Ref<Node> = Node(3)\n    val n = g(move x)\n    return n + g(x)\n}\n",
+        "after move",
+    );
+    check_err(
+        "issue_557_neg_string",
+        "fun g(a: String): i32 { return a.length }\nfun main(): i32 {\n    var x: String = \"abc\"\n    val n = g(move x)\n    return n + x.length\n}\n",
+        "after move",
+    );
+    check_err(
+        "issue_557_neg_fnonce",
+        "fun g(a: FnOnce() -> i32): i32 { return a() }\nfun main(): i32 {\n    var x: FnOnce() -> i32 = { -> 3 }\n    val n = g(move x)\n    return n + x()\n}\n",
+        "already moved",
+    );
+}
