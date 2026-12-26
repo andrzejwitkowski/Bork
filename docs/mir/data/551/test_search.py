@@ -140,8 +140,8 @@ class Compilers(unittest.TestCase):
             ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
         planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
-        # M3 (#555 A) left 27 of 172; the audit for M4 found 50 more ways, which have to go as well.
-        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (896, 77, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
+        # M3 (#555 A) left 27 of 172, the audit for M4 found 50 more ways, and M4 closed them all: nothing may come back here.
+        self.assertEqual((len(planned), listed), (896, set()))
 
     def test_a_program_that_is_refused_on_purpose(self):
         ran, take = ('accepted', 6), 'cannot take an `FnOnce` out of field `o`'
@@ -155,6 +155,10 @@ class Compilers(unittest.TestCase):
             # A program of the ledger is gone only with the same error; for any other program any refusal will do.
             ('m4', 'many', ran, right, 'REFUSED_NOW'), ('m4', 'many', ran, no('type: x'), 'FAIL'), ('m4', 'many', no('codegen: internal error: x'), no('codegen: internal error: x'), 'FAIL'), ('p', 'many', ran, no('type: x'), 'REFUSED_NOW'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, set(), {'m4': 't'}, {'d3': take})[0], status, (name, base, new))
+        # An `Fn` or an `FnMut` in the field: only what puts it into an `FnOnce` field may be refused now, and for that alone.
+        put, w = 'Fn field of a local | in an FnOnce field, twice', no('type: cannot take an `FnOnce` out of field `w`: x')
+        for name, base, new, status in ((put, ran, w, 'REFUSED_NOW'), (put, ran, right, 'FAIL'), (put, ran, no('type: x'), 'FAIL'), (put, w, ran, 'FAIL'), ('Fn field of a local | twice', ran, w, 'FAIL'), ('Fn field of a local | twice', right, ran, 'FAIL')):
+            self.assertEqual(fnonce.judge(name, None, base, new, set())[0], status, (name, base, new))
         self.assertEqual(fnonce.outcome(self.compiler('sleep 20'), 'local f\n', 0.3), ('timeout', ''))
 
     def test_the_list_of_what_is_refused_on_purpose_is_frozen(self):

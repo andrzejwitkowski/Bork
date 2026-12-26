@@ -12,7 +12,7 @@ What a use does to the contract is written beside it:
   LOST           once, BASE accepts it and NEW refuses it: a right program is lost. FAIL
   FAIL           NEW accepts what BASE refuses (a new way), another result, a compiler that dies, KNOWN_555 that is not in the list, or a program of the list that is something else. So is a
                  program of refused_d3.txt that is accepted, and one of the ledger for M4 or of refused_d3.txt that is refused for any other reason than TAKE
-Besides these there are the routes of tests/fixtures/fnonce_fields: other ways to take an `FnOnce` out of an object, an enum or an optional, each twice. Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
+Besides these there are the routes of tests/fixtures/fnonce_fields: other ways to take an `FnOnce` out of an object, an enum or an optional, each twice. Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch, but where they are put into an `FnOnce` field. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
 import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
 sys.dont_write_bytecode = True; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from verdict import verdict
@@ -121,7 +121,11 @@ def judge(name, contract, base, new, known, takes=(), d3=()):
         said, wanted = errors(new[1]) if not accepted[1] else [], d3[name] if name in d3 else TAKE
         if not accepted[1] and not (said and all(wanted in e for e in said)): return 'FAIL', f'refused for another reason than {wanted!r}: {said[:1]}'
         if name in d3: return ('REFUSED_D3', '') if accepted == (True, False) else ('FAIL', 'in refused_d3.txt, but '+('NEW accepts it' if accepted[1] else 'BASE refuses it'))
-    if contract is None: return ('RIGHT', '') if all(accepted) else ('REFUSED', '') if not any(accepted) else ('OTHER_KIND', f'{base[0]}, {new[0]}')
+    if contract is None:
+        # An `Fn` that is put into the `FnOnce` field of `W` is an `FnOnce` there. Nothing else about an `Fn` or an `FnMut` may change.
+        said = errors(new[1]) if accepted == (True, False) and name.endswith('| in an FnOnce field, twice') else []
+        if said and all(TAKE+'field `w`' in e for e in said): return 'REFUSED_NOW', ''
+        return ('RIGHT', '') if all(accepted) else ('REFUSED', '') if not any(accepted) else ('FAIL', f'an `Fn` or an `FnMut` is treated in another way: {base[0]}, {new[0]}')
     if accepted == (False, True): return 'FAIL', 'a new way: BASE refuses it'
     if (accepted == (True, True) and contract != 'once') != (name in known): return 'FAIL', 'not in known_555.txt' if name not in known else 'in known_555.txt, but it is something else now: take it out'
     if accepted == (True, True): return ('RIGHT', '') if contract == 'once' else ('KNOWN_555', f'exit {new[1]}')

@@ -32,17 +32,27 @@ MUTATIONS = [
     ('FnOnce: a listed mistake is right', O, "('RIGHT', '') if contract == 'once' else ('KNOWN_555', f'exit {new[1]}')", "('RIGHT', '')"),
     ('FnOnce: a right program may be lost', O, "('LOST' if contract == 'once' else 'REFUSED_NOW')", "'REFUSED_NOW'"),
     ('FnOnce: another result is fine', O, 'if accepted == (True, True) and base != new:', 'if False:'),
+    ('FnOnce: an Fn may be refused as well', O, "('FAIL', f'an `Fn` or an `FnMut` is", "('OTHER_KIND', f'an `Fn` or an `FnMut` is"),
+    ('refused on purpose: for any reason', O, 'if not accepted[1] and not (said and all(wanted in e for e in said)):', 'if False:'),
+    ('refused on purpose: one right error is enough', O, 'all(wanted in e for e in said)', 'any(wanted in e for e in said)'),
+    ('refused on purpose: also when it is accepted', O, "return ('REFUSED_D3', '') if accepted == (True, False) else", "return ('REFUSED_D3', '') if accepted != (False, True) else"),
+    ('refused on purpose: a program that is not listed', O, "('LOST' if contract == 'once' else 'REFUSED_NOW')", "('REFUSED_D3' if contract == 'once' else 'REFUSED_NOW')"),
+    ('refused on purpose: the list may change', 'refused_d3.txt', '# Frozen before', '# Written before'),
+    ('a time out is a refusal of fnonce.py', O, "except subprocess.TimeoutExpired: return 'timeout', ''", "except subprocess.TimeoutExpired: return 'refused', ''"),
     ('the corpus takes any equal end for a refusal', C, "!= 'refused' or source", "== 'none' or source"),
 ]
 
 def one(mutation):
     what, name, old, new = mutation
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
-        shutil.copytree(HERE, t+'/551', ignore=shutil.ignore_patterns('*.tsv', '__pycache__')); shutil.copytree(HERE+'/../530', t+'/530', ignore=shutil.ignore_patterns('*.tsv', '__pycache__'))
-        with open(f'{t}/551/{name}') as f: text = f.read()
+        # Where the repository has them: fnonce.py reads the ledger beside its directory, and the routes among the tests.
+        data = t+'/docs/mir/data'; os.symlink(os.path.realpath(HERE+'/../../../../tests'), t+'/tests')
+        for d in ('551', '530'): shutil.copytree(f'{HERE}/../{d}', f'{data}/{d}', ignore=shutil.ignore_patterns('*.tsv', '__pycache__'))
+        shutil.copy(HERE+'/../555-m3-ledger.tsv', data)
+        with open(f'{data}/551/{name}') as f: text = f.read()
         if text.count(old) != 1: return f'{what}: BROKEN, {text.count(old)} places'
-        with open(f'{t}/551/{name}', 'w') as f: f.write(text.replace(old, new))
-        r = subprocess.run([sys.executable, t+'/551/test_search.py'], capture_output=True, text=True, timeout=120)
+        with open(f'{data}/551/{name}', 'w') as f: f.write(text.replace(old, new))
+        r = subprocess.run([sys.executable, data+'/551/test_search.py'], capture_output=True, text=True, timeout=120)
     # A test that stops with an exception of Python shows that the mutation is no program, not that it was caught.
     failed, broken = (re.findall(rf'^{k}: (\w+)', r.stderr, re.M) for k in ('FAIL', 'ERROR'))
     if broken or not re.search(r'^Ran [1-9]\d* tests', r.stderr, re.M): return f'{what}: BROKEN, {r.stderr[-300:]!r}'
