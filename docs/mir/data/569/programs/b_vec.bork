@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Other { id: i32 }
+fun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }
+fun run(f: () -> i32): i32 { return f() }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val n: ArenaRef<N> = N(7)
+    var w = Vec::<ArenaRef<N>>()
+    w.push(None)
+    val e = { -> w[0] = n }
+    e()
+    val f = move (w) { -> use(w[0]) }
+    return run(f)
+}
