@@ -28,6 +28,17 @@ pub(crate) struct MoveCapsWork {
     pub cap_propagations: usize,
     pub caps_emitted: usize,
     pub elems_copied: usize,
+    /// Peak auxiliary memory of Pass 1 (`slots`, `name_to_slot`, `slot_undo`, `implicit_stack` headers + inner `Vec<u32>` buffers, Pass 1 `stack`).
+    pub pass1_aux_peak_bytes: usize,
+    /// Peak auxiliary memory of Pass 2 (`WriteTask` stack).
+    pub pass2_aux_peak_bytes: usize,
+    /// Peak capacity of all inner `Vec<u32>` touched-slot lists inside `implicit_stack` (included in `pass1_aux_peak_bytes`).
+    pub touched_cap_peak_bytes: usize,
+    /// Peak capacity of persistent output vectors (`caps_by_id` header + inner `Vec<String>` buffers).
+    pub output_vec_peak_bytes: usize,
+    /// Total heap capacity of emitted capture `String` names (persistent output).
+    pub output_name_bytes: usize,
+    /// `max(pass1_aux_peak_bytes, pass2_aux_peak_bytes)` (non-overlapping lifetimes).
     pub aux_peak_bytes: usize,
 }
 
@@ -40,6 +51,11 @@ thread_local! {
             cap_propagations: 0,
             caps_emitted: 0,
             elems_copied: 0,
+            pass1_aux_peak_bytes: 0,
+            pass2_aux_peak_bytes: 0,
+            touched_cap_peak_bytes: 0,
+            output_vec_peak_bytes: 0,
+            output_name_bytes: 0,
             aux_peak_bytes: 0,
         })
     };
@@ -93,6 +109,11 @@ enum ScanTask<'a> {
     Declare(&'a str),
     RestoreScope(usize),
     ExitImplicitMove,
+    ExitMoveClosure {
+        undo_mark: usize,
+        prev_slot_floor: u32,
+        prev_implicit_floor: usize,
+    },
 }
 
 fn push_pat_binds<'a>(p: &'a HirPat, stack: &mut Vec<ScanTask<'a>>) {
@@ -134,6 +155,14 @@ fn compute_implicit_move_caps<'a>(
     let mut implicit_stack: Vec<(usize, Vec<u32>)> = Vec::new(); // (move_id, slots captured at this depth)
     let mut caps_by_id: Vec<Vec<String>> = Vec::new();
     let mut stack: Vec<ScanTask<'a>> = vec![ScanTask::Block(root)];
+    let mut slot_floor: u32 = 0;
+    let mut implicit_floor: usize = 0;
+    #[cfg(test)]
+    let mut touched_cap_bytes: usize = 0;
+    #[cfg(test)]
+    let mut output_inner_vec_bytes: usize = 0;
+    #[cfg(test)]
+    let mut output_name_bytes: usize = 0;
 
     fn declare<'a>(
         slots: &mut Vec<BindingSlot<'a>>,
@@ -155,34 +184,96 @@ fn compute_implicit_move_caps<'a>(
                 name_to_slot: &HashMap<&'a str, u32>,
                 slots: &mut [BindingSlot<'a>],
                 implicit_stack: &mut [(usize, Vec<u32>)],
-                caps_by_id: &mut [Vec<String>]| {
-        if implicit_stack.is_empty() {
+                caps_by_id: &mut [Vec<String>],
+                slot_floor: u32,
+                implicit_floor: usize,
+                #[cfg(test)] touched_cap_bytes: &mut usize,
+                #[cfg(test)] output_inner_vec_bytes: &mut usize,
+                #[cfg(test)] output_name_bytes: &mut usize| {
+        if implicit_stack.len() == implicit_floor {
             return;
         }
         mc_add!(binding_lookups, 1);
         let Some(&sid) = name_to_slot.get(name) else { return };
+        // Bindings from outside an isolated `move` closure cannot leak into its inner `MoveBlock`s.
+        if sid < slot_floor {
+            return;
+        }
         let cur = implicit_stack.len();
         let slot = &mut slots[sid as usize];
         while slot.captured_depth < cur {
             let idx = slot.captured_depth;
             slot.captured_depth += 1;
-            caps_by_id[implicit_stack[idx].0].push(slot.name.to_string());
-            implicit_stack[idx].1.push(sid);
+            let s = slot.name.to_string();
+            let cv = &mut caps_by_id[implicit_stack[idx].0];
+            #[cfg(test)]
+            let cv_before = cv.capacity();
+            #[cfg(test)]
+            {
+                *output_name_bytes += s.capacity();
+            }
+            cv.push(s);
+            #[cfg(test)]
+            {
+                *output_inner_vec_bytes += (cv.capacity() - cv_before) * std::mem::size_of::<String>();
+            }
+            let tv = &mut implicit_stack[idx].1;
+            #[cfg(test)]
+            let tv_before = tv.capacity();
+            tv.push(sid);
+            #[cfg(test)]
+            {
+                *touched_cap_bytes += (tv.capacity() - tv_before) * std::mem::size_of::<u32>();
+                mc_max!(touched_cap_peak_bytes, *touched_cap_bytes);
+            }
             mc_add!(cap_propagations, 1);
             mc_add!(caps_emitted, 1);
         }
+        #[cfg(test)]
+        {
+            mc_max!(
+                output_vec_peak_bytes,
+                std::mem::size_of_val(caps_by_id) + *output_inner_vec_bytes
+            );
+            mc_max!(output_name_bytes, *output_name_bytes);
+        }
     };
+
+    macro_rules! call_note {
+        ($name:expr) => {{
+            note(
+                $name,
+                &name_to_slot,
+                &mut slots,
+                &mut implicit_stack,
+                &mut caps_by_id,
+                slot_floor,
+                implicit_floor,
+                #[cfg(test)]
+                &mut touched_cap_bytes,
+                #[cfg(test)]
+                &mut output_inner_vec_bytes,
+                #[cfg(test)]
+                &mut output_name_bytes,
+            );
+        }};
+    }
 
     while let Some(task) = stack.pop() {
         #[cfg(test)]
         {
-            let bytes = slots.capacity() * std::mem::size_of::<BindingSlot<'a>>()
+            let aux = slots.capacity() * std::mem::size_of::<BindingSlot<'a>>()
                 + name_to_slot.capacity() * (std::mem::size_of::<&'a str>() + std::mem::size_of::<u32>() + 1)
                 + slot_undo.capacity() * std::mem::size_of::<(&'a str, Option<u32>)>()
                 + implicit_stack.capacity() * std::mem::size_of::<(usize, Vec<u32>)>()
-                + caps_by_id.capacity() * std::mem::size_of::<Vec<String>>()
+                + touched_cap_bytes
                 + stack.capacity() * std::mem::size_of::<ScanTask<'a>>();
-            mc_max!(aux_peak_bytes, bytes);
+            mc_max!(pass1_aux_peak_bytes, aux);
+            mc_max!(aux_peak_bytes, aux);
+            mc_max!(
+                output_vec_peak_bytes,
+                caps_by_id.capacity() * std::mem::size_of::<Vec<String>>() + output_inner_vec_bytes
+            );
         }
         match task {
             ScanTask::Block(b) => {
@@ -209,11 +300,36 @@ fn compute_implicit_move_caps<'a>(
             }
             ScanTask::ExitImplicitMove => {
                 let (_mid, touched) = implicit_stack.pop().expect("implicit_stack");
+                #[cfg(test)]
+                {
+                    touched_cap_bytes -= touched.capacity() * std::mem::size_of::<u32>();
+                }
                 let new_cur = implicit_stack.len();
                 for sid in touched {
                     debug_assert_eq!(slots[sid as usize].captured_depth, new_cur + 1);
                     slots[sid as usize].captured_depth = new_cur;
                 }
+            }
+            ScanTask::ExitMoveClosure {
+                undo_mark,
+                prev_slot_floor,
+                prev_implicit_floor,
+            } => {
+                debug_assert_eq!(implicit_stack.len(), implicit_floor);
+                while slot_undo.len() > undo_mark {
+                    if let Some((name, prev)) = slot_undo.pop() {
+                        match prev {
+                            Some(id) => {
+                                name_to_slot.insert(name, id);
+                            }
+                            None => {
+                                name_to_slot.remove(name);
+                            }
+                        }
+                    }
+                }
+                slot_floor = prev_slot_floor;
+                implicit_floor = prev_implicit_floor;
             }
             ScanTask::Stmt(s) => {
                 mc_add!(hir_nodes_visited, 1);
@@ -227,7 +343,7 @@ fn compute_implicit_move_caps<'a>(
                     HirStmt::Block(b) => stack.push(ScanTask::Block(b)),
                     HirStmt::MoveBlock { captures: Some(caps), body } => {
                         for c in caps {
-                            note(c.as_str(), &name_to_slot, &mut slots, &mut implicit_stack, &mut caps_by_id);
+                            call_note!(c.as_str());
                         }
                         stack.push(ScanTask::RestoreScope(slot_undo.len()));
                         stack.push(ScanTask::Block(body));
@@ -250,10 +366,10 @@ fn compute_implicit_move_caps<'a>(
                     HirStmt::Assign { target, value } => {
                         match target {
                             HirAssignTarget::Name { name } => {
-                                note(name.as_str(), &name_to_slot, &mut slots, &mut implicit_stack, &mut caps_by_id);
+                                call_note!(name.as_str());
                             }
                             HirAssignTarget::Index { name, index } => {
-                                note(name.as_str(), &name_to_slot, &mut slots, &mut implicit_stack, &mut caps_by_id);
+                                call_note!(name.as_str());
                                 stack.push(ScanTask::Expr(index));
                             }
                             HirAssignTarget::Field { receiver, .. } => stack.push(ScanTask::Expr(receiver)),
@@ -284,7 +400,7 @@ fn compute_implicit_move_caps<'a>(
                         // Exclude strictly source-syntax `move x` / `promote x` (`P0-3`), never `settle_use` rewrites.
                         // Bare class fields are already lowered to `ObjectField { receiver: Ident("this") }` by `typeck::expr::method::implicit_field`.
                         if e.id == NodeId::DUMMY || !source_moves.contains(&e.id) {
-                            note(name.as_str(), &name_to_slot, &mut slots, &mut implicit_stack, &mut caps_by_id);
+                            call_note!(name.as_str());
                         }
                     }
                     HirExprKind::Unary { expr: inner, .. }
@@ -353,9 +469,25 @@ fn compute_implicit_move_caps<'a>(
                     }
                     HirExprKind::Closure { params, captures, body, is_move, .. } => {
                         if *is_move {
+                            // 1. Observe captures in the enclosing context before isolating.
                             for c in captures {
-                                note(c.name.as_str(), &name_to_slot, &mut slots, &mut implicit_stack, &mut caps_by_id);
+                                call_note!(c.name.as_str());
                             }
+                            // 2. Analyze body in its own isolated lexical and implicit-move scope.
+                            stack.push(ScanTask::ExitMoveClosure {
+                                undo_mark: slot_undo.len(),
+                                prev_slot_floor: slot_floor,
+                                prev_implicit_floor: implicit_floor,
+                            });
+                            stack.push(ScanTask::Block(body));
+                            for p in params.iter().rev() {
+                                stack.push(ScanTask::Declare(p.name.as_str()));
+                            }
+                            for c in captures.iter().rev() {
+                                stack.push(ScanTask::Declare(c.name.as_str()));
+                            }
+                            slot_floor = slots.len() as u32;
+                            implicit_floor = implicit_stack.len();
                         } else {
                             stack.push(ScanTask::RestoreScope(slot_undo.len()));
                             stack.push(ScanTask::Block(body));
@@ -382,6 +514,12 @@ fn apply_implicit_move_caps(root: &mut HirBlock, caps_by_id: &mut [Vec<String>])
     let mut stack: Vec<WriteTask<'_>> = vec![WriteTask::Block(root)];
     let mut next_id = 0usize;
     while let Some(task) = stack.pop() {
+        #[cfg(test)]
+        {
+            let aux2 = stack.capacity() * std::mem::size_of::<WriteTask<'_>>();
+            mc_max!(pass2_aux_peak_bytes, aux2);
+            mc_max!(aux_peak_bytes, aux2);
+        }
         match task {
             WriteTask::Block(b) => {
                 for s in b.stmts.iter_mut().rev() {
@@ -487,10 +625,8 @@ fn apply_implicit_move_caps(root: &mut HirBlock, caps_by_id: &mut [Vec<String>])
                     }
                     stack.push(WriteTask::Expr(scrutinee));
                 }
-                HirExprKind::Closure { body, is_move, .. } => {
-                    if !*is_move {
-                        stack.push(WriteTask::Block(body));
-                    }
+                HirExprKind::Closure { body, .. } => {
+                    stack.push(WriteTask::Block(body));
                 }
             },
         }

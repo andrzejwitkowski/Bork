@@ -1144,12 +1144,35 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         while let Some(st) = stack.pop() {
             match st {
                 HirStmt::Block(mut b) | HirStmt::MoveBlock { body: mut b, .. } => stack.append(&mut b.stmts),
-                HirStmt::Expr(e) => {
+                HirStmt::Expr(e) | HirStmt::VarDecl { value: e, .. } => {
                     if let HirExprKind::Closure { mut body, .. } = e.kind {
                         stack.append(&mut body.stmts);
                     }
                 }
                 _ => {}
+            }
+        }
+    };
+    let assert_no_implicit = |root: &HirBlock, lbl: &str| {
+        enum T<'a> { B(&'a HirBlock), S(&'a HirStmt), E(&'a HirExpr) }
+        let mut st = vec![T::B(root)];
+        while let Some(t) = st.pop() {
+            match t {
+                T::B(b) => b.stmts.iter().rev().for_each(|s| st.push(T::S(s))),
+                T::S(s) => match s {
+                    HirStmt::Block(b) => st.push(T::B(b)),
+                    HirStmt::MoveBlock { captures, body } => {
+                        assert!(captures.is_some(), "W19 {lbl}: unnormalized implicit MoveBlock");
+                        st.push(T::B(body));
+                    }
+                    HirStmt::Expr(e) | HirStmt::VarDecl { value: e, .. } => st.push(T::E(e)),
+                    _ => {}
+                },
+                T::E(e) => {
+                    if let HirExprKind::Closure { body, .. } = &e.kind {
+                        st.push(T::B(body));
+                    }
+                }
             }
         }
     };
@@ -1166,6 +1189,18 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
     let mut repeat = Vec::new();
     // 6. Shadowing + mixed explicit/implicit + nested plain closures.
     let mut mixed = Vec::new();
+    // 7. N nested `move` closures capturing `x` with 1 implicit MoveBlock at the leaf.
+    let mut move_nested = Vec::new();
+    // 8. N plain closures interleaved with `move` closures.
+    let mut move_alt = Vec::new();
+    // 9. N nested `move` closures each containing an implicit `MoveBlock`.
+    let mut move_with_imp = Vec::new();
+    // 10. 1 outer MoveBlock + N nested `move` closures capturing `x` + 1 inner MoveBlock.
+    let mut move_one_cap = Vec::new();
+    // 11. N nested captureless `move` closures with inner implicit `MoveBlock` over local `g`.
+    let mut move_nocap = Vec::new();
+    // 12. Shadowing across `move` closure captures, params, locals, and implicit `MoveBlock`.
+    let mut move_shadow = Vec::new();
 
     for &n in &[100usize, 1_000, 10_000] {
         // 1. nested1
@@ -1174,6 +1209,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
             cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: cur }]);
         }
         let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "nested1");
         drop_hir(cur);
         assert!(w.hir_nodes_visited >= n * 2 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 nested1 N={n}: {w:?}");
         nested1.push((n, w));
@@ -1184,6 +1220,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
             cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: cur }]);
         }
         let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "nested0");
         drop_hir(cur);
         assert!(w.hir_nodes_visited >= n * 2 && w.cap_propagations == 0 && w.caps_emitted == 0 && w.elems_copied == 0, "W19 nested0 N={n}: {w:?}");
         nested0.push((n, w));
@@ -1195,6 +1232,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         }
         let mut b = mk_block(stmts);
         let w = test_resolve(&mut b, &[param("x")], &Default::default());
+        assert_no_implicit(&b, "flat");
         assert!(w.hir_nodes_visited >= n * 3 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 flat N={n}: {w:?}");
         flat.push((n, w));
 
@@ -1208,6 +1246,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         }
         let mut b = mk_block(stmts);
         let w = test_resolve(&mut b, &ps, &Default::default());
+        assert_no_implicit(&b, "many");
         assert!(w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 many N={n}: {w:?}");
         many.push((n, w));
 
@@ -1218,6 +1257,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         }
         let mut b = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(inner) }]);
         let w = test_resolve(&mut b, &[param("x")], &Default::default());
+        assert_no_implicit(&b, "repeat");
         assert!(w.binding_lookups == n && w.cap_propagations == 1 && w.caps_emitted == 1 && w.elems_copied == 0, "W19 repeat N={n}: {w:?}");
         repeat.push((n, w));
 
@@ -1225,16 +1265,13 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         let mut stmts = Vec::with_capacity(n);
         for i in 0..n {
             let body = if i % 3 == 0 {
-                // Shadow `x`: must NOT capture outer `x`.
                 mk_block(vec![
                     HirStmt::VarDecl { kind: BindingKind::Val, name: "x".into(), ty: fnonce, value: ident_expr("y") },
                     HirStmt::Expr(ident_expr("x")),
                 ])
             } else if i % 3 == 1 {
-                // Explicit inner MoveBlock capturing `x`.
                 mk_block(vec![HirStmt::MoveBlock { captures: Some(vec!["x".into()]), body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }])
             } else {
-                // Nested plain closure reading `x`.
                 mk_block(vec![HirStmt::Expr(mk_expr(
                     HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]), is_move: false, captures: vec![] },
                     fnonce,
@@ -1244,8 +1281,110 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         }
         let mut b = mk_block(stmts);
         let w = test_resolve(&mut b, &[param("x"), param("y")], &Default::default());
+        assert_no_implicit(&b, "mixed");
         assert!(w.hir_nodes_visited >= n * 3 && w.caps_emitted >= n && w.elems_copied == 0, "W19 mixed N={n}: {w:?}");
         mixed.push((n, w));
+
+        let cap_x = || vec![crate::hir::HirCapture { name: "x".into(), ty: fnonce, mode: crate::hir::CaptureMode::InPlace }];
+
+        // 7. N nested `move` closures capturing `x`, with 1 implicit MoveBlock at the leaf.
+        let mut cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }]);
+        for _ in 0..n {
+            cur = mk_block(vec![HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], captures: cap_x(), body: cur, is_move: true },
+                fnonce,
+            ))]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "move_nested");
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 3 && w.cap_propagations == 1 && w.caps_emitted == 1 && w.elems_copied == 0, "W19 move_nested N={n}: {w:?}");
+        move_nested.push((n, w));
+
+        // 8. N plain closures interleaved with `move` closures (with 1 implicit MoveBlock at the leaf).
+        let mut cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }]);
+        for i in 0..n {
+            let is_mv = i % 2 == 0;
+            cur = mk_block(vec![HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], captures: if is_mv { cap_x() } else { vec![] }, body: cur, is_move: is_mv },
+                fnonce,
+            ))]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "move_alt");
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 3 && w.cap_propagations == 1 && w.caps_emitted == 1 && w.elems_copied == 0, "W19 move_alt N={n}: {w:?}");
+        move_alt.push((n, w));
+
+        // 9. N nested `move` closures each containing an implicit `MoveBlock` referencing `x`.
+        let mut cur = mk_block(vec![HirStmt::Expr(ident_expr("x"))]);
+        for _ in 0..n {
+            let body = mk_block(vec![
+                HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) },
+                cur.stmts.pop().unwrap(),
+            ]);
+            cur = mk_block(vec![HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], captures: cap_x(), body, is_move: true },
+                fnonce,
+            ))]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "move_with_imp");
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 5 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 move_with_imp N={n}: {w:?}");
+        move_with_imp.push((n, w));
+
+        // 10. 1 outer MoveBlock + N nested `move` closures capturing `x` + 1 inner MoveBlock.
+        let mut cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }]);
+        for _ in 0..n {
+            cur = mk_block(vec![HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], captures: cap_x(), body: cur, is_move: true },
+                fnonce,
+            ))]);
+        }
+        let mut wrapped = mk_block(vec![HirStmt::MoveBlock { captures: None, body: cur }]);
+        let w = test_resolve(&mut wrapped, &[param("x")], &Default::default());
+        assert_no_implicit(&wrapped, "move_one_cap");
+        drop_hir(wrapped);
+        assert!(w.hir_nodes_visited >= n * 3 && w.cap_propagations == 2 && w.caps_emitted == 2 && w.elems_copied == 0, "W19 move_one_cap N={n}: {w:?}");
+        move_one_cap.push((n, w));
+
+        // 11. N nested captureless `move` closures each declaring local `g` used inside an implicit MoveBlock.
+        let mut cur = mk_block(vec![HirStmt::Expr(mk_expr(HirExprKind::Int { value: 1 }, int))]);
+        for _ in 0..n {
+            let body = mk_block(vec![
+                HirStmt::VarDecl { kind: BindingKind::Val, name: "g".into(), ty: fnonce, value: mk_expr(HirExprKind::Int { value: 1 }, int) },
+                HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("g"))]) },
+                cur.stmts.pop().unwrap(),
+            ]);
+            cur = mk_block(vec![HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], captures: vec![], body, is_move: true },
+                fnonce,
+            ))]);
+        }
+        let w = test_resolve(&mut cur, &[param("x")], &Default::default());
+        assert_no_implicit(&cur, "move_nocap");
+        drop_hir(cur);
+        assert!(w.hir_nodes_visited >= n * 6 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 move_nocap N={n}: {w:?}");
+        move_nocap.push((n, w));
+
+        // 12. Shadowing across `move` closure captures, params, locals, and implicit `MoveBlock`.
+        let mut stmts = Vec::with_capacity(n);
+        for _ in 0..n {
+            let body = mk_block(vec![
+                HirStmt::VarDecl { kind: BindingKind::Val, name: "x".into(), ty: fnonce, value: ident_expr("x") },
+                HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) },
+            ]);
+            stmts.push(HirStmt::Expr(mk_expr(
+                HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![param("x")], captures: cap_x(), body, is_move: true },
+                fnonce,
+            )));
+        }
+        let mut b = mk_block(stmts);
+        let w = test_resolve(&mut b, &[param("x")], &Default::default());
+        assert_no_implicit(&b, "move_shadow");
+        assert!(w.hir_nodes_visited >= n * 6 && w.cap_propagations == n && w.caps_emitted == n && w.elems_copied == 0, "W19 move_shadow N={n}: {w:?}");
+        move_shadow.push((n, w));
     }
 
     for (lbl, arr) in [
@@ -1255,11 +1394,23 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         ("many", &many),
         ("repeat", &repeat),
         ("mixed", &mixed),
+        ("move_nested", &move_nested),
+        ("move_alt", &move_alt),
+        ("move_with_imp", &move_with_imp),
+        ("move_one_cap", &move_one_cap),
+        ("move_nocap", &move_nocap),
+        ("move_shadow", &move_shadow),
     ] {
         let r_nodes = ratio(arr[2].1.hir_nodes_visited, arr[1].1.hir_nodes_visited);
-        let r_mem = ratio(arr[2].1.aux_peak_bytes, arr[1].1.aux_peak_bytes);
+        let r_aux = ratio(arr[2].1.aux_peak_bytes, arr[1].1.aux_peak_bytes);
+        let r_p1 = ratio(arr[2].1.pass1_aux_peak_bytes, arr[1].1.pass1_aux_peak_bytes);
+        let r_p2 = if arr[1].1.pass2_aux_peak_bytes == 0 { 0.0 } else { ratio(arr[2].1.pass2_aux_peak_bytes, arr[1].1.pass2_aux_peak_bytes) };
+        let r_out = if arr[1].1.output_vec_peak_bytes == 0 { 0.0 } else { ratio(arr[2].1.output_vec_peak_bytes, arr[1].1.output_vec_peak_bytes) };
         assert!(r_nodes <= 12.0, "W19 {lbl} nodes ratio 1000->10000 = {r_nodes:.2}: {arr:?}");
-        assert!(r_mem <= 20.0, "W19 {lbl} aux_peak_bytes ratio 1000->10000 = {r_mem:.2}: {arr:?}");
+        assert!(r_aux <= 20.0, "W19 {lbl} aux_peak_bytes ratio 1000->10000 = {r_aux:.2}: {arr:?}");
+        assert!(r_p1 <= 20.0, "W19 {lbl} pass1_aux_peak_bytes ratio 1000->10000 = {r_p1:.2}: {arr:?}");
+        assert!(r_p2 <= 20.0, "W19 {lbl} pass2_aux_peak_bytes ratio 1000->10000 = {r_p2:.2}: {arr:?}");
+        assert!(r_out <= 20.0, "W19 {lbl} output_vec_peak_bytes ratio 1000->10000 = {r_out:.2}: {arr:?}");
         eprintln!("W19 {lbl}: N=100 {:?} | N=1000 {:?} | N=10000 {:?}", arr[0].1, arr[1].1, arr[2].1);
     }
 }

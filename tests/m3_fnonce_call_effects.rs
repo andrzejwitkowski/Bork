@@ -1994,3 +1994,283 @@ fun main(): i32 {
     // Plain closure reading `T = FnOnce` as a value is also conservatively rejected as `Fn`.
     check_err("p0_3_plain_closure_inside_implicit_fn_rejected", ok_closure_inside_implicit, "cannot capture `FnOnce`");
 }
+
+#[test]
+fn p0_move_closure_implicit_move_block_matrix_and_runtime() {
+    // 1. Implicit `move` closure with implicit `MoveBlock` over generic `T` (dormant & called).
+    let ok_dormant_t = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T): i32 {
+    val c = move { ->
+        var r = 0
+        move {
+            val _ = id(x)
+            r = 11
+        }
+        r
+    }
+    return 11
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 42 }
+    return helper(move f)
+}
+"#;
+    check_and_verify_mir("p0_mv_clo_dormant_t", ok_dormant_t);
+
+    // 2. Explicit `move (x)` closure with implicit `MoveBlock` over generic `T` (single use ok, runtime check).
+    let ok_explicit_t = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T, run: (T) -> i32): i32 {
+    val c = move (x, run) { ->
+        var out = 0
+        move {
+            out = run(id(x))
+        }
+        out
+    }
+    return c()
+}
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 29 }
+    return helper(move f, { g -> invoke(g) })
+}
+"#;
+    // Explicit `move (x, run)` closure over generic `T = FnOnce`: `bork check` accepts, `mono` enforces `FnOnce` capture contract.
+    check_and_verify_mir("p0_mv_clo_explicit_t_ok", ok_explicit_t);
+
+    // 3. `move` closure with explicit `move (x)` capturing generic `T` used twice inside implicit `MoveBlock` -> rejected.
+    let bad_explicit_twice = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T): i32 {
+    val c = move (x) { ->
+        move {
+            val _ = id(x)
+            val _2 = id(x)
+        }
+        1
+    }
+    return 1
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 42 }
+    return helper(move f)
+}
+"#;
+    check_err("p0_mv_clo_explicit_inner_twice", bad_explicit_twice, "after move");
+
+    // 4. `move` closure with implicit captures using `x` after implicit `MoveBlock` -> rejected.
+    let bad_implicit_outer = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T): i32 {
+    val c = move { ->
+        move {
+            val _ = id(x)
+        }
+        val _2 = id(x)
+        1
+    }
+    return 1
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 42 }
+    return helper(move f)
+}
+"#;
+    check_err("p0_mv_clo_implicit_outer_after", bad_implicit_outer, "after move");
+
+    // 5. `F: FnOnce` parameter inside `move` closure with implicit `MoveBlock` (single use ok, double rejected).
+    let ok_bound = r#"
+fun helper<F: FnOnce() -> i32>(x: F): i32 {
+    val c = move { ->
+        var r = 0
+        move {
+            r = x()
+        }
+        r
+    }
+    return c()
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 33 }
+    return helper(move f)
+}
+"#;
+    check_and_verify_mir("p0_mv_clo_fnonce_bound_ok", ok_bound);
+
+    // 6. Captureless `move` closure with local `FnOnce` and implicit `MoveBlock` (single ok + runtime + double rejected + outer after rejected).
+    let ok_nocap = r#"
+fun run_local(): i32 {
+    val c = move { ->
+        val f: FnOnce() -> i32 = { -> 23 }
+        var out = 0
+        move {
+            out = f()
+        }
+        out
+    }
+    return c()
+}
+fun main(): i32 {
+    return run_local()
+}
+"#;
+    check_and_verify_mir("p0_mv_clo_nocap_local_ok", ok_nocap);
+
+    let bad_nocap_twice = r#"
+fun main(): i32 {
+    val c = move { ->
+        val f: FnOnce() -> i32 = { -> 23 }
+        var out = 0
+        move {
+            out = f() + f()
+        }
+        out
+    }
+    return c()
+}
+"#;
+    check_err("p0_mv_clo_nocap_inner_twice", bad_nocap_twice, "`f`");
+
+    let bad_nocap_outer = r#"
+fun main(): i32 {
+    val c = move { ->
+        val f: FnOnce() -> i32 = { -> 23 }
+        var out = 0
+        move {
+            out = f()
+        }
+        out + f()
+    }
+    return c()
+}
+"#;
+    check_err("p0_mv_clo_nocap_outer_after", bad_nocap_outer, "`f`");
+
+    // 7. Shadowing of capture/param/local + nested plain & move closures + explicit `move x` inside `move` closure.
+    let ok_shadow_and_nested = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T, y: T): i32 {
+    val c = move { ->
+        val inner: (T) -> i32 = { p ->
+            var v = 0
+            move {
+                val _ = id(p)
+                v = 1
+            }
+            v
+        }
+        move {
+            val x = y
+            val _ = id(x)
+        }
+        val _ = id(x)
+        val _2 = inner
+        1
+    }
+    return 1
+}
+fun main(): i32 {
+    val a: FnOnce() -> i32 = { -> 1 }
+    val b: FnOnce() -> i32 = { -> 2 }
+    return helper(move a, move b)
+}
+"#;
+    check_and_verify_mir("p0_mv_clo_shadow_and_nested_ok", ok_shadow_and_nested);
+
+    let ok_explicit_move_inside = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T): i32 {
+    val c = move { ->
+        move {
+            val _ = id(move x)
+        }
+        1
+    }
+    return 1
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 42 }
+    return helper(move f)
+}
+"#;
+    check_and_verify_mir("p0_mv_clo_explicit_move_inside_ok", ok_explicit_move_inside);
+
+    let bad_explicit_move_then_use = r#"
+fun id<T>(x: T): T { return x }
+fun helper<T>(x: T): i32 {
+    val c = move { ->
+        move {
+            if (false) {
+                val _ = id(move x)
+            }
+        }
+        val _2 = id(x)
+        1
+    }
+    return 1
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 42 }
+    return helper(move f)
+}
+"#;
+    check_err("p0_mv_clo_explicit_move_then_use", bad_explicit_move_then_use, "after move");
+
+    // 8. Runtime execution of concrete + captureless + F:FnOnce + generic-instantiated move closures with implicit MoveBlock.
+    #[cfg(feature = "codegen")]
+    {
+        let rt_src = r#"
+fun id<T>(x: T): T { return x }
+fun gen_dormant<T>(x: T): i32 {
+    val c = move { ->
+        move {
+            val _ = id(x)
+        }
+        7
+    }
+    return 19
+}
+fun bound_call<F: FnOnce() -> i32>(x: F): i32 {
+    val c = move { ->
+        var r = 0
+        move {
+            r = x()
+        }
+        r
+    }
+    return c()
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 1 }
+    val a = gen_dormant(move f)
+    val f2: FnOnce() -> i32 = { -> 10 }
+    val b = bound_call(move f2)
+    val c = move { ->
+        val g: FnOnce() -> i32 = { -> 13 }
+        var out = 0
+        move {
+            out = g()
+        }
+        out
+    }
+    return a + b + c()
+}
+"#;
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("m3_p0_mv_clo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.bork");
+        std::fs::write(&input, rt_src).unwrap();
+        let bin = dir.join("bin");
+        let bout = std::process::Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "-o", bin.to_str().unwrap(), input.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(bout.status.code(), Some(0), "build failed:\n{}", String::from_utf8_lossy(&bout.stderr));
+        let rout = std::process::Command::new(&bin).output().unwrap();
+        assert_eq!(rout.status.code(), Some(42), "wrong exit code for p0_move_closure runtime");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

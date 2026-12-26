@@ -2651,6 +2651,184 @@ mod oracle_tests {
         let _ = crate::typeck::move_caps::test_resolve(&mut mb_exp_src, &[HirParam { name: "f0".into(), ty: fnonce_ty, kind: crate::ast::BindingKind::Val }], &sm);
         assert!(matches!(&mb_exp_src.stmts[0], HirStmt::MoveBlock { captures: Some(c), .. } if c.is_empty()), "source `move f0` must NOT be pre-captured at MoveBlock entry");
 
+        // Independent iterative checker ensuring zero `MoveBlock { captures: None }` remain in HIR.
+        fn assert_no_implicit_move_blocks(root: &HirBlock, label: &str) {
+            enum T<'a> { B(&'a HirBlock), S(&'a HirStmt), E(&'a HirExpr) }
+            let mut st = vec![T::B(root)];
+            while let Some(t) = st.pop() {
+                match t {
+                    T::B(b) => b.stmts.iter().rev().for_each(|s| st.push(T::S(s))),
+                    T::S(s) => match s {
+                        HirStmt::Return { value: Some(v) } | HirStmt::VarDecl { value: v, .. } | HirStmt::Expr(v) => st.push(T::E(v)),
+                        HirStmt::Block(b) => st.push(T::B(b)),
+                        HirStmt::MoveBlock { captures, body } => {
+                            assert!(captures.is_some(), "{label}: unnormalized implicit MoveBlock survived move_caps");
+                            st.push(T::B(body));
+                        }
+                        HirStmt::Assign { target, value } => {
+                            st.push(T::E(value));
+                            match target {
+                                crate::hir::HirAssignTarget::Name { .. } => {}
+                                crate::hir::HirAssignTarget::Index { index, .. } => st.push(T::E(index)),
+                                crate::hir::HirAssignTarget::Field { receiver, .. } => st.push(T::E(receiver)),
+                            }
+                        }
+                        HirStmt::For { iter, body, .. } => { st.push(T::B(body)); st.push(T::E(iter)); }
+                        HirStmt::While { cond, body } => { st.push(T::B(body)); st.push(T::E(cond)); }
+                        HirStmt::Return { value: None } | HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
+                    },
+                    T::E(e) => match &e.kind {
+                        HirExprKind::Closure { body, .. } => st.push(T::B(body)),
+                        HirExprKind::If { cond, then_block, else_block } => {
+                            if let Some(eb) = else_block { st.push(T::B(eb)); }
+                            st.push(T::B(then_block));
+                            st.push(T::E(cond));
+                        }
+                        HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                            if let Some(nb) = none_block { st.push(T::B(nb)); }
+                            st.push(T::B(some_block));
+                            for b in bindings.tail.iter().rev() { st.push(T::E(&b.value)); }
+                            st.push(T::E(&bindings.head.value));
+                        }
+                        HirExprKind::Match { scrutinee, arms } => {
+                            for arm in arms.iter().rev() { st.push(T::B(&arm.body)); }
+                            st.push(T::E(scrutinee));
+                        }
+                        HirExprKind::Call { callee, args } => {
+                            for a in args.iter().rev() { st.push(T::E(a)); }
+                            if callee.direct_callee().is_none() { st.push(T::E(callee)); }
+                        }
+                        HirExprKind::Binary { lhs, rhs, .. } | HirExprKind::Index { receiver: lhs, index: rhs, .. } => {
+                            st.push(T::E(rhs)); st.push(T::E(lhs));
+                        }
+                        HirExprKind::Slice { receiver, lo, hi } => {
+                            st.push(T::E(hi)); st.push(T::E(lo)); st.push(T::E(receiver));
+                        }
+                        HirExprKind::Unary { expr: i, .. } | HirExprKind::Some(i) | HirExprKind::RefCreate(i) | HirExprKind::ArenaToRef(i) | HirExprKind::RefToArena(i) | HirExprKind::ObjectField { receiver: i, .. } | HirExprKind::Field { receiver: i, .. } => st.push(T::E(i)),
+                        HirExprKind::ArrayLit { elements } | HirExprKind::ObjectConstruct { fields: elements, .. } | HirExprKind::EnumConstruct { fields: elements, .. } | HirExprKind::MakeClosure { captures: elements, .. } => {
+                            for el in elements.iter().rev() { st.push(T::E(el)); }
+                        }
+                        HirExprKind::Int { .. } | HirExprKind::Float { .. } | HirExprKind::Bool { .. } | HirExprKind::Str { .. } | HirExprKind::None | HirExprKind::Ident { .. } => {}
+                    },
+                }
+            }
+        }
+
+        // P0: `move` closure containing implicit `MoveBlock` (with capture, captureless, nested inside outer MoveBlock, and uncaptured isolation).
+        let move_clo_ty = tcx.closure(vec![], int_ty, ClosureKind::FnOnce, true, vec![fnonce_ty]);
+        let move_clo_nocap_ty = tcx.closure(vec![], int_ty, ClosureKind::FnOnce, true, vec![]);
+        let mut site = 1100usize;
+        let mut mc_body = HirBlock {
+            stmts: vec![HirStmt::Expr(HirExpr::new(
+                HirExprKind::Closure {
+                    id: crate::span::AstId::DUMMY,
+                    params: vec![],
+                    is_move: true,
+                    captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace }],
+                    body: HirBlock {
+                        stmts: vec![
+                            HirStmt::MoveBlock {
+                                captures: None,
+                                body: HirBlock {
+                                    stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site)), HirStmt::Expr(mk_copy_use("f0", &mut site))],
+                                    ..HirBlock::default()
+                                },
+                            },
+                            HirStmt::Expr(mk_copy_use("f0", &mut site)),
+                        ],
+                        ..HirBlock::default()
+                    },
+                },
+                move_clo_ty,
+            ))],
+            ..HirBlock::default()
+        };
+        let mc_unnorm = mc_body.clone();
+        let _ = crate::typeck::move_caps::test_resolve(&mut mc_body, &[HirParam { name: "f0".into(), ty: fnonce_ty, kind: crate::ast::BindingKind::Val }], &Default::default());
+        assert_no_implicit_move_blocks(&mc_body, "move_closure_with_implicit_mb");
+        crate::hir::rewrite(&mut mc_body, &mut |t| t, &mut |e| e.settle_use(&tcx));
+        let (o_errs, _) = run_oracle(&tcx, &mk_fn("mc_imp", vec![("f0", fnonce_ty)], mc_unnorm));
+        let p_diags = check_fnonce_instance(&tcx, &mk_fn("mc_imp", vec![("f0", fnonce_ty)], mc_body));
+        assert_eq!(p_diags.len(), o_errs.len(), "move_closure_with_implicit_mb diag count mismatch prod={p_diags:?} oracle={o_errs:?}");
+        assert_eq!(p_diags.len(), 2, "expected 2 errors (inner twice + outer after MoveBlock), got {p_diags:?}");
+
+        // Isolation: captureless `move` closure inside an outer implicit `MoveBlock` referencing uncaptured outer `f0`
+        // must NOT leak `f0` into either the outer or inner `MoveBlock` (`M57`).
+        let mut site = 1200usize;
+        let mut iso_body = HirBlock {
+            stmts: vec![HirStmt::MoveBlock {
+                captures: None,
+                body: HirBlock {
+                    stmts: vec![HirStmt::Expr(HirExpr::new(
+                        HirExprKind::Closure {
+                            id: crate::span::AstId::DUMMY,
+                            params: vec![],
+                            is_move: true,
+                            captures: vec![],
+                            body: HirBlock {
+                                stmts: vec![HirStmt::MoveBlock {
+                                    captures: None,
+                                    body: HirBlock {
+                                        stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site))],
+                                        ..HirBlock::default()
+                                    },
+                                }],
+                                ..HirBlock::default()
+                            },
+                        },
+                        move_clo_nocap_ty,
+                    ))],
+                    ..HirBlock::default()
+                },
+            }],
+            ..HirBlock::default()
+        };
+        let _ = crate::typeck::move_caps::test_resolve(&mut iso_body, &[HirParam { name: "f0".into(), ty: fnonce_ty, kind: crate::ast::BindingKind::Val }], &Default::default());
+        assert_no_implicit_move_blocks(&iso_body, "move_closure_isolation");
+        match &iso_body.stmts[0] {
+            HirStmt::MoveBlock { captures: Some(outer_caps), body } => {
+                assert!(outer_caps.is_empty(), "outer MoveBlock must NOT leak uncaptured f0 across move closure: {outer_caps:?}");
+                let HirStmt::Expr(ce) = &body.stmts[0] else { panic!("expected closure expr") };
+                let HirExprKind::Closure { body: cb, .. } = &ce.kind else { panic!("expected closure") };
+                assert!(
+                    matches!(&cb.stmts[0], HirStmt::MoveBlock { captures: Some(inner_caps), .. } if inner_caps.is_empty()),
+                    "inner MoveBlock inside captureless move closure must NOT capture uncaptured outer f0: {:?}",
+                    cb.stmts[0]
+                );
+            }
+            other => panic!("expected MoveBlock, got {other:?}"),
+        }
+
+        // Captureless `move` closure with local `FnOnce` inside implicit `MoveBlock`.
+        let mut site = 1250usize;
+        let mut nocap_local = HirBlock {
+            stmts: vec![HirStmt::Expr(HirExpr::new(
+                HirExprKind::Closure {
+                    id: crate::span::AstId::DUMMY,
+                    params: vec![],
+                    is_move: true,
+                    captures: vec![],
+                    body: HirBlock {
+                        stmts: vec![
+                            HirStmt::VarDecl { kind: crate::ast::BindingKind::Val, name: "g".into(), ty: fnonce_ty, value: mk_copy_use("g_init", &mut site) },
+                            HirStmt::MoveBlock {
+                                captures: None,
+                                body: HirBlock { stmts: vec![HirStmt::Expr(mk_copy_use("g", &mut site))], ..HirBlock::default() },
+                            },
+                            HirStmt::Expr(mk_copy_use("g", &mut site)),
+                        ],
+                        ..HirBlock::default()
+                    },
+                },
+                move_clo_nocap_ty,
+            ))],
+            ..HirBlock::default()
+        };
+        let _ = crate::typeck::move_caps::test_resolve(&mut nocap_local, &[], &Default::default());
+        assert_no_implicit_move_blocks(&nocap_local, "move_closure_nocap_local");
+        let nocap_diags = check_fnonce_instance(&tcx, &mk_fn("mc_nocap_local", vec![], nocap_local));
+        assert!(nocap_diags.iter().any(|d| d.message.contains("after move")), "local g in captureless move closure must be consumed by inner MoveBlock: {nocap_diags:?}");
+
         // 8. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
         for seed in 0u64..1_000 {
             let mut rng = SplitMix64(0xCAFE_555A_0000u64.wrapping_add(seed));
