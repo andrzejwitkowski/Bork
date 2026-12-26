@@ -253,16 +253,8 @@ fn reject_type_args(name: &str, span: Span, env: &mut Env<'_>) {
 /// A call of the local binding `name` of type `ty`. The type says whether it can be called and how; if it cannot, nothing else of that name is looked for.
 fn check_local_call(name: &str, id: crate::span::AstId, ty: TyId, type_args: &[Type], site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
     let CallSite { span, args, return_ty } = site;
-    let inferred = matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_));
     let ty = env.settle(ty);
     if let Some((params, ret)) = callable_sig(ty, env) {
-        // shortcut: nothing counts the calls of an `FnOnce` yet (#555). One whose type is written down may be called twice, as it always could; before #551 an inferred one could not
-        // be called at all, and stays so. Goes when the call of an `FnOnce` moves it.
-        if inferred && env.callable_kind(ty) == crate::ty::ClosureKind::FnOnce {
-            env.record_call(id, PendingCall::Poisoned);
-            env.error(format!("calling `{name}` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type"), Some(span));
-            return super::method::poisoned(args, span, return_ty, env);
-        }
         if !type_args.is_empty() {
             reject_type_args(name, span, env);
         }

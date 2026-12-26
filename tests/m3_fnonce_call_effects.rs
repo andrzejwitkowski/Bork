@@ -5,7 +5,7 @@
 //! - Late-inference `Fn -> FnOnce` propagation and fail-closed bound checks.
 //! - D-M3-1 fixes: multi-level local aliases (`repro6b`), `Ref<T>`/`AdapRef` parity (`repro7b`),
 //!   callee-before-args evaluation order (`repro10`).
-//! - D-M3-2: `#556` temporary shortcuts remain active until M6.
+//! - M6: a name with an inferred `FnOnce` type is called like one whose type is written down.
 
 use bork::frontend::check;
 
@@ -729,36 +729,118 @@ fn differential_direct_vs_call_closure_all_12_categories() {
 }
 
 // ============================================================================
-// 6. D-M3-2: #556 temporary shortcuts remain active until M6
+// 6. M6 of #555: an `FnOnce` whose type is inferred is called like one whose type is written down
 // ============================================================================
 
-#[test]
-fn d_m3_2_556_temporary_shortcuts_stay_active() {
-    let inferred_local = r#"
-class Node { id: i32 }
-fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
-fun id<T>(x: T): T { return x }
-fun main(): i32 {
-    val n: Ref<Node> = Node(6)
-    val f: FnOnce() -> i32 = move { -> take(move n) }
-    val g = id(f)
-    return g()
+/// What becomes of a program: it ends with this exit code, or it is refused with this text.
+#[derive(Clone, Copy)]
+enum Outcome {
+    Exit(i32),
+    Refused(&'static str),
 }
-"#;
-    check_err("556_shortcut_call_rs", inferred_local, "not supported yet");
 
-    let bare_field = r#"
-class K {
-    o: FnOnce() -> i32
-    fun go(): i32 { return o() }
+fn ends(name: &str, src: &str, want: Outcome) {
+    match want {
+        Outcome::Refused(needle) => drop(check_err(name, src, needle)),
+        Outcome::Exit(exit) => {
+            check_and_verify_mir(name, src);
+            #[cfg(feature = "codegen")]
+            common::run_all_modes(name, src, exit);
+            let _ = exit;
+        }
+    }
 }
-fun main(): i32 {
-    val k = K({ -> 6 })
-    return k.go()
+
+/// The body of a function whose parameter `P` is an `FnOnce` that owns a `Ref` and gives 6 (`FnOnce(i32)`: 6 more than it gets). The last line is the result.
+const ONCE_SHAPES: &[(&str, &str, Outcome)] = &[
+    ("once", "P()", Outcome::Exit(6)),
+    ("twice", "P() * 10 + P()", Outcome::Refused("already moved")),
+    ("alias", "val g = P\ng()", Outcome::Exit(6)),
+    ("alias_twice", "val g = P\ng() * 10 + g()", Outcome::Refused("already moved")),
+    ("alias_then_the_name", "val g = P\ng() * 10 + P()", Outcome::Refused("already moved")),
+    ("shadowed", "val a = P()\nval P = { -> 2 }\na * 10 + P() + P()", Outcome::Exit(64)),
+    ("shadowed_in_a_block", "val a = if (true) {\n    val P: () -> i32 = { -> 2 }\n    P() + P()\n} else { 0 }\na * 10 + P()", Outcome::Exit(46)),
+    ("one_call_in_each_branch", "if (true) { P() } else { P() }", Outcome::Exit(6)),
+    ("branch_that_returns", "if (false) { return P() }\nP()", Outcome::Exit(6)),
+    ("branch_then_again", "val a = if (true) { P() } else { 0 }\na * 10 + P()", Outcome::Refused("already moved")),
+    ("while_body", "var s = 0\nvar i = 0\nwhile (i < 2) {\n    s = s + P()\n    i = i + 1\n}\ns", Outcome::Refused("inside a loop")),
+    ("while_condition", "var s = 0\nwhile (P() < 6) { s = s + 1 }\ns", Outcome::Refused("inside a loop")),
+    ("for_body", "var s = 0\nfor (i in 0..2) { s = s + P() }\ns", Outcome::Refused("inside a loop")),
+    // A move is for good, also of a `var` that gets another value (`p1_6_reinit_fnonce_var_after_move_and_branch_reinit_rules`).
+    ("assigned_again", "var g = P\nval a = g()\ng = { -> 2 }\na * 10 + g()", Outcome::Refused("after move")),
+    ("in_an_fnonce", "plainOnce({ -> P() })", Outcome::Exit(6)),
+    ("in_a_closure_in_a_closure", "plainOnce({ -> plainOnce({ -> P() }) })", Outcome::Exit(6)),
+    ("in_a_closure_and_outside", "val c = { -> P() }\nc() * 10 + P()", Outcome::Refused("already moved")),
+    ("in_an_fn", "fn2({ -> P() })", Outcome::Refused("the closure is `FnOnce`")),
+    ("handed_to_a_type_parameter", "once(P)", Outcome::Exit(6)),
+    ("handed_on_and_called", "once(P) * 10 + P()", Outcome::Refused("already moved")),
+    ("bound_by_a_pattern", "when (move P) {\n    g => { g() }\n}", Outcome::Exit(6)),
+    ("short_circuit", "val ok = true || P() == 6\nif (ok) { 1 } else { 0 }", Outcome::Exit(1)),
+    ("short_circuit_then_again", "val ok = true || P() == 6\nP()", Outcome::Refused("already moved")),
+    // The type of what a generic function gives back is found as late.
+    ("through_a_generic_function", "val g = id(P)\ng()", Outcome::Exit(6)),
+    ("through_a_generic_function_twice", "val g = id(P)\ng() * 10 + g()", Outcome::Refused("already moved")),
+    ("through_a_generic_function_in_a_loop", "val g = id(P)\nvar s = 0\nfor (i in 0..2) { s = s + g() }\ns", Outcome::Refused("inside a loop")),
+];
+
+/// The callee comes first, then its arguments, from the left. `log` has a digit for each as it is evaluated.
+const ONCE_ORDER_SHAPES: &[(&str, &str, Outcome)] = &[
+    ("argument_after_the_callee", "var log = 1\nval b = { ->\n    log = log * 10 + 2\n    log\n}\nP(b())", Outcome::Exit(18)),
+    ("the_callee_in_its_own_argument", "P(P(1))", Outcome::Refused("already moved")),
+    ("moved_by_an_argument", "P(plainOnce1(move P))", Outcome::Refused("already moved")),
+];
+
+fn once_program(shape: &str, takes_a_number: bool, written_down: bool) -> String {
+    let (ty, arg, once, user) = if takes_a_number { ("FnOnce(i32) -> i32", "x -> x + take(move n)", "plainOnce1", "use1") } else { ("FnOnce() -> i32", "-> take(move n)", "plainOnce", "use") };
+    let body = |tail: &str| {
+        let mut lines: Vec<String> = shape.replace('P', "p").lines().map(|l| format!("        {l}\n")).collect();
+        // The result may be a `when` over some lines.
+        let last = lines.iter().rposition(|l| !l.starts_with("         ") && !l.trim_start().starts_with('}')).unwrap();
+        lines[last] = lines[last].replacen("        ", &format!("        {tail}"), 1);
+        lines.concat()
+    };
+    let main = if written_down {
+        format!("fun go(p: {ty}): i32 {{\n{}}}\nfun main(): i32 {{ return {user}({{ p -> go(p) }}) }}\n", body("return "))
+    } else {
+        // Nothing says what `p` is when the closure starts; the call in the branch does.
+        format!("fun main(): i32 {{\n    val c = Cell({{ p ->\n        if (false) {{ return {once}(p) }}\n{}    }})\n    return {user}(c.value)\n}}\n", body(""))
+    };
+    let lent = |arg: &str| format!("{{\n    val n: Ref<Node> = Node(6)\n    return h(move {{ {arg} }})\n}}\n");
+    format!(
+        "class Node {{ id: i32 }}\nclass Cell<T> {{ value: T }}\nfun take(n: Ref<Node>): i32 {{ return if val x = n {{ x.id }} else {{ 0 }} }}\nfun id<T>(x: T): T {{ return x }}
+fun plainOnce(h: FnOnce() -> i32): i32 {{ return h() }}\nfun plainOnce1(h: FnOnce(i32) -> i32): i32 {{ return h(1) }}
+fun once<F: FnOnce() -> i32>(h: F): i32 {{ return h() }}\nfun fn2<F: Fn() -> i32>(h: F): i32 {{ return h() * 10 + h() }}
+fun {user}(h: ({ty}) -> i32): i32 {}{main}",
+        lent(arg)
+    )
 }
-"#;
-    // The other one went with M4 (#555): `o()` has the rule of `this.o()`.
-    check_err("556_shortcut_method_rs", bare_field, "cannot take an `FnOnce` out of field `o`");
+
+#[test]
+fn an_inferred_fnonce_is_called_like_one_that_is_written_down() {
+    for (shapes, takes_a_number) in [(ONCE_SHAPES, false), (ONCE_ORDER_SHAPES, true)] {
+        for &(name, shape, want) in shapes {
+            for (how, written_down) in [("written", true), ("inferred", false)] {
+                ends(&format!("m6_{name}_{how}"), &once_program(shape, takes_a_number, written_down), want);
+            }
+        }
+    }
+}
+
+/// Later is too late: at the call the type has to be known, for an `FnOnce` as for any other.
+#[test]
+fn a_call_before_the_type_is_known_is_still_refused() {
+    let src = "class Cell<T> { value: T }\nfun use(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }\nfun main(): i32 {\n    val c = Cell({ p ->\n        val a = p()\n        val g: FnOnce() -> i32 = p\n        a\n    })\n    return use(c.value)\n}\n";
+    check_err("m6_known_after_the_call", src, "its type is not known here");
+}
+
+/// `FnOnce` is found for a type parameter on the instance only: `g` is called once there, and twice.
+#[test]
+fn an_inferred_fnonce_of_a_type_parameter_is_called_once() {
+    let src = |calls: &str| {
+        format!("fun id<T>(x: T): T {{ return x }}\nfun go<F: FnOnce() -> i32>(f: F): i32 {{\n    val g = id(f)\n    return {calls}\n}}\nfun main(): i32 {{ return go({{ -> 6 }}) }}\n")
+    };
+    ends("m6_bound_once", &src("g()"), Outcome::Exit(6));
+    ends("m6_bound_twice", &src("g() + g()"), Outcome::Refused("already moved"));
 }
 
 // ============================================================================

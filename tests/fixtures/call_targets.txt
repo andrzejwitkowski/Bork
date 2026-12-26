@@ -1099,12 +1099,26 @@ fun main(): i32 {
     return once() * 10 + mut()
 }
 
-=== inferred_fn_once f error=calling `@` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type
+=== inferred_fn_once f exit=12
 class Cell<T> { value: T }
 fun f(): i32 { return 100 }
+fun hand(g: FnOnce() -> i32): i32 { return g() }
 fun main(): i32 {
     val c = Cell({ @ ->
-        val g: FnOnce() -> i32 = @
+        if (false) { return hand(@) }
+        @() + 6
+    })
+    val once: FnOnce() -> i32 = { -> 6 }
+    return c.value(move once)
+}
+
+=== inferred_fn_once_twice f error=cannot move `@`: already moved from Closure
+class Cell<T> { value: T }
+fun f(): i32 { return 100 }
+fun hand(g: FnOnce() -> i32): i32 { return g() }
+fun main(): i32 {
+    val c = Cell({ @ ->
+        if (false) { return hand(@) }
         @() + @()
     })
     val once: FnOnce() -> i32 = { -> 6 }
