@@ -14,6 +14,9 @@ call: not when a body is solved: caught by an_fnonce_field_is_refused_however_it
 call: not on an instance: caught by the_rule_for_an_fnonce_asks_once_for_each_place
 call: the bound of a type parameter is forgotten: caught by b8_a_bound_is_enough_to_refuse_the_definition
 build: a comparison with None binds the FnOnce: caught by c2_a_container_is_copied_and_looked_at, c5_an_optional_field_is_copied_however_it_is_declared
+inferred: the refusal of #556 is back: caught by an_inferred_fnonce_is_called_like_one_that_is_written_down, an_inferred_fnonce_of_a_type_parameter_is_called_once
+inferred: the call does not use the name up: caught by an_inferred_fnonce_is_called_like_one_that_is_written_down, an_inferred_fnonce_of_a_type_parameter_is_called_once
+inferred: no call uses a name up: caught by c3_a_whole_value_is_bound_once
 verifier: Operand::Copy of a projection is fine: caught by no_call_and_no_closure_takes_an_fnonce_out_of_a_projection, no_operand_takes_an_fnonce_out_of_a_projection, the_rule_takes_linear_work, the_type_at_the_end_of_the_projection_decides, without_the_rule_of_the_type_checker_the_verifier_refuses_every_program
 verifier: Operand::Move of a projection is fine: caught by no_call_and_no_closure_takes_an_fnonce_out_of_a_projection, no_operand_takes_an_fnonce_out_of_a_projection, the_type_at_the_end_of_the_projection_decides
 verifier: Operand::Reborrow of a projection is fine: caught by no_operand_takes_an_fnonce_out_of_a_projection
@@ -44,4 +47,4 @@ match: a view moves its source: caught by a_binding_is_assigned_in_its_own_arm_o
 match: one arm binds it twice: caught by a_whole_value_is_moved_into_its_arm
 work: every place is asked twice: caught by the_rule_for_an_fnonce_asks_once_for_each_place
 work: every operand is typed twice: caught by the_rule_takes_linear_work
-46 of 46 caught
+49 of 49 caught

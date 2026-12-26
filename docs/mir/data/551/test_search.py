@@ -187,6 +187,16 @@ class Compilers(unittest.TestCase):
         self.assertEqual((len(d3), {planned[n] for n in d3}, set(d3) & fnonce.listed()), (81, {'once'}, set()))
         with open(fnonce.HERE+'/refused_d3.txt', 'rb') as f: self.assertEqual(hashlib.sha256(f.read()).hexdigest(), 'f42971c81004a5d063c848959efda16879d64867b94c3e6ee8f60246e6b6bce7')
 
+    def test_a_program_that_is_accepted_now(self):
+        why = ('refused', 'p:1:1: error: type: calling `p` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate\n'); ran, other, no = ('accepted', 6), ('accepted', 60), ('refused', 'p:1:1: error: type: x')
+        for name, contract, base, new, status in (
+            ('m6', 'once', why, ran, 'ACCEPTED_M6'), ('m6', 'once', why, other, 'FAIL'), ('m6', 'many', why, ran, 'FAIL'), ('m6', 'once', no, ran, 'FAIL'), ('m6', 'once', why, why, 'FAIL'), ('m6', 'once', ran, ran, 'FAIL'),
+            ('m6', 'once', why, ('ice', ''), 'FAIL'), ('p', 'once', why, ran, 'FAIL'), ('p', 'many', why, ran, 'FAIL'),
+        ): self.assertEqual(fnonce.judge(name, contract, base, new, set(), m6={'m6': 6})[0], status, (name, contract, base, new))
+        m6, planned = fnonce.accepted_m6(), {p[0]: p[1] for p in fnonce.programs()}
+        self.assertEqual((len(m6), {planned[n] for n in m6}), (7, {'once'}))
+        with open(fnonce.HERE+'/accepted_m6.txt', 'rb') as f: self.assertEqual(hashlib.sha256(f.read()).hexdigest(), '72d0008d04391b9111e32953264061026884ee44d285dfee90ea5b4599d8607c')
+
     def test_what_leaves_the_list_has_a_test(self):
         """Every program for M4 has a test of its own, which reads the program that is planned here. Whether the tests pass is for cargo to say."""
         ledger, texts = fnonce.ledger(), {p[0]: p[2] for p in fnonce.programs()}

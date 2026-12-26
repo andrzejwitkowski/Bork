@@ -9,9 +9,10 @@ What a use does to the contract is written beside it:
   REFUSED_NOW    many or promise, BASE accepts it and NEW refuses it
   REFUSED        both refuse it
   REFUSED_D3     once, BASE accepts it, and NEW refuses it on purpose: a program of refused_d3.txt, with the error that is written there and no other (#555, D-M4-1)
+  ACCEPTED_M6    once, BASE refuses it because the type of what is called is inferred, and NEW runs it with the result of accepted_m6.txt (#555, M6)
   LOST           once, BASE accepts it and NEW refuses it: a right program is lost. FAIL
   FAIL           NEW accepts what BASE refuses (a new way), another result, a compiler that dies, KNOWN_555 that is not in the list, or a program of the list that is something else. So is a
-                 program of refused_d3.txt that is accepted, and one of the ledger for M4 or of refused_d3.txt that is refused for any other reason than TAKE
+                 program of refused_d3.txt that is accepted, and one of the ledger for M4 or of refused_d3.txt that is refused for any other reason than TAKE. BASE is fae8edf: both lists are about it
 Besides these there are the routes of tests/fixtures/fnonce_fields: other ways to take an `FnOnce` out of an object, an enum or an optional, each twice. Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch, but where they are put into an `FnOnce` field. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
 import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
 sys.dont_write_bytecode = True; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -110,7 +111,7 @@ def ended(compiler, text, timeout):
 
 def errors(said): return [l.split('error: ', 1)[1] for l in said.splitlines() if 'error: ' in l]
 
-def judge(name, contract, base, new, known, takes=(), d3=(), dies=()):
+def judge(name, contract, base, new, known, takes=(), d3=(), dies=(), m6=()):
     # The programs for which BASE is known to die. It refuses them in that way, and is compared as such. For NEW, and for any other program, an internal error is no refusal.
     if name in dies and base[0] == 'ice': base = 'refused', base[1]
     if not {base[0], new[0]} <= {'accepted', 'refused'}: return 'FAIL', f'a compiler dies: {base[0]}, {new[0]}'
@@ -126,6 +127,9 @@ def judge(name, contract, base, new, known, takes=(), d3=(), dies=()):
         said = errors(new[1]) if accepted == (True, False) and name.endswith('| in an FnOnce field, twice') else []
         if said and all(TAKE+'field `w`' in e for e in said): return 'REFUSED_NOW', ''
         return ('RIGHT', '') if all(accepted) else ('REFUSED', '') if not any(accepted) else ('FAIL', f'an `Fn` or an `FnMut` is treated in another way: {base[0]}, {new[0]}')
+    if name in m6:
+        right = accepted == (False, True) and contract == 'once' and new[1] == m6[name] and all('its inferred type is an `FnOnce`' in e for e in errors(base[1]))
+        return ('ACCEPTED_M6', '') if right else ('FAIL', f'in accepted_m6.txt, but {base[0]}, {new[0]}: {new[1]}')
     if accepted == (False, True): return 'FAIL', 'a new way: BASE refuses it'
     if (accepted == (True, True) and contract != 'once') != (name in known): return 'FAIL', 'not in known_555.txt' if name not in known else 'in known_555.txt, but it is something else now: take it out'
     if accepted == (True, True): return ('RIGHT', '') if contract == 'once' else ('KNOWN_555', f'exit {new[1]}')
@@ -139,6 +143,10 @@ def refused_d3():
     """The programs that are refused on purpose, with how their error starts."""
     with open(HERE+'/refused_d3.txt') as f: return {n: e for n, _, e in (l.split('\t') for l in f.read().splitlines() if not l.startswith('#'))}
 
+def accepted_m6():
+    """The programs that may be accepted though BASE refuses them, with their exit code."""
+    with open(HERE+'/accepted_m6.txt') as f: return {n: int(e) for n, e in (l.split('\t') for l in f.read().splitlines() if not l.startswith('#'))}
+
 def ledger():
     """The programs of the ledger that M4 has to refuse, with the test that takes the place of each."""
     with open(LEDGER) as f: return {f'{r[1]} | {r[2]}': r[8] for r in (l.split('\t') for l in f.read().splitlines()[1:]) if r[7] == 'M4'}
@@ -148,13 +156,13 @@ def dies_in_base():
     with open(LEDGER) as f: return {f'{r[1]} | {r[2]}' for r in (l.split('\t') for l in f.read().splitlines()[1:]) if r[3] == 'ICE_in_build'}
 
 if __name__ == '__main__':
-    every, known, takes, d3, dies = list(programs()), listed(), ledger(), refused_d3(), dies_in_base()
+    every, known, takes, d3, dies, m6 = list(programs()), listed(), ledger(), refused_d3(), dies_in_base(), accepted_m6()
     with cf.ThreadPoolExecutor(8) as ex: got = list(ex.map(lambda p: [outcome(c, p[2]) for c in sys.argv[1:3]], every))
-    rows = [(name, contract or '-', *judge(name, contract, *g, known, takes, d3, dies)) for (name, contract, _), g in zip(every, got)]
+    rows = [(name, contract or '-', *judge(name, contract, *g, known, takes, d3, dies, m6)) for (name, contract, _), g in zip(every, got)]
     with open(sys.argv[3], 'w') as o: o.write('program\tcontract\tstatus\twhy\n'); o.writelines('\t'.join(r)+'\n' for r in rows)
     count = collections.Counter((r[1], r[2]) for r in rows); fail = [r for r in rows if r[2] in ('FAIL', 'LOST')]
     for r in fail[:60]: print(*r, sep=' | ')
-    unknown = (known | set(takes) | set(d3))-{r[0] for r in rows}
-    if unknown: print(f'FAIL: {len(unknown)} programs of known_555.txt, refused_d3.txt or the ledger are not planned')
+    unknown = (known | set(takes) | set(d3) | set(m6))-{r[0] for r in rows}
+    if unknown: print(f'FAIL: {len(unknown)} programs of known_555.txt, refused_d3.txt, accepted_m6.txt or the ledger are not planned')
     for contract in ('once', 'promise', 'many', '-'): print(f'{contract:8}', ', '.join(f'{n} {s}' for (c, s), n in sorted(count.items()) if c == contract))
     print(f'{len(every)} programs, {len(fail)} FAIL or LOST, {len(known)} known mistakes of #555, which are no pass'); sys.exit(1 if fail or unknown else 0)

@@ -29,7 +29,9 @@ First-class is split by ownership, as everywhere else in Bork (section 5): a `mo
 
 **3.1 The closure type.** Each closure expression gets its own type `TyData::Closure { id, params, ret, captures }`. It is created by typeck, never written by users, and prints as `closure#N(params)->ret`. `captures` holds the types of the outer bindings the body uses, so substitution in a generic body reaches them. The closure's kind (`Fn`, `FnMut`, `FnOnce`) and whether it is `move` live in a table on `TyCtx` indexed by `id`. Users name a closure's type through `Func` (3.2) or a generic bound (3.3).
 
-**3.2 Coercion.** `Closure` unifies with `TyData::Func { params, ret, kind }` when the signatures match and the closure's kind is at most the `Func`'s. `Func` is the written type of any callable value: `(A) -> R` is `Fn`, `FnMut(A) -> R` and `FnOnce(A) -> R` are the weaker kinds (the grammar accepts only those two names in type position). A closure that assigns to a capture therefore needs `FnMut(..) -> R` to be stored in a `val`, returned or passed as a value; `Func` types of different kinds do not unify yet (no `Fn` -> `FnMut` conversion). Calling a captured or locally aliased callable (`val alias = captured`) makes the calling closure at least as strong as the callee's kind.
+**3.2 Coercion.** `Closure` unifies with `TyData::Func { params, ret, kind }` when the signatures match and the closure's kind is at most the `Func`'s. `Func` is the written type of any callable value: `(A) -> R` is `Fn`, `FnMut(A) -> R` and `FnOnce(A) -> R` are the weaker kinds (the grammar accepts only those two names in type position). A closure that assigns to a capture therefore needs `FnMut(..) -> R` to be stored in a `val`, returned or passed as a value; `Func` types of different kinds do not unify yet (no `Fn` -> `FnMut` conversion). Calling a captured or locally aliased callable (`val alias = captured`) makes the calling closure at least as strong as the callee's kind. So does calling a callable that a field of a captured object holds, also through an alias (`val g = k.on`): the object is captured, and an `FnMut` in it is written.
+
+A `Ref` or `ArenaRef` that the closure opens itself is different: `if val x = r { x.on(1) }` writes through the reference, as `x.n = 1` does, and not to the capture `r`. That call alone leaves the closure an `Fn` (D-M4-2); its other captures decide its kind as ever. A view that was opened outside is a capture like any other, for a call and for a write.
 
 **3.3 `Fn`, `FnMut`, `FnOnce`.** Prelude traits declared in `src/prelude/fn.bork` as `trait Fn<A> {}` (the grammar has no `intrinsic trait`; `intrinsic` only precedes `class` and `fun`), loaded by name like `vec.bork`. `TyCtx` finds them by name. The bound syntax is `F: Fn(i32) -> i32`; the parser desugars it to `Fn<(i32) -> i32>`: one argument that is a `Func` type (Bork has no tuple type). There is no `Output` projection; the return type is part of that argument. There are no user impls: the solver (`typeck/solve.rs`) has built-in rules.
 - A closure or `Func` type implements an `Fn*` trait for its own signature, if its kind allows it. **Kind inference** (`typeck/captures.rs`, run on the closure's HIR body): the body only reads its captures → `Fn`; it assigns to a capture, or calls a mutating `Vec` method on it → `FnMut`; it moves a capture out → `FnOnce`. `Fn ⊂ FnMut ⊂ FnOnce`: a closure satisfies a bound of its own kind or a weaker one, and the diagnostic names why a stronger closure is rejected.
@@ -37,7 +39,9 @@ First-class is split by ownership, as everywhere else in Bork (section 5): a `mo
 - A parameter `f: F` with `F: Fn(A) -> R` is callable, also with a trailing closure; the signature is read from the bound.
 - Matching is by trait name. A program's own trait called `Fn` would get the built-in rules (the prelude chunk is skipped then); give it a prelude-origin check if that ever happens.
 
-**3.4 Copy and drop (RFC 0002 section 3).** A closure is never Copy. A `move` closure owns its captures: it needs drop exactly when one of them does. A plain closure owns nothing. There is no drop-glue pointer in the environment (an earlier draft had one): an owned capture is copied into the environment's arena, which frees it with the arena, and what needs more than that (6.5) is not lowered yet.
+**3.4 Copy and drop (RFC 0002 section 3).** A closure is never Copy. A `move` closure owns its captures: it needs drop exactly when one of them does. A plain closure owns nothing. There is no drop-glue pointer in the environment (an earlier draft had one): an owned capture is copied into the environment's arena, which frees it with the arena, and what needs more than that is in 6.5.
+
+**3.5 One owner of an `FnOnce`.** An `FnOnce` value has one owner. A call of its name moves the name, and so does every use of the name as a value (`val g = f`, an argument, a capture); the rules for a moved name do the rest: no second use, none after a branch that moved it, none in a loop around it, and a `var` does not come back by an assignment. It makes no difference how the type of the name was found: written down, inferred, or known on the instance of a generic function only.
 
 ## 4. HIR
 
@@ -47,50 +51,53 @@ Sema still computes free variables and the loop-move ban on the AST (`sema/free_
 
 shortcut: the HIR scan applies shadowing in declaration order and ends a `val` at its block. A name bound by a pattern, a `for` or a presence binding shadows the outer one to the end of the enclosing block, not just of its arm or loop body.
 
-After monomorphization the node is gone: `mono/lift.rs` turns each closure into a function (6.2) and the expression into `HirExprKind::MakeClosure { function, captures, kind, is_move }`. Typeck never produces `MakeClosure`.
+After monomorphization the node is gone: `mono/lift.rs` turns each closure into a function (6.2) and the expression into `HirExprKind::MakeClosure { function, captures, modes, is_move }`. Typeck never produces `MakeClosure`.
 
 ## 5. Captures, regions and escape
 
 - **`move (caps)`** moves each non-Copy capture into the closure and copies each Copy one. The source binding is dead afterwards (as for any `move`). An explicit list names exactly the outer bindings the body uses: a name the body uses but the list lacks, or a listed binding the body never uses, is an error (`check_capture_list`). An omitted list means the bindings the body uses.
 - **Plain closure** captures by view (this is a *lifetime/type* statement, `stores_borrow` / INV-C1: the closure may not outlive its captured bindings). How each variable's value enters the environment is specified separately in section 6.2 — it is *not* one uniform rule across `Fn`, `FnMut`, and `FnOnce`.
-- **Target contract for `#558` / `#555` (M1, not yet implemented on `main`):** five concepts are strictly separated:
+- **Five things that are kept apart** (`#558`, `#555`):
   1. **Call contract** (`ClosureKind`: `Fn` | `FnMut` | `FnOnce`) — governs call multiplicity, bounds, and coercions only.
   2. **Per-variable capture mode** (`ByValue` | `ByAddress` | `InPlace`, per capture) — how the closure body accesses that variable.
   3. **Ownership operation on capture** — bitwise copy (primitives), borrowed handle copy (`ByValue` of a handle with no `ref_clone` / `ref_register_drop`), frame address + `capture_home` (`ByAddress`), direct managed-ref clone+store+register (`owned_refs[i] == true` only for direct `Ref<T>`/`ArenaRef<T>` in `InPlace`), or value move/materialize (`copy_value_into` for `String`, arrays, `Vec`, objects, enums, `Option<ArenaRef<T>>`). Physical `InPlace` layout alone is *not* proof of ownership transfer.
   4. **Call ownership effects** (`CallEffects`) — whether a call consumes its callee/receiver and each argument's ownership mode. Type-substitution-dependent effects must be qualified per monomorphized instance or follow a sound parametric contract (`bork check` == `bork build`).
   5. **Physical environment layout** (LLVM struct `[code, copy_glue, CLOSURE_ENV_ARENA, slots..., homes...]`).
   - **D1 (per-variable modes):** plain `Fn` reads via `ByValue`; plain `FnMut` reads and writes via `ByAddress` (preserving existing program semantics); mixed plain `FnOnce` uses `ByValue` for read-only captures, `ByAddress` for mutated-only captures, and `InPlace` (own) for actually moved captures (a variable that is both mutated and moved is `InPlace` — its updates live in the closure's owned slot and do not reach the caller).
-  - **D2 (nested `FnOnce` fields):** calls such as `h.k.o()` are conservatively rejected. Proving ownership of root `h` does not prove exclusive ownership of `h.k`. *Removal condition:* separate approved plan for partial field moves or field-exclusivity tracking (no new alias-tracking system or arena ownership model change is part of `#558`/`#555`).
-  - **D3 (first-level `FnOnce` fields):** allowed only when the existing ownership model proves correctness by consuming the whole object, with no special syntactic exception for `val k = K(..); k.o()`. Otherwise rejected at compile time.
+- **An `FnOnce` in a container** (D2, D3, D-M4-1, D-M4-4). An object, an enum or a `T?` may hold an `FnOnce`, and it cannot be taken out again: not by a call (`k.o()`, `this.o()`, `o()`, `h.k.o()`), a read (`val g = k.o`, `r?.o`, `return this.o`), `!!`, `?:`, or a pattern that binds it by value (`when (make()) { E.A(g) => .. }`, a `for` over an iterator of them). `val j = k` makes an alias of an object without `move`, and a read leaves the closure in its place, so the owner of a name proves nothing about what the object holds.
+  - Legal: building the container, writing the field, reading what is beside it, copying or comparing the container (`h.o == None`), and looking at the value (`when e { E.A(g) => .. }` binds a `&FnOnce`, which cannot be called). A pattern that is a name alone binds the whole value: `when (move f) { g => { g() } }` moves `f`, and `when f { .. }` looks at it.
+  - There is no exception for a container that was made on the spot (`when (E.A(f)) ..`): it would be one of syntax, and the caller has `f` in hand.
+  - The rule asks for the type on the instance (`HirExpr::fnonce_takes`), so a generic getter is refused for an `FnOnce` and for nothing else.
+  - *After the MVP:* a type that holds an `FnOnce` by value could itself have one owner. Then `k.o()` could use up `k`. That takes a query for what a type holds, a difference between the receiver of a read and a value, and changes to sema, `mono::affinity`, the capture modes and MIR. It is a plan of its own.
 - **Move closure.** `stores_borrow` is true only if one of its captures stores a borrow, so it is an ordinary owned value. Its environment goes to the arena of the expression that builds it: the result sink for a returned closure (`return move (..) {..}`), the current region otherwise (a temporary in a loop does not accumulate in the caller's arena).
 - **Region.** The closure gets the region sema already opens (`open_move` / `open_ordinary`).
 - **Type arguments.** A closure passed for a type parameter (`F: Fn`) is exempt from "a type argument cannot store a borrow" (`first_borrow_arg`): it lives for the call. Returning such a generic value is not checked yet.
 - **Storing.** A view closure is rejected as a `var` initializer, as the value of an assignment to a variable, array element or field, as a constructor argument, and, with its own message, as a returned value (`check_return`). A view is recognised by its type (`Closure` with a borrowed capture) or, because an annotation such as `val h: () -> i32 = { -> n }` turns the type into a plain `Func`, by a binding flag (`Binding::view_closure`) that follows the name through `val g = h` and `move h`. Found by testing: before this rule `keep = { -> n }` inside an inner block compiled and called into a dead stack slot.
-- **Not checked yet.** Once a view closure is passed as a `Func`-typed parameter, the callee sees only `Func` and may store it; closures in a field cannot be called (`only named functions can be called`), and a `Vec` of closures is untested. Returning a local `val` that holds a `move` closure is rejected by the escape check ("bytes live in an inner region"); `return move (..) {..}` works.
+- **Not checked yet.** Once a view closure is passed as a `Func`-typed parameter, the callee sees only `Func` and may store it. Returning a local `val` that holds a `move` closure is rejected by the escape check ("bytes live in an inner region"); `return move (..) {..}` works.
 
 ## 6. MIR and codegen
 
-**6.1 Value.** `Rvalue::Closure { function, captures: Vec<Operand>, by_ref, arena }`. `arena` holds the environment. `TermKind::CallClosure { callee, args, hidden, dest, target }` calls through a closure value and replaces the `IndirectCall` rejection for closures; `IndirectCall` stays for unknown non-closure callees.
+**6.1 Value.** `Rvalue::Closure { function, captures: Vec<Operand>, modes, owned_refs, arena }`, with one mode for each capture. `arena` holds the environment. `TermKind::CallClosure { callee, args, hidden, dest, target }` calls through a closure value and replaces the `IndirectCall` rejection for closures; `IndirectCall` stays for unknown non-closure callees.
 
-**6.2 Body.** Mono lifts every closure into an ordinary function `outer$closureN(captures..., params...)` (`mono/lift.rs`), after specialisation, so a closure inside a generic function is lifted once per instance. Each lifted closure gets its own report root (the sema `"Closure"` node is detached from its parent and relabelled), so the function/root 1:1 invariant of mono and MIR build holds and neither MIR build nor codegen needed a second kind of body. A trailing closure becomes the last argument of its call. The lifted function records `env_params` (how many leading parameters are captures) and `env_mode`:
-- `ByValue`: a copy made when the closure is built, reloaded on each call (`Fn`).
-- `ByAddress`: the environment holds the outer variable's address (a plain `FnMut` closure), so assignments reach the variable.
-- `InPlace`: the environment owns the value and the body updates it there (a `move` `FnMut` closure).
+**6.2 Body.** Mono lifts every closure into an ordinary function `outer$closureN(captures..., params...)` (`mono/lift.rs`), after specialisation, so a closure inside a generic function is lifted once per instance. Each lifted closure gets its own report root (the sema `"Closure"` node is detached from its parent and relabelled), so the function/root 1:1 invariant of mono and MIR build holds and neither MIR build nor codegen needed a second kind of body. A trailing closure becomes the last argument of its call. The lifted function records `env_params` (how many leading parameters are captures) and `env_modes`, one for each (D1 in section 5):
+- `ByValue`: a shallow copy made when the closure is built, reloaded on each call. A capture that is only read, unless the closure is an `FnMut`.
+- `ByAddress`: the environment holds the outer variable's address, so assignments reach the variable. A capture that a plain closure writes, and every capture of a plain `FnMut`.
+- `InPlace`: the environment owns the value and the body updates it there. Every capture of a `move` closure, and one that a plain closure moves out.
 
 The environment parameter replaces the captures in the LLVM signature; the prologue loads them (or takes their address) from it.
 
-> **Known mismatch fixed by `#558` (M1 contract):** today `env_mode` is one value per closure, and section 6.5 overrides it to `InPlace` for *all* `FnOnce` closures (even plain ones), so a plain closure that writes one variable and moves another silently loses the write (`#558`). Under the `#558` target contract, `env_modes` is stored **per capture**: `ByValue` (shallow copy made when the closure is built, reloaded on each call), `ByAddress` (address of the outer slot + trailing `capture_home` if homed), or `InPlace` (environment owns the slot and updates it there). An environment holding any `ByAddress` capture is a view and emits no `closure_copy_glue`; omitting `closure_copy_glue` does **not** waive `ref_register_drop` / destruction of its `InPlace` elements (copyability and element destruction are independent invariants).
+An environment with a `ByAddress` capture is a view and has no `closure_copy_glue`. That does not excuse it from releasing its `InPlace` captures: whether an environment can be copied and what it has to destroy are two questions.
 
 **6.3 Layout.** A closure value is one pointer to the environment `{ code pointer, captures... }`. With no captures it is a constant global, so it may outlive any region. A call loads the code pointer from the environment and passes the environment as the first non-hidden argument. Functions that return a `Func` use the result-sink ABI (`uses_arena_storage` is true for function types).
 
 **6.4 Calls.** A call through a `Func` or closure value becomes `CallClosure`. A generic `F: Fn` is monomorphized per closure type (`apply<closure#0(i32)->i32>`), so it is a call through the environment, not a direct call.
 
-**6.5 Owned captures.** `Capability::Closure` is gone. A `move` (or `FnOnce`) closure owns its captures:
+**6.5 Owned captures.** `Capability::Closure` is gone. A closure owns its `InPlace` captures:
 - a `String`, array, `Vec` or nullable is copied into the environment's arena (`materialize`); a `Vec<Ref>` keeps its own drop glue;
 - a `Ref` is cloned into the environment by `RefOp::Store`'s protocol and its slot registered for release (`Rvalue::Closure.owned_refs`); the lifted body does not register its capture parameters;
 - an object or enum is a handle to memory its original arena frees; a returned closure holding one is rejected by the escape check;
 - `FnOnce` bodies use `CaptureMode::InPlace`: moving a `Ref` out nulls the environment's slot, so the registered release does not run twice, and a closure that is never called releases it with its arena;
-  *(Note: this currently applies to the whole closure and causes `#558`; under the `#558` target contract, `InPlace` and `owned_refs[i] == true` apply only to the specific moved/owned direct `Ref<T>`/`ArenaRef<T>` captures. Nested/container types such as `Option<ArenaRef<T>>` — which `supports_nullable_payload` leaves as an ordinary enum, so `is_managed_ref` is `false` — `Vec<Ref<T>>`, objects, enums, and arrays keep `owned_refs[i] == false` and use `materialize` / `copy_value_into` and their own drop glue.)*
+  this holds for the captures that are moved out, not for the closure: what an `FnOnce` only reads or writes is taken as in 6.2. `owned_refs` marks a direct `Ref<T>` or `ArenaRef<T>` only; an `Option<ArenaRef<T>>`, a `Vec<Ref<T>>`, an object, an enum and an array have drop glue of their own;
 - a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena).
 
 ## 7. Invariants
@@ -100,10 +107,14 @@ The environment parameter replaces the captures in the LLVM signature; the prolo
 - INV-C2: a lifted function's capture parameters equal the closure's `captures` (same order), and the `MakeClosure` operand count equals `env_params`; codegen's `supported` check rejects a mismatch.
 - INV-C3 (changed): the closure type's captures equal what the HIR scan found; the old AST `free_vars` is independent and unchanged.
 - INV-C4: a lifted closure function has the same report root as its closure node (checked by mono: closures and report nodes must match in number).
-- **Target invariants for `#558` (M1 contract, verified in M2):**
+- **Captures one by one (`#558`):**
   - INV-C5 (copyability vs destruction): omitting `closure_copy_glue` because an environment holds a `ByAddress` capture does **not** waive accounting, slot zeroing, or destruction of any `InPlace` element in the same environment. `ByValue` borrowed handle copies must remain bounded by the captured source's lifetime.
   - INV-C6 (direct managed-ref `owned_refs`): `owned_refs[i] == true` iff `modes[i] == InPlace` and `tcx.is_managed_ref(capture_ty[i])` (direct `Ref<T>` / `ArenaRef<T>` only; `Option<ArenaRef<T>>`, `Vec<Ref<T>>`, objects, enums, and arrays have `owned_refs[i] == false`).
-  - INV-C7 (monomorphization): per-variable capture modes and ownership operations remain valid for ownership and lease verification after monomorphization (checked in M2, not deferred to M3).
+  - INV-C7 (monomorphization): per-variable capture modes and ownership operations remain valid for ownership and lease verification after monomorphization and are checked again there.
+- **One call of an `FnOnce` (`#555`):**
+  - INV-C8 (owner): a bare `FnOnce` value comes only from a closure, a coercion, the result of a call, the move of a name, or a pattern that is a name alone. sema checks the names of a body, `mono::affinity` those of an instance.
+  - INV-C9 (container): no expression takes an `FnOnce` out of an object, an enum or a `T?` (section 5). An alias of the container is no way out.
+  - INV-C10 (verifier): MIR is checked for both without a word from the type checker. No operand gives an owned `FnOnce` from a projection, whether it says copy or move; a `&FnOnce` is not called and flows into no owner; and what an arm of a `Match` binds is moved, and assigned, on the edge to that arm alone.
 
 ## 8. Implementation status
 
@@ -120,7 +131,9 @@ The environment parameter replaces the captures in the LLVM signature; the prolo
 | Objects, `Ref`, `Vec`, nullable captures; `FnOnce` | done (6.5) |
 | Delete `Capability::Closure` | done |
 | Plain closure stored in `var`/field/element/constructor rejected | done |
-| Closure in a `Vec`, `Func` parameter that stores its argument | open, untested |
+| A mode for each capture (`#558`) | done |
+| An `FnOnce` runs once: names, arguments, containers, inferred types (`#555`) | done |
+| `Func` parameter that stores its argument | open, untested |
 | Sema `free_vars` on HIR | dropped (section 4) |
 | `language.md`, `memory-model.md`, `type-system/inventory.md` | done |
 
@@ -130,7 +143,9 @@ Programs under `programs/build/closures/`: trailing closure with a capture, clos
 
 `programs/check_fail/closures/`: move of an outer name inside a loop, view closure stored in a `var`, view closure returned, `FnMut` closure for an `Fn` bound.
 
-Still to add: `FnOnce`, closure in a `Vec`, closure over a `&rw` capture while the owner is used, a callee that stores its `Func` parameter.
+`FnOnce` and captures: `tests/closure_captures.rs` (modes, `FnMut` behind a `Ref`), `tests/m3_fnonce_call_effects.rs` (names, written down and inferred), `tests/fnonce_fields.rs` (containers), `src/mir/tests/fnonce.rs` (the verifier alone), and `docs/mir/data/551/fnonce.py`, which runs every way to hold an `FnOnce` against every use of it.
+
+Still to add: closure over a `&rw` capture while the owner is used, a callee that stores its `Func` parameter.
 
 ## 10. Risks
 

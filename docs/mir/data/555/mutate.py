@@ -1,8 +1,8 @@
-"""mutate.py WORK_DIR [WORD] : every part of M4 of #555 taken out or turned around, one at a time, on copies of the compiler without LLVM. The machinery is that of ../541/mutate.py: a mutation
+"""mutate.py WORK_DIR [WORD] : every part of M4 and M6 of #555 taken out or turned around, one at a time, on copies of the compiler without LLVM. The machinery is that of ../541/mutate.py: a mutation
 counts as caught only if the mutant compiled, tests started and one of them failed, and that test is named. WORD: only the mutations with it in their name. Repo root, under
 scripts/guarded.sh. Exit 1 if one is not caught. That the verifier stands without the rule of the type checker is a test of its own (mir::tests::fnonce)."""
 import sys
-H, T, M, V, B, F = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/own.rs', 'src/typeck/expr/field.rs'
+H, T, M, V, B, F, C = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/own.rs', 'src/typeck/expr/field.rs', 'src/typeck/expr/call.rs'
 FIELD, HELD, BIND = 'HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {', '            safe,\n            field_ty,\n', 'HirPatKind::Bind { name, binding_ty } if once(*binding_ty) =>'
 OP, READ, TAKES = '            Use::Op(op) => op.place()?,\n', '            Use::Read(p) if reads_take => p,\n', 'matches!(s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });'
 BARE, MOVED = 'StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.is_fnonce_bare(src) => {', 'if let StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } = &self'
@@ -29,6 +29,10 @@ MUTATIONS = [
     ('call: not on an instance', [(M, '            fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty)));\n', '            if false { fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty))); }\n')]),
     ('call: the bound of a type parameter is forgotten', [(T, 'e.fnonce_takes(is_fnonce)', 'e.fnonce_takes(|ty| tcx_ref.is_fnonce(ty))')]),
     ('build: a comparison with None binds the FnOnce', [(B, 'let bound = (!self.tcx.is_fnonce(payload)).then_some(lx);', 'let bound = Some(lx);')]),
+    # M6: a name with an inferred type
+    ('inferred: the refusal of #556 is back', [(C, '    let ty = env.settle(ty);\n    if let Some((params, ret)) = callable_sig(ty, env) {\n', '    let inferred = matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_));\n    let ty = env.settle(ty);\n    if inferred && env.callable_kind(ty) == crate::ty::ClosureKind::FnOnce {\n        env.record_call(id, PendingCall::Poisoned);\n        env.error("not supported yet", Some(span));\n        return super::method::poisoned(args, span, return_ty, env);\n    }\n    if let Some((params, ret)) = callable_sig(ty, env) {\n')]),
+    ('inferred: the call does not use the name up', [(C, '    let ty = env.settle(ty);\n    if let Some((params, ret)) = callable_sig(ty, env) {\n', '    let inferred = matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_));\n    let ty = env.settle(ty);\n    if let Some((params, ret)) = callable_sig(ty, env) {\n'), (C, 'param_tys: params.clone(), is_field: false }', 'param_tys: params.clone(), is_field: inferred }')]),
+    ('inferred: no call uses a name up', [(T, 'consumes_callee: !is_field && is_fnonce(callee_ty),', 'consumes_callee: !is_field && is_fnonce(callee_ty) && false,')]),
     # The verifier: each operation that takes one out
     *[(f'verifier: Operand::{k} of a projection is fine', [(V, OP, without(k))]) for k in ('Copy', 'Move', 'Reborrow')],
     ('verifier: a move statement is fine', [(V, '            Use::Consume(p) => p,\n', '            Use::Consume(_) => return None,\n')]),
@@ -65,5 +69,5 @@ MUTATIONS = [
 machinery = open('docs/mir/data/541/mutate.py').read()
 exec(machinery[machinery.index('import concurrent'):machinery.index('H, T, E, M, V, B')])
 rest = machinery[machinery.index('GROUPS = ')+len('GROUPS = '):]
-GROUPS = [['--lib', 'fnonce'], ['--test', 'fnonce_fields'], ['--lib', 'typeck::tests::calls']]
+GROUPS = [['--lib', 'fnonce'], ['--test', 'fnonce_fields'], ['--lib', 'typeck::tests::calls'], ['--test', 'm3_fnonce_call_effects']]
 exec(rest[rest.index('\n'):])

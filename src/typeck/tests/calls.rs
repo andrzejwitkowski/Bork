@@ -119,6 +119,8 @@ fn a_call_through_a_reference_is_a_write_through_a_reference() {
         ("", "if val x = r {\n        val g = x.on\n        g(1)\n    } else { 0 }".into(), Fn),
         ("", "if val x = r {\n        x.n = x.n + 1\n        x.n\n    } else { 0 }".into(), Fn),
         ("val s = r", opened("s"), Fn),
+        // The call through the reference adds nothing; the write beside it does.
+        ("var w = 0", format!("\n        w = w + 1\n        {}\n    ", opened("r")), FnMut),
         ("", "f(1)".into(), FnMut),
         ("", "\n        val g = f\n        g(1)\n    ".into(), FnMut),
         ("", "k.on(1)".into(), FnMut),

@@ -1,0 +1,9 @@
+# Programs of fnonce.py that fae8edf refuses and M6 of #555 accepts: they call an `FnOnce` whose type is inferred, once. Name and exit code, with a tab: the exit code of the same program with
+# the type written down (`annotated local | ..`). A program that is accepted and is not here is a new way to run an `FnOnce` twice until somebody has looked at it, and a FAIL.
+type found late | once	6
+type found late | either branch	6
+type found late | closure, FnOnce bound	6
+type found late | closure, FnOnce parameter	6
+type found late | closure by name, once	6
+type found late | closure by name, FnOnce bound	6
+type found late | beside a write	56
