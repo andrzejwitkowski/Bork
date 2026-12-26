@@ -2,12 +2,18 @@
 class Node { id: i32 }
 fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
 class G<T> { o: T }
-fun peek<T>(r: Ref<G<T>>): T? { return r?.o }
+fun once(f: FnOnce() -> i32): i32 { return f() }
+fun open<T>(r: Ref<G<T>>, d: T): T {
+    return when (r?.o) {
+        Some(x) => { x }
+        None => { d }
+    }
+}
 fun main(): i32 {
     val n: Ref<Node> = Node(6)
     val c: FnOnce() -> i32 = move { -> take(move n) }
     val r: Ref<G<FnOnce() -> i32>> = G(move c)
-    val a = if val g = (peek(r)) { g() } else { 0 }
-    val b = if val g = (peek(r)) { g() } else { 0 }
-    return a * 10 + b
+    val x: FnOnce() -> i32 = { -> 1 }
+    val y: FnOnce() -> i32 = { -> 1 }
+    return once(open(r, x)) * 10 + once(open(r, y))
 }

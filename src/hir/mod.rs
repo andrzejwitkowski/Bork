@@ -10,6 +10,8 @@ mod ty;
 pub use children::ChildMut;
 pub use number::number_nodes;
 pub use resolve::{resolve_types, rewrite};
+#[cfg(test)]
+pub(crate) use resolve::takes;
 pub use ty::Prim;
 
 use crate::ast;

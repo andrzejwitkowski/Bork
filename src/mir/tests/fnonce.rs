@@ -278,6 +278,7 @@ fn without_the_rule_of_the_type_checker_the_verifier_refuses_every_program() {
     let mut routes = std::collections::BTreeSet::new();
     for file in &files {
         let name = file.file_stem().unwrap().to_str().unwrap();
+        crate::hir::takes::OFF.set(true);
         let mut checked = crate::frontend::check(&std::fs::read_to_string(file).unwrap());
         assert!(checked.is_ok(), "{name}: check: {:?}", checked.diagnostics);
         let mono = crate::mono::monomorphize(checked.hir.as_ref().unwrap(), &mut checked.tcx, checked.report.as_ref().unwrap()).unwrap_or_else(|e| panic!("{name}: mono: {e:?}"));

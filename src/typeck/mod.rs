@@ -768,6 +768,9 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
         });
         tcx_ref.is_fnonce(ty) || fn_bounds.get(&ty).copied() == Some(crate::ty::ClosureKind::FnOnce)
     };
+    let (defs, classes) = (env.defs, env.classes);
+    let declared_nullable = |class: &str, field: usize| defs.lookup_class(class).and_then(|c| classes.get(&c)).is_some_and(|c| tcx_ref.is_nullable(c.fields[field].ty));
+    let mut fnonce_takes = Vec::new();
     let mut nested_callee_errors: Vec<Option<Span>> = Vec::new();
     crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| {
         if let crate::hir::HirExprKind::Closure { id, captures, .. } = &mut e.kind {
@@ -778,6 +781,7 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
             }
         }
         e.settle_use_with(tcx_ref, &is_fnonce);
+        fnonce_takes.extend(e.fnonce_takes(tcx_ref, &is_fnonce, declared_nullable));
         // Temporary fail-closed restriction (#562, PR #561 Option A): `bork check` and `bork build` agree.
         if let crate::hir::HirExprKind::Call { callee, args } = &e.kind {
             if !args.is_empty()
@@ -811,6 +815,9 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
     }
     env.effects.calls = calls;
     env.effects.fn_once_idents = fn_once_idents;
+    for (message, span) in fnonce_takes {
+        env.error(message, span);
+    }
     for span in nested_callee_errors {
         env.error(
             "calling a nested callable field with non-pure arguments is not supported yet (#562): bind the immediate owner in a local `val` first (e.g. `val inner = o.inner`)",

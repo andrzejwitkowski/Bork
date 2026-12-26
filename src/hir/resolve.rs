@@ -2,6 +2,8 @@
 //! literal inference variables and to substitute type arguments in monomorphized instances.
 
 use super::{ChildMut, HirBlock, HirExpr, HirExprKind, HirPat, HirPatKind, HirStmt, UseKind};
+use crate::ast::{BinOp, UnaryOp};
+use crate::span::Span;
 use crate::ty::{TyCtx, TyId};
 
 /// Applies `f` to the type of every expression, declaration and presence binding in `body`.
@@ -42,6 +44,79 @@ impl HirExpr {
                 UseKind::Copy | UseKind::Move | UseKind::Promote | UseKind::Borrow | UseKind::RefCopy | UseKind::RefMove => {}
             }
         }
+    }
+}
+
+impl HirExpr {
+    /// Where this expression, without its children, takes an owned `FnOnce` out of a container, and what to say there. An object, an enum or an optional may have an alias made without
+    /// `move`, so nothing proves that it has one owner, and the closure stays inside for the next read (#555, D-M4-1 and D-M4-4). A copy of the container and a view of what it holds are
+    /// no way out. Like [`Self::settle_use_with`], this needs the final types: it runs when a body is solved, and again on an instance.
+    ///
+    /// `declared_nullable(class, field)`: the field is written `T?`, so `r?.f` copies the optional that is there and does not make one around an `FnOnce`.
+    pub(crate) fn fnonce_takes(&self, tcx: &TyCtx, is_fnonce: impl Fn(TyId) -> bool, declared_nullable: impl Fn(&str, usize) -> bool) -> Vec<(String, Option<Span>)> {
+        let once = |ty| {
+            #[cfg(test)]
+            takes::count(1, 0);
+            is_fnonce(ty)
+        };
+        const KEEP: &str = "nothing proves that it has one owner; keep it in a local or a parameter";
+        let mut found = Vec::new();
+        #[cfg(test)]
+        if takes::OFF.get() {
+            return found;
+        }
+        match &self.kind {
+            HirExprKind::ObjectField { name, class_name, field_index, safe, .. } => {
+                let ty = if *safe { tcx.base(self.ty) } else { self.ty };
+                if once(ty) && !(*safe && declared_nullable(class_name, *field_index)) {
+                    found.push((format!("cannot take an `FnOnce` out of field `{name}`: {KEEP}"), self.span));
+                }
+            }
+            HirExprKind::Unary { op: UnaryOp::NotNullAssert, .. } if once(self.ty) => {
+                found.push((format!("cannot take an `FnOnce` out of an optional with `!!`: {KEEP}"), self.span));
+            }
+            HirExprKind::Binary { op: BinOp::Elvis, .. } if once(self.ty) => {
+                found.push((format!("cannot take an `FnOnce` out of an optional with `?:`: {KEEP}"), self.span));
+            }
+            HirExprKind::Match { arms, .. } => {
+                // The pattern of an arm itself is not asked: a name there binds the whole value, which moves it.
+                let mut work: Vec<&HirPat> = arms.iter().rev().map(|arm| &arm.pat).collect();
+                while let Some(pat) = work.pop() {
+                    #[cfg(test)]
+                    takes::count(0, 1);
+                    let inside = match &pat.kind {
+                        HirPatKind::Variant { fields, .. } => fields.as_slice(),
+                        HirPatKind::Some(inner) => std::slice::from_ref(&**inner),
+                        HirPatKind::Bind { .. } | HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => &[],
+                    };
+                    for p in inside.iter().rev() {
+                        match &p.kind {
+                            HirPatKind::Bind { name, binding_ty } if once(*binding_ty) => found.push((
+                                format!("cannot take an `FnOnce` out of pattern `{0}`: it is bound by value and nothing proves that it has one owner; match a named value to look at it, or write `_`", name.name),
+                                Some(name.span),
+                            )),
+                            _ => work.push(p),
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        found
+    }
+}
+
+/// For the tests: what the rule of [`HirExpr::fnonce_takes`] looked at, and a switch that turns it off, so that the MIR verifier is seen to stand on its own.
+#[cfg(test)]
+pub(crate) mod takes {
+    use std::cell::Cell;
+    thread_local! {
+        pub(crate) static OFF: Cell<bool> = const { Cell::new(false) };
+        /// Types asked about, and patterns looked into.
+        pub(crate) static WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    pub(super) fn count(types: usize, patterns: usize) {
+        WORK.set((WORK.get().0 + types, WORK.get().1 + patterns));
     }
 }
 

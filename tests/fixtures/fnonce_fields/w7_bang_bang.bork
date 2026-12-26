@@ -1,4 +1,4 @@
-// TAKES: `!!`
+// TAKES: an optional with `!!`
 class Node { id: i32 }
 fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
 fun main(): i32 {

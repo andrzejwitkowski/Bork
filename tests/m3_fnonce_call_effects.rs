@@ -757,7 +757,8 @@ fun main(): i32 {
     return k.go()
 }
 "#;
-    check_err("556_shortcut_method_rs", bare_field, "not supported yet");
+    // The other one went with M4 (#555): `o()` has the rule of `this.o()`.
+    check_err("556_shortcut_method_rs", bare_field, "cannot take an `FnOnce` out of field `o`");
 }
 
 // ============================================================================

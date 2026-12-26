@@ -10,14 +10,18 @@ use bork::frontend::check;
 mod common;
 use common::check_and_verify_mir;
 
-/// `check`, the LSP and `bork build` refuse `src`, and say nothing but that an `FnOnce` is taken out of `place`.
+/// `check`, the LSP and `bork build` refuse `src`, and for nothing but the rule: an `FnOnce` is taken out of `place` (and, in some programs, of another one).
 fn taken(name: &str, src: &str, place: &str) {
     let want = format!("cannot take an `FnOnce` out of {place}");
     let said: Vec<String> = check(src).diagnostics.into_iter().map(|d| d.message).collect();
     assert!(!said.is_empty(), "{name}: accepted");
-    assert!(said.iter().all(|m| m.starts_with(&want)), "{name}: expected only `{want}`, got {said:#?}");
+    assert!(said.iter().all(|m| m.contains("cannot take an `FnOnce` out of ")) && said.iter().any(|m| m.contains(&want)), "{name}: expected only `{want}`, got {said:#?}");
     #[cfg(feature = "lsp")]
-    assert_eq!(bork::lsp::diagnostics_for_source(src).into_iter().map(|d| d.message).collect::<Vec<_>>(), said, "{name}: the LSP");
+    {
+        // It adds the phase before a message, and the notes after it.
+        let shown: Vec<String> = bork::lsp::diagnostics_for_source(src).into_iter().map(|d| d.message.lines().next().unwrap_or_default().to_string()).collect();
+        assert_eq!(shown, said.iter().map(|m| format!("type: {m}")).collect::<Vec<_>>(), "{name}: the LSP");
+    }
     #[cfg(feature = "codegen")]
     {
         let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("taken_{name}_{}", std::process::id()));
