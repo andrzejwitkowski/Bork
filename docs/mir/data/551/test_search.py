@@ -95,6 +95,23 @@ class Compilers(unittest.TestCase):
         self.assertEqual(self.search(new, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
         self.assertEqual(self.search(another, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
 
+    def test_a_fixed_program_of_557(self):
+        ice, good, refuses, other = self.compiler(ICE_557), self.compiler(SHOW), self.compiler(REFUSE), self.compiler(OTHER_ICE)
+        ice_ref = self.compiler(ICE_557, f=REFUSE)
+        diff = self.compiler(SHOW, f=SHOW.replace('_1(copy _0)', '_1(move _0)'))
+        no_call = self.compiler('echo "fn go () {"; echo "}"')
+        status, code, said = self.search(ice, good, known={'one': 'ice'})
+        self.assertEqual((status, code), (['EXPECTED_FIX_557'], 0)); self.assertIn('1 EXPECTED_FIX_557', said)
+        self.assertEqual(self.search(ice_ref, good, known={'one': 'refused'})[:2], (['EXPECTED_FIX_557'], 0))
+        self.assertEqual(self.search(ice, good, known={'one': 'refused'})[:2], (['EXPECTED_FIX_557'], 0))
+        # Strict: refusal, divergent names, missing call_closure, wrong BASE error, or unlisted program all FAIL.
+        self.assertEqual(self.search(ice_ref, good, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, refuses, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, diff, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, no_call, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(other, good, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, good)[:2], (['FAIL'], 1))
+
     def test_an_internal_error_with_exit_0(self):
         self.assertEqual(self.both(SHOW+'; echo "internal compiler error: x" >&2; exit 0')[:2], (['FAIL'], 1))
 
@@ -108,8 +125,8 @@ class Compilers(unittest.TestCase):
         planned = [p[0] for p in search.programs()]
         known = search.listed_557()
         self.assertEqual((len(planned), len(set(planned))), (search.PLANNED,)*2)
-        # All 31 #557 entries were resolved by M3's `is_trivially_copy` Move -> Copy normalization.
-        self.assertEqual((len(known), len(set(known)-set(planned))), (0, 0))
+        self.assertEqual((len(known), len(set(known)-set(planned))), (31, 0))
+        self.assertEqual(sorted(known.values()), ['ice']*22+['refused']*9)
 
     def test_what_an_fn_once_program_is(self):
         ran, other, no = ('accepted', 6), ('accepted', 60), ('refused', 'p:1:1: error: type: x'); known = {'listed'}

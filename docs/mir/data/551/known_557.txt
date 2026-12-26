@@ -1,6 +1,36 @@
-# All 31 #557 entries (a Copy `i32` read after `move`) were resolved by M3's `is_trivially_copy`
-# normalization in `src/mir/build/refs.rs::ident_moved` (`Operand::Move` -> `Operand::Copy`).
-# Verified 62/62 runs (31 cases x taken/free name: check=0, --emit-mir=0, runtime exit=8)
-# plus direct/closure original reproducers (exit=14) and String/Ref/FnOnce move negatives.
-# Note: when running `search.py` against a pre-#557 `BASE` (c99c1a3 / 0f497d2), these 31 cases
-# now succeed instead of matching `BASE`'s ICE; recommend closing #557 after PR #561 merges.
+# Historical manifest of the 31 programs of search.py that stopped with the internal error of #557
+# (a Copy `i32` read after `move`): NEW with both names, BASE (c99c1a3 / 0f497d2) with the free name.
+# Resolved by M3's `is_trivially_copy` normalization (`src/mir/build/refs.rs::ident_moved`). Kept here
+# so `search.py::judge()` classifies fixed runs against a pre-#557 `BASE` as `EXPECTED_FIX_557` while
+# still rejecting regressions or mismatches; recommend closing #557 after PR #561 merges.
+fun i32 | (i32) | @(move x) | used later
+fun String | (i32) | @(move x) | used later
+fun &String | (i32) | @(move x) | used later
+fun &rw String | (i32) | @(move x) | used later
+fun Node | (i32) | @(move x) | used later
+fun &Node | (i32) | @(move x) | used later
+fun &rw Node | (i32) | @(move x) | used later
+fun ArenaRef<Node> | (i32) | @(move x) | used later
+fun &ArenaRef<Node> | (i32) | @(move x) | used later
+fun &rw ArenaRef<Node> | (i32) | @(move x) | used later
+fun Ref<Node> | (i32) | @(move x) | used later
+fun &Ref<Node> | (i32) | @(move x) | used later
+fun &rw Ref<Node> | (i32) | @(move x) | used later
+fun Vec<i32> | (i32) | @(move x) | used later
+fun &Vec<i32> | (i32) | @(move x) | used later
+fun &rw Vec<i32> | (i32) | @(move x) | used later
+fun [i32; 2] | (i32) | @(move x) | used later
+fun &[i32; 2] | (i32) | @(move x) | used later
+fun &rw [i32; 2] | (i32) | @(move x) | used later
+class i32 | (i32) | @(move x) | used later	BASE refuses the taken name
+class String | (i32) | @(move x) | used later	BASE refuses the taken name
+class Node | (i32) | @(move x) | used later	BASE refuses the taken name
+class ArenaRef<Node> | (i32) | @(move x) | used later	BASE refuses the taken name
+class Ref<Node> | (i32) | @(move x) | used later	BASE refuses the taken name
+class Vec<i32> | (i32) | @(move x) | used later	BASE refuses the taken name
+class [i32; 2] | (i32) | @(move x) | used later	BASE refuses the taken name
+print | (i32) | @(move x) | used later
+strongCount | (i32) | @(move x) | used later	BASE refuses the taken name
+stringFromUtf8 | (i32) | @(move x) | used later	BASE refuses the taken name
+concat | (i32) | @(move x) | used later
+generic | (i32) | @(move x) | used later
