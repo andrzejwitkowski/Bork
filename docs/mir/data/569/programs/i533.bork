@@ -1,0 +1,13 @@
+class N { id: i32 }
+class K { peer: Ref<N> }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(1)
+        var t: Ref<N> = None
+        val f = { -> t = n }
+        f()
+        if val kk = k { kk.peer = move t }
+    }
+    return 0
+}

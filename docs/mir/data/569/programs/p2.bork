@@ -1,0 +1,13 @@
+class Node { id: i32 }
+class Inner { n: Node }
+class Holder { b: Inner }
+fun mk(n: Node): Inner { return Inner(move n) }
+fun fill(h: &rw Holder, n: Node) { h.b = mk(move n) }
+fun main(): i32 {
+    var h = Holder(Inner(Node(0)))
+    if (true) {
+        val n = Node(7)
+        fill(&rw h, move n)
+    }
+    return h.b.n.id
+}

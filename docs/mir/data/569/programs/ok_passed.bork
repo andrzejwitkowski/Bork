@@ -1,0 +1,15 @@
+class N { id: i32 }
+class Other { id: i32 }
+fun run(f: FnMut() -> i32): i32 { return f() }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val z = run({ ->
+            w = n
+            1
+        })
+    }
+    return if val x = w { x.id } else { 0 }
+}

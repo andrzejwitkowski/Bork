@@ -1,0 +1,19 @@
+class Node {
+    id: i32
+    parent: ArenaRef<Node>
+}
+class Wrap { node: ArenaRef<Node> }
+fun main(): i32 {
+    var saved: ArenaRef<Wrap> = None
+    if (true) {
+        val parent = Node(1, None)
+        val wrap = Wrap(Node(2, parent))
+        saved = wrap
+    }
+    if val w = saved {
+        if val n = w.node {
+            if val p = n.parent { return p.id }
+        }
+    }
+    return 0
+}

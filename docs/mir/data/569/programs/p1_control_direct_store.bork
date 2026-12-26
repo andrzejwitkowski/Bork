@@ -1,0 +1,12 @@
+class Node { id: i32 }
+class Inner { n: Node }
+class Holder { b: Inner }
+fun fill(h: &rw Inner, n: Node) { h.n = move n }
+fun main(): i32 {
+    var h = Inner(Node(0))
+    if (true) {
+        val n = Node(7)
+        fill(&rw h, move n)
+    }
+    return h.n.id
+}

@@ -1,0 +1,10 @@
+class N { id: i32 }
+class Box { n: N }
+fun mk(p: N): Box { return Box(p) }
+fun main(): i32 {
+    val b = if (true) {
+        val n = N(7)
+        mk(move n)
+    } else { Box(N(0)) }
+    return b.n.id
+}

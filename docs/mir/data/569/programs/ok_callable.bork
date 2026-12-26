@@ -1,0 +1,8 @@
+class Other { id: i32 }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    var cb: () -> i32 = { -> 1 }
+    val g = { -> cb = { -> 2 } }
+    g()
+    return cb()
+}

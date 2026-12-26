@@ -1,0 +1,16 @@
+class N { id: i32 }
+class H {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class Other { id: i32 }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val h = H(None, None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> h.link = n }
+        g()
+    }
+    return if val x = h.link { x.id } else { 0 }
+}

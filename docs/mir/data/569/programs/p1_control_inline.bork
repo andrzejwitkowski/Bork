@@ -1,0 +1,11 @@
+class Node { id: i32 }
+class Inner { n: Node }
+class Holder { b: Inner }
+fun main(): i32 {
+    var h = Holder(Inner(Node(0)))
+    if (true) {
+        val n = Node(7)
+        h.b = Inner(move n)
+    }
+    return h.b.n.id
+}
