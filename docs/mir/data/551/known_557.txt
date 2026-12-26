@@ -1,6 +1,8 @@
-# The programs of search.py that stop with the internal error of #557, a number read after `move`: NEW with both names, BASE (c99c1a3) with the free name. BASE does so with the taken name too, or
-# refuses the program there, because of what else has the name (#551): that is written behind the program. By name: a new one is a FAIL, also if one of these is gone, and one of these that ends in
-# another way is a FAIL until it is taken out here.
+# Historical manifest of the 31 programs of search.py that stopped with the internal error of #557
+# (a Copy `i32` read after `move`): NEW with both names, BASE (c99c1a3 / 0f497d2) with the free name.
+# Resolved by M3's `is_trivially_copy` normalization (`src/mir/build/refs.rs::ident_moved`). Kept here
+# so `search.py::judge()` classifies fixed runs against a pre-#557 `BASE` as `EXPECTED_FIX_557` while
+# still rejecting regressions or mismatches; recommend closing #557 after PR #561 merges.
 fun i32 | (i32) | @(move x) | used later
 fun String | (i32) | @(move x) | used later
 fun &String | (i32) | @(move x) | used later

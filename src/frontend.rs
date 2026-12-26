@@ -84,7 +84,7 @@ fn check_inner(source: &str, escape: bool, allow_unsafe: bool) -> CheckResult {
     let user_functions = program.functions.len();
     let user_enums = program.enums.len();
     crate::prelude::add_prelude(&mut program, source, node_index.len() as u32);
-    let typeck::Typeck { mut hir, node_tys, members, option_if_vals, diagnostics: mut type_diagnostics, tcx } =
+    let typeck::Typeck { mut hir, node_tys, members, option_if_vals, effects, diagnostics: mut type_diagnostics, tcx } =
         typeck::check_with_members(&program);
     label_prelude_functions(&mut hir, &program.functions[user_functions..]);
     for e in &program.enums[user_enums..] {
@@ -95,7 +95,7 @@ fn check_inner(source: &str, escape: bool, allow_unsafe: bool) -> CheckResult {
         }
     }
     let (report, ownership_errors) =
-        crate::sema::analyze_with_members(&program, node_tys, members.clone(), option_if_vals, &tcx);
+        crate::sema::analyze_with_effects(&program, node_tys, members.clone(), option_if_vals, effects, &tcx);
     let mut diagnostics: Vec<_> = ownership_errors.iter().map(diag::from_sema).collect();
     diagnostics.append(&mut type_diagnostics);
 

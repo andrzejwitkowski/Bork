@@ -13,7 +13,7 @@ use crate::span::SpannedName;
 use std::collections::HashSet;
 
 pub(super) fn walk_if(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     cond: &Expr,
     then_block: &Block,
     else_block: Option<&Block>,
@@ -40,7 +40,7 @@ pub(super) fn walk_if(
 }
 
 pub(super) fn walk_if_val(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     bindings: &crate::ast::ConditionalBindings,
     then_block: &Block,
     else_block: Option<&Block>,
@@ -80,7 +80,7 @@ pub(super) fn walk_if_val(
 
 /// `when` over patterns: each arm is a region binding its pattern names.
 pub(super) fn walk_match(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     scrutinee: &Expr,
     arms: &[crate::ast::MatchArm],
     node: &mut ArenaNode,
@@ -102,7 +102,7 @@ pub(super) fn walk_match(
 
 /// Walks `when` arms, each a `MatchArm` region that binds its pattern names.
 fn walk_arms(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     arms: &[(&Block, Vec<&SpannedName>)],
     node: &mut ArenaNode,
     tail_transfer: Option<&TransferSink>,
@@ -174,7 +174,7 @@ fn expr_diverges(expr: &Expr) -> bool {
 /// Names moved in the current env, with shadowed names read from the outer binding.
 /// A name can be shadowed more than once in a frame; the earliest shadow holds the outer
 /// binding, so walk newest to oldest and let the oldest decide.
-fn outer_moved_names(az: &Analyzer, shadows: &[Shadow]) -> HashSet<String> {
+fn outer_moved_names(az: &Analyzer<'_>, shadows: &[Shadow]) -> HashSet<String> {
     let mut moved = moved_names(&az.env);
     for Shadow(name, prev) in shadows.iter().rev() {
         if prev.as_ref().is_some_and(|prev| prev.moved) {
@@ -186,7 +186,7 @@ fn outer_moved_names(az: &Analyzer, shadows: &[Shadow]) -> HashSet<String> {
     moved
 }
 
-fn branch_end(az: &Analyzer, block: &Block, shadows: &[Shadow]) -> BranchEnd {
+fn branch_end(az: &Analyzer<'_>, block: &Block, shadows: &[Shadow]) -> BranchEnd {
     BranchEnd {
         falls_through: !block_diverges(block),
         moved: outer_moved_names(az, shadows),
@@ -195,7 +195,7 @@ fn branch_end(az: &Analyzer, block: &Block, shadows: &[Shadow]) -> BranchEnd {
 
 /// Walks the optional `else` arm. Without one, control falls through with `moved_without_else`.
 fn else_arm_end(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     node: &mut ArenaNode,
     else_block: Option<&Block>,
     label: &str,
@@ -216,7 +216,7 @@ fn else_arm_end(
 }
 
 /// Binds one `if val` / `when` name inside its `Some` region frame.
-fn bind_presence_guard(az: &mut Analyzer, frame: &mut RegionFrame, binding: &ConditionalBinding) {
+fn bind_presence_guard(az: &mut Analyzer<'_>, frame: &mut RegionFrame, binding: &ConditionalBinding) {
     let ty = az
         .node_tys
         .get(&binding.name.id)

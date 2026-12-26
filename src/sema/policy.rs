@@ -105,7 +105,7 @@ pub(super) enum MoveSourceErr {
     InLoop,
 }
 
-pub(super) fn move_source(az: &Analyzer, name: &str) -> Result<EnvBinding, MoveSourceErr> {
+pub(super) fn move_source(az: &Analyzer<'_>, name: &str) -> Result<EnvBinding, MoveSourceErr> {
     let Some(binding) = az.env.get(name).cloned() else {
         return Err(MoveSourceErr::Unknown);
     };
@@ -114,14 +114,14 @@ pub(super) fn move_source(az: &Analyzer, name: &str) -> Result<EnvBinding, MoveS
             from: binding.arena_label,
         });
     }
-    if az.move_banned_in_loop(name) {
+    if binding.loop_depth < az.loop_depth {
         return Err(MoveSourceErr::InLoop);
     }
     Ok(binding)
 }
 
 pub(super) fn report_move_source_err(
-    az: &mut Analyzer,
+    az: &mut Analyzer<'_>,
     name: &str,
     err: MoveSourceErr,
     span: Option<Span>,
@@ -155,6 +155,8 @@ mod tests {
             kind,
             moved,
             origin: BindingOrigin::Declared,
+            binding_index: None,
+            loop_depth: 0,
         }
     }
 
@@ -263,6 +265,8 @@ mod tests {
             kind: BindingKind::Var,
             moved: false,
             origin: BindingOrigin::Captured,
+            binding_index: None,
+            loop_depth: 0,
         };
         assert!(bare_ident_move_message(
             &b,

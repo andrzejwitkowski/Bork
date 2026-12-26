@@ -52,6 +52,7 @@ pub struct Snapshot {
     vars_len: usize,
     log_len: usize,
     obligations_len: usize,
+    closure_demands_len: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub struct InferCtxt {
     open: usize,
     /// Trait requirements registered by calls, not yet solved (#56). The solver is in `typeck`.
     obligations: Vec<Obligation>,
+    /// Closure kind demands (`Closure { id } <= Func { kind }`) accepted during unification (`INV-3.6`).
+    closure_demands: Vec<(u32, crate::ty::ClosureKind)>,
 }
 
 #[cfg(test)]
@@ -84,7 +87,12 @@ impl InferCtxt {
 
     pub fn snapshot(&mut self) -> Snapshot {
         self.open += 1;
-        Snapshot { vars_len: self.vars.len(), log_len: self.log.len(), obligations_len: self.obligations.len() }
+        Snapshot {
+            vars_len: self.vars.len(),
+            log_len: self.log.len(),
+            obligations_len: self.obligations.len(),
+            closure_demands_len: self.closure_demands.len(),
+        }
     }
 
     /// Undoes everything since `snap`, including variables created since.
@@ -95,7 +103,12 @@ impl InferCtxt {
         }
         self.vars.truncate(snap.vars_len);
         self.obligations.truncate(snap.obligations_len);
+        self.closure_demands.truncate(snap.closure_demands_len);
         self.end_snapshot();
+    }
+
+    pub fn closure_demands(&self) -> &[(u32, crate::ty::ClosureKind)] {
+        &self.closure_demands
     }
 
     /// Keeps everything since `snap`.

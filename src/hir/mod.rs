@@ -310,6 +310,11 @@ impl NodeId {
     pub const fn synthetic(k: u32) -> NodeId {
         NodeId(u32::MAX - 1 - k)
     }
+
+    /// Raw token used inside `typeck` before `number_nodes` assigns final HIR ids.
+    pub(crate) const fn from_raw(raw: u32) -> NodeId {
+        NodeId(raw)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

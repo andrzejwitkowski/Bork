@@ -110,7 +110,7 @@ pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> B
     use crate::mono::{class_instance_name, enum_instance_name};
     let mut met = Agreed::new();
     for body in bodies {
-        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new(), seen_moved: std::collections::HashSet::new() };
         for block in &body.blocks {
             let flows = block.stmts.iter().flat_map(|s| v.stmt_flows(&s.kind)).chain(block.term.iter().flat_map(|t| v.term_flows(&t.kind)));
             for (_, dst, src) in flows {
@@ -202,7 +202,15 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+    let mut v = Verifier {
+        body,
+        tcx,
+        sums,
+        errors: Vec::new(),
+        mistyped: Vec::new(),
+        agreed: Agreed::new(),
+        seen_moved: std::collections::HashSet::new(),
+    };
     v.run();
     v.errors
 }
@@ -223,6 +231,8 @@ struct Verifier<'a> {
     /// What `check_flows` found. Kept apart, because it does not stop the later passes: their findings are reported with it.
     mistyped: Vec<VerifyError>,
     agreed: Agreed,
+    /// Reusable per-op set detecting duplicate moves within one stmt/term in `O(moves)` (`INV-3.8`).
+    seen_moved: std::collections::HashSet<Local>,
 }
 
 impl Verifier<'_> {
@@ -330,17 +340,29 @@ impl Verifier<'_> {
     }
 
     /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator).
-    fn run_block(&self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
-        let body = self.body;
-        let block = &body.blocks[bi];
-        for (si, s) in block.stmts.iter().enumerate() {
-            self.apply_values(st, |f| s.kind.walk(f)).into_iter().for_each(|m| on_err(Some(si), m));
+    fn run_block(&mut self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
+        let stmts_len = self.body.blocks[bi].stmts.len();
+        for si in 0..stmts_len {
+            let mut seen = std::mem::take(&mut self.seen_moved);
+            let s_kind = &self.body.blocks[bi].stmts[si].kind;
+            let errs = self.apply_values_with_seen(st, &mut seen, |f| s_kind.walk(f));
+            self.seen_moved = seen;
+            errs.into_iter().for_each(|m| on_err(Some(si), m));
+            // Re-homing a bare FnOnce temporary consumes it so it cannot be copied twice.
+            if let StmtKind::CopyInto { src, .. } = &self.body.blocks[bi].stmts[si].kind {
+                if self.is_fnonce_bare(src) {
+                    st.moved.insert(src.local);
+                }
+            }
         }
-        let Some(term) = &block.term else { return };
-        self.apply_values(st, |f| term.kind.walk(f)).into_iter().for_each(|m| on_err(None, m));
+        let Some(term) = &self.body.blocks[bi].term else { return };
+        let mut seen = std::mem::take(&mut self.seen_moved);
+        let errs = self.apply_values_with_seen(st, &mut seen, |f| term.kind.walk(f));
+        self.seen_moved = seen;
+        errs.into_iter().for_each(|m| on_err(None, m));
         if matches!(term.kind, TermKind::Return) {
-            let ret_unit = body.local(body.ret).is_some_and(|d| d.ty == self.tcx.prim_id(crate::hir::Prim::Unit));
-            if !ret_unit && !st.init.contains(&body.ret) {
+            let ret_unit = self.body.local(self.body.ret).is_some_and(|d| d.ty == self.tcx.prim_id(crate::hir::Prim::Unit));
+            if !ret_unit && !st.init.contains(&self.body.ret) {
                 on_err(None, "return of a value that was not assigned on every path".into());
             }
         }
@@ -353,7 +375,12 @@ impl Verifier<'_> {
 
     /// One statement or terminator: reads are checked against `st` before its definitions apply (the order `walk`
     /// reports). Returns the violations and advances `st`.
-    fn apply_values<'b>(&self, st: &mut ValueState, walk: impl FnOnce(&mut dyn FnMut(Use<'b>))) -> Vec<String> {
+    fn apply_values_with_seen<'b>(
+        &self,
+        st: &mut ValueState,
+        seen_moved: &mut std::collections::HashSet<Local>,
+        walk: impl FnOnce(&mut dyn FnMut(Use<'b>)),
+    ) -> Vec<String> {
         let mut errors: Vec<String> = Vec::new();
         let read = |st: &ValueState, p: &Place, errors: &mut Vec<String>| {
             let mut check = |l: Local| {
@@ -381,6 +408,9 @@ impl Verifier<'_> {
             Use::Consume(p) | Use::Op(Operand::Move(p)) => {
                 read(st, p, &mut errors);
                 if p.is_bare() || self.is_buf_deref(p) {
+                    if self.is_value_local(p.local) && !seen_moved.insert(p.local) {
+                        errors.push(format!("_{} is moved more than once in the same operation", p.local.0));
+                    }
                     moves.push(p.local);
                 }
             }
@@ -390,6 +420,9 @@ impl Verifier<'_> {
             Use::Local(l) => defs.push(l),
             _ => {}
         });
+        for &l in &moves {
+            seen_moved.remove(&l);
+        }
         st.moved.extend(moves);
         for l in defs {
             st.moved.remove(&l);
@@ -536,6 +569,7 @@ impl Verifier<'_> {
                 if self.errors.len() == before {
                     self.check_flows(b, Some(si), self.stmt_flows(&s.kind));
                     self.check_takes(b, Some(si), stmt_takes(&s.kind));
+                    self.check_stmt_fnonce(&s.kind, b, si);
                 }
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
@@ -554,6 +588,7 @@ impl Verifier<'_> {
             let Some(term) = &block.term else { continue };
             self.check_flows(b, None, self.term_flows(&term.kind));
             self.check_takes(b, None, term_takes(&term.kind));
+            self.check_term_fnonce(&term.kind, b);
             let mut events = Vec::new();
             let mut arenas = Vec::new();
             term.kind.walk(&mut |u| {
@@ -696,6 +731,82 @@ impl Verifier<'_> {
             if self.slot_ref_ty(p).is_some() && !(moved && self.is_ref_local(p, &[LocalKind::Temp])) {
                 self.err(Some(b), s, format!("T1: {what} takes over the lease of `{p:?}`, which keeps it; only a Ref temporary hands one on"));
             }
+        }
+    }
+
+    fn is_fnonce_bare(&self, p: &Place) -> bool {
+        p.is_bare() && self.body.local(p.local).is_some_and(|d| self.tcx.is_fnonce(d.ty))
+    }
+
+    fn check_fnonce_op(&mut self, what: &str, op: &Operand, b: BlockId, s: Option<usize>) {
+        if let Operand::Copy(p) | Operand::Reborrow(p) = op {
+            if self.is_fnonce_bare(p) {
+                let verb = if matches!(op, Operand::Reborrow(_)) { "reborrows" } else { "copies" };
+                self.err(
+                    Some(b),
+                    s,
+                    format!("FnOnce: {what} {verb} bare FnOnce local `_{}` instead of moving it", p.local.0),
+                );
+            }
+        }
+    }
+
+    /// Independent MIR second line of defense (`INV-3.8`): every consuming operation on a bare local
+    /// of `FnOnce` type must use `Operand::Move` (never `Copy` or `CopyInto`), and `Rvalue::Closure`
+    /// captures of a bare `FnOnce` local must use `CaptureMode::InPlace`. Combined with `check_values`,
+    /// this proves no double-call, use-after-move, loop reuse, or alias copy can survive in MIR.
+    fn check_stmt_fnonce(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
+        match kind {
+            StmtKind::Assign(_, Rvalue::Use(op)) => self.check_fnonce_op("Assign", op, b, Some(si)),
+            StmtKind::CopyInto { src, .. } if self.is_fnonce_bare(src) => {
+                // Re-homing a temporary FnOnce (e.g. `materialize_returned_local`) consumes that temp
+                // in `run_block`; a bare named FnOnce (`Arg`/`Val`/`Var`) must be moved out first.
+                let is_temp = self.body.local(src.local).is_some_and(|d| d.kind == LocalKind::Temp);
+                if !is_temp {
+                    self.err(
+                        Some(b),
+                        Some(si),
+                        format!("FnOnce: CopyInto copies bare FnOnce local `_{}` without moving it", src.local.0),
+                    );
+                }
+            }
+            StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) => {
+                for (i, (c, &mode)) in captures.iter().zip(modes).enumerate() {
+                    self.check_fnonce_op("closure capture", c, b, Some(si));
+                    if c.place().is_some_and(|p| self.is_fnonce_bare(p)) && mode != crate::hir::CaptureMode::InPlace {
+                        self.err(
+                            Some(b),
+                            Some(si),
+                            format!(
+                                "FnOnce: closure `{function}` capture {i} takes bare FnOnce local with mode {mode:?}, expected InPlace"
+                            ),
+                        );
+                    }
+                }
+            }
+            StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => {
+                if let Some(v) = args.get(2) {
+                    self.check_fnonce_op("SlotStore", v, b, Some(si));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_term_fnonce(&mut self, kind: &TermKind, b: BlockId) {
+        match kind {
+            TermKind::Call { args, .. } => {
+                for a in args {
+                    self.check_fnonce_op("call argument", a, b, None);
+                }
+            }
+            TermKind::CallClosure { callee, args, .. } => {
+                self.check_fnonce_op("CallClosure callee", callee, b, None);
+                for a in args {
+                    self.check_fnonce_op("CallClosure argument", a, b, None);
+                }
+            }
+            _ => {}
         }
     }
 

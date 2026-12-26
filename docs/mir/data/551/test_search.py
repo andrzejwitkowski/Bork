@@ -95,6 +95,23 @@ class Compilers(unittest.TestCase):
         self.assertEqual(self.search(new, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
         self.assertEqual(self.search(another, new, known={'one': 'refused'})[:2], (['FAIL'], 1))
 
+    def test_a_fixed_program_of_557(self):
+        ice, good, refuses, other = self.compiler(ICE_557), self.compiler(SHOW), self.compiler(REFUSE), self.compiler(OTHER_ICE)
+        ice_ref = self.compiler(ICE_557, f=REFUSE)
+        diff = self.compiler(SHOW, f=SHOW.replace('_1(copy _0)', '_1(move _0)'))
+        no_call = self.compiler('echo "fn go () {"; echo "}"')
+        status, code, said = self.search(ice, good, known={'one': 'ice'})
+        self.assertEqual((status, code), (['EXPECTED_FIX_557'], 0)); self.assertIn('1 EXPECTED_FIX_557', said)
+        self.assertEqual(self.search(ice_ref, good, known={'one': 'refused'})[:2], (['EXPECTED_FIX_557'], 0))
+        self.assertEqual(self.search(ice, good, known={'one': 'refused'})[:2], (['EXPECTED_FIX_557'], 0))
+        # Strict: refusal, divergent names, missing call_closure, wrong BASE error, or unlisted program all FAIL.
+        self.assertEqual(self.search(ice_ref, good, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, refuses, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, diff, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, no_call, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(other, good, known={'one': 'ice'})[:2], (['FAIL'], 1))
+        self.assertEqual(self.search(ice, good)[:2], (['FAIL'], 1))
+
     def test_an_internal_error_with_exit_0(self):
         self.assertEqual(self.both(SHOW+'; echo "internal compiler error: x" >&2; exit 0')[:2], (['FAIL'], 1))
 
@@ -123,7 +140,8 @@ class Compilers(unittest.TestCase):
             ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
         planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
-        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 172, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
+        # M3 (#555 A) reduced known_555.txt from 172 entries to 27 remaining M4 field cases (145 now REFUSED_NOW).
+        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 27, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
 
     def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
         os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')
@@ -139,5 +157,56 @@ class Compilers(unittest.TestCase):
         said = ":3:5: error: type: binding `f` is not callable (has type i32)\n"; compare.FIXES[source] = (said, said); self.addCleanup(compare.FIXES.pop, source)
         for end, status in (('exit 1', 'EXPECTED_FIX'), ('exit 2', 'FAIL'), ('kill -9 $$', 'FAIL')):
             c = self.compiler(REFUSE.replace('exit 1', end)); self.assertEqual(compare.row(c, c, source)[3].split(':')[0], status, end)
+
+    def test_an_expected_codegen_change_requires_exact_output_and_clean_audit(self):
+        import shlex, unittest.mock
+        source = self.dir.name+'/cg.bork'
+        with open(source, 'w') as f: f.write('local f\n')
+        good_bin = self.dir.name+'/good_bin'
+        with open(good_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0" >&2; fi\nexit 0\n')
+        os.chmod(good_bin, 0o755)
+        bad_audit_bin = self.dir.name+'/bad_audit_bin'
+        with open(bad_audit_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=1 unowned_handles=0" >&2; fi\nexit 0\n')
+        os.chmod(bad_audit_bin, 0o755)
+        mk = lambda target: self.dir.name+f'/cg_{os.path.basename(target)}'
+        for target in (good_bin, bad_audit_bin):
+            p = mk(target)
+            with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {shlex.quote(target)} "$out" || exit $?\n')
+            os.chmod(p, 0o755)
+        def fake_build(compiler, src, out):
+            import subprocess
+            subprocess.run([compiler, '-o', out, src], check=True)
+            return ('exit 0', '', [('text', b'fake')])
+        compare.CODEGEN_CHANGES[source] = (0, 'hi\n', '', 'P0-4 test'); self.addCleanup(compare.CODEGEN_CHANGES.pop, source)
+        with unittest.mock.patch.object(compare.same, 'build', side_effect=fake_build):
+            self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'EXPECTED_CODEGEN_CHANGE')
+            bad_res = compare.row(mk(good_bin), mk(bad_audit_bin), source)[3]
+            self.assertTrue(bad_res.startswith('FAIL: audit nonzero:'), bad_res)
+            self.assertIn("'outstanding': '1'", bad_res)
+            compare.CODEGEN_CHANGES[source] = (0, 'wrong\n', '', 'P0-4 test')
+            self.assertEqual(compare.row(mk(good_bin), mk(good_bin), source)[3].split(':')[0], 'FAIL')
+
+    def test_codegen_change_wrapper_handles_spaces_and_cp_failure(self):
+        import shlex, subprocess, unittest.mock
+        with tempfile.TemporaryDirectory(prefix='bork space ', dir=os.environ.get('TMPDIR')) as sdir:
+            source = os.path.join(sdir, 'cg.bork')
+            with open(source, 'w') as f: f.write('local f\n')
+            good_bin = os.path.join(sdir, 'good bin')
+            with open(good_bin, 'w') as f: f.write('#!/bin/bash\necho hi\nif [ "${BORK_LEASE_AUDIT:-0}" = "1" ]; then echo "BORK_LEASE_AUDIT ordered_leases=0 adaptive_backward_leases=0 hidden_backward_leases=0 external_leases=0 observation_pins=0 self_lease_attempts=0 scoped_escape_attempts=0 ledger_mismatch=0 unmatched_release=0 live_mismatch=0 invariant_aborts=0 outstanding=0 unowned_handles=0" >&2; fi\nexit 0\n')
+            os.chmod(good_bin, 0o755)
+            missing_bin = os.path.join(sdir, 'missing bin')
+            mk = lambda target, tag: os.path.join(sdir, f'wrap {tag}')
+            for target, tag in ((good_bin, 'ok'), (missing_bin, 'miss')):
+                p = mk(target, tag)
+                with open(p, 'w') as f: f.write(f'#!/bin/bash\nout=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi; done\ncp {shlex.quote(target)} "$out" || exit $?\n')
+                os.chmod(p, 0o755)
+            def fake_build(compiler, src, out):
+                subprocess.run([compiler, '-o', out, src], check=True)
+                return ('exit 0', '', [('text', b'fake')])
+            compare.CODEGEN_CHANGES[source] = (0, 'hi\n', '', 'space test'); self.addCleanup(compare.CODEGEN_CHANGES.pop, source)
+            with unittest.mock.patch.object(compare.same, 'build', side_effect=fake_build):
+                self.assertEqual(compare.row(mk(good_bin, 'ok'), mk(good_bin, 'ok'), source)[3].split(':')[0], 'EXPECTED_CODEGEN_CHANGE')
+                with self.assertRaises(subprocess.CalledProcessError):
+                    compare.row(mk(good_bin, 'ok'), mk(missing_bin, 'miss'), source)
 
 if __name__ == '__main__': unittest.main()

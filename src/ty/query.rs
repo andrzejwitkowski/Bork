@@ -619,6 +619,16 @@ impl TyCtx {
         }
     }
 
+    /// Updates a closure's `ClosureKind` after late type inference settles its captures (`INV-3.6`).
+    pub fn set_closure_kind(&mut self, id: u32, kind: ClosureKind) {
+        self.closure_kinds[id as usize].0 = kind;
+    }
+
+    /// True if `ty` has `ClosureKind::FnOnce` (a concrete `FnOnce` function type or `FnOnce` closure).
+    pub fn is_fnonce(&self, ty: TyId) -> bool {
+        self.closure_kind(ty) == Some(ClosureKind::FnOnce)
+    }
+
     /// A fresh closure type: each call is a new closure expression (RFC 0007).
     pub fn closure(&mut self, params: Vec<TyId>, ret: TyId, kind: ClosureKind, is_move: bool, captures: Vec<TyId>) -> TyId {
         let id = self.closure_kinds.len() as u32;

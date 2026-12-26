@@ -95,6 +95,11 @@ impl<'a> FnBuilder<'a> {
             }
             _ => {
                 let t = self.tcx;
+                // Trivially copy values (`Prim`) are never consumed; lower explicit `move n` as `Copy`
+                // so `mir::verify`'s per-operation duplicate-move check applies strictly to consuming values.
+                if t.is_trivially_copy(e.ty) {
+                    return Ok(Operand::Copy(place));
+                }
                 // A `Vec` that cannot be passed on as a handle (it would die before its new owner) is copied instead.
                 if self.moves_handle(e.ty) && !(t.is_vec(e.ty) && !self.handle_move_ok(&place, &self.sink.clone())) {
                     return self.move_handle(place, span);

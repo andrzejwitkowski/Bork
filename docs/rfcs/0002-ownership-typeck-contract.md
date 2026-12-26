@@ -19,8 +19,8 @@ Three things make the ownership contract urgent:
 The pipeline as it is today (`src/frontend.rs`, `check`):
 
 1. `parse`
-2. `typeck::check_with_members` returns `(hir, span_tys, members, diagnostics)`
-3. `sema::analyze_with_members(&program, ...)` walks the **AST** again (not HIR) and builds the `ArenaReport`. Typeck types reach it through `NodeTypes` (keyed by `AstId`) and `hir_to_ast` (`src/sema/walk.rs:950-985`).
+2. `typeck::check_with_members` returns `typeck::Typeck { hir, node_tys, members, option_if_vals, effects, diagnostics, tcx }`, where `effects: OwnershipEffects` holds the settled call classifications (`INV-12`).
+3. `sema::analyze_with_effects(&program, node_tys, members, option_if_vals, effects, &tcx)` walks the **AST** again (not HIR) using those matching `typeck` results and `OwnershipEffects` to build the `ArenaReport`. Standalone callers that do not already hold `typeck` outputs call `sema::analyze(&program)`. The legacy `analyze_with_node_tys` and `analyze_with_members` wrappers were removed because passing empty `OwnershipEffects` violates `walk_call`'s single-source-of-truth `CallEntry` invariant (`INV-12` / `INV-3.5a`). Typeck types reach `sema` through `NodeTypes` (keyed by `AstId`) and `hir_to_ast` (`src/sema/walk.rs`).
 4. Everything below runs only with zero diagnostics so far:
    `hoist::annotate` (mutates HIR), `escape::check_function`, `memory::plan`, `region_walk::stamp_codegen_push` (mutates `ArenaNode.codegen_push`)
 5. `codegen_gate::gate` runs inside `codegen::build_with_options` (`src/codegen/mod.rs:56`) and in the LSP (`src/lsp.rs:178`), not in the frontend.

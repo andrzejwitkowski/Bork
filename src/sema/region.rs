@@ -42,13 +42,14 @@ impl RegionFrame {
         }
     }
 
-    pub(super) fn bind_param(&mut self, az: &mut Analyzer, param: &RegionParam) {
+    pub(super) fn bind_param(&mut self, az: &mut Analyzer<'_>, param: &RegionParam) {
         let label = self.node.label.clone();
         let id = self.node.id;
         let origin = match &param.ty {
             Ty::Known(ty) if ty.is_reference() => BindingOrigin::View,
             _ => BindingOrigin::Declared,
         };
+        let binding_index = self.node.bindings.len();
         self.shadows.push(bind_with(
             az,
             &param.name,
@@ -57,6 +58,7 @@ impl RegionFrame {
             param.ty.clone(),
             param.kind,
             origin,
+            Some(binding_index),
         ));
         let ownership = match &param.ty {
             Ty::Known(ty) if ty.is_reference() => Ownership::Borrow {
@@ -72,7 +74,7 @@ impl RegionFrame {
         });
     }
 
-    pub(super) fn bind_capture(&mut self, az: &mut Analyzer, cap: &SpannedName) {
+    pub(super) fn bind_capture(&mut self, az: &mut Analyzer<'_>, cap: &SpannedName) {
         let binding = match move_source(az, &cap.name) {
             Ok(b) => b,
             Err(e) => {
@@ -83,6 +85,7 @@ impl RegionFrame {
         self.moved_parents.push(cap.name.clone());
         let label = self.node.label.clone();
         let id = self.node.id;
+        let binding_index = self.node.bindings.len();
         self.shadows.push(bind_with(
             az,
             &cap.name,
@@ -91,6 +94,7 @@ impl RegionFrame {
             binding.ty.clone(),
             binding.kind,
             BindingOrigin::Captured,
+            Some(binding_index),
         ));
         self.node.bindings.push(BindingInfo {
             name: cap.name.clone(),
@@ -102,7 +106,7 @@ impl RegionFrame {
         });
     }
 
-    pub(super) fn finish(self, az: &mut Analyzer) -> ArenaNode {
+    pub(super) fn finish(self, az: &mut Analyzer<'_>) -> ArenaNode {
         restore_shadows(az, self.shadows);
         for cap in self.moved_parents {
             if let Some(b) = az.env.get_mut(&cap) {
@@ -114,7 +118,7 @@ impl RegionFrame {
 }
 
 pub(super) fn resolve_move_captures(
-    az: &Analyzer,
+    az: &Analyzer<'_>,
     body: &Block,
     explicit_captures: Option<&[SpannedName]>,
     param_names: &[String],

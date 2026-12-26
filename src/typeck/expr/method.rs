@@ -6,7 +6,7 @@ use crate::span::{AstId, Span};
 use crate::defs::DefId;
 use crate::ty::{FnSig, Predicate, TraitRef, TyId};
 
-use super::super::env::{Checked, Env};
+use super::super::env::{Checked, Env, PendingCall};
 use super::super::MemberRef;
 use super::call::{finish_call, fresh_params, subst_sig, CallSite, CallTarget};
 use super::{check_ident, synthesize};
@@ -77,7 +77,7 @@ pub(super) fn check_method_call_on(
     }
     let Some(class) = inherent else {
         if let Some(field_ty) = callable_field(checked.ty, method, env).filter(|_| !has_trait_method.unwrap_or_else(|| !trait_candidates(env.tcx.ref_inner(checked.ty).unwrap_or(checked.ty), method, env).is_empty())) {
-            return check_field_call(receiver, checked.ty, (method, field_ty), id, site, env);
+            return check_field_call(receiver, checked.ty, (method, field_ty), id, id, site, env);
         }
         return check_trait_method_call(receiver, checked, method, id, site, env);
     };
@@ -145,16 +145,19 @@ fn callable_field(receiver_ty: TyId, name: &str, env: &mut Env<'_>) -> Option<Ty
 }
 
 /// `recv.field(args)` where `field` holds a closure: the call goes through the field's value.
-fn check_field_call(receiver: &Expr, receiver_ty: TyId, (field, field_ty): (&str, TyId), id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+/// `call_id` is the AST id of the call's callee (even for a bare field call `f(args)` where `member_id` is `DUMMY`).
+fn check_field_call(receiver: &Expr, receiver_ty: TyId, (field, field_ty): (&str, TyId), call_id: AstId, member_id: AstId, site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
     let CallSite { span, return_ty, .. } = site;
     if env.tcx.is_nullable(field_ty) {
+        env.record_call(call_id, PendingCall::Poisoned);
         env.error(format!("field `{field}` is nullable; check it for presence before calling it"), Some(span));
         return poisoned(site.args, span, return_ty, env);
     }
-    let access = Expr::Field { receiver: Box::new(receiver.clone()), name: field.to_string(), safe: false, span, id };
+    let access = Expr::Field { receiver: Box::new(receiver.clone()), name: field.to_string(), safe: false, span, id: member_id };
     let callee = synthesize(&access, return_ty, env);
     let callee_ty = env.settle(callee.ty);
     let Some((params, ret)) = super::call::callable_sig(env.tcx.base(callee_ty), env) else { unreachable!("the field was checked to be callable") };
+    env.record_call(call_id, PendingCall::Value { callee_ty, param_tys: params.clone(), is_field: true });
     let class = env.tcx.record_def(env.tcx.ref_inner(receiver_ty).unwrap_or(receiver_ty)).map(|c| env.tcx.class_name(c).to_string()).unwrap_or_default();
     // The callee is the field's value, put in below: the name is for diagnostics, and it is no function's.
     let mut call = finish_call(format!("{class}.{field}"), CallTarget::Local, params, ret, None, site, env);
@@ -174,11 +177,13 @@ pub(super) fn check_bare_field_call(this: &Expr, field: &str, id: AstId, site: C
         // shortcut: `this.f(args)` is accepted, as it always was, though nothing shows that it runs only once (#555). Goes when the call of an `FnOnce` field uses up an object that
         // is proven to be owned; then both ways to write it get the same rule.
         if env.callable_kind(env.tcx.base(field_ty)) == crate::ty::ClosureKind::FnOnce {
+            env.record_call(id, PendingCall::Poisoned);
             env.error(format!("calling the `FnOnce` field `{field}` by its bare name is not supported yet: a call uses it up, and a field cannot be moved out of `this`"), Some(span));
             return poisoned(args, span, return_ty, env);
         }
-        return check_field_call(this, this_ty, (field, field_ty), AstId::DUMMY, site, env);
+        return check_field_call(this, this_ty, (field, field_ty), id, AstId::DUMMY, site, env);
     }
+    env.record_call(id, PendingCall::Poisoned);
     let ty = env.member_ty(this_ty, ty);
     env.error(format!("field `{field}` is not callable (has type {})", env.show(ty)), Some(span));
     poisoned(args, span, return_ty, env)

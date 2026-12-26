@@ -6,7 +6,7 @@ use crate::span::Span;
 use crate::infer::VarKind;
 use crate::ty::{FnSig, TyCtx, TyId};
 
-use super::super::env::{Checked, Env, PendingParam};
+use super::super::env::{Checked, Env, PendingCall, PendingParam};
 use super::{dispatch, synthesize};
 use super::control::check_value_block_in_current_scope;
 use super::object::check_construct;
@@ -109,7 +109,37 @@ pub(super) fn subst_sig(
     }
 }
 
+fn callee_ast_id(callee: &Expr) -> Option<crate::span::AstId> {
+    match callee {
+        Expr::Ident { id, .. } | Expr::Field { id, .. } if *id != crate::span::AstId::DUMMY => Some(*id),
+        _ => None,
+    }
+}
+
 pub(super) fn check_call(
+    callee: &Expr,
+    type_args: &[Type],
+    args: &[Expr],
+    expected: Option<TyId>,
+    return_ty: TyId,
+    env: &mut Env<'_>,
+) -> Checked {
+    let before_errs = env.diagnostics.len();
+    let checked = check_call_inner(callee, type_args, args, expected, return_ty, env);
+    if let Some(id) = callee_ast_id(callee) {
+        if !env.pending_calls.contains_key(&id) {
+            let entry = if env.diagnostics.len() > before_errs && env.tcx.is_unknown(checked.ty) {
+                PendingCall::Poisoned
+            } else {
+                PendingCall::Direct
+            };
+            env.record_call(id, entry);
+        }
+    }
+    checked
+}
+
+fn check_call_inner(
     callee: &Expr,
     type_args: &[Type],
     args: &[Expr],
@@ -121,7 +151,7 @@ pub(super) fn check_call(
     if let Expr::Ident { name, span, id } = callee {
         let site = CallSite { span: *span, args, return_ty };
         if let Some(ty) = env.binding(name).map(|binding| binding.ty) {
-            return check_local_call(name, ty, type_args, site, env);
+            return check_local_call(name, *id, ty, type_args, site, env);
         }
         let method = env.implicit_method(name).is_some();
         if method || env.implicit_field(name).is_some() {
@@ -221,7 +251,7 @@ fn reject_type_args(name: &str, span: Span, env: &mut Env<'_>) {
 }
 
 /// A call of the local binding `name` of type `ty`. The type says whether it can be called and how; if it cannot, nothing else of that name is looked for.
-fn check_local_call(name: &str, ty: TyId, type_args: &[Type], site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
+fn check_local_call(name: &str, id: crate::span::AstId, ty: TyId, type_args: &[Type], site: CallSite<'_>, env: &mut Env<'_>) -> Checked {
     let CallSite { span, args, return_ty } = site;
     let inferred = matches!(env.tcx.data(ty), crate::ty::TyData::Infer(_));
     let ty = env.settle(ty);
@@ -229,14 +259,17 @@ fn check_local_call(name: &str, ty: TyId, type_args: &[Type], site: CallSite<'_>
         // shortcut: nothing counts the calls of an `FnOnce` yet (#555). One whose type is written down may be called twice, as it always could; before #551 an inferred one could not
         // be called at all, and stays so. Goes when the call of an `FnOnce` moves it.
         if inferred && env.callable_kind(ty) == crate::ty::ClosureKind::FnOnce {
+            env.record_call(id, PendingCall::Poisoned);
             env.error(format!("calling `{name}` is not supported yet: its inferred type is an `FnOnce`, which a call uses up; annotate the binding with a function type"), Some(span));
             return super::method::poisoned(args, span, return_ty, env);
         }
         if !type_args.is_empty() {
             reject_type_args(name, span, env);
         }
+        env.record_call(id, PendingCall::Value { callee_ty: ty, param_tys: params.clone(), is_field: false });
         return finish_call(name.to_string(), CallTarget::Local, params, ret, None, site, env);
     }
+    env.record_call(id, PendingCall::Poisoned);
     if env.is_literal_var(ty, VarKind::General) {
         if env.first_unknown_call(name, ty) {
             env.error(format!("cannot call `{name}`: its type is not known here; annotate the binding with a function type"), Some(span));
@@ -545,7 +578,23 @@ fn check_closure_body(
     env.loop_depth = outer_loops;
 
     env.mismatch("closure body", body_ty, closure_ret, None);
-    let (used, kind) = super::super::captures::analyze(closure.is_move, &params, &body, |name| env.binding(name).map(|b| b.ty), |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float), |ty| env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)), |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)));
+    let analysis = super::super::captures::analyze_detailed(
+        closure.is_move,
+        &params,
+        &body,
+        |name| env.binding(name).map(|b| b.ty),
+        |ty| env.tcx.is_trivially_copy(ty) || env.is_literal_var(ty, crate::infer::VarKind::Int) || env.is_literal_var(ty, crate::infer::VarKind::Float),
+        |ty| env.callable_kind(env.infcx.bound_shallow(env.tcx, ty).unwrap_or(ty)),
+        |ty| env.tcx.is_vec(env.tcx.deref_ty(ty)),
+        |ty| env.maybe_callable(ty),
+    );
+    for (name, span) in analysis.ambiguous_errors {
+        env.error(
+            format!("cannot determine call contract of reassigned callable variable `{name}` across branches or loops inside closure; call each closure directly or bind it in a `val`"),
+            span.or(closure.body.span),
+        );
+    }
+    let (used, kind) = (analysis.captures, analysis.kind);
     if let Some(listed) = &closure.captures {
         let names: Vec<(String, TyId)> = used.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
         check_capture_list(listed, &names, env);
@@ -553,6 +602,18 @@ fn check_closure_body(
     let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty, mode)| HirCapture { name, ty, mode }).collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
+    if let crate::ty::TyData::Closure { id: cid, .. } = *env.tcx.data(ty) {
+        env.closure_summaries.push(super::super::captures::ClosureSummary {
+            cid,
+            ast_id: closure.id,
+            span: closure.body.span,
+            is_move: closure.is_move,
+            old_kind: kind,
+            old_modes: captures.iter().map(|c| c.mode).collect(),
+            captures: analysis.facts,
+            field_calls: analysis.field_calls,
+        });
+    }
     HirExpr::new(HirExprKind::Closure { id: closure.id, params, body, is_move: closure.is_move, captures }, ty)
 }
 

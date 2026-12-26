@@ -894,15 +894,17 @@ fn P.apply (parent=true, sink=false) {
   let _2: i32 [Arg] k
   let _3: (i32)->i32 [Arg] f
   let _4: unit [Hidden(DebugScope)]
-  let _5: i32 [Temp]
+  let _5: (i32)->i32 [Temp]
+  let _6: i32 [Temp]
   region r0 Block
   bb0:
     storage_live _4
     region_enter r0
     collection_safepoint
-    _5 = call_closure copy _3(copy _2) +current -> bb1
+    _5 = copy _3
+    _6 = call_closure copy _5(copy _2) +current -> bb1
   bb1:
-    _0 = copy _5
+    _0 = copy _6
     storage_dead _4
     region_exit r0
     collection_safepoint

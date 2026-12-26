@@ -95,10 +95,18 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
         callable_rets: Vec::new(),
         body,
     };
-    let use_kind = |ty| if is_move && tcx.is_move_only(ty) { UseKind::Move } else { UseKind::Local };
+    let use_kind = |c: &crate::hir::HirCapture| {
+        if (is_move && tcx.is_move_only(c.ty))
+            || (c.mode == crate::hir::CaptureMode::InPlace && tcx.is_fnonce(c.ty))
+        {
+            UseKind::Move
+        } else {
+            UseKind::Local
+        }
+    };
     let values = captures
         .iter()
-        .map(|c| HirExpr::new(HirExprKind::Ident { name: c.name.clone(), use_kind: use_kind(c.ty) }, c.ty))
+        .map(|c| HirExpr::new(HirExprKind::Ident { name: c.name.clone(), use_kind: use_kind(c) }, c.ty))
         .collect();
     let mut make = HirExpr::new(HirExprKind::MakeClosure { function: name, captures: values, modes: env_modes, is_move }, ty);
     make.span = span;

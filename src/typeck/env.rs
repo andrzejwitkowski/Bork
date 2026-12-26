@@ -119,10 +119,37 @@ pub(super) struct Env<'a> {
     pub(super) impls: &'a super::traits::ImplTable,
     /// The bounds of the function being checked: what its type parameters are known to implement.
     pub(super) param_env: Vec<crate::ty::Predicate<TyId>>,
+    /// Indexed weakest `Fn`/`FnMut`/`FnOnce` bound per `self_ty` from `param_env` (`O(1)` lookup, `P0-2`).
+    pub(super) fn_bounds: HashMap<TyId, crate::ty::ClosureKind>,
     /// The equality bounds (`T: Container<Item = i32>`) of the function being checked.
     pub(super) proj_env: Vec<crate::ty::ProjectionPredicate<TyId>>,
     /// Projections whose base type was still unknown when they were met; `var` stands in for them.
     pub(super) projections: Vec<PendingProjection>,
+    /// Unsettled call entries recorded once at call resolution (`INV-12`), materialized in `settle_body`.
+    pub(super) pending_calls: HashMap<AstId, PendingCall>,
+    /// Value-read `Expr::Ident` nodes in this body; those resolving to `FnOnce` enter `effects.fn_once_idents`.
+    pub(super) ident_nodes: Vec<(AstId, TyId)>,
+    /// Compact closure capture summaries built once per closure for `O(V + E)` late-inference settle (`INV-3.6a`).
+    pub(super) closure_summaries: Vec<super::captures::ClosureSummary>,
+    /// Strongest `Fn`/`FnMut` demand accepted for a closure during solving (`INV-3.6`).
+    pub(super) closure_kind_demands: HashMap<u32, (crate::ty::ClosureKind, Option<Span>)>,
+    /// Settled ownership effects emitted by `settle_body` for `sema`.
+    pub(super) effects: super::OwnershipEffects,
+    /// HIR node IDs (pre-`number_nodes`) of source-syntax `move x` / `promote x` expressions (distinct from `settle_use` rewrites, `P0-3`).
+    pub(super) source_moves: HashSet<crate::hir::NodeId>,
+    /// True if the current function body contains any `MoveBlock { captures: None }` (`O(1)` fast-path skip).
+    pub(super) has_implicit_move: bool,
+}
+
+/// Call classification recorded at the single `typeck` resolution point (`INV-12`) before `settle_body`.
+pub(super) enum PendingCall {
+    Direct,
+    Value {
+        callee_ty: TyId,
+        param_tys: Vec<TyId>,
+        is_field: bool,
+    },
+    Poisoned,
 }
 
 /// A projection waiting for its base type; solved by `solve::select_where_possible`.
@@ -174,9 +201,47 @@ impl<'a> Env<'a> {
             traits,
             impls,
             param_env: Vec::new(),
+            fn_bounds: HashMap::new(),
             proj_env: Vec::new(),
             projections: Vec::new(),
+            pending_calls: HashMap::new(),
+            ident_nodes: Vec::new(),
+            closure_summaries: Vec::new(),
+            closure_kind_demands: HashMap::new(),
+            effects: super::OwnershipEffects::default(),
+            source_moves: HashSet::new(),
+            has_implicit_move: false,
         }
+    }
+
+    pub(super) fn record_call(&mut self, callee_id: AstId, call: PendingCall) {
+        if callee_id != AstId::DUMMY {
+            self.pending_calls.insert(callee_id, call);
+        }
+    }
+
+    pub(super) fn record_closure_demand(&mut self, cid: u32, need: crate::ty::ClosureKind, span: Option<Span>) {
+        if need < crate::ty::ClosureKind::FnOnce {
+            self.closure_kind_demands
+                .entry(cid)
+                .and_modify(|(existing, existing_span)| {
+                    if need < *existing {
+                        *existing = need;
+                        *existing_span = span;
+                    }
+                })
+                .or_insert((need, span));
+        }
+    }
+
+    /// True when `ty` is callable or could still resolve/substitute to a callable (`Infer`/`Param`/`Projection`).
+    pub(super) fn maybe_callable(&self, ty: TyId) -> bool {
+        let ty = self.infcx.bound_shallow(self.tcx, ty).unwrap_or(ty);
+        self.tcx.is_callable(ty)
+            || matches!(
+                self.tcx.data(ty),
+                crate::ty::TyData::Infer(_) | crate::ty::TyData::Param(_) | crate::ty::TyData::Projection(..)
+            )
     }
 
     /// Reports a user-code touch (`what`: "field `n`", "construction") of an `opaque class` (#350); true when rejected.
@@ -334,13 +399,41 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Builds `fn_bounds` from `param_env`, keeping the weakest bound (`Fn < FnMut < FnOnce`) per `self_ty`.
+    pub(super) fn rebuild_fn_bounds(&mut self) {
+        self.fn_bounds.clear();
+        for p in &self.param_env {
+            #[cfg(test)]
+            super::LATE_INFER_WORK.with(|w| {
+                let mut v = w.get();
+                v.fn_bound_index_entries_scanned += 1;
+                w.set(v);
+            });
+            if let Some(kind) = self.tcx.fn_trait_kind(p.trait_ref.trait_id) {
+                self.fn_bounds
+                    .entry(p.self_ty)
+                    .and_modify(|k| {
+                        if kind < *k {
+                            *k = kind;
+                        }
+                    })
+                    .or_insert(kind);
+            }
+        }
+    }
+
     /// What calling a value of type `ty` requires of its owner: a closure's own kind, or the weakest `Fn*`
     /// bound of a type parameter. Anything else counts as `Fn`.
     pub(super) fn callable_kind(&self, ty: TyId) -> crate::ty::ClosureKind {
-        self.tcx.closure_kind(ty).unwrap_or_else(|| {
-            let bound = |p: &&crate::ty::Predicate<TyId>| p.self_ty == ty;
-            self.param_env.iter().filter(bound).filter_map(|p| self.tcx.fn_trait_kind(p.trait_ref.trait_id)).min().unwrap_or(crate::ty::ClosureKind::Fn)
-        })
+        #[cfg(test)]
+        super::LATE_INFER_WORK.with(|w| {
+            let mut v = w.get();
+            v.fn_bound_lookups += 1;
+            w.set(v);
+        });
+        self.tcx
+            .closure_kind(ty)
+            .unwrap_or_else(|| self.fn_bounds.get(&ty).copied().unwrap_or(crate::ty::ClosureKind::Fn))
     }
 
     /// A `Func`-typed parameter may be handed a view closure (a plain closure borrowing its captures); its type does
