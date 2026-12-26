@@ -1,0 +1,12 @@
+// TAKES: pattern `g`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+class HN { o: (FnOnce() -> i32)? }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val r: Ref<HN> = HN(Some(move c))
+    val a = if val g = (r?.o) { g() } else { 0 }
+    val b = if val g = (r?.o) { g() } else { 0 }
+    return a * 10 + b
+}

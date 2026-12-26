@@ -1,0 +1,22 @@
+// TAKES: pattern `g`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+enum E {
+    A(f: FnOnce() -> i32),
+    B,
+}
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val e = E.A(move c)
+    val d = e
+    val a = when (move e) {
+        E.A(g) => { g() }
+        E.B => { 0 }
+    }
+    val b = when (move d) {
+        E.A(g) => { g() }
+        E.B => { 0 }
+    }
+    return a * 10 + b
+}

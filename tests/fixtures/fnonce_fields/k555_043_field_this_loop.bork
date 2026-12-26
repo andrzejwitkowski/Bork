@@ -1,0 +1,39 @@
+// TAKES: field `o`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun fn2<F: Fn() -> i32>(h: F): i32 { return h() * 10 + h() }
+fun mut2<F: FnMut() -> i32>(h: F): i32 {
+    val a = h()
+    return a * 10 + h()
+}
+fun once<F: FnOnce() -> i32>(h: F): i32 { return h() }
+fun plain(h: () -> i32): i32 { return h() }
+fun plainMut(h: FnMut() -> i32): i32 { return h() }
+fun plainOnce(h: FnOnce() -> i32): i32 { return h() }
+fun use(h: (FnOnce() -> i32) -> i32): i32 { return h({ -> 6 }) }
+class K {
+    o: FnOnce() -> i32
+    fun go(): i32 {
+    var i = 0
+    var s = 0
+    while (i < 2) {
+        s = s * 10 + this.o()
+        i = i + 1
+    }
+    return s
+    }
+}
+class H { k: K }
+class G<T> { o: T }
+class W { w: FnOnce() -> i32 }
+class M { m: FnMut() -> i32 }
+class P { p: () -> i32 }
+class Cell<T> { value: T }
+fun make(): K {
+    val n: Ref<Node> = Node(6)
+    return K(move { -> take(move n) })
+}
+fun main(): i32 {
+    val k = make()
+    return k.go()
+}

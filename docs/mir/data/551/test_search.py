@@ -1,5 +1,5 @@
 """python3 docs/mir/data/551/test_search.py : what search.py and compare.py make of compilers that lie, die or hang. The compilers are shell scripts, so this takes a second and needs no build."""
-import os, sys, tempfile, unittest
+import hashlib, os, re, sys, tempfile, unittest
 sys.dont_write_bytecode = True; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare, fnonce, search
 
@@ -140,8 +140,36 @@ class Compilers(unittest.TestCase):
             ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
         planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
-        # M3 (#555 A) reduced known_555.txt from 172 entries to 27 remaining M4 field cases (145 now REFUSED_NOW).
-        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 27, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
+        # M3 (#555 A) left 27 of 172; the audit for M4 found 50 more ways, which have to go as well.
+        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (896, 77, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
+
+    def test_a_program_that_is_refused_on_purpose(self):
+        ran, take = ('accepted', 6), 'cannot take an `FnOnce` out of field `o`'
+        no = lambda *said: ('refused', ''.join(f'p:1:1: error: {s}\n' for s in said)); right = no(f'type: {take}: nothing proves it')
+        for name, contract, base, new, status in (
+            ('d3', 'once', ran, right, 'REFUSED_D3'), ('d3', 'once', ran, no(f'type: {take}: x', f'type: {take}: y'), 'REFUSED_D3'),
+            ('d3', 'once', ran, ran, 'FAIL'), ('d3', 'once', right, right, 'FAIL'),
+            ('d3', 'once', ran, no('type: x'), 'FAIL'), ('d3', 'once', ran, no(f'type: {take}: x', 'type: y'), 'FAIL'), ('d3', 'once', ran, no('type: cannot take an `FnOnce` out of field `p`: x'), 'FAIL'),
+            ('d3', 'once', ran, ('refused', f'p: error: codegen: internal error: {take}'), 'FAIL'), ('d3', 'once', ran, ('ice', take), 'FAIL'), ('d3', 'once', ran, ('crash', take), 'FAIL'),
+            ('d3', 'once', ran, ('timeout', ''), 'FAIL'), ('d3', 'once', ran, ('silent', take), 'FAIL'), ('p', 'once', ran, right, 'LOST'),
+            # A program of the ledger is gone only with the same error; for any other program any refusal will do.
+            ('m4', 'many', ran, right, 'REFUSED_NOW'), ('m4', 'many', ran, no('type: x'), 'FAIL'), ('m4', 'many', no('codegen: internal error: x'), no('codegen: internal error: x'), 'FAIL'), ('p', 'many', ran, no('type: x'), 'REFUSED_NOW'),
+        ): self.assertEqual(fnonce.judge(name, contract, base, new, set(), {'m4': 't'}, {'d3': take})[0], status, (name, base, new))
+        self.assertEqual(fnonce.outcome(self.compiler('sleep 20'), 'local f\n', 0.3), ('timeout', ''))
+
+    def test_the_list_of_what_is_refused_on_purpose_is_frozen(self):
+        d3, planned = fnonce.refused_d3(), {p[0]: p[1] for p in fnonce.programs()}
+        self.assertEqual((len(d3), {planned[n] for n in d3}, set(d3) & fnonce.listed()), (81, {'once'}, set()))
+        with open(fnonce.HERE+'/refused_d3.txt', 'rb') as f: self.assertEqual(hashlib.sha256(f.read()).hexdigest(), 'f42971c81004a5d063c848959efda16879d64867b94c3e6ee8f60246e6b6bce7')
+
+    def test_what_leaves_the_list_has_a_test(self):
+        """Every program for M4 has a test of its own, which reads the program that is planned here. Whether the tests pass is for cargo to say."""
+        ledger, texts = fnonce.ledger(), {p[0]: p[2] for p in fnonce.programs()}
+        self.assertEqual((len(ledger), len(set(ledger.values())), fnonce.listed()-set(ledger)), (83, 83, set()))
+        with open(fnonce.HERE+'/../../../../tests/fnonce_fields.rs') as f: tests = set(re.findall(r'^    (\w+),$', f.read(), re.M))
+        self.assertEqual(set(ledger.values())-tests, set())
+        for name, test in ledger.items():
+            with open(f'{fnonce.ROUTES}/{test}.bork') as f: self.assertEqual(f.read().split('\n', 1)[1], texts[name] if not name.endswith('| route') else texts[name].split('\n', 1)[1], name)
 
     def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
         os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')

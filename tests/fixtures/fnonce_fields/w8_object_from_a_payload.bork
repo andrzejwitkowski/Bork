@@ -1,0 +1,23 @@
+// TAKES: field `o`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+class K { o: FnOnce() -> i32 }
+enum In {
+    X(k: K),
+    Y,
+}
+fun idI(i: In): In { return i }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val i = In.X(K(move c))
+    val a = when (idI(i)) {
+        In.X(k) => { k.o() }
+        In.Y => { 0 }
+    }
+    val b = when (idI(i)) {
+        In.X(k) => { k.o() }
+        In.Y => { 0 }
+    }
+    return a * 10 + b
+}

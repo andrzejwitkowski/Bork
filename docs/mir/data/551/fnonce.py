@@ -8,12 +8,17 @@ What a use does to the contract is written beside it:
   KNOWN_555      many or promise, and both accept it: a program of known_555.txt, a mistake of BASE that is still there. This is no pass
   REFUSED_NOW    many or promise, BASE accepts it and NEW refuses it
   REFUSED        both refuse it
+  REFUSED_D3     once, BASE accepts it, and NEW refuses it on purpose: a program of refused_d3.txt, with the error that is written there and no other (#555, D-M4-1)
   LOST           once, BASE accepts it and NEW refuses it: a right program is lost. FAIL
-  FAIL           NEW accepts what BASE refuses (a new way), another result, a compiler that dies, KNOWN_555 that is not in the list, or a program of the list that is something else
-Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
+  FAIL           NEW accepts what BASE refuses (a new way), another result, a compiler that dies, KNOWN_555 that is not in the list, or a program of the list that is something else. So is a
+                 program of refused_d3.txt that is accepted, and one of the ledger for M4 or of refused_d3.txt that is refused for any other reason than TAKE
+Besides these there are the routes of tests/fixtures/fnonce_fields: other ways to take an `FnOnce` out of an object, an enum or an optional, each twice. Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
 import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
 sys.dont_write_bytecode = True; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from verdict import verdict
+ROUTES, LEDGER = HERE+'/../../../../tests/fixtures/fnonce_fields', HERE+'/../555-m3-ledger.tsv'
+# How the rule of M4 starts its error (`TAKE` in src/hir/resolve.rs).
+TAKE = 'cannot take an `FnOnce` out of '
 HEAD = '''class Node { id: i32 }
 fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
 fun fn2<F: Fn() -> i32>(h: F): i32 { return h() * 10 + h() }
@@ -89,8 +94,15 @@ def programs():
     """`(name, contract, text)`; for the fields of another kind the contract is None."""
     for (s, source), (u, use) in itertools.product(SOURCES.items(), USES.items()): yield f'{s} | {u}', use[1], program(source, use)
     for kind, (s, source), (u, use) in itertools.product(('Fn', 'FnMut'), FIELDS.items(), USES.items()): yield f'{kind} {s} | {u}', None, program(source, use, kind, READS)
+    for file in sorted(os.listdir(ROUTES)):
+        if file.startswith('w'):
+            with open(f'{ROUTES}/{file}') as f: yield f'{file[:-5]} | route', 'many', f.read()
 
 def outcome(compiler, text, timeout=60):
+    try: return ended(compiler, text, timeout)
+    except subprocess.TimeoutExpired: return 'timeout', ''
+
+def ended(compiler, text, timeout):
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         with open(t+'/p.bork', 'w') as f: f.write(text)
         b = subprocess.run([compiler, 'build', '-o', t+'/p', t+'/p.bork'], capture_output=True, text=True, timeout=timeout); v = verdict(b.returncode, b.stderr)
@@ -98,11 +110,17 @@ def outcome(compiler, text, timeout=60):
         if v == 'ice' and b.returncode == 1: return 'refused', b.stderr.replace(t, '')
         return (v, b.stderr.replace(t, '')) if v != 'accepted' else (v, subprocess.run([t+'/p'], capture_output=True, timeout=timeout).returncode)
 
-def judge(name, contract, base, new, known):
+def errors(said): return [l.split('error: ', 1)[1] for l in said.splitlines() if 'error: ' in l]
+
+def judge(name, contract, base, new, known, takes=(), d3=()):
     if not {base[0], new[0]} <= {'accepted', 'refused'}: return 'FAIL', f'a compiler dies: {base[0]}, {new[0]}'
     if 'internal error' in str(new[1]) and new != base: return 'FAIL', 'the verifier refuses it, as it did not in BASE'
     accepted = base[0] == 'accepted', new[0] == 'accepted'
     if accepted == (True, True) and base != new: return 'FAIL', f'another result: {base[1]}, {new[1]}'
+    if name in takes or name in d3:
+        said, wanted = errors(new[1]) if not accepted[1] else [], d3[name] if name in d3 else TAKE
+        if not accepted[1] and not (said and all(wanted in e for e in said)): return 'FAIL', f'refused for another reason than {wanted!r}: {said[:1]}'
+        if name in d3: return ('REFUSED_D3', '') if accepted == (True, False) else ('FAIL', 'in refused_d3.txt, but '+('NEW accepts it' if accepted[1] else 'BASE refuses it'))
     if contract is None: return ('RIGHT', '') if all(accepted) else ('REFUSED', '') if not any(accepted) else ('OTHER_KIND', f'{base[0]}, {new[0]}')
     if accepted == (False, True): return 'FAIL', 'a new way: BASE refuses it'
     if (accepted == (True, True) and contract != 'once') != (name in known): return 'FAIL', 'not in known_555.txt' if name not in known else 'in known_555.txt, but it is something else now: take it out'
@@ -113,14 +131,22 @@ def judge(name, contract, base, new, known):
 def listed():
     with open(HERE+'/known_555.txt') as f: return {l for l in f.read().splitlines() if l and not l.startswith('#')}
 
+def refused_d3():
+    """The programs that are refused on purpose, with how their error starts."""
+    with open(HERE+'/refused_d3.txt') as f: return {n: e for n, _, e in (l.split('\t') for l in f.read().splitlines() if not l.startswith('#'))}
+
+def ledger():
+    """The programs of the ledger that M4 has to refuse, with the test that takes the place of each."""
+    with open(LEDGER) as f: return {f'{r[1]} | {r[2]}': r[8] for r in (l.split('\t') for l in f.read().splitlines()[1:]) if r[7] == 'M4'}
+
 if __name__ == '__main__':
-    every, known = list(programs()), listed()
+    every, known, takes, d3 = list(programs()), listed(), ledger(), refused_d3()
     with cf.ThreadPoolExecutor(8) as ex: got = list(ex.map(lambda p: [outcome(c, p[2]) for c in sys.argv[1:3]], every))
-    rows = [(name, contract or '-', *judge(name, contract, *g, known)) for (name, contract, _), g in zip(every, got)]
+    rows = [(name, contract or '-', *judge(name, contract, *g, known, takes, d3)) for (name, contract, _), g in zip(every, got)]
     with open(sys.argv[3], 'w') as o: o.write('program\tcontract\tstatus\twhy\n'); o.writelines('\t'.join(r)+'\n' for r in rows)
     count = collections.Counter((r[1], r[2]) for r in rows); fail = [r for r in rows if r[2] in ('FAIL', 'LOST')]
     for r in fail[:60]: print(*r, sep=' | ')
-    unknown = known-{r[0] for r in rows}
-    if unknown: print(f'FAIL: {len(unknown)} programs of known_555.txt are not planned')
+    unknown = (known | set(takes) | set(d3))-{r[0] for r in rows}
+    if unknown: print(f'FAIL: {len(unknown)} programs of known_555.txt, refused_d3.txt or the ledger are not planned')
     for contract in ('once', 'promise', 'many', '-'): print(f'{contract:8}', ', '.join(f'{n} {s}' for (c, s), n in sorted(count.items()) if c == contract))
     print(f'{len(every)} programs, {len(fail)} FAIL or LOST, {len(known)} known mistakes of #555, which are no pass'); sys.exit(1 if fail or unknown else 0)

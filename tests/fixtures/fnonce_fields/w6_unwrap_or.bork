@@ -1,0 +1,19 @@
+// TAKES: pattern `x`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun once(f: FnOnce() -> i32): i32 { return f() }
+fun same<T>(o: T?): T? { return o }
+fun unwrapOr<T>(o: T?, d: T): T {
+    return when (same(o)) {
+        Some(x) => { x }
+        None => { d }
+    }
+}
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val f: (FnOnce() -> i32)? = Some(move c)
+    val x: FnOnce() -> i32 = { -> 1 }
+    val y: FnOnce() -> i32 = { -> 1 }
+    return once(unwrapOr(f, x)) * 10 + once(unwrapOr(f, y))
+}

@@ -1,0 +1,83 @@
+# Programs of fnonce.py that run an `FnOnce` of a field once and are refused on purpose (#555, D-M4-1): nothing proves that the object has one owner. Name, reason, how the error starts, with tabs.
+# Frozen before the rule was written, against fae8edf. test_search.py pins the text: a new line needs the word of the owner of the project, and is no way to make fnonce.py green.
+field, this. | once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | either branch	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | closure, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | closure, FnOnce parameter	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | closure by name, once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | closure by name, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | handed on	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, this. | beside a write	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field, bare | handed on	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+field of a local | once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | either branch	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | closure, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | closure, FnOnce parameter	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | closure by name, once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | closure by name, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | handed on	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a local | beside a write	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+field of a field | once	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | either branch	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | closure, FnOnce bound	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | closure, FnOnce parameter	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | closure by name, once	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | closure by name, FnOnce bound	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | handed on	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field of a field | beside a write	D2: the owner of the outer object proves nothing about the inner one	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | once	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | either branch	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | closure, FnOnce bound	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | closure, FnOnce parameter	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | closure by name, once	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | closure by name, FnOnce bound	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | handed on	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind an ArenaRef | beside a write	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | once	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | either branch	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | closure, FnOnce bound	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | closure, FnOnce parameter	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | closure by name, once	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | closure by name, FnOnce bound	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | handed on	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+field behind a Ref | beside a write	a shared handle: every copy of it reaches the same object	cannot take an `FnOnce` out of field `o`
+generic field | once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | either branch	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | closure, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | closure, FnOnce parameter	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | closure by name, once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | closure by name, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | handed on	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+generic field | beside a write	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | either branch	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | closure, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | closure, FnOnce parameter	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | closure by name, once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | closure by name, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | handed on	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, this. | beside a write	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | either branch	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | closure, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | closure, FnOnce parameter	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | closure by name, once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | closure by name, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | handed on	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field, bare | beside a write	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | either branch	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | closure, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | closure, FnOnce parameter	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | closure by name, once	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | closure by name, FnOnce bound	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | handed on	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+annotated alias of a field | beside a write	`this` is a borrow: the method does not own the object	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | either branch	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | closure, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | closure, FnOnce parameter	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | closure by name, once	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | closure by name, FnOnce bound	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | handed on	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`
+alias of a field of a local | beside a write	`val j = k` makes an alias without `move`: owning the name of the object proves nothing	cannot take an `FnOnce` out of field `o`

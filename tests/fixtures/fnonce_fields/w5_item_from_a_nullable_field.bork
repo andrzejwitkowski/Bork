@@ -1,0 +1,22 @@
+// TAKES: pattern `g`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+class Src {
+    o: (FnOnce() -> i32)?
+    left: i32
+}
+impl Iterator for Src {
+    type Item = FnOnce() -> i32
+    fun next(): (FnOnce() -> i32)? {
+        if (this.left == 0) { return None }
+        this.left = this.left - 1
+        return this.o
+    }
+}
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    var t = 0
+    for (g in Src(Some(move c), 2)) { t = t * 10 + g() }
+    return t
+}
