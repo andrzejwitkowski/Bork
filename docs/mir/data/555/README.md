@@ -1,4 +1,4 @@
-# #555 B (M4): an `FnOnce` that comes out of a container runs twice
+# #555, M4 to M6: an `FnOnce` that comes out of a container runs twice, and one with an inferred type is called
 
     KEEP
     CAUSE: an object, an enum or an optional can have an alias without `move` (`val j = k`), and a read of what it holds leaves it there. So a field, a payload or a `T?` gave the same `FnOnce` as often as asked
@@ -7,11 +7,12 @@
     VERIFIER: with the rule of the type checker turned off, all 83 get to the MIR verifier, and it refuses each for the `FnOnce` that leaves its container
     CORPUS: 826 programs: 538 with the same machine code, 288 refused with the same words, no difference
     FNONCE: 896 programs: 0 FAIL, 0 LOST, `known_555.txt` is empty. 81 that run it once are refused on purpose, by name and by error (`refused_d3.txt`, frozen before the rule was written)
-    MUTATIONS: 46 of 46 of the compiler (`mutations.txt`) and 41 of 41 of the scripts caught
+    MUTATIONS: 49 of 49 of the compiler (`mutations.txt`) and 45 of 45 of the scripts caught
     WORK: no new walk. One question for each read of a field, `!!`, `?:` and name in a pattern, up to 10,000 of each; none in a body without these. One typed place for each operand that is a projection
-    NOT IN HERE: a name with an inferred `FnOnce` type still cannot be called (M6), RFC 0007 still has the text from before (M5), and `!!` and `?:` on a plain `(() -> i32)?` still end in an internal error
+    M6: a name with an inferred `FnOnce` type is called, once. 29 shapes with the type written down and inferred end alike, and 7 programs of fnonce.py run now, by name and result (`accepted_m6.txt`)
+    NOT IN HERE: `!!` and `?:` on a plain `(() -> i32)?` still end in an internal error
 
-Base fae8edf, one runtime archive for both (sha256 e997f09815c5cd90..). No change to the runtime, the ABI, or the machine code of a program that was accepted.
+M5 is the text of RFC 0007 and of the language documentation. Base fae8edf, one runtime archive for both (sha256 e997f09815c5cd90..). No change to the runtime, the ABI, or the machine code of a program that was accepted.
 
 ## The two rules
 
@@ -34,6 +35,12 @@ both, so the node says what the field holds (`field_ty`), and the substitution a
 
 Besides the 81: `when (E.A(move c))`, `if val g = (Some(move c))`, `when (move e)`, `when (mk())` and a `for` over an iterator with `Item = FnOnce` (`d4_*` in `tests/fnonce_fields.rs`). Neither a call nor `move`
 proves one owner, and a literal gets no exception (D3). No program of the corpus does any of it.
+
+## The name with an inferred type
+
+#556 refused `p()` when the type of `p` was inferred to be an `FnOnce`, because nothing counted the calls then. M3 made a call move the name, and the effect of the call is written down when the body is solved, so it
+does not matter when the type was found. The refusal is gone and nothing took its place. `an_inferred_fnonce_is_called_like_one_that_is_written_down` (`tests/m3_fnonce_call_effects.rs`) has each shape twice: calls,
+aliases, shadowing, branches and joins, loops, a second value, closures in closures, type parameters, and the order of the callee and its arguments. The type still has to be known at the call.
 
 ## What the harness takes for a refusal
 

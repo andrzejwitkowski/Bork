@@ -196,7 +196,7 @@ A closure is a pointer to an **environment** `{ code pointer, captures… }` (RF
 | Plain, assigns (`FnMut`) | the current region's arena | the **addresses** of the outer variables |
 | `move` | the current region, or the **result sink** when the function returns a closure | owned: numbers copied, a `String` or array copied into that arena (so it outlives the callee) |
 
-A plain closure that captures anything holds borrows, so it cannot leave the region of what it captures (no `var`, field, array element or return). A `move` closure can: its environment goes to the caller's arena through the same result-sink convention as a returned `String`. Captures that need a registered drop (objects, `Ref`, `Vec`, nullables) and `FnOnce` closures are not lowered yet.
+A plain closure that captures anything holds borrows, so it cannot leave the region of what it captures (no `var`, field, array element or return). A `move` closure can: its environment goes to the caller's arena through the same result-sink convention as a returned `String`. A capture that needs a registered drop (a `Ref`, a `Vec` of them) is released with that arena, also if the closure is an `FnOnce` that is never called.
 
 ### Borrow (`&`)
 
