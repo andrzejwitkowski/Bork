@@ -308,4 +308,51 @@ mod tests {
     fn nested(depth: usize) -> String {
         (0..depth).fold("one(r)".to_string(), |body, _| format!("call({{ -> {body} }})"))
     }
+
+    /// The rule for an `FnOnce` in a container asks one question for each read of a field, `!!`, `?:` and name in a pattern, looks into each pattern once, and asks nothing of a body that
+    /// has none of these. No walk is added for it: `a_body_is_settled_in_one_walk_and_each_instance_in_one` counts those.
+    #[test]
+    fn the_rule_for_an_fnonce_asks_once_for_each_place() {
+        use crate::hir::HirArm;
+        let head = "class K {\n    o: FnOnce() -> i32\n    n: i32\n}\nclass G<T> {\n    o: T\n    n: i32\n}\nenum E {\n    A(n: i32, f: FnOnce() -> i32),\n    B,\n}\nfun read<T>(g: &G<T>): i32 { return g.n + g.n }\n";
+        let body = |lines: String| format!("{head}fun main(): i32 {{\n    val k = K({{ -> 6 }}, 1)\n    val e = E.A(1, {{ -> 6 }})\n    var s = 0\n{lines}    return s\n}}\n");
+        let asked = |source: &str| {
+            let program = crate::parse(source).unwrap();
+            takes::WORK.set((0, 0));
+            let mut checked = crate::typeck::check_with_members(&program);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics.first());
+            assert!(crate::mono::check_instances(&checked.hir, &mut checked.tcx).is_empty());
+            takes::WORK.get()
+        };
+        let lines = |n: usize, line: &str| body(line.repeat(n));
+        let base = asked(&body(String::new()));
+        assert_eq!(base, (2, 0), "`g.n + g.n`");
+        for n in [100, 1000, 10_000] {
+            assert_eq!(asked(&lines(n, "    s = s + 1\n")), base, "numbers, {n}");
+            assert_eq!(asked(&lines(n, "    s = s + k.n\n")), (2 + n, 0), "fields, {n}");
+            // The four patterns of a `when`, `E.A(m, _)`, `m`, `_` and `E.B`, once each, and one question for the name.
+            assert_eq!(asked(&lines(n, "    s = s + when e {\n        E.A(m, _) => { m }\n        E.B => { 0 }\n    }\n")), (2 + n, 4 * n), "arms, {n}");
+        }
+        for n in [10, 100, 1000] {
+            let types: String = (0..n).map(|k| format!("class C{k} {{ id: i32 }}\n")).collect();
+            let calls: String = (0..n).map(|k| format!("    val g{k} = G(C{k}(1), 1)\n    s = s + read(&g{k})\n")).collect();
+            assert_eq!(asked(&format!("{types}{}", body(calls))), (2 + 2 * n, 0), "instances, {n}");
+        }
+        // One pattern in another, `n` deep. The parser does not get that far.
+        let tcx = TyCtx::new(&crate::defs::DefTable::default());
+        let (ty, span) = (tcx.prim_id(Prim::I32), crate::span::Span::default());
+        for n in [100, 1000, 10_000] {
+            let pat = (0..n).fold(HirPat { kind: HirPatKind::Wildcard, ty, span }, |inner, _| HirPat { kind: HirPatKind::Some(Box::new(inner)), ty, span });
+            let e = HirExpr::new(HirExprKind::Match { scrutinee: Box::new(HirExpr::new(HirExprKind::None, ty)), arms: vec![HirArm { pat, body: HirBlock { stmts: Vec::new(), span: None, statement_spans: Vec::new(), unsafe_: false } }] }, ty);
+            takes::WORK.set((0, 0));
+            assert!(e.fnonce_takes(&tcx, |t| tcx.is_fnonce(t), |_, _| false).is_empty());
+            assert_eq!(takes::WORK.get(), (0, n + 1), "nested, {n}");
+            // Taken apart from the outside: dropping it whole would recurse as deep.
+            let HirExprKind::Match { mut arms, .. } = e.kind else { unreachable!() };
+            let mut rest = arms.pop().map(|a| a.pat);
+            while let Some(HirPat { kind: HirPatKind::Some(inner), .. }) = rest {
+                rest = Some(*inner);
+            }
+        }
+    }
 }

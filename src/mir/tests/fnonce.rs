@@ -290,3 +290,22 @@ fn without_the_rule_of_the_type_checker_the_verifier_refuses_every_program() {
     }
     assert_eq!((files.len(), routes.into_iter().collect::<Vec<_>>().join(" ")), (83, "k555 w1 w2 w3 w4 w5 w6 w7 w8".to_string()));
 }
+
+/// Each operand that is a projection is typed once for the rule, in as many steps as the projection has, and each edge into an arm of a `Match` is looked at once for each visit of its block.
+#[test]
+fn the_rule_takes_linear_work() {
+    let work = |blocks: Vec<(Vec<StmtKind>, TermKind)>| {
+        crate::mir::reset_work();
+        assert_eq!(said(blocks), Vec::<String>::new());
+        let w = crate::mir::work();
+        (w.fnonce_projections, w.fnonce_proj_steps, w.match_edges)
+    };
+    let number_of = |deep: usize| copy(at(11, (0..deep).map(|_| Proj::Deref).chain([Proj::Field(1)]).collect()));
+    for n in [100, 1000, 10_000] {
+        assert_eq!(work(vec![((0..n).map(|_| set(p(5), copy(p(0)))).collect(), TermKind::Return)]), (0, 0, 0), "locals, {n}");
+        assert_eq!(work(vec![((0..n).map(|_| set(p(5), number_of(1))).collect(), TermKind::Return)]), (n, 2 * n, 0), "operands, {n}");
+        assert_eq!(work(vec![(vec![set(p(5), number_of(n - 1))], TermKind::Return)]), (1, n, 0), "one projection of {n} steps");
+        let arms = (0..n).map(|i| arm(MirPat::Lit(crate::ast::PatLit::Int(i as i64)), vec![], 1)).chain([arm(MirPat::Wildcard, vec![], 1)]).collect();
+        assert_eq!(work(vec![(vec![], matching(p(0), arms)), (vec![], TermKind::Return)]), (0, 0, n + 1), "arms, {n}");
+    }
+}

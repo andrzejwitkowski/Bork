@@ -102,6 +102,39 @@ fn a_call_of_a_generic_field_goes_by_what_it_holds() {
     assert_eq!(kinds_of(&src("move (n) { x ->\n        n = n + x\n        n\n    }")).0, ClosureKind::FnMut);
 }
 
+/// D-M4-2 of #555: a write through a `Ref` that the closure opens itself writes no capture, so the closure stays an `Fn`; so does the call of an `FnMut` behind it. What the closure
+/// reaches without a `Ref`, or through a view that was opened outside, is written like any capture.
+#[test]
+fn a_call_through_a_reference_is_a_write_through_a_reference() {
+    use ClosureKind::{Fn, FnMut};
+    let src = |before: &str, body: &str| {
+        format!(
+            "class Q {{\n    on: FnMut(i32) -> i32\n    n: i32\n}}\nfun other(f: FnMut(i32) -> i32, k: Q, r: Ref<Q>, a: ArenaRef<Q>) {{\n    {before}\n    val c = {{ -> {body} }}\n}}"
+        )
+    };
+    let opened = |value: &str| format!("if val x = {value} {{ x.on(1) }} else {{ 0 }}");
+    for (before, body, kind) in [
+        ("", opened("r"), Fn),
+        ("", opened("a"), Fn),
+        ("", "if val x = r {\n        val g = x.on\n        g(1)\n    } else { 0 }".into(), Fn),
+        ("", "if val x = r {\n        x.n = x.n + 1\n        x.n\n    } else { 0 }".into(), Fn),
+        ("val s = r", opened("s"), Fn),
+        ("", "f(1)".into(), FnMut),
+        ("", "\n        val g = f\n        g(1)\n    ".into(), FnMut),
+        ("", "k.on(1)".into(), FnMut),
+        ("", "\n        val g = k.on\n        g(1)\n    ".into(), FnMut),
+        ("", "\n        k.n = 2\n        k.n\n    ".into(), FnMut),
+        ("val j = k", "j.on(1)".into(), FnMut),
+    ] {
+        assert_eq!(kinds_of(&src(before, &body)).0, kind, "{before} {body}");
+    }
+    // A view that is opened outside is a capture, for a write and for a call.
+    for body in ["x.on(1)", "\n            x.n = 2\n            x.n\n        "] {
+        let src = format!("class Q {{\n    on: FnMut(i32) -> i32\n    n: i32\n}}\nfun fn2<F: Fn() -> i32>(h: F): i32 {{ return h() }}\nfun other(r: Ref<Q>): i32 {{\n    return if val x = r {{ fn2({{ -> {body} }}) }} else {{ 0 }}\n}}");
+        assert!(said(&src).iter().any(|m| m.contains("the closure is `FnMut`")), "{src}: {:?}", said(&src));
+    }
+}
+
 fn said(src: &str) -> Vec<String> {
     diags_of(src).into_iter().map(|d| d.message).collect()
 }
