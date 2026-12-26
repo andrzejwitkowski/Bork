@@ -238,6 +238,20 @@ fn b7_an_instance_that_is_not_reached_is_not_checked() {
     runs("b7_not_reached", src, 3);
 }
 
+/// With a bound the definition says enough: it is refused where it stands, called or not.
+#[test]
+fn b8_a_bound_is_enough_to_refuse_the_definition() {
+    for (name, body, place) in [
+        ("field", "fun go<F: FnOnce() -> i32>(g: G<F>): i32 { return g.o() }", "field `o`"),
+        ("optional", "fun go<F: FnOnce() -> i32>(o: F?): i32 {\n    val g = o!!\n    return 1\n}", "an optional with `!!`"),
+        ("safe_field", "fun go<F: FnOnce() -> i32>(r: Ref<G<F>>): i32 {\n    val g = r?.o\n    return 1\n}", "field `o`"),
+    ] {
+        let src = format!("class G<T> {{ o: T }}\n{body}\nfun main(): i32 {{ return 0 }}\n");
+        let said: Vec<String> = check(&src).diagnostics.into_iter().map(|d| d.message).collect();
+        assert!(said.len() == 1 && said[0].starts_with(&format!("cannot take an `FnOnce` out of {place}")), "{name}: {said:#?}");
+    }
+}
+
 // What stays legal.
 
 #[test]
@@ -254,6 +268,7 @@ fn c1_an_object_with_an_fnonce_is_built_written_and_shared() {
 fn c2_a_container_is_copied_and_looked_at() {
     runs("c2_optional_field_read", &program("", "    val h = HN(Some(move c))\n    val o = h.o\n    return 4"), 4);
     runs("c2_optional_field_read_safely", &program("", "    val r: Ref<HN> = HN(Some(move c))\n    val o = r?.o\n    return 4"), 4);
+    runs("c2_generic_optional_field_read_safely", &program("class GN<T> { o: T? }\nfun peek<T>(r: Ref<GN<T>>): i32 {\n    val o = r?.o\n    return 4\n}", "    val r: Ref<GN<FnOnce() -> i32>> = GN(Some(move c))\n    return peek(r)"), 4);
     runs("c2_is_none", &program("", "    val h = HN(Some(move c))\n    return if (h.o == None) { 1 } else { 4 }"), 4);
     runs("c2_is_not_none", &program("", "    val h = HN(Some(move c))\n    return if (None != h.o) { 4 } else { 1 }"), 4);
     runs("c2_wildcard", &program("", "    val h = HN(Some(move c))\n    return when h.o {\n        Some(_) => { 4 }\n        None => { 1 }\n    }"), 4);

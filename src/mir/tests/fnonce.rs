@@ -148,6 +148,9 @@ fn a_read_is_judged_by_its_statement() {
     // A bare source is used up by both.
     has(&one(vec![set(p(14), take(p(3))), promoted(p(14)), promoted(p(14))]), "_14 is read after it was moved");
     has(&one(vec![promoted(p(3))]), "FnOnce: Promote copies bare FnOnce local `_3` without moving it");
+    // The registration of a drop looks at its place and takes nothing out.
+    let registered = |place| one(vec![StmtKind::RegisterDrop { arena: current.clone(), place, glue: DropGlue::Enum("E".into()) }]);
+    assert_eq!((registered(field()), registered(p(7))), (vec![], vec![]));
     // A borrow looks at it. One that makes an owner does not.
     let borrow = |dst, src| StmtKind::Borrow { dst: p(dst), src, rw: false };
     pair("Borrow of a field", one(vec![borrow(4, field())]), VIEW, one(vec![borrow(6, field())]));
