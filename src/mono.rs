@@ -246,7 +246,6 @@ fn class_instances(tcx: &TyCtx, ty: TyId, seen: &mut HashSet<TyId>, out: &mut Ve
 struct Collector<'a> {
     hir: &'a HirProgram,
     by_name: HashMap<&'a str, usize>,
-    classes: HashMap<&'a str, &'a HirClass>,
     /// `(index in hir.functions, type arguments)` -> index in `instances`.
     keys: HashMap<(usize, Vec<TyId>), usize>,
     instances: Vec<Instance>,
@@ -558,7 +557,6 @@ impl<'a> Collector<'a> {
         Collector {
             hir,
             by_name,
-            classes: hir.classes.iter().map(|c| (c.name.as_str(), c)).collect(),
             keys: HashMap::new(),
             instances: Vec::new(),
             origins: Vec::new(),
@@ -641,7 +639,6 @@ impl<'a> Collector<'a> {
         function.params.iter_mut().for_each(|param| param.ty = substitute(param.ty));
         function.return_ty = substitute(function.return_ty);
         hir::resolve_types(&mut function.body, &mut substitute);
-        let declared_nullable = |class: &str, field: usize| self.classes.get(class).is_some_and(|c| tcx.is_nullable(c.fields[field].ty));
         let mut fnonce_takes = Vec::new();
         let mut stored_closure_errors = Vec::new();
         let mut visit = 0usize;
@@ -650,7 +647,7 @@ impl<'a> Collector<'a> {
             visit += 1;
             // The type checker could not know that `T` is a reference or an `FnOnce`.
             e.settle_use(tcx);
-            fnonce_takes.extend(e.fnonce_takes(tcx, |ty| tcx.is_fnonce(ty), declared_nullable));
+            fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty)));
             if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
                 if let (Some(recv), Some(arg)) = (args.first(), args.last()) {
                     if tcx.is_callable(arg.ty)

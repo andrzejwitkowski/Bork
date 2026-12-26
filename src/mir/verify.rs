@@ -17,6 +17,7 @@
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
@@ -319,15 +320,15 @@ impl Verifier<'_> {
             let Some(term) = &body.blocks[bi].term else { continue };
             for (i, next) in term.kind.successors().into_iter().enumerate() {
                 let n = next.0 as usize;
-                let mut merged = match at.get(&n) {
-                    None => st.clone(),
-                    Some(old) => ValueState { init: old.init.intersection(&st.init).copied().collect(), moved: old.moved.union(&st.moved).copied().collect() },
+                // The successors of a `Match` are its arms, and each edge has a state of its own, before it meets the others.
+                let edge = match &term.kind {
+                    TermKind::Match { arms, .. } => Cow::Owned(self.into_arm(&st, &arms[i])),
+                    _ => Cow::Borrowed(&st),
                 };
-                // The successors of a `Match` are its arms: a value is moved only on the way into the arm that binds it.
-                if let TermKind::Match { arms, .. } = &term.kind {
-                    count!(match_edges, 1);
-                    merged.moved.extend(self.owned_sources(&arms[i]));
-                }
+                let merged = match at.get(&n) {
+                    None => edge.into_owned(),
+                    Some(old) => ValueState { init: old.init.intersection(&edge.init).copied().collect(), moved: old.moved.union(&edge.moved).copied().collect() },
+                };
                 if at.get(&n) != Some(&merged) {
                     at.insert(n, merged);
                     work.push_back(n);
@@ -347,7 +348,19 @@ impl Verifier<'_> {
         }
     }
 
-    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator).
+    /// `st` on the way into `arm`: what it binds whole has left its source, and what it binds is there. In the other arms neither is so.
+    fn into_arm(&self, st: &ValueState, arm: &MirArm) -> ValueState {
+        count!(match_edges, 1);
+        let mut st = st.clone();
+        st.moved.extend(self.owned_sources(arm));
+        for (l, _) in &arm.bindings {
+            st.moved.remove(l);
+            st.init.insert(*l);
+        }
+        st
+    }
+
+    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator). What the arms of a `Match` bind is no part of it (`into_arm`).
     fn run_block(&mut self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
         let stmts_len = self.body.blocks[bi].stmts.len();
         for si in 0..stmts_len {
@@ -365,7 +378,14 @@ impl Verifier<'_> {
         }
         let Some(term) = &self.body.blocks[bi].term else { return };
         let mut seen = std::mem::take(&mut self.seen_moved);
-        let errs = self.apply_values_with_seen(st, &mut seen, |f| term.kind.walk(f));
+        let is_match = matches!(term.kind, TermKind::Match { .. });
+        let errs = self.apply_values_with_seen(st, &mut seen, |f| {
+            term.kind.walk(&mut |u| {
+                if !(is_match && matches!(u, Use::Local(_))) {
+                    f(u);
+                }
+            })
+        });
         self.seen_moved = seen;
         errs.into_iter().for_each(|m| on_err(None, m));
         if matches!(term.kind, TermKind::Return) {

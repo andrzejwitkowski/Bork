@@ -137,7 +137,7 @@ class Compilers(unittest.TestCase):
             ('listed', 'many', ran, no, 'FAIL'), ('listed', 'many', no, no, 'FAIL'),  # it is gone, so it goes from the list
             ('p', 'many', no, ran, 'FAIL'), ('p', 'once', no, ran, 'FAIL'), ('listed', 'many', no, ran, 'FAIL'),  # a new way
             ('p', 'once', ran, other, 'FAIL'), ('listed', 'many', ran, other, 'FAIL'), ('p', None, ran, other, 'FAIL'),
-            ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
+            ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'), ('p', 'many', ran, ('refused', 'internal compiler error: x'), 'FAIL'), ('p', 'many', ran, ('refused', 'thread panicked at x'), 'FAIL'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
         planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
         # M3 (#555 A) left 27 of 172, the audit for M4 found 50 more ways, and M4 closed them all: nothing may come back here.
@@ -160,6 +160,27 @@ class Compilers(unittest.TestCase):
         for name, base, new, status in ((put, ran, w, 'REFUSED_NOW'), (put, ran, right, 'FAIL'), (put, ran, no('type: x'), 'FAIL'), (put, w, ran, 'FAIL'), ('Fn field of a local | twice', ran, w, 'FAIL'), ('Fn field of a local | twice', right, ran, 'FAIL')):
             self.assertEqual(fnonce.judge(name, None, base, new, set())[0], status, (name, base, new))
         self.assertEqual(fnonce.outcome(self.compiler('sleep 20'), 'local f\n', 0.3), ('timeout', ''))
+
+    def test_how_the_compiler_ends_is_not_lost(self):
+        """What fnonce.py makes of a compiler that does this, from the process to the judgement: only a refusal is one, for a program that has to be refused."""
+        take = 'cannot take an `FnOnce` out of field `o`'; right = f'echo "p:1:1: error: type: {take}: nothing proves it" >&2; exit 1'.replace('`', '\\`')
+        ices = {'exit 1': f'echo "p: error: codegen: internal error: invalid MIR" >&2; exit 1', 'compiler error': 'echo "internal compiler error: invalid MIR" >&2; exit 1', 'compiler error, 101': 'echo "internal compiler error: x" >&2; exit 101',
+                'panic': 'echo "thread \'main\' panicked at src/mono.rs:1:1:" >&2; exit 1', 'panic, 101': 'echo "thread \'main\' panicked at src/mono.rs:1:1:" >&2; exit 101'}
+        # The words that are asked for do not help a compiler that dies, whatever it says beside them.
+        ices |= {f'{what}, with the error': right.replace('exit 1', end) for what, end in list(ices.items())}
+        ends = {**{what: ('ice', body) for what, body in ices.items()}, 'refusal': ('refused', right), 'another error beside it': ('refused', right.replace('exit 1', 'echo "p:2:1: error: type: x" >&2; exit 1')),
+                'another error': ('refused', 'echo "p:1:1: error: type: x" >&2; exit 1'), 'killed': ('crash', 'kill -9 $$'), 'killed, with the error': ('crash', right.replace('exit 1', 'kill -9 $$')), 'time out': ('timeout', 'sleep 20'),
+                'nothing said': ('silent', 'exit 1'), 'another exit code': ('silent', right.replace('exit 1', 'exit 2'))}
+        ran = ('accepted', 6)
+        for what, (raw, body) in ends.items():
+            got = fnonce.outcome(self.compiler(body), 'local f\n', 1); self.assertEqual(got[0], raw, what)
+            for name, contract, fine in (('d3', 'once', 'REFUSED_D3'), ('m4', 'many', 'REFUSED_NOW')):
+                self.assertEqual(fnonce.judge(name, contract, ran, got, set(), {'m4': 't'}, {'d3': take})[0], fine if what == 'refusal' else 'FAIL', (name, what))
+        # `!!` and `?:` (w7_*) ended in an internal error of BASE, which is written in the ledger. That is no refusal of NEW, and of no other program.
+        ice, no = (fnonce.outcome(self.compiler(b), 'local f\n') for b in (ices['exit 1'], right))
+        for name, base, new, status in (('w7', ice, no, 'REFUSED'), ('w7', ice, ice, 'FAIL'), ('w7', no, ice, 'FAIL'), ('m4', ice, no, 'FAIL'), ('p', ice, no, 'FAIL'), ('p', ice, ice, 'FAIL')):
+            self.assertEqual(fnonce.judge(name, 'many', base, new, set(), {'m4': 't', 'w7': 't'}, {}, {'w7'})[0], status, (name, base[0], new[0]))
+        self.assertEqual(sorted(n.split(' ')[0] for n in fnonce.dies_in_base()), sorted(t for t in fnonce.ledger().values() if t.startswith('w7_')))
 
     def test_the_list_of_what_is_refused_on_purpose_is_frozen(self):
         d3, planned = fnonce.refused_d3(), {p[0]: p[1] for p in fnonce.programs()}

@@ -38,6 +38,8 @@ fn taken(name: &str, src: &str, place: &str) {
 /// The program is accepted, its MIR passes the verifier, and it ends with `exit` without a leak in every configuration.
 fn runs(name: &str, src: &str, exit: i32) {
     check_and_verify_mir(name, src);
+    #[cfg(feature = "lsp")]
+    assert!(bork::lsp::diagnostics_for_source(src).is_empty(), "{name}: the LSP");
     #[cfg(feature = "codegen")]
     common::run_all_modes(name, src, exit);
     let _ = exit;
@@ -275,6 +277,55 @@ fn c2_a_container_is_copied_and_looked_at() {
     runs("c2_the_other_payload", &program("", "    val e = E.A(move c, 4)\n    return when (id(e)) {\n        E.A(_, m) => { m }\n        E.B => { 1 }\n    }"), 4);
     runs("c2_viewed_twice", &program("", "    val f: (FnOnce() -> i32)? = Some(move c)\n    val a = if val g = f { 1 } else { 0 }\n    val b = if val g = f { 1 } else { 0 }\n    return a + b"), 2);
     runs("c2_enum_through_a_call", &program("", "    val e = E.A(move c, 4)\n    return when (id(e)) {\n        E.B => { 1 }\n        d => { 4 }\n    }"), 4);
+}
+
+/// `r?.o` copies the optional that is in the field, or makes one around the `FnOnce` that is there. What the field holds decides, not how the class writes it: `T?` with `T` an `FnOnce`
+/// and `T` with `T` an `FnOnce?` are the same field.
+#[test]
+fn c5_an_optional_field_is_copied_however_it_is_declared() {
+    let items = |generic: &str| format!("class Maybe<T> {{ o: T? }}\nclass Raw<T> {{ o: T }}\n{generic}");
+    const ONCE: &str = "FnOnce() -> i32";
+    let whole = |handle: &str, holder: &str, value: &str, then: &str| format!("    val r: {handle}<{holder}> = {value}\n{then}");
+    let read = "    val o = r?.o\n    return 4";
+    for handle in ["Ref", "ArenaRef"] {
+        let (maybe, raw) = (format!("Maybe<{ONCE}>"), format!("Raw<({ONCE})?>"));
+        let (in_maybe, in_raw) = ("Maybe(Some(move c))", "Raw(Some(move c))");
+        runs(&format!("c5_maybe_{handle}"), &program(&items(""), &whole(handle, &maybe, in_maybe, read)), 4);
+        runs(&format!("c5_raw_{handle}"), &program(&items(""), &whole(handle, &raw, in_raw, read)), 4);
+        // The type is known on the instance only.
+        for (name, field, holder, value) in [("maybe", "Maybe<T>", &maybe, in_maybe), ("raw", "Raw<T?>", &raw, in_raw)] {
+            let generic = format!("fun peek<T>(r: {handle}<{field}>): i32 {{\n{read}\n}}");
+            runs(&format!("c5_generic_{name}_{handle}"), &program(&items(&generic), &whole(handle, holder, value, "    return peek(r)")), 4);
+        }
+        // What is in the optional does not come out of it.
+        taken(&format!("c5_payload_{handle}"), &program(&items(""), &whole(handle, &raw, in_raw, "    return if val g = (r?.o) { g() } else { 0 }")), "pattern `g`");
+        taken(&format!("c5_unwrapped_{handle}"), &program(&items(""), &whole(handle, &raw, in_raw, "    val o = r?.o\n    val g = o!!\n    return g()")), "an optional with `!!`");
+        // And an `FnOnce` that is no optional does not get into a new one.
+        let once = format!("Raw<{ONCE}>");
+        taken(&format!("c5_once_{handle}"), &program(&items(""), &whole(handle, &once, "Raw(move c)", read)), "field `o`");
+        let generic = format!("fun peek<T>(r: {handle}<Raw<T>>): i32 {{\n{read}\n}}");
+        taken(&format!("c5_generic_once_{handle}"), &program(&items(&generic), &whole(handle, &once, "Raw(move c)", "    return peek(r)")), "field `o`");
+    }
+    runs("c5_plain", &program(&items(""), &format!("    val b: Raw<({ONCE})?> = Raw(Some(move c))\n    val o = b.o\n    return if (b.o == None) {{ 1 }} else {{ 4 }}")), 4);
+}
+
+/// `r?.o` of a `Raw<T>` whose `T` is an optional is an optional in an optional. The rule has nothing to say about it, and it is no way out: code generation has no such value, of an
+/// `FnOnce` or of a number.
+#[test]
+fn b9_an_optional_of_an_optional_is_not_built() {
+    for (name, inner, value) in [("fnonce", "(FnOnce() -> i32)?", "Some(move c)"), ("number", "i32?", "Some(3)")] {
+        let src = program("class Raw<T> { o: T }\nfun peek<T>(r: Ref<Raw<T>>): i32 {\n    val o = r?.o\n    return 4\n}", &format!("    val r: Ref<Raw<{inner}>> = Raw({value})\n    return peek(r)"));
+        assert!(check(&src).is_ok(), "{name}: {:?}", check(&src).diagnostics);
+        #[cfg(feature = "codegen")]
+        {
+            let file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("b9_{name}_{}.bork", std::process::id()));
+            std::fs::write(&file, &src).unwrap();
+            let built = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).arg("build").arg("-o").arg(file.with_extension("out")).arg(&file).output().unwrap();
+            let stderr = String::from_utf8_lossy(&built.stderr);
+            assert!(built.status.code() == Some(1) && stderr.contains("`?.` of an enum field is not supported by codegen yet"), "{name}: {stderr}");
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
 }
 
 /// A pattern that is a name alone takes the whole value: that is a move, not a way out of a container.

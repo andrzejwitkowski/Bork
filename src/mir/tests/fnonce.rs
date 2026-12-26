@@ -312,3 +312,72 @@ fn the_rule_takes_linear_work() {
         assert_eq!(work(vec![(vec![], matching(p(0), arms)), (vec![], TermKind::Return)]), (0, 0, n + 1), "arms, {n}");
     }
 }
+
+// What a `Match` binds is there in its arm, and only there (review of #563). It is a fact of the edge, as the move of the source is.
+
+const UNSET: &str = "_4 is read before it was assigned on every path";
+
+fn goto(b: u32) -> TermKind {
+    TermKind::Goto(BlockId(b))
+}
+/// `_4` is used up.
+fn used() -> Vec<StmtKind> {
+    vec![set(p(14), take(p(4)))]
+}
+/// A closure of its own for `_l`.
+fn made(l: u32) -> StmtKind {
+    StmtKind::Assign(p(l), Rvalue::Closure { function: "c".into(), captures: vec![], modes: vec![], owned_refs: vec![], arena: ArenaTarget::Current })
+}
+fn other(target: u32) -> MirArm {
+    arm(MirPat::Wildcard, vec![], target)
+}
+
+#[test]
+fn a_binding_is_assigned_in_its_own_arm_only() {
+    let of = |first: Vec<StmtKind>, second: Vec<StmtKind>| said(vec![(vec![], matching(p(3), vec![bind(4, p(3), 1), other(2)])), (first, goto(3)), (second, goto(3)), (vec![], TermKind::Return)]);
+    pair("read in the other arm", of(vec![], used()), UNSET, of(used(), vec![]));
+    // So is any other value, and a view.
+    let number_of = |first: Vec<StmtKind>, second: Vec<StmtKind>| {
+        let pat = MirPat::Variant { enum_name: "E".into(), index: 0, fields: vec![MirPat::Wildcard, MirPat::Bind] };
+        said(vec![(vec![], matching(p(7), vec![arm(pat, vec![(5, at(7, vec![Proj::Variant(0), Proj::Field(1)]))], 1), other(2)])), (first, goto(3)), (second, goto(3)), (vec![], TermKind::Return)])
+    };
+    let read = || vec![set(p(0), copy(p(5)))];
+    pair("a number", number_of(vec![], read()), "_5 is read before it was assigned on every path", number_of(read(), vec![]));
+    let view_of = |first: Vec<StmtKind>, second: Vec<StmtKind>| said(vec![(vec![], matching(p(3), vec![bind(6, p(3), 1), other(2)])), (first, goto(3)), (second, goto(3)), (vec![set(p(4), take(p(3)))], TermKind::Return)]);
+    let looked = || vec![set(p(15), copy(p(6)))];
+    // The view does not use the source up: it is moved after the join, whichever arm was taken.
+    pair("a view", view_of(vec![], looked()), "_6 is read before it was assigned on every path", view_of(looked(), vec![]));
+}
+
+#[test]
+fn a_moved_local_comes_back_only_in_the_arm_that_binds_it() {
+    let of = |first: Vec<StmtKind>, second: Vec<StmtKind>| {
+        let gone = vec![made(4), set(p(14), take(p(4)))];
+        said(vec![(gone, matching(p(3), vec![bind(4, p(3), 1), other(2)])), (first, goto(3)), (second, goto(3)), (vec![], TermKind::Return)])
+    };
+    pair("moved before the match", of(vec![], used()), "_4 is read after it was moved", of(used(), vec![]));
+}
+
+#[test]
+fn a_binding_reaches_a_join_from_every_arm_or_not_at_all() {
+    let of = |second: MirArm| said(vec![(vec![], matching(p(3), vec![bind(4, p(3), 1), second])), (vec![], goto(3)), (vec![], goto(3)), (used(), TermKind::Return)]);
+    pair("bound in one arm", of(other(2)), UNSET, of(bind(4, p(3), 2)));
+    // The same with one block for both arms: each edge brings its own state.
+    let shared = |second: MirArm, then: Vec<StmtKind>| said(vec![(vec![], matching(p(3), vec![bind(4, p(3), 1), second])), (then, TermKind::Return)]);
+    pair("one block, bound by one", shared(other(1), used()), UNSET, shared(bind(4, p(3), 1), used()));
+    pair("one block, moved by one", shared(other(1), vec![set(p(14), take(p(3)))]), GONE, shared(other(1), vec![]));
+    let twice = |arms: Vec<MirArm>, then: Vec<StmtKind>| said(vec![(vec![], matching(p(3), arms)), (then, TermKind::Return)]);
+    pair("one block, three arms", twice(vec![bind(4, p(3), 1), bind(4, p(3), 1), other(1)], used()), UNSET, twice(vec![bind(4, p(3), 1), bind(4, p(3), 1), bind(4, p(3), 1)], used()));
+}
+
+#[test]
+fn a_binding_in_a_loop_is_assigned_each_time_round() {
+    // bb1 matches `_3` and binds `_4`, bb2 uses it up and goes round again, the other arm is the only way out, to bb3.
+    let of = |first: Vec<StmtKind>, fresh: bool, out: Vec<StmtKind>| {
+        let value = if fresh { vec![made(3)] } else { vec![] };
+        said(vec![(first, goto(1)), (value, matching(p(3), vec![bind(4, p(3), 2), other(3)])), (used(), goto(1)), (out, TermKind::Return)])
+    };
+    pair("the source is not made again", of(vec![], false, vec![]), GONE, of(vec![], true, vec![]));
+    // `_4` is there from the start, but a round of the loop may have used it up; the arm that leaves does not bring it back.
+    pair("what a round used up", of(vec![made(4)], true, used()), "_4 is read after it was moved", of(vec![made(4)], true, vec![]));
+}

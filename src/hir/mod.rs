@@ -408,6 +408,8 @@ pub enum HirExprKind {
         field_index: usize,
         name: String,
         safe: bool,
+        /// What the field holds, with the class's parameters replaced. The expression's own type is a borrow of an object behind a borrow, and for `?.` always an optional.
+        field_ty: TyId,
     },
     PresenceMatch {
         bindings: HirConditionalBindings,

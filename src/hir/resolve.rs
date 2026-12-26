@@ -51,9 +51,7 @@ impl HirExpr {
     /// Where this expression, without its children, takes an owned `FnOnce` out of a container, and what to say there. An object, an enum or an optional may have an alias made without
     /// `move`, so nothing proves that it has one owner, and the closure stays inside for the next read (#555, D-M4-1 and D-M4-4). A copy of the container and a view of what it holds are
     /// no way out. Like [`Self::settle_use_with`], this needs the final types: it runs when a body is solved, and again on an instance.
-    ///
-    /// `declared_nullable(class, field)`: the field is written `T?`, so `r?.f` copies the optional that is there and does not make one around an `FnOnce`.
-    pub(crate) fn fnonce_takes(&self, tcx: &TyCtx, is_fnonce: impl Fn(TyId) -> bool, declared_nullable: impl Fn(&str, usize) -> bool) -> Vec<(String, Option<Span>)> {
+    pub(crate) fn fnonce_takes(&self, is_fnonce: impl Fn(TyId) -> bool) -> Vec<(String, Option<Span>)> {
         let once = |ty| {
             #[cfg(test)]
             takes::count(1, 0);
@@ -66,11 +64,9 @@ impl HirExpr {
             return found;
         }
         match &self.kind {
-            HirExprKind::ObjectField { name, class_name, field_index, safe, .. } => {
-                let ty = if *safe { tcx.base(self.ty) } else { self.ty };
-                if once(ty) && !(*safe && declared_nullable(class_name, *field_index)) {
-                    found.push((format!("cannot take an `FnOnce` out of field `{name}`: {KEEP}"), self.span));
-                }
+            // What the field holds, not the type of the read: `r?.f` is a `T?` whether it copies the optional that is there or makes one around an `FnOnce`.
+            HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {
+                found.push((format!("cannot take an `FnOnce` out of field `{name}`: {KEEP}"), self.span));
             }
             HirExprKind::Unary { op: UnaryOp::NotNullAssert, .. } if once(self.ty) => {
                 found.push((format!("cannot take an `FnOnce` out of an optional with `!!`: {KEEP}"), self.span));
@@ -155,6 +151,7 @@ fn own_types(e: &mut HirExpr, f: &mut impl FnMut(TyId) -> TyId) {
                 b.binding_ty = f(b.binding_ty);
             }
         }
+        HirExprKind::ObjectField { field_ty, .. } => *field_ty = f(*field_ty),
         HirExprKind::Match { arms, .. } => arms.iter_mut().for_each(|arm| pat(&mut arm.pat, f)),
         HirExprKind::Closure { params, captures, .. } => {
             params.iter_mut().for_each(|p| p.ty = f(p.ty));
@@ -345,7 +342,7 @@ mod tests {
             let pat = (0..n).fold(HirPat { kind: HirPatKind::Wildcard, ty, span }, |inner, _| HirPat { kind: HirPatKind::Some(Box::new(inner)), ty, span });
             let e = HirExpr::new(HirExprKind::Match { scrutinee: Box::new(HirExpr::new(HirExprKind::None, ty)), arms: vec![HirArm { pat, body: HirBlock { stmts: Vec::new(), span: None, statement_spans: Vec::new(), unsafe_: false } }] }, ty);
             takes::WORK.set((0, 0));
-            assert!(e.fnonce_takes(&tcx, |t| tcx.is_fnonce(t), |_, _| false).is_empty());
+            assert!(e.fnonce_takes(|t| tcx.is_fnonce(t)).is_empty());
             assert_eq!(takes::WORK.get(), (0, n + 1), "nested, {n}");
             // Taken apart from the outside: dropping it whole would recurse as deep.
             let HirExprKind::Match { mut arms, .. } = e.kind else { unreachable!() };

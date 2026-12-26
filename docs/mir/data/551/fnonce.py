@@ -15,7 +15,7 @@ What a use does to the contract is written beside it:
 Besides these there are the routes of tests/fixtures/fnonce_fields: other ways to take an `FnOnce` out of an object, an enum or an optional, each twice. Then the same uses with an `Fn` and an `FnMut` in a field, which no rule about `FnOnce` may touch, but where they are put into an `FnOnce` field. Repo root, under scripts/guarded.sh. Exit 1 if there is a LOST or a FAIL."""
 import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
 sys.dont_write_bytecode = True; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-from verdict import verdict
+from verdict import ICE, verdict
 ROUTES, LEDGER = HERE+'/../../../../tests/fixtures/fnonce_fields', HERE+'/../555-m3-ledger.tsv'
 # How the rule of M4 starts its error (`TAKE` in src/hir/resolve.rs).
 TAKE = 'cannot take an `FnOnce` out of '
@@ -106,15 +106,15 @@ def ended(compiler, text, timeout):
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as t:
         with open(t+'/p.bork', 'w') as f: f.write(text)
         b = subprocess.run([compiler, 'build', '-o', t+'/p', t+'/p.bork'], capture_output=True, text=True, timeout=timeout); v = verdict(b.returncode, b.stderr)
-        # That the verifier refuses a program is another matter than a compiler that dies: both compilers have to do so with the same words.
-        if v == 'ice' and b.returncode == 1: return 'refused', b.stderr.replace(t, '')
         return (v, b.stderr.replace(t, '')) if v != 'accepted' else (v, subprocess.run([t+'/p'], capture_output=True, timeout=timeout).returncode)
 
 def errors(said): return [l.split('error: ', 1)[1] for l in said.splitlines() if 'error: ' in l]
 
-def judge(name, contract, base, new, known, takes=(), d3=()):
+def judge(name, contract, base, new, known, takes=(), d3=(), dies=()):
+    # The programs for which BASE is known to die. It refuses them in that way, and is compared as such. For NEW, and for any other program, an internal error is no refusal.
+    if name in dies and base[0] == 'ice': base = 'refused', base[1]
     if not {base[0], new[0]} <= {'accepted', 'refused'}: return 'FAIL', f'a compiler dies: {base[0]}, {new[0]}'
-    if 'internal error' in str(new[1]) and new != base: return 'FAIL', 'the verifier refuses it, as it did not in BASE'
+    if ICE.search(str(new[1])): return 'FAIL', 'an internal error, under whatever verdict'
     accepted = base[0] == 'accepted', new[0] == 'accepted'
     if accepted == (True, True) and base != new: return 'FAIL', f'another result: {base[1]}, {new[1]}'
     if name in takes or name in d3:
@@ -143,10 +143,14 @@ def ledger():
     """The programs of the ledger that M4 has to refuse, with the test that takes the place of each."""
     with open(LEDGER) as f: return {f'{r[1]} | {r[2]}': r[8] for r in (l.split('\t') for l in f.read().splitlines()[1:]) if r[7] == 'M4'}
 
+def dies_in_base():
+    """The programs of the ledger at which the build of BASE stops with an internal error."""
+    with open(LEDGER) as f: return {f'{r[1]} | {r[2]}' for r in (l.split('\t') for l in f.read().splitlines()[1:]) if r[3] == 'ICE_in_build'}
+
 if __name__ == '__main__':
-    every, known, takes, d3 = list(programs()), listed(), ledger(), refused_d3()
+    every, known, takes, d3, dies = list(programs()), listed(), ledger(), refused_d3(), dies_in_base()
     with cf.ThreadPoolExecutor(8) as ex: got = list(ex.map(lambda p: [outcome(c, p[2]) for c in sys.argv[1:3]], every))
-    rows = [(name, contract or '-', *judge(name, contract, *g, known, takes, d3)) for (name, contract, _), g in zip(every, got)]
+    rows = [(name, contract or '-', *judge(name, contract, *g, known, takes, d3, dies)) for (name, contract, _), g in zip(every, got)]
     with open(sys.argv[3], 'w') as o: o.write('program\tcontract\tstatus\twhy\n'); o.writelines('\t'.join(r)+'\n' for r in rows)
     count = collections.Counter((r[1], r[2]) for r in rows); fail = [r for r in rows if r[2] in ('FAIL', 'LOST')]
     for r in fail[:60]: print(*r, sep=' | ')

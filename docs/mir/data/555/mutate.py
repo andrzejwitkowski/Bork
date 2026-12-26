@@ -2,31 +2,32 @@
 counts as caught only if the mutant compiled, tests started and one of them failed, and that test is named. WORD: only the mutations with it in their name. Repo root, under
 scripts/guarded.sh. Exit 1 if one is not caught. That the verifier stands without the rule of the type checker is a test of its own (mir::tests::fnonce)."""
 import sys
-H, T, M, V, B = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/own.rs'
-FIELD, BIND = 'if once(ty) && !(*safe && declared_nullable(class_name, *field_index)) {', 'HirPatKind::Bind { name, binding_ty } if once(*binding_ty) =>'
+H, T, M, V, B, F = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/mono.rs', 'src/mir/verify.rs', 'src/mir/build/own.rs', 'src/typeck/expr/field.rs'
+FIELD, HELD, BIND = 'HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {', '            safe,\n            field_ty,\n', 'HirPatKind::Bind { name, binding_ty } if once(*binding_ty) =>'
 OP, READ, TAKES = '            Use::Op(op) => op.place()?,\n', '            Use::Read(p) if reads_take => p,\n', 'matches!(s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });'
 BARE, MOVED = 'StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.is_fnonce_bare(src) => {', 'if let StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } = &self'
-EDGE = 'merged.moved.extend(self.owned_sources(&arms[i]));'
+EDGE = 'Cow::Owned(self.into_arm(&st, &arms[i])),'
+def edge(change): return [(V, EDGE, 'Cow::Owned({ let mut s = self.into_arm(&st, &arms[i]); '+change+' s }),')]
 def without(kind): return OP.replace('op.place()?', f'if matches!(op, Operand::{kind}(_)) {{ return None }} else {{ op.place()? }}')
 MUTATIONS = [
     # The rule on HIR: each way out
-    ('rule: a field is fine', [(H, FIELD, 'if once(ty) && *safe && !declared_nullable(class_name, *field_index) {')]),
-    ('rule: `?.` is fine', [(H, FIELD, 'if once(ty) && { let _ = (&declared_nullable, class_name, field_index); !*safe } {')]),
+    ('rule: a field is fine', [(H, FIELD, FIELD.replace('..', 'safe: true, ..'))]),
+    ('rule: `?.` is fine', [(H, FIELD, FIELD.replace('..', 'safe: false, ..'))]),
     ('rule: `!!` is fine', [(H, 'op: UnaryOp::NotNullAssert, .. } if once(self.ty)', 'op: UnaryOp::NotNullAssert, .. } if once(self.ty) && false')]),
     ('rule: `?:` is fine', [(H, 'op: BinOp::Elvis, .. } if once(self.ty)', 'op: BinOp::Elvis, .. } if once(self.ty) && false')]),
     ('rule: a payload bound by value is fine', [(H, BIND, BIND.replace(' =>', ' && false =>'))]),
     ('rule: a payload in a payload is fine', [(H, '                            _ => work.push(p),', '                            _ => {}')]),
     # .. and what is none
     ('rule: a view of a payload is refused', [(H, BIND, BIND.replace('once(*binding_ty)', '{ let _ = binding_ty; once(p.ty) }'))]),
-    ('rule: the copy of an optional is refused', [(H, 'let ty = if *safe { tcx.base(self.ty) } else { self.ty };', 'let ty = tcx.base(self.ty);')]),
-    ('rule: the copy of an optional through `?.` is refused', [(H, FIELD, 'if once(ty) && { let _ = (&declared_nullable, class_name, field_index); true } {')]),
+    ('rule: the copy of an optional is refused', [(F, HELD, HELD.replace('field_ty,', 'field_ty: env.tcx.base(field_ty),'))]),
+    ('rule: `?.` goes by the type of the read', [(F, HELD, HELD.replace('field_ty,', 'field_ty: if safe { env.tcx.base(result_ty) } else { field_ty },'))]),
+    ('rule: a field has the type its class writes', [(F, HELD, HELD.replace('field_ty,', 'field_ty: field.ty,'))]),
+    ('rule: the type of a field stays as it was checked', [(H, 'HirExprKind::ObjectField { field_ty, .. } => *field_ty = f(*field_ty),', 'HirExprKind::ObjectField { field_ty, .. } => { let _ = field_ty; }')]),
     ('rule: a pattern for the whole value is refused', [(H, '                let mut work: Vec<&HirPat> =', '                for arm in arms {\n                    if let HirPatKind::Bind { binding_ty, .. } = &arm.pat.kind {\n                        if once(*binding_ty) {\n                            found.push((KEEP.to_string(), self.span));\n                        }\n                    }\n                }\n                let mut work: Vec<&HirPat> =')]),
     # Where it is asked
-    ('call: not when a body is solved', [(T, '        fnonce_takes.extend(e.fnonce_takes(tcx_ref, is_fnonce, declared_nullable));\n', '        if false { fnonce_takes.extend(e.fnonce_takes(tcx_ref, is_fnonce, declared_nullable)); }\n')]),
-    ('call: not on an instance', [(M, '            fnonce_takes.extend(e.fnonce_takes(tcx, |ty| tcx.is_fnonce(ty), declared_nullable));\n', '            if false { fnonce_takes.extend(e.fnonce_takes(tcx, |ty| tcx.is_fnonce(ty), declared_nullable)); }\n')]),
-    ('call: the bound of a type parameter is forgotten', [(T, 'e.fnonce_takes(tcx_ref, is_fnonce, declared_nullable)', 'e.fnonce_takes(tcx_ref, |ty| tcx_ref.is_fnonce(ty), declared_nullable)')]),
-    ('call: a body does not know how a field is declared', [(T, '.is_some_and(|c| tcx_ref.is_nullable(c.fields[field].ty))', '.is_some_and(|c| tcx_ref.is_nullable(c.fields[field].ty) && false)')]),
-    ('call: an instance does not know how a field is declared', [(M, '.is_some_and(|c| tcx.is_nullable(c.fields[field].ty))', '.is_some_and(|c| tcx.is_nullable(c.fields[field].ty) && false)')]),
+    ('call: not when a body is solved', [(T, '        fnonce_takes.extend(e.fnonce_takes(is_fnonce));\n', '        if false { fnonce_takes.extend(e.fnonce_takes(is_fnonce)); }\n')]),
+    ('call: not on an instance', [(M, '            fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty)));\n', '            if false { fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty))); }\n')]),
+    ('call: the bound of a type parameter is forgotten', [(T, 'e.fnonce_takes(is_fnonce)', 'e.fnonce_takes(|ty| tcx_ref.is_fnonce(ty))')]),
     ('build: a comparison with None binds the FnOnce', [(B, 'let bound = (!self.tcx.is_fnonce(payload)).then_some(lx);', 'let bound = Some(lx);')]),
     # The verifier: each operation that takes one out
     *[(f'verifier: Operand::{k} of a projection is fine', [(V, OP, without(k))]) for k in ('Copy', 'Move', 'Reborrow')],
@@ -48,8 +49,13 @@ MUTATIONS = [
     ('verifier: the scrutinee is taken out', [(V, 'taken.extend(self.fnonce_taken(&u, false));', 'taken.extend(self.fnonce_taken(&u, true));')]),
     ('verifier: a write takes it out', [(V, '            Use::Consume(p) => p,\n', '            Use::Consume(p) | Use::Def(p) => p,\n')]),
     # The whole value
-    ('match: a binding only reads its source', [(V, EDGE, 'let _ = self.owned_sources(&arms[i]);')]),
-    ('match: every arm loses what one arm binds', [(V, EDGE, 'merged.moved.extend(arms.iter().flat_map(|a| self.owned_sources(a)));')]),
+    ('match: a binding only reads its source', [(V, '        st.moved.extend(self.owned_sources(arm));\n', '        let _ = self.owned_sources(arm);\n')]),
+    ('match: every arm loses what one arm binds', edge('s.moved.extend(arms.iter().flat_map(|a| self.owned_sources(a)));')),
+    ('match: every arm has what one arm binds', edge('s.init.extend(arms.iter().flat_map(|a| a.bindings.iter().map(|(l, _)| *l)));')),
+    ('match: what one arm binds is back in every arm', edge('arms.iter().flat_map(|a| &a.bindings).for_each(|(l, _)| { s.moved.remove(l); });')),
+    ('match: the walk of the terminator assigns every binding, as it did', [(V, 'if !(is_match && matches!(u, Use::Local(_))) {', 'if !(is_match && matches!(u, Use::Local(_)) && false) {')]),
+    ('match: a binding is not assigned in its arm', [(V, '            st.init.insert(*l);\n        }\n        st\n', '        }\n        st\n')]),
+    ('match: a binding that was used up stays so in its arm', [(V, '            st.moved.remove(l);\n            st.init.insert(*l);\n', '            st.init.insert(*l);\n')]),
     ('match: a view moves its source', [(V, 'self.is_fnonce_bare(p) && !self.is_ref_binding(*l)', '{ let _ = l; self.is_fnonce_bare(p) }')]),
     ('match: one arm binds it twice', [(V, 'if !seen.insert(l) {', 'if !seen.insert(l) && false {')]),
     # The work
