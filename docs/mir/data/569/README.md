@@ -4,7 +4,7 @@ The plan is [revision 3](https://github.com/andrzejwitkowski/Bork/issues/569#iss
 
     P1-P3    CONFIRMED: valid-looking programs read freed memory. One cause, #578
     P4       CONFIRMED on an edited plan: the reverse direction, for #533
-    P5       REFUTED in its predicted effect, 7 shapes
+    P5       REFUTED in its predicted effect, 6 shapes
     P6       CONFIRMED on the functions of the compiler: a cycle of 101 visits from visit 886, 25 blocks. #570
     P7       CONFIRMED: the planner says `Fresh` of a result that holds an argument, and with that a wrong plan is accepted. #571
     G        T1, T2, Z1 and Z2 answer as RFC §14 expects
@@ -41,13 +41,13 @@ The compiler is built from `6e9944c` in all of them. "MIR" is what the verifier 
 
 Only handles get here: the type checker lets no closure read a variable by address that is not `Copy`, so there is no such program for objects or closures.
 
-**P5. The same with `r = n` before the closure** (`p5*`). Expected by the draft of the RFC: an internal Conf error, because `analyse_caps` does not look at `RefOp::Store`. Actual: seven shapes build and run right (`ArenaRef`, `Ref`, a loop, `None` first, by value, in a field), and the wrong plan is refused at the call. MIR: right. `analyse_caps` does ignore the store, but the environment also gets the origins of all it captured from the analysis that knows no order (`Rvalue::Closure` in `plan.rs`), and those are published. **Refuted** for the predicted effect. *Effect:* P5 adds nothing to #565.
+**P5. The same with `r = n` before the closure** (`p5*`). Expected by the draft of the RFC: an internal Conf error, because `analyse_caps` does not look at `RefOp::Store`. Actual: six shapes build and run right (`ArenaRef`, `Ref`, a loop, `None` first, by value, in a field), and the wrong plan is refused at the call. MIR: right. `analyse_caps` does ignore the store, but the environment also gets the origins of all it captured from the analysis that knows no order (`Rvalue::Closure` in `plan.rs`), and those are published. **Refuted** for the predicted effect. *Effect:* P5 adds nothing to #565.
 
 **P6. The solver does not end** (`p6-fixpoint.patch`, `p6.txt`). 16 nodes of structure, lowered to 25 blocks, with the `fixpoint`, `join`, `cap` and reference copy of the compiler. Expected: an end. Actual: from visit 886 the whole state and the queue come back every 101 visits; the production loop makes the same visits and is not done after 5000. **Confirmed.** *Effect:* #570 is mandatory; its test is here, red.
 
 - The other seven layouts and starts end in first-in-first-out order after 488 to 753 visits, and all eight do in last-in-first-out order after 197 to 293. They are slow or quick, not endless; none reached the limit.
 - **Ending is not being right.** In first-in-first-out order, the one of the compiler, five of those seven stop in a state that is no fixpoint: 1 to 4 edges bring in something the state behind them does not hold. In a random order it is 70 of 200. The reason is the same `cap`.
-- The same shape as a Borkprogram (`p6_source`) has 29 blocks and ends. That does not refute the graph.
+- The same shape as a Bork program (`p6_source`) has 29 blocks and ends. That does not refute the graph.
 
 **P7. A false `Fresh`** (`p7*`). `mk` returns an object into which a closure put its parameter. Expected: `Unknown`. Actual: the planner says `Fresh` (`run-1/origins-base.tsv`); without the closure it says `Unknown`. The program runs right. With the arena of the argument scoped in its block (`p7_block_scoped`), and the claim of the planner as it is, the verifier **accepts** and the run reads freed memory; with `Unknown` the same plan is refused by SP. **Confirmed.** *Effect:* #571, no issue of its own.
 
