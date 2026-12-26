@@ -11,7 +11,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from verdict import verdict
 _spec = importlib.util.spec_from_file_location('compare530', HERE+'/../530/compare.py'); same = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(same)
-# Historical #551 manifest (when BASE is pre-#551 c99c1a3); against origin/main (0f497d2+) use FIXES_FROM_MAIN.
+# Historical #551 manifest (when BASE is pre-#551 c99c1a3); against origin/main use FIXES.
 FIXES_551 = {
     'programs/build/closures/late_typed_parameter_shadows_function.bork': ((100, ''), (12, '')),
     'programs/build/closures/binding_shadows_class_and_generic_function.bork': ((0, '1\n24\n36\n'), (0, '12\n24\n36\n')),
@@ -21,26 +21,10 @@ FIXES_551 = {
     # Not about the name: the closure around a call of an `FnMut` field was an `Fn` (#555).
     'programs/check_fail/closures/fnmut_field_to_fn_bound.bork': ((23, ''), ':12:16: error: type: the trait bound `closure#1()->i32: Fn<()->i32>` is not satisfied; the closure is `FnMut` (it assigns to a captured value), which the bound `Fn` does not allow\n'),
 }
-# Explicit expectation manifest relative to origin/main (0f497d2): every expected diff must be named here; any unlisted diff exits 1.
-FIXES_FROM_MAIN = {
-    # M3 (#555 A): `CallEntry::Poisoned` stops sema from walking the poisoned desugared `?it.next()` callee,
-    # eliminating the cascading `?it` ownership error while keeping both real type errors.
-    'programs/check_fail/loops/for_not_iterator.bork': (
-        ':5:15: error: ownership: `?it` is not Copy; move it into `WhileLoop` with `move`\n:5:15: error: type: for-loop iterator must be a range or implement `Iterator`\n:5:15: error: type: class `Box` has no method `next`\n',
-        ':5:15: error: type: for-loop iterator must be a range or implement `Iterator`\n:5:15: error: type: class `Box` has no method `next`\n',
-    ),
-}
-# Exact P0-4 field-callee temp materialization codegen changes (distinct from runtime bug fixes).
-# Each entry requires identical (exit, stdout, stderr) between BASE and NEW plus clean `-g` `BORK_LEASE_AUDIT=1` on NEW.
-CODEGEN_CHANGES_FROM_MAIN = {
-    'programs/build/adaptive_refs/closure_type_argument_flows.bork': (0, '1\n6\n7\n11\n12\n15\n21\n5\n9\n3\n8\n14\n4\n', '', 'P0-4 field-callee materialization (`ask`, `peer`)'),
-    'programs/build/adaptive_refs/inferred_parameter_passed_on.bork': (12, '', '', 'P0-4 field-callee materialization (`main`)'),
-    'programs/build/adaptive_refs/promote_of_a_reference.bork': (0, '12\n0\n12\n12\n12\n5\n', '', 'P0-4 field-callee materialization (`main`)'),
-    'programs/build/closures/inferred_arena_ref_parameter.bork': (0, '12\n12\n12\n12\n5\n', '', 'P0-4 field-callee materialization (`main`)'),
-    'programs/build/iter/vec_ref_elems.bork': (0, '2\n1\n', '', 'P0-4 field-callee materialization (`Iterator@3.next`)'),
-}
-FIXES = FIXES_FROM_MAIN
-CODEGEN_CHANGES = CODEGEN_CHANGES_FROM_MAIN
+# Relative to origin/main (fae8edf): every expected difference must be named here; any unlisted one exits 1. M4 of #555 expects none.
+FIXES = {}
+# Programs whose code may change, each with (exit, stdout, stderr, reason): the same behaviour of BASE and NEW and a clean `-g` `BORK_LEASE_AUDIT=1` of NEW.
+CODEGEN_CHANGES = {}
 AUDIT_ZERO_KEYS = ('self_lease_attempts', 'scoped_escape_attempts', 'ledger_mismatch', 'unmatched_release', 'live_mismatch', 'invariant_aborts', 'outstanding', 'unowned_handles')
 
 def ended(state, said):

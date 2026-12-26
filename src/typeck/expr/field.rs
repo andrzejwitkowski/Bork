@@ -128,6 +128,7 @@ pub(super) fn check_field(
             field_index,
             name: name.to_string(),
             safe,
+            field_ty,
         },
         result_ty,
         span,

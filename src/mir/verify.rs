@@ -17,6 +17,7 @@
 //! Not checked here: that the value stored into an arena does not outlive it (that is `mir::escape`; a second copy
 //! here would be a duplicate), nor moves out of a projected place (`a.f`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
@@ -42,6 +43,8 @@ impl fmt::Display for VerifyError {
         f.write_str(&self.message)
     }
 }
+
+const VIEW_AS_OWNER: &str = "FnOnce: a view of an FnOnce becomes an owner";
 
 /// Value facts at a point: definitely-initialised and maybe-moved bare locals.
 #[derive(Clone, PartialEq, Eq)]
@@ -314,11 +317,17 @@ impl Verifier<'_> {
         while let Some(bi) = work.pop_front() {
             let mut st = at[&bi].clone();
             self.run_block(bi, &mut st, &mut |_, _| {});
-            for next in body.blocks[bi].term.iter().flat_map(|t| t.kind.successors()) {
+            let Some(term) = &body.blocks[bi].term else { continue };
+            for (i, next) in term.kind.successors().into_iter().enumerate() {
                 let n = next.0 as usize;
+                // The successors of a `Match` are its arms, and each edge has a state of its own, before it meets the others.
+                let edge = match &term.kind {
+                    TermKind::Match { arms, .. } => Cow::Owned(self.edge_state(&st, &arms[i])),
+                    _ => Cow::Borrowed(&st),
+                };
                 let merged = match at.get(&n) {
-                    None => st.clone(),
-                    Some(old) => ValueState { init: old.init.intersection(&st.init).copied().collect(), moved: old.moved.union(&st.moved).copied().collect() },
+                    None => edge.into_owned(),
+                    Some(old) => ValueState { init: old.init.intersection(&edge.init).copied().collect(), moved: old.moved.union(&edge.moved).copied().collect() },
                 };
                 if at.get(&n) != Some(&merged) {
                     at.insert(n, merged);
@@ -339,7 +348,19 @@ impl Verifier<'_> {
         }
     }
 
-    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator).
+    /// `st` on the way into `arm`: what it binds whole has left its source, and what it binds is there. In the other arms neither is so.
+    fn edge_state(&self, st: &ValueState, arm: &MirArm) -> ValueState {
+        count!(match_edges, 1);
+        let mut st = st.clone();
+        st.moved.extend(self.owned_sources(arm));
+        for (l, _) in &arm.bindings {
+            st.moved.remove(l);
+            st.init.insert(*l);
+        }
+        st
+    }
+
+    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator). What the arms of a `Match` bind is no part of it (`edge_state`).
     fn run_block(&mut self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
         let stmts_len = self.body.blocks[bi].stmts.len();
         for si in 0..stmts_len {
@@ -349,7 +370,7 @@ impl Verifier<'_> {
             self.seen_moved = seen;
             errs.into_iter().for_each(|m| on_err(Some(si), m));
             // Re-homing a bare FnOnce temporary consumes it so it cannot be copied twice.
-            if let StmtKind::CopyInto { src, .. } = &self.body.blocks[bi].stmts[si].kind {
+            if let StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } = &self.body.blocks[bi].stmts[si].kind {
                 if self.is_fnonce_bare(src) {
                     st.moved.insert(src.local);
                 }
@@ -357,7 +378,14 @@ impl Verifier<'_> {
         }
         let Some(term) = &self.body.blocks[bi].term else { return };
         let mut seen = std::mem::take(&mut self.seen_moved);
-        let errs = self.apply_values_with_seen(st, &mut seen, |f| term.kind.walk(f));
+        let is_match = matches!(term.kind, TermKind::Match { .. });
+        let errs = self.apply_values_with_seen(st, &mut seen, |f| {
+            term.kind.walk(&mut |u| {
+                if !(is_match && matches!(u, Use::Local(_))) {
+                    f(u);
+                }
+            })
+        });
         self.seen_moved = seen;
         errs.into_iter().for_each(|m| on_err(None, m));
         if matches!(term.kind, TermKind::Return) {
@@ -571,15 +599,20 @@ impl Verifier<'_> {
                     self.check_takes(b, Some(si), stmt_takes(&s.kind));
                     self.check_stmt_fnonce(&s.kind, b, si);
                 }
+                // A `Read` takes the value over if its statement makes another one of it; else it looks at it (`Borrow`, `RegisterDrop`, `Len`).
+                let reads_take = matches!(s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });
+                let mut taken = Vec::new();
                 let mut events = Vec::new();
                 let mut arenas = Vec::new();
                 s.kind.walk(&mut |u| {
+                    taken.extend(self.fnonce_taken(&u, reads_take));
                     if let Use::Arena(a) = u {
                         arenas.push(a);
                     } else {
                         events.push(self.temp_event(u));
                     }
                 });
+                self.report_taken(taken, b, Some(si));
                 for a in arenas {
                     self.check_arena(a, &st, b, Some(si));
                 }
@@ -589,15 +622,18 @@ impl Verifier<'_> {
             self.check_flows(b, None, self.term_flows(&term.kind));
             self.check_takes(b, None, term_takes(&term.kind));
             self.check_term_fnonce(&term.kind, b);
+            let mut taken = Vec::new();
             let mut events = Vec::new();
             let mut arenas = Vec::new();
             term.kind.walk(&mut |u| {
+                taken.extend(self.fnonce_taken(&u, false));
                 if let Use::Arena(a) = u {
                     arenas.push(a);
                 } else {
                     events.push(self.temp_event(u));
                 }
             });
+            self.report_taken(taken, b, None);
             for a in arenas {
                 self.check_arena(a, &st, b, None);
             }
@@ -738,6 +774,47 @@ impl Verifier<'_> {
         p.is_bare() && self.body.local(p.local).is_some_and(|d| self.tcx.is_fnonce(d.ty))
     }
 
+    /// Whether `p` is a place inside something else and the value there, at the end of the projection, is an owned `FnOnce`.
+    fn fnonce_projection(&self, p: &Place) -> bool {
+        if p.is_bare() {
+            return false;
+        }
+        count!(fnonce_projections, 1);
+        count!(fnonce_proj_steps, p.proj.len());
+        self.place_ty(p).is_some_and(|t| self.tcx.is_fnonce(t))
+    }
+
+    /// The projection `u` takes an owned `FnOnce` out of. `Def` writes there, which is no way out; the bindings of a `Match` are `check_term_fnonce`'s.
+    fn fnonce_taken(&self, u: &Use<'_>, reads_take: bool) -> Option<Local> {
+        let p = match u {
+            Use::Op(op) => op.place()?,
+            Use::Consume(p) => p,
+            Use::Read(p) if reads_take => p,
+            _ => return None,
+        };
+        self.fnonce_projection(p).then_some(p.local)
+    }
+
+    /// The same environment is left in the container, where the next read finds it again (#555, INV-M4-6).
+    fn report_taken(&mut self, taken: Vec<Local>, b: BlockId, s: Option<usize>) {
+        for l in taken {
+            self.err(Some(b), s, format!("FnOnce: an owned FnOnce is taken out of a projection of `_{}`", l.0));
+        }
+    }
+
+    fn is_fnonce_view(&self, ty: Option<TyId>) -> bool {
+        ty.is_some_and(|t| self.tcx.is_ref(t) && self.tcx.is_fnonce(self.tcx.deref_ty(t)))
+    }
+
+    /// The bare `FnOnce` locals that `arm` takes over whole (INV-M4-9). A binding that is a borrow leaves its source alone.
+    fn owned_sources<'m>(&'m self, arm: &'m MirArm) -> impl Iterator<Item = Local> + 'm {
+        arm.bindings.iter().filter(|(l, p)| self.is_fnonce_bare(p) && !self.is_ref_binding(*l)).map(|(_, p)| p.local)
+    }
+
+    fn is_ref_binding(&self, l: Local) -> bool {
+        self.body.local(l).is_some_and(|d| self.tcx.is_ref(d.ty))
+    }
+
     fn check_fnonce_op(&mut self, what: &str, op: &Operand, b: BlockId, s: Option<usize>) {
         if let Operand::Copy(p) | Operand::Reborrow(p) = op {
             if self.is_fnonce_bare(p) {
@@ -755,20 +832,28 @@ impl Verifier<'_> {
     /// of `FnOnce` type must use `Operand::Move` (never `Copy` or `CopyInto`), and `Rvalue::Closure`
     /// captures of a bare `FnOnce` local must use `CaptureMode::InPlace`. Combined with `check_values`,
     /// this proves no double-call, use-after-move, loop reuse, or alias copy can survive in MIR.
+    ///
+    /// Out of a container no operation takes one, whatever the operand says (`fnonce_taken`), and a borrow of one stays a borrow (M4 of #555). What is trusted here are
+    /// the types of the locals, `Body::classes` and the kinds of the closures: not the rule of the type checker (`HirExpr::fnonce_takes`), `UseKind`, or sema.
     fn check_stmt_fnonce(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
         match kind {
             StmtKind::Assign(_, Rvalue::Use(op)) => self.check_fnonce_op("Assign", op, b, Some(si)),
-            StmtKind::CopyInto { src, .. } if self.is_fnonce_bare(src) => {
+            StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.is_fnonce_bare(src) => {
                 // Re-homing a temporary FnOnce (e.g. `materialize_returned_local`) consumes that temp
                 // in `run_block`; a bare named FnOnce (`Arg`/`Val`/`Var`) must be moved out first.
                 let is_temp = self.body.local(src.local).is_some_and(|d| d.kind == LocalKind::Temp);
                 if !is_temp {
-                    self.err(
-                        Some(b),
-                        Some(si),
-                        format!("FnOnce: CopyInto copies bare FnOnce local `_{}` without moving it", src.local.0),
-                    );
+                    let what = if matches!(kind, StmtKind::Promote { .. }) { "Promote" } else { "CopyInto" };
+                    self.err(Some(b), Some(si), format!("FnOnce: {what} copies bare FnOnce local `_{}` without moving it", src.local.0));
                 }
+            }
+            StmtKind::Borrow { dst, .. } if self.place_ty(dst).is_some_and(|t| self.tcx.is_fnonce(t)) => {
+                self.err(Some(b), Some(si), format!("{VIEW_AS_OWNER} in `_{}`", dst.local.0));
+            }
+            StmtKind::Intrinsic { op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, dst: Some(dst), .. }
+                if self.place_ty(dst).is_some_and(|t| self.tcx.is_fnonce(t)) =>
+            {
+                self.err(Some(b), Some(si), format!("FnOnce: an owned FnOnce is taken out of a slot into `_{}`", dst.local.0));
             }
             StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) => {
                 for (i, (c, &mode)) in captures.iter().zip(modes).enumerate() {
@@ -802,8 +887,29 @@ impl Verifier<'_> {
             }
             TermKind::CallClosure { callee, args, .. } => {
                 self.check_fnonce_op("CallClosure callee", callee, b, None);
+                if self.is_fnonce_view(callee.place().and_then(|p| self.place_ty(p))) {
+                    self.err(Some(b), None, format!("{VIEW_AS_OWNER} when it is called"));
+                }
                 for a in args {
                     self.check_fnonce_op("CallClosure argument", a, b, None);
+                }
+            }
+            TermKind::Match { arms, .. } => {
+                for arm in arms {
+                    for (l, p) in &arm.bindings {
+                        if !self.is_ref_binding(*l) && self.fnonce_projection(p) {
+                            self.report_taken(vec![p.local], b, None);
+                        }
+                    }
+                    let (mut seen, mut twice) = (BTreeSet::new(), None);
+                    for l in self.owned_sources(arm) {
+                        if !seen.insert(l) {
+                            twice = Some(l);
+                        }
+                    }
+                    if let Some(l) = twice {
+                        self.err(Some(b), None, format!("FnOnce: one arm binds `_{}` more than once", l.0));
+                    }
                 }
             }
             _ => {}
@@ -820,6 +926,10 @@ impl Verifier<'_> {
         let tcx = self.tcx;
         for (what, dst, src) in flows {
             count!(flows, 1);
+            // Below a borrow and its target are the same value. For an `FnOnce` they are not: the owner is still there (#555, INV-M4-7).
+            if dst.is_some_and(|t| tcx.is_fnonce(t)) && self.is_fnonce_view(src) {
+                self.err(Some(b), s, format!("{VIEW_AS_OWNER}: {what}"));
+            }
             let agreed = &mut self.agreed;
             let mut same = |a: TyId, c: TyId| compatible(tcx, tcx.deref_ty(a), tcx.deref_ty(c), agreed);
             // A buffer has no layout to look into, so any may hold one.

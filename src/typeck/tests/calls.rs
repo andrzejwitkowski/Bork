@@ -55,35 +55,43 @@ fn kinds_of(src: &str) -> (ClosureKind, ClosureKind) {
     found
 }
 
-/// A closure that calls a closure held by a field is at least as strong as that one (RFC 0007 section 3.2), however the field is written. An `FnOnce` there says nothing about how
-/// the other captures are taken: it does not make them copies.
+/// A closure that calls a closure held by a field is at least as strong as that one (RFC 0007 section 3.2), however the field is written. An `FnOnce` cannot be called there at all
+/// (`an_fnonce_field_is_refused_however_it_is_written`).
 #[test]
 fn a_call_of_a_field_makes_the_closure_as_strong_as_the_field() {
-    use ClosureKind::{Fn, FnMut, FnOnce};
+    use ClosureKind::{Fn, FnMut};
     let head = |body: &str| HEAD.replace("BODY", body);
     let without = HEAD.replace("val c = { -> BODY }", "");
-    for (field, kinds) in [("f", (Fn, Fn)), ("m", (FnMut, FnMut)), ("o", (FnOnce, Fn))] {
+    for (field, kinds) in [("f", (Fn, Fn)), ("m", (FnMut, FnMut))] {
         let written = format!("this.{field}(1)");
         for body in [written.clone(), format!("g({written})"), format!("if (n > 0) {{ {written} }} else {{ 0 }}")] {
             assert_eq!(kinds_of(&head(&body)), kinds, "{body}");
         }
-        if field != "o" {
-            assert_eq!(kinds_of(&head(&format!("{field}(1)"))), kinds, "{field}, bare");
-        }
+        assert_eq!(kinds_of(&head(&format!("{field}(1)"))), kinds, "{field}, bare");
         // Through a path of fields, of an object the closure captures, and through the name of another closure.
         let other = |body: &str| format!("{without}class H {{ k: K }}\nfun other(h: H, k: K) {{\n    {body}\n}}");
         assert_eq!(kinds_of(&other(&format!("val c = {{ -> h.k.{field}(1) }}"))), kinds, "h.k.{field}");
         assert_eq!(kinds_of(&other(&format!("val c = {{ -> k.{field}(1) }}"))), kinds, "k.{field}");
-        // `d` is a named `FnOnce` when `field == "o"`, so `c` captures `d` `InPlace` (#558 removed `closure_capture_kind`); written siblings remain `ByAddress`.
-        let through_name_kinds = if field == "o" { (FnOnce, FnOnce) } else { kinds };
-        assert_eq!(kinds_of(&other(&format!("val d = {{ -> k.{field}(1) }}\n    val c = {{ -> d() }}"))), through_name_kinds, "k.{field}, through a name");
+        assert_eq!(kinds_of(&other(&format!("val d = {{ -> k.{field}(1) }}\n    val c = {{ -> d() }}"))), kinds, "k.{field}, through a name");
         // With a write beside it the captures are taken by address, whatever the field holds.
         assert_eq!(kinds_of(&other(&format!("var w = 0\n    val c = {{ ->\n        w = w + 1\n        k.{field}(1)\n    }}"))), (kinds.0.max(FnMut), FnMut), "a write beside k.{field}");
     }
     // The function of the top level with the name of a field, a number of the same object, and an object the closure makes itself.
     let top = |body: &str| format!("{without}fun other(k: K) {{\n    val c = {{ -> {body} }}\n}}");
     assert_eq!(kinds_of(&top("m(1) + o(1) + k.n")), (Fn, Fn));
-    assert_eq!(kinds_of(&top("\n        val own = K({ x -> x }, { x -> x }, { x -> x }, 1)\n        own.m(1) + own.o(1)\n    ")), (Fn, Fn));
+    assert_eq!(kinds_of(&top("\n        val own = K({ x -> x }, { x -> x }, { x -> x }, 1)\n        own.m(1) + own.f(1)\n    ")), (Fn, Fn));
+}
+
+/// `o(1)` and `this.o(1)` are one call with one rule, wherever the object comes from (#555, D-M4-1).
+#[test]
+fn an_fnonce_field_is_refused_however_it_is_written() {
+    let without = HEAD.replace("val c = { -> BODY }", "");
+    let other = |body: &str| format!("{without}class H {{ k: K }}\nfun other(h: H, k: K) {{\n    {body}\n}}");
+    let own = "val own = K({ x -> x }, { x -> x }, { x -> x }, 1)\n    val y = own.o(1)";
+    for src in [HEAD.replace("BODY", "this.o(1)"), HEAD.replace("BODY", "o(1)"), HEAD.replace("BODY", "g(o(1))"), other("val y = k.o(1)"), other("val y = h.k.o(1)"), other("val c = { -> k.o(1) }"), other(own)] {
+        let said = diags_of(&src);
+        assert!(said.len() == 1 && said[0].message.starts_with("cannot take an `FnOnce` out of field `o`"), "{src}: {said:?}");
+    }
 }
 
 /// The type of the field may be a type parameter's, known where the object is made, and still an inference variable's while the closure is checked.
@@ -92,6 +100,39 @@ fn a_call_of_a_generic_field_goes_by_what_it_holds() {
     let src = |stored: &str| format!("class K<G> {{ on: G }}\nfun main() {{\n    var n = 1\n    val k = K({stored})\n    val c = {{ -> k.on(2) }}\n    val y: i32 = c()\n}}");
     assert_eq!(kinds_of(&src("move (n) { x -> x + n }")).0, ClosureKind::Fn);
     assert_eq!(kinds_of(&src("move (n) { x ->\n        n = n + x\n        n\n    }")).0, ClosureKind::FnMut);
+}
+
+/// D-M4-2 of #555: a write through a `Ref` that the closure opens itself writes no capture, so the closure stays an `Fn`; so does the call of an `FnMut` behind it. What the closure
+/// reaches without a `Ref`, or through a view that was opened outside, is written like any capture.
+#[test]
+fn a_call_through_a_reference_is_a_write_through_a_reference() {
+    use ClosureKind::{Fn, FnMut};
+    let src = |before: &str, body: &str| {
+        format!(
+            "class Q {{\n    on: FnMut(i32) -> i32\n    n: i32\n}}\nfun other(f: FnMut(i32) -> i32, k: Q, r: Ref<Q>, a: ArenaRef<Q>) {{\n    {before}\n    val c = {{ -> {body} }}\n}}"
+        )
+    };
+    let opened = |value: &str| format!("if val x = {value} {{ x.on(1) }} else {{ 0 }}");
+    for (before, body, kind) in [
+        ("", opened("r"), Fn),
+        ("", opened("a"), Fn),
+        ("", "if val x = r {\n        val g = x.on\n        g(1)\n    } else { 0 }".into(), Fn),
+        ("", "if val x = r {\n        x.n = x.n + 1\n        x.n\n    } else { 0 }".into(), Fn),
+        ("val s = r", opened("s"), Fn),
+        ("", "f(1)".into(), FnMut),
+        ("", "\n        val g = f\n        g(1)\n    ".into(), FnMut),
+        ("", "k.on(1)".into(), FnMut),
+        ("", "\n        val g = k.on\n        g(1)\n    ".into(), FnMut),
+        ("", "\n        k.n = 2\n        k.n\n    ".into(), FnMut),
+        ("val j = k", "j.on(1)".into(), FnMut),
+    ] {
+        assert_eq!(kinds_of(&src(before, &body)).0, kind, "{before} {body}");
+    }
+    // A view that is opened outside is a capture, for a write and for a call.
+    for body in ["x.on(1)", "\n            x.n = 2\n            x.n\n        "] {
+        let src = format!("class Q {{\n    on: FnMut(i32) -> i32\n    n: i32\n}}\nfun fn2<F: Fn() -> i32>(h: F): i32 {{ return h() }}\nfun other(r: Ref<Q>): i32 {{\n    return if val x = r {{ fn2({{ -> {body} }}) }} else {{ 0 }}\n}}");
+        assert!(said(&src).iter().any(|m| m.contains("the closure is `FnMut`")), "{src}: {:?}", said(&src));
+    }
 }
 
 fn said(src: &str) -> Vec<String> {

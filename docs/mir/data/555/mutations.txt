@@ -1,0 +1,47 @@
+rule: a field is fine: caught by an_fnonce_field_is_refused_however_it_is_written, the_rule_for_an_fnonce_asks_once_for_each_place
+rule: `?.` is fine: caught by b8_a_bound_is_enough_to_refuse_the_definition, c5_an_optional_field_is_copied_however_it_is_declared, w3_arena_ref, w3_generic, w3_ref
+rule: `!!` is fine: caught by b8_a_bound_is_enough_to_refuse_the_definition, c5_an_optional_field_is_copied_however_it_is_declared, w7_bang_bang, w7_bang_bang_bound, w7_bang_bang_generic, w7_bang_bang_twice
+rule: `?:` is fine: caught by w7_elvis, w7_elvis_generic
+rule: a payload bound by value is fine: caught by c5_an_optional_field_is_copied_however_it_is_declared, d4_a_payload_bound_by_value_is_refused_also_when_it_runs_once, w3_nullable_field, w4_block_value, w4_call_result, w4_generic_call, w4_generic_enum, w4_getter_of_a_nullable_field, w4_getter_of_an_enum_field, w4_inside_fn_closure, w4_moved_after_an_alias, w4_nested_pattern, w4_nullable_call_result, w5_item_from_a_nullable_field, w6_generic_cell_getter, w6_nullable_bound, w6_open_slot, w6_unwrap_or
+rule: a payload in a payload is fine: caught by the_rule_for_an_fnonce_asks_once_for_each_place
+rule: a view of a payload is refused: caught by c2_a_container_is_copied_and_looked_at
+rule: the copy of an optional is refused: caught by c2_a_container_is_copied_and_looked_at, c5_an_optional_field_is_copied_however_it_is_declared
+rule: `?.` goes by the type of the read: caught by c2_a_container_is_copied_and_looked_at, c5_an_optional_field_is_copied_however_it_is_declared
+rule: a field has the type its class writes: caught by without_the_rule_of_the_type_checker_the_verifier_refuses_every_program
+rule: the type of a field stays as it was checked: caught by c5_an_optional_field_is_copied_however_it_is_declared, k555_096_generic_field_twice, k555_097_generic_field_loop, k555_098_generic_field_branch_then_again, w1_generic_object_alias, w2_generic_getter, w2_generic_method, w3_generic
+rule: a pattern for the whole value is refused: caught by c3_a_whole_value_is_bound_once
+call: not when a body is solved: caught by an_fnonce_field_is_refused_however_it_is_written, the_rule_for_an_fnonce_asks_once_for_each_place
+call: not on an instance: caught by the_rule_for_an_fnonce_asks_once_for_each_place
+call: the bound of a type parameter is forgotten: caught by b8_a_bound_is_enough_to_refuse_the_definition
+build: a comparison with None binds the FnOnce: caught by c2_a_container_is_copied_and_looked_at, c5_an_optional_field_is_copied_however_it_is_declared
+verifier: Operand::Copy of a projection is fine: caught by no_call_and_no_closure_takes_an_fnonce_out_of_a_projection, no_operand_takes_an_fnonce_out_of_a_projection, the_rule_takes_linear_work, the_type_at_the_end_of_the_projection_decides, without_the_rule_of_the_type_checker_the_verifier_refuses_every_program
+verifier: Operand::Move of a projection is fine: caught by no_call_and_no_closure_takes_an_fnonce_out_of_a_projection, no_operand_takes_an_fnonce_out_of_a_projection, the_type_at_the_end_of_the_projection_decides
+verifier: Operand::Reborrow of a projection is fine: caught by no_operand_takes_an_fnonce_out_of_a_projection
+verifier: a move statement is fine: caught by no_operand_takes_an_fnonce_out_of_a_projection
+verifier: CopyInto is fine: caught by a_read_is_judged_by_its_statement
+verifier: Promote is fine: caught by a_read_is_judged_by_its_statement
+verifier: Promote of a variable is fine: caught by a_read_is_judged_by_its_statement
+verifier: Promote leaves its temporary: caught by a_read_is_judged_by_its_statement
+verifier: a borrow makes an owner: caught by a_read_is_judged_by_its_statement
+verifier: a slot is fine: caught by a_slot_gives_no_owned_fnonce
+verifier: a view is called: caught by a_view_leaves_its_source_alone, a_view_never_becomes_an_owner
+verifier: a view flows into an owner: caught by a_view_never_becomes_an_owner
+verifier: a payload is bound by value: caught by a_payload_is_bound_as_a_view_only, without_the_rule_of_the_type_checker_the_verifier_refuses_every_program
+verifier: the type of the base is asked: caught by a_payload_is_bound_as_a_view_only, a_read_is_judged_by_its_statement, no_call_and_no_closure_takes_an_fnonce_out_of_a_projection, no_operand_takes_an_fnonce_out_of_a_projection, the_type_at_the_end_of_the_projection_decides, without_the_rule_of_the_type_checker_the_verifier_refuses_every_program
+verifier: any read takes it out: caught by a_payload_is_bound_as_a_view_only, a_read_is_judged_by_its_statement
+verifier: the registration of a drop takes it out: caught by a_read_is_judged_by_its_statement
+verifier: a Borrow takes it out: caught by a_read_is_judged_by_its_statement
+verifier: the scrutinee is taken out: caught by a_payload_is_bound_as_a_view_only
+verifier: a write takes it out: caught by a_projection_may_be_written
+match: a binding only reads its source: caught by a_binding_in_a_loop_is_assigned_each_time_round, a_binding_in_a_loop_needs_a_new_value_each_time, a_binding_moves_its_source_on_its_own_edge, a_binding_reaches_a_join_from_every_arm_or_not_at_all, a_whole_value_is_moved_into_its_arm
+match: every arm loses what one arm binds: caught by a_binding_moves_its_source_on_its_own_edge
+match: every arm has what one arm binds: caught by a_binding_is_assigned_in_its_own_arm_only, a_binding_reaches_a_join_from_every_arm_or_not_at_all
+match: what one arm binds is back in every arm: caught by a_binding_in_a_loop_is_assigned_each_time_round, a_moved_local_comes_back_only_in_the_arm_that_binds_it
+match: the walk of the terminator assigns every binding, as it did: caught by a_binding_in_a_loop_is_assigned_each_time_round, a_binding_is_assigned_in_its_own_arm_only, a_binding_reaches_a_join_from_every_arm_or_not_at_all, a_moved_local_comes_back_only_in_the_arm_that_binds_it
+match: a binding is not assigned in its arm: caught by a_binding_in_a_loop_is_assigned_each_time_round, a_binding_is_assigned_in_its_own_arm_only, a_binding_moves_its_source_on_its_own_edge, a_binding_reaches_a_join_from_every_arm_or_not_at_all, a_whole_value_is_moved_into_its_arm
+match: a binding that was used up stays so in its arm: caught by a_binding_in_a_loop_is_assigned_each_time_round, a_moved_local_comes_back_only_in_the_arm_that_binds_it
+match: a view moves its source: caught by a_binding_is_assigned_in_its_own_arm_only, a_view_leaves_its_source_alone
+match: one arm binds it twice: caught by a_whole_value_is_moved_into_its_arm
+work: every place is asked twice: caught by the_rule_for_an_fnonce_asks_once_for_each_place
+work: every operand is typed twice: caught by the_rule_takes_linear_work
+46 of 46 caught

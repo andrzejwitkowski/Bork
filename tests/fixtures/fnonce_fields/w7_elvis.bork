@@ -1,0 +1,11 @@
+// TAKES: an optional with `?:`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val f: (FnOnce() -> i32)? = Some(move c)
+    val d: FnOnce() -> i32 = { -> 1 }
+    val g = f ?: d
+    return g()
+}

@@ -1,29 +1,2 @@
 # Programs of fnonce.py in which an `FnOnce` runs more than once, or is handed on as something that may: accepted by c99c1a3 and still accepted. Mistakes, tracked in #555, and no pass. By name: a new one
 # is a FAIL, and so is one of these that is refused, until it is taken out here. The list has to be empty before #555 is closed.
-parameter with a bound | in an FnOnce field, twice
-annotated local | in an FnOnce field, twice
-field, this. | twice
-field, this. | loop
-field, this. | branch, then again
-field of a local | twice
-field of a local | loop
-field of a local | branch, then again
-field of a local | in an FnOnce field, twice
-field of a field | twice
-field of a field | loop
-field of a field | branch, then again
-field of a field | in an FnOnce field, twice
-field behind an ArenaRef | twice
-field behind an ArenaRef | loop
-field behind an ArenaRef | branch, then again
-field behind a Ref | twice
-field behind a Ref | loop
-field behind a Ref | branch, then again
-generic field | twice
-generic field | loop
-generic field | branch, then again
-generic field | in an FnOnce field, twice
-alias of a field, this. | in an FnOnce field, twice
-alias of a field, bare | in an FnOnce field, twice
-annotated alias of a field | in an FnOnce field, twice
-alias of a field of a local | in an FnOnce field, twice

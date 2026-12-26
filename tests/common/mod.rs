@@ -81,5 +81,81 @@ pub fn gc_stats(stderr: &str) -> Result<Option<GcStats>, String> {
     }))
 }
 
+/// Checks frontend, monomorphizes, builds executable MIR, and verifies every MIR body.
+pub fn check_and_verify_mir(name: &str, src: &str) {
+    use bork::mir::{build::build_function_results, safepoint::verify_executable_with, Summaries};
+    let mut res = bork::frontend::check(src);
+    assert!(res.is_ok(), "{name}: check failed: {:?}", res.diagnostics);
+    let hir = res.hir.take().expect("hir");
+    let report = res.report.take().expect("report");
+    let mono = bork::mono::monomorphize(&hir, &mut res.tcx, &report)
+        .unwrap_or_else(|e| panic!("{name}: mono failed: {e:?}"));
+    let bodies: Vec<_> = build_function_results(&mono, &res.tcx)
+        .unwrap_or_else(|e| panic!("{name}: mir build setup failed: {e:?}"))
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|e| panic!("{name}: mir build failed: {e:?}")))
+        .collect();
+    let sums = Summaries::of(bodies.iter(), &res.tcx);
+    for b in &bodies {
+        let errs = verify_executable_with(b, &res.tcx, &sums);
+        assert!(errs.is_empty(), "{name}: MIR verify failed for `{}`: {errs:?}", b.name);
+    }
+}
+
+/// Builds and runs `src` in release and, with `-g` and `BORK_LEASE_AUDIT=1`, under every collector policy: the exit code is `want_exit` and nothing leaks.
+#[cfg(feature = "codegen")]
+pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
+    use std::{fs, path::PathBuf, process::Command};
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("qual_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("main.bork");
+    fs::write(&input, src).unwrap();
+
+    for (tag, debug, audit, gc_policy) in [
+        ("release", false, false, None),
+        ("debug_audit_off", true, true, Some("off")),
+        ("debug_audit_tracing", true, true, Some("tracing")),
+        ("debug_audit_rc", true, true, Some("rc")),
+        ("debug_audit_rc_hybrid", true, true, Some("rc-hybrid")),
+    ] {
+        let bin = dir.join(format!("bin_{tag}"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bork"));
+        cmd.arg("build").arg("-o").arg(&bin);
+        if debug {
+            cmd.arg("-g");
+        }
+        let out = cmd.arg(&input).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{name} ({tag}) build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let mut run = Command::new(&bin);
+        run.env_remove("BORK_LEASE_AUDIT").env_remove("BORK_ADAPTIVE_GC");
+        if audit {
+            run.env("BORK_LEASE_AUDIT", "1");
+        }
+        if let Some(p) = gc_policy {
+            run.env("BORK_ADAPTIVE_GC", p);
+        }
+        let res = run.output().unwrap();
+        assert_eq!(
+            res.status.code(),
+            Some(want_exit),
+            "{name} ({tag}) exit mismatch:\nstderr: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        if audit {
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            let report = parse_audit_report(&stderr)
+                .unwrap_or_else(|e| panic!("{name} ({tag}) lease audit failed: {e}\n{stderr}"));
+            assert_eq!(report["outstanding"], 0, "{name} ({tag}) leaked leases: {report:?}");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
 
 pub mod gate_fixtures;

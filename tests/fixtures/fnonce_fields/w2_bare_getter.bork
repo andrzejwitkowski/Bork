@@ -1,0 +1,14 @@
+// TAKES: field `o`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+class P {
+    o: FnOnce() -> i32
+    fun get(): FnOnce() -> i32 { return o }
+}
+fun once(f: FnOnce() -> i32): i32 { return f() }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val p = P(move c)
+    return once(p.get()) * 10 + once(p.get())
+}

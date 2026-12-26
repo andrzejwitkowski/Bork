@@ -788,7 +788,7 @@ fun main(): i32 {
     assert!(!res_l.ambiguous_errors.is_empty(), "loop reassignment must stay Ambiguous");
 
     // Field alias updated inside nested plain block survives block exit.
-    let field_expr = HirExpr::new(HirExprKind::ObjectField { receiver: Box::new(ident("holder", fnmut_ty)), class_name: "H".into(), name: "cb".into(), field_index: 0, safe: false }, fnmut_ty);
+    let field_expr = HirExpr::new(HirExprKind::ObjectField { receiver: Box::new(ident("holder", fnmut_ty)), class_name: "H".into(), name: "cb".into(), field_index: 0, safe: false, field_ty: fnmut_ty }, fnmut_ty);
     let field_outer = |n: &str| match n {
         "pure" => Some(fn_ty),
         "holder" => Some(fnmut_ty),
@@ -830,7 +830,7 @@ fn p0_1_nested_closure_alias_isolation_and_edge_cases() {
         HirExpr::new(HirExprKind::Closure { id: AstId::DUMMY, params, body, is_move, captures: vec![] }, fn_ty)
     };
     let field_expr = |root: &str, ty| {
-        HirExpr::new(HirExprKind::ObjectField { receiver: Box::new(ident(root, ty)), class_name: "H".into(), name: "cb".into(), field_index: 0, safe: false }, ty)
+        HirExpr::new(HirExprKind::ObjectField { receiver: Box::new(ident(root, ty)), class_name: "H".into(), name: "cb".into(), field_index: 0, safe: false, field_ty: ty }, ty)
     };
     let outer_ty = |n: &str| match n {
         "pure" => Some(fn_ty),

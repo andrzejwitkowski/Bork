@@ -32,6 +32,10 @@ pub(crate) struct Work {
     pub types: usize,
     /// Operands looked at because they may take over a lease (#541).
     pub takes: usize,
+    /// Projections typed because an `FnOnce` may be taken out of them, the steps of these, and the edges into the arms of a `Match` (#555).
+    pub fnonce_projections: usize,
+    pub fnonce_proj_steps: usize,
+    pub match_edges: usize,
     /// Single-pass `read_only_captures` classifier (#558): bodies, `cap_of` index init (`body.locals.len()`),
     /// statements/terminators, operands inspected, and capture slots classified.
     pub capture_ro_bodies: usize,
@@ -56,6 +60,7 @@ thread_local! {
             bodies: 0, stmts: 0, members: 0, reruns: 0,
             contract_ops: 0, contract_entries: 0,
             flows: 0, type_pairs: 0, flow_types: 0, types: 0, takes: 0,
+            fnonce_projections: 0, fnonce_proj_steps: 0, match_edges: 0,
             capture_ro_bodies: 0, capture_ro_index_init: 0, capture_ro_stmts: 0, capture_ro_ops: 0, capture_ro_captures: 0,
             summaries_bodies: 0, summaries_env_modes: 0,
             verify_closures: 0, verify_closure_captures: 0,

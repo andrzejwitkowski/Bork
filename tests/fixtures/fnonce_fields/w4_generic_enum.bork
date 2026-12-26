@@ -1,0 +1,22 @@
+// TAKES: pattern `g`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+enum Slot<T> {
+    Held(v: T),
+    Empty,
+}
+fun id<T>(x: T): T { return x }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    val c: FnOnce() -> i32 = move { -> take(move n) }
+    val e = Slot.Held(move c)
+    val a = when (id(e)) {
+        Slot.Held(g) => { g() }
+        Slot.Empty => { 0 }
+    }
+    val b = when (id(e)) {
+        Slot.Held(g) => { g() }
+        Slot.Empty => { 0 }
+    }
+    return a * 10 + b
+}

@@ -7,6 +7,8 @@ use crate::region_walk::RegionSite;
 use crate::span::Span;
 use crate::ty::{TyCtx, TyId};
 
+mod fnonce;
+
 struct Env {
     tcx: TyCtx,
     int: TyId,

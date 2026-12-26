@@ -704,6 +704,66 @@ fn inv_2_8_llvm_ir_zeroes_moved_in_place_ref_slot_and_registers_drop() {
     assert!(closure_body.contains("@bork_ref_move_out"), "moved InPlace Ref must use bork_ref_move_out:\n{closure_body}");
 }
 
+/// D-M4-2 of #555, run: the `FnMut` behind a `Ref` keeps what it wrote, though the closure around the call is an `Fn` and is called twice. No name and no type parameter gets an `FnMut`
+/// past an `Fn` bound, and an `FnOnce` does not come out of the `Ref` at all.
+#[test]
+fn an_fnmut_behind_a_reference_leaves_the_closure_an_fn() {
+    let src = |items: &str, body: &str| {
+        format!(
+            "fun fn2<F: Fn() -> i32>(h: F): i32 {{ return h() + h() }}
+fun mut2<F: FnMut() -> i32>(h: F): i32 {{
+    val a = h()
+    return a + h()
+}}
+class Q {{ on: FnMut(i32) -> i32 }}
+class G<F> {{ on: F }}
+{items}
+fun main(): i32 {{
+    var n = 10
+    val f: FnMut(i32) -> i32 = move (n) {{ x ->
+        n = n + x
+        n
+    }}
+{body}
+}}
+"
+        )
+    };
+    let opened = "if val x = k { x.on(1) } else { 0 }";
+    // 11 + 12: one environment, written twice.
+    for (name, items, body) in [
+        ("ref", String::new(), format!("    val k: Ref<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
+        ("arena_ref", String::new(), format!("    val k: ArenaRef<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
+        ("alias_inside", String::new(), "    val k: Ref<Q> = Q(f)\n    return fn2({ -> if val x = k {\n        val g = x.on\n        g(1)\n    } else { 0 } })".into()),
+        ("parameter", format!("fun run(k: Ref<Q>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(Q(f))".into()),
+        ("generic", format!("fun run<F: FnMut(i32) -> i32>(k: Ref<G<F>>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(G(f))".into()),
+        ("direct_fnmut_bound", String::new(), "    return mut2({ -> f(1) })".into()),
+        ("generic_fnmut_bound", "fun via<F: FnMut(i32) -> i32>(g: F): i32 { return mut2({ -> g(1) }) }".into(), "    return via(f)".into()),
+    ] {
+        common::run_all_modes(&format!("fnmut_{name}"), &src(&items, &body), 23);
+    }
+    for (name, items, body) in [
+        ("direct", "", "    return fn2({ -> f(1) })"),
+        ("alias", "", "    return fn2({ ->\n        val g = f\n        g(1)\n    })"),
+        ("object", "", "    val k = Q(f)\n    return fn2({ -> k.on(1) })"),
+        ("object_alias", "", "    val k = Q(f)\n    val j = k\n    return fn2({ -> j.on(1) })"),
+        ("field_alias", "", "    val k = Q(f)\n    return fn2({ ->\n        val g = k.on\n        g(1)\n    })"),
+        ("generic", "fun via<F: FnMut(i32) -> i32>(g: F): i32 { return fn2({ -> g(1) }) }", "    return via(f)"),
+        ("view_from_outside", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k { fn2({ -> x.on(1) }) } else { 0 }"),
+        ("read_out_of_the_ref", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k {\n        val g = x.on\n        fn2({ -> g(1) })\n    } else { 0 }"),
+    ] {
+        let said = build_fails(&format!("fnmut_bad_{name}"), &src(items, body));
+        assert!(said.contains("the closure is `FnMut`"), "{name}: {said}");
+    }
+    for (name, body) in [
+        ("inside", "    return fn2({ -> if val x = k { x.o() } else { 0 } })"),
+        ("outside", "    return if val x = k { fn2({ -> x.o() }) } else { 0 }"),
+    ] {
+        let said = build_fails(&format!("fnonce_ref_{name}"), &src("class O { o: FnOnce() -> i32 }", &format!("    val k: Ref<O> = O({{ -> 6 }})\n{body}")));
+        assert!(said.contains("cannot take an `FnOnce` out of field `o`"), "{name}: {said}");
+    }
+}
+
 #[test]
 fn debug_runtime_lease_audit_mixed_fnonce_clean() {
     let dir = scratch_dir("lease_audit_mixed");

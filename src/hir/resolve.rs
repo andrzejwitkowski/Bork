@@ -2,6 +2,8 @@
 //! literal inference variables and to substitute type arguments in monomorphized instances.
 
 use super::{ChildMut, HirBlock, HirExpr, HirExprKind, HirPat, HirPatKind, HirStmt, UseKind};
+use crate::ast::{BinOp, UnaryOp};
+use crate::span::Span;
 use crate::ty::{TyCtx, TyId};
 
 /// Applies `f` to the type of every expression, declaration and presence binding in `body`.
@@ -45,6 +47,75 @@ impl HirExpr {
     }
 }
 
+impl HirExpr {
+    /// Where this expression, without its children, takes an owned `FnOnce` out of a container, and what to say there. An object, an enum or an optional may have an alias made without
+    /// `move`, so nothing proves that it has one owner, and the closure stays inside for the next read (#555, D-M4-1 and D-M4-4). A copy of the container and a view of what it holds are
+    /// no way out. Like [`Self::settle_use_with`], this needs the final types: it runs when a body is solved, and again on an instance.
+    pub(crate) fn fnonce_takes(&self, is_fnonce: impl Fn(TyId) -> bool) -> Vec<(String, Option<Span>)> {
+        let once = |ty| {
+            #[cfg(test)]
+            takes::count(1, 0);
+            is_fnonce(ty)
+        };
+        const KEEP: &str = "nothing proves that it has one owner; keep it in a local or a parameter";
+        let mut found = Vec::new();
+        #[cfg(test)]
+        if takes::OFF.get() {
+            return found;
+        }
+        match &self.kind {
+            // What the field holds, not the type of the read: `r?.f` is a `T?` whether it copies the optional that is there or makes one around an `FnOnce`.
+            HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {
+                found.push((format!("cannot take an `FnOnce` out of field `{name}`: {KEEP}"), self.span));
+            }
+            HirExprKind::Unary { op: UnaryOp::NotNullAssert, .. } if once(self.ty) => {
+                found.push((format!("cannot take an `FnOnce` out of an optional with `!!`: {KEEP}"), self.span));
+            }
+            HirExprKind::Binary { op: BinOp::Elvis, .. } if once(self.ty) => {
+                found.push((format!("cannot take an `FnOnce` out of an optional with `?:`: {KEEP}"), self.span));
+            }
+            HirExprKind::Match { arms, .. } => {
+                // The pattern of an arm itself is not asked: a name there binds the whole value, which moves it.
+                let mut work: Vec<&HirPat> = arms.iter().rev().map(|arm| &arm.pat).collect();
+                while let Some(pat) = work.pop() {
+                    #[cfg(test)]
+                    takes::count(0, 1);
+                    let inside = match &pat.kind {
+                        HirPatKind::Variant { fields, .. } => fields.as_slice(),
+                        HirPatKind::Some(inner) => std::slice::from_ref(&**inner),
+                        HirPatKind::Bind { .. } | HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => &[],
+                    };
+                    for p in inside.iter().rev() {
+                        match &p.kind {
+                            HirPatKind::Bind { name, binding_ty } if once(*binding_ty) => found.push((
+                                format!("cannot take an `FnOnce` out of pattern `{0}`: it is bound by value and nothing proves that it has one owner; match a named value to look at it, or write `_`", name.name),
+                                Some(name.span),
+                            )),
+                            _ => work.push(p),
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        found
+    }
+}
+
+/// For the tests: what the rule of [`HirExpr::fnonce_takes`] looked at, and a switch that turns it off, so that the MIR verifier is seen to stand on its own.
+#[cfg(test)]
+pub(crate) mod takes {
+    use std::cell::Cell;
+    thread_local! {
+        pub(crate) static OFF: Cell<bool> = const { Cell::new(false) };
+        /// Types asked about, and patterns looked into.
+        pub(crate) static WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    pub(super) fn count(types: usize, patterns: usize) {
+        WORK.set((WORK.get().0 + types, WORK.get().1 + patterns));
+    }
+}
+
 fn block(b: &mut HirBlock, f: &mut impl FnMut(TyId) -> TyId, g: &mut impl FnMut(&mut HirExpr)) {
     for stmt in &mut b.stmts {
         if let HirStmt::VarDecl { ty, .. } = stmt {
@@ -80,6 +151,7 @@ fn own_types(e: &mut HirExpr, f: &mut impl FnMut(TyId) -> TyId) {
                 b.binding_ty = f(b.binding_ty);
             }
         }
+        HirExprKind::ObjectField { field_ty, .. } => *field_ty = f(*field_ty),
         HirExprKind::Match { arms, .. } => arms.iter_mut().for_each(|arm| pat(&mut arm.pat, f)),
         HirExprKind::Closure { params, captures, .. } => {
             params.iter_mut().for_each(|p| p.ty = f(p.ty));
@@ -232,5 +304,52 @@ mod tests {
     /// `depth` closures in each other; the innermost uses the late `r`.
     fn nested(depth: usize) -> String {
         (0..depth).fold("one(r)".to_string(), |body, _| format!("call({{ -> {body} }})"))
+    }
+
+    /// The rule for an `FnOnce` in a container asks one question for each read of a field, `!!`, `?:` and name in a pattern, looks into each pattern once, and asks nothing of a body that
+    /// has none of these. No walk is added for it: `a_body_is_settled_in_one_walk_and_each_instance_in_one` counts those.
+    #[test]
+    fn the_rule_for_an_fnonce_asks_once_for_each_place() {
+        use crate::hir::HirArm;
+        let head = "class K {\n    o: FnOnce() -> i32\n    n: i32\n}\nclass G<T> {\n    o: T\n    n: i32\n}\nenum E {\n    A(n: i32, f: FnOnce() -> i32),\n    B,\n}\nfun read<T>(g: &G<T>): i32 { return g.n + g.n }\n";
+        let body = |lines: String| format!("{head}fun main(): i32 {{\n    val k = K({{ -> 6 }}, 1)\n    val e = E.A(1, {{ -> 6 }})\n    var s = 0\n{lines}    return s\n}}\n");
+        let asked = |source: &str| {
+            let program = crate::parse(source).unwrap();
+            takes::WORK.set((0, 0));
+            let mut checked = crate::typeck::check_with_members(&program);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics.first());
+            assert!(crate::mono::check_instances(&checked.hir, &mut checked.tcx).is_empty());
+            takes::WORK.get()
+        };
+        let lines = |n: usize, line: &str| body(line.repeat(n));
+        let base = asked(&body(String::new()));
+        assert_eq!(base, (2, 0), "`g.n + g.n`");
+        for n in [100, 1000, 10_000] {
+            assert_eq!(asked(&lines(n, "    s = s + 1\n")), base, "numbers, {n}");
+            assert_eq!(asked(&lines(n, "    s = s + k.n\n")), (2 + n, 0), "fields, {n}");
+            // The four patterns of a `when`, `E.A(m, _)`, `m`, `_` and `E.B`, once each, and one question for the name.
+            assert_eq!(asked(&lines(n, "    s = s + when e {\n        E.A(m, _) => { m }\n        E.B => { 0 }\n    }\n")), (2 + n, 4 * n), "arms, {n}");
+        }
+        for n in [10, 100, 1000] {
+            let types: String = (0..n).map(|k| format!("class C{k} {{ id: i32 }}\n")).collect();
+            let calls: String = (0..n).map(|k| format!("    val g{k} = G(C{k}(1), 1)\n    s = s + read(&g{k})\n")).collect();
+            assert_eq!(asked(&format!("{types}{}", body(calls))), (2 + 2 * n, 0), "instances, {n}");
+        }
+        // One pattern in another, `n` deep. The parser does not get that far.
+        let tcx = TyCtx::new(&crate::defs::DefTable::default());
+        let (ty, span) = (tcx.prim_id(Prim::I32), crate::span::Span::default());
+        for n in [100, 1000, 10_000] {
+            let pat = (0..n).fold(HirPat { kind: HirPatKind::Wildcard, ty, span }, |inner, _| HirPat { kind: HirPatKind::Some(Box::new(inner)), ty, span });
+            let e = HirExpr::new(HirExprKind::Match { scrutinee: Box::new(HirExpr::new(HirExprKind::None, ty)), arms: vec![HirArm { pat, body: HirBlock { stmts: Vec::new(), span: None, statement_spans: Vec::new(), unsafe_: false } }] }, ty);
+            takes::WORK.set((0, 0));
+            assert!(e.fnonce_takes(|t| tcx.is_fnonce(t)).is_empty());
+            assert_eq!(takes::WORK.get(), (0, n + 1), "nested, {n}");
+            // Taken apart from the outside: dropping it whole would recurse as deep.
+            let HirExprKind::Match { mut arms, .. } = e.kind else { unreachable!() };
+            let mut rest = arms.pop().map(|a| a.pat);
+            while let Some(HirPat { kind: HirPatKind::Some(inner), .. }) = rest {
+                rest = Some(*inner);
+            }
+        }
     }
 }

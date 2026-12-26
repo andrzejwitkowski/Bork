@@ -1,0 +1,9 @@
+// TAKES: field `o`
+class Node { id: i32 }
+fun take(n: Ref<Node>): i32 { return if val x = n { x.id } else { 0 } }
+class G<T> { o: T }
+fun go<F: FnOnce() -> i32>(g: G<F>): i32 { return g.o() * 10 + g.o() }
+fun main(): i32 {
+    val n: Ref<Node> = Node(6)
+    return go(G(move { -> take(move n) }))
+}

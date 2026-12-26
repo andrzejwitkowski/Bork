@@ -18,7 +18,7 @@ K555-016	parameter with a bound	move closure by name, twice	KNOWN_555_name_or_al
 K555-017	parameter with a bound	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-018	parameter with a bound	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-019	parameter with a bound	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-020	parameter with a bound	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-020	parameter with a bound	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_020_parameter_with_a_bound_in_an_fnonce_field_twice
 K555-021	alias of a parameter	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun go	M3	tests/m3_fnonce_call_effects.rs
 K555-022	alias of a parameter	loop	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g` inside a loop: it would already be moved on later iterations	M3	tests/m3_fnonce_call_effects.rs
 K555-023	alias of a parameter	branch, then again	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun go	M3	tests/m3_fnonce_call_effects.rs
@@ -39,10 +39,10 @@ K555-037	annotated local	handed on, called twice	KNOWN_555_name_or_alias_source	
 K555-038	annotated local	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-039	annotated local	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-040	annotated local	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-041	annotated local	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-042	field, this.	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-043	field, this.	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-044	field, this.	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-041	annotated local	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_041_annotated_local_in_an_fnonce_field_twice
+K555-042	field, this.	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_042_field_this_twice
+K555-043	field, this.	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_043_field_this_loop
+K555-044	field, this.	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_044_field_this_branch_then_again
 K555-045	field, this.	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
 K555-046	field, this.	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
 K555-047	field, this.	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
@@ -52,9 +52,9 @@ K555-050	field, this.	closure handed on, called twice	KNOWN_555_field_source	nam
 K555-051	field, this.	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-052	field, bare	handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-053	field, bare	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-054	field of a local	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-055	field of a local	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-056	field of a local	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-054	field of a local	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_054_field_of_a_local_twice
+K555-055	field of a local	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_055_field_of_a_local_loop
+K555-056	field of a local	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_056_field_of_a_local_branch_then_again
 K555-057	field of a local	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-058	field of a local	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-059	field of a local	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
@@ -62,10 +62,10 @@ K555-060	field of a local	handed on, called twice	KNOWN_555_field_source	named_b
 K555-061	field of a local	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-062	field of a local	closure handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-063	field of a local	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-064	field of a local	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-065	field of a field	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-066	field of a field	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-067	field of a field	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-064	field of a local	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_064_field_of_a_local_in_an_fnonce_field_twice
+K555-065	field of a field	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_065_field_of_a_field_twice
+K555-066	field of a field	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_066_field_of_a_field_loop
+K555-067	field of a field	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_067_field_of_a_field_branch_then_again
 K555-068	field of a field	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-069	field of a field	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-070	field of a field	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
@@ -73,10 +73,10 @@ K555-071	field of a field	handed on, called twice	KNOWN_555_field_source	named_b
 K555-072	field of a field	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-073	field of a field	closure handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-074	field of a field	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-075	field of a field	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-076	field behind an ArenaRef	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-077	field behind an ArenaRef	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-078	field behind an ArenaRef	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-075	field of a field	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_075_field_of_a_field_in_an_fnonce_field_twice
+K555-076	field behind an ArenaRef	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_076_field_behind_an_arenaref_twice
+K555-077	field behind an ArenaRef	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_077_field_behind_an_arenaref_loop
+K555-078	field behind an ArenaRef	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_078_field_behind_an_arenaref_branch_then_again
 K555-079	field behind an ArenaRef	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
 K555-080	field behind an ArenaRef	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
 K555-081	field behind an ArenaRef	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
@@ -84,9 +84,9 @@ K555-082	field behind an ArenaRef	handed on, called twice	KNOWN_555_field_source
 K555-083	field behind an ArenaRef	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-084	field behind an ArenaRef	closure handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-085	field behind an ArenaRef	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-086	field behind a Ref	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-087	field behind a Ref	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-088	field behind a Ref	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-086	field behind a Ref	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_086_field_behind_a_ref_twice
+K555-087	field behind a Ref	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_087_field_behind_a_ref_loop
+K555-088	field behind a Ref	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_088_field_behind_a_ref_branch_then_again
 K555-089	field behind a Ref	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
 K555-090	field behind a Ref	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
 K555-091	field behind a Ref	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from IfValSome	M3	tests/m3_fnonce_call_effects.rs
@@ -94,9 +94,9 @@ K555-092	field behind a Ref	handed on, called twice	KNOWN_555_field_source	named
 K555-093	field behind a Ref	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-094	field behind a Ref	closure handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-095	field behind a Ref	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-096	generic field	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-097	generic field	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
-K555-098	generic field	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-096	generic field	twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_096_generic_field_twice
+K555-097	generic field	loop	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_097_generic_field_loop
+K555-098	generic field	branch, then again	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_098_generic_field_branch_then_again
 K555-099	generic field	closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-100	generic field	alias of the closure, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `d`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-101	generic field	move closure by name, twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `c`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
@@ -104,7 +104,7 @@ K555-102	generic field	handed on, called twice	KNOWN_555_field_source	named_bind
 K555-103	generic field	handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-104	generic field	closure handed on, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-105	generic field	closure handed on to a bound, called twice	KNOWN_555_field_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-106	generic field	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-106	generic field	in an FnOnce field, twice	KNOWN_555_field_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_106_generic_field_in_an_fnonce_field_twice
 K555-107	alias of a field, this.	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
 K555-108	alias of a field, this.	loop	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g` inside a loop: it would already be moved on later iterations	M3	tests/m3_fnonce_call_effects.rs
 K555-109	alias of a field, this.	branch, then again	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
@@ -115,7 +115,7 @@ K555-113	alias of a field, this.	handed on, called twice	KNOWN_555_name_or_alias
 K555-114	alias of a field, this.	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-115	alias of a field, this.	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-116	alias of a field, this.	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-117	alias of a field, this.	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-117	alias of a field, this.	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_117_alias_of_a_field_this_in_an_fnonce_field_twice
 K555-118	alias of a field, bare	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
 K555-119	alias of a field, bare	loop	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g` inside a loop: it would already be moved on later iterations	M3	tests/m3_fnonce_call_effects.rs
 K555-120	alias of a field, bare	branch, then again	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
@@ -126,7 +126,7 @@ K555-124	alias of a field, bare	handed on, called twice	KNOWN_555_name_or_alias_
 K555-125	alias of a field, bare	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-126	alias of a field, bare	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-127	alias of a field, bare	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-128	alias of a field, bare	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-128	alias of a field, bare	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_128_alias_of_a_field_bare_in_an_fnonce_field_twice
 K555-129	annotated alias of a field	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
 K555-130	annotated alias of a field	loop	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g` inside a loop: it would already be moved on later iterations	M3	tests/m3_fnonce_call_effects.rs
 K555-131	annotated alias of a field	branch, then again	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun K.go	M3	tests/m3_fnonce_call_effects.rs
@@ -137,7 +137,7 @@ K555-135	annotated alias of a field	handed on, called twice	KNOWN_555_name_or_al
 K555-136	annotated alias of a field	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-137	annotated alias of a field	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-138	annotated alias of a field	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-139	annotated alias of a field	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-139	annotated alias of a field	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_139_annotated_alias_of_a_field_in_an_fnonce_field_twice
 K555-140	alias of a field of a local	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
 K555-141	alias of a field of a local	loop	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g` inside a loop: it would already be moved on later iterations	M3	tests/m3_fnonce_call_effects.rs
 K555-142	alias of a field of a local	branch, then again	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from fun main	M3	tests/m3_fnonce_call_effects.rs
@@ -148,7 +148,7 @@ K555-146	alias of a field of a local	handed on, called twice	KNOWN_555_name_or_a
 K555-147	alias of a field of a local	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-148	alias of a field of a local	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-149	alias of a field of a local	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
-K555-150	alias of a field of a local	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	deferred_to_M4
+K555-150	alias of a field of a local	in an FnOnce field, twice	KNOWN_555_name_or_alias_source	direct_field_fnonce_double_call	KNOWN_555	KNOWN_555 (field FnOnce — M4 scope)	M4	k555_150_alias_of_a_field_of_a_local_in_an_fnonce_field_twice
 K555-151	type found late	handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-152	type found late	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-153	type found late, annotated alias	twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `g`: already moved from Closure	M3	tests/m3_fnonce_call_effects.rs
@@ -171,3 +171,59 @@ K555-169	type found late, alias	handed on, called twice	KNOWN_555_name_or_alias_
 K555-170	type found late, alias	handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
 K555-171	type found late, alias	closure handed on, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun plainOnce2	M3	tests/m3_fnonce_call_effects.rs
 K555-172	type found late, alias	closure handed on to a bound, called twice	KNOWN_555_name_or_alias_source	named_binding_or_param_fnonce_double_call	REFUSED_NOW	REFUSED_NOW: ownership: cannot move `h`: already moved from fun once2	M3	tests/m3_fnonce_call_effects.rs
+K555-173	w1_arena_ref_from_object	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_arena_ref_from_object
+K555-174	w1_block_value	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_block_value
+K555-175	w1_closure_then_direct	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_closure_then_direct
+K555-176	w1_generic_bound_field	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_generic_bound_field
+K555-177	w1_generic_object_alias	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_generic_object_alias
+K555-178	w1_object_alias	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_object_alias
+K555-179	w1_object_in_a_viewed_enum	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_object_in_a_viewed_enum
+K555-180	w1_object_in_two_constructors	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_object_in_two_constructors
+K555-181	w1_object_passed_inside_fn_closure	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_object_passed_inside_fn_closure
+K555-182	w1_object_passed_twice	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_object_passed_twice
+K555-183	w1_ref_inside_fn_closure	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_ref_inside_fn_closure
+K555-184	w1_rw_borrow	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_rw_borrow
+K555-185	w1_this_self_after_alias	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_this_self_after_alias
+K555-186	w1_this_self_twice_inside	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_this_self_twice_inside
+K555-187	w1_vec_of_refs	route	UNLISTED_accepted	field_call	-	accepted (found by the audit for M4)	M4	w1_vec_of_refs
+K555-188	w2_argument_twice	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_argument_twice
+K555-189	w2_bare_getter	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_bare_getter
+K555-190	w2_constructor_argument	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_constructor_argument
+K555-191	w2_field_to_field	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_field_to_field
+K555-192	w2_generic_getter	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_generic_getter
+K555-193	w2_generic_method	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_generic_method
+K555-194	w2_getter	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_getter
+K555-195	w2_payload_from_field	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_payload_from_field
+K555-196	w2_rw_getter	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_rw_getter
+K555-197	w2_two_names	route	UNLISTED_accepted	field_read	-	accepted (found by the audit for M4)	M4	w2_two_names
+K555-198	w3_arena_ref	route	UNLISTED_accepted	safe_field_read	-	accepted (found by the audit for M4)	M4	w3_arena_ref
+K555-199	w3_generic	route	UNLISTED_accepted	safe_field_read	-	accepted (found by the audit for M4)	M4	w3_generic
+K555-200	w3_nullable_field	route	UNLISTED_accepted	safe_field_read	-	accepted (found by the audit for M4)	M4	w3_nullable_field
+K555-201	w3_ref	route	UNLISTED_accepted	safe_field_read	-	accepted (found by the audit for M4)	M4	w3_ref
+K555-202	w4_block_value	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_block_value
+K555-203	w4_call_result	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_call_result
+K555-204	w4_generic_call	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_generic_call
+K555-205	w4_generic_enum	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_generic_enum
+K555-206	w4_getter_of_a_nullable_field	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_getter_of_a_nullable_field
+K555-207	w4_getter_of_an_enum_field	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_getter_of_an_enum_field
+K555-208	w4_inside_fn_closure	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_inside_fn_closure
+K555-209	w4_moved_after_an_alias	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_moved_after_an_alias
+K555-210	w4_nested_pattern	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_nested_pattern
+K555-211	w4_nullable_call_result	route	UNLISTED_accepted	payload_bound_by_value	-	accepted (found by the audit for M4)	M4	w4_nullable_call_result
+K555-212	w5_item_from_a_field	route	UNLISTED_accepted	iterator_item_bound_by_value	-	accepted (found by the audit for M4)	M4	w5_item_from_a_field
+K555-213	w5_item_from_a_nullable_field	route	UNLISTED_accepted	iterator_item_bound_by_value	-	accepted (found by the audit for M4)	M4	w5_item_from_a_nullable_field
+K555-214	w6_generic_cell_getter	route	UNLISTED_accepted	known_after_monomorphization	-	accepted (found by the audit for M4)	M4	w6_generic_cell_getter
+K555-215	w6_nullable_bound	route	UNLISTED_accepted	known_after_monomorphization	-	accepted (found by the audit for M4)	M4	w6_nullable_bound
+K555-216	w6_open_slot	route	UNLISTED_accepted	known_after_monomorphization	-	accepted (found by the audit for M4)	M4	w6_open_slot
+K555-217	w6_unwrap_or	route	UNLISTED_accepted	known_after_monomorphization	-	accepted (found by the audit for M4)	M4	w6_unwrap_or
+K555-218	w7_bang_bang	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_bang_bang
+K555-219	w7_bang_bang_bound	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_bang_bang_bound
+K555-220	w7_bang_bang_generic	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_bang_bang_generic
+K555-221	w7_bang_bang_twice	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_bang_bang_twice
+K555-222	w7_elvis	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_elvis
+K555-223	w7_elvis_generic	route	ICE_in_build	unwrap_operator	-	accepted by check, build stops with an internal error	M4	w7_elvis_generic
+K555-224	w8_cell_of_a_cell	route	UNLISTED_accepted	nested_container	-	accepted (found by the audit for M4)	M4	w8_cell_of_a_cell
+K555-225	w8_nullable_object_returned	route	UNLISTED_accepted	nested_container	-	accepted (found by the audit for M4)	M4	w8_nullable_object_returned
+K555-226	w8_nullable_object_unwrapped	route	UNLISTED_accepted	nested_container	-	accepted (found by the audit for M4)	M4	w8_nullable_object_unwrapped
+K555-227	w8_nullable_object_viewed	route	UNLISTED_accepted	nested_container	-	accepted (found by the audit for M4)	M4	w8_nullable_object_viewed
+K555-228	w8_object_from_a_payload	route	UNLISTED_accepted	nested_container	-	accepted (found by the audit for M4)	M4	w8_object_from_a_payload
