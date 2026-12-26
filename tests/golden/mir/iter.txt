@@ -297,16 +297,17 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
   let _7: String? [Temp]
   let _8: String [Val] x
   let _9: unit [Hidden(DebugScope)]
-  let _10: bool [Temp]
-  let _11: unit [Hidden(DebugScope)]
-  let _12: String? [Temp]
-  let _13: String [Temp]
-  let _14: String? [Temp]
-  let _15: unit [Hidden(DebugScope)]
-  let _16: String? [Temp]
+  let _10: closure#0(String)->bool [Temp]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: String? [Temp]
+  let _14: String [Temp]
+  let _15: String? [Temp]
+  let _16: unit [Hidden(DebugScope)]
   let _17: String? [Temp]
   let _18: String? [Temp]
   let _19: String? [Temp]
+  let _20: String? [Temp]
   region r0 Block
   region r1 While in r0
   region r2 MatchArm in r1
@@ -333,9 +334,9 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     storage_dead _3
     region_exit r1
     collection_safepoint
-    _18 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
-    _19 = copy_into _18 in result_sink
-    _0 = copy _19
+    _19 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
+    _20 = copy_into _19 in result_sink
+    _0 = copy _20
     storage_dead _2
     region_exit r0
     collection_safepoint
@@ -351,14 +352,15 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
   bb7:
     region_enter r2
     storage_live _9
-    _10 = call_closure copy _1.1(copy _8) +current -> bb9
+    _10 = copy _1.1
+    _11 = call_closure copy _10(copy _8) +current -> bb9
   bb8:
     region_enter r4
-    storage_live _15
-    _16 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
-    _17 = copy_into _16 in result_sink
-    _0 = copy _17
-    storage_dead _15
+    storage_live _16
+    _17 = alloc EnumSlot { enum_name: "Option<String>", variant: 1 } in current  // label "Option<String>": String?
+    _18 = copy_into _17 in result_sink
+    _0 = copy _18
+    storage_dead _16
     storage_dead _5
     storage_dead _3
     storage_dead _2
@@ -370,16 +372,16 @@ fn Iterator@3.next<VecIter<String>,closure#0(String)->bool> (parent=true, sink=t
     collection_safepoint
     return
   bb9:
-    switch copy _10 [ 1 -> bb10, else -> bb11]
+    switch copy _11 [ 1 -> bb10, else -> bb11]
   bb10:
     region_enter r3
-    storage_live _11
-    _12 = alloc EnumSlot { enum_name: "Option<String>", variant: 0 } in current  // label "Option<String>": String?
-    _13 = copy_into _8 in current
-    _12@0.0 = copy _13  // label "Option<String>.Some.value": String decl owner=current
-    _14 = copy_into _12 in result_sink
-    _0 = copy _14
-    storage_dead _11
+    storage_live _12
+    _13 = alloc EnumSlot { enum_name: "Option<String>", variant: 0 } in current  // label "Option<String>": String?
+    _14 = copy_into _8 in current
+    _13@0.0 = copy _14  // label "Option<String>.Some.value": String decl owner=current
+    _15 = copy_into _13 in result_sink
+    _0 = copy _15
+    storage_dead _12
     storage_dead _9
     storage_dead _5
     storage_dead _3
@@ -2641,14 +2643,15 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
   let _7: Option<ArenaRef<Node>> [Temp]
   let _8: ArenaRef<Node> [Val] x
   let _9: unit [Hidden(DebugScope)]
-  let _10: ArenaRef<Node> [Temp]
-  let _11: bool [Temp]
-  let _12: unit [Hidden(DebugScope)]
-  let _13: ArenaRef<Node> [Temp]
-  let _14: Option<ArenaRef<Node>> [Temp]
-  let _15: unit [Hidden(DebugScope)]
-  let _16: Option<ArenaRef<Node>> [Temp]
+  let _10: closure#0(ArenaRef<Node>)->bool [Temp]
+  let _11: ArenaRef<Node> [Temp]
+  let _12: bool [Temp]
+  let _13: unit [Hidden(DebugScope)]
+  let _14: ArenaRef<Node> [Temp]
+  let _15: Option<ArenaRef<Node>> [Temp]
+  let _16: unit [Hidden(DebugScope)]
   let _17: Option<ArenaRef<Node>> [Temp]
+  let _18: Option<ArenaRef<Node>> [Temp]
   region r0 Block
   region r1 While in r0
   region r2 MatchArm in r1
@@ -2675,9 +2678,9 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_dead _3
     region_exit r1
     collection_safepoint
-    _17 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    register_drop result_sink _17 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _17
+    _18 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop result_sink _18 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _18
     storage_dead _2
     region_exit r0
     collection_safepoint
@@ -2695,14 +2698,15 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     storage_live _9
     _8 = ref_clone copy _7@0.0
     register_drop current _8 RefSlot
-    _10 = ref_clone copy _8
-    _11 = call_closure copy _1.1(move _10) +current -> bb9
+    _10 = copy _1.1
+    _11 = ref_clone copy _8
+    _12 = call_closure copy _10(move _11) +current -> bb9
   bb8:
-    storage_live _15
-    _16 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    register_drop result_sink _16 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _16
-    storage_dead _15
+    storage_live _16
+    _17 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 1 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    register_drop result_sink _17 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _17
+    storage_dead _16
     storage_dead _5
     storage_dead _3
     storage_dead _2
@@ -2712,15 +2716,15 @@ fn Iterator@3.next<VecIter<ArenaRef<Node>>,closure#0(ArenaRef<Node>)->bool> (par
     collection_safepoint
     return
   bb9:
-    switch copy _11 [ 1 -> bb10, else -> bb11]
+    switch copy _12 [ 1 -> bb10, else -> bb11]
   bb10:
-    storage_live _12
-    _13 = ref_clone copy _8
-    _14 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
-    ref_store_fresh _14@0.0 owner=result_sink move _13  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
-    register_drop result_sink _14 Enum("Option<ArenaRef<Node>>")
-    _0 = copy _14
-    storage_dead _12
+    storage_live _13
+    _14 = ref_clone copy _8
+    _15 = alloc EnumSlot { enum_name: "Option<ArenaRef<Node>>", variant: 0 } in result_sink  // label "Option<ArenaRef<Node>>": Option<ArenaRef<Node>>
+    ref_store_fresh _15@0.0 owner=result_sink move _14  // label "Option<ArenaRef<Node>>.Some.value": ArenaRef<Node> decl owner=result_sink
+    register_drop result_sink _15 Enum("Option<ArenaRef<Node>>")
+    _0 = copy _15
+    storage_dead _13
     storage_dead _9
     storage_dead _5
     storage_dead _3
@@ -3223,12 +3227,13 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
   let _4: String? [Temp]
   let _5: String [Val] x
   let _6: unit [Hidden(DebugScope)]
-  let _7: i32 [Temp]
-  let _8: i32? [Temp]
+  let _7: closure#0(String)->i32 [Temp]
+  let _8: i32 [Temp]
   let _9: i32? [Temp]
-  let _10: unit [Hidden(DebugScope)]
-  let _11: i32? [Temp]
+  let _10: i32? [Temp]
+  let _11: unit [Hidden(DebugScope)]
   let _12: i32? [Temp]
+  let _13: i32? [Temp]
   region r0 Block
   region r1 MatchArm in r0
   region r2 MatchArm in r0
@@ -3248,14 +3253,15 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
   bb3:
     region_enter r1
     storage_live _6
-    _7 = call_closure copy _1.1(copy _5) +current -> bb5
+    _7 = copy _1.1
+    _8 = call_closure copy _7(copy _5) +current -> bb5
   bb4:
     region_enter r2
-    storage_live _10
-    _11 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
-    _12 = copy_into _11 in result_sink
-    _0 = copy _12
-    storage_dead _10
+    storage_live _11
+    _12 = alloc EnumSlot { enum_name: "Option<i32>", variant: 1 } in current  // label "Option<i32>": i32?
+    _13 = copy_into _12 in result_sink
+    _0 = copy _13
+    storage_dead _11
     storage_dead _2
     region_exit r2
     collection_safepoint
@@ -3263,10 +3269,10 @@ fn Iterator@2.next<VecIter<String>,closure#0(String)->i32,i32> (parent=true, sin
     collection_safepoint
     return
   bb5:
-    _8 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
-    _8@0.0 = copy _7  // label "Option<i32>.Some.value": i32 decl owner=current
-    _9 = copy_into _8 in result_sink
-    _0 = copy _9
+    _9 = alloc EnumSlot { enum_name: "Option<i32>", variant: 0 } in current  // label "Option<i32>": i32?
+    _9@0.0 = copy _8  // label "Option<i32>.Some.value": i32 decl owner=current
+    _10 = copy_into _9 in result_sink
+    _0 = copy _10
     storage_dead _6
     storage_dead _2
     region_exit r1

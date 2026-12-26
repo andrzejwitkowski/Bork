@@ -220,6 +220,29 @@ impl ArmUf {
     }
 }
 
+/// Collects evaluated subexpressions inside a `&place` borrow operand (e.g. index expressions
+/// of `&v[call(x)]` or `&o.arr[i][j]`) in left-to-right order, without consuming the borrowed receiver.
+fn borrow_subexprs(inner: &HirExpr) -> Vec<&HirExpr> {
+    let mut rev = Vec::new();
+    let mut cur = inner;
+    loop {
+        match &cur.kind {
+            HirExprKind::Ident { .. } => break,
+            HirExprKind::ObjectField { receiver, .. } | HirExprKind::Field { receiver, .. } => cur = receiver,
+            HirExprKind::Index { receiver, index, .. } => {
+                rev.push(index.as_ref());
+                cur = receiver;
+            }
+            _ => {
+                rev.push(cur);
+                break;
+            }
+        }
+    }
+    rev.reverse();
+    rev
+}
+
 /// Iterative bottom-up `O(N)` pre-pass computing `falls_through` for every branch arm in EXACT DFS pre-order
 /// matching `WorkItem::EnterArm`. Uses an explicit stack (zero call-stack recursion).
 fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
@@ -314,7 +337,19 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
                 | HirExprKind::Ident { .. }
                 | HirExprKind::None
                 | HirExprKind::Closure { .. } => vals.push(true),
-                HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, .. } => vals.push(true),
+                HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, expr: inner } => {
+                    let subs = borrow_subexprs(inner);
+                    if subs.is_empty() {
+                        vals.push(true);
+                    } else {
+                        if subs.len() > 1 {
+                            stack.push(FtTask::CombineAnd(subs.len()));
+                        }
+                        for sub in subs.into_iter().rev() {
+                            stack.push(FtTask::Expr(sub));
+                        }
+                    }
+                }
                 HirExprKind::Some(inner)
                 | HirExprKind::RefCreate(inner)
                 | HirExprKind::ArenaToRef(inner)
@@ -482,6 +517,10 @@ enum WorkItem<'a> {
     Expr(&'a HirExpr),
     /// Consumes a named binding at `span` if it is a live `FnOnce` local.
     ConsumeIdent(&'a str, Option<Span>),
+    /// Creates a fresh inner `FnOnce` binding for a `MoveBlock` capture (`move (f) { ... }`).
+    EnterMoveBlock,
+    RebindCapture(&'a str),
+    ExitMoveBlock,
     /// Sets `unreachable = true` (after `Return` value, `Break`, `Continue`).
     MarkUnreachable,
     /// Declares a binding in the current scope (after its initializer was walked).
@@ -529,6 +568,7 @@ struct AffinityChecker<'a> {
     cur_loop_depth: u32,
     loop_saved_unreachable: Vec<bool>,
     presence_tail_saved: Vec<(usize, bool)>,
+    move_block_marks: Vec<usize>,
     arm_ft: Vec<bool>,
     arm_ft_cursor: usize,
     unreachable: bool,
@@ -555,6 +595,7 @@ impl<'a> AffinityChecker<'a> {
             cur_loop_depth: 0,
             loop_saved_unreachable: Vec::new(),
             presence_tail_saved: Vec::new(),
+            move_block_marks: Vec::new(),
             arm_ft,
             arm_ft_cursor: 0,
             unreachable: false,
@@ -575,6 +616,7 @@ impl<'a> AffinityChecker<'a> {
             + self.div_undo.capacity() * std::mem::size_of::<(BindingId, Option<ArmId>, Option<ArmId>)>()
             + self.loop_saved_unreachable.capacity() * std::mem::size_of::<bool>()
             + self.presence_tail_saved.capacity() * std::mem::size_of::<(usize, bool)>()
+            + self.move_block_marks.capacity() * std::mem::size_of::<usize>()
             + self.arm_ft.capacity() * std::mem::size_of::<bool>()
             + work_cap * std::mem::size_of::<WorkItem<'a>>()
             + self.branch_stack.capacity() * std::mem::size_of::<BranchFrame>()
@@ -701,11 +743,20 @@ impl<'a> AffinityChecker<'a> {
                     HirStmt::Break { .. } | HirStmt::Continue { .. } => self.unreachable = true,
                     HirStmt::Block(b) => push_tracked(work, WorkItem::Block(b)),
                     HirStmt::MoveBlock { captures, body } => {
-                        push_tracked(work, WorkItem::Block(body));
                         if let Some(caps) = captures {
+                            // Consume outer bindings first, then bind fresh inner captured bindings
+                            // for `body`, restoring outer bindings (already moved) on exit (matches `sema::region`).
+                            push_tracked(work, WorkItem::ExitMoveBlock);
+                            push_tracked(work, WorkItem::Block(body));
+                            for name in caps.iter().rev() {
+                                push_tracked(work, WorkItem::RebindCapture(name));
+                            }
+                            push_tracked(work, WorkItem::EnterMoveBlock);
                             for name in caps.iter().rev() {
                                 push_tracked(work, WorkItem::ConsumeIdent(name, body.span));
                             }
+                        } else {
+                            push_tracked(work, WorkItem::Block(body));
                         }
                     }
                     HirStmt::VarDecl { name, ty, value, .. } => {
@@ -756,8 +807,12 @@ impl<'a> AffinityChecker<'a> {
                             self.consume(name, e.span, diagnostics);
                         }
                     }
-                    HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, .. } => {
-                        // Borrowing observes without consuming `FnOnce`.
+                    HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, expr: inner } => {
+                        // Borrowing observes the receiver without consuming it, but still evaluates
+                        // index/nested subexpressions (e.g. `&v[call(x)]`).
+                        for sub in borrow_subexprs(inner).into_iter().rev() {
+                            push_tracked(work, WorkItem::Expr(sub));
+                        }
                     }
                     HirExprKind::Some(inner)
                     | HirExprKind::RefCreate(inner)
@@ -898,6 +953,29 @@ impl<'a> AffinityChecker<'a> {
                 }
             }
             WorkItem::ConsumeIdent(name, span) => self.consume(name, span, diagnostics),
+            WorkItem::EnterMoveBlock => {
+                push_tracked(&mut self.move_block_marks, self.shadow_undo.len());
+            }
+            WorkItem::RebindCapture(name) => {
+                if let Some(&old) = self.name_to_id.get(name) {
+                    let id = BindingId(self.bindings.len() as u32);
+                    push_tracked(
+                        &mut self.bindings,
+                        BindingState {
+                            moved_in: None,
+                            saved_at_div: None,
+                            loop_depth: self.cur_loop_depth,
+                        },
+                    );
+                    self.name_to_id.insert(name, id);
+                    push_tracked(&mut self.shadow_undo, (name, Some(old)));
+                    aff_add!(undo_entries_pushed, 1);
+                }
+            }
+            WorkItem::ExitMoveBlock => {
+                let mark = self.move_block_marks.pop().expect("move_block_marks");
+                self.restore_shadows(mark);
+            }
             WorkItem::MarkUnreachable => self.unreachable = true,
             WorkItem::Declare(name, ty) => self.declare(name, ty),
             WorkItem::DeclarePat(pat) => self.declare_pat(pat),
@@ -1073,6 +1151,12 @@ fn run_frames<'a>(
     (finished_root, diagnostics)
 }
 
+/// Exact size of one `Frame<'_>` entry for principled `O(D)` memory gates (`W16`).
+#[cfg(test)]
+pub(crate) fn frame_size() -> usize {
+    std::mem::size_of::<Frame<'_>>()
+}
+
 /// Checks `FnOnce` affinity on one specialized concrete `HirFunction` instance (`INV-3.2`).
 pub(crate) fn check_fnonce_instance(tcx: &TyCtx, function: &HirFunction) -> Vec<Diagnostic> {
     let arm_ft = compute_falls_through(&function.body);
@@ -1182,7 +1266,25 @@ mod oracle_tests {
             }
             HirStmt::Break { .. } | HirStmt::Continue { .. } => st.reachable = false,
             HirStmt::Block(b) => oracle_block(tcx, b, st, trace),
-            HirStmt::MoveBlock { body, .. } => oracle_block(tcx, body, st, trace),
+            HirStmt::MoveBlock { captures, body } => {
+                if let Some(caps) = captures {
+                    let mut live_caps = Vec::new();
+                    for name in caps {
+                        if let Some(id) = st.lookup(name) {
+                            st.consume(name, body.span.map_or(0, |s| s.start), trace);
+                            live_caps.push((name.clone(), id));
+                        }
+                    }
+                    st.scopes.push(BTreeMap::new());
+                    for (name, _) in live_caps {
+                        st.declare(&name, true);
+                    }
+                    oracle_block(tcx, body, st, trace);
+                    st.scopes.pop();
+                } else {
+                    oracle_block(tcx, body, st, trace);
+                }
+            }
             HirStmt::VarDecl { name, ty, value, .. } => {
                 oracle_expr(tcx, value, st, trace);
                 st.declare(name, tcx.is_fnonce(*ty));
@@ -1233,6 +1335,11 @@ mod oracle_tests {
                 if !matches!(use_kind, UseKind::Borrow) {
                     let site = e.span.map_or(0, |s| s.start);
                     st.consume(name, site, trace);
+                }
+            }
+            HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, expr: inner } => {
+                for sub in borrow_subexprs(inner) {
+                    oracle_expr(tcx, sub, st, trace);
                 }
             }
             HirExprKind::Binary { op: BinOp::And | BinOp::Or | BinOp::Elvis, lhs, rhs } => {
@@ -1697,6 +1804,11 @@ mod oracle_tests {
                     }
                 }
             }
+            HirExprKind::Unary { op: crate::ast::UnaryOp::Borrow { .. }, expr: inner } => {
+                for sub in borrow_subexprs(inner) {
+                    oracle_cp_expr(tcx, sub, st, cps);
+                }
+            }
             HirExprKind::Binary { op: BinOp::And | BinOp::Or | BinOp::Elvis, lhs, rhs } => {
                 oracle_cp_expr(tcx, lhs, st, cps);
                 let mut rhs_st = st.clone();
@@ -1810,7 +1922,38 @@ mod oracle_tests {
                     st.reachable = false;
                 }
                 HirStmt::Break { .. } | HirStmt::Continue { .. } => st.reachable = false,
-                HirStmt::Block(inner) | HirStmt::MoveBlock { body: inner, .. } => oracle_cp_block(tcx, inner, st, cps),
+                HirStmt::Block(inner) => oracle_cp_block(tcx, inner, st, cps),
+                HirStmt::MoveBlock { captures, body } => {
+                    if let Some(caps) = captures {
+                        let mut live_caps = Vec::new();
+                        for name in caps {
+                            if st.reachable {
+                                if let Some(id) = st.lookup(name) {
+                                    let site = body.span.map_or(0, |s| s.start);
+                                    let snap = snapshot_oracle(st);
+                                    let dec = if *st.moved.get(&id).unwrap_or(&false) {
+                                        Decision::AlreadyMoved
+                                    } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
+                                        Decision::InLoop
+                                    } else {
+                                        st.moved.insert(id, true);
+                                        Decision::Ok
+                                    };
+                                    cps.push((site, dec, snap));
+                                    live_caps.push(name.clone());
+                                }
+                            }
+                        }
+                        st.scopes.push(BTreeMap::new());
+                        for name in live_caps {
+                            st.declare(&name, true);
+                        }
+                        oracle_cp_block(tcx, body, st, cps);
+                        st.scopes.pop();
+                    } else {
+                        oracle_cp_block(tcx, body, st, cps);
+                    }
+                }
                 HirStmt::VarDecl { name, ty, value, .. } => {
                     oracle_cp_expr(tcx, value, st, cps);
                     st.declare(name, tcx.is_fnonce(*ty));
@@ -2116,7 +2259,55 @@ mod oracle_tests {
         };
         verify_checkpoints(&tcx, &mk_fn("presence_tail_shadow", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], pm_body), "presence_tail_shadow");
 
-        // 7. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
+        // 7. Borrow index subexpression + MoveBlock fresh inner capture against RefOracle.
+        let mut site = 700usize;
+        let borrow_idx_body = HirBlock {
+            stmts: vec![
+                HirStmt::Expr(HirExpr::new(
+                    HirExprKind::Unary {
+                        op: crate::ast::UnaryOp::Borrow { rw: false },
+                        expr: Box::new(HirExpr::new(
+                            HirExprKind::Index {
+                                receiver: Box::new(mk_consume("arr", fnonce_ty, &mut site)),
+                                index: Box::new(HirExpr::new(
+                                    HirExprKind::If {
+                                        cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
+                                        then_block: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() },
+                                        else_block: Some(HirBlock { stmts: vec![HirStmt::Expr(HirExpr::new(HirExprKind::Int { value: 0 }, int_ty))], ..HirBlock::default() }),
+                                    },
+                                    int_ty,
+                                )),
+                                use_kind: UseKind::Copy,
+                            },
+                            int_ty,
+                        )),
+                    },
+                    int_ty,
+                )),
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_against_oracle(&tcx, &mk_fn("borrow_idx_cond", vec![("arr", fnonce_ty), ("f0", fnonce_ty)], borrow_idx_body), "borrow_idx_cond");
+
+        let mut site = 800usize;
+        let mb_body = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: Some(vec!["f0".into()]),
+                    body: HirBlock {
+                        stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)), HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))],
+                        span: Some(Span { start: 810, end: 811 }),
+                        ..HirBlock::default()
+                    },
+                },
+                HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_against_oracle(&tcx, &mk_fn("move_block_fresh", vec![("f0", fnonce_ty)], mb_body), "move_block_fresh");
+
+        // 8. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
         for seed in 0u64..1_000 {
             let mut rng = SplitMix64(0xCAFE_555A_0000u64.wrapping_add(seed));
             let mut site = 0usize;

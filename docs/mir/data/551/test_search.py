@@ -123,7 +123,8 @@ class Compilers(unittest.TestCase):
             ('p', 'once', ran, ('crash', ''), 'FAIL'), ('p', 'many', no, ('ice', ''), 'FAIL'), ('p', 'many', no, ('silent', ''), 'FAIL'), ('p', 'many', ran, ('refused', 'internal error: x'), 'FAIL'),
         ): self.assertEqual(fnonce.judge(name, contract, base, new, known)[0], status, (name, contract, base, new))
         planned = {p[0]: p[1] for p in fnonce.programs()}; listed = fnonce.listed()
-        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 172, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
+        # M3 (#555 A) reduced known_555.txt from 172 entries to 27 remaining M4 field cases (145 now REFUSED_NOW).
+        self.assertEqual((len(planned), len(listed), len(listed-set(planned))), (840, 27, 0)); self.assertTrue(all(planned[n] == 'many' for n in listed))
 
     def test_the_corpus_takes_no_dead_compiler_for_a_refusal(self):
         os.environ.setdefault('BORK_RUNTIME_LIB', '/dev/null')

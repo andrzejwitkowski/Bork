@@ -1102,6 +1102,91 @@ fun main(): i32 {
     }
 
     #[test]
+    fn runtime_p0_4_env_closure_survives_real_gc_collection() {
+        // Item 11: old closure holds a real managed environment capturing Ref<Node> / ArenaRef<Node>;
+        // callee is loaded before arg; arg replaces `h.cb` AND triggers a real collection safepoint!
+        let src = r#"
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+class H { cb: (i32) -> i32 }
+fun make_cycle(v: i32): i32 {
+    val a = Node(v, None)
+    val b = Node(v + 1, None)
+    a.peer = b
+    b.peer = a
+    return a.id
+}
+fun main(): i32 {
+    val n_ref: Ref<Node> = Node(10, None)
+    val n_arena: ArenaRef<Node> = Node(20, None)
+    val h = H(move (n_ref, n_arena) { x ->
+        val r = if val a = n_ref { a.id } else { 0 }
+        val q = if val b = n_arena { b.id } else { 0 }
+        x + r + q
+    })
+    val swap: FnMut() -> i32 = { ->
+        h.cb = { x -> x + 100 }
+        var acc = 0
+        for (i in 0..8) {
+            acc = acc + make_cycle(i)
+        }
+        val _sink = acc
+        5
+    }
+    // Old closure: 5 + 10 + 20 = 35; new closure: 1 + 100 = 101 -> 136.
+    val a = h.cb(swap())
+    val b = h.cb(1)
+    return a + b
+}
+"#;
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("m3_qual_p0_4_env_gc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("main.bork");
+        fs::write(&input, src).unwrap();
+        let bin = dir.join("bin_debug");
+        let out = Command::new(env!("CARGO_BIN_EXE_bork"))
+            .args(["build", "-g", "-o", bin.to_str().unwrap(), input.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "build failed:\n{}", String::from_utf8_lossy(&out.stderr));
+
+        for policy in ["off", "tracing", "rc", "rc-hybrid"] {
+            let mut cmd = Command::new(&bin);
+            cmd.env_remove("BORK_ADAPTIVE_GC")
+                .env_remove("BORK_ADAPTIVE_GC_EAGER")
+                .env("BORK_LEASE_AUDIT", "1")
+                .env("BORK_ARENA_STATS", "1")
+                .env("BORK_ADAPTIVE_GC", policy);
+            if policy != "off" {
+                cmd.env("BORK_ADAPTIVE_GC_EAGER", "1");
+            }
+            let res = cmd.output().unwrap();
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            assert_eq!(res.status.code(), Some(136), "policy={policy} wrong exit, stderr:\n{stderr}");
+            let audit = parse_audit_report(&stderr).unwrap_or_else(|e| panic!("policy={policy} lease audit failed: {e}\n{stderr}"));
+            if policy != "off" {
+                let stats_line = stderr.lines().find(|l| l.starts_with("bork gc stats:")).expect("gc stats line");
+                let cols: u64 = stats_line
+                    .split_whitespace()
+                    .find_map(|tok| tok.strip_prefix("collections="))
+                    .expect("collections=")
+                    .parse()
+                    .unwrap();
+                assert!(cols > 0, "policy={policy} expected real collection (collections > 0), got: {stats_line}");
+                assert_eq!(audit["outstanding"], 0, "policy={policy} leaked leases: {audit:?}\n{stderr}");
+                eprintln!("p0_4_env_gc policy={policy} outstanding={} {stats_line}", audit["outstanding"]);
+            } else {
+                // `make_cycle` creates 8 2-node reference cycles; with adaptive GC off, those 16 leases remain uncollected.
+                assert_eq!(audit["outstanding"], 16, "policy=off unexpected outstanding: {audit:?}\n{stderr}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn p0_4_is_pure_arg_conservative_on_non_prim_args() {
         let non_pure_cases: &[(&str, &str)] = &[
             (
@@ -1291,4 +1376,177 @@ fun main(): i32 {
 }
 "#;
     check_and_verify_mir("p1_6_presence_match_multi_binding", ok_presence);
+}
+
+// ============================================================================
+// 10. CodeRabbit rework regression tests (Items 4, 5, 6, 7, 9, 11)
+// ============================================================================
+
+#[test]
+fn cr_borrow_index_subexpr_fnonce_rejected_and_single_ok() {
+    let bad = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun pick<T>(v: &Vec<String>, x: T, run: (T) -> i32): i32 {
+    val item = &v[run(x)]
+    return run(x) + item.length
+}
+fun main(): i32 {
+    var v = Vec::<String>()
+    v.push("hello")
+    val f: FnOnce() -> i32 = { -> 0 }
+    return pick(&v, move f, { g -> invoke(g) })
+}
+"#;
+    check_err("cr_borrow_index_double_fnonce", bad, "after move");
+
+    let ok = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun pick<T>(v: &SegVec<String>, x: T, run: (T) -> i32): i32 {
+    val item = &v[run(x)]
+    return item.length
+}
+fun main(): i32 {
+    var v = SegVec::<String>()
+    v.push("hello")
+    val f: FnOnce() -> i32 = { -> 0 }
+    return pick(&v, move f, { g -> invoke(g) })
+}
+"#;
+    // Pre-existing limitation (also on 0f497d2 for plain `Fn` closures): `mir::lease` marks `&v` dead
+    // across `CallClosure` inside `&v[run(x)]`. Verify typeck + sema + mono::affinity accept single use.
+    let mut res = check(ok);
+    assert!(res.is_ok(), "cr_borrow_index_single_fnonce check failed: {:?}", res.diagnostics);
+    let hir = res.hir.take().expect("hir");
+    let report = res.report.take().expect("report");
+    bork::mono::monomorphize(&hir, &mut res.tcx, &report)
+        .unwrap_or_else(|e| panic!("cr_borrow_index_single_fnonce mono failed: {e:?}"));
+}
+
+#[test]
+fn cr_move_block_fresh_inner_fnonce_binding() {
+    let ok = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_once<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move (f) {
+        out = run(f)
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_once(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("cr_move_block_single_use_ok", ok);
+
+    let bad_inner_twice = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_twice<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move (f) {
+        out = run(f) + run(f)
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_twice(move f, { g -> invoke(g) })
+}
+"#;
+    check_err("cr_move_block_inner_twice", bad_inner_twice, "after move");
+
+    let bad_outer_after = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_outer<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move (f) {
+        out = run(f)
+    }
+    return out + run(f)
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_outer(move f, { g -> invoke(g) })
+}
+"#;
+    check_err("cr_move_block_outer_after", bad_outer_after, "after move");
+}
+
+#[test]
+fn cr_loop_move_ban_tracks_binding_identity_not_name() {
+    let ok_for_shadow = r#"
+fun main(): i32 {
+    val f = 0
+    var acc = 0
+    for (i in 0..2) {
+        val f: FnOnce() -> i32 = { -> 1 }
+        acc = acc + f()
+    }
+    return f + acc
+}
+"#;
+    check_and_verify_mir("cr_loop_for_shadow_fnonce", ok_for_shadow);
+
+    let ok_while_shadow = r#"
+fun main(): i32 {
+    val f = 0
+    var i = 0
+    var acc = 0
+    while (i < 2) {
+        val f: FnOnce() -> i32 = { -> 1 }
+        acc = acc + f()
+        i = i + 1
+    }
+    return f + acc
+}
+"#;
+    check_and_verify_mir("cr_loop_while_shadow_fnonce", ok_while_shadow);
+
+    let bad_outer_still_banned = r#"
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 1 }
+    var acc = 0
+    for (i in 0..2) {
+        acc = acc + f()
+    }
+    return acc
+}
+"#;
+    check_err("cr_loop_outer_still_banned", bad_outer_still_banned, "loop");
+}
+
+#[test]
+fn cr_hover_preserved_for_implicit_fnonce_and_poisoned_local_call() {
+    // 1. Implicit FnOnce call site `f()` must remain observable in `observations`.
+    let src_fnonce = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/closures/fnonce_moves_object.bork"),
+    )
+    .expect("read fnonce_moves_object.bork");
+    let r = check(&src_fnonce);
+    assert!(r.is_ok(), "{:?}", r.diagnostics);
+    let report = r.report.unwrap();
+    let once_node = report.roots.iter().find(|n| n.label == "fun once").unwrap();
+    assert!(
+        once_node.observations.iter().any(|o| o.name == "f" && matches!(o.ownership, bork::sema::Ownership::Moved { .. })),
+        "implicit FnOnce call site in `fun once` must record a Moved observation for hover: {:?}",
+        once_node.observations
+    );
+
+    // 2. Poisoned call of a local non-callable `f(1)` must preserve observation on `f`.
+    let src_poison = r#"
+fun main(): i32 {
+    val f = 1
+    return f(1)
+}
+"#;
+    let r = check(src_poison);
+    assert!(!r.is_ok());
+    let report = r.report.unwrap();
+    let main_node = report.roots.iter().find(|n| n.label == "fun main").unwrap();
+    assert!(
+        main_node.observations.iter().any(|o| o.name == "f"),
+        "poisoned local call must keep hover observation for `f`: {:?}",
+        main_node.observations
+    );
 }

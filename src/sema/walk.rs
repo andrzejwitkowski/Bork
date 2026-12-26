@@ -274,8 +274,7 @@ fn walk_assign(az: &mut Analyzer<'_>, target: &AssignTarget, value: &Expr, node:
 
 fn walk_for(az: &mut Analyzer<'_>, name: &SpannedName, iter: &Expr, body: &Block, node: &mut ArenaNode) {
     walk(az, iter, node, None, true);
-    az.loop_move_ban
-        .push(az.env.keys().cloned().collect());
+    az.loop_depth += 1;
     let params = [RegionParam {
         name: name.name.clone(),
         ty: Ty::Known(Type::from_ident("Int", false)),
@@ -290,16 +289,15 @@ fn walk_for(az: &mut Analyzer<'_>, name: &SpannedName, iter: &Expr, body: &Block
         &params,
         None,
     ));
-    az.loop_move_ban.pop();
+    az.loop_depth -= 1;
 }
 
 fn walk_while(az: &mut Analyzer<'_>, cond: &Expr, body: &Block, node: &mut ArenaNode) {
     // INV-3.1a: `while` condition runs on every back-edge, so loop move bans apply to `cond` as well as `body`.
-    az.loop_move_ban
-        .push(az.env.keys().cloned().collect());
+    az.loop_depth += 1;
     walk(az, cond, node, None, true);
     node.children.push(open_ordinary(az, "WhileLoop", body, &[], None));
-    az.loop_move_ban.pop();
+    az.loop_depth -= 1;
 }
 
 fn walk_typed(
@@ -546,7 +544,27 @@ fn walk_call(
             return;
         }
         Some(CallEntry::Poisoned) => {
-            // Typeck already reported the call error (and may not have visited `callee`, e.g. `P(1).f()`).
+            // Typeck already reported the call error (and may not have visited compound callees like `P(1).f()`).
+            // Preserve hover on a resolved local identifier without consuming it or re-resolving the call.
+            if let Expr::Ident { name, span, id } = callee {
+                if az.is_bare_field(*id) {
+                    if let Some(binding) = az.env.get("this") {
+                        let own = if binding.arena_id == node.id {
+                            Ownership::Local
+                        } else {
+                            Ownership::Shared { from: binding.arena_label.clone() }
+                        };
+                        record_observation(node, "this", own, binding.ty.as_option(), Some(*span));
+                    }
+                } else if let Some(binding) = az.env.get(name) {
+                    let own = if binding.arena_id == node.id {
+                        Ownership::Local
+                    } else {
+                        Ownership::Shared { from: binding.arena_label.clone() }
+                    };
+                    record_observation(node, name, own, binding.ty.as_option(), Some(*span));
+                }
+            }
             for a in args {
                 walk(az, a, node, None, record_borrow);
             }
@@ -813,8 +831,18 @@ fn apply_expr_move(
                 });
                 if let Some(b) = node.bindings.get_mut(idx) {
                     debug_assert_eq!(b.name, name);
-                    b.ownership = Ownership::Moved { from };
+                    b.ownership = Ownership::Moved { from: from.clone() };
                 }
+            }
+            // Keep hover available at implicit FnOnce consuming call/transfer sites.
+            if implicit_fnonce {
+                record_observation(
+                    node,
+                    name,
+                    Ownership::Moved { from },
+                    binding.ty.as_option(),
+                    span,
+                );
             }
         }
     } else {

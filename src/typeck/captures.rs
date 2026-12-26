@@ -184,10 +184,9 @@ struct Scan<'a> {
     declared: HashMap<String, LocalId>,
     /// Undo log for `declared`: `(name, previous LocalId)` restored on block exit.
     declared_undo: Vec<(String, Option<LocalId>)>,
-    /// Per-`LocalId` alias lattice entry (`O(1)` indexed).
+    /// Per-`LocalId` alias lattice entry (`O(1)` indexed). Never undone on block exit because
+    /// `LocalId`s are monotonic and surviving assignments must persist across nested plain blocks.
     aliases: Vec<Option<AliasInfo>>,
-    /// Undo log for `aliases`: `(LocalId, previous AliasInfo)` — omitted for branch/loop `Ambiguous` escalation.
-    alias_undo: Vec<(LocalId, Option<AliasInfo>)>,
     /// Branch/loop nesting depth at which each `LocalId` was declared (`O(1)` indexed).
     decl_branch_depth: Vec<u32>,
     /// Current branch/loop nesting depth inside the closure body.
@@ -213,7 +212,7 @@ struct Scan<'a> {
 
 /// Compatibility wrapper used by unit tests.
 #[cfg(test)]
-pub(super) fn analyze(
+pub(crate) fn analyze(
     is_move: bool,
     params: &[HirParam],
     body: &HirBlock,
@@ -312,11 +311,12 @@ fn root(e: &HirExpr) -> Option<&str> {
 }
 
 impl Scan<'_> {
-    fn mark(&self) -> (usize, usize) {
-        (self.declared_undo.len(), self.alias_undo.len())
+    fn mark(&self) -> usize {
+        self.declared_undo.len()
     }
 
-    fn restore(&mut self, (declared_mark, alias_mark): (usize, usize)) {
+    /// Restores lexical name -> `LocalId` bindings only; assignments to surviving `LocalId`s persist.
+    fn restore(&mut self, declared_mark: usize) {
         while self.declared_undo.len() > declared_mark {
             if let Some((name, prev)) = self.declared_undo.pop() {
                 match prev {
@@ -327,12 +327,6 @@ impl Scan<'_> {
                         self.declared.remove(&name);
                     }
                 }
-                cap_count!(undo_ops);
-            }
-        }
-        while self.alias_undo.len() > alias_mark {
-            if let Some((id, prev)) = self.alias_undo.pop() {
-                self.aliases[id.0 as usize] = prev;
                 cap_count!(undo_ops);
             }
         }
@@ -350,8 +344,7 @@ impl Scan<'_> {
 
     fn set_alias(&mut self, id: LocalId, value: Option<AliasInfo>) {
         cap_count!(alias_ops);
-        let prev = std::mem::replace(&mut self.aliases[id.0 as usize], value);
-        self.alias_undo.push((id, prev));
+        self.aliases[id.0 as usize] = value;
     }
 
     /// Resolves `value` to an `O(1)` `AliasInfo` (path-compressed for local chains, `Field` for outer fields).
@@ -442,15 +435,21 @@ impl Scan<'_> {
                     HirAssignTarget::Name { name } => {
                         if let Some(&lid) = self.declared.get(name) {
                             let new_alias = self.resolve_alias(value);
+                            let prev = &self.aliases[lid.0 as usize];
                             if self.decl_branch_depth[lid.0 as usize] < self.cur_branch_depth {
                                 // Reassignment of a closure-local `var` inside a branch or loop:
                                 // if it involves an alias to a different callable source, escalate permanently
-                                // on this `LocalId` (NOT pushed to `alias_undo` so branch exit cannot lose it).
-                                let prev = &self.aliases[lid.0 as usize];
+                                // on this `LocalId` (never undone on block/branch/loop exit).
                                 if (prev.is_some() || new_alias.is_some()) && *prev != new_alias {
-                                    cap_count!(alias_ops);
-                                    self.aliases[lid.0 as usize] = Some(AliasInfo::Ambiguous);
+                                    self.set_alias(lid, Some(AliasInfo::Ambiguous));
                                 }
+                            } else if prev.is_some()
+                                && new_alias.is_none()
+                                && !matches!(&value.kind, HirExprKind::Closure { .. })
+                            {
+                                // Straight-line overwrite from a tracked alias to an untracked non-closure
+                                // expression (e.g. `if`/call): fail closed instead of dropping alias provenance.
+                                self.set_alias(lid, Some(AliasInfo::Ambiguous));
                             } else {
                                 self.set_alias(lid, new_alias);
                             }

@@ -659,3 +659,145 @@ fn p1_5_late_capture_mode_update_runs_when_closure_kind_stays_unchanged() {
         "CaptureMode must update even when ClosureKind stays FnOnce"
     );
 }
+
+#[test]
+fn cr_alias_survives_plain_block_exit_and_edge_cases() {
+    use crate::typeck::captures::analyze;
+    use crate::hir::{HirAssignTarget, HirBlock, HirExpr, HirExprKind, HirStmt, Prim, UseKind};
+    use crate::ty::{ClosureKind, TyCtx};
+
+    // 1. Exact CodeRabbit reproducer checked through `typeck::check_with_members` (before sema's `move` prompt):
+    //    var g: FnMut() -> i32 = mutator; g = pure; { g = mutator }; g()
+    let src_repro = r#"
+fun need_fn<F: Fn() -> i32>(f: F): i32 { return f() }
+fun main(): i32 {
+    var x = 0
+    val mutator = move { ->
+        x = x + 1
+        x
+    }
+    val pure = move { -> 1 }
+    val outer = { ->
+        var g: FnMut() -> i32 = mutator
+        g = pure
+        {
+            g = mutator
+        }
+        g()
+    }
+    return need_fn(outer)
+}
+"#;
+    let (program, idx) = crate::parse_indexed(src_repro).expect("parse");
+    let mut prog = program;
+    crate::prelude::add_prelude(&mut prog, src_repro, idx.len() as u32);
+    let tc = crate::typeck::check_with_members(&prog);
+    assert!(
+        tc.diagnostics.iter().any(|d| d.message.contains("FnMut") && d.message.contains("Fn")),
+        "CodeRabbit reproducer must reject outer as FnMut (not Fn) in typeck: {:?}",
+        tc.diagnostics
+    );
+
+    // 2. Unit coverage on captures::analyze: nested plain blocks, shadowing, conditional, loop,
+    //    field alias, fresh closure, Fn/FnMut/FnOnce combinations, and untracked reassignment.
+    let mut tcx = TyCtx::new(&Default::default());
+    let int = tcx.prim_id(Prim::I32);
+    let fn_ty = tcx.func_of(ClosureKind::Fn, vec![], int);
+    let fnmut_ty = tcx.func_of(ClosureKind::FnMut, vec![], int);
+    let fnonce_ty = tcx.func_of(ClosureKind::FnOnce, vec![], int);
+    let bool_ty = tcx.prim_id(Prim::Bool);
+    let ident = |n: &str, ty| HirExpr::new(HirExprKind::Ident { name: n.into(), use_kind: UseKind::Copy }, ty);
+    let call_val = |n: &str, ty| HirExpr::new(HirExprKind::Call { callee: Box::new(ident(n, ty)), args: vec![] }, int);
+    let decl = |n: &str, ty, v| HirStmt::VarDecl { kind: crate::ast::BindingKind::Var, name: n.into(), ty, value: v };
+    let assign = |n: &str, v| HirStmt::Assign { target: HirAssignTarget::Name { name: n.into() }, value: v };
+    let blk = |stmts| HirBlock { stmts, statement_spans: vec![], span: None, unsafe_: false };
+    let outer_ty = |n: &str| match n {
+        "pure" => Some(fn_ty),
+        "mutator" => Some(fnmut_ty),
+        "once_fn" => Some(fnonce_ty),
+        "flag" => Some(bool_ty),
+        _ => None,
+    };
+    let kind_of = |ty| tcx.closure_kind(ty).unwrap_or(ClosureKind::Fn);
+
+    // Nested plain blocks preserving outer reassignment (Fn -> FnMut -> FnOnce).
+    let nested = blk(vec![
+        decl("g", fnonce_ty, ident("pure", fn_ty)),
+        HirStmt::Block(blk(vec![HirStmt::Block(blk(vec![assign("g", ident("mutator", fnmut_ty))]))])),
+        HirStmt::Expr(call_val("g", fnmut_ty)),
+    ]);
+    assert_eq!(analyze(false, &[], &nested, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::FnMut);
+
+    let nested_once = blk(vec![
+        decl("g", fnonce_ty, ident("pure", fn_ty)),
+        HirStmt::Block(blk(vec![assign("g", ident("once_fn", fnonce_ty))])),
+        HirStmt::Expr(call_val("g", fnonce_ty)),
+    ]);
+    assert_eq!(analyze(false, &[], &nested_once, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::FnOnce);
+
+    // Shadowing inside plain block must NOT overwrite outer `g`'s alias.
+    let shadowed = blk(vec![
+        decl("g", fnmut_ty, ident("pure", fn_ty)),
+        HirStmt::Block(blk(vec![decl("g", fnmut_ty, ident("mutator", fnmut_ty))])),
+        HirStmt::Expr(call_val("g", fn_ty)),
+    ]);
+    assert_eq!(analyze(false, &[], &shadowed, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::Fn);
+
+    // Fresh closure reassignment clears old alias without triggering Ambiguous.
+    let fresh_clo = HirExpr::new(
+        HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: vec![], body: blk(vec![HirStmt::Expr(HirExpr::new(HirExprKind::Int { value: 1 }, int))]), is_move: false, captures: vec![] },
+        fn_ty,
+    );
+    let fresh_body = blk(vec![
+        decl("g", fn_ty, ident("pure", fn_ty)),
+        assign("g", fresh_clo),
+        HirStmt::Expr(call_val("g", fn_ty)),
+    ]);
+    let res = crate::typeck::captures::analyze_detailed(false, &[], &fresh_body, outer_ty, |t| t == int, kind_of, |_| false, |_| true);
+    assert!(res.ambiguous_errors.is_empty(), "fresh closure overwrite must not be Ambiguous: {:?}", res.ambiguous_errors);
+
+    // Non-closure untracked source overwriting a known alias fails closed as Ambiguous.
+    let unknown_rhs = HirExpr::new(HirExprKind::Call { callee: Box::new(HirExpr::new(HirExprKind::Ident { name: "make_fn".into(), use_kind: UseKind::Local }, fn_ty)), args: vec![] }, fn_ty);
+    let untracked = blk(vec![
+        decl("g", fn_ty, ident("pure", fn_ty)),
+        assign("g", unknown_rhs),
+        HirStmt::Expr(call_val("g", fn_ty)),
+    ]);
+    let res_u = crate::typeck::captures::analyze_detailed(false, &[], &untracked, outer_ty, |t| t == int, kind_of, |_| false, |_| true);
+    assert!(!res_u.ambiguous_errors.is_empty(), "known alias -> untracked non-closure must fail closed as Ambiguous");
+
+    // Ambiguous set in branch must NOT vanish when exiting an enclosing plain block!
+    let amb_persist = blk(vec![
+        decl("g", fnmut_ty, ident("pure", fn_ty)),
+        HirStmt::Block(blk(vec![HirStmt::Expr(HirExpr::new(
+            HirExprKind::If { cond: Box::new(ident("flag", bool_ty)), then_block: blk(vec![assign("g", ident("mutator", fnmut_ty))]), else_block: None },
+            int,
+        ))])),
+        HirStmt::Expr(call_val("g", fnmut_ty)),
+    ]);
+    let res_a = crate::typeck::captures::analyze_detailed(false, &[], &amb_persist, outer_ty, |t| t == int, kind_of, |_| false, |_| true);
+    assert!(!res_a.ambiguous_errors.is_empty(), "Ambiguous must persist across outer block exit");
+
+    // Reassignment inside a loop escalates to Ambiguous and persists after loop exit.
+    let loop_amb = blk(vec![
+        decl("g", fnmut_ty, ident("pure", fn_ty)),
+        HirStmt::While { cond: ident("flag", bool_ty), body: blk(vec![assign("g", ident("mutator", fnmut_ty))]) },
+        HirStmt::Expr(call_val("g", fnmut_ty)),
+    ]);
+    let res_l = crate::typeck::captures::analyze_detailed(false, &[], &loop_amb, outer_ty, |t| t == int, kind_of, |_| false, |_| true);
+    assert!(!res_l.ambiguous_errors.is_empty(), "loop reassignment must stay Ambiguous");
+
+    // Field alias updated inside nested plain block survives block exit.
+    let field_expr = HirExpr::new(HirExprKind::ObjectField { receiver: Box::new(ident("holder", fnmut_ty)), class_name: "H".into(), name: "cb".into(), field_index: 0, safe: false }, fnmut_ty);
+    let field_outer = |n: &str| match n {
+        "pure" => Some(fn_ty),
+        "holder" => Some(fnmut_ty),
+        _ => None,
+    };
+    let field_survives = blk(vec![
+        decl("g", fnmut_ty, ident("pure", fn_ty)),
+        HirStmt::Block(blk(vec![assign("g", field_expr)])),
+        HirStmt::Expr(call_val("g", fnmut_ty)),
+    ]);
+    assert_eq!(analyze(false, &[], &field_survives, field_outer, |t| t == int, kind_of, |_| false).1, ClosureKind::FnMut);
+}

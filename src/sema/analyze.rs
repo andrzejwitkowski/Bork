@@ -12,27 +12,11 @@ pub fn analyze(program: &Program) -> (ArenaReport, Vec<SemaError>) {
     analyze_with_effects(program, node_tys, members, option_if_vals, effects, &tcx)
 }
 
-/// Same as [`analyze`], but reuses `node_tys` from an earlier `typeck::check` (avoids duplicate work).
-pub fn analyze_with_node_tys(
-    program: &Program,
-    node_tys: crate::typeck::NodeTypes,
-    tcx: &crate::ty::TyCtx,
-) -> (ArenaReport, Vec<SemaError>) {
-    analyze_with_effects(program, node_tys, Default::default(), Default::default(), Default::default(), tcx)
-}
-
-/// Same as [`analyze_with_node_tys`], plus typeck's member resolutions for methods.
-pub fn analyze_with_members(
-    program: &Program,
-    node_tys: crate::typeck::NodeTypes,
-    members: crate::typeck::MemberResolutions,
-    option_if_vals: std::collections::HashSet<crate::span::AstId>,
-    tcx: &crate::ty::TyCtx,
-) -> (ArenaReport, Vec<SemaError>) {
-    analyze_with_effects(program, node_tys, members, option_if_vals, Default::default(), tcx)
-}
-
 /// Full entrypoint reusing `typeck`'s settled `OwnershipEffects` (`INV-3.5a`).
+///
+/// Rust API note: the legacy `analyze_with_node_tys` and `analyze_with_members` wrappers were
+/// removed because they passed empty `OwnershipEffects`, violating `walk_call`'s single-source-of-truth
+/// `CallEntry` invariant (`INV-12`). Reuse `typeck::check_with_members` results through this entrypoint.
 pub fn analyze_with_effects(
     program: &Program,
     node_tys: crate::typeck::NodeTypes,

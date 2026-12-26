@@ -45,6 +45,8 @@ pub(super) struct EnvBinding {
     pub(super) origin: BindingOrigin,
     /// Direct slot in the owning `ArenaNode::bindings` (`None` if not tracked there), avoiding `O(N)` scans (`P0-1`).
     pub(super) binding_index: Option<usize>,
+    /// Loop nesting depth at which this lexical binding was created (`O(1)` loop move ban by identity).
+    pub(super) loop_depth: usize,
 }
 
 pub(super) fn moved_names(env: &HashMap<String, EnvBinding>) -> HashSet<String> {
@@ -112,8 +114,9 @@ pub(super) struct Analyzer<'a> {
     pub(super) classes: HashMap<String, crate::ast::Class>,
     /// Declaration and field assignment types from typeck, keyed by AST node.
     pub(super) node_tys: HashMap<crate::span::AstId, Ty>,
-    /// Outer names banned from moves while inside each enclosing loop (`for` body / `while` cond+body).
-    pub(super) loop_move_ban: Vec<HashSet<String>>,
+    /// Current loop nesting depth (`for` body / `while` cond+body); bindings with `loop_depth < az.loop_depth`
+    /// cannot be moved (`O(1)` by binding identity, allowing fresh shadowed bindings inside loops).
+    pub(super) loop_depth: usize,
     /// Member resolutions from typeck (bare fields, method calls).
     pub(super) members: crate::typeck::MemberResolutions,
     /// Binding names of `if val`s over an `Option`, which typeck checked as a `when`.
@@ -133,7 +136,7 @@ impl<'a> Analyzer<'a> {
             fun_param_tys: HashMap::new(),
             classes: HashMap::new(),
             node_tys: HashMap::new(),
-            loop_move_ban: Vec::new(),
+            loop_depth: 0,
             members: Default::default(),
             option_if_vals: HashSet::new(),
             effects: Default::default(),
@@ -168,10 +171,6 @@ impl<'a> Analyzer<'a> {
         });
     }
 
-    pub(super) fn move_banned_in_loop(&self, name: &str) -> bool {
-        self.loop_move_ban.iter().any(|s| s.contains(name))
-    }
-
     pub(super) fn error_move_in_loop(&mut self, name: &str, span: Option<Span>) {
         self.error(
             format!(
@@ -200,6 +199,7 @@ pub(super) fn bind_with(
     origin: BindingOrigin,
     binding_index: Option<usize>,
 ) -> Shadow {
+    let loop_depth = az.loop_depth;
     shadow_insert(
         az,
         name.to_string(),
@@ -211,6 +211,7 @@ pub(super) fn bind_with(
             moved: false,
             origin,
             binding_index,
+            loop_depth,
         },
     )
 }

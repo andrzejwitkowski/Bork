@@ -1990,18 +1990,20 @@ fn ask (parent=true, sink=false) {
   let _1: &Cell<(Ref<Node>)->i32> [Arg] c
   let _2: Ref<Node> [Arg] r
   let _3: unit [Hidden(DebugScope)]
-  let _4: Ref<Node> [Temp]
-  let _5: i32 [Temp]
+  let _4: (Ref<Node>)->i32 [Temp]
+  let _5: Ref<Node> [Temp]
+  let _6: i32 [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
     collection_safepoint
     register_drop current _2 RefSlot
-    _4 = ref_clone copy _2
-    _5 = call_closure copy _1.0(move _4) +current -> bb1
+    _4 = copy _1.0
+    _5 = ref_clone copy _2
+    _6 = call_closure copy _4(move _5) +current -> bb1
   bb1:
-    _0 = copy _5
+    _0 = copy _6
     storage_dead _3
     region_exit r0
     collection_safepoint
@@ -2127,20 +2129,22 @@ fn peer (parent=true, sink=true) {
   let _1: &Cell<(Ref<Node>)->Ref<Node>> [Arg] c
   let _2: Ref<Node> [Arg] r
   let _3: unit [Hidden(DebugScope)]
-  let _4: Ref<Node> [Temp]
+  let _4: (Ref<Node>)->Ref<Node> [Temp]
   let _5: Ref<Node> [Temp]
   let _6: Ref<Node> [Temp]
+  let _7: Ref<Node> [Temp]
   region r0 Block
   bb0:
     storage_live _3
     region_enter r0
     collection_safepoint
     register_drop current _2 RefSlot
-    _4 = ref_clone copy _2
-    _5 = call_closure copy _1.0(move _4) +current +result_sink -> bb1
+    _4 = copy _1.0
+    _5 = ref_clone copy _2
+    _6 = call_closure copy _4(move _5) +current +result_sink -> bb1
   bb1:
-    _6 = ref_rehome_adaptive owner=result_sink move _5
-    _0 = move _6
+    _7 = ref_rehome_adaptive owner=result_sink move _6
+    _0 = move _7
     storage_dead _3
     region_exit r0
     collection_safepoint
@@ -5813,8 +5817,9 @@ fn main (parent=false, sink=false) {
   let _7: closure#0(Ref<Node>)->i32 [Temp]
   let _8: Cell<closure#0(Ref<Node>)->i32> [Temp]
   let _9: Cell<closure#0(Ref<Node>)->i32> [Val] c
-  let _10: Ref<Node> [Temp]
-  let _11: i32 [Temp]
+  let _10: closure#0(Ref<Node>)->i32 [Temp]
+  let _11: Ref<Node> [Temp]
+  let _12: i32 [Temp]
   region r0 Block
   bb0:
     storage_live _1
@@ -5833,10 +5838,11 @@ fn main (parent=false, sink=false) {
     _8 = alloc Object { class: "Cell<closure#0(Ref<Node>)->i32>" } in fresh6  // label "Cell<closure#0(Ref<Node>)->i32>": Cell<closure#0(Ref<Node>)->i32>
     _8.0 = copy _7  // label "Cell<closure#0(Ref<Node>)->i32>.value": closure#0(Ref<Node>)->i32 decl owner=fresh6
     _9 = copy _8  // label "c": Cell<closure#0(Ref<Node>)->i32> decl
-    _10 = ref_clone copy _5
-    _11 = call_closure copy _9.0(move _10) +current -> bb1
+    _10 = copy _9.0
+    _11 = ref_clone copy _5
+    _12 = call_closure copy _10(move _11) +current -> bb1
   bb1:
-    _0 = copy _11
+    _0 = copy _12
     storage_dead _1
     region_exit r0
     collection_safepoint
@@ -6036,22 +6042,23 @@ fn main (parent=false, sink=false) {
   let _24: closure#0(Ref<Node>)->i32 [Temp]
   let _25: Cell<closure#0(Ref<Node>)->i32> [Temp]
   let _26: Cell<closure#0(Ref<Node>)->i32> [Val] c
-  let _27: Ref<Node> [Temp]
-  let _28: i32 [Temp]
-  let _29: Ref<Node> [Temp]
+  let _27: closure#0(Ref<Node>)->i32 [Temp]
+  let _28: Ref<Node> [Temp]
+  let _29: i32 [Temp]
   let _30: Ref<Node> [Temp]
-  let _31: Cell<Ref<Node>> [Temp]
-  let _32: Ref<Node> [Temp]
-  let _33: i32 [Temp]
-  let _34: ArenaRef<Node> [Temp]
-  let _35: ArenaRef<Node> [Val] b
-  let _36: ArenaRef<Node> [Temp]
+  let _31: Ref<Node> [Temp]
+  let _32: Cell<Ref<Node>> [Temp]
+  let _33: Ref<Node> [Temp]
+  let _34: i32 [Temp]
+  let _35: ArenaRef<Node> [Temp]
+  let _36: ArenaRef<Node> [Val] b
   let _37: ArenaRef<Node> [Temp]
-  let _38: Cell<ArenaRef<Node>> [Temp]
-  let _39: ArenaRef<Node> [Temp]
-  let _40: i32 [Temp]
-  let _41: Ref<Node> [Temp]
-  let _42: i32 [Temp]
+  let _38: ArenaRef<Node> [Temp]
+  let _39: Cell<ArenaRef<Node>> [Temp]
+  let _40: ArenaRef<Node> [Temp]
+  let _41: i32 [Temp]
+  let _42: Ref<Node> [Temp]
+  let _43: i32 [Temp]
   region r0 Block
   region r1 Block in r0
   region r2 Block in r0
@@ -6109,32 +6116,33 @@ fn main (parent=false, sink=false) {
     _25 = alloc Object { class: "Cell<closure#0(Ref<Node>)->i32>" } in fresh23  // label "Cell<closure#0(Ref<Node>)->i32>": Cell<closure#0(Ref<Node>)->i32>
     _25.0 = copy _24  // label "Cell<closure#0(Ref<Node>)->i32>.value": closure#0(Ref<Node>)->i32 decl owner=fresh23
     _26 = copy _25  // label "c": Cell<closure#0(Ref<Node>)->i32> decl
-    _27 = ref_clone copy _6
-    _28 = call_closure copy _26.0(move _27) +current -> bb3
+    _27 = copy _26.0
+    _28 = ref_clone copy _6
+    _29 = call_closure copy _27(move _28) +current -> bb3
   bb3:
-    intrinsic PrintlnInt(copy _28)
-    _29 = ref_clone copy _6
+    intrinsic PrintlnInt(copy _29)
     _30 = ref_clone copy _6
-    _31 = call lift<Ref<Node>>(move _29, move _30) +current +current -> bb4
+    _31 = ref_clone copy _6
+    _32 = call lift<Ref<Node>>(move _30, move _31) +current +current -> bb4
   bb4:
-    _32 = ref_clone copy _31.0
-    _33 = call idOf(move _32) +current -> bb5
+    _33 = ref_clone copy _32.0
+    _34 = call idOf(move _33) +current -> bb5
   bb5:
-    intrinsic PrintlnInt(copy _33)
-    _34 = ref_create source=current target=object_arena(_4) copy _4
-    _35 = move _34  // label "b": ArenaRef<Node> decl
-    register_drop current _35 RefSlot
-    _36 = ref_clone copy _35
-    _37 = ref_clone copy _35
-    _38 = call lift<ArenaRef<Node>>(move _36, move _37) +current +current -> bb6
+    intrinsic PrintlnInt(copy _34)
+    _35 = ref_create source=current target=object_arena(_4) copy _4
+    _36 = move _35  // label "b": ArenaRef<Node> decl
+    register_drop current _36 RefSlot
+    _37 = ref_clone copy _36
+    _38 = ref_clone copy _36
+    _39 = call lift<ArenaRef<Node>>(move _37, move _38) +current +current -> bb6
   bb6:
-    _39 = ref_clone copy _38.0
-    _40 = call arenaIdOf(move _39) +current -> bb7
+    _40 = ref_clone copy _39.0
+    _41 = call arenaIdOf(move _40) +current -> bb7
   bb7:
-    intrinsic PrintlnInt(copy _40)
-    _41 = ref_clone copy _6
-    _42 = ref_count move _41
-    intrinsic PrintlnInt(copy _42)
+    intrinsic PrintlnInt(copy _41)
+    _42 = ref_clone copy _6
+    _43 = ref_count move _42
+    intrinsic PrintlnInt(copy _43)
     storage_dead _1
     region_exit r0
     collection_safepoint

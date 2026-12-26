@@ -110,7 +110,7 @@ pub(super) fn views(bodies: &[&Body], tcx: &TyCtx, sums: &super::Summaries) -> B
     use crate::mono::{class_instance_name, enum_instance_name};
     let mut met = Agreed::new();
     for body in bodies {
-        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+        let v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new(), seen_moved: std::collections::HashSet::new() };
         for block in &body.blocks {
             let flows = block.stmts.iter().flat_map(|s| v.stmt_flows(&s.kind)).chain(block.term.iter().flat_map(|t| v.term_flows(&t.kind)));
             for (_, dst, src) in flows {
@@ -202,7 +202,15 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let mut v = Verifier { body, tcx, sums, errors: Vec::new(), mistyped: Vec::new(), agreed: Agreed::new() };
+    let mut v = Verifier {
+        body,
+        tcx,
+        sums,
+        errors: Vec::new(),
+        mistyped: Vec::new(),
+        agreed: Agreed::new(),
+        seen_moved: std::collections::HashSet::new(),
+    };
     v.run();
     v.errors
 }
@@ -223,6 +231,8 @@ struct Verifier<'a> {
     /// What `check_flows` found. Kept apart, because it does not stop the later passes: their findings are reported with it.
     mistyped: Vec<VerifyError>,
     agreed: Agreed,
+    /// Reusable per-op set detecting duplicate moves within one stmt/term in `O(moves)` (`INV-3.8`).
+    seen_moved: std::collections::HashSet<Local>,
 }
 
 impl Verifier<'_> {
@@ -330,23 +340,29 @@ impl Verifier<'_> {
     }
 
     /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator).
-    fn run_block(&self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
-        let body = self.body;
-        let block = &body.blocks[bi];
-        for (si, s) in block.stmts.iter().enumerate() {
-            self.apply_values(st, |f| s.kind.walk(f)).into_iter().for_each(|m| on_err(Some(si), m));
+    fn run_block(&mut self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
+        let stmts_len = self.body.blocks[bi].stmts.len();
+        for si in 0..stmts_len {
+            let mut seen = std::mem::take(&mut self.seen_moved);
+            let s_kind = &self.body.blocks[bi].stmts[si].kind;
+            let errs = self.apply_values_with_seen(st, &mut seen, |f| s_kind.walk(f));
+            self.seen_moved = seen;
+            errs.into_iter().for_each(|m| on_err(Some(si), m));
             // Re-homing a bare FnOnce temporary consumes it so it cannot be copied twice.
-            if let StmtKind::CopyInto { src, .. } = &s.kind {
+            if let StmtKind::CopyInto { src, .. } = &self.body.blocks[bi].stmts[si].kind {
                 if self.is_fnonce_bare(src) {
                     st.moved.insert(src.local);
                 }
             }
         }
-        let Some(term) = &block.term else { return };
-        self.apply_values(st, |f| term.kind.walk(f)).into_iter().for_each(|m| on_err(None, m));
+        let Some(term) = &self.body.blocks[bi].term else { return };
+        let mut seen = std::mem::take(&mut self.seen_moved);
+        let errs = self.apply_values_with_seen(st, &mut seen, |f| term.kind.walk(f));
+        self.seen_moved = seen;
+        errs.into_iter().for_each(|m| on_err(None, m));
         if matches!(term.kind, TermKind::Return) {
-            let ret_unit = body.local(body.ret).is_some_and(|d| d.ty == self.tcx.prim_id(crate::hir::Prim::Unit));
-            if !ret_unit && !st.init.contains(&body.ret) {
+            let ret_unit = self.body.local(self.body.ret).is_some_and(|d| d.ty == self.tcx.prim_id(crate::hir::Prim::Unit));
+            if !ret_unit && !st.init.contains(&self.body.ret) {
                 on_err(None, "return of a value that was not assigned on every path".into());
             }
         }
@@ -359,7 +375,12 @@ impl Verifier<'_> {
 
     /// One statement or terminator: reads are checked against `st` before its definitions apply (the order `walk`
     /// reports). Returns the violations and advances `st`.
-    fn apply_values<'b>(&self, st: &mut ValueState, walk: impl FnOnce(&mut dyn FnMut(Use<'b>))) -> Vec<String> {
+    fn apply_values_with_seen<'b>(
+        &self,
+        st: &mut ValueState,
+        seen_moved: &mut std::collections::HashSet<Local>,
+        walk: impl FnOnce(&mut dyn FnMut(Use<'b>)),
+    ) -> Vec<String> {
         let mut errors: Vec<String> = Vec::new();
         let read = |st: &ValueState, p: &Place, errors: &mut Vec<String>| {
             let mut check = |l: Local| {
@@ -387,6 +408,9 @@ impl Verifier<'_> {
             Use::Consume(p) | Use::Op(Operand::Move(p)) => {
                 read(st, p, &mut errors);
                 if p.is_bare() || self.is_buf_deref(p) {
+                    if self.is_value_local(p.local) && !seen_moved.insert(p.local) {
+                        errors.push(format!("_{} is moved more than once in the same operation", p.local.0));
+                    }
                     moves.push(p.local);
                 }
             }
@@ -396,6 +420,9 @@ impl Verifier<'_> {
             Use::Local(l) => defs.push(l),
             _ => {}
         });
+        for &l in &moves {
+            seen_moved.remove(&l);
+        }
         st.moved.extend(moves);
         for l in defs {
             st.moved.remove(&l);
@@ -712,12 +739,13 @@ impl Verifier<'_> {
     }
 
     fn check_fnonce_op(&mut self, what: &str, op: &Operand, b: BlockId, s: Option<usize>) {
-        if let Operand::Copy(p) = op {
+        if let Operand::Copy(p) | Operand::Reborrow(p) = op {
             if self.is_fnonce_bare(p) {
+                let verb = if matches!(op, Operand::Reborrow(_)) { "reborrows" } else { "copies" };
                 self.err(
                     Some(b),
                     s,
-                    format!("FnOnce: {what} copies bare FnOnce local `_{}` instead of moving it", p.local.0),
+                    format!("FnOnce: {what} {verb} bare FnOnce local `_{}` instead of moving it", p.local.0),
                 );
             }
         }

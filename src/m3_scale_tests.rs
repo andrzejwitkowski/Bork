@@ -524,8 +524,12 @@ fn gate_w3_w4_w5_w6_w7_alias_chains_many_args_many_locals_nested_and_generics() 
         let r = check_with(&s, false);
         assert!(r.is_ok(), "W7 N={n}: {:?}", r.diagnostics);
         let aw = affinity_work();
-        // Only the `use_once` instance (1 concrete FnOnce signature) is checked, NOT the N `run<C_i>` instances!
-        assert!(aw.instances_checked <= 2, "W7 N={n} fast-path failed: checked {} instances", aw.instances_checked);
+        // Only the `use_once` instance (and `main` calling it) is checked, NOT the N `run<C_i>` instances!
+        assert!(
+            (1..=2).contains(&aw.instances_checked),
+            "W7 N={n} expected 1..=2 checked instances (must check FnOnce and skip non-FnOnce), got {}",
+            aw.instances_checked
+        );
         w7.push(aw);
     }
     eprintln!("W7 generics: {:?}", w7);
@@ -648,6 +652,7 @@ fn build_w16_nested_closures_hir(depth: usize) -> (TyCtx, HirFunction) {
 #[test]
 fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
     let mut results = Vec::new();
+    let per_frame_budget = crate::mono::affinity::frame_size() + 512;
     for &d in &[100usize, 1_000, 10_000] {
         let (tcx, mut func) = build_w16_nested_closures_hir(d);
         reset_affinity_work();
@@ -656,12 +661,90 @@ fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
         drop_closure_hir_iteratively(std::mem::take(&mut func.body));
         assert!(diags.is_empty(), "W16 D={d} unexpected diags: {diags:?}");
         assert_eq!(w.state_elems_copied, 0, "W16 D={d} must copy 0 state elems");
-        assert!(w.active_frames_peak_bytes > 0, "W16 D={d} must track active_frames_peak_bytes");
+        // Model: D+1 active frames, Vec capacity doubling <= 2x, plus constant per-frame aux containers.
+        let mem_bound = 2 * (d + 1) * per_frame_budget;
+        assert!(
+            w.active_frames_peak_bytes > 0 && w.active_frames_peak_bytes <= mem_bound,
+            "W16 D={d} active_frames_peak_bytes={} exceeded O(D) bound {mem_bound}",
+            w.active_frames_peak_bytes
+        );
         results.push((d, w));
     }
     let r_nodes = ratio(results[2].1.hir_nodes_visited, results[1].1.hir_nodes_visited);
+    let r_mem = ratio(results[2].1.active_frames_peak_bytes, results[1].1.active_frames_peak_bytes);
     assert!(r_nodes <= 12.0, "W16 hir_nodes_visited ratio 1000->10000 = {r_nodes:.2}");
-    eprintln!("W16 nested closures: D=100 {:?} | D=1000 {:?} | D=10000 {:?}", results[0].1, results[1].1, results[2].1);
+    // Vec capacity doubling allows up to 2x * 10x = 20x (quadratic O(D^2) would be ~100x).
+    assert!(r_mem <= 20.0, "W16 active_frames_peak_bytes ratio 1000->10000 = {r_mem:.2}");
+    eprintln!("W16 nested closures (frame_budget={per_frame_budget}): D=100 {:?} | D=1000 {:?} | D=10000 {:?}", results[0].1, results[1].1, results[2].1);
+}
+
+// ============================================================================
+// W17 (CR Item 1 + Item 6): Alias reassignments/scopes & loop depth scaling
+// ============================================================================
+
+#[test]
+fn gate_w17_capture_aliases_and_sema_loop_depth_scale_linearly() {
+    use crate::hir::{HirAssignTarget, Prim};
+    use crate::typeck::captures::{capture_work, reset_capture_work};
+
+    // Simultaneous growth of N variables, N reassignments, and N nested plain scopes in captures::analyze.
+    // Chunked into N/10 chains of depth 10 so pre-existing recursive `captures::Scan::block` does not
+    // overflow the Rust stack (same convention as W13).
+    let mut cap_res = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        let mut tcx = TyCtx::new(&Default::default());
+        let int = tcx.prim_id(Prim::I32);
+        let fn_ty = tcx.func_of(ClosureKind::Fn, vec![], int);
+        let ident = |name: &str| mk_expr(HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Copy }, fn_ty);
+        let depth = 10usize;
+        let chains = n / depth;
+        let mut top_stmts = Vec::with_capacity(chains);
+        for c in 0..chains {
+            let mut chain = mk_block(vec![]);
+            for k in (0..depth).rev() {
+                let i = c * depth + k;
+                let inner = HirStmt::Block(chain);
+                chain = mk_block(vec![
+                    HirStmt::VarDecl { kind: BindingKind::Var, name: format!("g{i}"), ty: fn_ty, value: ident("p0") },
+                    HirStmt::Assign { target: HirAssignTarget::Name { name: format!("g{i}") }, value: ident("p1") },
+                    inner,
+                ]);
+            }
+            top_stmts.push(HirStmt::Block(chain));
+        }
+        let body = mk_block(top_stmts);
+        reset_capture_work();
+        let (_caps, _kind) = crate::typeck::captures::analyze(
+            false,
+            &[],
+            &body,
+            |name| matches!(name, "p0" | "p1").then_some(fn_ty),
+            |t| t == int,
+            |_| ClosureKind::Fn,
+            |_| false,
+        );
+        cap_res.push((n, capture_work()));
+    }
+    assert!(ratio(cap_res[2].1.alias_ops, cap_res[1].1.alias_ops) <= 12.0, "W17 alias_ops: {cap_res:?}");
+    assert!(ratio(cap_res[2].1.undo_ops, cap_res[1].1.undo_ops) <= 12.0, "W17 undo_ops: {cap_res:?}");
+    eprintln!("W17 capture aliases (N vars+assigns+scopes): {cap_res:?}");
+
+    // Sema loop-depth ban O(1) per loop: simultaneously grow L live bindings AND loop count (no HashSet copy!).
+    for &n in &[100usize, 1_000] {
+        let mut s = String::from("fun main(): i32 {\n    var acc = 0\n");
+        for i in 0..n {
+            s.push_str(&format!("    val x{i} = {i}\n"));
+        }
+        for i in 0..n {
+            s.push_str(&format!("    for (k in 0..1) {{\n        val f: FnOnce() -> i32 = {{ -> 1 }}\n        acc = acc + f()\n    }}\n"));
+            let _ = i;
+        }
+        s.push_str("    return acc + x0\n}\n");
+        reset_sema_work();
+        let r = check_with(&s, false);
+        assert!(r.is_ok(), "W17 sema loop shadow N={n}: {:?}", r.diagnostics);
+        assert_eq!(sema_work().binding_visits, n, "W17 sema loop shadow N={n}");
+    }
 }
 
 // ============================================================================

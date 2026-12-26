@@ -114,7 +114,7 @@ pub(super) fn move_source(az: &Analyzer<'_>, name: &str) -> Result<EnvBinding, M
             from: binding.arena_label,
         });
     }
-    if az.move_banned_in_loop(name) {
+    if binding.loop_depth < az.loop_depth {
         return Err(MoveSourceErr::InLoop);
     }
     Ok(binding)
@@ -156,6 +156,7 @@ mod tests {
             moved,
             origin: BindingOrigin::Declared,
             binding_index: None,
+            loop_depth: 0,
         }
     }
 
@@ -265,6 +266,7 @@ mod tests {
             moved: false,
             origin: BindingOrigin::Captured,
             binding_index: None,
+            loop_depth: 0,
         };
         assert!(bare_ident_move_message(
             &b,

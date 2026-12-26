@@ -3290,3 +3290,159 @@ fn m3_mutated_mir_fnonce_coerced_to_fn_rejected_by_flows() {
     b.locals.push(local(fn_ty, LocalKind::Val)); // _3
     has(&messages(&e, &b), "flows into");
 }
+
+#[test]
+fn cr_mir_verify_rejects_fnonce_reborrow_at_all_consuming_sites() {
+    use crate::hir::CaptureMode;
+    use crate::ty::ClosureKind;
+    let mut tcx = crate::frontend::check("fun main() {\n var v = Vec::<i32>()\n v.push(1)\n}\n").tcx;
+    let (int, unit, boolean) = (tcx.prim_id(Prim::I32), tcx.prim_id(Prim::Unit), tcx.prim_id(Prim::Bool));
+    let handle = tcx.arena_ref(int);
+    let mut e = Env { tcx, int, unit, handle, boolean };
+    let fnonce = e.tcx.func_of(ClosureKind::FnOnce, vec![], e.int);
+    let fn_with_arg = e.tcx.func_of(ClosureKind::Fn, vec![fnonce], e.int);
+
+    // 1. Assign
+    let mut b = body(&e, vec![StmtKind::Assign(p(3), Rvalue::Use(Operand::Reborrow(p(1)))), StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0))))], TermKind::Return);
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    b.locals.push(local(fnonce, LocalKind::Val));
+    has(&messages(&e, &b), "FnOnce");
+
+    // 2. Call argument
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    b.locals.push(local(e.int, LocalKind::Temp));
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::Call { callee: "sink".into(), args: vec![Operand::Reborrow(p(1))], hidden: vec![], dest: p(3), target: Some(BlockId(1)), ret_borrows: vec![], ret_origin: Default::default(), vec_method: None }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(3)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "FnOnce");
+
+    // 3. CallClosure.callee
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    b.locals.push(local(e.int, LocalKind::Temp));
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::CallClosure { callee: Operand::Reborrow(p(1)), args: vec![], hidden: vec![], dest: p(3), target: Some(BlockId(1)) }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(3)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "FnOnce");
+
+    // 4. CallClosure.args
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fn_with_arg, LocalKind::Arg);
+    b.locals.push(local(fnonce, LocalKind::Arg)); // _3
+    b.locals.push(local(e.int, LocalKind::Temp)); // _4
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::CallClosure { callee: Operand::Copy(p(1)), args: vec![Operand::Reborrow(p(3))], hidden: vec![], dest: p(4), target: Some(BlockId(1)) }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(4)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "FnOnce");
+
+    // 5. SlotStore
+    let buf_ty = e.tcx.buf_of(fnonce);
+    let mut b = body(
+        &e,
+        vec![
+            StmtKind::RegionEnter(RegionId(0)),
+            StmtKind::Intrinsic { dst: None, op: IntrinsicOp::SlotStore, args: vec![Operand::Copy(p(3)), Operand::Const(Const::Int(0)), Operand::Reborrow(p(1))], arena: Some(ArenaTarget::Current) },
+            StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))),
+            StmtKind::RegionExit(RegionId(0)),
+        ],
+        TermKind::Return,
+    );
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    let buf_idx = b.locals.len() as u32;
+    b.locals.push(local(buf_ty, LocalKind::Arg));
+    if let StmtKind::Intrinsic { args, .. } = &mut b.blocks[0].stmts[1].kind {
+        args[0] = Operand::Copy(p(buf_idx));
+    }
+    has(&messages(&e, &b), "FnOnce");
+
+    // 6. Rvalue::Closure capture
+    let mut b = body(
+        &e,
+        vec![
+            StmtKind::RegionEnter(RegionId(0)),
+            StmtKind::Assign(p(3), Rvalue::Closure { function: "c".into(), captures: vec![Operand::Reborrow(p(1))], modes: vec![CaptureMode::InPlace], owned_refs: vec![false], arena: ArenaTarget::Current }),
+            StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))),
+            StmtKind::RegionExit(RegionId(0)),
+        ],
+        TermKind::Return,
+    );
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    let dst_idx = b.locals.len() as u32;
+    b.locals.push(local(fnonce, LocalKind::Temp));
+    if let StmtKind::Assign(dst, _) = &mut b.blocks[0].stmts[1].kind {
+        *dst = p(dst_idx);
+    }
+    has(&messages(&e, &b), "FnOnce");
+}
+
+#[test]
+fn cr_mir_verify_rejects_duplicate_move_in_single_operation() {
+    use crate::hir::CaptureMode;
+    use crate::ty::ClosureKind;
+    let mut e = env();
+    let fnonce = e.tcx.func_of(ClosureKind::FnOnce, vec![], e.int);
+    let fn_two = e.tcx.func_of(ClosureKind::Fn, vec![fnonce, fnonce], e.int);
+    let fnonce_one = e.tcx.func_of(ClosureKind::FnOnce, vec![fnonce], e.int);
+
+    // 1. CallClosure repeated arg: [move _3, move _3]
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fn_two, LocalKind::Arg);
+    b.locals.push(local(fnonce, LocalKind::Arg)); // _3
+    b.locals.push(local(e.int, LocalKind::Temp)); // _4
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::CallClosure { callee: Operand::Copy(p(1)), args: vec![Operand::Move(p(3)), Operand::Move(p(3))], hidden: vec![], dest: p(4), target: Some(BlockId(1)) }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(4)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "more than once");
+
+    // 2. CallClosure callee also used as arg: callee=move _1, args=[move _1]
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fnonce_one, LocalKind::Arg);
+    b.locals.push(local(e.int, LocalKind::Temp)); // _3
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::CallClosure { callee: Operand::Move(p(1)), args: vec![Operand::Move(p(1))], hidden: vec![], dest: p(3), target: Some(BlockId(1)) }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(3)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "more than once");
+
+    // 3. Call repeated arg: [move _1, move _1]
+    let mut b = body(&e, vec![], TermKind::Return);
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    b.locals.push(local(e.int, LocalKind::Temp)); // _3
+    b.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::Call { callee: "dup".into(), args: vec![Operand::Move(p(1)), Operand::Move(p(1))], hidden: vec![], dest: p(3), target: Some(BlockId(1)), ret_borrows: vec![], ret_origin: Default::default(), vec_method: None }) },
+        Block { stmts: vec![stmt(StmtKind::Assign(p(0), Rvalue::Use(Operand::Copy(p(3)))))], term: term(TermKind::Return) },
+    ];
+    has(&messages(&e, &b), "more than once");
+
+    // 4. Rvalue::Closure repeated capture: [move _1, move _1]
+    let mut b = body(
+        &e,
+        vec![
+            StmtKind::RegionEnter(RegionId(0)),
+            StmtKind::Assign(p(3), Rvalue::Closure { function: "c".into(), captures: vec![Operand::Move(p(1)), Operand::Move(p(1))], modes: vec![CaptureMode::InPlace, CaptureMode::InPlace], owned_refs: vec![false, false], arena: ArenaTarget::Current }),
+            StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))),
+            StmtKind::RegionExit(RegionId(0)),
+        ],
+        TermKind::Return,
+    );
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    b.locals.push(local(fnonce, LocalKind::Temp));
+    has(&messages(&e, &b), "more than once");
+
+    // 5. Valid self-reassign `_1 = move _1` remains valid (source checked before dest defined).
+    let mut b = body(
+        &e,
+        vec![
+            StmtKind::Assign(p(1), Rvalue::Use(Operand::Move(p(1)))),
+            StmtKind::Assign(p(0), Rvalue::Use(Operand::Const(Const::Int(0)))),
+        ],
+        TermKind::Return,
+    );
+    b.locals[1] = local(fnonce, LocalKind::Arg);
+    assert!(messages(&e, &b).is_empty(), "valid self-move failed: {:?}", messages(&e, &b));
+}

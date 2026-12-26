@@ -207,6 +207,7 @@ Arenas
 ├── fun twice
 │   └── f [Local]
 ├── fun once
+│   ├── f [Moved ← fun once]
 │   └── f [Moved ← fun once]
 ├── fun take
 │   └── n [Local]
@@ -5575,7 +5576,8 @@ Arenas
 Arenas
 ├── fun apply
 │   ├── f [Moved ← fun apply]
-│   └── n [Moved ← fun apply]
+│   ├── n [Moved ← fun apply]
+│   └── f [Moved ← fun apply]
 └── fun main
     ├── h [Local]
     ├── n [Moved ← fun main]
@@ -5587,7 +5589,8 @@ Arenas
 Arenas
 ├── fun apply
 │   ├── f [Moved ← fun apply]
-│   └── x [Local]
+│   ├── x [Local]
+│   └── f [Moved ← fun apply]
 └── fun main
     ├── f [Local]
     ├── Closure
@@ -6085,6 +6088,7 @@ Arenas
 ├── fun take
 │   └── n [Local]
 ├── fun once
+│   ├── f [Moved ← fun once]
 │   └── f [Moved ← fun once]
 └── fun main
     ├── n [Local]
@@ -6095,6 +6099,7 @@ Arenas
 ├── fun eat
 │   └── r [Local]
 ├── fun once
+│   ├── f [Moved ← fun once]
 │   └── f [Moved ← fun once]
 ├── fun never
 │   └── f [Local]
@@ -6118,6 +6123,7 @@ Arenas
 == programs/build/closures/generic_closure_instances_differ_by_capture.bork
 Arenas
 ├── fun apply
+│   ├── f [Moved ← fun apply]
 │   └── f [Moved ← fun apply]
 ├── fun outer
 │   ├── x [Local]
@@ -6714,6 +6720,7 @@ Arenas
 ├── fun apply
 │   └── f [Local]
 ├── fun once
+│   ├── f [Moved ← fun once]
 │   └── f [Moved ← fun once]
 ├── fun eatv
 │   └── v [Local]
@@ -24696,6 +24703,7 @@ Arenas
     └── Block
         ├── n [Local]
         ├── f [Moved ← Block]
+        ├── f [Moved ← Block]
         ├── outer [Moved ← fun main]
         └── Closure
             ├── h [Local]
@@ -24716,7 +24724,8 @@ Ownership Error [415..420] `n` is freed before the value that stores it, but tha
 Arenas
 ├── fun apply
 │   ├── f [Moved ← fun apply]
-│   └── n [Moved ← fun apply]
+│   ├── n [Moved ← fun apply]
+│   └── f [Moved ← fun apply]
 └── fun main
     ├── h [Local]
     ├── f [Local]
@@ -24747,6 +24756,7 @@ Arenas
     ├── h [Local]
     └── Block
         ├── n [Local]
+        ├── f [Moved ← Block]
         ├── f [Moved ← Block]
         └── Closure
             └── n [Moved ← Block]
