@@ -1128,11 +1128,13 @@ fun main(): i32 {
     })
     val swap: FnMut() -> i32 = { ->
         h.cb = { x -> x + 100 }
+        println(1001)
         var acc = 0
         for (i in 0..8) {
             acc = acc + make_cycle(i)
         }
         val _sink = acc
+        println(1002)
         5
     }
     // Old closure: 5 + 10 + 20 = 35; new closure: 1 + 100 = 101 -> 136.
@@ -1159,6 +1161,7 @@ fun main(): i32 {
                 .env_remove("BORK_ADAPTIVE_GC_EAGER")
                 .env("BORK_LEASE_AUDIT", "1")
                 .env("BORK_ARENA_STATS", "1")
+                .env("BORK_ARENA_SNAPSHOT_ON", "1001,1002")
                 .env("BORK_ADAPTIVE_GC", policy);
             if policy != "off" {
                 cmd.env("BORK_ADAPTIVE_GC_EAGER", "1");
@@ -1176,8 +1179,29 @@ fun main(): i32 {
                     .parse()
                     .unwrap();
                 assert!(cols > 0, "policy={policy} expected real collection (collections > 0), got: {stats_line}");
+                // Prove collections actually fired inside the callee-to-call window (between markers 1001 and 1002).
+                let sum_analyses = |marker: &str| -> u64 {
+                    let needle = format!("bork gc work: at={marker} ");
+                    stderr
+                        .lines()
+                        .filter(|l| l.starts_with(&needle))
+                        .map(|l| {
+                            l.split_whitespace()
+                                .find_map(|t| t.strip_prefix("analyses="))
+                                .expect("analyses=")
+                                .parse::<u64>()
+                                .unwrap()
+                        })
+                        .sum()
+                };
+                let a1 = sum_analyses("1001");
+                let a2 = sum_analyses("1002");
+                assert!(
+                    a2 > a1,
+                    "policy={policy} expected GC analyses inside [1001..1002] callee-to-call window, got {a1} -> {a2}\n{stderr}"
+                );
                 assert_eq!(audit["outstanding"], 0, "policy={policy} leaked leases: {audit:?}\n{stderr}");
-                eprintln!("p0_4_env_gc policy={policy} outstanding={} {stats_line}", audit["outstanding"]);
+                eprintln!("p0_4_env_gc policy={policy} window_analyses={a1}->{a2} outstanding={} {stats_line}", audit["outstanding"]);
             } else {
                 // `make_cycle` creates 8 2-node reference cycles; with adaptive GC off, those 16 leases remain uncollected.
                 assert_eq!(audit["outstanding"], 16, "policy=off unexpected outstanding: {audit:?}\n{stderr}");
@@ -1549,4 +1573,199 @@ fun main(): i32 {
         "poisoned local call must keep hover observation for `f`: {:?}",
         main_node.observations
     );
+}
+
+#[test]
+fn p0_2_implicit_move_block_fresh_inner_fnonce_binding() {
+    // 1. Generic T specialized to FnOnce with implicit `move { ... }`: single inner use allowed.
+    let ok_generic = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_once<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move {
+        out = run(f)
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_once(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_2_implicit_generic_single_ok", ok_generic);
+
+    // 2. Concrete FnOnce with implicit `move { ... }`: single inner use allowed.
+    let ok_concrete = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    var out = 0
+    move {
+        out = invoke(f)
+    }
+    return out
+}
+"#;
+    check_and_verify_mir("p0_2_implicit_concrete_single_ok", ok_concrete);
+
+    // 3. Implicit `move { ... }` double inner use rejected (generic & concrete).
+    let bad_inner_generic = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_twice<T>(f: T, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    var out = 0
+    move {
+        out = r1(f) + r2(f)
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_twice(move f, { g -> invoke(g) }, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_2_implicit_generic_inner_twice", bad_inner_generic, "`f` after move");
+
+    let bad_inner_concrete = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    var out = 0
+    move {
+        out = invoke(f) + invoke(f)
+    }
+    return out
+}
+"#;
+    check_err("p0_2_implicit_concrete_inner_twice", bad_inner_concrete, "`f`");
+
+    // 4. Outer use after implicit `move { ... }` rejected (generic & concrete).
+    let bad_outer_generic = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_outer<T>(f: T, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    var out = 0
+    move {
+        out = r1(f)
+    }
+    return out + r2(f)
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_outer(move f, { g -> invoke(g) }, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_2_implicit_generic_outer_after", bad_outer_generic, "`f` after move");
+
+    let bad_outer_concrete = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    var out = 0
+    move {
+        out = invoke(f)
+    }
+    return out + invoke(f)
+}
+"#;
+    check_err("p0_2_implicit_concrete_outer_after", bad_outer_concrete, "`f`");
+
+    // 5. Nested implicit/explicit `move` blocks.
+    let ok_nested = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_nested<T>(f: T, run: (T) -> i32): i32 {
+    var out = 0
+    move {
+        move {
+            out = run(f)
+        }
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_nested(move f, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_2_implicit_nested_ok", ok_nested);
+
+    let bad_nested_after_inner = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_nested<T>(f: T, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    var out = 0
+    move {
+        move {
+            out = r1(f)
+        }
+        out = out + r2(f)
+    }
+    return out
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 9 }
+    return run_nested(move f, { g -> invoke(g) }, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_2_implicit_nested_outer_after_inner", bad_nested_after_inner, "`f` after move");
+
+    // 6. Shadowing inside implicit `move` block must NOT consume outer `f`.
+    let ok_shadow = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_shadow<T>(f: T, g: T, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    var out = 0
+    move {
+        val f = g
+        out = r1(f)
+    }
+    return out + r2(f)
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 1 }
+    val g: FnOnce() -> i32 = { -> 2 }
+    return run_shadow(move f, move g, { h -> invoke(h) }, { h -> invoke(h) })
+}
+"#;
+    check_and_verify_mir("p0_2_implicit_shadow_outer_preserved", ok_shadow);
+
+    // 7. Loop & branch + return/break/continue on allowed paths.
+    let ok_loop_branch = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_cf<T>(f: T, cond: bool, run: (T) -> i32): i32 {
+    var acc = 0
+    for (i in 0..2) {
+        if (i == 0) { continue }
+        val inner: FnOnce() -> i32 = { -> 3 }
+        move {
+            acc = acc + inner()
+        }
+    }
+    move {
+        if (cond) {
+            return run(f)
+        }
+        return acc
+    }
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 7 }
+    return run_cf(move f, true, { g -> invoke(g) })
+}
+"#;
+    check_and_verify_mir("p0_2_implicit_cf_return_continue_ok", ok_loop_branch);
+
+    // 8. Diverging branch inside implicit `move { ... }`: outer `f` is STILL consumed at MoveBlock entry!
+    let bad_div_branch = r#"
+fun invoke(g: FnOnce() -> i32): i32 { return g() }
+fun run_div<T>(f: T, cond: bool, r1: (T) -> i32, r2: (T) -> i32): i32 {
+    move {
+        if (cond) {
+            return r1(f)
+        }
+    }
+    return r2(f)
+}
+fun main(): i32 {
+    val f: FnOnce() -> i32 = { -> 7 }
+    return run_div(move f, false, { g -> invoke(g) }, { g -> invoke(g) })
+}
+"#;
+    check_err("p0_2_implicit_diverging_branch_still_consumes_outer", bad_div_branch, "`f` after move");
 }

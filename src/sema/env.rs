@@ -232,3 +232,20 @@ pub(super) fn restore_shadows(az: &mut Analyzer<'_>, shadows: Vec<Shadow>) {
         shadow_restore(az, s);
     }
 }
+
+/// Isolated `O(1)` loop-depth ban benchmark at nesting depth `n` (zero chunking, `W17`).
+#[cfg(test)]
+pub(crate) fn bench_loop_depth(tcx: &crate::ty::TyCtx, n: usize) -> (usize, usize) {
+    let mut az = Analyzer::new(tcx);
+    for d in 0..n {
+        az.loop_depth = d;
+        bind_with(&mut az, &format!("v{d}"), 0, "root", Ty::Unknown, BindingKind::Val, BindingOrigin::Declared, None);
+    }
+    az.loop_depth = n;
+    let banned = (0..n)
+        .filter(|d| matches!(super::policy::move_source(&az, &format!("v{d}")), Err(super::policy::MoveSourceErr::InLoop)))
+        .count();
+    bind_with(&mut az, "v0", 0, "inner", Ty::Unknown, BindingKind::Val, BindingOrigin::Declared, None);
+    let allowed = usize::from(super::policy::move_source(&az, "v0").is_ok());
+    (banned, allowed)
+}

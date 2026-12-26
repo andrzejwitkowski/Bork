@@ -225,6 +225,33 @@ pub(crate) fn analyze(
     (res.captures, res.kind)
 }
 
+/// Compatible `#[cfg(test)]` isolated benchmark of `Scan`'s `LocalId` alias table at un-chunked scope depth `n`
+/// (all `n` bindings simultaneously live, `n` nested scopes, `n` reassignments, zero chunking, `W17`).
+#[cfg(test)]
+pub(crate) fn bench_alias_depth(n: usize) -> CaptureWork {
+    reset_capture_work();
+    let mut scan = Scan::default();
+    let mut marks = Vec::with_capacity(n);
+    for i in 0..n {
+        marks.push(scan.mark());
+        let lid = scan.declare(&format!("v{i}"));
+        let src = if i == 0 {
+            Some(AliasInfo::Local("p0".to_string()))
+        } else {
+            cap_count!(alias_ops);
+            scan.aliases[i - 1].clone()
+        };
+        scan.set_alias(lid, src);
+    }
+    for i in 0..n {
+        scan.set_alias(LocalId(i as u32), Some(AliasInfo::Local("p1".to_string())));
+    }
+    while let Some(m) = marks.pop() {
+        scan.restore(m);
+    }
+    capture_work()
+}
+
 /// Full capture analysis returning captures, `ClosureKind`, compact `ClosureSummary` facts,
 /// and any fail-closed `AliasInfo::Ambiguous` diagnostics.
 pub(super) fn analyze_detailed(
@@ -436,10 +463,13 @@ impl Scan<'_> {
                         if let Some(&lid) = self.declared.get(name) {
                             let new_alias = self.resolve_alias(value);
                             let prev = &self.aliases[lid.0 as usize];
-                            if self.decl_branch_depth[lid.0 as usize] < self.cur_branch_depth {
-                                // Reassignment of a closure-local `var` inside a branch or loop:
-                                // if it involves an alias to a different callable source, escalate permanently
-                                // on this `LocalId` (never undone on block/branch/loop exit).
+                            if matches!(prev, Some(AliasInfo::Ambiguous)) {
+                                // Sticky fail-closed: once Ambiguous (branch/loop or dormant nested closure),
+                                // a later straight-line overwrite cannot prove the closure won't execute later.
+                            } else if self.decl_branch_depth[lid.0 as usize] < self.cur_branch_depth {
+                                // Reassignment of a closure-local `var` inside a branch, loop, short-circuit RHS,
+                                // or nested closure: if it involves an alias to a different callable source,
+                                // escalate permanently on this `LocalId` (never undone on exit).
                                 if (prev.is_some() || new_alias.is_some()) && *prev != new_alias {
                                     self.set_alias(lid, Some(AliasInfo::Ambiguous));
                                 }
@@ -604,9 +634,15 @@ impl Scan<'_> {
                 }
                 self.cur_branch_depth -= 1;
             }
-            K::Binary { lhs, rhs, .. } => {
+            K::Binary { op, lhs, rhs } => {
                 self.expr(lhs);
-                self.expr(rhs);
+                if matches!(op, crate::ast::BinOp::And | crate::ast::BinOp::Or | crate::ast::BinOp::Elvis) {
+                    self.cur_branch_depth += 1;
+                    self.expr(rhs);
+                    self.cur_branch_depth -= 1;
+                } else {
+                    self.expr(rhs);
+                }
             }
             K::Call { callee, args } => {
                 // A function called by its name is no use of a binding with that name (`Vec::<T>()` calls `vecNew`, whatever the scope has).
@@ -682,14 +718,17 @@ impl Scan<'_> {
                     }
                 }
             }
-            // A plain closure works on our bindings: what its body does to one it does to ours. Its parameters and locals stay its own.
+            // A plain closure runs later (0, 1, or many times): bump `cur_branch_depth` so assignments
+            // to surviving outer `LocalId`s escalate to `Ambiguous` instead of overwriting the outer alias.
             K::Closure { params, body, .. } => {
+                self.cur_branch_depth += 1;
                 let mark = self.mark();
                 for p in params {
                     self.declare(&p.name);
                 }
                 self.block(body);
                 self.restore(mark);
+                self.cur_branch_depth -= 1;
             }
         }
     }

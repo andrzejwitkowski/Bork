@@ -651,8 +651,10 @@ fn build_w16_nested_closures_hir(depth: usize) -> (TyCtx, HirFunction) {
 
 #[test]
 fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
+    use crate::hir::Prim;
     let mut results = Vec::new();
     let per_frame_budget = crate::mono::affinity::frame_size() + 512;
+    let prepass_budget = crate::mono::affinity::prepass_entry_budget();
     for &d in &[100usize, 1_000, 10_000] {
         let (tcx, mut func) = build_w16_nested_closures_hir(d);
         reset_affinity_work();
@@ -660,22 +662,76 @@ fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
         let w = affinity_work();
         drop_closure_hir_iteratively(std::mem::take(&mut func.body));
         assert!(diags.is_empty(), "W16 D={d} unexpected diags: {diags:?}");
+        assert!(w.hir_nodes_visited >= d, "W16 D={d} lower bound failed: {}", w.hir_nodes_visited);
         assert_eq!(w.state_elems_copied, 0, "W16 D={d} must copy 0 state elems");
-        // Model: D+1 active frames, Vec capacity doubling <= 2x, plus constant per-frame aux containers.
-        let mem_bound = 2 * (d + 1) * per_frame_budget;
+        // Separate peak bounds: prepass structures drop before main frame walk starts.
+        let main_bound = 2 * (d + 1) * per_frame_budget;
+        let prepass_bound = 2 * (d + 1) * (prepass_budget + 128);
         assert!(
-            w.active_frames_peak_bytes > 0 && w.active_frames_peak_bytes <= mem_bound,
-            "W16 D={d} active_frames_peak_bytes={} exceeded O(D) bound {mem_bound}",
+            w.active_frames_peak_bytes > 0 && w.active_frames_peak_bytes <= main_bound,
+            "W16 D={d} active_frames_peak_bytes={} exceeded O(D) bound {main_bound}",
             w.active_frames_peak_bytes
+        );
+        assert!(
+            w.prepass_peak_bytes > 0 && w.prepass_peak_bytes <= prepass_bound,
+            "W16 D={d} prepass_peak_bytes={} exceeded O(D) bound {prepass_bound}",
+            w.prepass_peak_bytes
+        );
+        assert!(
+            w.prepass_stack_peak_bytes > 0 && w.prepass_vals_peak_bytes > 0,
+            "W16 D={d} prepass stack/vals counters must be positive: {w:?}"
         );
         results.push((d, w));
     }
     let r_nodes = ratio(results[2].1.hir_nodes_visited, results[1].1.hir_nodes_visited);
     let r_mem = ratio(results[2].1.active_frames_peak_bytes, results[1].1.active_frames_peak_bytes);
+    let r_pre = ratio(results[2].1.prepass_peak_bytes, results[1].1.prepass_peak_bytes);
     assert!(r_nodes <= 12.0, "W16 hir_nodes_visited ratio 1000->10000 = {r_nodes:.2}");
     // Vec capacity doubling allows up to 2x * 10x = 20x (quadratic O(D^2) would be ~100x).
     assert!(r_mem <= 20.0, "W16 active_frames_peak_bytes ratio 1000->10000 = {r_mem:.2}");
-    eprintln!("W16 nested closures (frame_budget={per_frame_budget}): D=100 {:?} | D=1000 {:?} | D=10000 {:?}", results[0].1, results[1].1, results[2].1);
+    assert!(r_pre <= 20.0, "W16 prepass_peak_bytes ratio 1000->10000 = {r_pre:.2}");
+    eprintln!(
+        "W16 deep (frame_budget={per_frame_budget}, prepass_budget={prepass_budget}): D=100 {:?} | D=1000 {:?} | D=10000 {:?}",
+        results[0].1, results[1].1, results[2].1
+    );
+
+    // Wide HIR: W sequential If branches in one function (exercises wide prepass stack, vals, active_slots, arm_ft, UF).
+    let mut wide = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        let mut tcx = TyCtx::new(&Default::default());
+        let int = tcx.prim_id(Prim::I32);
+        let bool_ty = tcx.prim_id(Prim::Bool);
+        let fnonce = tcx.func_of(ClosureKind::FnOnce, vec![], int);
+        let mut stmts = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let name = format!("f{i}");
+            let init = mk_expr(HirExprKind::Ident { name: "src".into(), use_kind: UseKind::Copy }, fnonce);
+            stmts.push(HirStmt::VarDecl { kind: BindingKind::Val, name: name.clone(), ty: fnonce, value: init });
+            stmts.push(HirStmt::Expr(mk_expr(
+                HirExprKind::If {
+                    cond: Box::new(mk_expr(HirExprKind::Bool { value: true }, bool_ty)),
+                    then_block: mk_block(vec![mk_call_ident(&name, fnonce, int)]),
+                    else_block: Some(mk_block(vec![mk_call_ident(&name, fnonce, int)])),
+                },
+                int,
+            )));
+        }
+        let func = mk_dummy_fn("w16_wide", vec![HirParam { name: "src".into(), ty: fnonce, kind: BindingKind::Val }], stmts, int);
+        reset_affinity_work();
+        let diags = check_fnonce_instance(&tcx, &func);
+        let w = affinity_work();
+        assert!(!diags.is_empty() || w.instances_checked == 1);
+        assert!(w.hir_nodes_visited >= n * 2, "W16 wide N={n} lower bound failed: {}", w.hir_nodes_visited);
+        assert_eq!(w.state_elems_copied, 0, "W16 wide N={n} must copy 0 state elems");
+        assert!(w.prepass_arm_ft_peak_bytes > 0 && w.prepass_active_slots_peak_bytes > 0, "W16 wide N={n} prepass counters must be positive: {w:?}");
+        assert!(w.capture_aux_peak_bytes > 0, "W16 wide N={n} capture_aux_peak_bytes must be positive");
+        wide.push((n, w));
+    }
+    assert!(ratio(wide[2].1.hir_nodes_visited, wide[1].1.hir_nodes_visited) <= 12.0, "W16 wide nodes: {wide:?}");
+    assert!(ratio(wide[2].1.prepass_peak_bytes, wide[1].1.prepass_peak_bytes) <= 20.0, "W16 wide prepass_peak: {wide:?}");
+    assert!(ratio(wide[2].1.active_frames_peak_bytes, wide[1].1.active_frames_peak_bytes) <= 20.0, "W16 wide active_frames_peak: {wide:?}");
+    assert!(ratio(wide[2].1.uf_parent_visits, wide[1].1.uf_parent_visits) <= 15.0, "W16 wide uf_parent_visits: {wide:?}");
+    eprintln!("W16 wide: N=100 {:?} | N=1000 {:?} | N=10000 {:?}", wide[0].1, wide[1].1, wide[2].1);
 }
 
 // ============================================================================
@@ -685,11 +741,11 @@ fn gate_w16_mono_affinity_deep_nested_closures_10000_iterative() {
 #[test]
 fn gate_w17_capture_aliases_and_sema_loop_depth_scale_linearly() {
     use crate::hir::{HirAssignTarget, Prim};
-    use crate::typeck::captures::{capture_work, reset_capture_work};
+    use crate::typeck::captures::{bench_alias_depth, capture_work, reset_capture_work};
 
-    // Simultaneous growth of N variables, N reassignments, and N nested plain scopes in captures::analyze.
-    // Chunked into N/10 chains of depth 10 so pre-existing recursive `captures::Scan::block` does not
-    // overflow the Rust stack (same convention as W13).
+    // A. Simultaneous growth of N variables, N reassignments, and N depth-10 chains in captures::analyze.
+    // (Pre-existing recursive `captures::Scan::block` overflows stack at depth 10,000; tracked outside M3;
+    // un-chunked depth 100/1000/10000 is tested directly via `bench_alias_depth` below.)
     let mut cap_res = Vec::new();
     for &n in &[100usize, 1_000, 10_000] {
         let mut tcx = TyCtx::new(&Default::default());
@@ -723,27 +779,99 @@ fn gate_w17_capture_aliases_and_sema_loop_depth_scale_linearly() {
             |_| ClosureKind::Fn,
             |_| false,
         );
-        cap_res.push((n, capture_work()));
+        let w = capture_work();
+        assert!(w.visits >= n && w.declared_ops >= n && w.alias_ops >= n && w.undo_ops >= n, "W17 chain lower bound N={n}: {w:?}");
+        cap_res.push((n, w));
     }
     assert!(ratio(cap_res[2].1.alias_ops, cap_res[1].1.alias_ops) <= 12.0, "W17 alias_ops: {cap_res:?}");
     assert!(ratio(cap_res[2].1.undo_ops, cap_res[1].1.undo_ops) <= 12.0, "W17 undo_ops: {cap_res:?}");
-    eprintln!("W17 capture aliases (N vars+assigns+scopes): {cap_res:?}");
+    eprintln!("W17 capture aliases (chunked depth-10 chains): {cap_res:?}");
 
-    // Sema loop-depth ban O(1) per loop: simultaneously grow L live bindings AND loop count (no HashSet copy!).
-    for &n in &[100usize, 1_000] {
+    // B. Un-chunked flat block: N simultaneously live vars, N alias reassignments, N plain blocks, N sibling closures.
+    let mut flat_res = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        let mut tcx = TyCtx::new(&Default::default());
+        let int = tcx.prim_id(Prim::I32);
+        let fn_ty = tcx.func_of(ClosureKind::Fn, vec![], int);
+        let ident = |name: &str| mk_expr(HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Copy }, fn_ty);
+        let mut stmts = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            stmts.push(HirStmt::VarDecl { kind: BindingKind::Var, name: format!("g{i}"), ty: fn_ty, value: ident("p0") });
+        }
+        for i in 0..n {
+            stmts.push(HirStmt::Block(mk_block(vec![
+                HirStmt::Assign { target: HirAssignTarget::Name { name: format!("g{i}") }, value: ident("p1") },
+            ])));
+        }
+        for i in 0..n {
+            stmts.push(HirStmt::Expr(mk_expr(
+                HirExprKind::Closure {
+                    id: crate::span::AstId::DUMMY,
+                    params: vec![],
+                    body: mk_block(vec![HirStmt::Assign { target: HirAssignTarget::Name { name: format!("g{i}") }, value: ident("p0") }]),
+                    is_move: false,
+                    captures: vec![],
+                },
+                fn_ty,
+            )));
+        }
+        let body = mk_block(stmts);
+        reset_capture_work();
+        let _ = crate::typeck::captures::analyze(
+            false,
+            &[],
+            &body,
+            |name| matches!(name, "p0" | "p1").then_some(fn_ty),
+            |t| t == int,
+            |_| ClosureKind::Fn,
+            |_| false,
+        );
+        let w = capture_work();
+        assert!(w.visits >= n * 3 && w.declared_ops >= n && w.alias_ops >= n * 2, "W17 flat lower bound N={n}: {w:?}");
+        flat_res.push((n, w));
+    }
+    assert!(ratio(flat_res[2].1.visits, flat_res[1].1.visits) <= 12.0, "W17 flat visits: {flat_res:?}");
+    assert!(ratio(flat_res[2].1.alias_ops, flat_res[1].1.alias_ops) <= 12.0, "W17 flat alias_ops: {flat_res:?}");
+    eprintln!("W17 capture flat (N live vars + plain blocks + sibling closures): {flat_res:?}");
+
+    // C. Un-chunked isolated Scan alias-table depth 100 / 1000 / 10000 (all N LocalIds live simultaneously).
+    let mut depth_res = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
+        let w = bench_alias_depth(n);
+        assert!(w.declared_ops == n && w.alias_ops >= n * 2 && w.undo_ops == n, "W17 alias depth N={n}: {w:?}");
+        depth_res.push((n, w));
+    }
+    assert!(ratio(depth_res[2].1.alias_ops, depth_res[1].1.alias_ops) <= 12.0, "W17 depth alias_ops: {depth_res:?}");
+    assert!(ratio(depth_res[2].1.undo_ops, depth_res[1].1.undo_ops) <= 12.0, "W17 depth undo_ops: {depth_res:?}");
+    eprintln!("W17 capture alias un-chunked depth (100/1000/10000): {depth_res:?}");
+
+    // D. Sema loop-depth ban O(1) per loop: simultaneously grow L live bindings AND loop count (N=100,1000,10000).
+    let mut sema_res = Vec::new();
+    for &n in &[100usize, 1_000, 10_000] {
         let mut s = String::from("fun main(): i32 {\n    var acc = 0\n");
         for i in 0..n {
             s.push_str(&format!("    val x{i} = {i}\n"));
         }
-        for i in 0..n {
-            s.push_str(&format!("    for (k in 0..1) {{\n        val f: FnOnce() -> i32 = {{ -> 1 }}\n        acc = acc + f()\n    }}\n"));
-            let _ = i;
+        for _ in 0..n {
+            s.push_str("    for (k in 0..1) {\n        val f: FnOnce() -> i32 = { -> 1 }\n        acc = acc + f()\n    }\n");
         }
         s.push_str("    return acc + x0\n}\n");
         reset_sema_work();
         let r = check_with(&s, false);
         assert!(r.is_ok(), "W17 sema loop shadow N={n}: {:?}", r.diagnostics);
-        assert_eq!(sema_work().binding_visits, n, "W17 sema loop shadow N={n}");
+        let sw = sema_work();
+        assert!(sw.binding_visits >= n && sw.binding_visits == n, "W17 sema loop shadow N={n}: {sw:?}");
+        sema_res.push((n, sw));
+    }
+    assert!(ratio(sema_res[2].1.binding_visits, sema_res[1].1.binding_visits) <= 12.0, "W17 sema: {sema_res:?}");
+    eprintln!("W17 sema loop-depth (N live + N loops, 100/1000/10000): {sema_res:?}");
+
+    // E. Isolated sema loop_depth nesting 100 / 1000 / 10000 (O(1) per move_source check).
+    let tcx = TyCtx::new(&Default::default());
+    for &n in &[100usize, 1_000, 10_000] {
+        let (banned, allowed) = crate::sema::env::bench_loop_depth(&tcx, n);
+        assert_eq!(banned, n, "W17 isolated sema loop_depth N={n} outer bindings must all be banned");
+        assert_eq!(allowed, 1, "W17 isolated sema loop_depth N={n} shadowed inner binding must be allowed");
     }
 }
 

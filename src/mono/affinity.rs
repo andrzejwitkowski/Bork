@@ -43,6 +43,12 @@ pub(crate) struct AffinityWork {
     pub heap_realloc_events: usize,
     pub max_aux_bytes: usize,
     pub active_frames_peak_bytes: usize,
+    pub capture_aux_peak_bytes: usize,
+    pub prepass_stack_peak_bytes: usize,
+    pub prepass_vals_peak_bytes: usize,
+    pub prepass_active_slots_peak_bytes: usize,
+    pub prepass_arm_ft_peak_bytes: usize,
+    pub prepass_peak_bytes: usize,
 }
 
 #[cfg(test)]
@@ -65,6 +71,12 @@ thread_local! {
             heap_realloc_events: 0,
             max_aux_bytes: 0,
             active_frames_peak_bytes: 0,
+            capture_aux_peak_bytes: 0,
+            prepass_stack_peak_bytes: 0,
+            prepass_vals_peak_bytes: 0,
+            prepass_active_slots_peak_bytes: 0,
+            prepass_arm_ft_peak_bytes: 0,
+            prepass_peak_bytes: 0,
         })
     };
 }
@@ -243,36 +255,257 @@ fn borrow_subexprs(inner: &HirExpr) -> Vec<&HirExpr> {
     rev
 }
 
+/// Iterative free-variable collector for implicit `MoveBlock { captures: None, body }`.
+/// Returns tracked `FnOnce` outer names referenced free in `body` (deterministic first-use order),
+/// matching `sema::free_vars` without call-stack recursion or `HashSet` cloning.
+///
+/// shortcut: iterative free-var scan per implicit MoveBlock matches sema::free_vars
+/// (O(size * implicit_move_depth) for nested implicit move blocks); upgrade to a bottom-up
+/// free-var summary if deep implicit MoveBlock nesting becomes hot.
+fn collect_free_fnonce_names<'a>(body: &'a HirBlock, tracked: &HashMap<&'a str, BindingId>) -> Vec<&'a str> {
+    if tracked.is_empty() {
+        return Vec::new();
+    }
+    enum FreeTask<'a> {
+        BlockEnter(&'a HirBlock),
+        Stmt(&'a HirStmt),
+        Expr(&'a HirExpr),
+        Bind(&'a str),
+        Restore(usize),
+    }
+    let mut stack: Vec<FreeTask<'a>> = vec![FreeTask::BlockEnter(body)];
+    let mut bound: HashMap<&'a str, u32> = HashMap::new();
+    let mut undo: Vec<&'a str> = Vec::new();
+    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    let mut out: Vec<&'a str> = Vec::new();
+
+    let mut note = |name: &'a str, bound: &HashMap<&'a str, u32>| {
+        if tracked.contains_key(name) && !bound.contains_key(name) && seen.insert(name) {
+            out.push(name);
+        }
+    };
+    let push_pat = |p: &'a HirPat, stack: &mut Vec<FreeTask<'a>>| {
+        let mut pat_stack = vec![p];
+        while let Some(cur) = pat_stack.pop() {
+            match &cur.kind {
+                HirPatKind::Bind { name, .. } => stack.push(FreeTask::Bind(&name.name)),
+                HirPatKind::Variant { fields, .. } => {
+                    for f in fields.iter().rev() {
+                        pat_stack.push(f);
+                    }
+                }
+                HirPatKind::Some(inner) => pat_stack.push(inner),
+                HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => {}
+            }
+        }
+    };
+
+    while let Some(task) = stack.pop() {
+        match task {
+            FreeTask::BlockEnter(b) => {
+                stack.push(FreeTask::Restore(undo.len()));
+                for s in b.stmts.iter().rev() {
+                    stack.push(FreeTask::Stmt(s));
+                }
+            }
+            FreeTask::Bind(name) => {
+                *bound.entry(name).or_insert(0) += 1;
+                undo.push(name);
+            }
+            FreeTask::Restore(mark) => {
+                while undo.len() > mark {
+                    if let Some(name) = undo.pop() {
+                        if let Some(c) = bound.get_mut(name) {
+                            *c -= 1;
+                            if *c == 0 {
+                                bound.remove(name);
+                            }
+                        }
+                    }
+                }
+            }
+            FreeTask::Stmt(s) => match s {
+                HirStmt::Return { value } => {
+                    if let Some(v) = value {
+                        stack.push(FreeTask::Expr(v));
+                    }
+                }
+                HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
+                HirStmt::Block(b) => stack.push(FreeTask::BlockEnter(b)),
+                HirStmt::MoveBlock { captures, body } => {
+                    stack.push(FreeTask::Restore(undo.len()));
+                    stack.push(FreeTask::BlockEnter(body));
+                    if let Some(caps) = captures {
+                        for c in caps.iter().rev() {
+                            note(c.as_str(), &bound);
+                            stack.push(FreeTask::Bind(c.as_str()));
+                        }
+                    }
+                }
+                HirStmt::VarDecl { name, value, .. } => {
+                    stack.push(FreeTask::Bind(name.as_str()));
+                    stack.push(FreeTask::Expr(value));
+                }
+                HirStmt::Expr(e) => stack.push(FreeTask::Expr(e)),
+                HirStmt::Assign { target, value } => {
+                    match target {
+                        crate::hir::HirAssignTarget::Name { name } => note(name.as_str(), &bound),
+                        crate::hir::HirAssignTarget::Index { name, index } => {
+                            note(name.as_str(), &bound);
+                            stack.push(FreeTask::Expr(index));
+                        }
+                        crate::hir::HirAssignTarget::Field { receiver, .. } => stack.push(FreeTask::Expr(receiver)),
+                    }
+                    stack.push(FreeTask::Expr(value));
+                }
+                HirStmt::For { name, iter, body } => {
+                    stack.push(FreeTask::Restore(undo.len()));
+                    stack.push(FreeTask::BlockEnter(body));
+                    stack.push(FreeTask::Bind(name.as_str()));
+                    stack.push(FreeTask::Expr(iter));
+                }
+                HirStmt::While { cond, body } => {
+                    stack.push(FreeTask::BlockEnter(body));
+                    stack.push(FreeTask::Expr(cond));
+                }
+            },
+            FreeTask::Expr(e) => match &e.kind {
+                HirExprKind::Int { .. }
+                | HirExprKind::Float { .. }
+                | HirExprKind::Bool { .. }
+                | HirExprKind::Str { .. }
+                | HirExprKind::None => {}
+                HirExprKind::Ident { name, use_kind } => {
+                    // Explicit `move x` / `promote x` transfers at the expression itself, not at MoveBlock entry.
+                    if !matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
+                        note(name.as_str(), &bound);
+                    }
+                }
+                HirExprKind::Unary { expr: inner, .. }
+                | HirExprKind::Some(inner)
+                | HirExprKind::RefCreate(inner)
+                | HirExprKind::ArenaToRef(inner)
+                | HirExprKind::RefToArena(inner)
+                | HirExprKind::ObjectField { receiver: inner, .. }
+                | HirExprKind::Field { receiver: inner, .. } => stack.push(FreeTask::Expr(inner)),
+                HirExprKind::Index { receiver, index, .. } => {
+                    stack.push(FreeTask::Expr(index));
+                    stack.push(FreeTask::Expr(receiver));
+                }
+                HirExprKind::Slice { receiver, lo, hi } => {
+                    stack.push(FreeTask::Expr(hi));
+                    stack.push(FreeTask::Expr(lo));
+                    stack.push(FreeTask::Expr(receiver));
+                }
+                HirExprKind::Binary { lhs, rhs, .. } => {
+                    stack.push(FreeTask::Expr(rhs));
+                    stack.push(FreeTask::Expr(lhs));
+                }
+                HirExprKind::ArrayLit { elements }
+                | HirExprKind::ObjectConstruct { fields: elements, .. }
+                | HirExprKind::EnumConstruct { fields: elements, .. }
+                | HirExprKind::MakeClosure { captures: elements, .. } => {
+                    for el in elements.iter().rev() {
+                        stack.push(FreeTask::Expr(el));
+                    }
+                }
+                HirExprKind::Call { callee, args } => {
+                    for a in args.iter().rev() {
+                        stack.push(FreeTask::Expr(a));
+                    }
+                    if callee.direct_callee().is_none() {
+                        stack.push(FreeTask::Expr(callee));
+                    }
+                }
+                HirExprKind::If { cond, then_block, else_block } => {
+                    if let Some(eb) = else_block {
+                        stack.push(FreeTask::BlockEnter(eb));
+                    }
+                    stack.push(FreeTask::BlockEnter(then_block));
+                    stack.push(FreeTask::Expr(cond));
+                }
+                HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                    if let Some(nb) = none_block {
+                        stack.push(FreeTask::BlockEnter(nb));
+                    }
+                    stack.push(FreeTask::Restore(undo.len()));
+                    stack.push(FreeTask::BlockEnter(some_block));
+                    for b in bindings.tail.iter().rev() {
+                        stack.push(FreeTask::Bind(b.name.name.as_str()));
+                        stack.push(FreeTask::Expr(&b.value));
+                    }
+                    stack.push(FreeTask::Bind(bindings.head.name.name.as_str()));
+                    stack.push(FreeTask::Expr(&bindings.head.value));
+                }
+                HirExprKind::Match { scrutinee, arms } => {
+                    for arm in arms.iter().rev() {
+                        stack.push(FreeTask::Restore(undo.len()));
+                        stack.push(FreeTask::BlockEnter(&arm.body));
+                        push_pat(&arm.pat, &mut stack);
+                    }
+                    stack.push(FreeTask::Expr(scrutinee));
+                }
+                HirExprKind::Closure { params, captures, body, is_move, .. } => {
+                    if *is_move {
+                        for c in captures {
+                            note(c.name.as_str(), &bound);
+                        }
+                    } else {
+                        stack.push(FreeTask::Restore(undo.len()));
+                        stack.push(FreeTask::BlockEnter(body));
+                        for p in params.iter().rev() {
+                            stack.push(FreeTask::Bind(p.name.as_str()));
+                        }
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
+enum FtTask<'a> {
+    BlockEnter(&'a HirBlock),
+    BlockExit(usize),
+    Stmt(&'a HirStmt),
+    Expr(&'a HirExpr),
+    /// Combines `n` child booleans by logical AND (sequential evaluation).
+    CombineAnd(usize),
+    /// Reserves the next `arm_ft` slot at the exact DFS pre-order point matching `WorkItem::EnterArm`.
+    EnterArm,
+    /// Writes the arm's computed `falls_through` bool into its reserved slot and keeps it on `vals`.
+    ExitArm,
+    /// Combines `n_arms` arm booleans by logical OR (`|| has_implicit_empty_else`).
+    CombineBranch { n_arms: usize, has_implicit_empty_else: bool },
+    /// `For`/`While` loop: pops body's bool, pushes `true` for outer flow.
+    LoopOuter,
+    /// Short-circuit `lhs && rhs`: pops `rhs_ft` and `lhs_ft`, pushes `lhs_ft`.
+    CombineShortCircuit,
+    /// Discards `n` booleans from `vals` (for `PresenceMatch` tail guards guarded by `head`).
+    Discard(usize),
+}
+
 /// Iterative bottom-up `O(N)` pre-pass computing `falls_through` for every branch arm in EXACT DFS pre-order
 /// matching `WorkItem::EnterArm`. Uses an explicit stack (zero call-stack recursion).
 fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
-    enum FtTask<'a> {
-        BlockEnter(&'a HirBlock),
-        BlockExit(usize),
-        Stmt(&'a HirStmt),
-        Expr(&'a HirExpr),
-        /// Combines `n` child booleans by logical AND (sequential evaluation).
-        CombineAnd(usize),
-        /// Reserves the next `arm_ft` slot at the exact DFS pre-order point matching `WorkItem::EnterArm`.
-        EnterArm,
-        /// Writes the arm's computed `falls_through` bool into its reserved slot and keeps it on `vals`.
-        ExitArm,
-        /// Combines `n_arms` arm booleans by logical OR (`|| has_implicit_empty_else`).
-        CombineBranch { n_arms: usize, has_implicit_empty_else: bool },
-        /// `For`/`While` loop: pops body's bool, pushes `true` for outer flow.
-        LoopOuter,
-        /// Short-circuit `lhs && rhs`: pops `rhs_ft` and `lhs_ft`, pushes `lhs_ft`.
-        CombineShortCircuit,
-        /// Discards `n` booleans from `vals` (for `PresenceMatch` tail guards guarded by `head`).
-        Discard(usize),
-    }
-
     let mut arm_ft: Vec<bool> = Vec::new();
     let mut active_slots: Vec<usize> = Vec::new();
     let mut vals: Vec<bool> = Vec::new();
     let mut stack: Vec<FtTask<'_>> = vec![FtTask::BlockEnter(root)];
 
     while let Some(task) = stack.pop() {
+        #[cfg(test)]
+        {
+            let sb = stack.capacity() * std::mem::size_of::<FtTask<'_>>();
+            let vb = vals.capacity() * std::mem::size_of::<bool>();
+            let ab = active_slots.capacity() * std::mem::size_of::<usize>();
+            let fb = arm_ft.capacity() * std::mem::size_of::<bool>();
+            aff_max!(prepass_stack_peak_bytes, sb);
+            aff_max!(prepass_vals_peak_bytes, vb);
+            aff_max!(prepass_active_slots_peak_bytes, ab);
+            aff_max!(prepass_arm_ft_peak_bytes, fb);
+            aff_max!(prepass_peak_bytes, sb + vb + ab + fb);
+        }
         match task {
             FtTask::BlockEnter(b) => {
                 stack.push(FtTask::BlockExit(b.stmts.len()));
@@ -301,19 +534,23 @@ fn compute_falls_through(root: &HirBlock) -> Vec<bool> {
                 HirStmt::Block(b) | HirStmt::MoveBlock { body: b, .. } => stack.push(FtTask::BlockEnter(b)),
                 HirStmt::VarDecl { value, .. } | HirStmt::Expr(value) => stack.push(FtTask::Expr(value)),
                 HirStmt::Assign { target, value } => {
-                    let mut children = Vec::new();
+                    let mut children: [Option<FtTask<'_>>; 3] = [None, None, None];
+                    let mut n = 0usize;
                     if let Some(recv) = target.receiver() {
-                        children.push(FtTask::Expr(recv));
+                        children[n] = Some(FtTask::Expr(recv));
+                        n += 1;
                     }
                     if let Some(idx) = target.index() {
-                        children.push(FtTask::Expr(idx));
+                        children[n] = Some(FtTask::Expr(idx));
+                        n += 1;
                     }
-                    children.push(FtTask::Expr(value));
-                    if children.len() > 1 {
-                        stack.push(FtTask::CombineAnd(children.len()));
+                    children[n] = Some(FtTask::Expr(value));
+                    n += 1;
+                    if n > 1 {
+                        stack.push(FtTask::CombineAnd(n));
                     }
-                    for c in children.into_iter().rev() {
-                        stack.push(c);
+                    for i in (0..n).rev() {
+                        stack.push(children[i].take().expect("assign child"));
                     }
                 }
                 HirStmt::For { iter, body, .. } => {
@@ -607,16 +844,18 @@ impl<'a> AffinityChecker<'a> {
 
     #[cfg(test)]
     fn own_aux_bytes(&self, work_cap: usize) -> usize {
+        let cap_aux = self.shadow_undo.capacity() * std::mem::size_of::<(&'a str, Option<BindingId>)>()
+            + self.loop_saved_unreachable.capacity() * std::mem::size_of::<bool>()
+            + self.presence_tail_saved.capacity() * std::mem::size_of::<(usize, bool)>()
+            + self.move_block_marks.capacity() * std::mem::size_of::<usize>();
+        aff_max!(capture_aux_peak_bytes, cap_aux);
         let name_map_bytes =
             self.name_to_id.capacity() * (std::mem::size_of::<&'a str>() + std::mem::size_of::<BindingId>() + 1);
         self.bindings.capacity() * std::mem::size_of::<BindingState>()
             + name_map_bytes
             + self.uf.aux_bytes()
-            + self.shadow_undo.capacity() * std::mem::size_of::<(&'a str, Option<BindingId>)>()
+            + cap_aux
             + self.div_undo.capacity() * std::mem::size_of::<(BindingId, Option<ArmId>, Option<ArmId>)>()
-            + self.loop_saved_unreachable.capacity() * std::mem::size_of::<bool>()
-            + self.presence_tail_saved.capacity() * std::mem::size_of::<(usize, bool)>()
-            + self.move_block_marks.capacity() * std::mem::size_of::<usize>()
             + self.arm_ft.capacity() * std::mem::size_of::<bool>()
             + work_cap * std::mem::size_of::<WorkItem<'a>>()
             + self.branch_stack.capacity() * std::mem::size_of::<BranchFrame>()
@@ -743,7 +982,11 @@ impl<'a> AffinityChecker<'a> {
                     HirStmt::Break { .. } | HirStmt::Continue { .. } => self.unreachable = true,
                     HirStmt::Block(b) => push_tracked(work, WorkItem::Block(b)),
                     HirStmt::MoveBlock { captures, body } => {
-                        if let Some(caps) = captures {
+                        let caps: Vec<&'a str> = match captures {
+                            Some(explicit) => explicit.iter().map(String::as_str).collect(),
+                            None => collect_free_fnonce_names(body, &self.name_to_id),
+                        };
+                        if !caps.is_empty() {
                             // Consume outer bindings first, then bind fresh inner captured bindings
                             // for `body`, restoring outer bindings (already moved) on exit (matches `sema::region`).
                             push_tracked(work, WorkItem::ExitMoveBlock);
@@ -1157,6 +1400,12 @@ pub(crate) fn frame_size() -> usize {
     std::mem::size_of::<Frame<'_>>()
 }
 
+/// Exact size of one prepass entry budget (`FtTask + slot + vals + arm_ft`) for `W16`.
+#[cfg(test)]
+pub(crate) fn prepass_entry_budget() -> usize {
+    std::mem::size_of::<FtTask<'_>>() + std::mem::size_of::<usize>() + 2 * std::mem::size_of::<bool>()
+}
+
 /// Checks `FnOnce` affinity on one specialized concrete `HirFunction` instance (`INV-3.2`).
 pub(crate) fn check_fnonce_instance(tcx: &TyCtx, function: &HirFunction) -> Vec<Diagnostic> {
     let arm_ft = compute_falls_through(&function.body);
@@ -1256,6 +1505,112 @@ mod oracle_tests {
         st.scopes.pop();
     }
 
+    /// Independent recursive free-variable collector for `MoveBlock { captures: None }` in `RefOracle`
+    /// (shares NO code with production `collect_free_fnonce_names`).
+    fn oracle_free_names(body: &HirBlock, bound: &mut Vec<String>, out: &mut Vec<String>) {
+        fn add(name: &str, bound: &[String], out: &mut Vec<String>) {
+            if !bound.iter().any(|b| b == name) && !out.iter().any(|x| x == name) {
+                out.push(name.to_string());
+            }
+        }
+        fn pat_bind(p: &HirPat, bound: &mut Vec<String>) {
+            match &p.kind {
+                HirPatKind::Bind { name, .. } => bound.push(name.name.clone()),
+                HirPatKind::Variant { fields, .. } => fields.iter().for_each(|f| pat_bind(f, bound)),
+                HirPatKind::Some(inner) => pat_bind(inner, bound),
+                HirPatKind::Wildcard | HirPatKind::Lit(_) | HirPatKind::None => {}
+            }
+        }
+        fn expr(e: &HirExpr, bound: &mut Vec<String>, out: &mut Vec<String>) {
+            match &e.kind {
+                HirExprKind::Int { .. } | HirExprKind::Float { .. } | HirExprKind::Bool { .. } | HirExprKind::Str { .. } | HirExprKind::None => {}
+                HirExprKind::Ident { name, use_kind } => {
+                    if !matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
+                        add(name, bound, out);
+                    }
+                }
+                HirExprKind::Unary { expr: i, .. } | HirExprKind::Some(i) | HirExprKind::RefCreate(i) | HirExprKind::ArenaToRef(i) | HirExprKind::RefToArena(i) | HirExprKind::ObjectField { receiver: i, .. } | HirExprKind::Field { receiver: i, .. } => expr(i, bound, out),
+                HirExprKind::Index { receiver: a, index: b, .. } | HirExprKind::Binary { lhs: a, rhs: b, .. } => { expr(a, bound, out); expr(b, bound, out); }
+                HirExprKind::Slice { receiver: a, lo: b, hi: c } => { expr(a, bound, out); expr(b, bound, out); expr(c, bound, out); }
+                HirExprKind::ArrayLit { elements } | HirExprKind::ObjectConstruct { fields: elements, .. } | HirExprKind::EnumConstruct { fields: elements, .. } | HirExprKind::MakeClosure { captures: elements, .. } => {
+                    elements.iter().for_each(|x| expr(x, bound, out));
+                }
+                HirExprKind::Call { callee, args } => {
+                    if callee.direct_callee().is_none() { expr(callee, bound, out); }
+                    args.iter().for_each(|x| expr(x, bound, out));
+                }
+                HirExprKind::If { cond, then_block, else_block } => {
+                    expr(cond, bound, out);
+                    oracle_free_names(then_block, bound, out);
+                    if let Some(eb) = else_block { oracle_free_names(eb, bound, out); }
+                }
+                HirExprKind::PresenceMatch { bindings, some_block, none_block } => {
+                    let saved = bound.len();
+                    expr(&bindings.head.value, bound, out);
+                    bound.push(bindings.head.name.name.clone());
+                    for b in &bindings.tail { expr(&b.value, bound, out); bound.push(b.name.name.clone()); }
+                    oracle_free_names(some_block, bound, out);
+                    bound.truncate(saved);
+                    if let Some(nb) = none_block { oracle_free_names(nb, bound, out); }
+                }
+                HirExprKind::Match { scrutinee, arms } => {
+                    expr(scrutinee, bound, out);
+                    for arm in arms {
+                        let saved = bound.len();
+                        pat_bind(&arm.pat, bound);
+                        oracle_free_names(&arm.body, bound, out);
+                        bound.truncate(saved);
+                    }
+                }
+                HirExprKind::Closure { params, captures, body, is_move, .. } => {
+                    if *is_move {
+                        captures.iter().for_each(|c| add(&c.name, bound, out));
+                    } else {
+                        let saved = bound.len();
+                        params.iter().for_each(|p| bound.push(p.name.clone()));
+                        oracle_free_names(body, bound, out);
+                        bound.truncate(saved);
+                    }
+                }
+            }
+        }
+        let saved = bound.len();
+        for s in &body.stmts {
+            match s {
+                HirStmt::Return { value } => if let Some(v) = value { expr(v, bound, out); },
+                HirStmt::Break { .. } | HirStmt::Continue { .. } => {}
+                HirStmt::Block(b) => oracle_free_names(b, bound, out),
+                HirStmt::MoveBlock { captures, body } => {
+                    let s2 = bound.len();
+                    if let Some(caps) = captures {
+                        for c in caps { add(c, bound, out); bound.push(c.clone()); }
+                    }
+                    oracle_free_names(body, bound, out);
+                    bound.truncate(s2);
+                }
+                HirStmt::VarDecl { name, value, .. } => { expr(value, bound, out); bound.push(name.clone()); }
+                HirStmt::Expr(e) => expr(e, bound, out),
+                HirStmt::Assign { target, value } => {
+                    match target {
+                        crate::hir::HirAssignTarget::Name { name } => add(name, bound, out),
+                        crate::hir::HirAssignTarget::Index { name, index } => { add(name, bound, out); expr(index, bound, out); }
+                        crate::hir::HirAssignTarget::Field { receiver, .. } => expr(receiver, bound, out),
+                    }
+                    expr(value, bound, out);
+                }
+                HirStmt::For { name, iter, body } => {
+                    expr(iter, bound, out);
+                    let s2 = bound.len();
+                    bound.push(name.clone());
+                    oracle_free_names(body, bound, out);
+                    bound.truncate(s2);
+                }
+                HirStmt::While { cond, body } => { expr(cond, bound, out); oracle_free_names(body, bound, out); }
+            }
+        }
+        bound.truncate(saved);
+    }
+
     fn oracle_stmt(tcx: &TyCtx, s: &HirStmt, st: &mut RefState, trace: &mut Vec<(usize, Decision)>) {
         match s {
             HirStmt::Return { value } => {
@@ -1267,14 +1622,23 @@ mod oracle_tests {
             HirStmt::Break { .. } | HirStmt::Continue { .. } => st.reachable = false,
             HirStmt::Block(b) => oracle_block(tcx, b, st, trace),
             HirStmt::MoveBlock { captures, body } => {
-                if let Some(caps) = captures {
-                    let mut live_caps = Vec::new();
-                    for name in caps {
-                        if let Some(id) = st.lookup(name) {
-                            st.consume(name, body.span.map_or(0, |s| s.start), trace);
-                            live_caps.push((name.clone(), id));
-                        }
+                let caps: Vec<String> = match captures {
+                    Some(c) => c.clone(),
+                    None => {
+                        let mut out = Vec::new();
+                        let mut bound = Vec::new();
+                        oracle_free_names(body, &mut bound, &mut out);
+                        out
                     }
+                };
+                let mut live_caps = Vec::new();
+                for name in &caps {
+                    if let Some(id) = st.lookup(name) {
+                        st.consume(name, body.span.map_or(0, |s| s.start), trace);
+                        live_caps.push((name.clone(), id));
+                    }
+                }
+                if !live_caps.is_empty() {
                     st.scopes.push(BTreeMap::new());
                     for (name, _) in live_caps {
                         st.declare(&name, true);
@@ -1924,26 +2288,35 @@ mod oracle_tests {
                 HirStmt::Break { .. } | HirStmt::Continue { .. } => st.reachable = false,
                 HirStmt::Block(inner) => oracle_cp_block(tcx, inner, st, cps),
                 HirStmt::MoveBlock { captures, body } => {
-                    if let Some(caps) = captures {
-                        let mut live_caps = Vec::new();
-                        for name in caps {
-                            if st.reachable {
-                                if let Some(id) = st.lookup(name) {
-                                    let site = body.span.map_or(0, |s| s.start);
-                                    let snap = snapshot_oracle(st);
-                                    let dec = if *st.moved.get(&id).unwrap_or(&false) {
-                                        Decision::AlreadyMoved
-                                    } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
-                                        Decision::InLoop
-                                    } else {
-                                        st.moved.insert(id, true);
-                                        Decision::Ok
-                                    };
-                                    cps.push((site, dec, snap));
-                                    live_caps.push(name.clone());
-                                }
+                    let caps: Vec<String> = match captures {
+                        Some(c) => c.clone(),
+                        None => {
+                            let mut out = Vec::new();
+                            let mut bound = Vec::new();
+                            oracle_free_names(body, &mut bound, &mut out);
+                            out
+                        }
+                    };
+                    let mut live_caps = Vec::new();
+                    for name in &caps {
+                        if st.reachable {
+                            if let Some(id) = st.lookup(name) {
+                                let site = body.span.map_or(0, |s| s.start);
+                                let snap = snapshot_oracle(st);
+                                let dec = if *st.moved.get(&id).unwrap_or(&false) {
+                                    Decision::AlreadyMoved
+                                } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
+                                    Decision::InLoop
+                                } else {
+                                    st.moved.insert(id, true);
+                                    Decision::Ok
+                                };
+                                cps.push((site, dec, snap));
+                                live_caps.push(name.clone());
                             }
                         }
+                    }
+                    if !live_caps.is_empty() {
                         st.scopes.push(BTreeMap::new());
                         for name in live_caps {
                             st.declare(&name, true);
@@ -2306,6 +2679,110 @@ mod oracle_tests {
             ..HirBlock::default()
         };
         verify_against_oracle(&tcx, &mk_fn("move_block_fresh", vec![("f0", fnonce_ty)], mb_body), "move_block_fresh");
+
+        // Direct test of implicit MoveBlock (`captures: None`) using `UseKind::Copy` (matching `f0()` / `run(f0)` in HIR;
+        // explicit `UseKind::Move` is excluded from implicit MoveBlock capture, matching `sema::free_vars`).
+        let mk_copy_use = |name: &str, site: &mut usize| {
+            *site += 1;
+            HirExpr::spanned(HirExprKind::Ident { name: name.to_string(), use_kind: UseKind::Copy }, fnonce_ty, Span { start: *site, end: *site + 1 })
+        };
+        let mut site = 850usize;
+        let mb_imp_body = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: None,
+                    body: HirBlock {
+                        stmts: vec![HirStmt::Expr(HirExpr::new(
+                            HirExprKind::If {
+                                cond: Box::new(HirExpr::new(HirExprKind::Bool { value: true }, bool_ty)),
+                                then_block: HirBlock {
+                                    stmts: vec![HirStmt::Return { value: Some(mk_copy_use("f0", &mut site)) }],
+                                    ..HirBlock::default()
+                                },
+                                else_block: None,
+                            },
+                            int_ty,
+                        ))],
+                        span: Some(Span { start: 860, end: 861 }),
+                        ..HirBlock::default()
+                    },
+                },
+                HirStmt::Expr(mk_copy_use("f0", &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        let mb_imp_fn = mk_fn("move_block_implicit_div", vec![("f0", fnonce_ty)], mb_imp_body);
+        verify_against_oracle(&tcx, &mb_imp_fn, "move_block_implicit_div");
+        let mb_imp_diags = check_fnonce_instance(&tcx, &mb_imp_fn);
+        assert!(
+            mb_imp_diags.iter().any(|d| d.message.contains("after move")),
+            "implicit MoveBlock (`captures: None`) must consume outer `f0` at entry even on diverging branch, got {mb_imp_diags:?}"
+        );
+
+        // Additional implicit MoveBlock cases verified against independent RefOracle:
+        // double inner + outer, nested implicit MoveBlocks, and shadowing.
+        let mut site = 900usize;
+        let mb_imp_twice = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: None,
+                    body: HirBlock {
+                        stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site)), HirStmt::Expr(mk_copy_use("f0", &mut site))],
+                        span: Some(Span { start: 910, end: 911 }),
+                        ..HirBlock::default()
+                    },
+                },
+                HirStmt::Expr(mk_copy_use("f0", &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_twice", vec![("f0", fnonce_ty)], mb_imp_twice), "move_block_implicit_twice");
+
+        let mut site = 950usize;
+        let mb_imp_nested = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: None,
+                    body: HirBlock {
+                        stmts: vec![
+                            HirStmt::MoveBlock {
+                                captures: None,
+                                body: HirBlock {
+                                    stmts: vec![HirStmt::Expr(mk_copy_use("f0", &mut site))],
+                                    span: Some(Span { start: 960, end: 961 }),
+                                    ..HirBlock::default()
+                                },
+                            },
+                            HirStmt::Expr(mk_copy_use("f0", &mut site)),
+                        ],
+                        span: Some(Span { start: 955, end: 956 }),
+                        ..HirBlock::default()
+                    },
+                },
+            ],
+            ..HirBlock::default()
+        };
+        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_nested", vec![("f0", fnonce_ty)], mb_imp_nested), "move_block_implicit_nested");
+
+        let mut site = 980usize;
+        let mb_imp_shadow = HirBlock {
+            stmts: vec![
+                HirStmt::MoveBlock {
+                    captures: None,
+                    body: HirBlock {
+                        stmts: vec![
+                            HirStmt::VarDecl { kind: crate::ast::BindingKind::Val, name: "f0".into(), ty: fnonce_ty, value: mk_copy_use("f1", &mut site) },
+                            HirStmt::Expr(mk_copy_use("f0", &mut site)),
+                        ],
+                        span: Some(Span { start: 985, end: 986 }),
+                        ..HirBlock::default()
+                    },
+                },
+                HirStmt::Expr(mk_copy_use("f0", &mut site)),
+            ],
+            ..HirBlock::default()
+        };
+        verify_against_oracle(&tcx, &mk_fn("move_block_implicit_shadow", vec![("f0", fnonce_ty), ("f1", fnonce_ty)], mb_imp_shadow), "move_block_implicit_shadow");
 
         // 8. 1,000 additional deterministic random checkpoint cases with nested closures and shadowing.
         for seed in 0u64..1_000 {
