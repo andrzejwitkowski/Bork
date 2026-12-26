@@ -26,7 +26,7 @@ both, so the node says what the field holds (`field_ty`), and the substitution a
 - a borrow of an `FnOnce` stays a borrow: it is not called, and it does not flow into an owner;
 - a `Match` that binds a bare `FnOnce` by value moves it, on the edge to that arm alone. Before, `match _8 { bind _10=_8 }` left `_8` as it was, and only sema stopped the second use;
 - what an arm binds, an `FnOnce` or any other value, is assigned on that edge as well. `TermKind::walk` names the bindings of all arms, and the verifier took each for assigned, and for not moved, in every arm. The
-  walk is as it was, for the analyses that share it: `check_values` gives each edge a state of its own before the edges meet (`into_arm`), with the joins that were there.
+  walk is as it was, for the analyses that share it: `check_values` gives each edge a state of its own before the edges meet (`edge_state`), with the joins that were there.
 
 `h.o == None` bound the payload by value and never read it. For an `FnOnce` it binds nothing now; the verifier would have refused a legal program.
 

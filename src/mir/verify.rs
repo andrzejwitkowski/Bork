@@ -322,7 +322,7 @@ impl Verifier<'_> {
                 let n = next.0 as usize;
                 // The successors of a `Match` are its arms, and each edge has a state of its own, before it meets the others.
                 let edge = match &term.kind {
-                    TermKind::Match { arms, .. } => Cow::Owned(self.into_arm(&st, &arms[i])),
+                    TermKind::Match { arms, .. } => Cow::Owned(self.edge_state(&st, &arms[i])),
                     _ => Cow::Borrowed(&st),
                 };
                 let merged = match at.get(&n) {
@@ -349,7 +349,7 @@ impl Verifier<'_> {
     }
 
     /// `st` on the way into `arm`: what it binds whole has left its source, and what it binds is there. In the other arms neither is so.
-    fn into_arm(&self, st: &ValueState, arm: &MirArm) -> ValueState {
+    fn edge_state(&self, st: &ValueState, arm: &MirArm) -> ValueState {
         count!(match_edges, 1);
         let mut st = st.clone();
         st.moved.extend(self.owned_sources(arm));
@@ -360,7 +360,7 @@ impl Verifier<'_> {
         st
     }
 
-    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator). What the arms of a `Match` bind is no part of it (`into_arm`).
+    /// Advances `st` over block `bi`; `on_err(statement, message)` gets every violation (`None` = the terminator). What the arms of a `Match` bind is no part of it (`edge_state`).
     fn run_block(&mut self, bi: usize, st: &mut ValueState, on_err: &mut dyn FnMut(Option<usize>, String)) {
         let stmts_len = self.body.blocks[bi].stmts.len();
         for si in 0..stmts_len {

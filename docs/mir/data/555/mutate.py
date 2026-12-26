@@ -6,8 +6,8 @@ H, T, M, V, B, F = 'src/hir/resolve.rs', 'src/typeck/mod.rs', 'src/mono.rs', 'sr
 FIELD, HELD, BIND = 'HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {', '            safe,\n            field_ty,\n', 'HirPatKind::Bind { name, binding_ty } if once(*binding_ty) =>'
 OP, READ, TAKES = '            Use::Op(op) => op.place()?,\n', '            Use::Read(p) if reads_take => p,\n', 'matches!(s.kind, StmtKind::CopyInto { .. } | StmtKind::Promote { .. });'
 BARE, MOVED = 'StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } if self.is_fnonce_bare(src) => {', 'if let StmtKind::CopyInto { src, .. } | StmtKind::Promote { src, .. } = &self'
-EDGE = 'Cow::Owned(self.into_arm(&st, &arms[i])),'
-def edge(change): return [(V, EDGE, 'Cow::Owned({ let mut s = self.into_arm(&st, &arms[i]); '+change+' s }),')]
+EDGE = 'Cow::Owned(self.edge_state(&st, &arms[i])),'
+def edge(change): return [(V, EDGE, 'Cow::Owned({ let mut s = self.edge_state(&st, &arms[i]); '+change+' s }),')]
 def without(kind): return OP.replace('op.place()?', f'if matches!(op, Operand::{kind}(_)) {{ return None }} else {{ op.place()? }}')
 MUTATIONS = [
     # The rule on HIR: each way out
