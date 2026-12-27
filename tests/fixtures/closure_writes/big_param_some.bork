@@ -1,0 +1,15 @@
+// exit: 7
+class N { id: i32 }
+class M { id: i32
+    link: ArenaRef<N> }
+fun main(): i32 {
+    val big: ArenaRef<M> = M(1, None)
+    if (true) {
+        var w: ArenaRef<M> = M(3, None)
+        val g: FnMut(ArenaRef<M>) -> unit = { q -> w = q }
+        g(big)
+        val n: ArenaRef<N> = N(7)
+        if val p = w { p.link = n }
+    }
+    return if val m = big { if val x = m.link { x.id } else { 0 } } else { 9 }
+}

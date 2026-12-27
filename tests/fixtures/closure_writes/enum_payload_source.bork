@@ -1,0 +1,22 @@
+// exit: 7
+class N { id: i32 }
+enum E {
+    A(r: ArenaRef<N>),
+    Z,
+}
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val e = E.A(n)
+        val g = { ->
+            when e {
+                A(r) => { w = r }
+                Z => { w = None }
+            }
+            val z = 0
+        }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

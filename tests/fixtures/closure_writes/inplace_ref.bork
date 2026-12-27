@@ -1,0 +1,16 @@
+// exit: 7
+class N { id: i32 }
+fun mk(n: ArenaRef<N>): FnMut() -> i32 {
+    var w: ArenaRef<N> = None
+    return move (w, n) { ->
+        val r = if val x = w { x.id } else { 0 }
+        w = n
+        r
+    }
+}
+fun main(): i32 {
+    val n: ArenaRef<N> = N(7)
+    var f = mk(n)
+    val a = f()
+    return f()
+}

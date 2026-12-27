@@ -1,0 +1,14 @@
+// exit: 7
+class N { id: i32 }
+fun run(f: FnMut() -> unit): i32 {
+    f()
+    return 0
+}
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val z = run({ -> w = n })
+    }
+    return if val x = w { x.id } else { 0 }
+}

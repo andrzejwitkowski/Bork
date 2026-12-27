@@ -1,0 +1,18 @@
+// exit: 7
+class N { id: i32 }
+class H { link: ArenaRef<N> }
+fun take(h: &H): ArenaRef<N> {
+    var w: ArenaRef<N> = None
+    val g = { -> w = h.link }
+    g()
+    return w
+}
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val h = H(n)
+        w = take(&h)
+    }
+    return if val x = w { x.id } else { 0 }
+}

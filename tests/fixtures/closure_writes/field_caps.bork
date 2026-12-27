@@ -1,0 +1,18 @@
+// exit: 7
+class N { id: i32 }
+class Tr { go: () -> ArenaRef<N> }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val m: ArenaRef<N> = N(1)
+        val n: ArenaRef<N> = N(7)
+        val k: ArenaRef<Tr> = Tr(move (m) { -> m })
+        val g = { ->
+            if val t = k { t.go = move (n) { -> n } }
+            val z = 0
+        }
+        g()
+        if val t = k { w = t.go() }
+    }
+    return if val x = w { x.id } else { 0 }
+}

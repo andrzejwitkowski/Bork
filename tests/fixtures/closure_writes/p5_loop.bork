@@ -1,0 +1,20 @@
+// exit: 14
+class N { id: i32 }
+class K { peer: Ref<N> }
+fun run(f: FnMut() -> i32): i32 { return f() }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    var i = 0
+    var s = 0
+    while (i < 2) {
+        var r: ArenaRef<N> = N(1)
+        val n: ArenaRef<N> = N(7)
+        r = n
+        val f = { ->
+            i = i + 1
+            if val m = r { m.id } else { 0 }
+        }
+        s = s + run(f)
+    }
+    return s
+}

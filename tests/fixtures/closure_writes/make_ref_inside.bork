@@ -1,0 +1,8 @@
+// exit: 7
+class N { id: i32 }
+fun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }
+fun main(): i32 {
+    val h = N(7)
+    val g = { -> use(h) }
+    return g()
+}

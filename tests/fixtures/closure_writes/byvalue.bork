@@ -1,0 +1,18 @@
+// exit: 7
+class N { id: i32 }
+class Ob { id: i32 }
+fun eat(t: Ob): i32 { return 0 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        var a: ArenaRef<N> = N(7)
+        val o = Ob(1)
+        val g = { ->
+            w = a
+            eat(move o)
+        }
+        a = None
+        val z = g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

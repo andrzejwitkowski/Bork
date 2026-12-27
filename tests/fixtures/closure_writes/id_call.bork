@@ -1,0 +1,12 @@
+// exit: 7
+class N { id: i32 }
+fun same(a: ArenaRef<N>): ArenaRef<N> { return a }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> w = same(n) }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

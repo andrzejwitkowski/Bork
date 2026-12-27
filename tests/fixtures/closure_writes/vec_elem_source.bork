@@ -1,0 +1,13 @@
+// exit: 7
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        var v: Vec<ArenaRef<N>> = vecNew()
+        v.push(n)
+        val g = { -> w = v[0] }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

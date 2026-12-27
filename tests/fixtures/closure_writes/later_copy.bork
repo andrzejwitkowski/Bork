@@ -1,0 +1,13 @@
+// exit: 7
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = N(1)
+    if (true) {
+        var u: ArenaRef<N> = N(2)
+        val n: ArenaRef<N> = N(7)
+        val g = { -> u = n }
+        g()
+        w = u
+    }
+    return if val x = w { x.id } else { 0 }
+}

@@ -1,0 +1,15 @@
+// exit: 3
+class N { id: i32 }
+fun main(): i32 {
+    var i = 1
+    var w: ArenaRef<N> = None
+    while (i < 4) {
+        val n: ArenaRef<N> = N(i)
+        val g = { ->
+            w = n
+            i = i + 1
+        }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

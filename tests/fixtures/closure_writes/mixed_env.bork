@@ -1,0 +1,18 @@
+// exit: 14
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    var s = "a"
+    var i = 0
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val o = N(3)
+        val g = { ->
+            w = n
+            s = concat("ab", "cd")
+            i = i + o.id
+        }
+        g()
+    }
+    return (if val x = w { x.id } else { 0 }) + s.length + i
+}

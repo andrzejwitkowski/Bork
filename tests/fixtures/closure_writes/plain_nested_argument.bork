@@ -1,0 +1,8 @@
+// exit: 7
+class N { id: i32 }
+class Hd { n: N }
+fun main(): i32 {
+    val h = Hd(N(7))
+    val g: (&Hd) -> i32 = { x -> x.n.id }
+    return g(&h)
+}
