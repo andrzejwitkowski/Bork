@@ -1,0 +1,19 @@
+class N { id: i32 }
+class Other { id: i32 }
+class Q {
+    id: i32
+    link: ArenaRef<N>
+}
+fun mk(n: ArenaRef<N>): Q { return Q(5, n) }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val n: ArenaRef<N> = N(3)
+    var h = Q(1, None)
+    val g = { -> h = mk(n) }
+    g()
+    val m: ArenaRef<N> = N(4)
+    h.link = m
+    val w = h.link
+    val s = h.id
+    return if val x = w { x.id + s } else { 0 }
+}

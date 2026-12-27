@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Q {
+    id: i32
+    link: ArenaRef<N>
+}
+class Other { id: i32 }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val n: ArenaRef<N> = N(3)
+    var h = Q(1, None)
+    val g = { -> h = Q(5, n) }
+    g()
+    return h.id
+}

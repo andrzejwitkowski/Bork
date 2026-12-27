@@ -1,0 +1,71 @@
+# Frozen before any code of the prototypes (step A5). base: measured on 6e9944c; R3, K: predicted. The rows of `search.py` are at the end.
+# name	base	R3	K	why
+s7_block	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_closure	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_pair_outer	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_swap	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_byvalue	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_returns	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+s7_callable	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+i533	accepted	accepted	accepted	must stay accepted
+i533_scoped	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+i533_other	accepted	accepted	accepted	must stay accepted
+i533_other_scoped	accepted	refused	refused	#533: a closure stores a lease into a variable that outlives its arena
+ok_ref	accepted	accepted	accepted	must stay accepted
+ok_cursor	accepted	accepted	accepted	must stay accepted
+ok_cursor_outside	accepted	accepted	accepted	must stay accepted
+ok_counter	accepted	accepted	accepted	must stay accepted
+ok_object	accepted	accepted	accepted	must stay accepted
+ok_callable	accepted	accepted	accepted	must stay accepted
+ok_passed	accepted	accepted	accepted	must stay accepted
+ok_argument	accepted	accepted	accepted	must stay accepted
+ok_field	accepted	accepted	accepted	must stay accepted
+ok_push	accepted	accepted	accepted	must stay accepted
+loop_565	accepted	refused	refused	plan B of the pair for #565: breaks "Leaving the body" (RFC 0008 17.1), runs right
+loop_565_free	accepted	accepted	accepted	plan A of the pair for #565
+d1	accepted	accepted	accepted	the use stands before the closure or on the other path
+d2	accepted	accepted	accepted	the use stands before the closure or on the other path
+d3	accepted	refused	refused	the unknown value a closure may have written is still there at the use
+d4	refused	refused	refused	does not tell the variants apart: main refuses the write of the creator itself
+d5	accepted	refused	refused	the unknown value a closure may have written is still there at the use
+d6	accepted	refused	refused	the unknown value a closure may have written is still there at the use
+d7	accepted	refused	refused	the unknown value a closure may have written is still there at the use
+p4_none_scoped_owner	accepted	refused	refused	reverse direction: the creator writes after the closure was made; the finding is wanted at the call of `run`
+p5_none_scoped_owner	refused	refused	refused	the control of the reverse direction, refused on main
+rev_write	accepted	accepted	accepted	the same as the planner places it
+rev_write_scoped_owner	accepted	refused	refused	reverse direction, seen by the runtime: the closure stores what the creator wrote
+rev_write_before	accepted	accepted	accepted	the same as the planner places it
+rev_write_before_scoped_owner	accepted	refused	refused	reverse direction, seen by the runtime: the closure stores what the creator wrote
+rev_write_nested	accepted	accepted	accepted	the same as the planner places it
+rev_write_nested_scoped_owner	accepted	refused	refused	reverse direction, seen by the runtime: the closure stores what the creator wrote
+rev_adapt_scoped_owner	accepted	accepted	accepted	a documented limit (RFC 0008 17.1): an unproven target of a closure call only opens `adap_open`; the assertion of the runtime stays
+rev_nested_scoped_owner	accepted	accepted	accepted	a documented limit (RFC 0008 17.1): an unproven target of a closure call only opens `adap_open`; the assertion of the runtime stays
+x565_env_i32_churn	accepted	refused	refused	#565: the environment of a closure in a region of the closure that writes it
+x565_conv2	accepted	refused	refused	#565: a reference a closure wrote is converted afterwards
+d4_owner	accepted	accepted	refused	D4 of RFC 0009: known loss of K, not on the mandatory list
+home_literal	accepted	accepted	accepted	must stay accepted
+home_literal_scoped	accepted	accepted	accepted	must stay accepted
+home_factory	accepted	accepted	accepted	must stay accepted
+home_factory_scoped	accepted	accepted	accepted	the call has `home(h)` as its sink, so both sides of HomeProof hold if its result is proven to be there; a refusal of K is a loss to report
+# search: name	base unedited, edited	R3	K	why. Every other row of the 1846 stays as in search-base.tsv
+search:control/conv/var/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/closure/keep	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/closure/recapture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/passed/keep	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/passed/recapture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/vec/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/vec/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:arena/conv/vec/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:arena/conv/vec/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:arena/narrow/vec/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:arena/narrow/vec/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:adaptive/conv/vec/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:adaptive/conv/vec/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:adaptive/narrow/vec/closure/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:adaptive/narrow/vec/passed/capture	accepts, accepts	refuses, refuses	refuses, refuses	price of #533, to be won back with #566
+search:control/conv/var/closure/arg	accepts, accepts	accepts, refuses	accepts, refuses	only the edited plan is wrong
+search:control/conv/var/closure/local	accepts, accepts	accepts, refuses	accepts, refuses	only the edited plan is wrong
+search:control/conv/var/passed/arg	accepts, accepts	accepts, refuses	accepts, refuses	only the edited plan is wrong
+search:control/conv/var/passed/local	accepts, accepts	accepts, refuses	accepts, refuses	only the edited plan is wrong
+# corpus (827 lines), flip (444 edited arenas): no difference to the baseline, and no plan accepted that the baseline refuses

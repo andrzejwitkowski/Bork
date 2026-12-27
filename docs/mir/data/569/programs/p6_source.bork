@@ -1,0 +1,35 @@
+class N { id: i32 }
+fun f(c0: bool, c1: bool, c2: bool, c3: bool, c4: bool, c5: bool, c6: bool, c7: bool): i32 {
+    val a0: ArenaRef<N> = N(0)
+    val a1: ArenaRef<N> = N(1)
+    val a2: ArenaRef<N> = N(2)
+    val a3: ArenaRef<N> = N(3)
+    val a4: ArenaRef<N> = N(4)
+    val a5: ArenaRef<N> = N(5)
+    val a6: ArenaRef<N> = N(6)
+    val a7: ArenaRef<N> = N(7)
+    var r0: ArenaRef<N> = None
+    var r1: ArenaRef<N> = None
+    var r2: ArenaRef<N> = None
+    r0 = a0
+    r1 = a6
+    r2 = a7
+    while (c0) {
+        if (c1) { } else {
+            if (c2) { } else { r0 = a1 }
+            if (c3) { } else { r1 = r0 }
+        }
+        if (c4) {
+            while (c5) {
+                r0 = a2
+                r1 = a3
+            }
+            if (c6) { r1 = a4 }
+            r2 = r0
+        } else {
+            if (c7) { r0 = r1 } else { r1 = a5 }
+        }
+    }
+    return if val x = r2 { x.id } else { 0 }
+}
+fun main(): i32 { return f(false, true, true, true, true, false, true, true) }

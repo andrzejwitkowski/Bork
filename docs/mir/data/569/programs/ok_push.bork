@@ -1,0 +1,13 @@
+class N { id: i32 }
+class Other { id: i32 }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    var v = Vec::<ArenaRef<N>>()
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> v.push(n) }
+        g()
+    }
+    val w = v[0]
+    return if val x = w { x.id } else { 0 }
+}

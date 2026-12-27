@@ -1,0 +1,7 @@
+class N { id: i32 }
+fun main(): i32 {
+    val n: ArenaRef<N> = N(2)
+    var r: ArenaRef<N> = N(1)
+    r = n
+    return if val x = r { x.id } else { 0 }
+}

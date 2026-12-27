@@ -1,0 +1,12 @@
+class N { id: i32 }
+fun make(): ArenaRef<N> {
+    var w: ArenaRef<N> = None
+    val n: ArenaRef<N> = N(7)
+    val g = { -> w = n }
+    g()
+    return w
+}
+fun main(): i32 {
+    val m = make()
+    return if val x = m { x.id } else { 0 }
+}

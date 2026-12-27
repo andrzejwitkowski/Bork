@@ -1,0 +1,10 @@
+class N { id: i32 }
+class Task { go: () -> i32 }
+fun use(t: &Task): i32 { return t.go() }
+fun main(): i32 {
+    var r: ArenaRef<N> = N(1)
+    val n: ArenaRef<N> = N(7)
+    r = n
+    val t = Task(move (r) { -> if val m = r { m.id } else { 0 } })
+    return use(&t)
+}

@@ -1,0 +1,225 @@
+diff --git a/src/mir/lease.rs b/src/mir/lease.rs
+index 2170fbd..b228ab1 100644
+--- a/src/mir/lease.rs
++++ b/src/mir/lease.rs
+@@ -28,6 +28,8 @@ mod buf_tests;
+ #[cfg(test)]
+ mod call_tests;
+ #[cfg(test)]
++mod p6_tests;
++#[cfg(test)]
+ mod scale_tests;
+ #[cfg(test)]
+ mod storage_laws;
+diff --git a/src/mir/lease/p6_tests.rs b/src/mir/lease/p6_tests.rs
+new file mode 100644
+index 0000000..a0a44c4
+--- /dev/null
++++ b/src/mir/lease/p6_tests.rs
+@@ -0,0 +1,206 @@
++//! #569 P6 / #570: the fixpoint of the lease pass on a graph on which `cap` keeps it from ending. 16 nodes of structure (2 `while`, 6 `if`, 8 copies
++//! of a reference), lowered to 25 blocks. `fixpoint`, `join`, `cap` and the copy (`ref_val_pairs`, `set_ref_pv`) are those of the compiler.
++
++use super::*;
++
++type Graph = Vec<(Vec<(u32, u32)>, Vec<usize>)>;
++
++enum N {
++    If(Vec<N>, Vec<N>),
++    While(Vec<N>),
++    /// `d = s`: `r0..r2` are 0..2, `a0..a7` are 10..17, each a reference into an arena of its own.
++    Copy(u32, u32),
++}
++
++/// An `if` makes the blocks then, else, join, a `while` head, body, exit. `flip`: the successors of a branch in the other order.
++fn lower(g: &mut Graph, nodes: &[N], mut cur: usize, flip: (bool, bool)) -> usize {
++    for n in nodes {
++        let new = g.len();
++        if let N::Copy(d, s) = n {
++            g[cur].0.push((*d, *s));
++            continue;
++        }
++        g.extend([(vec![], vec![]), (vec![], vec![]), (vec![], vec![])]);
++        let two = |other: bool, a, b| if other { vec![b, a] } else { vec![a, b] };
++        match n {
++            N::If(yes, no) => {
++                g[cur].1 = two(flip.0, new, new + 1);
++                for (part, at) in [(yes, new), (no, new + 1)] {
++                    let end = lower(g, part, at, flip);
++                    g[end].1.push(new + 2);
++                }
++            }
++            N::While(body) => {
++                g[cur].1.push(new);
++                g[new].1 = two(flip.1, new + 1, new + 2);
++                let end = lower(g, body, new + 1, flip);
++                g[end].1.push(new);
++            }
++            N::Copy(..) => unreachable!(),
++        }
++        cur = new + 2;
++    }
++    cur
++}
++
++fn graph(flip: (bool, bool)) -> Graph {
++    let c = |d: u32, a: u32| N::Copy(d, 10 + a);
++    let body = vec![
++        N::If(vec![], vec![N::If(vec![], vec![c(0, 1)]), N::If(vec![], vec![N::Copy(1, 0)])]),
++        N::If(vec![N::While(vec![c(0, 2), c(1, 3)]), N::If(vec![c(1, 4)], vec![]), N::Copy(2, 0)], vec![N::If(vec![N::Copy(0, 1)], vec![c(1, 5)])]),
++    ];
++    let mut g = vec![(vec![], vec![])];
++    lower(&mut g, &[N::While(body)], 0, flip);
++    assert_eq!(g.len(), 25);
++    g
++}
++
++/// `r0 = a0`, and `r1`, `r2` as given. Every arena has the same protected root.
++fn entry(r1: u32, r2: u32) -> S {
++    let mut st = S::default();
++    let one = |a: u32| BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(a), Root::By(BTreeSet::from([Own::Root])))])), obs: BTreeSet::new(), poison: false }]);
++    for (l, a) in (10..18).map(|a| (a, a)).chain([(0, 10), (1, 10 + r1), (2, 10 + r2)]) {
++        st.pv.insert(Local(l), one(100 + a));
++    }
++    st
++}
++
++fn copies(cx: &Ctx, of: &[(u32, u32)], st: &mut S) {
++    for (d, s) in of {
++        let pairs = cx.ref_val_pairs(st, &Operand::Copy(Place::local(Local(*s))));
++        cx.set_ref_pv(st, Local(*d), pairs);
++    }
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Order {
++    Fifo,
++    Lifo,
++    Random(u64),
++}
++
++/// The loop of `fixpoint` in the given order, watched. A cycle is the whole state with the whole queue a second time, compared and not hashed;
++/// in a random order that would prove nothing, so it is not looked for.
++fn watch(cx: &Ctx, g: &Graph, entry: S, order: Order, limit: usize) -> (String, Vec<usize>, Option<BTreeMap<usize, S>>) {
++    let mut at = BTreeMap::from([(0usize, entry)]);
++    let (mut work, mut visits, mut seen) = (VecDeque::from([0usize]), Vec::new(), Vec::<(BTreeMap<usize, S>, VecDeque<usize>)>::new());
++    let mut rng = if let Order::Random(s) = order { s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1 } else { 1 };
++    while !work.is_empty() {
++        if !matches!(order, Order::Random(_)) {
++            if let Some(start) = seen.iter().rposition(|(a, w)| *w == work && *a == at) {
++                return (format!("cycle start={start} period={}", visits.len() - start), visits, None);
++            }
++            seen.push((at.clone(), work.clone()));
++        }
++        if visits.len() == limit {
++            return (format!("limit {limit}"), visits, None);
++        }
++        let bi = match order {
++            Order::Fifo => work.pop_front().unwrap(),
++            Order::Lifo => work.pop_back().unwrap(),
++            Order::Random(_) => {
++                rng ^= rng << 13;
++                rng ^= rng >> 7;
++                rng ^= rng << 17;
++                work.remove((rng % work.len() as u64) as usize).unwrap()
++            }
++        };
++        visits.push(bi);
++        let mut st = at[&bi].clone();
++        copies(cx, &g[bi].0, &mut st);
++        for n in &g[bi].1 {
++            let merged = at.get(n).map_or(st.clone(), |old| join(old, &st));
++            if at.get(n) != Some(&merged) {
++                at.insert(*n, merged);
++                work.push_back(*n);
++            }
++        }
++    }
++    (format!("settles visits={}", visits.len()), visits, Some(at))
++}
++
++/// Edges on which the settled state does not hold what comes in: not a fixpoint then, although the queue is empty.
++fn open_edges(cx: &Ctx, g: &Graph, at: &BTreeMap<usize, S>) -> usize {
++    let mut open = 0;
++    for (bi, st) in at {
++        let mut st = st.clone();
++        copies(cx, &g[*bi].0, &mut st);
++        open += g[*bi].1.iter().filter(|n| join(&at[n], &st) != at[n]).count();
++    }
++    open
++}
++
++fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
++    let mut checked = crate::frontend::check("fun main(): i32 { return 0 }\n");
++    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
++    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
++    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
++    let sums = Summaries::default();
++    f(&make_ctx(&bodies[0], &checked.tcx, None, &sums))
++}
++
++/// What #570 has to make green. The production `fixpoint` as it is; the 5000 visits only stop the test.
++#[test]
++fn p6_the_production_fixpoint_ends() {
++    with_ctx(|cx| {
++        let (g, visits) = (graph((false, false)), std::cell::Cell::new(0));
++        let found = fixpoint(
++            entry(6, 7),
++            &|bi, st: &mut S, _| {
++                visits.set(visits.get() + 1);
++                assert!(visits.get() <= 5000, "no fixpoint after 5000 visits");
++                copies(cx, &g[bi].0, st);
++            },
++            &|bi, st| g[bi].1.iter().map(|n| (BlockId(*n as u32), st.clone())).collect(),
++            &join,
++        );
++        assert!(found.is_empty());
++        eprintln!("P6\tproduction\tsettles visits={}", visits.get());
++    });
++}
++
++/// The measurement of #569: prints one line per layout, start and order. `cargo test --release --lib p6_ -- --nocapture`.
++#[test]
++fn p6_measure() {
++    with_ctx(|cx| {
++        for flip in [(false, false), (false, true), (true, false), (true, true)] {
++            let g = graph(flip);
++            for (r1, r2) in [(1, 2), (6, 7)] {
++                for order in [Order::Fifo, Order::Lifo] {
++                    let (what, visits, at) = watch(cx, &g, entry(r1, r2), order, 5000);
++                    if order == Order::Fifo && flip == (false, false) && r1 == 6 {
++                        // The watched loop is the loop of the compiler: the same blocks in the same order.
++                        let real = std::cell::RefCell::new(Vec::new());
++                        let stop = visits.len();
++                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                            fixpoint(
++                                entry(r1, r2),
++                                &|bi, st: &mut S, _| {
++                                    if real.borrow().len() == stop { std::panic::resume_unwind(Box::new(())) }
++                                    real.borrow_mut().push(bi);
++                                    copies(cx, &g[bi].0, st);
++                                },
++                                &|bi, st| g[bi].1.iter().map(|n| (BlockId(*n as u32), st.clone())).collect(),
++                                &join,
++                            )
++                        }));
++                        assert_eq!(*real.borrow(), visits);
++                        eprintln!("P6\tthe production loop visits the same {stop} blocks and {}", if run.is_err() { "goes on" } else { "ends" });
++                    }
++                    let open = at.map_or("-".into(), |a| open_edges(cx, &g, &a).to_string());
++                    eprintln!("P6\tblocks={}\tflip={flip:?}\tr1=a{r1} r2=a{r2}\t{}\t{what}\topen edges {open}", g.len(), if order == Order::Fifo { "fifo" } else { "lifo" });
++                }
++            }
++        }
++        let g = graph((false, false));
++        let (mut settled, mut open, mut states) = (0, 0, Vec::<BTreeMap<usize, S>>::new());
++        for seed in 569..769 {
++            let (_, _, at) = watch(cx, &g, entry(6, 7), Order::Random(seed), 5000);
++            let Some(at) = at else { continue };
++            settled += 1;
++            open += usize::from(open_edges(cx, &g, &at) > 0);
++            if !states.contains(&at) { states.push(at) }
++        }
++        eprintln!("P6\trandom, seeds 569-768: settled {settled}, not a fixpoint {open}, distinct final states {}", states.len());
++    });
++}

@@ -1,0 +1,14 @@
+class N { id: i32 }
+fun useR(a: Ref<N>): i32 { return if val x = a { x.id } else { 0 } }
+class Other { id: i32 }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    var w: Ref<N> = None
+    if (true) {
+        val n: Ref<N> = N(7)
+        val g = { -> w = n }
+        g()
+    }
+    val r = useR(w)
+    return r
+}

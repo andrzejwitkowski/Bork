@@ -1,0 +1,7 @@
+# #569 E0: what was measured with what
+base 6e9944cc711c55240f29c5d3001bfda16cfb4c7c
+rustc rustc 1.97.1 (8bab26f4f 2026-07-14)
+llvm libLLVM.so.23.1
+clang Ubuntu clang version 21.1.8 (6ubuntu1)
+linux 7.0.0-44-generic x86_64, 24 cpus
+profile release, --features codegen

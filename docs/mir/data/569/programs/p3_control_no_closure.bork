@@ -1,0 +1,10 @@
+class N { id: i32 }
+class Box { n: N }
+fun main(): i32 {
+    var out = Box(N(1))
+    if (true) {
+        val n = N(7)
+        out = Box(n)
+    }
+    return out.n.id
+}

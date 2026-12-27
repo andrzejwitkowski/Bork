@@ -1,0 +1,17 @@
+class Node {
+    id: i32
+    peer: Ref<Node>
+}
+fun idOf(a: Ref<Node>): i32 { return if val x = a { x.id } else { 0 } }
+fun main(): i32 {
+    val a: Ref<Node> = Node(1, Node(2, None))
+    var c: Ref<Node> = a
+    var i = 0
+    val g = { ->
+        c = if val x = c { x.peer } else { None }
+        i = i + 1
+    }
+    g()
+    val r = idOf(c)
+    return r
+}

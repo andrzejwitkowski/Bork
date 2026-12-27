@@ -1,0 +1,20 @@
+class N { id: i32 }
+class H {
+    link: ArenaRef<N>
+    strong: Ref<N>
+}
+class Other { id: i32 }
+fun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }
+fun get(h: &H): ArenaRef<N> { return h.link }
+fun main(): i32 {
+    val o: ArenaRef<Other> = Other(1)
+    val a: ArenaRef<N> = N(1)
+    val h = H(a, None)
+    var v: ArenaRef<N> = None
+    var s = 0
+    v = a
+    s = use(v)
+    val f = { -> v = h.link }
+    f()
+    return s
+}
