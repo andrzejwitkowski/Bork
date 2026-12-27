@@ -1,4 +1,6 @@
-# What the runs said: 2114f33 against 3702f12 (src/), in this order: compare.sh, layouts.py, lockstep.py, lockstep.py against planted mistakes, cost.sh gate, e0.rs of #569.
+# What the runs said. Base: 2114f33. New: src/ of 3702f12, which no later commit of the branch changes; both compilers below are named by their SHA-256.
+
+== run.sh of both, compare.sh BASE NEW
 same       corpus
 same       search
 same       flip
@@ -15,37 +17,88 @@ replay, open edges: 16 before, 0 now
 inputs in which a value lost its ways: 1
 case:p6_source	f
 
-layouts, before:
-{'refused or crashed, exit 127': 64}
-not built: -
-layouts, now:
-{'built, exit 7': 64}
-not built: -
+== layouts.py ask matrix, compare (rows: layouts-matrix-*.tsv)
+matrix: 2114f33 (compiler 212612d45572) against bd7d350 (compiler 59620621792e)
+   40 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
+   24 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
+  0 not explained
+exit 0
 
-20000 sequences, 1200000 steps, 19337 sequences reach Many
-answers about an object: 5995470 the same, 824 NEW proves less, 3706 T17, 0 NOT EXPLAINED
-  T17 at join sp 1520
-  T17 at set sp 492
-  T17 at clone sp 265
-  T17 at field sp 265
-  T17 at alias sp 195
-  T17 at load sp 191
-  T17 at vec sp 145
-  T17 at root sp 142
+== layouts.py ask walk, compare (rows: layouts-walk-*.tsv)
+walk: 2114f33 (compiler 212612d45572) against bd7d350 (compiler 59620621792e)
+   30 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
+   34 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
+  0 not explained
+exit 0
 
+== lockstep.sh of both, lockstep.py (proofs: t17.tsv.gz)
+random: 20000 sequences, 1200000 steps, 19359 sequences reach Many
+answers about an object: 5996653 the same, 843 NEW proves less, 2504 T17 proven, 0 NOT EXPLAINED
+exit 0
 
-caught	sp_check: Many is silent	answers about an object: 5395446 the same, 682 NEW proves less, 22499 T17, 581373 NOT EXPLAINED
-caught	pv_consistent: Many agrees with every owner	answers about an object: 5988877 the same, 824 NEW proves less, 3758 T17, 6541 NOT EXPLAINED
-MISSED	override: a known owner is a way out	answers about an object: 5995602 the same, 692 NEW proves less, 3706 T17, 0 NOT EXPLAINED
-caught	operand: a Many object does not count	answers about an object: 5994117 the same, 824 NEW proves less, 3739 T17, 1320 NOT EXPLAINED
-caught	bind: an earlier instance is forgotten	answers about an object: 5995740 the same, 235 NEW proves less, 3734 T17, 291 NOT EXPLAINED
-caught	copy: static storage	answers about an object: 5992749 the same, 809 NEW proves less, 3711 T17, 2731 NOT EXPLAINED
-caught	join: Many gets ways back	answers about an object: 5818191 the same, 590 NEW proves less, 5194 T17, 176025 NOT EXPLAINED
+== test_lockstep.py with the runs of both
+ok   the same answers 
+ok   NEW proves less 
+ok   a difference with its proof 
+ok   its proof is written down 
+ok   several fields, each enough 
+ok   an ordinary unproven way, no collapse 
+ok   an ordinary unproven way, and a collapse elsewhere 
+ok   too many ways to know 
+ok   no field is the reason 
+ok   the field is the reason for a part only 
+ok   the limit is the reason for a part only 
+ok   nothing had collapsed 
+ok   the collapse came later 
+ok   no field was read 
+ok   the field was read later 
+ok   an earlier instance taken for the current one, with its proof 
+ok   a difference before anything is Many 
+ok   few sequences reach Many 
+ok   NEW has cut off in a line 
+ok   NEW has cut off after a line 
+ok   NEW has no last line 
+ok   NEW has a last line of another count 
+ok   NEW has something behind the last line 
+ok   NEW has a step too few 
+ok   NEW has a step twice 
+ok   NEW has steps in another order 
+ok   NEW has a cell that is not readable 
+ok   NEW has nothing in it 
+ok   NEW has no head 
+ok   NEW has a file of the other side 
+ok   BASE has no last line 
+ok   both stop early 
+ok   both have a step twice 
+ok   another operation at a step 
+ok   another state at a step 
+ok   another set of sequences 
+ok   nine scenarios in both versions 
+ok   right-read: 1 proven 
+ok   right-stored-and-read-again: 3 proven 
+ok   wrong-join-of-origins: what is planted has no proof, the 1 before it have one 
+ok   wrong-limit-forgotten: what is planted has no proof, the 3 before it have one 
+ok   wrong-ordinary-unproven: what is planted has no proof, the 2 before it have one 
+ok   wrong-overwritten-field: what is planted has no proof, the 5 before it have one 
+ok   wrong-site-used-again: what is planted has no proof, the 5 before it have one 
+ok   wrong-unknown-points-to: what is planted has no proof, the 4 before it have one 
+ok   wrong-unrelated-field: what is planted has no proof, the 4 before it have one 
+exit 0
 
+== planted.sh: compilers with a mistake; stopped: lockstep.py ended with 1
+stopped	sp_check: Many is silent	answers about an object: 5362180 the same, 726 NEW proves less, 4 T17 proven, 637090 NOT EXPLAINED
+stopped	pv_consistent: Many agrees with every owner	answers about an object: 5990101 the same, 843 NEW proves less, 2504 T17 proven, 6552 NOT EXPLAINED
+stopped	operand: a Many object does not count	answers about an object: 5995255 the same, 843 NEW proves less, 2504 T17 proven, 1398 NOT EXPLAINED
+stopped	bind: an earlier instance is forgotten	answers about an object: 5997008 the same, 203 NEW proves less, 2504 T17 proven, 285 NOT EXPLAINED
+stopped	copy: static storage	answers about an object: 5993755 the same, 837 NEW proves less, 2504 T17 proven, 2904 NOT EXPLAINED
+stopped	join: Many gets ways back	answers about an object: 5809010 the same, 510 NEW proves less, 24 T17 proven, 190456 NOT EXPLAINED
+stopped	field: a marked one is a proof	answers about an object: 5925448 the same, 833 NEW proves less, 2504 T17 proven, 71215 NOT EXPLAINED
+stopped	field: an earlier instance is the current one	answers about an object: 5996457 the same, 843 NEW proves less, 2504 T17 proven, 196 NOT EXPLAINED
+stopped	field: the pins of a Many holder are inherited	answers about an object: 5994305 the same, 910 NEW proves less, 2271 T17 proven, 2514 NOT EXPLAINED
+not seen	override: a known owner is a way out	answers about an object: 5996770 the same, 726 NEW proves less, 2504 T17 proven, 0 NOT EXPLAINED
+
+== cost.sh gate (cost.tsv)
 input          base ms    new ms     new     A/A   peak MB base, new
 corpus0        103.793   105.462   +1.6%   +0.6%   16, 16  held
 chain4000      259.132   265.493   +2.5%   -1.1%   42, 42  held
 self1000       119.996   121.094   +0.9%   -0.9%   20, 20  held
-
-layouts under e0.rs of #569 (plain / -g with the lease audit under off / tracing / rc-hybrid):
-     64 accepted 7 / 7 / 7 / 7

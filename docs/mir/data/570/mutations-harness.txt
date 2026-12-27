@@ -1,9 +1,41 @@
-caught	a bare wait, no exit codes	a complete file and exit 1,a signal,a job that hangs,the guard refused,killed for memory
-caught	rows are not counted	a row that is missing,a row too many,an accepted flip with no run
-caught	a job out of time is done	a job that hangs
-caught	a job the guard refused is done	the guard refused,killed for memory
-caught	the last line is not looked at	a file cut off
-caught	an old directory is taken	files of an earlier run
-caught	crashes of the compiler are answers	the compiler ends with a signal,the compiler panics
-caught	orders are not counted	an input with 21 orders
-caught	an error of the search is a refusal	a crash of the search
+caught	jobs: a bare wait, no exit codes	5: a complete file and exit 1; a signal; a job that hangs
+caught	jobs: rows are not counted	3: a row that is missing; a row too many; an accepted flip with no run
+caught	jobs: a job out of time is done	1: a job that hangs
+caught	jobs: a job the guard refused is done	2: the guard refused; killed for memory
+caught	jobs: the last line is not looked at	1: a file cut off
+caught	run: an old directory is taken	1: files of an earlier run
+caught	complete: a crash of the compiler is an answer	2: the compiler ends with a signal; the compiler panics
+caught	complete: orders are not counted	1: an input with 21 orders
+caught	complete: an error of the search is a refusal	1: a crash of the search
+caught	layouts: every exit 1 is a refusal	2: silent; unread
+caught	layouts: every exit code is a refusal	5: loader; silent; unread
+caught	layouts: a panic is a refusal	2: panics; signal
+caught	layouts: one that waits hangs	1: waits
+caught	layouts: no control programs	3: nothing-runs; no-clang; takes-all
+caught	layouts: no program is one	1: no-file
+caught	layouts: the build with -g is not asked	2: link-g; dies-g
+caught	layouts: what a program prints is not looked at	1: prints
+caught	layouts: its exit code is not looked at	3: wrong; wrong -> right is not explained (0, 'matrix; works -> wrong is not explained (0, 'matrix
+caught	layouts: a signal is a wrong result	2: dies; dies-g
+caught	layouts: the audit is not looked at	2: leaks; no-audit
+caught	layouts: no audit is a clean one	1: no-audit
+caught	compare: a refusal by NEW is fine	2: right -> refuses is not explained (0, 'matrix; works -> refuses is not explained (0, 'matrix
+caught	compare: any change to accepted is fine	5: refuses -> right is not explained (0, 'matrix; panics -> right is not explained (0, 'matrix; wrong -> right is not explained (0, 'matrix
+caught	compare: the exit code is always 0	14: refuses -> right is not explained (0, 'matrix; refuses -> refuses is not explained (0, 'matrix; panics -> right is not explained (0, "matrix
+caught	compare: a file need not be whole	1: a file with a last line of another count (0, 'matrix
+caught	compare: the programs are not looked at	1: a file with a row twice (0, 'matrix
+caught	lockstep: the limit need not be the reason	3: an ordinary unproven way, no collapse (1, 'random; an ordinary unproven way, and a collapse elsewhere (0, 'random; the limit is the reason for a part only (0, 'random
+caught	lockstep: the field need not be the reason	2: no field is the reason (1, 'random; the field is the reason for a part only (0, 'random
+caught	lockstep: not known is proven	1: too many ways to know (0, 'random
+caught	lockstep: no collapse is needed	2: nothing had collapsed (0, 'random; the collapse came later (0, 'random
+caught	lockstep: a later collapse will do	1: the collapse came later (0, 'random
+caught	lockstep: no field need be read	2: no field was read (0, 'random; the field was read later (0, 'random
+caught	lockstep: one answer of a cell explains all	2: the field is the reason for a part only (0, 'random; the limit is the reason for a part only (0, 'random
+caught	lockstep: before any Many everything goes	1: a difference before anything is Many (0, 'random
+caught	lockstep: few sequences reach Many	1: few sequences reach Many (0, 'random
+caught	lockstep: a file cut off is read	1: NEW has a last line of another count (0, 'random
+caught	lockstep: steps are not counted	1: both stop early (0, 'random
+caught	lockstep: the steps of a file are in any order	1: both have a step twice (0, 'random
+caught	lockstep: the two need not take the same steps	2: another operation at a step (0, 'random; another state at a step (0, 'random
+caught	lockstep: nor be the same sequences	1: another set of sequences (0, 'random
+40 of 40 caught

@@ -92,7 +92,8 @@ fn way(r: &mut Rng, n: Option<u32>) -> Alt {
     a
 }
 
-/// Every arena has a root, every object, field and reference is known to be in one, and the observations hold.
+/// Every arena has a root, every object, field and reference is known to be in one, and the observations hold. A field may be marked all the same: a proven store does not
+/// take the mark away if the site ran twice.
 fn proven(r: &mut Rng, objects: &[Local; 4], refs: &[Local], vecs: &[Local]) -> S {
     let mut st = S::default();
     st.rooted.extend(ARENAS.map(|n| (Local(n), Own::Root)));
@@ -103,6 +104,9 @@ fn proven(r: &mut Rng, objects: &[Local; 4], refs: &[Local], vecs: &[Local]) -> 
         st.pv.insert(*l, here(n));
         st.pts.insert(*l, BTreeSet::from([10 + i as u32]));
         st.fo.insert((10 + i as u32, 0), Own::Dyn(Local(ARENAS[r.to(4) / 3])));
+        if r.to(5) == 0 {
+            st.fo_poison.insert((10 + i as u32, 0));
+        }
     }
     st.pv.extend(refs.iter().map(|l| (*l, here(r.one(&ARENAS)))));
     st.pv.extend(vecs.iter().map(|l| (*l, make(BTreeSet::from([alt(&[], &[])])))));
@@ -336,6 +340,7 @@ fn scenario(cx: &Ctx, name: &str) -> Run {
             st.f.insert(l, Own::Dyn(Local(first)));
             st.pv.insert(l, make(BTreeSet::from([safe(first, &[])])));
             st.fo.insert((site, 0), Own::Dyn(Local(first)));
+            st.fo_poison.clear();
         }
     });
     // The holder `h` loses its ways, and gets some again where that is possible. Its field is proven, and `x` is read out of it.
