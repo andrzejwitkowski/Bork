@@ -64,6 +64,8 @@ struct State {
     caps: Captures,
     /// The lifted closures.
     closure_bodies: HashSet<usize>,
+    /// Whether there is any: without one, what escapes makes no difference and is not kept.
+    follows_closures: bool,
     /// Who holds what, as the round began.
     index: Index,
     /// The nodes of `program` that really left the body: a closure says those to whoever makes it. The others are program-lived
@@ -334,7 +336,9 @@ impl State {
     /// Program-lived because it really leaves the body.
     fn mark_program(&mut self, o: &Origins) {
         self.mark_program_quiet(o);
-        self.escapes.extend(o.iter().copied());
+        if self.follows_closures {
+            self.escapes.extend(o.iter().copied());
+        }
     }
 
     /// Program-lived because this body's verification needs it; a closure does not say so to whoever makes it.
@@ -605,10 +609,10 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             None => Origins::new(),
         };
         if direct {
-            // Plain data carries no provenance (as `Pass::add`): an `i32` read out of an object is not the object.
-            if let Some(p) = src.filter(|_| !dst.is_bare() || carries(tcx, body.locals[dst.local.0 as usize].ty)) {
+            if let Some(p) = src {
                 let (o, _) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj);
-                if o.is_empty() {
+                // Plain data carries no provenance (as `Pass::add`): an `i32` read out of an object is not the object.
+                if o.is_empty() || (dst.is_bare() && !carries(tcx, body.locals[dst.local.0 as usize].ty)) {
                     cur_org.remove(&dst.local);
                 } else {
                     cur_org.insert(dst.local, o);
@@ -1507,7 +1511,9 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
             let edges: Vec<_> = st.obj.edges().iter().copied().collect();
             for (source, target) in edges {
                 let escapes = st.escapes.contains(&source) || st.returned.contains(&source);
-                if escapes && !st.escapes.contains(&target) {
+                // `mark_program` keeps `escapes` only where closures are followed.
+                let marked = if st.follows_closures { &st.escapes } else { &st.program };
+                if escapes && !marked.contains(&target) {
                     st.mark_program(&Origins::from([target]));
                     grew = true;
                 } else if st.program.contains(&source) && !st.program.contains(&target) {
@@ -1747,6 +1753,8 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
 /// Gives every carrying argument of every body a synthetic origin, and indexes bodies by name. Every body with a
 /// unique name starts at the bottom summary (no effects), so a callee not analysed yet is never "unknown".
 fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
+    // First: what is marked below is already recorded by it.
+    st.follows_closures = bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })));
     // Index 0 is `OUTSIDE`: program-lived, dynamic, and its own contents.
     st.mark_program_quiet(&Origins::from([OUTSIDE]));
     st.deep.insert(OUTSIDE);
@@ -1787,23 +1795,32 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
 /// #565: on the settled state, a captured variable or a captured value that holds something nobody can name. A written
 /// variable then takes `OUTSIDE` and whatever flows into it, which has to outlive it.
 fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed: &HashSet<Local>, empty: &HashSet<Local>, flows: &[(Local, Local)]) {
-    let watched: Vec<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| st.caps.tracks(id, *l)).collect();
-    if watched.is_empty() {
+    if !st.follows_closures {
         return;
     }
     let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
+    let watched: Vec<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| st.caps.tracks(id, *l) && carrying(*l)).collect();
+    if watched.is_empty() {
+        return;
+    }
     let arg = |l: Local| body.locals[l.0 as usize].kind == LocalKind::Arg;
     let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
     // A parameter is named by its synthetic origin, so it is no unknown by itself.
     let outside = |l: Local| st.org.get(&(id, l)).is_some_and(|o| o.contains(&OUTSIDE));
+    let mut into: HashMap<Local, Vec<Local>> = HashMap::new();
+    for &(s, d) in flows {
+        into.entry(s).or_default().push(d);
+    }
     let grow = |mut set: HashSet<Local>| {
-        loop {
-            let grown: Vec<Local> = flows.iter().filter(|(s, d)| set.contains(s) && carrying(*s) && !set.contains(d)).map(|(_, d)| *d).collect();
-            if grown.is_empty() {
-                return set;
+        let mut work: Vec<Local> = set.iter().copied().filter(|l| carrying(*l)).collect();
+        while let Some(s) = work.pop() {
+            for &d in into.get(&s).into_iter().flatten() {
+                if set.insert(d) && carrying(d) {
+                    work.push(d);
+                }
             }
-            set.extend(grown);
         }
+        set
     };
     // Nothing at all is known of these: what a captured value may be is then no better than "from outside".
     let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());

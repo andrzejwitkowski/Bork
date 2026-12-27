@@ -39,7 +39,7 @@ Of the 98 programs of `base.tsv` the base gave the wanted exit for 44 (one fixtu
 
 `add_ref_edges` (no source yet), `confine_as` (no owner object yet) and `ct_inc` in `analyse_caps` read an empty set as
 "unknown" in an early round and promote for good. Direct code meets them; the new rules skip an empty set and are
-judged again on the settled state. To look at after RFC 0009 (label `analyze post refactor`).
+judged again on the settled state. To look at after RFC 0009: #585.
 
 `owner_known_called` keeps `n` in its arena, `owner_from_call_called` does not, and the difference is only where `t`
 comes from. The same write without a closure promotes `n` even for `mk0()`; the closure of

@@ -31,6 +31,9 @@ pub(super) struct Captures {
     tracked: HashSet<(usize, Local)>,
 }
 
+/// `(body, function, captures, modes)` of a closure literal.
+type Literal<'a> = (usize, &'a str, &'a [Operand], &'a [CaptureMode]);
+
 /// The `j`-th captured parameter of `body`: its captures are its first arguments.
 fn capture_param(body: &Body, j: usize) -> Option<Local> {
     body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).nth(j).map(|(i, _)| Local(i as u32))
@@ -50,22 +53,25 @@ fn literals(body: &Body) -> impl Iterator<Item = (&str, &[Operand], &[CaptureMod
 }
 
 impl Captures {
-    /// `args[body][k]` is the synthetic origin of the body's `k`-th argument.
+    /// `args[body][k]` is the synthetic origin of the body's `k`-th argument. A program without closures costs nothing.
     pub(super) fn of(bodies: &[Body], tcx: &TyCtx, ids: &HashMap<String, Option<usize>>, args: &[Vec<Option<NodeId>>]) -> Captures {
         let mut c = Captures::default();
-        let mut captured: HashSet<(usize, Local)> = HashSet::new();
+        let literals: Vec<Literal> = bodies.iter().enumerate().flat_map(|(id, b)| literals(b).map(move |(f, caps, modes)| (id, f, caps, modes))).collect();
+        if literals.is_empty() && bodies.iter().all(|b| b.env_modes.is_empty()) {
+            return c;
+        }
+        // Only a capture that carries a reference or an object matters: a written counter says nothing about memory.
         for (id, body) in bodies.iter().enumerate() {
             for (j, mode) in body.env_modes.iter().enumerate() {
-                let Some(local) = capture_param(body, j) else { continue };
-                captured.insert((id, local));
-                if let Some(v) = args[id].get(j).copied().flatten() {
-                    c.modes.insert(v, *mode);
-                    c.params.insert((id, local), v);
-                }
+                let (Some(local), Some(v)) = (capture_param(body, j), args[id].get(j).copied().flatten()) else { continue };
+                c.modes.insert(v, *mode);
+                c.params.insert((id, local), v);
             }
         }
         // Direct writes of a captured parameter.
-        for (id, body) in bodies.iter().enumerate() {
+        for (id, body) in bodies.iter().enumerate().filter(|(_, b)| !b.env_modes.is_empty()) {
+            let params = &c.params;
+            let rewritten = &mut c.rewritten;
             let mut write = |u: Use<'_>| {
                 let p = match u {
                     Use::Def(p) if replaces(body, tcx, p) => p.local,
@@ -73,8 +79,8 @@ impl Captures {
                     Use::Local(l) => l,
                     _ => return,
                 };
-                if captured.contains(&(id, p)) {
-                    c.rewritten.insert((id, p));
+                if params.contains_key(&(id, p)) {
+                    rewritten.insert((id, p));
                 }
             };
             for block in &body.blocks {
@@ -89,45 +95,46 @@ impl Captures {
             Some(f) => capture_param(&bodies[f], j).is_some_and(|l| rewritten.contains(&(f, l))),
             None => true,
         };
+        // `(body, captured operand, function, position, mode)` of every captured local that carries something.
+        let captured: Vec<(usize, Local, &str, usize, CaptureMode)> = literals
+            .iter()
+            .flat_map(|&(id, function, caps, modes)| caps.iter().zip(modes).enumerate().map(move |(j, (op, mode))| (id, op, function, j, *mode)))
+            .filter_map(|(id, op, function, j, mode)| op.place().filter(|p| carries(tcx, bodies[id].locals[p.local.0 as usize].ty)).map(|p| (id, p.local, function, j, mode)))
+            .collect();
         // A closure that hands a captured variable on to one that writes it writes it too: to the least fixed point, so
         // neither the order of the bodies nor a cycle among them matters.
         loop {
-            let mut more = Vec::new();
-            for (id, body) in bodies.iter().enumerate() {
-                for (function, caps, modes) in literals(body) {
-                    for (j, (op, mode)) in caps.iter().zip(modes).enumerate() {
-                        let Some(p) = op.place().filter(|p| p.is_bare() && *mode == CaptureMode::ByAddress) else { continue };
-                        if captured.contains(&(id, p.local)) && !c.rewritten.contains(&(id, p.local)) && writes(&c.rewritten, function, j) {
-                            more.push((id, p.local));
-                        }
-                    }
-                }
-            }
+            let more: Vec<(usize, Local)> = captured
+                .iter()
+                .filter(|&&(id, l, function, j, mode)| mode == CaptureMode::ByAddress && c.params.contains_key(&(id, l)) && !c.rewritten.contains(&(id, l)) && writes(&c.rewritten, function, j))
+                .map(|&(id, l, ..)| (id, l))
+                .collect();
             if more.is_empty() {
                 break;
             }
             c.rewritten.extend(more);
         }
-        for (id, body) in bodies.iter().enumerate() {
-            for (function, caps, modes) in literals(body) {
-                for (j, (op, mode)) in caps.iter().zip(modes).enumerate() {
-                    let Some(p) = op.place() else { continue };
-                    c.tracked.insert((id, p.local));
-                    if *mode == CaptureMode::ByAddress && writes(&c.rewritten, function, j) {
-                        c.rebound.insert((id, p.local));
-                    }
-                }
+        for &(id, l, function, j, mode) in &captured {
+            c.tracked.insert((id, l));
+            if mode == CaptureMode::ByAddress && writes(&c.rewritten, function, j) {
+                c.rebound.insert((id, l));
             }
         }
-        c.tracked.extend(captured.iter().copied());
-        for (id, body) in bodies.iter().enumerate() {
-            let flows: Vec<(Local, Local)> = body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| copied(body, tcx, &s.kind)).collect();
-            loop {
-                let more: Vec<Local> = flows.iter().filter(|(s, d)| c.tracked.contains(&(id, *d)) && !c.tracked.contains(&(id, *s))).map(|(s, _)| *s).collect();
-                if more.is_empty() {
-                    break;
+        c.tracked.extend(c.params.keys().copied());
+        let tracked_bodies: HashSet<usize> = c.tracked.iter().map(|(b, _)| *b).collect();
+        for id in tracked_bodies {
+            let body = &bodies[id];
+            let mut sources: HashMap<Local, Vec<Local>> = HashMap::new();
+            for (s, d) in body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| copied(body, tcx, &s.kind)) {
+                sources.entry(d).or_default().push(s);
+            }
+            let mut work: Vec<Local> = c.tracked.iter().filter(|(b, _)| *b == id).map(|(_, l)| *l).collect();
+            while let Some(d) = work.pop() {
+                for &s in sources.get(&d).into_iter().flatten() {
+                    if c.tracked.insert((id, s)) {
+                        work.push(s);
+                    }
                 }
-                c.tracked.extend(more.into_iter().map(|l| (id, l)));
             }
         }
         c
@@ -271,7 +278,7 @@ impl Pass<'_> {
     /// result may be any reference the closure or an argument can hand on, or one from outside.
     pub(super) fn call_closure(&mut self, callee: &Operand, args: &[Operand], dest: &Place) {
         self.escape_args(args);
-        let mut given = self.closure_value_refs(callee);
+        let mut given = Origins::new();
         for a in args {
             let refs = self.closure_value_refs(a);
             self.st.escape_refs(&refs);
@@ -281,6 +288,7 @@ impl Pass<'_> {
         if !dest.is_bare() || !carries(self.tcx, ty) {
             return;
         }
+        given.extend(self.closure_value_refs(callee));
         if self.tcx.is_managed_ref(ty) || self.tcx.is_callable(ty) {
             let mut value = self.st.of_target_class(self.tcx, ty, given);
             value.insert(OUTSIDE);
@@ -591,6 +599,15 @@ mod tests {
         }
     }
 
+    /// Without closures `escapes` stays empty, so spreading lifetimes along edges must not wait for it.
+    #[test]
+    fn a_returned_holder_in_a_program_without_closures_reaches_a_fixed_point() {
+        let (bodies, tcx) = lower("class P { n: i32 }\nclass RA { x: ArenaRef<P> }\nfun mk(): RA { return RA(P(1)) }\nfun main(): i32 {\n    val a = mk()\n    return if val v = a.x { v.n } else { 0 }\n}\n");
+        let (st, _) = settle(&bodies, &tcx);
+        assert!(!st.follows_closures);
+        assert!(st.obj.class_of().iter().any(|(n, c)| c == "P" && st.program.contains(n)), "what the returned object holds outlives `mk`");
+    }
+
     /// The closure body of `block` with its store into the captured `w` replaced by `edit`: the planner must still see `n` written.
     fn planned_after(edit: impl Fn(Local, Local) -> StmtKind) -> bool {
         let (mut bodies, tcx) = lower(&fixture("block"));
@@ -659,8 +676,8 @@ mod tests {
     fn a_write_of_nothing_is_still_a_write() {
         let (bodies, tcx) = lower(&fixture("overwritten_with_none"));
         let (rewritten, rebound) = writes(&bodies, &tcx);
-        // `c` and `w`: the store of `None` adds no origin, yet it is a write.
-        assert_eq!((rewritten.len(), rebound), (2, vec!["main".to_string(); 2]), "{rewritten:?}");
+        // The store of `None` adds no origin, yet it is a write; the counter `c` carries nothing and is not followed.
+        assert_eq!((rewritten.len(), rebound), (1, vec!["main".to_string()]), "{rewritten:?}");
     }
 
     #[test]

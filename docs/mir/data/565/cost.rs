@@ -74,9 +74,16 @@ fn planner_cost() {
     }
     files.sort();
     let sources: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    let total: Duration = sources.iter().filter_map(|s| timed(s, 3)).sum();
-    println!("COST corpus {} {:.3}", files.len(), total.as_secs_f64() * 1e3);
+    if std::env::var_os("COST_ONLY").is_none() {
+        let total: Duration = sources.iter().filter_map(|s| timed(s, 3)).sum();
+        println!("COST corpus {} {:.3}", files.len(), total.as_secs_f64() * 1e3);
+    }
+    // `COST_ONLY=read` runs one kind (for a profile).
+    let only = std::env::var("COST_ONLY").ok();
     for kind in ["plain", "read", "write", "nest", "chain"] {
+        if only.as_deref().is_some_and(|o| o != kind) {
+            continue;
+        }
         for n in [100, 400, 1600] {
             if kind == "chain" && n == 1600 {
                 continue;

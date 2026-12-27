@@ -3,6 +3,7 @@
 
 Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/565/mutate.py [number..]`.
 A mutant listed with a reason is equivalent: it changes no verdict, and the reason says why.
+Every command is first run without a mutation: one that is red on its own can catch nothing.
 The source file is restored after every mutation."""
 import os
 import pathlib
@@ -86,6 +87,7 @@ MUTATIONS = [
 def main():
     only = sys.argv[1:]
     out = []
+    baseline = {}
     for i, (name, path, old, new, (cmd, env), *equivalent) in enumerate(MUTATIONS):
         if only and str(i) not in only:
             continue
@@ -93,6 +95,15 @@ def main():
         text = source.read_text()
         if text.count(old) != 1:
             out.append(f"{i}\tBAD PATTERN ({text.count(old)})\t{name}")
+            print(out[-1], flush=True)
+            continue
+        key = (tuple(cmd), tuple(env.items()))
+        if key not in baseline:
+            clean = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True)
+            # A filter that matches no test passes too, and proves nothing either.
+            baseline[key] = clean.returncode == 0 and "test result: ok. 0 passed" not in clean.stdout
+        if not baseline[key]:
+            out.append(f"{i}\tBASELINE RED\t{name}\t{' '.join(cmd[4:])}")
             print(out[-1], flush=True)
             continue
         source.write_text(text.replace(old, new))
@@ -111,7 +122,7 @@ def main():
         if equivalent:
             out[-1] += f"\n\t{equivalent[0]}"
         print(out[-1], flush=True)
-    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE")}
+    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE", "BASELINE RED")}
     print(f"{len(out)} mutations: {counts}")
 
 
