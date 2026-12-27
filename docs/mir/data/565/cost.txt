@@ -1,21 +1,19 @@
-# Gate: at most 5 % over the base on corpus and plain (and read, chain); a row with A/A above 2.5 % is BLOCKED.
-#   corpus, plain, chain  held
-#   read                  over, 19.5 to 22 %: see README.md, "Cost"
-#   write, nest           75 to 89 % over: work the base does not do; see README.md, "Cost"
+# Gate: at most 5 % over the base; A/A above 2.5 % is BLOCKED. corpus, plain, chain held. The costs of read, write and
+# nest over it were accepted by the maintainer on 2026-12-27 and are followed in #586 (README.md, "Cost").
 # input N: milliseconds of derive_memory_plan (corpus: the sum over all programs), the fastest of 7 rounds
 input	N	base	new	base again	new to base	A/A	at most 5 %
-corpus	542	51.435	53.6	51.109	+4.9%	0.6%	held
-plain	100	2.437	2.546	2.448	+4.5%	0.5%	held
-plain	400	9.933	10.28	9.838	+4.5%	1.0%	held
-plain	1600	58.959	60.572	59.024	+2.7%	0.1%	held
-read	100	1.422	1.727	1.422	+21.4%	0.0%	over
-read	400	5.684	6.789	5.68	+19.5%	0.1%	over
-read	1600	32.803	39.292	32.194	+22.0%	1.9%	over
-write	100	1.941	3.523	1.926	+82.9%	0.8%	over
-write	400	7.768	14.261	7.736	+84.3%	0.4%	over
-write	1600	43.276	80.416	42.501	+89.2%	1.8%	over
-nest	100	3.865	6.745	3.852	+75.1%	0.3%	over
-nest	400	15.752	27.912	15.746	+77.3%	0.0%	over
-nest	1600	84.907	152.69	85.326	+79.8%	0.5%	over
-chain	100	11.829	11.94	11.895	+0.9%	0.6%	held
-chain	400	189.441	190.636	188.188	+1.3%	0.7%	held
+corpus	542	51.809	53.682	51.571	+4.1%	0.5%	held
+plain	100	2.461	2.565	2.457	+4.4%	0.2%	held
+plain	400	9.952	10.377	9.913	+4.7%	0.4%	held
+plain	1600	58.739	60.318	58.877	+2.7%	0.2%	held
+read	100	1.443	1.71	1.446	+18.5%	0.2%	over
+read	400	5.783	6.853	5.763	+18.9%	0.3%	over
+read	1600	32.579	38.715	31.719	+22.1%	2.7%	BLOCKED
+write	100	1.955	3.541	1.95	+81.6%	0.3%	over
+write	400	7.843	14.488	7.792	+85.9%	0.7%	over
+write	1600	43.465	81.399	43.127	+88.7%	0.8%	over
+nest	100	3.868	6.779	3.874	+75.3%	0.2%	over
+nest	400	15.77	28.379	15.797	+80.0%	0.2%	over
+nest	1600	85.005	152.909	85.549	+79.9%	0.6%	over
+chain	100	11.864	12.171	11.914	+2.6%	0.4%	held
+chain	400	187.618	194.87	188.081	+3.9%	0.2%	held

@@ -26,5 +26,9 @@
 	what a body can write into its environment is already in the environment's origins: its captures, or OUTSIDE
 24	caught	closures in fields are not replayed	--test closure_writes the_plan
 25	caught	the index is built in the first round only	--test closure_writes the_plan
-26	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
-27 mutations: {'caught': 25, 'equivalent': 2, 'SURVIVED': 0, 'DID NOT COMPILE': 0, 'BASELINE RED': 0, 'TIMEOUT': 0}
+26	caught	a store through OUTSIDE promotes nothing	--lib a_closure_stored_through_an_owner_nobody_can_name
+27	caught	a named owner beside OUTSIDE loses the fact	--lib a_known_owner_beside_outside
+28	caught	a read beside OUTSIDE drops what the named owners hold	--lib a_closure_read_through_a_known_owner
+29	caught	a result holding something from OUTSIDE is Fresh	--lib not_fresh
+30	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
+31 mutations: {'caught': 29, 'equivalent': 2}
