@@ -3,12 +3,17 @@
 
 Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/565/mutate.py [number..]`.
 A mutant listed with a reason is equivalent: it changes no verdict, and the reason says why.
-Every command is first run without a mutation: one that is red on its own can catch nothing.
+Every command is first run without a mutation: one that is red on its own can catch nothing. A command that does not end
+(a mutant can loop the planner) is killed with everything it started and reported as TIMEOUT, not as caught.
 The source file is restored after every mutation."""
 import os
 import pathlib
+import signal
 import subprocess
 import sys
+
+# Seconds for one command, the incremental build included; the slowest takes about two minutes.
+LIMIT = 420
 
 PLAN, CLOSURES = "src/mir/plan.rs", "src/mir/plan/closures.rs"
 CARGO = ["cargo", "test", "--features", "codegen"]
@@ -38,7 +43,8 @@ MUTATIONS = [
     ("a capture by address says no Rebind", PLAN,
      "if mode == crate::hir::CaptureMode::ByAddress && !sources.is_empty() {", "if false && !sources.is_empty() {", runs("later_copy", "block")),
     ("InPlace writes go to the creator's variable", PLAN,
-     "Some((_, crate::hir::CaptureMode::InPlace)) => Owner::Env,", "Some((v, crate::hir::CaptureMode::InPlace)) => Owner::Var(v),", matrix()),
+     "Some((_, crate::hir::CaptureMode::InPlace)) => Owner::Env,", "Some((v, crate::hir::CaptureMode::InPlace)) => Owner::Var(v),", matrix(),
+     "the operand of an InPlace capture is a copy made at the literal, never the creator's variable; what the body writes into it comes from captures (held by the environment's arena already), own allocations or calls, program-lived either way"),
     ("a lease of a written variable takes the body's region", PLAN,
      "Some((v, crate::hir::CaptureMode::ByAddress)) => Owner::Var(v),", "Some((_, crate::hir::CaptureMode::ByAddress)) => Owner::Region(self.body.locals[l.0 as usize].region),", runs("own_alloc", "own_alloc_val")),
     ("contents reach only objects and fields", CLOSURES,
@@ -50,8 +56,7 @@ MUTATIONS = [
     ("a closure call result is only what it holds", CLOSURES,
      "            value.insert(OUTSIDE);\n            self.add(dest.local, &value);", "            self.add(dest.local, &value);", unit("marked_unknown")),
     ("a write is not handed on through a closure", CLOSURES,
-     "                        if captured.contains(&(id, p.local)) && !c.rewritten.contains(&(id, p.local)) && writes(&c.rewritten, function, j) {",
-     "                        if false {", runs("nested_then_copy")),
+     ".filter(|&&(id, l, function, j, mode)| mode == CaptureMode::ByAddress &&", ".filter(|&&(id, l, function, j, mode)| false && mode == CaptureMode::ByAddress &&", runs("nested_then_copy")),
     ("a Ref handed to a named call escapes the closure", PLAN,
      "pass.st.mark_program_quiet(&v);", "pass.st.mark_program(&v);", matrix()),
     ("a returned reference escapes the closure", PLAN,
@@ -84,7 +89,23 @@ MUTATIONS = [
 ]
 
 
+def run_limited(cmd, env):
+    """(returncode or None on timeout, output). The test binary is cargo's child, so the whole group is killed."""
+    p = subprocess.Popen(cmd, env={**os.environ, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=LIMIT)
+        return p.returncode, out
+    except BaseException as e:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, _ = p.communicate()
+        if isinstance(e, subprocess.TimeoutExpired):
+            return None, out
+        raise
+
+
 def main():
+    # So that a stopped run restores the file it mutated.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     only = sys.argv[1:]
     out = []
     baseline = {}
@@ -99,20 +120,21 @@ def main():
             continue
         key = (tuple(cmd), tuple(env.items()))
         if key not in baseline:
-            clean = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True)
+            code, log = run_limited(cmd, env)
             # A filter that matches no test passes too, and proves nothing either.
-            baseline[key] = clean.returncode == 0 and "test result: ok. 0 passed" not in clean.stdout
+            baseline[key] = code == 0 and "test result: ok. 0 passed" not in log
         if not baseline[key]:
             out.append(f"{i}\tBASELINE RED\t{name}\t{' '.join(cmd[4:])}")
             print(out[-1], flush=True)
             continue
         source.write_text(text.replace(old, new))
         try:
-            run = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True)
+            code, log = run_limited(cmd, env)
         finally:
             source.write_text(text)
-        log = run.stdout + run.stderr
-        if run.returncode == 0:
+        if code is None:
+            verdict = "TIMEOUT"
+        elif code == 0:
             verdict = "equivalent" if equivalent else "SURVIVED"
         elif "could not compile" in log:
             verdict = "DID NOT COMPILE"
@@ -122,7 +144,7 @@ def main():
         if equivalent:
             out[-1] += f"\n\t{equivalent[0]}"
         print(out[-1], flush=True)
-    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE", "BASELINE RED")}
+    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE", "BASELINE RED", "TIMEOUT")}
     print(f"{len(out)} mutations: {counts}")
 
 
