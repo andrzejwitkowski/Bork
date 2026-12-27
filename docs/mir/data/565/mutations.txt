@@ -25,6 +25,6 @@
 23	equivalent	the environment keeps nothing	--test closure_writes every_fixture env_two,env_passed,inplace_ref
 	what a body can write into its environment is already in the environment's origins: its captures, or OUTSIDE
 24	caught	closures in fields are not replayed	--test closure_writes the_plan
-25	caught	the index is built once	--test closure_writes the_plan
+25	caught	the index is built in the first round only	--test closure_writes the_plan
 26	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
 27 mutations: 25 caught, 2 equivalent, none survives, none times out
