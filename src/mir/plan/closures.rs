@@ -612,6 +612,21 @@ mod tests {
     }
 
     #[test]
+    fn a_write_of_nothing_is_still_a_write() {
+        let (bodies, tcx) = lower(&fixture("overwritten_with_none"));
+        let (rewritten, rebound) = writes(&bodies, &tcx);
+        // `c` and `w`: the store of `None` adds no origin, yet it is a write.
+        assert_eq!((rewritten.len(), rebound), (2, vec!["main".to_string(); 2]), "{rewritten:?}");
+    }
+
+    #[test]
+    fn what_a_function_returns_from_outside_is_said_to_its_callers() {
+        let mut st = State::default();
+        st.ret_in.insert((0, OUTSIDE));
+        assert!(st.facts().get(&0).is_some_and(|f| f.iter().any(|f| matches!(f, Fact::Returned(n) if *n == OUTSIDE))));
+    }
+
+    #[test]
     fn a_write_by_move_copy_or_promote_reaches_the_variable_too() {
         assert!(planned_after(|slot, value| StmtKind::Move { dst: Place::local(slot), src: Place::local(value) }), "move");
         assert!(planned_after(|slot, value| StmtKind::CopyInto { dst: Place::local(slot), src: Place::local(value), arena: ArenaTarget::Home(slot) }), "copy_into");

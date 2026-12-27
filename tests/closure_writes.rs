@@ -39,6 +39,10 @@ fn a_ref_read_back_from_a_counted_object_is_still_refused_as_it_is_without_a_clo
 fn every_fixture_runs_clean_in_all_modes() {
     let mut names: Vec<String> = fs::read_dir(dir()).unwrap().map(|e| e.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned()).collect();
     names.sort();
+    // `CLOSURE_WRITES=a,b` runs only those (the mutation run of docs/mir/data/565).
+    if let Ok(only) = std::env::var("CLOSURE_WRITES") {
+        names.retain(|n| only.split(',').any(|o| o == n));
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let failed = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
