@@ -10,7 +10,7 @@ This is PR A (the planner). The environment of a written closure still lives in 
 | `base.tsv` | what the compiler of `0aa4edf` did with every program of `tests/fixtures/closure_writes`: release, and `-g` with the lease audit |
 | `cases.tsv` | the programs of #565 as they are and with the arena of `n` made scoped again, for `../569/e0.rs` and for #533 |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red |
-| `cost.rs`, `cost.txt` | the planner's time on the corpus and on generated programs, base against this PR |
+| `cost.rs`, `cost.sh`, `cost.txt` | the planner's time on the corpus and on generated programs, base against this PR; follow-up: #586 |
 
 The programs, their exit codes and the placement matrix (why each object is program-lived or not) are in
 `tests/closure_writes.rs` and `tests/fixtures/closure_writes`.

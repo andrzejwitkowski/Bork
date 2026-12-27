@@ -1,0 +1,11 @@
+# input N: milliseconds of the whole `bork build`, the fastest of 5 runs
+input	N	base	new	new to base
+read	100	229	228	-0.4%
+read	400	852	850	-0.2%
+read	1600	5497	5508	+0.2%
+write	100	341	344	+0.9%
+write	400	1486	1499	+0.8%
+write	1600	9910	10103	+1.9%
+nest	100	404	407	+0.7%
+nest	400	1900	1917	+0.9%
+nest	1600	12256	12458	+1.6%
