@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Origins, Sink};
+use super::{Origins, Sink, OUTSIDE};
 use crate::hir::NodeId;
 use crate::mir::body::RegionId;
 
@@ -54,7 +54,9 @@ pub(super) struct Objects {
 }
 
 impl Objects {
+    /// Only an object somebody can name owns a fact: `State::hold` says what a write through `OUTSIDE` means.
     pub(super) fn hold(&mut self, owner: NodeId, held: Held<'_>) {
+        debug_assert!(owner != OUTSIDE);
         match held {
             Held::Edge(t) => _ = self.edges.insert((owner, t)),
             Held::Object(inner) => _ = self.nested.insert((owner, inner)),
@@ -71,6 +73,7 @@ impl Objects {
     }
 
     pub(super) fn identify(&mut self, node: NodeId, fact: Identity<'_>) {
+        debug_assert!(node != OUTSIDE, "OUTSIDE is no allocation");
         match fact {
             Identity::Scope(body, region) => _ = self.scopes.entry(node).or_default().insert((body, region)),
             Identity::Placed(body, sink) => {

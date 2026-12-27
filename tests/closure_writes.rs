@@ -14,8 +14,23 @@ fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closure_writes")
 }
 
+/// Programs the verifier refuses with or without a closure (a `Ref` read back out of a counted object, as in #577).
+const REFUSED: [&str; 2] = ["field_caps", "readback_through_ref"];
+
 fn source(name: &str) -> String {
-    fs::read_to_string(dir().join(format!("{name}.bork"))).unwrap_or_else(|e| panic!("{name}: {e}"))
+    let dir = if REFUSED.contains(&name) { dir().with_file_name("closure_writes_refused") } else { dir() };
+    fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[cfg(feature = "codegen")]
+#[test]
+fn a_ref_read_back_from_a_counted_object_is_still_refused_as_it_is_without_a_closure() {
+    for name in REFUSED {
+        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("refused_{name}"));
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&out).arg(dir().with_file_name("closure_writes_refused").join(format!("{name}.bork"))).output().unwrap();
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && err.contains("the owner of a counted lease into scoped arena"), "{name}: {err}");
+    }
 }
 
 /// The fixtures that PR B (the closure's environment), #577 and #583 own are listed where they are expected to fail.
@@ -71,13 +86,17 @@ const MATRIX: &[(&str, &str, Why)] = &[
     ("nested", "N(7)", Why::Escapes), ("recursion", "N(d)", Why::Escapes), ("loop_churn", "N(1)", Why::Escapes),
     ("block", "N(7)", Why::Escapes), ("loop_565", "N(7)", Why::Escapes),
     ("id_call", "N(7)", Why::Unknown), ("mixed_known_unknown", "N(7)", Why::Unknown), ("mixed_known_unknown", "N(3)", Why::Escapes),
-    ("fcaps_ret", "N(7)", Why::Unknown), ("arg_nested_object", "N(7)", Why::Unknown),
+    ("fcaps_ret", "N(7)", Why::Unknown), ("field_caps", "N(7)", Why::Escapes), ("arg_nested_object", "N(7)", Why::Unknown),
     ("inplace_not_creator", "N(7)", Why::Stays),
     ("owner_known_called", "N(7)", Why::Stays), ("owner_from_call_called", "N(7)", Why::Before),
-    ("owner_from_deep_call_not_called", "N(7)", Why::Stays),
+    // The owner is known only after a round (a call): the new rules say nothing until then, so the closure never made to run
+    // leaves `n` scoped, though the same write without a closure does not.
+    ("owner_from_call_not_called", "N(7)", Why::Stays),
+    // Two calls deeper the instance is shared with the callee's (depth cap), whose return carries the field's captures.
+    ("owner_from_deep_call_not_called", "N(7)", Why::Before),
     ("overwritten_with_none", "N(7)", Why::Stays), ("self_assign", "N(7)", Why::Stays),
     ("obj_to_ref_same_region", "N(7)", Why::Stays), ("obj_to_ref", "N(7)", Why::Escapes),
-    ("plain_nested_argument", "N(7)", Why::Before),
+    ("plain_nested_argument", "Hd(", Why::Before),
 ];
 
 /// Whether the allocation whose source text is `needle` is program-lived.

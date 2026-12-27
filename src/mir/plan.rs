@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod closures;
 mod objects;
+use closures::{Captures, Index, OUTSIDE};
 use objects::{Held, Identity, Objects};
 
 use super::body::*;
@@ -58,6 +60,19 @@ struct State {
     org: HashMap<(usize, Local), Origins>,
     /// What is known about particular objects: what each holds and where each is allocated.
     obj: Objects,
+    /// What the text says about closures' captures.
+    caps: Captures,
+    /// The lifted closures.
+    closure_bodies: HashSet<usize>,
+    /// Who holds what, as the round began.
+    index: Index,
+    /// The nodes of `program` that really left the body: a closure says those to whoever makes it. The others are program-lived
+    /// only because this body's own verification needs it (a `Ref` handed to a call, or returned).
+    escapes: HashSet<NodeId>,
+    /// Parameters whose held references reach code nobody can see.
+    refs_escape: HashSet<NodeId>,
+    /// Captured variables, and values captured, that may hold something nobody can name: judged on a settled state only.
+    open: HashSet<(usize, Local)>,
     dynamic: HashSet<NodeId>,
     program: HashSet<NodeId>,
     returned: HashSet<NodeId>,
@@ -96,12 +111,21 @@ enum LeaseOwner {
     SinkRoot(Sink),
     /// The arena of another parameter's object.
     Param(NodeId),
+    /// The arena of the variable a closure holds by address (its synthetic origin). `root` as for `SinkRoot`.
+    Var { var: NodeId, root: bool },
+    /// The arena of every environment that runs this body.
+    Env { root: bool },
 }
 
 /// One fact of a callee about its parameters' origins, replayed at a call with the actual arguments.
 #[derive(Clone)]
 enum Fact {
-    Program(NodeId),
+    /// Program-lived, and whether it really escapes (`State::escapes`).
+    Program(NodeId, bool),
+    /// The variable captured by address (its synthetic origin) may receive these.
+    Rebind(NodeId, Origins),
+    FieldCaps(NodeId, u32, Origins),
+    RefsEscape(NodeId),
     Dynamic(NodeId),
     Returned(NodeId),
     Nested(NodeId, NodeId),
@@ -116,10 +140,10 @@ impl Fact {
     /// The nodes the fact mentions.
     fn nodes(&self) -> Vec<NodeId> {
         match self {
-            Fact::Program(n) | Fact::Dynamic(n) | Fact::Returned(n) | Fact::Bad(n, _) => vec![*n],
+            Fact::Program(n, _) | Fact::Dynamic(n) | Fact::Returned(n) | Fact::Bad(n, _) | Fact::RefsEscape(n) => vec![*n],
             Fact::Nested(a, b) | Fact::Edge(a, b) => vec![*a, *b],
-            Fact::NestedAt(a, _, bs) | Fact::Field(a, _, bs) => std::iter::once(*a).chain(bs.iter().copied()).collect(),
-            Fact::Lease(t, o) => std::iter::once(*t).chain(if let LeaseOwner::Param(q) = o { Some(*q) } else { None }).collect(),
+            Fact::NestedAt(a, _, bs) | Fact::Field(a, _, bs) | Fact::FieldCaps(a, _, bs) | Fact::Rebind(a, bs) => std::iter::once(*a).chain(bs.iter().copied()).collect(),
+            Fact::Lease(t, o) => std::iter::once(*t).chain(match o { LeaseOwner::Param(q) => Some(*q), LeaseOwner::Var { var, .. } => Some(*var), _ => None }).collect(),
         }
     }
 }
@@ -168,7 +192,26 @@ impl State {
         };
         let virt_body = |n: &NodeId| self.virt.get(n).map(|v| vec![v.0]).unwrap_or_default();
         for n in self.program.iter().filter(|n| self.virt.contains_key(n)) {
-            put(virt_body(n), Fact::Program(*n));
+            put(virt_body(n), Fact::Program(*n, self.escapes.contains(n)));
+        }
+        for n in &self.refs_escape {
+            put(virt_body(n), Fact::RefsEscape(*n));
+        }
+        for (body, local, var, mode) in self.caps.written() {
+            let sources: Origins = self.org.get(&(body, local)).into_iter().flatten().copied().filter(|n| *n != var).collect();
+            if mode == crate::hir::CaptureMode::ByAddress && !sources.is_empty() {
+                put(vec![body], Fact::Rebind(var, sources));
+            }
+        }
+        // Only a closure's own field stores of closures are said where it is made; named calls are followed as before.
+        for ((a, f), bs) in self.obj.fcaps() {
+            let bodies: Vec<usize> = self.virt.get(a).filter(|(b, _)| self.closure_bodies.contains(b)).map(|(b, _)| *b).into_iter().collect();
+            put(bodies, Fact::FieldCaps(*a, *f, bs.clone()));
+        }
+        for (b, n) in &self.ret_in {
+            if *n == OUTSIDE {
+                put(vec![*b], Fact::Returned(*n));
+            }
         }
         for n in self.dynamic.iter().filter(|n| self.virt.contains_key(n)) {
             put(virt_body(n), Fact::Dynamic(*n));
@@ -279,15 +322,52 @@ impl State {
             + self.ret_in.len()
             + self.via_call.len()
             + self.leases.len()
+            + self.escapes.len()
+            + self.refs_escape.len()
+            + self.open.len()
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
         self.dynamic.extend(o.iter().copied());
     }
 
+    /// Program-lived because it really leaves the body.
     fn mark_program(&mut self, o: &Origins) {
+        self.mark_program_quiet(o);
+        self.escapes.extend(o.iter().copied());
+    }
+
+    /// Program-lived because this body's verification needs it; a closure does not say so to whoever makes it.
+    fn mark_program_quiet(&mut self, o: &Origins) {
         self.mark_dynamic(o);
         self.program.extend(o.iter().copied());
+    }
+
+    /// `owner` holds something. A write through an owner nobody can name does not vanish: what is written lives for the
+    /// whole program, and the field is unresolved in every object.
+    fn hold(&mut self, owner: NodeId, held: Held<'_>) {
+        if owner != OUTSIDE {
+            return self.obj.hold(owner, held);
+        }
+        match held {
+            Held::Edge(t) => self.mark_program(&Origins::from([t])),
+            Held::Object(inner) => {
+                let mut o = self.held_refs(&Origins::from([inner]));
+                o.insert(inner);
+                self.mark_program(&o);
+            }
+            Held::ObjectsAt(i, t) => {
+                let mut o = self.held_refs(t);
+                o.extend(t.iter().copied());
+                self.mark_program(&o);
+                self.obj.taint_any(i);
+            }
+            Held::Refs(i, t) | Held::Caps(i, t) => {
+                self.mark_program(t);
+                self.obj.taint_any(i);
+            }
+            Held::Unresolved(i) => self.obj.taint_any(i),
+        }
     }
 
     fn add_ref_edges(&mut self, sources: &Origins, targets: &Origins) {
@@ -298,7 +378,7 @@ impl State {
         }
         for s in sources {
             for t in targets {
-                self.obj.hold(*s, Held::Edge(*t));
+                self.hold(*s, Held::Edge(*t));
             }
         }
     }
@@ -306,7 +386,7 @@ impl State {
 
 /// Whether a set of origins is evidence about where something lives. An empty one is no evidence.
 fn proves(owners: &Origins) -> bool {
-    !owners.is_empty()
+    !owners.is_empty() && !owners.contains(&OUTSIDE)
 }
 
 /// `inner` is `outer` or nested in it.
@@ -329,6 +409,10 @@ enum Owner {
     /// The caller's result sink or parent arena: it outlives every scoped arena of this body, so a lease from it is
     /// confined only to a target allocated in that very arena (`State.placed`), never to a body-local scoped one.
     Returned(Sink),
+    /// The variable a closure holds by address: it outlives this body.
+    Var(NodeId),
+    /// The environment of the closure this body is: it outlives every call.
+    Env,
 }
 
 fn encloses(body: &Body, ancestor: RegionId, region: RegionId) -> bool {
@@ -353,9 +437,14 @@ struct Pass<'a> {
 
 fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut HashMap<NodeId, ArenaPlan>, facts: &Facts) {
     let mut pass = Pass { body, id, tcx, st, sites };
+    let mut literal = 0;
     for (bi, block) in body.blocks.iter().enumerate() {
         for s in &block.stmts {
             pass.stmt(s);
+            if let StmtKind::Assign(dst, Rvalue::Closure { function, captures, arena, .. }) = &s.kind {
+                pass.closure_made(function, captures, dst, arena, s.region, literal, facts);
+                literal += 1;
+            }
         }
         match &block.term {
             // A callee with a body is summarised by its own facts; anything else keeps the conservative rule.
@@ -367,14 +456,14 @@ fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut Hash
                         if let Some(t) = pass.operand_ty(a).filter(|t| pass.tcx.is_managed_ref(*t)) {
                             // What must stay out of scoped arenas is the `Ref`'s target, not a nullable's own slot.
                             let v = pass.copied(Some(t), pass.origins(a));
-                            pass.st.mark_program(&v);
+                            pass.st.mark_program_quiet(&v);
                         }
                     }
                     pass.replay(c, bi, args, hidden, dest, *region, facts.get(&c).map_or(&[][..], Vec::as_slice))
                 }
                 None => pass.escape_args(args),
             },
-            Some(Terminator { kind: TermKind::CallClosure { args, .. }, .. }) => pass.escape_args(args),
+            Some(Terminator { kind: TermKind::CallClosure { callee, args, dest, .. }, .. }) => pass.call_closure(callee, args, dest),
             _ => {}
         }
         // `Vec.push` / `.set` store their value arguments in a vector that outlives the call.
@@ -391,8 +480,14 @@ fn analyse(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, sites: &mut Hash
 /// per-`(owner, field)` `State::fcaps`. Direct redefinition of a bare local kills its old `caps` and holder origins (D.2);
 /// field stores update only the target allocation's field (D.1, D.3); untracked field bases fall back to `holders_of`.
 fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
+    // A closure may write a rebound variable at any later call, so no write here replaces what it may hold.
     let org_of = |cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
-        cur_org.get(&l).cloned().unwrap_or_else(|| st.org.get(&(id, l)).cloned().unwrap_or_default())
+        let all = || st.org.get(&(id, l)).cloned().unwrap_or_default();
+        let mut o = cur_org.get(&l).cloned().unwrap_or_else(all);
+        if st.caps.rebound.contains(&(id, l)) {
+            o.extend(all());
+        }
+        o
     };
     let owners_caps = |cur: &HashMap<Local, Origins>, st: &State, l: Local, initial: Origins| -> Origins {
         let mut out = cur.get(&l).cloned().unwrap_or_default();
@@ -416,7 +511,12 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         out
     };
     let holder_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
-        owners_caps(cur, st, l, org_of(cur_org, st, l))
+        let org = org_of(cur_org, st, l);
+        let mut out = owners_caps(cur, st, l, org.clone());
+        if st.caps.rebound.contains(&(id, l)) && tcx.is_callable(body.locals[l.0 as usize].ty) {
+            out.extend(org);
+        }
+        out
     };
     // Transitively collects all `Ref` origins stored in `st.field` reachable from `seeds` via `st.nested_at` (for opaque object captures).
     let holder_ref_origins = |st: &State, seeds: Origins| -> Origins {
@@ -486,7 +586,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             let (owners, complete) = st.walk_nested(org_of(cur_org, st, dst.local), &dst.proj[..k]);
             if proves(&owners) && complete {
                 for o in owners {
-                    st.obj.hold(o, Held::Caps(i, c));
+                    st.hold(o, Held::Caps(i, c));
                 }
                 return;
             }
@@ -505,7 +605,8 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             None => Origins::new(),
         };
         if direct {
-            if let Some(p) = src {
+            // Plain data carries no provenance (as `Pass::add`): an `i32` read out of an object is not the object.
+            if let Some(p) = src.filter(|_| !dst.is_bare() || carries(tcx, body.locals[dst.local.0 as usize].ty)) {
                 let (o, _) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj);
                 if o.is_empty() {
                     cur_org.remove(&dst.local);
@@ -589,6 +690,9 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                             } else {
                                 c.extend(owners_caps(&cur, st, p.local, p_org.clone()));
                                 if tcx.is_callable(ty) {
+                                    if st.caps.rebound.contains(&(id, p.local)) {
+                                        ct_inc = true;
+                                    }
                                     if let Some(ct) = cur_ct.get(&p.local) {
                                         targets.extend(ct.iter().copied());
                                         ct_inc |= cur_ct_inc.contains(&p.local);
@@ -596,7 +700,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                                         ct_inc = true;
                                     }
                                 } else {
-                                    if p_org.is_empty() && tcx.holds_object(ty) {
+                                    if (p_org.is_empty() && tcx.holds_object(ty)) || p_org.contains(&OUTSIDE) {
                                         ct_inc = true;
                                     }
                                     targets.extend(p_org.iter().copied());
@@ -637,7 +741,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                             if let Some(cp) = callee.place() {
                                 let cc = place_caps(&cur, &cur_org, st, cp);
                                 if !cc.is_empty() {
-                                    let is_complete = cp.is_bare() && cur_ct.contains_key(&cp.local) && !cur_ct_inc.contains(&cp.local);
+                                    let is_complete = cp.is_bare() && cur_ct.contains_key(&cp.local) && !cur_ct_inc.contains(&cp.local) && !st.caps.rebound.contains(&(id, cp.local));
                                     let mut writable = Origins::new();
                                     let mut work: Vec<NodeId> = Vec::new();
                                     for a in args.iter().filter_map(Operand::place) {
@@ -662,7 +766,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                                         let fields = st.obj.class_of().get(&o).and_then(|c| body.classes.get(c));
                                         let nfields = fields.map_or(1, Vec::len);
                                         for fi in 0..nfields {
-                                            st.obj.hold(o, Held::Caps(fi as u32, &cc));
+                                            st.hold(o, Held::Caps(fi as u32, &cc));
                                         }
                                         if fields.is_some_and(|fs| fs.iter().any(|&t| tcx.is_managed_ref(t) || (tcx.holds_object(t) && !tcx.is_callable(t)))) {
                                             poisons_ref_or_obj = true;
@@ -683,7 +787,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                     }
                     TermKind::Return => {
                         let c = holder_caps(&cur, &cur_org, st, body.ret);
-                        st.mark_program(&c);
+                        st.mark_program_quiet(&c);
                     }
                     _ => {}
                 }
@@ -757,7 +861,11 @@ impl Pass<'_> {
         match target {
             ArenaTarget::Current => Owner::Region(here),
             ArenaTarget::Region(r) => Owner::Region(*r),
-            ArenaTarget::Home(l) => Owner::Region(self.body.locals[l.0 as usize].region),
+            ArenaTarget::Home(l) => match self.st.caps.param(self.id, *l) {
+                Some((v, crate::hir::CaptureMode::ByAddress)) => Owner::Var(v),
+                Some((_, crate::hir::CaptureMode::InPlace)) => Owner::Env,
+                _ => Owner::Region(self.body.locals[l.0 as usize].region),
+            },
             ArenaTarget::ObjectArena(l) => Owner::Nodes(self.local_origins(*l)),
             ArenaTarget::Root | ArenaTarget::Fresh(_) => Owner::External,
             ArenaTarget::ResultSink => Owner::Returned(Sink::Result),
@@ -793,6 +901,9 @@ impl Pass<'_> {
                 match &owner {
                     Owner::Region(_) => {}
                     Owner::Returned(k) => _ = self.st.leases.insert((*t, if root { LeaseOwner::SinkRoot(*k) } else { LeaseOwner::Sink(*k) })),
+                    Owner::Var(v) if v == t => {}
+                    Owner::Var(v) => _ = self.st.leases.insert((*t, LeaseOwner::Var { var: *v, root })),
+                    Owner::Env => _ = self.st.leases.insert((*t, LeaseOwner::Env { root })),
                     Owner::Nodes(ns) if proves(ns) => {
                         for n in ns {
                             match (self.st.virt.contains_key(n), self.placed_in(*n)) {
@@ -815,7 +926,8 @@ impl Pass<'_> {
             let scopes = self.sites_of(*t);
             let ok = !scopes.is_empty()
                 && match &owner {
-                    Owner::External => false,
+                    // An object of this body's own that a captured variable or the environment holds outlives the body.
+                    Owner::External | Owner::Var(_) | Owner::Env => false,
                     Owner::Returned(k) => self.placed_in(*t) == Some(*k),
                     Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
                     Owner::Nodes(ns) => {
@@ -845,7 +957,7 @@ impl Pass<'_> {
     /// so a still-lexical target is left alone (the pass re-runs when it later becomes dynamic). `targets` are what a
     /// by-value copy holds (`copied`): the payload objects, never the slot that was copied.
     fn confine_root(&mut self, owner: Owner, targets: &Origins) {
-        if matches!(owner, Owner::Returned(_)) {
+        if matches!(owner, Owner::Returned(_) | Owner::Var(_) | Owner::Env) {
             // A parameter's dynamism is the caller's to say: keep its lease, conditional, in the summary.
             let live: Origins = targets.iter().filter(|t| self.st.virt.contains_key(t) || self.st.dynamic.contains(t)).copied().collect();
             return self.confine_as(owner, &live, true);
@@ -919,9 +1031,30 @@ impl Pass<'_> {
         };
         for f in facts {
             match f {
-                Fact::Program(n) => {
+                Fact::Program(n, escapes) => {
                     let o = map(self.st, *n);
-                    self.st.mark_program(&o);
+                    if *escapes {
+                        self.st.mark_program(&o);
+                    } else {
+                        self.st.mark_program_quiet(&o);
+                    }
+                }
+                Fact::RefsEscape(v) => {
+                    let o = self.st.held_refs(&map(self.st, *v));
+                    self.st.escape_refs(&o);
+                }
+                Fact::FieldCaps(a, i, bs) => {
+                    let t: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
+                    for x in map(self.st, *a) {
+                        self.st.hold(x, Held::Caps(*i, &t));
+                    }
+                }
+                // Only a closure body captures, and no call names one.
+                Fact::Rebind(..) => {}
+                Fact::Returned(n) if *n == OUTSIDE => {
+                    if dest.is_bare() {
+                        self.add(dest.local, &Origins::from([OUTSIDE]));
+                    }
                 }
                 Fact::Dynamic(n) => {
                     let o = map(self.st, *n);
@@ -976,7 +1109,7 @@ impl Pass<'_> {
                     }
                     for x in &holders {
                         for y in &inner {
-                            self.st.obj.hold(*x, Held::Object(*y));
+                            self.st.hold(*x, Held::Object(*y));
                         }
                     }
                 }
@@ -988,7 +1121,7 @@ impl Pass<'_> {
                         self.confine(Owner::Nodes(holders.clone()), &inner);
                     }
                     for x in holders {
-                        self.st.obj.hold(x, Held::ObjectsAt(*i, &inner));
+                        self.st.hold(x, Held::ObjectsAt(*i, &inner));
                     }
                 }
                 Fact::Edge(a, b) => {
@@ -998,12 +1131,12 @@ impl Pass<'_> {
                 Fact::Field(a, i, bs) => {
                     let t: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
                     for x in map(self.st, *a) {
-                        self.st.obj.hold(x, Held::Refs(*i, &t));
+                        self.st.hold(x, Held::Refs(*i, &t));
                     }
                 }
                 Fact::Bad(a, i) => {
                     for x in map(self.st, *a) {
-                        self.st.obj.hold(x, Held::Unresolved(*i));
+                        self.st.hold(x, Held::Unresolved(*i));
                     }
                 }
                 // The callee leases the parameter from a caller arena (or another parameter): the same check, on what
@@ -1017,6 +1150,7 @@ impl Pass<'_> {
                             Some(a) => self.resolve(a, here),
                             None => Owner::External,
                         },
+                        LeaseOwner::Var { .. } | LeaseOwner::Env { .. } => continue,
                     };
                     if root {
                         self.confine_root(owner, &targets);
@@ -1145,7 +1279,7 @@ impl Pass<'_> {
         }
         if local == self.body.ret {
             if self.tcx.is_managed_ref(decl.ty) {
-                self.st.mark_program(value);
+                self.st.mark_program_quiet(value);
             } else if carries(self.tcx, decl.ty) {
                 self.st.returned.extend(value.iter().copied());
                 self.st.ret_in.extend(value.iter().map(|n| (self.id, *n)));
@@ -1170,8 +1304,8 @@ impl Pass<'_> {
             }
             for owner in owners {
                 for inner in value {
-                    self.st.obj.hold(owner, Held::Object(*inner));
-                    self.st.obj.hold(owner, Held::ObjectsAt(field, &Origins::from([*inner])));
+                    self.st.hold(owner, Held::Object(*inner));
+                    self.st.hold(owner, Held::ObjectsAt(field, &Origins::from([*inner])));
                 }
             }
         }
@@ -1291,14 +1425,23 @@ impl Pass<'_> {
             self.mark_local_program(slot.local);
             return;
         }
+        // A captured variable is not an object with edges: what it receives is said to whoever made the closure (`Rebind`).
+        if slot.is_bare() && self.st.caps.param(self.id, slot.local).is_some() {
+            self.st.mark_dynamic(&targets);
+            self.add(slot.local, &targets);
+            return;
+        }
         let last_field = slot.proj.iter().rposition(|p| matches!(p, Proj::Field(_)));
         let prefix = &slot.proj[..last_field.unwrap_or(0)];
         let sources = self.walk(self.local_origins(slot.local), prefix).0;
         self.st.add_ref_edges(&sources, &targets);
+        if slot.is_bare() && self.st.caps.tracks(self.id, slot.local) {
+            self.add(slot.local, &targets);
+        }
         let field = last_field.and_then(|k| if let Proj::Field(i) = slot.proj[k] { Some(i) } else { None });
         if let Some(i) = field {
             for source in sources {
-                self.st.obj.hold(source, Held::Refs(i, &targets));
+                self.st.hold(source, Held::Refs(i, &targets));
             }
         }
     }
@@ -1308,6 +1451,7 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
     loop {
         let before = st.size();
         let facts = st.facts();
+        st.index = Index::of(st);
         for (id, body) in bodies.iter().enumerate() {
             analyse(body, id, tcx, st, sites, &facts);
         }
@@ -1360,8 +1504,12 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
             }
             let edges: Vec<_> = st.obj.edges().iter().copied().collect();
             for (source, target) in edges {
-                if (st.program.contains(&source) || st.returned.contains(&source)) && !st.program.contains(&target) {
+                let escapes = st.escapes.contains(&source) || st.returned.contains(&source);
+                if escapes && !st.escapes.contains(&target) {
                     st.mark_program(&Origins::from([target]));
+                    grew = true;
+                } else if st.program.contains(&source) && !st.program.contains(&target) {
+                    st.mark_program_quiet(&Origins::from([target]));
                     grew = true;
                 }
             }
@@ -1434,6 +1582,9 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
             let pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
             for (i, decl) in body.locals.iter().enumerate() {
                 if decl.kind == LocalKind::Arg {
+                    seeds.insert(Local(i as u32));
+                }
+                if pass.st.org.get(&(id, Local(i as u32))).is_some_and(|o| o.contains(&OUTSIDE)) {
                     seeds.insert(Local(i as u32));
                 }
             }
@@ -1537,6 +1688,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
         if unresolved.contains(&body.ret) {
             ret_unres.insert(id);
         }
+        open_captures(body, id, tcx, st, &seeds, &empty, &flows);
         // A write of an unresolved value taints the field it writes, for every alias of the owner: `RefOp::Store` for
         // `Ref` fields, a plain `Assign` through a field projection for object fields (`store_owned`).
         let mut tainted: Vec<(Option<Vec<NodeId>>, u32)> = Vec::new();
@@ -1564,7 +1716,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
         }
         for (owners, i) in tainted {
             match owners {
-                Some(owners) => owners.into_iter().for_each(|o| st.obj.hold(o, Held::Unresolved(i))),
+                Some(owners) => owners.into_iter().for_each(|o| st.hold(o, Held::Unresolved(i))),
                 None => st.obj.taint_any(i),
             }
         }
@@ -1588,7 +1740,10 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
 /// Gives every carrying argument of every body a synthetic origin, and indexes bodies by name. Every body with a
 /// unique name starts at the bottom summary (no effects), so a callee not analysed yet is never "unknown".
 fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
-    let mut next = 0u32;
+    // Index 0 is `OUTSIDE`: program-lived, dynamic, and its own contents.
+    st.mark_program_quiet(&Origins::from([OUTSIDE]));
+    st.deep.insert(OUTSIDE);
+    let mut next = 1u32;
     for (id, body) in bodies.iter().enumerate() {
         st.abis.push(body.abi);
         st.ids.entry(body.name.clone()).and_modify(|e| *e = None).or_insert(Some(id));
@@ -1618,6 +1773,63 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
         st.args.push(args);
     }
     st.next_syn = next;
+    st.closure_bodies = bodies.iter().enumerate().filter(|(_, b)| !b.env_modes.is_empty()).map(|(i, _)| i).collect();
+    st.caps = Captures::of(bodies, tcx, &st.ids, &st.args);
+}
+
+/// #565: on the settled state, a captured variable or a captured value that holds something nobody can name. A written
+/// variable then takes `OUTSIDE` and whatever flows into it, which has to outlive it.
+fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, seeds: &HashSet<Local>, empty: &HashSet<Local>, flows: &[(Local, Local)]) {
+    let watched: Vec<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| st.caps.tracks(id, *l)).collect();
+    if watched.is_empty() {
+        return;
+    }
+    let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
+    let arg = |l: Local| body.locals[l.0 as usize].kind == LocalKind::Arg;
+    let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
+    // A parameter is named by its synthetic origin, so it is no unknown by itself.
+    let outside = |l: Local| st.org.get(&(id, l)).is_some_and(|o| o.contains(&OUTSIDE));
+    let grow = |mut set: HashSet<Local>| {
+        loop {
+            let grown: Vec<Local> = flows.iter().filter(|(s, d)| set.contains(s) && carrying(*s) && !set.contains(d)).map(|(_, d)| *d).collect();
+            if grown.is_empty() {
+                return set;
+            }
+            set.extend(grown);
+        }
+    };
+    // Nothing at all is known of these: what a captured value may be is then no better than "from outside".
+    let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());
+    // A written variable is stricter: a call's result may be anything even where some of it is known (`w = same(n)`).
+    let unknown = grow(lost.iter().copied().chain(seeds.iter().copied().filter(|l| !arg(*l))).collect());
+    for l in watched.into_iter().filter(|l| carrying(*l)) {
+        let written = st.caps.rewritten.contains(&(id, l));
+        if !(if written { &unknown } else { &lost }).contains(&l) {
+            continue;
+        }
+        st.open.insert((id, l));
+        if !written {
+            continue;
+        }
+        let mut from = HashSet::from([l]);
+        loop {
+            let more: Vec<Local> = flows.iter().filter(|(s, d)| from.contains(d) && !from.contains(s)).map(|(s, _)| *s).collect();
+            if more.is_empty() {
+                break;
+            }
+            from.extend(more);
+        }
+        let mut sources: Origins = from.into_iter().filter(|s| *s != l && carrying(*s)).flat_map(|s| st.org.get(&(id, s)).into_iter().flatten().copied()).collect();
+        sources.insert(OUTSIDE);
+        let mut dummy = HashMap::new();
+        let mut pass = Pass { body, id, tcx, st: &mut *st, sites: &mut dummy };
+        pass.add(l, &sources);
+        sources.remove(&OUTSIDE);
+        if pass.takes_lease(pass.ty_of(l)) {
+            let owner = pass.resolve(&ArenaTarget::Home(l), RegionId(0));
+            pass.confine(owner, &sources);
+        }
+    }
 }
 
 /// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
@@ -1764,12 +1976,12 @@ mod tests {
     fn caps_insertion_changes_state_size() {
         let mut st = State::default();
         let before = st.size();
-        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(1)])));
+        st.obj.hold(NodeId::synthetic(7), Held::Caps(0, &Origins::from([NodeId::synthetic(1)])));
         assert_eq!(st.size(), before + 1);
-        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
+        st.obj.hold(NodeId::synthetic(7), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
         assert_eq!(st.size(), before + 2);
         // Duplicate insertion does not increase size.
-        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
+        st.obj.hold(NodeId::synthetic(7), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
         assert_eq!(st.size(), before + 2);
     }
 }
