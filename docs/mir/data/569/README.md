@@ -145,6 +145,8 @@ By the table of the plan: **K is NO-GO.** It is right, and it fails the gate of 
 1. The row of 10,000 readers is BLOCKED, for every version alike (#537).
 2. The obligations depend on the order of the work in four programs, as on the base.
 
+**Decided by the maintainer on 2026-12-27** ([#570](https://github.com/andrzejwitkowski/Bork/issues/570#issuecomment-8116588126)): #533 follows R3, with the reverse direction and HomeProof. K stays NO-GO. The text around this paragraph is as it was measured and written before the decision.
+
 If both are accepted, #533 follows revision 3. Two recommendations go with it: take HomeProof from `common.patch` too, since it closes a hole that R3 and the base have, and keep #565 before #533.
 
 For the milestones after RFC 0009, both variants alike: the contracts name positions, callees and no region or arena of a body; the facts of a plan are computed anew for each plan (the pair for #565 shows it); keeping an object and taking part in the graph are not mixed. One answer is no: the narrowing of an unknown target still rests on the written type `Ref<T>` (RFC 0008 §17.1), as on the base.
