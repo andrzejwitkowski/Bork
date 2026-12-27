@@ -43,8 +43,12 @@ In PR B:
 - `cb = mk(k)` was refused ("MIR lowering does not cover") and now runs; the plan allowed either.
 - The fallback of `ref_homes` for a callable no assignment binds cannot be reached from source (mutation 34).
 - PR A did not add the programs of the issue to `programs/build/closures` (plan, A5); PR B does.
-- The verifier judges where a literal is built and what is put into a captured variable, not how long an environment
-  lives once it is copied, returned or passed on (#573).
+- The verifier rule is wider than the plan's B4.2 (one literal): the builder makes a literal in a temporary first, so it
+  follows whole-value copies and moves within one body, and fields of objects allocated in `home(x)`. One program it
+  refuses with an internal error: `a = { k }; b = move a` inside a closure, both captured. On `ee347c5` it compiled and
+  read freed memory (release exit 91). The other alias shapes tried (`val f = { k }; cb = move f` and the like) are
+  refused by the front end before and after. Aliases through fields, results, parameters and containers, and how long an
+  environment lives once it leaves the body, stay with #573.
 
 ## A write through a closure makes no edge
 
