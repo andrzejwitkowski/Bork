@@ -5,7 +5,7 @@ MANY = '(a, b) => Pv::Many { claims: a.claims() || b.claims() },'
 JOIN, PRODUCT = '                cap(a)\n            }\n            ' + MANY, 'both(x, y))).collect()),\n            ' + MANY
 STAYS = 'Some(o) if many && (!new || !arena_override.is_empty()) =>'
 CLAIMS = 'Pv::Many { claims: matches!(o, Own::Dyn(_)) || parts.iter().any(Pv::claims) }'
-COPY = '            Some(many @ Pv::Many { .. }) => many.clone(),\n            pv => Pv::of_pairs(pv.and_then(Pv::ways).and_then(arenas)),'
+COPY = 'if let Some(many @ Pv::Many { .. }) = st.pv.get(&p.local) {\n            return many.clone();'
 SELF = '                    Some(many @ Pv::Many { .. }) => many.clone(),\n'
 SP = '            let Some(alts) = st.pv.get(l).and_then(Pv::ways) else {\n                rep(si, format!("SP: _{} has no proven'
 FIELD = '                    None => Pv::one(alt(BTreeMap::from([(n, root)]), BTreeSet::new())),'
@@ -19,15 +19,17 @@ M = [  # name, a word of the test that is there for it, old, new
     ('claims: a dynamic arena is none', 'poison_marker_survives', 'Pv::Ways(v) => v.iter().any(|a| a.poison || a.pairs.as_ref().is_some_and(|m| !m.is_empty())),', 'Pv::Ways(v) => v.iter().any(|a| a.poison),'),
     ('join: an entry of one side is lost', 'whole_maps', '    for (l, v) in out.iter_mut() {\n        if !a.contains_key(l)', '    out.retain(|l, _| a.contains_key(l) && b.contains_key(l));\n    for (l, v) in out.iter_mut() {\n        if !a.contains_key(l)'),
     # copies of references
-    ('copy: unproven', 'copy_of_a_many_reference', COPY, COPY.split('\n')[1]),
-    ('copy: static storage', 'copy_of_a_many_reference', COPY, COPY.replace('many @ Pv::Many { .. }) => many.clone()', 'Pv::Many { .. }) => Pv::of_pairs(Some(BTreeMap::new()))')),
-    ('copy: the claim is lost', 'copy_of_a_many_reference', COPY, COPY.replace('many @ Pv::Many { .. }) => many.clone()', 'Pv::Many { .. }) => Pv::Many { claims: false }')),
+    ('copy: unproven', 'copy_of_a_many_reference', COPY, COPY.replace('many.clone()', 'Pv::one(unproven())')),
+    ('copy: static storage', 'copy_of_a_many_reference', COPY, COPY.replace('many.clone()', 'Pv::of_pairs(Some(BTreeMap::new()))')),
+    ('copy: the claim is lost', 'copy_of_a_many_reference', COPY, COPY.replace('many.clone()', 'Pv::Many { claims: false }')),
+    ('copy: a field of a Many holder is a way out', 'copy_of_a_many_reference', COPY, COPY.replace('st.pv.get(&p.local)', 'st.pv.get(&p.local).filter(|_| p.is_bare())')),
     ('copy onto itself: unproven', 'copy_of_a_many_reference', SELF, ''),
     # derive
     ('product: Many is lost beside something unknown', 'made_of_a_many_value', PRODUCT, PRODUCT.replace(MANY, '_ => Pv::one(unproven()),')),
     ('product: only the claims of the first', 'known_owner', PRODUCT, PRODUCT.replace(MANY, '(a, _) => Pv::Many { claims: a.claims() },')),
     ('alias: a known arena is a way out', 'made_of_a_many_value', STAYS, 'Some(o) if many && !arena_override.is_empty() =>'),
     ('alias: the arena of the result is no claim', 'made_of_a_many_value', CLAIMS, 'Pv::Many { claims: parts.iter().any(Pv::claims) }'),
+    ('alias: a Many reference is a way out', 'made_of_a_many_value', '.filter(|v| matches!(v, Pv::Many { .. }) || !is_ref && ', '.filter(|v| !is_ref && '),
     ('override: a known owner is a way out', 'known_owner', STAYS, 'Some(o) if many && !new =>'),
     ('override: only the claims of the first input', 'known_owner', CLAIMS, 'Pv::Many { claims: matches!(o, Own::Dyn(_)) || parts.first().is_some_and(Pv::claims) }'),
     ('a new value with valid evidence stays Many', 'leaves_many', STAYS, 'Some(o) if many =>'),
@@ -60,6 +62,8 @@ M = [  # name, a word of the test that is there for it, old, new
     ('field: the pins of a Many holder are inherited', 'field_read_through', FIELD, FIELD.replace('BTreeSet::new())', 'st.obs.keys().map(|o| Pin::Obs(*o)).collect())')),
     ('field: an earlier instance is the current one', 'field_read_through', 'Own::Dyn(n) if old =>', 'Own::Dyn(n) if old && false =>'),
     ('field: a marked one is a proof', 'field_read_through', 'let valid_owner = owner.filter(|_| !poison);', 'let valid_owner = owner;'),
+    ('field: no valid proof is a way out', 'field_read_through', 'if valid_owner.is_none() || old {', 'if false {'),
+    ('field: one of an earlier instance is a way out', 'field_read_through', 'if valid_owner.is_none() || old {', 'if valid_owner.is_none() {'),
     ('field: none is a proof', 'field_read_through', '                None => Some(Pv::one(unproven())),\n', '                None => Some(Pv::of_pairs(Some(BTreeMap::new()))),\n'),
 ]
 root = pathlib.Path.cwd(); work = root / 'target/mutants'; src = (root / 'src/mir/lease.rs').read_text(); at = src.index('\nmod tests {')

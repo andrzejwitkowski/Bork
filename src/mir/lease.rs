@@ -4573,9 +4573,12 @@ impl Ctx<'_> {
     /// `MoveOut`, `Store`, `Rehome` and copies), never by where the local is declared. A reference read from a **field**
     /// of an object is, by the structural rule of RFC 0008 8.4, an `ArenaRef`/borrow into the arena of the object that holds
     /// it or an ancestor of it: it is protected exactly when the holder is, in the same instance. One way with the arenas of all,
-    /// unproven if they cannot be proven; a copy of `Many` is `Many` (#570).
+    /// unproven if they cannot be proven. A copy of `Many` is `Many`, and so is what is read out of a `Many` holder (#570).
     fn ref_val_pairs(&self, st: &S, src: &Operand) -> Pv {
         let Some(p) = src.place() else { return Pv::of_pairs(Some(BTreeMap::new())) };
+        if let Some(many @ Pv::Many { .. }) = st.pv.get(&p.local) {
+            return many.clone();
+        }
         // Only an `ArenaRef` read from a field is structural (same arena or an ancestor of its holder's). An adaptive `Ref`
         // there may be a Weak/Back handle to a different arena entirely: its target is not the holder's.
         if !p.is_bare() && !(self.contained(p) && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
@@ -4591,10 +4594,7 @@ impl Ctx<'_> {
             }
             Some(out)
         };
-        match st.pv.get(&p.local) {
-            Some(many @ Pv::Many { .. }) => many.clone(),
-            pv => Pv::of_pairs(pv.and_then(Pv::ways).and_then(arenas)),
-        }
+        Pv::of_pairs(st.pv.get(&p.local).and_then(Pv::ways).and_then(arenas))
     }
 
     /// Records where the reference now held by the local `dst` points, so an `Observe` of it is judged by its target.
@@ -4850,7 +4850,8 @@ impl Ctx<'_> {
                         if is_ref && how.refs_ok() {
                             continue;
                         }
-                        parts.push(if is_ref { Pv::one(unproven()) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| **v != Pv::default()).cloned().unwrap_or_else(|| Pv::one(unproven())) });
+                        let known = prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| matches!(v, Pv::Many { .. }) || !is_ref && **v != Pv::default());
+                        parts.push(known.cloned().unwrap_or_else(|| Pv::one(unproven())));
                     }
                 }
             }
@@ -5920,6 +5921,7 @@ impl Ctx<'_> {
         // 3. `CallClosure` (`fo_poison_closure`) without independent containment proof -> `poisoned()`.
         // 4. Independent whole-program containment proof (`Summaries::field_is_contained`) -> `derive` (`None`).
         // 5. Otherwise -> `unproven()`.
+        // #570: only the current owner of 1. is evidence of its own. Without it what is read through a `Many` holder stays `Many`.
         for (d, holder, field, owner, old, poison) in field_reads {
             let contained = field.as_ref().is_some_and(|f| self.sums.field_is_contained(f));
             let valid_owner = owner.filter(|_| !poison);
@@ -5935,7 +5937,12 @@ impl Ctx<'_> {
                 None if contained => None,
                 None => Some(Pv::one(unproven())),
             };
-            if let Some(pv) = pv.filter(|_| st.pv.contains_key(&d)) {
+            if let Some(mut pv) = pv.filter(|_| st.pv.contains_key(&d)) {
+                if valid_owner.is_none() || old {
+                    if let Some(many @ Pv::Many { .. }) = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)) {
+                        pv = pv.join(many);
+                    }
+                }
                 st.pv.insert(d, pv);
             }
         }

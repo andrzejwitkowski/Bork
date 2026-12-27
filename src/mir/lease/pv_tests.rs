@@ -284,11 +284,11 @@ fn a_copy_of_a_many_reference_is_many() {
             assert_eq!(after(&kind, r, &lost), lost, "onto itself: {kind:?}");
             assert_eq!((after(&kind, r, &one), after(&kind, r, &two)), (one.clone(), Pv::one(unproven())), "onto itself, as before: {kind:?}");
         }
-        // Read out of a field: an `ArenaRef` goes where its holder does, an adaptive `Ref` may go anywhere and says nothing about the holder.
+        // Read out of a field: an `ArenaRef` goes where its holder does, an adaptive `Ref` may go anywhere. Neither is evidence against `Many`.
         let field = |i: u32| Place { local: h, proj: vec![Proj::Field(i)] };
         let ask = |i: u32, v: &Pv| cx.ref_val_pairs(&S { pv: BTreeMap::from([(h, v.clone())]), ..S::default() }, &Operand::Copy(field(i)));
         assert!(cx.contained(&field(1)), "the fixture");
-        assert_eq!((ask(1, &lost), ask(2, &lost)), (lost.clone(), Pv::one(unproven())));
+        assert_eq!((ask(1, &lost), ask(2, &lost)), (lost.clone(), lost.clone()));
         assert_eq!((ask(1, &one), ask(2, &one)), (one.clone(), Pv::one(unproven())));
     }
     assert_eq!(cx.ref_val_pairs(&S::default(), &Operand::Copy(from)), Pv::one(unproven()), "no entry proves nothing");
@@ -356,6 +356,13 @@ fn a_value_made_of_a_many_value_is_many() {
                 assert_eq!(with(None, &[Input::Arena(Ident::Cur(dynamic))]), [Pv::Many { claims: true }, Pv::Many { claims: true }], "{how:?}: the arena is a claim");
             }
             assert_eq!(derived(cx, (x, holder), Some(dynamic), Derivation::Alias, Some(&lost), &[], true), Pv::Many { claims: true }, "the arena of the result is a claim");
+        }
+        // A reference says nothing about where a value made of it lives, unless it is `Many`: then the value is too.
+        let (tcx, bodies, sums) = check_src_bodies(REFS);
+        let body = bodies.iter().find(|b| b.name == "f").unwrap();
+        let (refs, h, r) = (make_ctx(body, &tcx, None, &sums), named(body, "h"), named(body, "r"));
+        for (v, expected) in [(LOST[0].clone(), LOST[0].clone()), (LOST[1].clone(), LOST[1].clone()), (Pv::from([alt(&[(A, by_root())], &[])]), Pv::one(unproven()))] {
+            assert_eq!(derived(&refs, (h, r), None, Derivation::Alias, Some(&v), &[], true), expected, "{v:?}");
         }
         // No way at all is not `Many`, and does not make it less.
         assert_eq!(derived(cx, (x, holder), None, Derivation::Alias, Some(&Pv::default()), &[], true), Pv::one(unproven()));
@@ -590,7 +597,8 @@ fn a_vec_copy_of_a_many_value_is_marked_by_what_it_shares() {
 
 // --- fields read through a `Many` holder
 
-/// The proof is that of the field (`fo`). Without a valid one nothing comes back, and never anything of the holder: no pin, no root, no instance.
+/// The proof is that of the field (`fo`). Without a valid one, of the current instance, the value stays `Many`, with the claims of the holder and of the
+/// field, and no later join gives it a way. Nothing of the holder ever comes back: no pin, no root, no instance.
 #[test]
 fn a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone() {
     with_field_fixture(|cx, holder, x, load, _| {
@@ -607,20 +615,34 @@ fn a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone() {
             };
             let b = Own::Dyn(Local(B));
             let one = |r: Root| Pv::from([alt(&[(B, r)], &[])]);
+            let claims = Pv::Many { claims: true };
             assert_eq!(read(cx, b, false, &[B], &|_| {}), (one(by_root()), true), "a valid proof and a living root");
             assert_eq!(read(cx, Own::Root, false, &[], &|_| {}), (Pv::from([alt(&[], &[])]), true), "an arena that is never freed");
             // The pin of the holder is that of the arena of the value here, and still not inherited: `Many` does not say which instance it pinned.
             assert_eq!(read(cx, b, false, &[], &|_| {}), (one(Root::Unrooted), false), "no root");
-            assert_eq!(read(cx, b, true, &[B], &|_| {}), (one(old()), false), "an earlier instance");
-            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo.clear(); }), (Pv::one(unproven()), false), "no proof");
-            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo_poison.insert((7, 0)); }), (Pv::one(poisoned()), false), "a marked field");
-            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo.clear(); st.fo_poison_all = true; }), (Pv::one(poisoned()), false), "every field may be marked");
+            assert_eq!(read(cx, b, true, &[B], &|_| {}), (claims.clone(), false), "an earlier instance");
+            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo.clear(); }), (lost.clone(), false), "no proof");
+            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo_poison.insert((7, 0)); }), (claims.clone(), false), "a marked field");
+            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo.clear(); st.fo_poison_all = true; }), (claims.clone(), false), "every field may be marked");
+            assert_eq!(read(cx, b, false, &[B], &|st| { st.fo.clear(); st.fo_poison_closure = true; }), (claims.clone(), false), "a closure may have marked it");
+            for later in values().into_iter().flatten() {
+                let (read, _) = read(cx, b, false, &[B], &|st| { st.fo.clear(); });
+                assert!(matches!(read.join(&later), Pv::Many { .. }), "a way comes back: {later:?}");
+            }
             // A field that only ever holds what is in the arena of its holder is where the holder is: not known.
             let mut sums = Summaries::default();
             sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
             let contained = make_ctx(cx.body, cx.tcx, None, &sums);
             assert_eq!(read(&contained, b, false, &[B], &|st| { st.fo.clear(); }), (lost.clone(), false), "contained");
         }
+        // Without `Many`: as before.
+        let ordinary = |change: &dyn Fn(&mut S), old: bool| {
+            let mut st = read_state(holder, vec![alt(&[(A, by_root())], &[])], Own::Dyn(Local(B)), old, &[B]);
+            change(&mut st);
+            run_stmt(cx, &mut st, load);
+            st.pv[&x].clone()
+        };
+        assert_eq!((ordinary(&|st| { st.fo.clear(); }, false), ordinary(&|st| { st.fo_poison.insert((7, 0)); }, false), ordinary(&|_| {}, true)), (Pv::one(unproven()), Pv::one(poisoned()), Pv::from([alt(&[(B, old())], &[])])));
         // The same holder with one way that is the current instance hands its pin on: what `Many` must not do.
         let mut st = read_state(holder, vec![alt(&[(B, Root::Unrooted)], &[9])], Own::Dyn(Local(B)), false, &[]);
         run_stmt(cx, &mut st, load);
