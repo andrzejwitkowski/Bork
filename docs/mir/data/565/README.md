@@ -17,7 +17,7 @@ The programs, their exit codes and the placement matrix (why each object is prog
 
 ## What works that did not
 
-Of the 98 programs of `base.tsv` the base gave the wanted exit for 44 (one fixture was corrected after the measurement:
+Of the 98 programs of `base.tsv` (the first set; more were added with the mutations) the base gave the wanted exit for 44 (one fixture was corrected after the measurement:
 `never_called` returns 0). Two of them are refused with and without a closure and stay refused
 (`tests/fixtures/closure_writes_refused`: a `Ref` read back out of a counted object, a shape of #577).
 
@@ -51,6 +51,17 @@ judged again on the settled state. To look at after RFC 0009: #585.
 comes from. The same write without a closure promotes `n` even for `mk0()`; the closure of
 `owner_from_call_not_called` does not. Two calls deeper (`owner_from_deep_call_not_called`) the instance is shared with
 the callee's own (the depth cap of `clone_node`), whose return carries what the field captures.
+
+## Cost
+
+`cost.txt` (planner only, release, 7 rounds, one core). Gate: at most 5 % over the base.
+
+- `corpus`, `plain`, `chain`: held, +0.9 to +4.9 %.
+- `read` (closures that only read): **over**, +19.5 to +22 %. On 1600 functions (+7.9 ms): the static capture analysis
+  2.9 ms, the pass that marks what is unknown 2.1 ms, the rest of the analysis of the settled state 0.9 ms, replaying the
+  closure literals 0.6 ms, other per-body work about 1.4 ms. The rounds are the base's (2).
+- `write`, `nest` (closures that write): +75 to +89 %, growing with the program as the base does. One round more than the
+  base (3 against 2): what a closure body says reaches its maker in the second round and the third confirms it.
 
 ## Precision
 
