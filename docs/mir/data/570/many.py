@@ -26,18 +26,26 @@ USE = {
     'closure': '    val f = { -> ask(r) }\n    s = f()\n',
     'vec': '    var v = Vec::<KIND>()\n    v.push(r)\n    s = v.len()\n',
 }
-out = []
-for kind, how, k, made, (use, text) in itertools.product(('ArenaRef<N>', 'Ref<N>'), ('after', 'instead', 'loop'), (7, 8, 9, 12), ('named', 'new'), USE.items()):
-    setting = (lambda i: f'a{i}') if made == 'named' else (lambda i: f'N({i})')
-    named = ''.join(f'    val a{i}: {kind} = N({i})\n' for i in range(k)) if made == 'named' else ''
-    body = f'    var c = 3\n    var i = 0\n    var s = 0\n{named}    var r: {kind} = None\n    var q: {kind} = None\n{ways(how, k, setting)}{text}    return s + i - i\n'
-    source = f'{HEAD}fun main(): i32 {{\n{body}}}\n'.replace('KIND', kind).replace('HOLDER', 'H' if kind[0] == 'A' else 'G')
-    out.append((f'{kind[:-3]}/{how}/{k}/{made}/{use}', source))
-# p6_source: each of its six `if` one way or the other round.
-def two(flip, c, yes, no): return f'if (!{c}) {{ {no} }} else {{ {yes} }}' if flip else f'if ({c}) {{ {yes} }} else {{ {no} }}'
-for f in itertools.product((False, True), repeat=6):
-    body = two(f[0], 'c1', '', two(f[1], 'c2', '', 'r0 = a1') + '\n' + two(f[2], 'c3', '', 'r1 = r0')) + '\n' + two(f[3], 'c4', 'while (c5) { r0 = a2\n r1 = a3 }\n' + two(f[4], 'c6', 'r1 = a4', '') + '\nr2 = r0', two(f[5], 'c7', 'r0 = r1', 'r1 = a5'))
-    arenas = '\n'.join(f'val a{i}: ArenaRef<N> = N({i})' for i in range(8)); args = ', '.join(f'c{i}: bool' for i in range(8))
-    out.append(('p6/' + ''.join('01'[x] for x in f), f'class N {{ id: i32 }}\nfun f({args}): i32 {{\n{arenas}\nvar r0: ArenaRef<N> = None\nvar r1: ArenaRef<N> = None\nvar r2: ArenaRef<N> = None\nr0 = a0\nr1 = a6\nr2 = a7\nwhile (c0) {{\n{body}\n}}\nreturn if val x = r2 {{ x.id }} else {{ 0 }}\n}}\nfun main(): i32 {{\n    val n: ArenaRef<N> = N(0)\n    return f(false, true, true, true, true, false, true, true)\n}}\n'))
-out = [c for c in out if c[0].startswith('p6/') == (sys.argv[1] == 'layouts')]
-json.dump(out, open(sys.argv[2], 'w')); print(len(out), 'programs')
+def shapes():
+    out = []
+    for kind, how, k, made, (use, text) in itertools.product(('ArenaRef<N>', 'Ref<N>'), ('after', 'instead', 'loop'), (7, 8, 9, 12), ('named', 'new'), USE.items()):
+        setting = (lambda i: f'a{i}') if made == 'named' else (lambda i: f'N({i})')
+        named = ''.join(f'    val a{i}: {kind} = N({i})\n' for i in range(k)) if made == 'named' else ''
+        body = f'    var c = 3\n    var i = 0\n    var s = 0\n{named}    var r: {kind} = None\n    var q: {kind} = None\n{ways(how, k, setting)}{text}    return s + i - i\n'
+        source = f'{HEAD}fun main(): i32 {{\n{body}}}\n'.replace('KIND', kind).replace('HOLDER', 'H' if kind[0] == 'A' else 'G')
+        out.append((f'{kind[:-3]}/{how}/{k}/{made}/{use}', source))
+    return out
+def p6(flips, c, inner, tail=''):
+    """The body of the loop of p6_source, each of its six `if` one way or the other round. `c`: the text of a condition, `inner`: that of the inner loop."""
+    two = lambda flip, k, yes, no: f'if (!({c(k)})) {{ {no} }} else {{ {yes} }}' if flip else f'if ({c(k)}) {{ {yes} }} else {{ {no} }}'
+    return (two(flips[0], 1, '', two(flips[1], 2, '', 'r0 = a1') + '\n' + two(flips[2], 3, '', 'r1 = r0')) + '\n'
+            + two(flips[3], 4, f'while ({inner}) {{ r0 = a2\n r1 = a3{chr(10) + tail if tail else ""} }}\n' + two(flips[4], 6, 'r1 = a4', '') + '\nr2 = r0', two(flips[5], 7, 'r0 = r1', 'r1 = a5')))
+def layouts():
+    arenas = '\n'.join(f'val a{i}: ArenaRef<N> = N({i})' for i in range(8)); args = ', '.join(f'c{i}: bool' for i in range(8)); out = []
+    for f in itertools.product((False, True), repeat=6):
+        body = p6(f, 'c{}'.format, 'c5').replace('!(c', '!c').replace(')) {', ') {')
+        out.append(('p6/' + ''.join('01'[x] for x in f), f'class N {{ id: i32 }}\nfun f({args}): i32 {{\n{arenas}\nvar r0: ArenaRef<N> = None\nvar r1: ArenaRef<N> = None\nvar r2: ArenaRef<N> = None\nr0 = a0\nr1 = a6\nr2 = a7\nwhile (c0) {{\n{body}\n}}\nreturn if val x = r2 {{ x.id }} else {{ 0 }}\n}}\nfun main(): i32 {{\n    val n: ArenaRef<N> = N(0)\n    return f(false, true, true, true, true, false, true, true)\n}}\n'))
+    return out
+if __name__ == '__main__':
+    out = {'shapes': shapes, 'layouts': layouts}[sys.argv[1]]()
+    json.dump(out, open(sys.argv[2], 'w')); print(len(out), 'programs')
