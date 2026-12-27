@@ -121,14 +121,16 @@ impl Captures {
             }
         }
         c.tracked.extend(c.params.keys().copied());
-        let tracked_bodies: HashSet<usize> = c.tracked.iter().map(|(b, _)| *b).collect();
-        for id in tracked_bodies {
+        let mut by_body: HashMap<usize, Vec<Local>> = HashMap::new();
+        for &(id, l) in &c.tracked {
+            by_body.entry(id).or_default().push(l);
+        }
+        for (id, mut work) in by_body {
             let body = &bodies[id];
             let mut sources: HashMap<Local, Vec<Local>> = HashMap::new();
             for (s, d) in body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| copied(body, tcx, &s.kind)) {
                 sources.entry(d).or_default().push(s);
             }
-            let mut work: Vec<Local> = c.tracked.iter().filter(|(b, _)| *b == id).map(|(_, l)| *l).collect();
             while let Some(d) = work.pop() {
                 for &s in sources.get(&d).into_iter().flatten() {
                     if c.tracked.insert((id, s)) {
@@ -262,8 +264,8 @@ impl State {
         for n in set {
             match self.virt.get(n) {
                 Some(_) if self.deep.contains(n) => {
-                    if let Some(v) = self.inner_of.iter().find(|(_, c)| *c == n).map(|(v, _)| *v) {
-                        self.refs_escape.insert(v);
+                    if let Some(v) = self.contents_owner.get(n) {
+                        self.refs_escape.insert(*v);
                     }
                 }
                 _ => _ = concrete.insert(*n),

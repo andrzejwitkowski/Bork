@@ -100,6 +100,8 @@ struct State {
     inner_of: HashMap<NodeId, NodeId>,
     /// The synthetic contents origins.
     deep: HashSet<NodeId>,
+    /// `inner_of` the other way round.
+    contents_owner: HashMap<NodeId, NodeId>,
     /// Next free synthetic origin.
     next_syn: u32,
 }
@@ -1775,6 +1777,7 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
             next += 1;
             st.virt.insert(inner, (id, args.len()));
             st.inner_of.insert(v, inner);
+            st.contents_owner.insert(inner, v);
             st.deep.insert(inner);
             st.org.insert((id, Local(i as u32)), Origins::from([v]));
             // An argument typed through adaptive `Ref<T>` publishes what it points to (P1').
@@ -1826,6 +1829,8 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
     let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());
     // A written variable is stricter: a call's result may be anything even where some of it is known (`w = same(n)`).
     let unknown = grow(lost.iter().chain(unfollowed).copied().collect());
+    // Who flows into whom the other way round, built for the first written variable only.
+    let mut back: Option<HashMap<Local, Vec<Local>>> = None;
     for l in watched.into_iter().filter(|l| carrying(*l)) {
         let written = st.caps.rewritten.contains(&(id, l));
         if !(if written { &unknown } else { &lost }).contains(&l) {
@@ -1835,13 +1840,20 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
         if !written {
             continue;
         }
-        let mut from = HashSet::from([l]);
-        loop {
-            let more: Vec<Local> = flows.iter().filter(|(s, d)| from.contains(d) && !from.contains(s)).map(|(s, _)| *s).collect();
-            if more.is_empty() {
-                break;
+        let back = back.get_or_insert_with(|| {
+            let mut back: HashMap<Local, Vec<Local>> = HashMap::new();
+            for &(s, d) in flows {
+                back.entry(d).or_default().push(s);
             }
-            from.extend(more);
+            back
+        });
+        let (mut from, mut work) = (HashSet::from([l]), vec![l]);
+        while let Some(d) = work.pop() {
+            for &s in back.get(&d).into_iter().flatten() {
+                if from.insert(s) {
+                    work.push(s);
+                }
+            }
         }
         let mut sources: Origins = from.into_iter().filter(|s| *s != l && carrying(*s)).flat_map(|s| st.org.get(&(id, s)).into_iter().flatten().copied()).collect();
         sources.insert(OUTSIDE);
