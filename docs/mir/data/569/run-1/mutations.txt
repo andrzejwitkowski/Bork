@@ -1,0 +1,63 @@
+# Planted mistakes (e0::Broken). Programs: `mistakes` of replay.rs over the cases, how often the replay or the verdict changed. Checks: e0_tests.rs
+== r3, programs
+Requeue	replay 0, verdict 0, panic 0	
+Stop(3)	replay 96, verdict 12, panic 0	verdict case:x565_conv2 accepted; verdict case:loop_565 accepted
+Reader	replay 0, verdict 0, panic 0	
+Edge	replay 20, verdict 3, panic 0	verdict case:b_twice_scoped accepted; verdict case:b_chain_scoped accepted
+Seed	replay 2, verdict 0, panic 0	replay case:b_closed_source_scoped; replay case:b_closed_source
+Carrier	replay 0, verdict 0, panic 0	
+Lexical	replay 0, verdict 0, panic 0	
+Scoped	replay 0, verdict 10, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_returns accepted
+Generation	replay 0, verdict 0, panic 0	
+Overflow	replay 0, verdict 0, panic 0	
+Poison	replay 0, verdict 0, panic 0	
+WriteSite	replay 0, verdict 25, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_swap accepted
+UnknownIsNever	replay 0, verdict 25, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_swap accepted
+NilIsNever	replay 0, verdict 0, panic 0	
+Reverse	replay 0, verdict 2, panic 0	verdict case:p4_none_scoped_owner accepted; verdict case:p4_none_scoped_owner accepted
+HomeCreator	replay 0, verdict 0, panic 0	
+HomeClosure	replay 0, verdict 0, panic 0	
+Protection	replay 0, verdict 0, panic 0	
+Identity	replay 0, verdict 1, panic 0	verdict case:b_rebound accepted
+== r3, checks
+Carrier	60 checks	v, nine arenas of one region, order 0: whose kind the handle has is taken for known
+Lexical	54 checks	v, a target after the limit, and a lexical arena, order 0: a lexical arena is gone and nothing is said
+Scoped	540 checks	v, nine arenas of one region, order 0: a value of it may live where region 0 ends
+Generation	15 checks	v, one arena of an earlier instance, order 0: Dyn(Local(100)) may be an earlier instance and is taken for the current one
+Overflow	52 checks	v, nine arenas, one of another parent, order 0: Conf accepts an owner in region 0
+Poison	60 checks	v, nine arenas of one region, order 0: an obligation is lost in a field, written by others: true
+Protection	54 checks	v, nine arenas of one region, order 0: the protection of what it was before is taken for that of what it is now
+NilIsNever	1 checks	a closure that writes nothing but None is taken for one that writes nothing
+UnknownIsNever	0 checks	
+WriteSite	0 checks	
+== k, programs
+Requeue	replay 30, verdict 0, panic 0	replay case:rev_write_scoped_owner; replay case:rev_write_scoped_owner
+Stop(3)	replay 99, verdict 12, panic 0	verdict case:x565_conv2 accepted; verdict case:loop_565 accepted
+Reader	replay 107, verdict 0, panic 0	replay case:x565_env_i32_churn; replay case:x565_conv2
+Edge	replay 14, verdict 4, panic 0	verdict case:rev_write_scoped_owner accepted; verdict case:rev_write_scoped_owner accepted
+Seed	replay 2, verdict 0, panic 0	replay case:b_closed_value_scoped; replay case:b_closed_value
+Carrier	replay 2, verdict 0, panic 0	replay case:b_closed_value_scoped; replay case:b_closed_value
+Lexical	replay 0, verdict 0, panic 0	
+Scoped	replay 0, verdict 10, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_returns accepted
+Generation	replay 0, verdict 0, panic 0	
+Overflow	replay 0, verdict 0, panic 0	
+Poison	replay 0, verdict 0, panic 0	
+WriteSite	replay 0, verdict 25, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_swap accepted
+UnknownIsNever	replay 0, verdict 25, panic 0	verdict case:x565_conv2 accepted; verdict case:s7_swap accepted
+NilIsNever	replay 0, verdict 0, panic 0	
+Reverse	replay 0, verdict 2, panic 0	verdict case:p4_none_scoped_owner accepted; verdict case:p4_none_scoped_owner accepted
+HomeCreator	replay 0, verdict 1, panic 0	verdict case:home_creator_beside accepted
+HomeClosure	replay 0, verdict 1, panic 0	verdict case:home_closure_other accepted
+Protection	replay 0, verdict 0, panic 0	
+Identity	replay 0, verdict 1, panic 0	verdict case:b_rebound accepted
+== k, checks
+Carrier	60 checks	v, nine arenas of one region, order 0: whose kind the handle has is taken for known
+Lexical	54 checks	v, a target after the limit, and a lexical arena, order 0: a lexical arena is gone and nothing is said
+Scoped	492 checks	v, nine arenas of one region, order 0: a value of it may live where region 0 ends
+Generation	9 checks	v, one arena of an earlier instance, order 0: Dyn(Local(100)) may be an earlier instance and is taken for the current one
+Overflow	52 checks	v, nine arenas, one of another parent, order 0: Conf accepts an owner in region 0
+Poison	60 checks	v, nine arenas of one region, order 0: an obligation is lost in a field, written by others: true
+Protection	6 checks	v, one arena of an earlier instance, order 0: the protection of what it was before is taken for that of what it is now
+NilIsNever	1 checks	a closure that writes nothing but None is taken for one that writes nothing
+UnknownIsNever	0 checks	
+WriteSite	0 checks	

@@ -10,8 +10,11 @@
 //!     plan-scoped:CLASS:K     a dynamic arena scoped in the region that allocates
 //!     no-origins              no result origins at all
 //!     scope:BODY:CLASS:K      the free arena of the K-th CLASS that BODY allocates in one of its own is scoped where it is made
+//!     scope?:BODY:CLASS:K     the same, if it is not scoped already
 //!     free:BODY:CLASS:K       the other way round
 //!     merge:BODY:C1:K1:C2:K2  the first object is allocated in the arena of the second, its own is not made
+//!     home-current:BODY       what BODY allocates in the home of a variable goes into its own region, with its fields
+//!     beside:BODY:C1:K1:C2:K2  the K1-th C1 of BODY, wherever it is, is allocated in the arena of its own that the K2-th C2 has
 //!     owner:BODY:K            the K-th `ref_store` of BODY that is owned by `home(x)` is owned by `current`: the same arena if it stands in the region of `x`
 //!     fresh:CALLEE            every call of CALLEE says `RetOrigin::Fresh`; unknown:CALLEE: `Unknown`
 
@@ -101,15 +104,47 @@ fn edit_plan(plan: &mut MemoryPlan, edit: &[&str]) -> bool {
 fn edit_mir(bodies: &mut [Body], edit: &[&str]) {
     let at = |bodies: &[Body], name: &str| bodies.iter().position(|b| b.name == name).unwrap_or_else(|| panic!("no body `{name}`"));
     match edit {
-        ["scope", b, class, k] | ["free", b, class, k] => {
+        ["scope", b, class, k] | ["scope?", b, class, k] | ["free", b, class, k] => {
             let b = at(bodies, b);
             let arena = arena_of(&bodies[b], class, number(k));
-            place_arena(&mut bodies[b], arena, if edit[0] == "scope" { (ArenaTarget::Current, true) } else { (ArenaTarget::Root, false) });
+            let scoped = bodies[b].blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::ArenaCreateDynamic { dst, scoped: true, .. } if *dst == arena));
+            if edit[0] == "scope?" && scoped {
+                return;
+            }
+            place_arena(&mut bodies[b], arena, if edit[0] != "free" { (ArenaTarget::Current, true) } else { (ArenaTarget::Root, false) });
         }
         ["merge", b, c1, k1, c2, k2] => {
             let b = at(bodies, b);
             let (from, to) = (arena_of(&bodies[b], c1, number(k1)), arena_of(&bodies[b], c2, number(k2)));
             merge(&mut bodies[b], from, to);
+        }
+        ["home-current", b] => {
+            let b = at(bodies, b);
+            for s in bodies[b].blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+                match &mut s.kind {
+                    StmtKind::Alloc { arena: a @ ArenaTarget::Home(_), .. } | StmtKind::RegisterDrop { arena: a @ ArenaTarget::Home(_), .. } | StmtKind::Ref(RefOp::Store { owner: a @ ArenaTarget::Home(_), .. }) => *a = ArenaTarget::Current,
+                    _ => {}
+                }
+            }
+        }
+        ["beside", b, c1, k1, c2, k2] => {
+            let b = at(bodies, b);
+            let to = arena_of(&bodies[b], c2, number(k2));
+            let stmts = bodies[b].blocks.iter_mut().flat_map(|b| b.stmts.iter_mut());
+            let mut of = stmts.filter_map(|s| match &mut s.kind {
+                StmtKind::Alloc { dst, kind: AllocKind::Object { class }, arena } if class == c1 => Some((dst.local, arena)),
+                _ => None,
+            });
+            let (object, arena) = of.nth(number(k1)).expect("an allocation of the class");
+            *arena = ArenaTarget::Fresh(to.0);
+            drop(of);
+            // Its fields are stored with the owner the builder gave them: the arena of the object.
+            for s in bodies[b].blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+                match &mut s.kind {
+                    StmtKind::Ref(RefOp::Store { slot: p, owner: a, .. }) | StmtKind::RegisterDrop { place: p, arena: a, .. } if p.local == object => *a = ArenaTarget::Fresh(to.0),
+                    _ => {}
+                }
+            }
         }
         ["owner", b, k] => {
             let b = at(bodies, b);
@@ -153,7 +188,7 @@ fn run(exe: &Path, policy: Option<&str>) -> String {
 }
 
 fn one(dir: &Path, at: &Path, case: &[String]) -> Vec<String> {
-    let [name, program, edits, want] = case else { panic!("a case has 4 fields: {case:?}") };
+    let [name, program, edits, want, ..] = case else { panic!("a case has 4 fields: {case:?}") };
     let file = dir.join("programs").join(program).with_extension("bork");
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     let clean = |s: String| s.replace(['\t', '\n'], " ");
