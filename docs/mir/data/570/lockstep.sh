@@ -15,7 +15,7 @@ def once(a, b, end=None):
     if s[:end].count(a) != 1: sys.exit(f'FAIL: {s[:end].count(a)} places for {a!r}')
     s = s.replace(a, b, 1)
 if new:
-    shim = 'const SIDE: &str = "after";\nfn make(v: BTreeSet<Alt>) -> Pv { Pv::Ways(v) }\nfn many(v: &Pv) -> bool { matches!(v, Pv::Many { .. }) }\n'
+    shim = 'const SIDE: &str = "after";\nfn make(v: BTreeSet<Alt>) -> Pv { Pv::Ways(v) }\nfn many(v: &Pv) -> bool { matches!(v, Pv::Many { .. }) }\nfn deep_in(l: Local) -> Input { Input::Unknown(l) }\n'
     # The one way out of `Many` that T17 is about can be closed. As it is, the code does what it did: the two conditions only changed places.
     once('''                if valid_owner.is_none() || old {
                     if let Some(many @ Pv::Many { .. }) = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)) {
@@ -24,7 +24,7 @@ if new:
 ''', at)
     once('let many = ways.len() > MAX_ALTS;', 'let many = lockstep::over(ways.len());', at)
 else:
-    shim = 'const SIDE: &str = "before";\nfn make(v: BTreeSet<Alt>) -> Pv { v }\nfn many(_: &Pv) -> bool { false }\n'
+    shim = 'const SIDE: &str = "before";\nfn make(v: BTreeSet<Alt>) -> Pv { v }\nfn many(_: &Pv) -> bool { false }\nfn deep_in(_: Local) -> Input { Input::Unknown }\n'
     once('if v.len() > MAX_ALTS {', 'if lockstep::over(v.len()) {', at)
     # The fixtures are private before #570.
     for f in ('alt(', 'check_src_bodies('): once(f'\n    fn {f}', f'\n    pub(super) fn {f}')

@@ -9,6 +9,8 @@ COPY = 'if let Some(many @ Pv::Many { .. }) = st.pv.get(&p.local) {\n           
 SELF = '                    Some(many @ Pv::Many { .. }) => many.clone(),\n'
 SP = '            let Some(alts) = st.pv.get(l).and_then(Pv::ways) else {\n                rep(si, format!("SP: _{} has no proven'
 FIELD = '                    None => Pv::one(alt(BTreeMap::from([(n, root)]), BTreeSet::new())),'
+DEEP = 'Input::Unknown(l) => parts.push(lost(l).unwrap_or_else(|| Pv::one(unproven()))),'
+LOST = 'let lost = |l: &Local| prev.pv.get(l).or_else(|| st.pv.get(l)).filter('
 SHARED = '.and_then(Pv::ways).is_none_or(|v| v.iter().any(|a| a.pairs.is_none()))'
 M = [  # name, a word of the test that is there for it, old, new
     # join and cap
@@ -29,7 +31,7 @@ M = [  # name, a word of the test that is there for it, old, new
     ('product: only the claims of the first', 'known_owner', PRODUCT, PRODUCT.replace(MANY, '(a, _) => Pv::Many { claims: a.claims() },')),
     ('alias: a known arena is a way out', 'made_of_a_many_value', STAYS, 'Some(o) if many && !arena_override.is_empty() =>'),
     ('alias: the arena of the result is no claim', 'made_of_a_many_value', CLAIMS, 'Pv::Many { claims: parts.iter().any(Pv::claims) }'),
-    ('alias: a Many reference is a way out', 'made_of_a_many_value', '.filter(|v| matches!(v, Pv::Many { .. }) || !is_ref && ', '.filter(|v| !is_ref && '),
+    ('alias: a Many reference is a way out', 'made_of_a_many_value', 'let known = if is_ref { lost(l) } else {', 'let known = if is_ref { None } else {'),
     ('override: a known owner is a way out', 'known_owner', STAYS, 'Some(o) if many && !new =>'),
     ('override: only the claims of the first input', 'known_owner', CLAIMS, 'Pv::Many { claims: matches!(o, Own::Dyn(_)) || parts.first().is_some_and(Pv::claims) }'),
     ('a new value with valid evidence stays Many', 'leaves_many', STAYS, 'Some(o) if many =>'),
@@ -44,7 +46,14 @@ M = [  # name, a word of the test that is there for it, old, new
     ('operand: Many names no arena, so all are fine', 'arena_of_a_many_object', '            return Some(pv.clone());', '            return Some(Pv::default());'),
     ('call: an unknown operand leaves the owner exact', 'arena_of_a_many_object', 'let exact = hidden_own.iter().all(Option::is_some);', 'let exact = true;'),
     ('call: the arena of a Many object is protected', 'proves_nothing', 'Ident::Unknown if !matches!(self.arena_alts(st, a), Some(Pv::Ways(alts)) if ', 'Ident::Unknown if matches!(self.arena_alts(st, a), Some(Pv::Ways(alts)) if !'),
-    ('match: a binding is a new value', 'matched_out_of', '            _ if inputs.iter().any(|i| matches!(i, Input::Local(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,\n', ''),
+    ('match: a binding is a new value', 'matched_out_of', '            _ if inputs.iter().any(|i| matches!(i, Input::Local(l) | Input::Unknown(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,\n', ''),
+    ('match: a binding deep in Many is a new value', 'matched_deep', 'Input::Local(l) | Input::Unknown(l) if matches!(st.pv', 'Input::Local(l) if matches!(st.pv'),
+    # reads of more than one object
+    ('deep read: a way out, as before', 'read_of_any_depth', DEEP, 'Input::Unknown(_) => parts.push(Pv::one(unproven())),'),
+    ('deep read: the claims are lost', 'read_of_any_depth', DEEP, DEEP.replace('lost(l)', 'lost(l).map(|_| Pv::Many { claims: false })')),
+    ('deep read: the ways of the holder come with it', 'read_of_any_depth', 'else { Input::Unknown(p.local) })', 'else { Input::Local(p.local) })'),
+    ('deep read: the holder as it is after the statement', 'into_its_own_holder', LOST, LOST.replace('prev.pv.get(l).or_else(|| st.pv.get(l))', 'st.pv.get(l)')),
+    ('deep read: an argument of a fresh call counts', 'counts_as_the_object', 'if fresh && matches!(i, Input::Local(_) | Input::Unknown(_)) {', 'if fresh && matches!(i, Input::Local(_)) {'),
     # readers
     ('sp_check: Many is silent', 'proves_nothing', SP, '            if matches!(st.pv.get(l), Some(Pv::Many { .. })) { continue }\n' + SP),
     ('pv_consistent: Many agrees with every owner', 'proves_nothing', '            Pv::Many { .. } => false,\n', '            Pv::Many { .. } => true,\n'),
@@ -58,7 +67,8 @@ M = [  # name, a word of the test that is there for it, old, new
     ('vec: shared objects of Many are proven', 'vec_copy', SHARED, '.is_none_or(|v| match v { Pv::Many { claims } => *claims, v => v.ways().is_none_or(|v| v.iter().any(|a| a.pairs.is_none())) })'),
     ('vec: the claims of Many are no mark', 'vec_copy', 'Pv::Ways(v) => v.iter().any(|a| a.poison),\n            Pv::Many { claims } => *claims,', 'Pv::Ways(v) => v.iter().any(|a| a.poison),\n            Pv::Many { .. } => false,'),
     ('vec: Many is not marked', 'vec_copy', 'Pv::Many { claims } => *claims = true,', 'Pv::Many { .. } => {}'),
-    ('observe: the claims are lost', 'observed_many', 'Pv::Many { claims } => (None, claims),', 'Pv::Many { .. } => (None, false),'),
+    ('observe: the claims are lost', 'observed_many', 'Some(Pv::Many { claims }) => (None, *claims),', 'Some(Pv::Many { .. }) => (None, false),'),
+    ('observe: a reference in a field of Many has no claims', 'reference_deep', 'let (pairs, poison) = match value.place().and_then(', 'let (pairs, poison) = match value.place().filter(|p| p.is_bare()).and_then('),
     ('field: the pins of a Many holder are inherited', 'field_read_through', FIELD, FIELD.replace('BTreeSet::new())', 'st.obs.keys().map(|o| Pin::Obs(*o)).collect())')),
     ('field: an earlier instance is the current one', 'field_read_through', 'Own::Dyn(n) if old =>', 'Own::Dyn(n) if old && false =>'),
     ('field: a marked one is a proof', 'field_read_through', 'let valid_owner = owner.filter(|_| !poison);', 'let valid_owner = owner;'),

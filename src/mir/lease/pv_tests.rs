@@ -329,7 +329,7 @@ fn derived(cx: &Ctx, (x, from): (Local, Local), own: Option<Own>, how: Derivatio
     let arena = |i: &Input| match i {
         Input::Arena(i) => Input::Arena(*i),
         Input::Alts(v) => Input::Alts(v.clone()),
-        Input::Unknown => Input::Unknown,
+        Input::Unknown(l) => Input::Unknown(*l),
         Input::Local(l) => Input::Local(*l),
     };
     let mut inputs: Vec<Input> = arenas.iter().map(arena).collect();
@@ -351,7 +351,7 @@ fn a_value_made_of_a_many_value_is_many() {
             for how in [Derivation::Alias, Derivation::Capture, Derivation::CallDependent] {
                 let with = |own, arenas: &[Input]| [true, false].map(|first| derived(cx, (x, holder), own, how, Some(&lost), arenas, first));
                 assert_eq!(with(None, &[]), [lost.clone(), lost.clone()], "{how:?}");
-                assert_eq!(with(None, &[Input::Unknown]), [lost.clone(), lost.clone()], "{how:?}: with something unknown");
+                assert_eq!(with(None, &[Input::Unknown(x)]), [lost.clone(), lost.clone()], "{how:?}: with something unknown");
                 assert_eq!(with(Some(lexical), &[]), [lost.clone(), lost.clone()], "{how:?}: a known arena does not decide");
                 assert_eq!(with(None, &[Input::Arena(Ident::Cur(dynamic))]), [Pv::Many { claims: true }, Pv::Many { claims: true }], "{how:?}: the arena is a claim");
             }
@@ -648,4 +648,222 @@ fn a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone() {
         run_stmt(cx, &mut st, load);
         assert_eq!(st.pv[&x], Pv::from([alt(&[(B, Root::Unrooted)], &[9])]));
     });
+}
+
+// --- reads that go through more than one object
+
+/// `x = q.p.child`, `x = w.q.p.child`, `y = x.next.next`, an enum two fields deep, and a callee that takes an object.
+const DEEP: &str = "class C { n: i32 }\nclass P { child: C }\nclass Q { p: P }\nclass W { q: Q }\nclass L {\n    next: C\n    more: P\n}\nenum E { One(c: C), Two }\nclass H { e: E }\nclass K { h: H }\nfun mk(c: C, i: i32): C { return C(i) }\n\
+fun main(): i32 {\n    val x = C(1)\n    val p = P(C(2))\n    val q = Q(P(C(3)))\n    val w = W(Q(P(C(4))))\n    val k = K(H(E.One(C(5))))\n    val a = C(6)\n    val b = mk(a, 7)\n    return x.n + p.child.n + q.p.child.n + w.q.p.child.n + b.n\n}\n";
+
+fn deep(l: Local, fields: usize) -> Place {
+    Place { local: l, proj: vec![Proj::Field(0); fields] }
+}
+
+/// The contract of #570, for a read of any depth. `Many` stays, with its claims, where nothing of its own proves the value. Ordinary ways give the value nothing of
+/// their protection as soon as the read leaves the object they are about, as before. A proven field is evidence, one deep: there is none to be had further down.
+#[test]
+fn a_read_of_any_depth_through_a_many_holder_is_many() {
+    let (tcx, bodies, _) = check_src_bodies(DEEP);
+    // Without the proof over the whole program that a field holds only what is in the arena of its holder: that one is evidence of its own.
+    let sums = Summaries::default();
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let [x, p, q, w] = ["x", "p", "q", "w"].map(|n| named(body, n));
+    let read = |holder: Local, depth: usize, v: Option<&Pv>, field: Option<Own>| {
+        let mut st = S::default();
+        st.rooted.extend([(Local(A), Own::Root), (Local(B), Own::Root)]);
+        st.pts.insert(holder, BTreeSet::from([7]));
+        st.fo.extend(field.map(|o| ((7, 0), o)));
+        st.pv.extend(v.map(|v| (holder, v.clone())));
+        st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: BTreeSet::from([Own::Dyn(Local(A))]), st: BTreeSet::from([ObsSt::Pinned]) });
+        run_stmt(&cx, &mut st, &statement(StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(deep(holder, depth))))));
+        let mut found = Vec::new();
+        cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
+        (st.pv[&x].clone(), found.is_empty())
+    };
+    assert_eq!([(p, 1), (q, 2), (w, 3)].map(|(h, d)| cx.contained(&deep(h, d))), [true, false, false], "the fixture");
+    let safe = Pv::from([alt(&[(A, by_root())], &[9])]);
+    for (holder, depth) in [(p, 1), (q, 2), (w, 3)] {
+        for lost in LOST {
+            assert_eq!(read(holder, depth, Some(&lost), None), (lost.clone(), false), "{depth} deep, nothing proven");
+        }
+        // A holder with ways, one that proves nothing, and one nobody knows: nothing of theirs comes with the value.
+        for v in [Some(&safe), Some(&marker(true)), None] {
+            assert_eq!(read(holder, depth, v, None), (Pv::one(unproven()), false), "{depth} deep, {v:?}");
+        }
+        // The owner of the first field says where the first object is. That is the value itself one deep, and not further down.
+        let own = Some(Own::Dyn(Local(B)));
+        for lost in LOST {
+            let expected = if depth == 1 { (Pv::from([alt(&[(B, by_root())], &[])]), true) } else { (lost.clone(), false) };
+            assert_eq!(read(holder, depth, Some(&lost), own), expected, "{depth} deep, the first field is proven");
+        }
+    }
+}
+
+/// `x = x.p.child` in place: the holder is read before the value takes its place.
+#[test]
+fn a_deep_read_into_its_own_holder_is_many() {
+    let (mut tcx, bodies, sums) = check_src_bodies(DEEP);
+    let mut body = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+    let (x, q) = (named(&body, "x"), named(&body, "q"));
+    let _ = &mut tcx;
+    // One local of the type of the holder on both sides; what the field is typed as does not matter to the provenance.
+    body.locals[x.0 as usize].ty = body.locals[q.0 as usize].ty;
+    let cx = make_ctx(&body, &tcx, None, &sums);
+    for lost in LOST {
+        let mut st = S::default();
+        st.pv.insert(x, lost.clone());
+        run_stmt(&cx, &mut st, &statement(StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(deep(x, 2))))));
+        assert_eq!(st.pv.get(&x), Some(&lost));
+    }
+}
+
+/// What is made of a deep read: `derive` in every category. An argument of a callee that made its result itself does not count, whether it is an object or read out of one.
+#[test]
+fn a_deep_read_counts_as_the_object_it_came_out_of() {
+    with_field_fixture(|cx, holder, x, _, _| {
+        for lost in LOST {
+            let claims = lost.claims();
+            for how in HOWS {
+                for own in [None, Some(Own::Dyn(Local(A))), Some(Own::Root)] {
+                    let of = |input: Input, v: &Pv| {
+                        let mut st = S::default();
+                        st.rooted.insert(Local(A), Own::Root);
+                        st.f.extend(own.map(|o| (x, o)));
+                        let prev = Snap { pv: BTreeMap::from([(holder, v.clone())]), ..Snap::default() };
+                        cx.derive(&mut st, &[x], &[input], how, &prev);
+                        st.pv.remove(&x).unwrap()
+                    };
+                    assert_eq!(of(Input::Unknown(holder), &lost), of(Input::Local(holder), &lost), "{how:?} {own:?} {claims}");
+                    // Of ordinary ways a deep read has nothing: the same as of a holder nobody knows.
+                    assert_eq!(of(Input::Unknown(holder), &Pv::from([alt(&[(A, by_root())], &[9])])), of(Input::Unknown(holder), &Pv::default()), "{how:?} {own:?}");
+                }
+            }
+        }
+    });
+    let (tcx, bodies, mut sums) = check_src_bodies(DEEP);
+    sums.ret_in_sink.insert("mk".into());
+    let mut body = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+    let q = named(&body, "q");
+    let bi = body.blocks.iter().position(|b| matches!(&b.term, Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) if callee == "mk")).unwrap();
+    body.blocks[bi].stmts.clear();
+    for (origin, fresh) in [(RetOrigin::Fresh, true), (RetOrigin::Unknown, false)] {
+        let mut body = body.clone();
+        let TermKind::Call { args, hidden, dest, ret_origin, .. } = &mut body.blocks[bi].term.as_mut().unwrap().kind else { unreachable!() };
+        (args[0], *hidden, *ret_origin) = (Operand::Copy(deep(q, 2)), vec![ArenaTarget::Current, ArenaTarget::Fresh(A)], origin);
+        let dest = dest.local;
+        let cx = make_ctx(&body, &tcx, None, &sums);
+        for lost in LOST {
+            let mut st = S::default();
+            st.rooted.insert(Local(A), Own::Root);
+            st.pv.insert(q, lost);
+            cx.block(bi, &mut st, &mut |_, _| {});
+            assert_eq!(st.pv[&dest], if fresh { Pv::from([alt(&[(A, by_root())], &[])]) } else { Pv::Many { claims: true } }, "{origin:?}");
+        }
+    }
+}
+
+/// `when k.h.e { One(c) => .. }`: the binding is a handle out of an object two fields deep.
+#[test]
+fn a_binding_matched_deep_in_a_many_holder_is_many() {
+    let (tcx, bodies, sums) = check_src_bodies("class C { n: i32 }\nenum E { One(c: C), Two }\nclass H { e: E }\nclass K { h: H }\nfun f(k: K): i32 {\n    return when k.h.e {\n        One(c) => { c.n }\n        Two => { 0 }\n    }\n}\nfun main(): i32 { return f(K(H(E.One(C(1))))) }\n");
+    let mut body = bodies.iter().find(|b| b.name == "f").unwrap().clone();
+    let k = named(&body, "k");
+    let (bi, bound) = body.blocks.iter().enumerate().find_map(|(i, b)| match &b.term.as_ref()?.kind {
+        TermKind::Match { arms, .. } => Some((i, arms.iter().flat_map(|a| &a.bindings).next()?.0)),
+        _ => None,
+    }).unwrap();
+    // The builder may match a copy; here the place itself is matched.
+    let TermKind::Match { scrutinee, arms } = &mut body.blocks[bi].term.as_mut().unwrap().kind else { unreachable!() };
+    let old = scrutinee.clone();
+    *scrutinee = deep(k, 2);
+    for (_, from) in arms.iter_mut().flat_map(|a| &mut a.bindings) {
+        assert_eq!(from.local, old.local);
+        *from = Place { local: k, proj: deep(k, 2).proj.into_iter().chain(from.proj[old.proj.len()..].iter().cloned()).collect() };
+    }
+    let cx = make_ctx(&body, &tcx, None, &sums);
+    let after = |v: Pv| {
+        let mut st = S::default();
+        st.pv.insert(k, v);
+        cx.block(bi, &mut st, &mut |_, _| {});
+        st.pv[&bound].clone()
+    };
+    for lost in LOST {
+        assert_eq!(after(lost.clone()), lost);
+    }
+    assert_eq!(after(marker(false)), Pv::from([alt(&[], &[])]), "ordinary ways: as before");
+}
+
+/// References out of a field, of any depth, and an observation of a field itself, which no compiler makes: it clones the reference first.
+#[test]
+fn a_reference_deep_in_a_many_holder_keeps_its_claims() {
+    let (tcx, bodies, sums) = check_src_bodies("class N { id: i32 }\nclass P { r: ArenaRef<N> }\nclass Q { p: P }\nfun f(q: Q, h: P): i32 {\n    val a = if val x = h.r { x.id } else { 0 }\n    val b = if val y = q.p.r { y.id } else { 0 }\n    return a + b\n}\nfun main(): i32 { return f(Q(P(None)), P(None)) }\n");
+    let body = bodies.iter().find(|b| b.name == "f").unwrap();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let StmtKind::Observe { obs, object, absent, .. } = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone() else { unreachable!() };
+    for (holder, depth) in [(named(body, "h"), 1), (named(body, "q"), 2)] {
+        let from = Operand::Copy(deep(holder, depth));
+        let observed = |v: &Pv| {
+            let mut st = S { pv: BTreeMap::from([(holder, v.clone())]), ..S::default() };
+            assert_eq!(cx.ref_val_pairs(&st, &from).claims(), v.claims() && (depth == 1 || matches!(v, Pv::Many { .. })), "{depth} {v:?}");
+            run_stmt(&cx, &mut st, &statement(StmtKind::Observe { obs, object, absent, value: from.clone() }));
+            st.pv[&object].clone()
+        };
+        let pinned = |poison| Pv::one(Alt { pairs: None, obs: BTreeSet::from([Pin::Obs(obs)]), poison });
+        for lost in LOST {
+            assert_eq!(cx.ref_val_pairs(&S { pv: BTreeMap::from([(holder, lost.clone())]), ..S::default() }, &from), lost, "{depth}");
+            assert_eq!(observed(&lost), pinned(lost.claims()), "{depth}");
+        }
+        assert_eq!(observed(&Pv::from([alt(&[(A, by_root())], &[])])), pinned(false), "{depth}: ordinary ways, as before");
+    }
+}
+
+/// The domain and its join are what they were, so an entry still grows ten times at most and `pv` ends, whatever a read makes of its holder. This read is monotone besides: a holder
+/// that knows less gives a value that knows no more. And in a loop a claim that reaches the holder late arrives at the value.
+#[test]
+fn a_deep_read_is_monotone_and_ends_in_a_loop() {
+    let (tcx, bodies, sums) = check_src_bodies(DEEP);
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    let cx = make_ctx(body, &tcx, None, &sums);
+    let [x, a, q, w] = ["x", "a", "q", "w"].map(|n| named(body, n));
+    let read = |st: &mut S, holder: Local, depth: usize| drop(run_stmt(&cx, st, &statement(StmtKind::Assign(Place::local(x), Rvalue::Use(Operand::Copy(deep(holder, depth)))))));
+    let all = values();
+    for (holder, depth) in [(q, 2), (w, 3)] {
+        let made: Vec<Pv> = all.iter().map(|v| {
+            let mut st = S { pv: v.iter().map(|v| (holder, v.clone())).collect(), ..S::default() };
+            read(&mut st, holder, depth);
+            st.pv[&x].clone()
+        }).collect();
+        for (v, of_v) in all.iter().zip(&made) {
+            for (u, of_u) in all.iter().zip(&made) {
+                assert!(!leq(v.as_ref(), u.as_ref()) || leq(Some(of_v), Some(of_u)), "{depth}: {v:?} is below {u:?}, {of_v:?} is not below {of_u:?}");
+            }
+        }
+    }
+    // 0 -> 1 -> 2 -> 1, 1 -> 3. In the loop `x` is read out of `q`, which may then be `a`, and `a` may be `w`: `q` has its ninth way in the first round and a claim in the second.
+    let mut entry = S::default();
+    entry.pv.extend([(q, (0..8).map(|n| alt(&[], &[n])).collect()), (a, Pv::one(alt(&[], &[8]))), (w, Pv::one(alt(&[(B, by_root())], &[]))), (x, Pv::one(unproven()))]);
+    let (visits, last) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+    fixpoint(
+        entry,
+        &|bi, st: &mut S, _| {
+            visits.set(visits.get() + 1);
+            assert!(visits.get() < 200, "no end");
+            if bi == 2 {
+                read(st, q, 2);
+                for (d, s) in [(q, a), (a, w)] {
+                    let v = st.pv[&d].clone().join(&st.pv[&s]);
+                    st.pv.insert(d, v);
+                }
+            }
+            if bi == 3 {
+                last.borrow_mut().push(st.pv[&x].clone());
+            }
+        },
+        &|bi, st| [vec![1], vec![2, 3], vec![1], vec![]][bi].iter().map(|n| (BlockId(*n), st.clone())).collect(),
+        &join,
+    );
+    let last = last.into_inner();
+    assert!(last.contains(&Pv::Many { claims: false }) && last.last() == Some(&Pv::Many { claims: true }), "{last:?}");
 }

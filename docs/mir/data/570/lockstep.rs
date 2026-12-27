@@ -15,7 +15,7 @@
 use super::tests::{alt, check_src_bodies};
 use super::*;
 
-const PROGRAM: &str = "class C { n: i32 }\nclass P { child: C }\nfun main(): i32 {\n    val x = C(1)\n    val y = C(2)\n    val h = P(C(3))\n    val g = P(C(4))\n    var r: ArenaRef<C> = C(5)\n    var q: ArenaRef<C> = C(6)\n    val a = Vec::<i32>()\n    val b = Vec::<i32>()\n    val n = if val o = r { o.n } else { 0 }\n    r = q\n    return x.n + y.n + h.child.n + g.child.n + a.len() + b.len() + n\n}\n";
+const PROGRAM: &str = "class C { n: i32 }\nclass P { child: C }\nclass Q { p: P }\nfun main(): i32 {\n    val x = C(1)\n    val y = C(2)\n    val h = P(C(3))\n    val g = P(C(4))\n    val w = Q(P(C(7)))\n    var r: ArenaRef<C> = C(5)\n    var q: ArenaRef<C> = C(6)\n    val a = Vec::<i32>()\n    val b = Vec::<i32>()\n    val n = if val o = r { o.n } else { 0 }\n    r = q\n    return x.n + y.n + h.child.n + g.child.n + w.p.child.n + a.len() + b.len() + n\n}\n";
 
 const ARENAS: [u32; 3] = [200, 201, 202];
 
@@ -132,6 +132,8 @@ struct Names {
     y: Local,
     h: Local,
     g: Local,
+    /// Its field holds an object whose field is read: two class fields deep.
+    w: Local,
     o: Local,
     r: Local,
     q: Local,
@@ -145,11 +147,16 @@ impl Names {
     fn of(body: &Body) -> Names {
         let named = |n: &str| Local(body.locals.iter().position(|l| l.name.as_deref() == Some(n)).unwrap() as u32);
         let StmtKind::Observe { obs, object: o, absent, .. } = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone() else { unreachable!() };
-        Names { x: named("x"), y: named("y"), h: named("h"), g: named("g"), o, r: named("r"), q: named("q"), a: named("a"), b: named("b"), obs, absent }
+        Names { x: named("x"), y: named("y"), h: named("h"), g: named("g"), w: named("w"), o, r: named("r"), q: named("q"), a: named("a"), b: named("b"), obs, absent }
     }
 
     fn proven(&self, rng: &mut Rng) -> S {
-        proven(rng, &[self.x, self.y, self.h, self.g], &[self.r, self.q], &[self.a, self.b])
+        let mut st = proven(rng, &[self.x, self.y, self.h, self.g], &[self.r, self.q, self.w], &[self.a, self.b]);
+        let at = rng.one(&ARENAS[..2]);
+        st.f.insert(self.w, Own::Dyn(Local(at)));
+        st.pv.insert(self.w, make(BTreeSet::from([alt(&[(at, Root::By(BTreeSet::from([Own::Root])))], &[])])));
+        st.pts.insert(self.w, BTreeSet::from([14]));
+        st
     }
 }
 
@@ -230,8 +237,8 @@ fn lines(body: &Body, tcx: &TyCtx, sums: &Summaries, name: &str, f: &dyn Fn(&Ctx
 
 fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
     let n = Names::of(cx.body);
-    let Names { x, y, h, g, o, r, q, a, b, obs, absent } = n;
-    let (objects, all) = ([x, y, h, g, o], [x, y, h, g, o, r, q, a, b]);
+    let Names { x, y, h, g, w, o, r, q, a, b, obs, absent } = n;
+    let (objects, all) = ([x, y, h, g, w, o], [x, y, h, g, w, w, o, r, q, a, b]);
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let rng = &mut rng;
     let mut lanes: Vec<S> = (0..3).map(|_| n.proven(rng)).collect();
@@ -241,8 +248,8 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
         let (mut lane, other) = (lanes[i].clone(), lanes[j].clone());
         let arena = |rng: &mut Rng| rng.one(&[ArenaTarget::Fresh(ARENAS[0]), ArenaTarget::Fresh(ARENAS[1]), ArenaTarget::Current, ArenaTarget::ObjectArena(h), ArenaTarget::ObjectArena(x), ArenaTarget::Home(y)]);
         let site = 1 + rng.to(4) as u32;
-        let op = rng.to(27);
-        let name = ["set", "set", "set", "set", "join", "join", "join", "join", "join", "clone", "clone", "alias", "alias", "store", "load", "load", "create", "root", "observe", "end", "vec", "alloc", "derive", "derive", "proven", "proven", "field"][op];
+        let op = rng.to(29);
+        let name = ["set", "set", "set", "set", "join", "join", "join", "join", "join", "clone", "clone", "alias", "alias", "store", "load", "load", "create", "root", "observe", "end", "vec", "alloc", "derive", "derive", "proven", "proven", "field", "deep", "deep"][op];
         run.step(cx, &n, name, i, &mut lane, |st| match op {
             // What T17 is about: more ways of a holder than are kept, some more, a read of its field, and more ways of what was read.
             26 => {
@@ -256,6 +263,7 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
                 more(st, x, 3);
             }
             24 | 25 => *st = n.proven(rng),
+            27 | 28 => act(cx, st, StmtKind::Assign(Place::local(rng.one(&[x, y])), copy(Place { local: w, proj: vec![Proj::Field(0), Proj::Field(0)] })), site),
             // Up to eight ways at once: with a join the limit is near.
             0..=3 => {
                 let (l, n) = (rng.one(&all), 1 + rng.to(8));
@@ -311,7 +319,7 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
                 let mut inputs = Vec::new();
                 for _ in 0..1 + rng.to(3) {
                     inputs.push(match rng.to(8) {
-                        0 => Input::Unknown,
+                        0 => deep_in(rng.one(&[w, h])),
                         1 => Input::Arena(Ident::Cur(Own::Dyn(n))),
                         2 => Input::Arena(Ident::Old(n)),
                         3 => Input::Arena(Ident::Unknown),

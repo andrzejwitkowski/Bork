@@ -73,8 +73,8 @@ with tempfile.TemporaryDirectory(prefix='two words ') as t:
         out = new(); got = end(start('planted.sh', t / base, out, 2, **more)); (h / 'lockstep.py').write_text((HERE / 'lockstep.py').read_text())
         have = [l.split('\t')[0] for l in out.read_text().split('\n')[:-1]]
         check(f'planted.sh, {name}: exit {code}, {len(lines)} lines', got[0] == code and have == lines and words in got[1] and clean(), (got[0], have, got[1][-400:]))
-    planted('a difference without a proof', 0, ['detected'] * 10, LEAVE=t / 'none')
-    planted('every difference explained', 1, ['not detected'] * 10, LEAVE=t / 'proof')
+    planted('a difference without a proof', 0, ['detected'] * 11, LEAVE=t / 'none')
+    planted('every difference explained', 1, ['not detected'] * 11, LEAVE=t / 'proof')
     planted('the file of the base is cut off', 2, [], 'FAIL', base='cut', LEAVE=t / 'none')
     planted('there is no file of the base', 2, [], 'FAIL', base='nowhere', LEAVE=t / 'none')
     planted('another number of sequences', 2, [], 'not the same steps', base='three', LEAVE=t / 'none')

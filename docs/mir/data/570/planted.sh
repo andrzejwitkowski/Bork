@@ -15,7 +15,7 @@ while true; do
 import sys
 ns = {}; exec(open(sys.argv[1]).read().split('root = pathlib')[0], ns)
 want = ['sp_check: Many is silent', 'pv_consistent: Many agrees with every owner', 'operand: a Many object does not count', 'bind: an earlier instance is forgotten', 'copy: static storage', 'join: Many gets ways back',
-        'field: a marked one is a proof', 'field: an earlier instance is the current one', 'field: the pins of a Many holder are inherited', 'override: a known owner is a way out']
+        'field: a marked one is a proof', 'field: an earlier instance is the current one', 'field: the pins of a Many holder are inherited', 'deep read: the ways of the holder come with it', 'override: a known owner is a way out']
 if int(sys.argv[2]) >= len(want): sys.exit(0)
 (m,) = [m for m in ns['M'] if m[0] == want[int(sys.argv[2])]]; p = 'src/mir/lease.rs'; s = open(p).read(); at = s.index('\nmod tests {'); assert s[:at].count(m[2]) == 1
 open(p, 'w').write(s[:at].replace(m[2], m[3]) + s[at:]); print(m[0])

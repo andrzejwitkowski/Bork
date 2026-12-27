@@ -2416,9 +2416,9 @@ enum Ident {
 /// What a pointer local's provenance is derived from.
 enum Input {
     Local(Local),
-    /// A pointer read through a projection that leaves the holder's arena (a second class field, an element): where its
-    /// payload lives is not known, so nothing is derived from the holder.
-    Unknown,
+    /// A pointer read out of this local through a projection that leaves its arena (a second class field, an element): where its
+    /// payload lives is not known, so nothing is derived from the holder but that it is `Many` (#570).
+    Unknown(Local),
     Arena(Ident),
     /// An arena operand with no unique identity whose every feasible arena is named by these alternatives (pre-call state,
     /// observation pins stripped: a pin protects the operand's own payload, not what the callee builds). `Many`: they are not known.
@@ -4475,7 +4475,7 @@ impl Ctx<'_> {
             TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args => Derivation::CallFresh,
             TermKind::Call { .. } | TermKind::CallClosure { .. } => Derivation::CallDependent,
             // A binding is the handle it was matched out of, in no arena of its own: out of a `Many` value it is that value (#570).
-            _ if inputs.iter().any(|i| matches!(i, Input::Local(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,
+            _ if inputs.iter().any(|i| matches!(i, Input::Local(l) | Input::Unknown(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,
             _ => Derivation::Bind,
         };
         self.derive(st, &defs, &inputs, how, &prev);
@@ -4697,7 +4697,7 @@ impl Ctx<'_> {
                 if !p.is_bare() && self.place_ty(p).is_some_and(|t| !self.tcx.uses_arena_storage(t) && !self.tcx.is_managed_ref(t)) {
                     return None;
                 }
-                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown })
+                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown(p.local) })
             }
             _ => None,
         }
@@ -4813,8 +4813,10 @@ impl Ctx<'_> {
             // Arena operands that name an earlier instance or cannot be proven: they override what `st.f` says.
             let mut arena_override: Vec<Alt> = Vec::new();
             let mut seen: BTreeSet<Local> = BTreeSet::new();
+            // `Many`, as it was before the statement overwrote anything: what is made of it stays `Many`, whatever else the input says.
+            let lost = |l: &Local| prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| matches!(v, Pv::Many { .. })).cloned();
             for i in inputs {
-                if fresh && matches!(i, Input::Local(_) | Input::Unknown) {
+                if fresh && matches!(i, Input::Local(_) | Input::Unknown(_)) {
                     continue;
                 }
                 match i {
@@ -4831,7 +4833,7 @@ impl Ctx<'_> {
                         }
                         (Ident::Cur(_), Some(_)) => {}
                     },
-                    Input::Unknown => parts.push(Pv::one(unproven())),
+                    Input::Unknown(l) => parts.push(lost(l).unwrap_or_else(|| Pv::one(unproven()))),
                     Input::Alts(alts) => {
                         if matches!(alts, Pv::Many { .. }) {
                             arena_override.push(unproven());
@@ -4850,8 +4852,8 @@ impl Ctx<'_> {
                         if is_ref && how.refs_ok() {
                             continue;
                         }
-                        let known = prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| matches!(v, Pv::Many { .. }) || !is_ref && **v != Pv::default());
-                        parts.push(known.cloned().unwrap_or_else(|| Pv::one(unproven())));
+                        let known = if is_ref { lost(l) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| **v != Pv::default()).cloned() };
+                        parts.push(known.unwrap_or_else(|| Pv::one(unproven())));
                     }
                 }
             }
@@ -5999,12 +6001,10 @@ impl Ctx<'_> {
             // instances), never by where the reference itself is stored: a reference cloned out of a field of a dynamic
             // object into a lexical temporary still points into the dynamic arena. A reference this body cannot name (a
             // projected place, an unknown target) has unproven provenance.
-            let (pairs, poison) = match ty {
-                Some(t) if self.tcx.is_managed_ref(t) => match self.ref_val_pairs(st, value) {
-                    Pv::Ways(v) => (v.into_iter().next().and_then(|a| a.pairs), false),
-                    // The pin is new and holds; where the target lives was given up, and its claims stay on the payload (#570).
-                    Pv::Many { claims } => (None, claims),
-                },
+            let (pairs, poison) = match value.place().and_then(|p| st.pv.get(&p.local)) {
+                // The pin is new and holds; where the target lives was given up, and its claims stay on the payload (#570).
+                Some(Pv::Many { claims }) => (None, *claims),
+                _ if ty.is_some_and(|t| self.tcx.is_managed_ref(t)) => (self.ref_val_pairs(st, value).ways().and_then(|v| v.first()?.pairs.clone()), false),
                 _ => (None, false),
             };
             st.pv.insert(*object, Pv::one(Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs, poison }));
