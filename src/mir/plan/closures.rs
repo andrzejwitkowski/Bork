@@ -611,6 +611,18 @@ mod tests {
         plan.allocations.iter().any(|a| a.class_name == "N" && a.class == ArenaClass::Dynamic && a.lifetime_domain == LifetimeDomain::Program)
     }
 
+    /// INV-1: a variable that may receive what a call passes or a closure returns says so, whatever else promotes it.
+    #[test]
+    fn a_value_from_a_call_parameter_or_a_closure_result_is_marked_unknown() {
+        for name in ["big_param_some", "closure_returns_fresh"] {
+            let (bodies, tcx) = lower(&fixture(name));
+            let (st, _) = settle(&bodies, &tcx);
+            let id = bodies.iter().position(|b| b.name == "main").unwrap();
+            let w = bodies[id].locals.iter().position(|d| d.name.as_deref() == Some("w")).unwrap();
+            assert!(st.org[&(id, Local(w as u32))].contains(&OUTSIDE), "{name}: {:?}", st.org[&(id, Local(w as u32))]);
+        }
+    }
+
     #[test]
     fn a_write_of_nothing_is_still_a_write() {
         let (bodies, tcx) = lower(&fixture("overwritten_with_none"));

@@ -102,6 +102,7 @@ const MATRIX: &[(&str, &str, Why)] = &[
     ("obj_to_ref_same_region", "N(7)", Why::Stays), ("obj_to_ref", "N(7)", Why::Escapes),
     ("plain_nested_argument", "Hd(", Why::Before),
     ("owner_from_payload", "N(7)", Why::Escapes),
+    ("same_region_program_init", "N(7)", Why::Stays), ("nested_then_copy", "N(7)", Why::Escapes),
 ];
 
 /// Whether the allocation whose source text is `needle` is program-lived.

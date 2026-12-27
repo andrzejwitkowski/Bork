@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""#565: each mutation breaks one rule of the planner and has to turn the named test red.
+
+Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/565/mutate.py [number..]`.
+A mutant listed with a reason is equivalent: it changes no verdict, and the reason says why.
+The source file is restored after every mutation."""
+import os
+import pathlib
+import subprocess
+import sys
+
+PLAN, CLOSURES = "src/mir/plan.rs", "src/mir/plan/closures.rs"
+CARGO = ["cargo", "test", "--features", "codegen"]
+
+
+def matrix():
+    return CARGO + ["--test", "closure_writes", "the_plan"], {}
+
+
+def runs(*names):
+    return CARGO + ["--test", "closure_writes", "every_fixture"], {"CLOSURE_WRITES": ",".join(names)}
+
+
+def unit(name):
+    return CARGO + ["--lib", name], {}
+
+
+MUTATIONS = [
+    ("a store into a captured variable adds no origin", PLAN,
+     "            self.st.mark_dynamic(&targets);\n            self.add(slot.local, &targets);\n            return;",
+     "            self.st.mark_dynamic(&targets);\n            return;", matrix()),
+    ("a bare store into a captured variable makes an edge", PLAN,
+     "        if slot.is_bare() && self.st.caps.param(self.id, slot.local).is_some() {", "        if false {", matrix()),
+    ("a call destination is not unfollowed", PLAN,
+     "                        unfollowed.extend(defs.iter().copied());\n                        seeds.extend(defs);\n                    }\n                }\n            }",
+     "                        seeds.extend(defs);\n                    }\n                }\n            }", unit("a_call_writing_the_captured_variable")),
+    ("a capture by address says no Rebind", PLAN,
+     "if mode == crate::hir::CaptureMode::ByAddress && !sources.is_empty() {", "if false && !sources.is_empty() {", runs("later_copy", "block")),
+    ("InPlace writes go to the creator's variable", PLAN,
+     "Some((_, crate::hir::CaptureMode::InPlace)) => Owner::Env,", "Some((v, crate::hir::CaptureMode::InPlace)) => Owner::Var(v),", matrix()),
+    ("a lease of a written variable takes the body's region", PLAN,
+     "Some((v, crate::hir::CaptureMode::ByAddress)) => Owner::Var(v),", "Some((_, crate::hir::CaptureMode::ByAddress)) => Owner::Region(self.body.locals[l.0 as usize].region),", runs("own_alloc", "own_alloc_val")),
+    ("contents reach only objects and fields", CLOSURES,
+     "Some(o) if st.deep.contains(&n) => st.reach_all(o),", "Some(o) if st.deep.contains(&n) => st.reach(o),", matrix()),
+    ("an argument of a closure call keeps what it holds", CLOSURES,
+     "            let refs = self.closure_value_refs(a);\n            self.st.escape_refs(&refs);", "            let refs = self.closure_value_refs(a);", matrix()),
+    ("a parameter of a call brings nothing", CLOSURES,
+     "                    None => Origins::from([OUTSIDE]),", "                    None => Origins::new(),", unit("marked_unknown")),
+    ("a closure call result is only what it holds", CLOSURES,
+     "            value.insert(OUTSIDE);\n            self.add(dest.local, &value);", "            self.add(dest.local, &value);", unit("marked_unknown")),
+    ("a write is not handed on through a closure", CLOSURES,
+     "                        if captured.contains(&(id, p.local)) && !c.rewritten.contains(&(id, p.local)) && writes(&c.rewritten, function, j) {",
+     "                        if false {", runs("nested_then_copy")),
+    ("a Ref handed to a named call escapes the closure", PLAN,
+     "pass.st.mark_program_quiet(&v);", "pass.st.mark_program(&v);", matrix()),
+    ("a returned reference escapes the closure", PLAN,
+     "            if self.tcx.is_managed_ref(decl.ty) {\n                self.st.mark_program_quiet(value);", "            if self.tcx.is_managed_ref(decl.ty) {\n                self.st.mark_program(value);", matrix()),
+    ("escapes are not part of the size", PLAN, "            + self.escapes.len()\n", "", unit("every_new_monotone_set")),
+    ("open variables are not part of the size", PLAN, "            + self.open.len()\n", "", unit("every_new_monotone_set")),
+    ("refs_escape is not part of the size", PLAN, "            + self.refs_escape.len()\n", "", unit("every_new_monotone_set")),
+    ("a write through OUTSIDE vanishes", PLAN,
+     "        if owner != OUTSIDE {\n            return self.obj.hold(owner, held);\n        }\n",
+     "        if owner != OUTSIDE {\n            return self.obj.hold(owner, held);\n        }\n        if owner == OUTSIDE {\n            return;\n        }\n", unit("a_write_through_outside")),
+    ("OUTSIDE keys a fact", PLAN, "        if owner != OUTSIDE {\n            return self.obj.hold(owner, held);", "        if true {\n            return self.obj.hold(owner, held);", unit("a_write_through_outside")),
+    ("OUTSIDE is proof", PLAN, "!owners.is_empty() && !owners.contains(&OUTSIDE)", "!owners.is_empty()", unit("a_set_with_outside")),
+    ("OUTSIDE is lost on return", PLAN,
+     "            if *n == OUTSIDE {\n                put(vec![*b], Fact::Returned(*n));", "            if false {\n                put(vec![*b], Fact::Returned(*n));", unit("returns_from_outside")),
+    ("rewritten is only the writes that add origins", CLOSURES,
+     "                    Use::Def(p) if replaces(body, tcx, p) => p.local,", "                    Use::Def(p) if replaces(body, tcx, p) && false => p.local,", unit("a_write_of_nothing")),
+    ("a write by a terminator is not seen", CLOSURES,
+     "                if let Some(t) = &block.term {\n                    t.kind.walk(&mut write);\n                }\n", "", unit("a_call_writing_the_captured_variable")),
+    ("an owner not yet known promotes", CLOSURES,
+     "                            if holders.is_empty() {\n                                continue;\n                            }\n", "", matrix()),
+    ("the environment keeps nothing", CLOSURES,
+     "                            if dst.is_bare() {\n                                self.add(dst.local, &targets);\n                            }\n", "", runs("env_two", "env_passed", "inplace_ref"),
+     "what a body can write into its environment is already in the environment's origins: its captures, or OUTSIDE"),
+    ("closures in fields are not replayed", CLOSURES,
+     "                Fact::FieldCaps(a, i, bs) => {\n                    let t = union(self.st, bs);\n                    for x in map(self.st, *a) {\n                        self.st.hold(x, Held::Caps(*i, &t));\n                    }\n                }",
+     "                Fact::FieldCaps(..) => {}", matrix()),
+    ("the index is built once", PLAN,
+     "        let facts = st.facts();\n        st.index = Index::of(st);", "        let facts = st.facts();", matrix()),
+    ("nothing is open", PLAN, "        st.open.insert((id, l));", "        let _ = l;", runs("owner_from_payload", "mixed_known_unknown", "id_call")),
+]
+
+
+def main():
+    only = sys.argv[1:]
+    out = []
+    for i, (name, path, old, new, (cmd, env), *equivalent) in enumerate(MUTATIONS):
+        if only and str(i) not in only:
+            continue
+        source = pathlib.Path(path)
+        text = source.read_text()
+        if text.count(old) != 1:
+            out.append(f"{i}\tBAD PATTERN ({text.count(old)})\t{name}")
+            print(out[-1], flush=True)
+            continue
+        source.write_text(text.replace(old, new))
+        try:
+            run = subprocess.run(cmd, env={**os.environ, **env}, capture_output=True, text=True)
+        finally:
+            source.write_text(text)
+        log = run.stdout + run.stderr
+        if run.returncode == 0:
+            verdict = "equivalent" if equivalent else "SURVIVED"
+        elif "could not compile" in log:
+            verdict = "DID NOT COMPILE"
+        else:
+            verdict = "caught"
+        out.append(f"{i}\t{verdict}\t{name}\t{' '.join(cmd[4:])} {env.get('CLOSURE_WRITES', '')}".rstrip())
+        if equivalent:
+            out[-1] += f"\n\t{equivalent[0]}"
+        print(out[-1], flush=True)
+    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE")}
+    print(f"{len(out)} mutations: {counts}")
+
+
+main()

@@ -1,0 +1,53 @@
+# #565: what a closure writes through a capture reaches the planner
+
+Plan: [revision 2](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125085747) and its
+[supplement](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125428199). Base `main` @ `0aa4edf`.
+This is PR A (the planner). The environment of a written closure still lives in the closure's own region until PR B
+(`s7_callable`, `x565_env_i32_churn`).
+
+| file | |
+|---|---|
+| `base.tsv` | what the compiler of `0aa4edf` did with every program of `tests/fixtures/closure_writes`: release, and `-g` with the lease audit |
+| `cases.tsv` | the programs of #565 as they are and with the arena of `n` made scoped again, for `../569/e0.rs` and for #533 |
+| `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red |
+| `cost.rs`, `cost.txt` | the planner's time on the corpus and on generated programs, base against this PR |
+
+The programs, their exit codes and the placement matrix (why each object is program-lived or not) are in
+`tests/closure_writes.rs` and `tests/fixtures/closure_writes`.
+
+## What works that did not
+
+Of the 98 programs of `base.tsv` the base gave the wanted exit for 44 (one fixture was corrected after the measurement:
+`never_called` returns 0). Two of them are refused with and without a closure and stay refused
+(`tests/fixtures/closure_writes_refused`: a `Ref` read back out of a counted object, a shape of #577).
+
+## Where the implementation differs from the approved plan
+
+- No `Passed` fact. `State` keeps which program-lived nodes really escape; a rule the body's own verification needs (a
+  `Ref` handed to a named call or returned) marks a node program-lived without marking it escaping, and a closure literal
+  replays only escapes. Named calls are followed exactly as before.
+- What a body stores into an argument of its call is not replayed at the literal (the object lives with that argument, and
+  the argument is judged where the call is made); only what comes from a capture leaves through it.
+- A lease of the written variable is taken only when the variable is a handle (a reference or a callable): an object is
+  built where its variable lives.
+- `analyse_caps` no longer carries provenance into a local of plain data (as `Pass::add` already did not): an `i32` read
+  out of an object and returned made the object program-lived.
+- A captured value the analysis knows nothing at all about is replayed as holding something from outside; a written
+  variable is judged more strictly (any call result is unknown).
+
+## Three older rules that promote from a set that is still empty (not changed here)
+
+`add_ref_edges` (no source yet), `confine_as` (no owner object yet) and `ct_inc` in `analyse_caps` read an empty set as
+"unknown" in an early round and promote for good. Direct code meets them; the new rules skip an empty set and are
+judged again on the settled state. To look at after RFC 0009 (label `analyze post refactor`).
+
+`owner_known_called` keeps `n` in its arena, `owner_from_call_called` does not, and the difference is only where `t`
+comes from. The same write without a closure promotes `n` even for `mk0()`; the closure of
+`owner_from_call_not_called` does not. Two calls deeper (`owner_from_deep_call_not_called`) the instance is shared with
+the callee's own (the depth cap of `clone_node`), whose return carries what the field captures.
+
+## Precision
+
+Kept in their arena: a write between variables of one region, a captured value nothing writes, a closure that only reads,
+a variable of an environment (`move` `FnMut`), an argument of a call. Program-lived: what a closure that may be called
+later stores outward, also when it never is.

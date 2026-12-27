@@ -1,0 +1,17 @@
+# name	program	edits	exit code of the program
+s7_block	s7_block	-	7
+s7_block_scoped	s7_block	scope?:main:N:0	7
+s7_closure	s7_closure	-	3
+s7_closure_scoped	s7_closure	scope?:main:N:0	3
+s7_pair_outer	s7_pair_outer	-	7
+s7_pair_outer_scoped	s7_pair_outer	scope?:main:N:0	7
+s7_swap	s7_swap	-	7
+s7_swap_scoped	s7_swap	scope?:main:N:0	7
+s7_byvalue	s7_byvalue	-	7
+s7_byvalue_scoped	s7_byvalue	scope?:main:N:0	7
+s7_returns	s7_returns	-	7
+s7_returns_scoped	s7_returns	scope?:main:N:0	7
+loop_565	loop_565	-	21
+loop_565_scoped	loop_565	scope?:main:N:0	21
+x565_conv2	x565_conv2	-	0
+x565_conv2_scoped	x565_conv2	scope?:main:N:0	0

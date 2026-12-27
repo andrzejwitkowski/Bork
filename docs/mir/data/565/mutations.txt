@@ -1,0 +1,29 @@
+0	caught	a store into a captured variable adds no origin	--test closure_writes the_plan
+1	caught	a bare store into a captured variable makes an edge	--test closure_writes the_plan
+2	caught	a call destination is not unfollowed	--lib a_call_writing_the_captured_variable
+3	caught	a capture by address says no Rebind	--test closure_writes every_fixture later_copy,block
+4	caught	InPlace writes go to the creator's variable	--test closure_writes the_plan
+5	caught	a lease of a written variable takes the body's region	--test closure_writes every_fixture own_alloc,own_alloc_val
+6	caught	contents reach only objects and fields	--test closure_writes the_plan
+7	caught	an argument of a closure call keeps what it holds	--test closure_writes the_plan
+8	caught	a parameter of a call brings nothing	--lib marked_unknown
+9	caught	a closure call result is only what it holds	--lib marked_unknown
+10	caught	a write is not handed on through a closure	--test closure_writes every_fixture nested_then_copy
+11	caught	a Ref handed to a named call escapes the closure	--test closure_writes the_plan
+12	caught	a returned reference escapes the closure	--test closure_writes the_plan
+13	caught	escapes are not part of the size	--lib every_new_monotone_set
+14	caught	open variables are not part of the size	--lib every_new_monotone_set
+15	caught	refs_escape is not part of the size	--lib every_new_monotone_set
+16	caught	a write through OUTSIDE vanishes	--lib a_write_through_outside
+17	caught	OUTSIDE keys a fact	--lib a_write_through_outside
+18	caught	OUTSIDE is proof	--lib a_set_with_outside
+19	caught	OUTSIDE is lost on return	--lib returns_from_outside
+20	caught	rewritten is only the writes that add origins	--lib a_write_of_nothing
+21	caught	a write by a terminator is not seen	--lib a_call_writing_the_captured_variable
+22	caught	an owner not yet known promotes	--test closure_writes the_plan
+23	equivalent	the environment keeps nothing	--test closure_writes every_fixture env_two,env_passed,inplace_ref
+	what a body can write into its environment is already in the environment's origins: its captures, or OUTSIDE
+24	caught	closures in fields are not replayed	--test closure_writes the_plan
+25	caught	the index is built once	--test closure_writes the_plan
+26	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
+27 mutations: {'caught': 26, 'equivalent': 1, 'SURVIVED': 0, 'DID NOT COMPILE': 0}
