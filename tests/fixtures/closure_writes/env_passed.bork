@@ -1,0 +1,15 @@
+// exit: 7
+class N { id: i32 }
+fun run(f: FnMut() -> i32): i32 {
+    val a = f()
+    return f()
+}
+fun main(): i32 {
+    val n: ArenaRef<N> = N(7)
+    var f = move (n) { ->
+        var q: ArenaRef<N> = None
+        q = n
+        if val x = q { x.id } else { 0 }
+    }
+    return run(move f)
+}

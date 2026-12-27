@@ -1576,6 +1576,8 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     for (id, body) in bodies.iter().enumerate() {
         let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
         let mut seeds: HashSet<Local> = HashSet::new();
+        // What an operation the analysis cannot follow wrote: unknown even where it is a parameter.
+        let mut unfollowed: HashSet<Local> = HashSet::new();
         let mut flows: Vec<(Local, Local)> = Vec::new();
         let mut defined: HashSet<Local> = HashSet::new();
         {
@@ -1624,6 +1626,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                         }
                         StmtKind::Intrinsic { op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, dst: Some(d), .. } => {
                             seeds.insert(d.local);
+                            unfollowed.insert(d.local);
                         }
                         _ => {}
                     }
@@ -1641,6 +1644,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                         _ => None,
                     };
                     if read.is_some() {
+                        unfollowed.extend(defs.iter().copied());
                         seeds.extend(defs);
                     }
                 }
@@ -1656,6 +1660,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                     }
                     let defs = scan(&mut flows, &mut defined, &mut |f| t.kind.walk(f));
                     if matches!(t.kind, TermKind::Call { .. } | TermKind::CallClosure { .. }) {
+                        unfollowed.extend(defs.iter().copied());
                         seeds.extend(defs);
                     }
                 }
@@ -1688,7 +1693,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
         if unresolved.contains(&body.ret) {
             ret_unres.insert(id);
         }
-        open_captures(body, id, tcx, st, &seeds, &empty, &flows);
+        open_captures(body, id, tcx, st, &unfollowed, &empty, &flows);
         // A write of an unresolved value taints the field it writes, for every alias of the owner: `RefOp::Store` for
         // `Ref` fields, a plain `Assign` through a field projection for object fields (`store_owned`).
         let mut tainted: Vec<(Option<Vec<NodeId>>, u32)> = Vec::new();
@@ -1779,7 +1784,7 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
 
 /// #565: on the settled state, a captured variable or a captured value that holds something nobody can name. A written
 /// variable then takes `OUTSIDE` and whatever flows into it, which has to outlive it.
-fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, seeds: &HashSet<Local>, empty: &HashSet<Local>, flows: &[(Local, Local)]) {
+fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed: &HashSet<Local>, empty: &HashSet<Local>, flows: &[(Local, Local)]) {
     let watched: Vec<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| st.caps.tracks(id, *l)).collect();
     if watched.is_empty() {
         return;
@@ -1801,7 +1806,7 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, seeds: &Ha
     // Nothing at all is known of these: what a captured value may be is then no better than "from outside".
     let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());
     // A written variable is stricter: a call's result may be anything even where some of it is known (`w = same(n)`).
-    let unknown = grow(lost.iter().copied().chain(seeds.iter().copied().filter(|l| !arg(*l))).collect());
+    let unknown = grow(lost.iter().chain(unfollowed).copied().collect());
     for l in watched.into_iter().filter(|l| carrying(*l)) {
         let written = st.caps.rewritten.contains(&(id, l));
         if !(if written { &unknown } else { &lost }).contains(&l) {

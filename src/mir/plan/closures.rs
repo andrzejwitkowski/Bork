@@ -466,3 +466,193 @@ impl Pass<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mir::plan::objects::Identity;
+    use crate::mir::plan::{derive_memory_plan, proves, settle, ArenaClass, LifetimeDomain};
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{}/tests/fixtures/closure_writes/{name}.bork", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn lower(src: &str) -> (Vec<Body>, TyCtx) {
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize_unchecked(&hir, &mut checked.tcx, &report).unwrap();
+        (crate::mir::build::build_program_for_planner(&mono, &checked.tcx).unwrap(), checked.tcx)
+    }
+
+    fn set(n: &[u32]) -> Origins {
+        n.iter().map(|k| NodeId::synthetic(*k)).collect()
+    }
+
+    #[test]
+    fn a_write_through_outside_promotes_what_is_written_and_keys_nothing() {
+        let mut st = State::default();
+        st.hold(OUTSIDE, Held::Refs(3, &set(&[5])));
+        st.hold(OUTSIDE, Held::Edge(NodeId::synthetic(6)));
+        assert!(st.program.contains(&NodeId::synthetic(5)) && st.program.contains(&NodeId::synthetic(6)));
+        assert!(st.obj.bad_all().contains(&3));
+        assert!(st.obj.field().keys().all(|(o, _)| *o != OUTSIDE) && st.obj.edges().iter().all(|(a, _)| *a != OUTSIDE));
+    }
+
+    #[test]
+    #[should_panic(expected = "OUTSIDE is no allocation")]
+    fn outside_has_no_identity() {
+        State::default().obj.identify(OUTSIDE, Identity::EnumSlot);
+    }
+
+    #[test]
+    fn a_set_with_outside_is_no_proof() {
+        assert!(proves(&set(&[1])));
+        assert!(!proves(&Origins::new()) && !proves(&Origins::from([NodeId::synthetic(1), OUTSIDE])));
+    }
+
+    #[test]
+    fn every_new_monotone_set_is_part_of_the_fixed_point_size() {
+        let mut st = State::default();
+        let mut size = st.size();
+        let mut grew = |st: &State| {
+            assert!(st.size() > size);
+            size = st.size();
+        };
+        st.escapes.insert(NodeId::synthetic(1));
+        grew(&st);
+        st.refs_escape.insert(NodeId::synthetic(2));
+        grew(&st);
+        st.open.insert((0, Local(0)));
+        grew(&st);
+    }
+
+    const NESTED: &str = "class N { id: i32 }\nfun main(): i32 {\n    var w: ArenaRef<N> = None\n    if (true) {\n        val n: ArenaRef<N> = N(7)\n        val g = { ->\n            val h = { ->\n                val k = { -> w = n }\n                k()\n            }\n            h()\n        }\n        g()\n    }\n    return if val x = w { x.id } else { 0 }\n}\n";
+
+    /// Body names of the rewritten captures and of the rebound variables.
+    fn writes(bodies: &[Body], tcx: &TyCtx) -> (Vec<String>, Vec<String>) {
+        let mut st = State::default();
+        crate::mir::plan::seed_params(bodies, tcx, &mut st);
+        let names = |s: &HashSet<(usize, Local)>| {
+            let mut out: Vec<String> = s.iter().map(|(b, _)| bodies[*b].name.clone()).collect();
+            out.sort();
+            out
+        };
+        (names(&st.caps.rewritten), names(&st.caps.rebound))
+    }
+
+    #[test]
+    fn a_nested_write_is_found_whatever_order_the_bodies_come_in() {
+        let (mut bodies, tcx) = lower(NESTED);
+        let forward = writes(&bodies, &tcx);
+        assert_eq!(forward.0.len(), 3, "the three closures between `w` and the write: {forward:?}");
+        assert_eq!(forward.1.len(), 3, "`w` in main and the two captures that hand it on: {forward:?}");
+        bodies.reverse();
+        assert_eq!(writes(&bodies, &tcx), forward);
+    }
+
+    #[test]
+    fn a_cycle_of_closures_reaches_its_fixed_point() {
+        let (mut bodies, tcx) = lower(NESTED);
+        // Close a cycle: the innermost body makes the outermost closure again, holding its own captured `w` by address.
+        let inner = bodies.iter().position(|b| b.name.matches("closure").count() > 0 && b.blocks.iter().flat_map(|k| &k.stmts).all(|s| !matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })))).unwrap();
+        let first = bodies
+            .iter()
+            .flat_map(|b| &b.blocks)
+            .flat_map(|k| &k.stmts)
+            .find_map(|s| match &s.kind {
+                StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) if modes.first() == Some(&CaptureMode::ByAddress) || modes.contains(&CaptureMode::ByAddress) => Some((function.clone(), captures.len(), modes.clone(), s.clone())),
+                _ => None,
+            })
+            .unwrap();
+        let (_, len, modes, mut again) = first;
+        let w = capture_param(&bodies[inner], modes.iter().position(|m| *m == CaptureMode::ByAddress).unwrap()).unwrap_or(Local(1));
+        if let StmtKind::Assign(_, Rvalue::Closure { captures, .. }) = &mut again.kind {
+            *captures = vec![Operand::Copy(Place::local(w)); len];
+        }
+        bodies[inner].blocks[0].stmts.push(again);
+        let found = writes(&bodies, &tcx);
+        assert!(found.0.len() >= 3, "{found:?}");
+    }
+
+    #[test]
+    fn the_plan_of_closure_writes_does_not_depend_on_the_order_of_bodies_or_hashing() {
+        for name in ["two_level", "callback_two_levels", "mixed_known_unknown", "nested", "fcaps_ret"] {
+            let (mut bodies, tcx) = lower(&fixture(name));
+            let base = derive_memory_plan(&bodies, &tcx);
+            // Every new map draws its own hash seed, so repeating also shuffles the order facts are replayed in.
+            for _ in 0..12 {
+                assert_eq!(derive_memory_plan(&bodies, &tcx), base, "{name}: the same input gave another plan");
+            }
+            bodies.reverse();
+            assert_eq!(derive_memory_plan(&bodies, &tcx), base, "{name}: reversed bodies");
+        }
+    }
+
+    /// The closure body of `block` with its store into the captured `w` replaced by `edit`: the planner must still see `n` written.
+    fn planned_after(edit: impl Fn(Local, Local) -> StmtKind) -> bool {
+        let (mut bodies, tcx) = lower(&fixture("block"));
+        let body = bodies.iter_mut().find(|b| b.name.contains("closure")).unwrap();
+        let (slot, value) = body
+            .blocks
+            .iter_mut()
+            .flat_map(|k| &mut k.stmts)
+            .find_map(|s| match &s.kind {
+                StmtKind::Ref(RefOp::Store { slot, value, .. }) => Some((slot.local, value.place().unwrap().local)),
+                _ => None,
+            })
+            .unwrap();
+        for s in body.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
+            if matches!(s.kind, StmtKind::Ref(RefOp::Store { .. })) {
+                s.kind = edit(slot, value);
+            }
+        }
+        let plan = derive_memory_plan(&bodies, &tcx);
+        plan.allocations.iter().any(|a| a.class_name == "N" && a.class == ArenaClass::Dynamic && a.lifetime_domain == LifetimeDomain::Program)
+    }
+
+    #[test]
+    fn a_write_by_move_copy_or_promote_reaches_the_variable_too() {
+        assert!(planned_after(|slot, value| StmtKind::Move { dst: Place::local(slot), src: Place::local(value) }), "move");
+        assert!(planned_after(|slot, value| StmtKind::CopyInto { dst: Place::local(slot), src: Place::local(value), arena: ArenaTarget::Home(slot) }), "copy_into");
+        assert!(planned_after(|slot, value| StmtKind::Promote { dst: Place::local(slot), src: Place::local(value), arena: ArenaTarget::Home(slot) }), "promote");
+    }
+
+    #[test]
+    fn a_call_writing_the_captured_variable_takes_what_flows_into_the_call() {
+        let (mut bodies, tcx) = lower(&fixture("block"));
+        let body = bodies.iter_mut().find(|b| b.name.contains("closure")).unwrap();
+        let (bi, si, slot, value) = body
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(bi, k)| k.stmts.iter().enumerate().map(move |(si, s)| (bi, si, s)))
+            .find_map(|(bi, si, s)| match &s.kind {
+                StmtKind::Ref(RefOp::Store { slot, value, .. }) => Some((bi, si, slot.local, value.place().unwrap().local)),
+                _ => None,
+            })
+            .unwrap();
+        // The rest of the block moves to a new one, and the store becomes `w = unknown(n)`.
+        let next = BlockId(body.blocks.len() as u32);
+        let stmts = body.blocks[bi].stmts.split_off(si);
+        let term = body.blocks[bi].term.clone().unwrap();
+        body.blocks.push(Block { stmts: stmts[1..].to_vec(), term: Some(term.clone()) });
+        body.blocks[bi].term = Some(Terminator {
+            kind: TermKind::Call {
+                callee: "unknown".into(),
+                args: vec![Operand::Copy(Place::local(value))],
+                hidden: Vec::new(),
+                dest: Place::local(slot),
+                target: Some(next),
+                ret_borrows: Vec::new(),
+                vec_method: None,
+                ret_origin: RetOrigin::Unknown,
+            },
+            ..term
+        });
+        let (st, _) = settle(&bodies, &tcx);
+        let body = bodies.iter().position(|b| b.name.contains("closure")).unwrap();
+        assert!(st.caps.rewritten.contains(&(body, slot)));
+        assert!(st.org[&(body, slot)].contains(&OUTSIDE), "{:?}", st.org[&(body, slot)]);
+    }
+}
