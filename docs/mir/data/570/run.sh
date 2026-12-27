@@ -11,6 +11,6 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 trap 'git checkout -q -- src tests; rm -f src/mir/lease/replay.rs tests/{flip,flip_run,e0,search_gate,replay}.rs' EXIT
 git apply "$D/replay.patch" || exit 1
 T=docs/mir/data/530
-cp $T/flip.rs $T/flip_run.rs "$D569/e0.rs" tests/ && cat tests/executable_gate.rs $T/search.rs > tests/search_gate.rs && cat "$D569/e0.rs" "$D/replay.rs" > tests/replay.rs && python3 $T/search.py make "$out/cases.json" || exit 1
+cp $T/flip.rs $T/flip_run.rs "$D569/e0.rs" tests/ && cat tests/executable_gate.rs $T/search.rs > tests/search_gate.rs && cat "$D569/e0.rs" "$D/replay.rs" > tests/replay.rs && python3 $T/search.py make "$out/cases.json" && python3 "$D/many.py" shapes "$out/many.json" || exit 1
 scripts/guarded.sh bash "$D/ask.sh" "$out" "$D" "$D569"; code=$?
 case $code in 0) echo "COMPLETE" ;; 75|137) echo "BLOCKED: exit $code" >&2; exit 75 ;; *) echo "FAIL: exit $code" >&2; exit 1 ;; esac

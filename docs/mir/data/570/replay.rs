@@ -22,7 +22,9 @@ fn bodies_of(text: &str, edits: &str) -> Result<(bork::ty::TyCtx, Vec<Body>), &'
 fn inputs() -> Vec<(String, String, String)> {
     let var = |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set")));
     let (dir, mut out) = (var("E0"), Vec::new());
-    for f in ["cases-p.tsv", "cases-m.tsv", "cases-b.tsv"] {
+    // ONLY: the programs of SEARCH and nothing else.
+    let only = std::env::var_os("ONLY").is_some();
+    for f in ["cases-p.tsv", "cases-m.tsv", "cases-b.tsv"].into_iter().filter(|_| !only) {
         for l in std::fs::read_to_string(dir.join(f)).unwrap().lines().filter(|l| !l.starts_with('#')) {
             let l: Vec<&str> = l.split('\t').collect();
             out.push((format!("case:{}", l[0]), std::fs::read_to_string(dir.join("programs").join(l[1]).with_extension("bork")).unwrap(), l[2].to_string()));
@@ -40,7 +42,7 @@ fn inputs() -> Vec<(String, String, String)> {
         }
     }
     let (root, mut files) = (var("CORPUS"), Vec::new());
-    for d in ["programs/build", "programs/check", "docs/mir/data/530/holes"] { walk(&root.join(d), &mut files); }
+    for d in ["programs/build", "programs/check", "docs/mir/data/530/holes"].into_iter().filter(|_| !only) { walk(&root.join(d), &mut files); }
     files.sort();
     out.extend(files.into_iter().map(|f| (f.strip_prefix(&root).unwrap().display().to_string(), std::fs::read_to_string(&f).unwrap(), "-".to_string())));
     out

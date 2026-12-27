@@ -194,3 +194,51 @@ fn every_order_ends_in_a_state_that_holds_every_edge() {
         });
     }
 }
+
+/// The graph as a program. The compiler before #570 never finished building it, nor 23 other layouts of its six `if` (`docs/mir/data/570/layouts.py`). All parts of
+/// the state are at work here; that the settled one holds every edge is asked of the join, as in the frozen replay.
+#[test]
+fn the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge() {
+    let arenas: String = (0..8).map(|i| format!("    val a{i}: ArenaRef<N> = N({i})\n")).collect();
+    let source = format!(
+        "class N {{ id: i32 }}\nfun f(c0: bool, c1: bool, c2: bool, c3: bool, c4: bool, c5: bool, c6: bool, c7: bool): i32 {{\n{arenas}    var r0: ArenaRef<N> = None\n    var r1: ArenaRef<N> = None\n    var r2: ArenaRef<N> = None\n\
+         r0 = a0\n    r1 = a6\n    r2 = a7\n    while (c0) {{\n        if (c1) {{ }} else {{\n            if (c2) {{ }} else {{ r0 = a1 }}\n            if (c3) {{ }} else {{ r1 = r0 }}\n        }}\n        if (c4) {{\n\
+         while (c5) {{\n                r0 = a2\n                r1 = a3\n            }}\n            if (c6) {{ r1 = a4 }} else {{ }}\n            r2 = r0\n        }} else {{\n            if (c7) {{ r0 = r1 }} else {{ r1 = a5 }}\n\
+         }}\n    }}\n    return if val x = r2 {{ x.id }} else {{ 0 }}\n}}\nfun main(): i32 {{ return f(false, true, true, true, true, false, true, true) }}\n"
+    );
+    let mut checked = crate::frontend::check(&source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+    // No summaries: making them would analyse the body, which is what may not end.
+    let (body, sums) = (bodies.iter().find(|b| b.name == "f").unwrap(), Summaries::default());
+    let cx = make_ctx(body, &checked.tcx, None, &sums);
+    let mut entry = S::default();
+    for l in (0..body.locals.len() as u32).map(Local).filter(|l| body.local(*l).unwrap().kind == LocalKind::Arg) {
+        entry.f.insert(l, Own::Param(l));
+        entry.placed.insert(l);
+    }
+    let (visits, last) = (std::cell::Cell::new(0), std::cell::RefCell::new(States::new()));
+    let found = fixpoint(
+        entry,
+        &|bi, st: &mut S, rep| {
+            visits.set(visits.get() + 1);
+            assert!(visits.get() <= 5000, "no fixpoint after 5000 visits of {} blocks", body.blocks.len());
+            last.borrow_mut().insert(bi, st.clone());
+            cx.block(bi, st, rep);
+        },
+        &|bi, st| cx.edges(bi, st),
+        &join,
+    );
+    assert_eq!(found, vec![], "the program is right");
+    let last = last.into_inner();
+    for (bi, st) in &last {
+        let mut st = st.clone();
+        cx.block(*bi, &mut st, &mut |_, _| {});
+        for (n, edge) in cx.edges(*bi, &st) {
+            let held = &last[&(n.0 as usize)];
+            assert!(join(held, &edge) == *held, "block {bi} brings in more than block {} holds", n.0);
+        }
+    }
+}

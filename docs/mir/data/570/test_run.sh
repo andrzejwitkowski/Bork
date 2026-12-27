@@ -31,7 +31,7 @@ rows() {
     { for i in $(seq 542); do printf 'programs/%s\t0\tx\t-\n' "$i"; done; for i in $(seq 284); do printf 'programs/x%s\t1\t-\terror\n' "$i"; done; printf 'END\t826\n'; } > "$o/corpus.tsv"
     printf 'CASE\tp\tmain\t_1\tN\taccepted\nEND\n' > "$o/flip.tsv"; printf 'RUN\tp\tmain\t_1\tN\tclean\nEND\n' > "$o/flip_run.tsv"
     for i in p m b; do printf 'CASE\ta\ta\t-\trefused\t0\t-\nEND\n' > "$o/$i.tsv"; done
-    printf 'SEARCH\ts\terror\terror\nEND\n' > "$o/search.tsv"; printf 'SKIP\tsearch:s:edited\tfrontend\nSKIP\tsearch:s\tfrontend\nINPUT\tq\t22\trefused\tno\nEND\n' > "$o/replay.tsv"
+    printf 'SEARCH\ts\terror\terror\nEND\n' > "$o/search.tsv"; printf 'SKIP\tsearch:s:edited\tfrontend\nSKIP\tsearch:s\tfrontend\nINPUT\tq\t22\trefused\tno\nEND\n' | tee "$o/many.tsv" > "$o/replay.tsv"
 }
 crash() { # NAME FILE SED WORDS
     rows "$1"; sed -i -E "$3" "$work/$1/$2"; local said; said=$(bash "$D/complete.sh" "$work/$1"); local code=$?

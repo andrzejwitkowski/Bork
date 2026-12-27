@@ -19,6 +19,7 @@ start flip_run 240 - env OUT="$out/flip_run.tsv" "$bin_flip_run"
 start corpus 240 - python3 "$D569/corpus.py" "$bin_bork" "$out/corpus.tsv"
 for x in p=59 m=47 b=29; do start "${x%=*}" 240 "CASE=${x#*=}" env CASES="$D569/cases-${x%=*}.tsv" OUT="$out/${x%=*}.tsv" "$bin_e0" --exact e0; done
 start replay 400 INPUT=4057,SKIP=324,PANIC=0 env SEARCH="$out/cases.json" OUT="$out/replay.tsv" "$bin_replay" --exact replay
+start many 400 INPUT=864,SKIP=0,PANIC=0 env ONLY=1 SEARCH="$out/many.json" OUT="$out/many.tsv" "$bin_replay" --exact replay
 finish; code=$?
 sed -i -E 's/0x[0-9a-f]+/0x../g; s/ \([0-9]+\) panicked/ panicked/g; s#[^ ]*/target/tmp/[^ ]*/#..#g' "$out/flip_run.tsv"
 bash "$D/complete.sh" "$out" || [ $code = 75 ] || code=1

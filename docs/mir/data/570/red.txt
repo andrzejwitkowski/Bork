@@ -28,3 +28,9 @@ failures:
 failures:
     mir::lease::p6_tests::p6_the_production_fixpoint_ends
 test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1211 filtered out; finished
+
+# The same graph as a program (p6_tests.rs, the_analysis_of_a_program_..), also on 2114f33: the hang is in the solver of the lease pass.
+test mir::lease::p6_tests::the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge ... FAILED
+thread 'mir::lease::p6_tests::the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge' panicked at src/mir/lease/p6_tests.rs:238:13:
+no fixpoint after 5000 visits of 30 blocks
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1213 filtered out; finished

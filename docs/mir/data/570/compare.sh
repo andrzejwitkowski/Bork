@@ -18,6 +18,9 @@ for f in corpus search flip flip_run p m b; do same "$f" "$B/$f.tsv" "$N/$f.tsv"
 same 'replay, verdicts and findings' <(of INPUT "$B/replay.tsv") <(of INPUT "$N/replay.tsv")
 same 'replay, inputs left out' <(of SKIP "$B/replay.tsv") <(of SKIP "$N/replay.tsv")
 same 'replay, carriers and other orders (for #572)' <(of ORDER "$B/replay.tsv") <(of ORDER "$N/replay.tsv")
+same 'many ways, verdicts and findings' <(of INPUT "$B/many.tsv") <(of INPUT "$N/many.tsv")
+echo "many ways: $(of INPUT "$N/many.tsv" | wc -l) inputs, $(of MANY "$N/many.tsv" | wc -l) lose their ways, open edges in $(of LOG "$B/many.tsv" | cut -f2 | sort -u | wc -l) before, $(of LOG "$N/many.tsv" | cut -f2 | sort -u | wc -l) now, orders that differ $(of ORDER "$B/many.tsv" | wc -l) before, $(of ORDER "$N/many.tsv" | wc -l) now"
+[ "$(of LOG "$N/many.tsv" | wc -l)" = 0 ] || bad=1
 echo "replay, open edges: $(of LOG "$B/replay.tsv" | wc -l) before, $(of LOG "$N/replay.tsv" | wc -l) now"; [ "$(of LOG "$N/replay.tsv" | wc -l)" = 0 ] || bad=1
 echo "inputs in which a value lost its ways: $(of MANY "$N/replay.tsv" | wc -l)"; of MANY "$N/replay.tsv" | cut -f2- | head -n 20
 exit $bad
